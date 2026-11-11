@@ -1207,7 +1207,14 @@ async fn node_move_held(
     operation::checkpoint(op)?;
     let mut p = out::Progress::new();
     // 1. drain: new requests go elsewhere; the balancer drops the node after its health pass
-    let drained = match admin_post(ops, &n, "/admin/drain", serde_json::json!({})).await {
+    let drained = match admin_post(
+        ops,
+        &n,
+        azlin_proto::admin_doc::Route::Drain.path(),
+        serde_json::json!({}),
+    )
+    .await
+    {
         Ok(_) => {
             say!("{} drains", o.node);
             p.did(format!("drained {} on its old server", o.node));
@@ -1240,7 +1247,7 @@ async fn node_move_held(
                         o.node, o.node
                     ));
                 } else {
-                    match admin_post(ops, &n, "/admin/undrain", serde_json::json!({})).await {
+                    match admin_post(ops, &n, azlin_proto::admin_doc::Route::Undrain.path(), serde_json::json!({})).await {
                         Ok(_) => p.did(format!(
                             "undid the drain: {} serves again on its old server",
                             o.node

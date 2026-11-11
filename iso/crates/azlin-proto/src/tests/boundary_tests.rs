@@ -612,8 +612,10 @@ const ALL: [Root; 1] = [Root {
 /// groups' router. Each of them is checked against the table below, and the count only goes down;
 /// whoever moves a caller onto `Route` lowers it in the same commit. Measured at the start of round
 /// 30 (a scan of every non-test source for the string tokens, 160); the node's router names its
-/// routes as `Route` variants since (status.rs held 36 of them), 124.
-const ADMIN_PATHS_WRITTEN_OUT: usize = 124;
+/// routes as `Route` variants since (status.rs held 36 of them), 124. The commands written after
+/// that raised it to 125, and eight callers (allow-downgrade, drain and undrain twice each,
+/// purge-moved, control-token, offsite restore) name their route as `Route::X.path()` now: 117.
+const ADMIN_PATHS_WRITTEN_OUT: usize = 117;
 
 /// The first word of a string that starts with a route's path: the path of a message such as
 /// `"/admin/status: {e}"`.

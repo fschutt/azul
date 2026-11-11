@@ -660,7 +660,15 @@ pub async fn token_give(
         gen: master.gen,
         sig: master.sign_row(&msg),
     })?;
-    let answer = p.check(super::sites::admin_post(ops, &n, "/admin/control-token", body).await)?;
+    let answer = p.check(
+        super::sites::admin_post(
+            ops,
+            &n,
+            azlin_proto::admin_doc::Route::ControlToken.path(),
+            body,
+        )
+        .await,
+    )?;
     p.did(format!("{} took the token", n.name));
     let logged = ctl.log_done("ctl", "node-token-give", Some(&n.name)).await;
     a.warnings.extend(logged);
@@ -2584,7 +2592,14 @@ async fn replace_held(
     // does not answer, which is fine
     let ops = super::ops::Ops::new(cfg.clone(), env.to_string());
     let drained = match &ops {
-        Ok(ops) => match super::sites::admin_post(ops, &o, "/admin/drain", json!({})).await {
+        Ok(ops) => match super::sites::admin_post(
+            ops,
+            &o,
+            azlin_proto::admin_doc::Route::Drain.path(),
+            json!({}),
+        )
+        .await
+        {
             Ok(_) => {
                 say!("{old}: drained");
                 true
@@ -2627,7 +2642,7 @@ async fn replace_held(
                     "{old} stays drained: another run holds the replace of {old} now"
                 ));
             } else {
-                match super::sites::admin_post(ops, &o, "/admin/undrain", json!({})).await {
+                match super::sites::admin_post(ops, &o, azlin_proto::admin_doc::Route::Undrain.path(), json!({})).await {
                     Ok(_) => p.did(format!("undid the drain: {old} serves again")),
                     Err(u) => p.next(format!(
                         "{old} stays drained ({u:#}): run the replace again, or POST /admin/undrain at its admin port"
@@ -3034,7 +3049,14 @@ async fn finish_purging(
     let mut purged = None;
     for n in ctl.nodes(Some(old_block)).await? {
         let body = json!({ "bucket": bucket, "early": yes });
-        match super::sites::admin_post(ops, &n, "/admin/purge-moved", body).await {
+        match super::sites::admin_post(
+            ops,
+            &n,
+            azlin_proto::admin_doc::Route::PurgeMoved.path(),
+            body,
+        )
+        .await
+        {
             Ok(text) => {
                 purged = Some(text);
                 break;

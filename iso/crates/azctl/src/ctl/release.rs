@@ -791,7 +791,14 @@ pub async fn rollback(
         if let (true, Some(permission)) = (ordered, permission) {
             for n in &targets {
                 let body = json!({ "version": version, "permission": permission });
-                match super::sites::admin_post(ops, n, "/admin/allow-downgrade", body).await {
+                match super::sites::admin_post(
+                    ops,
+                    n,
+                    azlin_proto::admin_doc::Route::AllowDowngrade.path(),
+                    body,
+                )
+                .await
+                {
                     Ok(_) => say!("{}: allows {version}", n.name),
                     Err(e) => a.warnings.push(format!(
                         "{}: the downgrade was not allowed ({e:#}); it stays where it is",

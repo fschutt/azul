@@ -362,7 +362,13 @@ async fn restore_held(
     wait: bool,
     op: &Operation,
 ) -> anyhow::Result<RestoreState> {
-    super::sites::admin_post(ops, n, "/admin/offsite/restore", json!({})).await?;
+    super::sites::admin_post(
+        ops,
+        n,
+        azlin_proto::admin_doc::Route::OffsiteRestore.path(),
+        json!({}),
+    )
+    .await?;
     if !wait {
         return Ok(RestoreState::Starting);
     }
