@@ -674,9 +674,17 @@ fn t2_12_a_database_migrated_from_version_2_has_the_schema_a_fresh_one_has() {
         *out.lock().unwrap() = shape(&ctl).await;
     });
     let (migrated, fresh) = (migrated.lock().unwrap(), fresh.lock().unwrap());
+    // the listing reads the whole schema: at least one object for every statement control.sql has
+    // that makes one (a floor of the schema's own, not a number picked: it was 200 once, and the
+    // schema made 168)
+    let made = split_sql(SCHEMA_SQL)
+        .iter()
+        .filter(|s| s.trim_start().to_ascii_lowercase().starts_with("create "))
+        .count();
+    assert!(made > 100, "the schema's statements were read: {made}");
     assert!(
-        fresh.len() > 200,
-        "the listing reads the schema: {} objects",
+        fresh.len() >= made,
+        "the listing reads the schema: {} objects of the {made} its statements make",
         fresh.len()
     );
     let only_in = |a: &[String], b: &[String]| -> Vec<String> {
