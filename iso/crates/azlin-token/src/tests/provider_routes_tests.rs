@@ -5556,3 +5556,138 @@ fn x_delta_money2_3_the_first_poll_after_an_approval_names_the_sale_before_any_t
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(db.count("from tax_journal"), 1, "no double booking");
 }
+
+// ---- MONEY2-6: two renewals of one price lock, paid ------------------------------------------------
+
+const REF_R1: &str = "pr_r1aaaaaaaaaaaaaaaaaaaaaaaaa";
+const REF_R2: &str = "pr_r2aaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// The earlier checkout `ck_earlier` (approved, 12 months, its price lock named for `holder`) and
+/// two pending renewals of it, `ck_r1` and `ck_r2`, each with its own claim key and reference.
+/// The two renewals were made one after the other and the second took the lock's name from the
+/// first (`claim_lock` takes it from a holder that is not paid).
+fn two_renewals_of_one_lock(
+    holder: &str,
+) -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
+    let (svc, db) = sqlite_server();
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, approved_at, currency, provider, provider_ref, provider_method, issue_key_hash, renewed_by) values('ck_earlier', '1TB', 'card', 12, 5999, 'DE', 190, 'approved', {}, {}, 'EUR', 'stripe', 'pr_earlieraaaaaaaaaaaaaaaaaaaa', 'card', 'h', '{holder}')",
+        T0 - 300 * 86_400,
+        T0 - 300 * 86_400
+    ));
+    for (id, reference) in [("ck_r1", REF_R1), ("ck_r2", REF_R2)] {
+        let (_, public) = azlin_proto::claim::generate();
+        db.exec(&format!(
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, claim_key, renews) values('{id}', '1TB', 'card', 12, 5999, 'DE', 190, 'pending', {}, 'EUR', 'stripe', '{reference}', 'card', 0, '{}', 'ck_earlier')",
+            T0 - 3_600,
+            azlin_proto::b64(&public)
+        ));
+    }
+    (svc, db)
+}
+
+/// Stripe's `payment_intent.succeeded` for the renewal named by `reference`.
+fn renewal_paid(
+    svc: &Service<crate::sqlite_db::Sqlite>,
+    event: &str,
+    pi: &str,
+    reference: &str,
+    at: i64,
+) -> Value {
+    let object = json!({"id": pi, "object": "payment_intent", "amount": 5999, "currency": "eur",
+                        "status": "succeeded", "metadata": {"provider_ref": reference}});
+    let r = ready(svc.handle(stripe_event(event, "payment_intent.succeeded", object), at));
+    assert_eq!(r.status, 200, "{event}: {}", body_of(&r));
+    body_of(&r)
+}
+
+fn status_is(db: &crate::sqlite_db::Sqlite, id: &str) -> Option<String> {
+    db.column(&format!("select status from checkouts where id = '{id}'"))[0].clone()
+}
+
+/// MONEY2-6 (the old code: `claim_lock` lets a second renewal take the lock's name from a pending
+/// first one, and `approve_noted` never looked at the name): the buyer made two renewals of one
+/// drive's lock (two computers, a window and the CLI) and paid both. Both were approved at the
+/// locked price - the lower price used twice. The first renewal PAID takes the lock in its
+/// approval's own transaction; the other, paid after it, is closed as declined and its payment is
+/// booked as money for a closed checkout, for the operator to refund; nothing is handed out for it.
+/// Entered through the webhook route.
+#[test]
+fn x_delta_money2_6_two_renewals_of_one_lock_paid_approve_one_and_book_the_other_for_refund() {
+    // the lock names ck_r2 (the second renewal took it); ck_r1 is paid first
+    let (svc, db) = two_renewals_of_one_lock("ck_r2");
+    renewal_paid(&svc, "evt_r1", "pi_r1", REF_R1, T0);
+    assert_eq!(status_is(&db, "ck_r1").as_deref(), Some("approved"));
+    assert_eq!(
+        db.column("select renewed_by from checkouts where id = 'ck_earlier'"),
+        [Some("ck_r1".to_string())],
+        "the lock goes to the renewal that was paid"
+    );
+    renewal_paid(&svc, "evt_r2", "pi_r2", REF_R2, T0 + 60);
+    assert_eq!(
+        status_is(&db, "ck_r2").as_deref(),
+        Some("declined"),
+        "the second renewal of one lock was approved at the locked price too"
+    );
+    assert_eq!(
+        db.count("from signup_handoff where checkout_id = 'ck_r2'"),
+        0,
+        "nothing is handed out for it"
+    );
+    assert_eq!(
+        db.count("from signup_handoff where checkout_id = 'ck_r1'"),
+        1
+    );
+    // its money is booked for the operator to refund, once
+    let late = db
+        .column("select action from payment_events where checkout_id = 'ck_r2' and kind = 'paid'");
+    assert_eq!(
+        late,
+        [Some(crate::providers::routes::LATE_PAYMENT.to_string())],
+        "booked for a refund"
+    );
+    // its other event for the same payment adds nothing
+    let session = json!({"id": "cs_r2", "object": "checkout.session", "client_reference_id": REF_R2,
+                         "metadata": {"provider_ref": REF_R2}, "payment_intent": "pi_r2",
+                         "payment_status": "paid", "status": "complete", "amount_total": 5999});
+    let r = ready(svc.handle(
+        stripe_event("evt_r2_cs", "checkout.session.completed", session),
+        T0 + 90,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        db.count("from payment_events where checkout_id = 'ck_r2' and kind = 'paid'"),
+        1
+    );
+    assert_eq!(status_is(&db, "ck_r2").as_deref(), Some("declined"));
+}
+
+/// MONEY2-6, no customer loss: the lock's name is a pending renewal's that never pays (the second
+/// computer's window was closed), and the renewal that IS paid is approved - a pending holder does
+/// not block the paid one. A third renewal made afterwards is refused: the lock is used.
+#[test]
+fn x_delta_money2_6_a_pending_holder_that_never_pays_does_not_block_the_renewal_that_is_paid() {
+    let (svc, db) = two_renewals_of_one_lock("ck_r2");
+    renewal_paid(&svc, "evt_r1", "pi_r1", REF_R1, T0);
+    assert_eq!(status_is(&db, "ck_r1").as_deref(), Some("approved"));
+    assert_eq!(
+        status_is(&db, "ck_r2").as_deref(),
+        Some("pending"),
+        "never paid"
+    );
+    assert_eq!(
+        db.count("from signup_handoff where checkout_id = 'ck_r1'"),
+        1
+    );
+    assert_eq!(
+        db.count("from payment_events where checkout_id = 'ck_r1' and kind = 'paid'"),
+        1,
+        "one sale"
+    );
+    // the same order the other way round: the renewal that holds the name is paid first
+    let (svc, db) = two_renewals_of_one_lock("ck_r2");
+    renewal_paid(&svc, "evt_r2", "pi_r2", REF_R2, T0);
+    assert_eq!(status_is(&db, "ck_r2").as_deref(), Some("approved"));
+    renewal_paid(&svc, "evt_r1", "pi_r1", REF_R1, T0 + 60);
+    assert_eq!(status_is(&db, "ck_r1").as_deref(), Some("declined"));
+}

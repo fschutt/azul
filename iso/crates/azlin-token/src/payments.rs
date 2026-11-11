@@ -932,6 +932,17 @@ pub async fn approve_with<H: HttpPost>(
 /// Why an approval's transaction is refused: the checkout was approved (or ended) meanwhile.
 const APPROVED_MEANWHILE: &str = "the checkout was approved or ended meanwhile";
 
+/// Why a renewal's approval is refused: another renewal of the same price lock was approved first
+/// (MONEY2-6).
+const LOCK_TAKEN: &str = "the price lock was used by another renewal paid first";
+
+/// A renewal takes its earlier checkout's price lock when it is approved - the first one PAID wins:
+/// a renewal that was never paid gives the lock back, so a pending renewal that holds the name
+/// (two renewals of one lock were made, the second took the name from the first) never blocks the
+/// one that is paid, and only an APPROVED holder other than this renewal does. Two renewals paid at
+/// once serialise on this statement: the second finds the first approved and changes nothing.
+const TAKE_LOCK: &str = "update checkouts set renewed_by = ? where id = ? and (renewed_by is null or renewed_by = ? or renewed_by not in (select id from checkouts where status = 'approved'))";
+
 /// [`approve_with`], with `note` (a provider event's, [`webhook_note`]) in the approval's own
 /// transaction. The approval holds only while the checkout is still waiting for it (RF5: a
 /// guarded status, not a read from before), so two approvals at once approve and book once.
@@ -1083,7 +1094,15 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                 args![id, sealed.clone(), handoff_day],
             ))
             .push(approval.clone())
-            .check(Check::Changed(1), APPROVED_MEANWHILE)
+            .check(Check::Changed(1), APPROVED_MEANWHILE);
+        // a renewal takes its earlier checkout's price lock in the approval's own transaction
+        // (MONEY2-6): the lower price is never used twice, and a refused approval writes nothing
+        if let Some(earlier) = &renewal {
+            stmts
+                .push(Stmt::new(TAKE_LOCK, args![id, earlier.clone(), id]))
+                .check(Check::Changed(1), LOCK_TAKEN);
+        }
+        stmts
             .extend(paid.clone())
             .push(Stmt::new(
                 "update checkouts set claim_key = null, issue_key_hash = ? where id = ?",
@@ -1113,6 +1132,11 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                 log_err("approve: a second approval of one checkout; the first one stands");
                 return Ok(());
             }
+            // another renewal of this lock was approved first: this payment is money for a
+            // checkout that is closed now (late money, refunded), and nothing was written
+            Err(TxError::Refused(why)) if why == LOCK_TAKEN => {
+                return lock_taken(svc, id, now).await;
+            }
             // anything else a check refuses (the block's box key changed under a long-lived key):
             // nothing was written, the provider sends it again
             Err(e @ TxError::Refused(_)) => return Err(tx_err(e)),
@@ -1139,6 +1163,29 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     }
     // three picks in a row were taken before the commit: the provider sends the event again
     Err(Response::error(503, "try_again", "try the request again"))
+}
+
+/// A renewal paid after another renewal of its price lock was approved (MONEY2-6): it is closed
+/// as declined, with the reason on record, and its payment is booked as money for a closed checkout
+/// - the refund the operator makes ([`crate::providers::routes::LATE_PAYMENT`]) - by the arm of
+/// the webhook that sees the payment. The event's note is the caller's: written here, the booking
+/// of that late money would meet it. Nothing is handed out.
+async fn lock_taken<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(), Response> {
+    let day = azlin_proto::time::day_start(now);
+    let mut declined = Tx::new();
+    declined.extend([
+        Stmt::new(
+            "update checkouts set status = 'declined' where id = ? and status in ('pending', 'awaiting_cash')",
+            args![id],
+        ),
+        azlin_proto::stmts::payment_without_money(day, id, "declined", LOCK_TAKEN),
+    ]);
+    svc.db.commit(&declined).await.map_err(tx_err)?;
+    Err(Response::error(
+        409,
+        "lock_used",
+        "this checkout's price lock was used by another renewal paid first",
+    ))
 }
 
 /// A payment its provider confirms for a checkout whose reversal arrived first (a refund's or a
