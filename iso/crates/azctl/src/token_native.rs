@@ -297,7 +297,7 @@ fn parse(args: &[String]) -> anyhow::Result<Opts> {
             }
             "--dev" => o.dev = true,
             "--long-lived" => o.long_lived = true,
-            other => anyhow::bail!("unknown argument {other}"),
+            other => return Err(unknown_argument(other)),
         }
         i += 1;
     }
@@ -350,6 +350,52 @@ enum Text {
 /// 32 or more. A name or a typo is shorter than a key (REVIEW28 C6-1).
 const WEBHOOK_SECRET_MIN_CHARS: usize = 24;
 
+/// The error of an argument the parser does not know, in a form that cannot carry a secret: the
+/// switch's name only. `--cash-key=<base64>` is a switch with its value in one word, and a word
+/// that is no switch may be a value whose switch was mistyped; both were echoed to the terminal and
+/// the journal (X-DELTA-OPS-CMD-27).
+fn unknown_argument(arg: &str) -> anyhow::Error {
+    match arg.strip_prefix("--") {
+        Some(rest) => {
+            let (name, with_value) = match rest.split_once('=') {
+                Some((name, _)) => (name, " (its value is not shown)"),
+                None => (rest, ""),
+            };
+            anyhow::anyhow!("unknown argument --{name}{with_value}")
+        }
+        None => anyhow::anyhow!(
+            "unknown argument: a word of {} characters where a switch was expected (it is not shown)",
+            arg.chars().count()
+        ),
+    }
+}
+
+/// The most a secret file may hold: a PEM, a JSON of the year's issuer keys, a token. Not a device
+/// or a stream (X-DELTA-OPS-CMD-27).
+const SECRET_FILE_MAX: u64 = 1 << 20;
+
+/// `path`'s text: a regular file of at most [`SECRET_FILE_MAX`] bytes. A FIFO or a device
+/// (`/dev/zero`) is refused before it is opened - it blocks or never ends - and a file that grows
+/// past the cap is not read on.
+fn read_secret_file(path: &str) -> Result<String, String> {
+    use std::io::Read;
+    let p = std::path::Path::new(path);
+    let meta = std::fs::metadata(p).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("it is not a regular file".to_string());
+    }
+    let mut text = String::new();
+    std::fs::File::open(p)
+        .map_err(|e| e.to_string())?
+        .take(SECRET_FILE_MAX + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > SECRET_FILE_MAX {
+        return Err(format!("it holds more than {SECRET_FILE_MAX} bytes"));
+    }
+    Ok(text)
+}
+
 /// A secret switch's value, in one of three forms:
 /// - `file:PATH`: the file's text, trimmed. The explicit form: a file that cannot be read stops
 ///   the server, whatever the path looks like, and the value is never read as the text.
@@ -365,13 +411,13 @@ const WEBHOOK_SECRET_MIN_CHARS: usize = 24;
 fn secret_text(flag: &str, v: &str, text: Text) -> anyhow::Result<String> {
     if let Some(path) = v.strip_prefix("file:") {
         anyhow::ensure!(!path.trim().is_empty(), "{flag}: file: names no path");
-        return match std::fs::read_to_string(path.trim()) {
+        return match read_secret_file(path.trim()) {
             Ok(s) => Ok(s.trim().to_string()),
             Err(e) => anyhow::bail!("{flag}: file:{} cannot be read: {e}", path.trim()),
         };
     }
     let given = v.chars().count();
-    match std::fs::read_to_string(v) {
+    match read_secret_file(v) {
         Ok(s) => Ok(s.trim().to_string()),
         Err(e) if std::path::Path::new(v).exists() => {
             anyhow::bail!("{flag}: the file the value ({given} characters) names cannot be read: {e}")
@@ -703,7 +749,7 @@ fn keys(args: &[String]) -> anyhow::Result<i32> {
                     .filter_map(|t| azlin_token::tiers::quota_of(t).map(|(id, _)| id))
                     .collect()
             }
-            other => anyhow::bail!("unknown argument {other}"),
+            other => return Err(unknown_argument(other)),
         }
         i += 2;
     }
@@ -757,6 +803,88 @@ mod tests {
         ];
         v.extend(extra.iter().map(|s| s.to_string()));
         v
+    }
+
+    /// X-DELTA-OPS-CMD-27: an argument the parser does not know was echoed whole, so
+    /// `--cash-key=<base64>` (a switch with its value in one word) put the key on the terminal
+    /// and in the journal, and so did a word that is no switch (a value whose switch was mistyped).
+    /// The error names the switch and nothing of its value.
+    #[test]
+    fn x_delta_ops_cmd_27_an_unknown_argument_is_named_and_its_value_is_not_shown() {
+        let key = "Y2FzaC1rZXktdmFsdWUtMDEyMzQ1Njc4OWFiY2RlZg==";
+        let e = parse(&args(&[&format!("--cash-key={key}")]))
+            .err()
+            .expect("the `=` form is unknown");
+        let said = format!("{e:#}");
+        assert!(said.contains("--cash-key"), "{said}");
+        assert!(!said.contains(key) && !said.contains("Y2FzaC1"), "{said}");
+        let e = parse(&args(&["--no-such-switch"]))
+            .err()
+            .expect("an unknown switch");
+        assert!(format!("{e:#}").contains("--no-such-switch"), "{e:#}");
+        // a word that is no switch: how long it was, never what it said
+        let e = parse(&args(&[key])).err().expect("a stray value");
+        let said = format!("{e:#}");
+        assert!(!said.contains(key) && !said.contains("Y2FzaC1"), "{said}");
+        assert!(
+            said.contains(&format!("{} characters", key.chars().count())),
+            "{said}"
+        );
+        // the other parser of this file (`token keys`) says it the same way
+        let e = keys(&["--tiers=AKIAKEYMATERIAL".to_string()]).expect_err("unknown");
+        assert!(!format!("{e:#}").contains("AKIAKEYMATERIAL"), "{e:#}");
+    }
+
+    /// X-DELTA-OPS-CMD-27: `file:PATH` read the whole file, whatever it was - a FIFO or a device
+    /// blocks or never ends. A secret file is a regular file of at most 1 MiB: a bigger one and a
+    /// folder are refused in words, a small one is read as before.
+    #[test]
+    fn x_delta_ops_cmd_27_a_secret_file_is_a_regular_file_of_bounded_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small");
+        std::fs::write(&small, "  s3cret-text \n").unwrap();
+        let got = secret_text(
+            "--control-token",
+            &format!("file:{}", small.display()),
+            Text::Opaque,
+        )
+        .expect("a small file");
+        assert_eq!(got, "s3cret-text");
+        let big = dir.path().join("big");
+        std::fs::write(&big, vec![b'a'; (SECRET_FILE_MAX + 1) as usize]).unwrap();
+        let e = secret_text(
+            "--control-token",
+            &format!("file:{}", big.display()),
+            Text::Opaque,
+        )
+        .expect_err("more than the cap");
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("more than") && said.contains("--control-token"),
+            "{said}"
+        );
+        // the bare form of the same file (a name that is a file) is bounded too
+        let e = secret_text("--control-token", &big.display().to_string(), Text::Opaque)
+            .expect_err("the name of a file over the cap");
+        assert!(format!("{e:#}").contains("cannot be read"), "{e:#}");
+        // a folder is no secret
+        let e = secret_text(
+            "--control-token",
+            &format!("file:{}", dir.path().display()),
+            Text::Opaque,
+        )
+        .expect_err("a folder");
+        assert!(format!("{e:#}").contains("not a regular file"), "{e:#}");
+        // exactly the cap is fine
+        let edge = dir.path().join("edge");
+        std::fs::write(&edge, vec![b'b'; SECRET_FILE_MAX as usize]).unwrap();
+        let got = secret_text(
+            "--control-token",
+            &format!("file:{}", edge.display()),
+            Text::Opaque,
+        )
+        .expect("a file of exactly the cap");
+        assert_eq!(got.len() as u64, SECRET_FILE_MAX);
     }
 
     #[test]

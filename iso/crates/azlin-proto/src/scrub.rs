@@ -7,12 +7,14 @@
 //!
 //! What it replaces, in this order:
 //! - The value of a key whose name contains token, secret, password, passwd, seed, signature,
-//!   credential, authorization, cookie, api_key, apikey, session or private_key becomes
-//!   `<redacted>`. That covers `k=v`, `k: v` and `"k":"v"`, and `Authorization: Bearer x` as a
+//!   credential, authorization, cookie, api_key, apikey, session, private_key, cash_key or
+//!   account_key (also with a `-`) becomes `<redacted>`. That covers `k=v`, `k: v` and `"k":"v"`, and `Authorization: Bearer x` as a
 //!   whole. The value of a key named key, object_key or prefix becomes `<key>`.
 //! - `Bearer <x>` and `Basic <x>` become `Bearer <redacted>` and `Basic <redacted>`.
 //! - JWTs (`eyJ...`) become `<jwt>`.
 //! - `base64:<x>` (node.toml seeds) becomes `base64:<redacted>`.
+//! - `AGE-SECRET-KEY-1<x>` (an age identity's private key, the secrets store's) becomes
+//!   `AGE-SECRET-KEY-<redacted>`, wherever it stands in a line.
 //! - A run of 40 or more hex digits keeps only its first 8 (`3fa9c1d2...`), so release hashes stay
 //!   recognisable but a hex secret does not survive. A run of 20 or more base64 characters with
 //!   upper and lower case letters and a digit or one of `+/_-` becomes `<b64>`.
@@ -29,7 +31,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// A key whose name contains one of these holds a secret.
-const SECRET_KEYS: [&str; 13] = [
+const SECRET_KEYS: [&str; 17] = [
     "token",
     "secret",
     "password",
@@ -43,6 +45,11 @@ const SECRET_KEYS: [&str; 13] = [
     "apikey",
     "session",
     "private_key",
+    // the token server's switches `--cash-key` and `--acme-account-key` (X-DELTA-OPS-CMD-27)
+    "cash_key",
+    "cash-key",
+    "account_key",
+    "account-key",
 ];
 /// A key named one of these holds a customer's object key.
 const OBJECT_KEYS: [&str; 3] = ["key", "object_key", "prefix"];
@@ -87,6 +94,7 @@ pub fn scrub(
     let s = credentials(&s);
     let s = jwts(&s);
     let s = base64_prefixed(&s);
+    let s = age_keys(&s);
     let s = long_runs(&s);
     let s = object_keys(&s);
     let s = emails(&s);
@@ -102,7 +110,8 @@ pub fn scrub_secrets(line: &str) -> String {
     let s = key_values(line, false);
     let s = credentials(&s);
     let s = jwts(&s);
-    base64_prefixed(&s)
+    let s = base64_prefixed(&s);
+    age_keys(&s)
 }
 
 /// A serde error's text without the input values it quotes: `invalid type: string "4242 4242",
@@ -302,6 +311,26 @@ fn credentials(s: &str) -> String {
         }
     }
     edits.sort();
+    apply(s, &edits)
+}
+
+/// `AGE-SECRET-KEY-1<body>` anywhere: an age identity's private key (the secrets store's), shown
+/// once to the person who made it and never in a log or an error. The body is bech32, upper-case
+/// letters and digits (X-DELTA-OPS-CMD-27).
+fn age_keys(s: &str) -> String {
+    const PREFIX: &str = "AGE-SECRET-KEY-1";
+    let b = s.as_bytes();
+    let mut edits = Vec::new();
+    let mut from = 0;
+    while let Some(p) = s.get(from..).and_then(|t| t.find(PREFIX)) {
+        let start = from + p;
+        let mut j = start + PREFIX.len();
+        while at(b, j).is_ascii_uppercase() || at(b, j).is_ascii_digit() {
+            j += 1;
+        }
+        edits.push((start, j, "AGE-SECRET-KEY-<redacted>".to_string()));
+        from = j;
+    }
     apply(s, &edits)
 }
 
@@ -966,5 +995,50 @@ mod tests {
                 .collect();
             let _ = s(&line);
         }
+    }
+
+    /// X-DELTA-OPS-CMD-27: the secrets store's private key (`AGE-SECRET-KEY-1...`) is a secret
+    /// wherever it stands in a line - the scrubber redacted by the name of a key only, and an
+    /// identity printed after a word that is no key name went through both scrubbers whole. The
+    /// token server's `--cash-key` and `--acme-account-key` match none of the names either.
+    #[test]
+    fn x_delta_ops_cmd_27_an_age_identity_and_the_cash_and_account_keys_are_scrubbed() {
+        let key = "AGE-SECRET-KEY-1QQPQ5Z4C8M0N7V3R6X9W2Y5T8U1I4O7P0A3S6D9F2G5H8J1K4L7ZXCVBNM";
+        for line in [
+            format!("recovery {key} kept"),
+            format!("error: {key}"),
+            key.to_string(),
+        ] {
+            for out in [s(&line), scrub_secrets(&line)] {
+                assert!(!out.contains("QQPQ5Z4C8M0N"), "{line:?} -> {out:?}");
+                assert!(
+                    out.contains("AGE-SECRET-KEY-<redacted>"),
+                    "{line:?} -> {out:?}"
+                );
+            }
+        }
+        for (line, value) in [
+            (
+                "unknown argument --cash-key=Y2FzaC1rZXktdmFsdWU=",
+                "Y2FzaC1rZXk",
+            ),
+            ("--acme-account-key=MC4CAQAwBQYDK2VwBCIEIA", "MC4CAQAw"),
+            ("cash_key: abcdef123", "abcdef123"),
+            ("acme_account_key=xyz789", "xyz789"),
+        ] {
+            for out in [s(line), scrub_secrets(line)] {
+                assert!(out.contains("<redacted>"), "{line:?} -> {out:?}");
+                assert!(!out.contains(value), "{line:?} -> {out:?}");
+            }
+        }
+        // a line that names no secret is left as it was
+        assert_eq!(
+            scrub_secrets("sent 3 secrets to the Worker"),
+            "sent 3 secrets to the Worker"
+        );
+        assert_eq!(
+            scrub_secrets("AGE-SECRET-KEY- is the prefix"),
+            "AGE-SECRET-KEY- is the prefix"
+        );
     }
 }
