@@ -150,3 +150,31 @@ fn wo_8_a_pending_admin_token_that_did_not_read_is_not_none() {
     // the secret's name is the one the keychain keeps it under
     assert_eq!(pending, secret_name("trial", "node/n1/admin-token-next"));
 }
+
+/// ARCH29 C4 (W4b): a pending token is written and removed after a strict read of its entry. A
+/// keychain that cannot read the entry keeps what it holds (the blind `set` wrote over it and the
+/// blind delete removed it, whatever the keychain said); a read that works writes or removes.
+#[test]
+fn arch29_c4_set_pending_writes_and_removes_only_after_reading_the_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(Counting::default());
+    let (_run, _entered) = run_in(&store, dir.path());
+    let (_, pending) = n1_with_both_tokens(&store);
+    store.lock_up_item(Some(&pending));
+    let writes = store.writes();
+    let e = set_pending("trial", "n1", Some("a-new-token")).expect_err("not read");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    let e = set_pending("trial", "n1", None).expect_err("not read");
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(store.held(&pending).as_deref(), Some("the-pending-token"));
+    assert_eq!(store.writes(), writes, "nothing was written or removed");
+    store.lock_up_item(None);
+    set_pending("trial", "n1", Some("a-new-token")).unwrap();
+    assert_eq!(store.held(&pending).as_deref(), Some("a-new-token"));
+    set_pending("trial", "n1", None).unwrap();
+    assert_eq!(store.held(&pending), None);
+    // none pending: nothing to remove, nothing written
+    let writes = store.writes();
+    set_pending("trial", "n1", None).unwrap();
+    assert_eq!(store.writes(), writes);
+}

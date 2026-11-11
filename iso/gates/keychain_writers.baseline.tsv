@@ -2,8 +2,6 @@
 file	needle	count
 iso/crates/azctl/src/ctl/cert_setup.rs	secrets::set(	1
 iso/crates/azctl/src/ctl/mod.rs	secrets::set(	1
-iso/crates/azctl/src/ctl/node_admin.rs	keychain::delete(	2
-iso/crates/azctl/src/ctl/node_admin.rs	keychain::set(	2
 iso/crates/azctl/src/ctl/providers/configured.rs	secrets::set(	2
 iso/crates/azctl/src/ctl/secrets.rs	keychain::delete(	3
 iso/crates/azctl/src/ctl/secrets.rs	keychain::set(	3

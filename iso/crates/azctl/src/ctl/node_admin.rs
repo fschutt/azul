@@ -152,11 +152,18 @@ pub fn set_pending(env: &str, node: &str, token: Option<&str>) -> anyhow::Result
         let token = token.map(azlin_proto::Secret::from);
         return edit_dev_node(node, |n| n.admin_token_next = token);
     }
+    let name = next_name(env, node);
+    let what = format!("the pending admin token of {node}");
     match token {
-        Some(t) => keychain::set(&next_name(env, node), t),
-        None => keychain::delete(&next_name(env, node)),
+        Some(t) => keychain::put(&name, &what, t).map(|_| ()),
+        // a removal names what it removes: the pending token is read first
+        None => match keychain::seen(&name, &what)? {
+            keychain::Seen::Found(_, kept) => {
+                keychain::remove(&kept).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+            }
+            keychain::Seen::Absent(_) => Ok(()),
+        },
     }
-    .map_err(|e| anyhow::anyhow!("keychain: {e}"))
 }
 
 /// `token` becomes `node`'s admin token; the pending one goes. Outside dev the operator's copy of
@@ -170,8 +177,25 @@ pub fn promote(env: &str, node: &str, token: &str) -> anyhow::Result<()> {
             n.admin_token_next = None;
         });
     }
-    keychain::set(&current_name(env, node), token).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
-    let _ = keychain::delete(&next_name(env, node));
+    keychain::put(
+        &current_name(env, node),
+        &format!("the admin token of {node}"),
+        token,
+    )?;
+    // the pending one goes; a keychain that cannot say, or will not take the removal, leaves it
+    // (said): the next rotation replaces it
+    match keychain::seen(
+        &next_name(env, node),
+        &format!("the pending admin token of {node}"),
+    ) {
+        Ok(keychain::Seen::Found(_, kept)) => {
+            if let Err(e) = keychain::remove(&kept) {
+                say!("{node}: its pending admin token stays in the keychain ({e})");
+            }
+        }
+        Ok(keychain::Seen::Absent(_)) => {}
+        Err(e) => say!("{node}: its pending admin token stays in the keychain ({e:#})"),
+    }
     let hash = azinit::util::sha256_hex(token.as_bytes());
     copy_set(node, "admin_token_sha256", toml::Value::String(hash))?;
     let set_at = toml::Value::Integer(azinit::util::now());
