@@ -149,7 +149,11 @@ fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
     // the same count from the file's own lines, which no splitter is in: a trigger cut at the `;`
     // inside its body leaves pieces that start no line with `create`
     let starts = TAX_SQL.lines().filter(|l| l.starts_with("create ")).count();
-    assert_eq!(stmts.len(), starts, "every statement is one `create`: none is cut");
+    assert_eq!(
+        stmts.len(),
+        starts,
+        "every statement is one `create`: none is cut"
+    );
     for s in stmts.iter().filter(|s| s.starts_with("create trigger")) {
         assert!(s.ends_with("end"), "{s}");
         assert!(s.contains("raise(abort"), "{s}");
