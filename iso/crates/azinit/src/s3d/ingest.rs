@@ -454,6 +454,9 @@ async fn write_chunk_once<T: Shards>(
     let chunk = ChunkRef::placed(id, len, chunk_hash, view.epoch());
     let (pg, placement) = view.placement(&id).map_err(|e| (e, None))?;
     let dead = Arc::new(Mutex::new(view.skip.clone()));
+    // the substitutes the positions took: the one place a position that goes around a dead disk
+    // looks before it chooses ([`put_position`])
+    let claimed = Arc::new(Mutex::new(BTreeSet::new()));
     // the newest map epoch a peer named when it refused a shard for this view's older one
     let newer = Arc::new(AtomicU64::new(0));
     let mut tasks = FuturesUnordered::new();
@@ -478,6 +481,7 @@ async fn write_chunk_once<T: Shards>(
             req,
             Bytes::from(shard),
             dead.clone(),
+            claimed.clone(),
             newer.clone(),
         );
         tasks.push(tokio::spawn(async move {
@@ -542,6 +546,14 @@ async fn next_position(
 /// A disk whose server holds a newer map answers StaleMap: its epoch goes to `newer` and the
 /// position fails at once, not counting the disk dead (the chunk is written again under the new
 /// map when it is not saved).
+///
+/// A substitute is chosen under the chunk's `claimed` lock, with the substitutes the other
+/// positions took left out. The positions run at once and each computes its substitute from the
+/// disks dead when it fails; two that failed in the other order than their numbers each chose the
+/// first free disk of their own order and, when that was the same disk, put two shards of the chunk
+/// on it, of which the commit counts one ("the disk holds another position"): a write that had room
+/// on another disk lost a receipt, and a refused one left a shard the garbage collection had to find.
+#[allow(clippy::too_many_arguments)]
 async fn put_position<T: Shards>(
     t: Arc<T>,
     view: Arc<Placed>,
@@ -549,6 +561,7 @@ async fn put_position<T: Shards>(
     mut req: PutShard,
     payload: Bytes,
     dead: Arc<Mutex<OutSet>>,
+    claimed: Arc<Mutex<BTreeSet<u32>>>,
     newer: Arc<AtomicU64>,
 ) -> PosResult {
     let pos = req.key.pos;
@@ -559,13 +572,14 @@ async fn put_position<T: Shards>(
         let target = if round == 0 && !skipped {
             home
         } else {
-            let out = dead.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            view.check
-                .placer()
-                .substitutes(req.key.pg, &placement, &out)
-                .get(usize::from(pos))
-                .copied()
-                .flatten()
+            choose_substitute(
+                view.check.placer(),
+                req.key.pg,
+                &placement,
+                &dead,
+                &claimed,
+                pos,
+            )
         };
         let Some(disk) = target else {
             why.push("no disk left for the position".to_string());
@@ -613,6 +627,31 @@ async fn put_position<T: Shards>(
         mark_dead(&dead, disk);
     }
     (pos, Err(why.join("; ")))
+}
+
+/// The disk position `pos` goes to now that its own is dead, and the claim of it: the placement's
+/// substitute under the disks dead now AND the disks the other positions claimed, the choice and the
+/// claim under one lock so that two positions that fail at once never choose one disk.
+fn choose_substitute(
+    placer: &Placer,
+    pg: u32,
+    placement: &Placement,
+    dead: &Mutex<OutSet>,
+    claimed: &Mutex<BTreeSet<u32>>,
+    pos: u8,
+) -> Option<u32> {
+    let mut taken = claimed.lock().unwrap_or_else(|p| p.into_inner());
+    let mut out = dead.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    out.disks.extend(taken.iter().copied());
+    let chosen = placer
+        .substitutes(pg, placement, &out)
+        .get(usize::from(pos))
+        .copied()
+        .flatten();
+    if let Some(disk) = chosen {
+        taken.insert(disk);
+    }
+    chosen
 }
 
 /// Whether writers go around `disk` for this chunk: it failed here, or the overlay skips it, its

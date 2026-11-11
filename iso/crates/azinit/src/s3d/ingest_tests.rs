@@ -503,6 +503,83 @@ async fn b3_ts9_a_refused_chunk_s_shards_are_named_by_the_queue_and_dropped_by_t
     }
 }
 
+/// REVIEW28 B3-TS9, the placement under the failure it tests: the positions of a chunk run at once,
+/// and each that finds its home dead computes its substitute from the disks dead when IT failed. Two
+/// that fail in the other order than their numbers each take the first free disk of their own order,
+/// and that can be one disk: b3_ts9_a_refused_chunk_s_shards_... saw two shards of a chunk on one
+/// healthy disk in half of its runs (the commit counts one per disk, so a write that had room lost a
+/// receipt and a refused one left a shard for the collection to find). The scenario here is the
+/// test's, made deterministic: every refusing disk is dead, and the later position of a pair of
+/// positions whose homes refuse fails FIRST. Without the claim the two choose the same disk (the
+/// computation the writer made then, asserted so that the case cannot go vacuous); with it they do not.
+#[tokio::test]
+async fn b3_ts9_two_positions_that_go_around_their_dead_homes_never_choose_one_disk() {
+    let s = stage0();
+    let id = chunk_id(&NONCE, 0, 0);
+    let (pg, placement) = s.view.placement(&id).unwrap();
+    let placer = s.view.check.placer();
+    let refusing: BTreeSet<u32> = (1..=8).collect();
+    let going: Vec<u8> = homes_of(&s, 0)
+        .iter()
+        .enumerate()
+        .filter(|(_, home)| refusing.contains(home))
+        .filter_map(|(pos, _)| u8::try_from(pos).ok())
+        .collect();
+    let home = |pos: u8| placement.disks[usize::from(pos)];
+    // the disks dead when `pos` fails: every refusing disk but the homes of the positions that fail
+    // after it
+    let dead_for = |failed_before: &[u8]| {
+        let mut out = OutSet::default();
+        for d in &refusing {
+            let a_home_still_live = going
+                .iter()
+                .any(|p| home(*p) == *d && !failed_before.contains(p));
+            if !a_home_still_live {
+                out.disks.insert(*d);
+            }
+        }
+        out
+    };
+    let old = |pos: u8, failed_before: &[u8]| -> Option<u32> {
+        placer
+            .substitutes(pg, &placement, &dead_for(failed_before))
+            .get(usize::from(pos))
+            .copied()
+            .flatten()
+    };
+    // a pair that collides without the claim: `later` (the higher position) fails first
+    let mut pair = None;
+    for (i, &first) in going.iter().enumerate() {
+        for &second in &going[i + 1..] {
+            let (earlier, later) = (first.min(second), first.max(second));
+            let chose_later = old(later, &[later]);
+            let chose_earlier = old(earlier, &[later, earlier]);
+            if chose_later.is_some() && chose_later == chose_earlier {
+                pair = Some((earlier, later));
+            }
+        }
+    }
+    let (earlier, later) = pair.expect(
+        "two positions with refusing homes chose one disk in the old computation: the case this test is about",
+    );
+    // the same two failures with the claim: the first to fail takes the disk, the other finds it gone
+    let dead = Mutex::new(dead_for(&[later]));
+    let claimed = Mutex::new(BTreeSet::new());
+    let first = choose_substitute(placer, pg, &placement, &dead, &claimed, later);
+    *dead.lock().unwrap() = dead_for(&[later, earlier]);
+    let second = choose_substitute(placer, pg, &placement, &dead, &claimed, earlier);
+    assert!(first.is_some(), "the first to fail found a disk");
+    assert_ne!(first, second, "two positions chose disk {first:?}");
+    assert!(
+        claimed
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|d| Some(*d) == first || Some(*d) == second),
+        "only the disks chosen are claimed"
+    );
+}
+
 /// A disk that drains (the disk monitor advised it, or the map says so) still holds its shards
 /// until the PG engine moved them, and readers find them there. A whole-chunk read asks the
 /// positions on other disks first: its fifth, spare read went to the draining disk too and kept
