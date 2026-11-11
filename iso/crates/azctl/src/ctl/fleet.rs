@@ -288,6 +288,77 @@ pub async fn disks_of_other_nodes(
     (others.serials, others.unchecked)
 }
 
+/// What the provisioning script is told about the disks it must not write, decided in ONE place for
+/// the two commands that flash a server (`node provision` and `node replace`, `node move`;
+/// X-DELTA-OPS-CMD-9): the label wall ([`Labelled`], as the command asked for it, lifted for the
+/// server a node of the command sits on, [`Labelled::on`]) and the serial wall (the disks the other
+/// nodes reported, [`disks_of_other_nodes`], and what could not be compared, in words).
+///
+/// [`flash`] takes this and nothing else, and the only way to make one is [`Walls::read`]: a call
+/// site cannot hand the script an empty list of serials, and the label wall is lifted in one place
+/// ([`Labelled::on`]), whatever the call site asked for. The two call sites passed `&foreign` and a
+/// `Labelled` of their own before, and no test ran them past the claim, so `&[]` or `Labelled::Wipe`
+/// in either would have passed every test. What the flags ask for (`asked`) is the one thing a call
+/// site still decides: [`Labelled::of`] and [`Labelled::wiping`] derive it.
+#[derive(Debug)]
+pub struct Walls {
+    /// The label wall the script is run with (already lifted for the server's own node).
+    labelled: Labelled,
+    /// `(node, serial)` of every disk another node reported.
+    foreign: Vec<(String, String)>,
+    /// Why some disks were not compared, in words (the run says it).
+    uncompared: Vec<String>,
+}
+
+impl Walls {
+    /// The walls for the server `claim` was made for, read now (before the reset, with the nodes'
+    /// sealed reports and this computer's inventory key): `intent` names the nodes whose own disks
+    /// may be on the server (the one the command makes and the one it may act on), `asked` is what
+    /// the command's flags ask of the label wall.
+    pub async fn read(
+        ctl: &Ctl,
+        env: &str,
+        claim: &Claimed<Server>,
+        intent: Intent<'_>,
+        asked: Labelled,
+    ) -> Walls {
+        let own: Vec<&str> = std::iter::once(intent.name).chain(intent.allowed).collect();
+        let (foreign, uncompared) = disks_of_other_nodes(ctl, env, claim.get().kind, &own).await;
+        Walls::of(asked, claim, foreign, uncompared)
+    }
+
+    fn of(
+        asked: Labelled,
+        claim: &Claimed<Server>,
+        foreign: Vec<(String, String)>,
+        uncompared: Vec<String>,
+    ) -> Walls {
+        Walls {
+            labelled: asked.on(claim),
+            foreign,
+            uncompared,
+        }
+    }
+
+    /// The label wall the script is run with.
+    #[must_use]
+    pub fn labelled(&self) -> Labelled {
+        self.labelled
+    }
+
+    /// The disks of other nodes the script must not write: `(node, serial)`.
+    #[must_use]
+    pub fn foreign(&self) -> &[(String, String)] {
+        &self.foreign
+    }
+
+    /// What could not be compared, in words: said among the warnings or the steps of the run.
+    #[must_use]
+    pub fn uncompared(&self) -> &[String] {
+        &self.uncompared
+    }
+}
+
 /// A provisioned node's S3 ports and `[tls]` (D13): TLS on 443; with `--plain-http` also plain
 /// HTTP on 9000 until the block's certificate is loaded (the first-boot fallback).
 pub fn provisioned_tls(plain_http: bool) -> (Ports, Tls) {
@@ -783,6 +854,8 @@ pub const PROVISION_SCRIPT: &str = include_str!("../../../../image/provision-res
 /// limine.conf, XFS on the boot disk's data partition and the data disks (kept under
 /// [`Labelled::Keep`] when they already carry `azlin-data*` labels; under [`Labelled::Stop`] the
 /// script stops at such a disk before it writes, unless a node of the command sits on the server).
+/// What it must not write comes as the one [`Walls`] the command read for this server: the label
+/// wall and the disks of the other nodes.
 /// The rescue system fetches nothing. SSH takes only
 /// the `host_keys` the provider named for the rescue system and refuses any other (n10); when it
 /// named none, the first key the rescue system shows holds for the rest of the run ([`rescue_ssh_opts`]),
@@ -801,8 +874,7 @@ pub fn flash(
     toml_path: &Path,
     boot: &BootDisk,
     disks: &[String],
-    labelled: Labelled,
-    foreign: &[(String, String)],
+    walls: &Walls,
     password: &str,
     host_keys: &[String],
     host_key: Option<&str>,
@@ -819,7 +891,13 @@ pub fn flash(
     let quoted: Vec<String> = disks.iter().map(|d| sh_quote(d)).collect();
     let remote = format!(
         "{} bash -s -- /tmp/azlin-image.img.zst /tmp/node.toml {}",
-        script_env(boot, labelled.on(server), foreign, image_sha256, boot_args),
+        script_env(
+            boot,
+            walls.labelled(),
+            walls.foreign(),
+            image_sha256,
+            boot_args
+        ),
         quoted.join(" ")
     );
     if dry_run {
@@ -2054,15 +2132,13 @@ async fn provision_steps(
         toml_path.display()
     );
     operation::checkpoint(op)?;
-    // the other nodes' disks the script must not write, read before the reset: what cannot be
-    // compared is said among the warnings of the run (X-AR4-24)
-    let own: Vec<&str> = std::iter::once(name.as_str())
-        .chain(allowed.as_deref())
-        .collect();
-    let (foreign, uncompared) = disks_of_other_nodes(ctl, env, server.kind, &own).await;
-    for why in uncompared {
+    // what the script must not write, read before the reset (the other nodes' disks, and the label
+    // wall as the flags ask for it): what cannot be compared is said among the warnings of the run
+    // (X-AR4-24, X-DELTA-OPS-CMD-9)
+    let walls = Walls::read(ctl, env, &claim, intent, Labelled::wiping(o.wipe_labelled)).await;
+    for why in walls.uncompared() {
         say!("  {why}");
-        a.warnings.push(why);
+        a.warnings.push(why.clone());
     }
     let rescue = boot_rescue(api, &provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
@@ -2080,8 +2156,7 @@ async fn provision_steps(
         &toml_path,
         &boot,
         &disks,
-        Labelled::wiping(o.wipe_labelled),
-        &foreign,
+        &walls,
         rescue.password.expose(),
         &rescue.host_keys,
         o.host_key.as_deref(),
@@ -4981,16 +5056,16 @@ mod move_tests {
             data: true,
             meta: None,
         };
+        let claim = target::claimed_for_test(Server::dedicated("dc1", "2345003"), "203.0.113.10");
         flash(
-            &target::claimed_for_test(Server::dedicated("dc1", "2345003"), "203.0.113.10"),
+            &claim,
             Path::new("/cache/generic-x86-v1.img.zst"),
             &"ab".repeat(32),
             "",
             Path::new("/cache/node.toml"),
             &boot,
             &["/dev/sdb".to_string()],
-            Labelled::Stop,
-            &[],
+            &Walls::of(Labelled::Stop, &claim, Vec::new(), Vec::new()),
             "",
             &[],
             None,

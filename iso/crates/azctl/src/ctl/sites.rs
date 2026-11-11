@@ -1523,6 +1523,10 @@ async fn move_to_server(
     let labelled = fleet::Labelled::of(o.keep_data, o.wipe_labelled)?;
     // claimed again on what the destructive calls below act on: the plan's read may be minutes
     // old, and the drain has happened since (REVIEW28 C2-4)
+    let intent = Intent {
+        name: &o.node,
+        allowed: Some(&o.node),
+    };
     let claim = fleet::resolve_server(
         api,
         ctl,
@@ -1531,10 +1535,7 @@ async fn move_to_server(
         o.create.as_deref(),
         o.location.as_deref(),
         o.ip.clone(),
-        Intent {
-            name: &o.node,
-            allowed: Some(&o.node),
-        },
+        intent,
     )
     .await
     .map_err(|e| fleet::note_create_unknown(p, e))?;
@@ -1546,13 +1547,13 @@ async fn move_to_server(
             o.new_server
         ));
     }
-    // the other nodes' disks the script must not write, read before the reset; what cannot be
-    // compared is said among what the move did (X-AR4-24)
-    let (foreign, uncompared) =
-        fleet::disks_of_other_nodes(ctl, env, server.kind, &[o.node.as_str()]).await;
-    for why in uncompared {
+    // what the script must not write, read before the reset (the other nodes' disks, and the label
+    // wall as the flags ask for it); what cannot be compared is said among what the move did
+    // (X-AR4-24, X-DELTA-OPS-CMD-9)
+    let walls = fleet::Walls::read(ctl, env, &claim, intent, labelled).await;
+    for why in walls.uncompared() {
         say!("  {why}");
-        p.did(why);
+        p.did(why.clone());
     }
     let rescue = fleet::boot_rescue(api, provider, &claim, o.ssh_key.as_deref()).await?;
     p.did(format!("booted {server} into the rescue system"));
@@ -1604,8 +1605,7 @@ async fn move_to_server(
         &moved_path,
         boot,
         &disks,
-        labelled,
-        &foreign,
+        &walls,
         rescue.password.expose(),
         &rescue.host_keys,
         o.host_key.as_deref(),

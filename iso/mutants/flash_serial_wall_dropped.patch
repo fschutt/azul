@@ -1,0 +1,19 @@
+# mutant: flash_serial_wall_dropped
+# guard: the serials of the other nodes' disks reach the provisioning script (FOREIGN_SERIALS) - the walls
+#   `Walls::read` hands to `flash` carry what disks_of_other_nodes read; with the guard off the serial wall is
+#   silently off for `node provision`, `node replace` and `node move` (X-DELTA-OPS-CMD-9: `&foreign` -> `&[]`)
+# killers:
+#   test azctl::ctl::servers::serials_tests::x_delta_ops_cmd_9_the_walls_read_the_other_nodes_disks_and_lift_the_label_wall_for_the_nodes_own_server
+# apply: git apply iso/mutants/flash_serial_wall_dropped.patch   (from the repository root; undo with git apply -R)
+--- a/iso/crates/azctl/src/ctl/fleet.rs
++++ b/iso/crates/azctl/src/ctl/fleet.rs
+@@ -323,7 +323,8 @@
+         asked: Labelled,
+     ) -> Walls {
+         let own: Vec<&str> = std::iter::once(intent.name).chain(intent.allowed).collect();
+-        let (foreign, uncompared) = disks_of_other_nodes(ctl, env, claim.get().kind, &own).await;
++        let (_, uncompared) = disks_of_other_nodes(ctl, env, claim.get().kind, &own).await;
++        let foreign = Vec::new();
+         Walls::of(asked, claim, foreign, uncompared)
+     }
+ 

@@ -1307,6 +1307,125 @@ fn c2_4_c_claim_server_says_whether_the_server_is_the_allowed_nodes_own() {
     });
 }
 
+/// The provider the fleet's recordings belong to (`with_fleet`'s `dedicated`).
+fn dedicated(cfg: &CtlConfig) -> Configured {
+    providers::configured::pick(
+        cfg,
+        "trial",
+        Some("dedicated"),
+        providers::Capability::Servers,
+    )
+    .unwrap()
+}
+
+/// X-DELTA-OPS-CMD-9: the refusal a run makes at the moment it is about to act, on the data the
+/// destructive call acts on (the question may have waited for hours: a server that became another
+/// node's since the plan must stop the run). The only test of `claim_server` asserted the `Ok` path,
+/// so the three lines of the refusal could be deleted and every test stayed green. Server 2345002
+/// is n2's (203.0.113.11): a run for a new node `n4` that may act on no node is refused, in the
+/// words that name the node and the way to take its server over; n2 itself is let through.
+#[test]
+fn x_delta_ops_cmd_9_claim_server_refuses_another_nodes_server_at_run_time() {
+    with_fleet(|ctl, cfg, api| async move {
+        let provider = dedicated(&cfg);
+        let e = claim_server(
+            &api,
+            &ctl,
+            &provider,
+            "2345002",
+            None,
+            Intent {
+                name: "n4",
+                allowed: None,
+            },
+        )
+        .await
+        .expect_err("n2's server, for a node that may not act on n2");
+        assert_eq!(
+            crate::ctl::out::kind_of(&e),
+            crate::ctl::out::REFUSED,
+            "{e:#}"
+        );
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("is node n2's") && said.contains("node replace n2"),
+            "{said}"
+        );
+        // the node that sits on it may act on it
+        let claim = claim_server(
+            &api,
+            &ctl,
+            &provider,
+            "2345002",
+            None,
+            Intent {
+                name: "n2",
+                allowed: Some("n2"),
+            },
+        )
+        .await
+        .expect("n2 may act on its own server");
+        assert!(claim.own());
+        // and an address that is not the server's is refused too, run time, not only in the plan
+        let e = claim_server(
+            &api,
+            &ctl,
+            &provider,
+            "2345002",
+            Some("203.0.113.99"),
+            Intent {
+                name: "n2",
+                allowed: Some("n2"),
+            },
+        )
+        .await
+        .expect_err("an address that is not the server's");
+        assert_eq!(
+            crate::ctl::out::kind_of(&e),
+            crate::ctl::out::REFUSED,
+            "{e:#}"
+        );
+        assert!(format!("{e:#}").contains("--ip 203.0.113.99"), "{e:#}");
+    });
+}
+
+/// X-DELTA-OPS-CMD-9, the other half: a provider's list that cannot be read at the moment of the
+/// claim is a refusal in words ("no server is reset on a guess"), kind `refused` - not the
+/// "vanished from the list" error the lines after the refusal would give with it deleted, and not
+/// a claim made from the registry alone. The same claim is made with the recordings back.
+#[test]
+fn x_delta_ops_cmd_9_claim_server_refuses_when_the_providers_list_cannot_be_read() {
+    with_fleet(|ctl, cfg, api| async move {
+        let provider = dedicated(&cfg);
+        let intent = Intent {
+            name: "n3",
+            allowed: Some("n3"),
+        };
+        let none = tempfile::tempdir().unwrap();
+        let mut blind = Api::new(cfg.clone(), "trial".into(), false);
+        blind.transport = Transport::Fixtures {
+            dir: none.path().to_path_buf(),
+        };
+        let e = claim_server(&blind, &ctl, &provider, "2345003", None, intent)
+            .await
+            .expect_err("a list with no recording cannot be read");
+        assert_eq!(
+            crate::ctl::out::kind_of(&e),
+            crate::ctl::out::REFUSED,
+            "{e:#}"
+        );
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("server list could not be read")
+                && said.contains("no server is reset on a guess"),
+            "{said}"
+        );
+        claim_server(&api, &ctl, &provider, "2345003", None, intent)
+            .await
+            .expect("the list reads with its recordings");
+    });
+}
+
 // ---- no flag set by hand ------------------------------------------------------------------------
 
 const BY_HAND: &str = ".destructive = ";

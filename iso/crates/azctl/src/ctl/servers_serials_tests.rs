@@ -298,3 +298,113 @@ fn x_ar4_24_only_a_dedicated_server_is_compared_with_the_other_nodes_disks() {
         );
     });
 }
+
+// ---- X-DELTA-OPS-CMD-9: the walls both flashing commands hand to `flash` ---------------------------------
+
+/// `Walls::read` is the function `node provision`, `node replace` and `node move` call before the
+/// reset, and `flash` takes nothing else. Read against the real signed reports it carries the
+/// serials of every node but the ones the command's intent names (a new node: all of them; a
+/// move of n2: n1 and n3), lifts the label wall only for the server a node of the command sits on,
+/// keeps `--keep-data`, and compares nothing for a virtual server. The two call sites passed
+/// `&foreign` to `flash` themselves; `&[]` in either, and `Labelled::Wipe` for any server, passed
+/// every test, because no test ran past the claim.
+#[test]
+fn x_delta_ops_cmd_9_the_walls_read_the_other_nodes_disks_and_lift_the_label_wall_for_the_nodes_own_server(
+) {
+    use super::super::fleet::{Labelled, Server, Walls};
+    use super::super::target::{self, Intent};
+    with_nodes(true, |ctl, nodes, key| async move {
+        report(&ctl, &nodes[0], &["WD-WCC4N0000001"], &key).await;
+        report(&ctl, &nodes[1], &["WD-WCC4N0000002"], &key).await;
+        report(&ctl, &nodes[2], &["WD-WCC4N0000003"], &key).await;
+        let pairs = |walls: &Walls| {
+            let mut got: Vec<String> = walls
+                .foreign()
+                .iter()
+                .map(|(n, s)| format!("{n} {s}"))
+                .collect();
+            got.sort();
+            got
+        };
+        // a new node on a free server: the disks of all three nodes are other nodes' disks
+        let free = target::claimed_for_test(Server::dedicated("dc1", "2345004"), "203.0.113.13");
+        let new_node = Intent {
+            name: "n4",
+            allowed: None,
+        };
+        let walls = Walls::read(&ctl, "trial", &free, new_node, Labelled::Stop).await;
+        assert_eq!(
+            pairs(&walls),
+            [
+                "n1 wd-wcc4n0000001",
+                "n2 wd-wcc4n0000002",
+                "n3 wd-wcc4n0000003"
+            ]
+        );
+        assert_eq!(
+            walls.labelled(),
+            Labelled::Stop,
+            "a free server keeps its wall"
+        );
+        assert!(walls.uncompared().is_empty(), "{:?}", walls.uncompared());
+        // a move of n2 onto its own server: n2's disks are its own, the label wall is lifted
+        let own = target::claimed_own_for_test(Server::dedicated("dc1", "2345002"), "203.0.113.11");
+        let moving = Intent {
+            name: "n2",
+            allowed: Some("n2"),
+        };
+        let walls = Walls::read(&ctl, "trial", &own, moving, Labelled::Stop).await;
+        assert_eq!(pairs(&walls), ["n1 wd-wcc4n0000001", "n3 wd-wcc4n0000003"]);
+        assert_eq!(walls.labelled(), Labelled::Wipe, "the node's own server");
+        // `--keep-data` stays: the node's volumes are on those disks
+        let walls = Walls::read(&ctl, "trial", &own, moving, Labelled::Keep).await;
+        assert_eq!(walls.labelled(), Labelled::Keep);
+        assert_eq!(
+            pairs(&walls).len(),
+            2,
+            "the serial wall does not follow the label wall"
+        );
+        // a replace of n3 by a new server `n3r`: n3 may sit on it, n3r is the new node
+        let replace = Intent {
+            name: "n3r",
+            allowed: Some("n3"),
+        };
+        let walls = Walls::read(&ctl, "trial", &free, replace, Labelled::Stop).await;
+        assert_eq!(pairs(&walls), ["n1 wd-wcc4n0000001", "n2 wd-wcc4n0000002"]);
+        // a virtual server: its disks' serials are the hypervisor's, nothing is compared or said
+        let vm = target::claimed_for_test(Server::vm("dc1", "vm-1"), "203.0.113.14");
+        let walls = Walls::read(&ctl, "trial", &vm, new_node, Labelled::Stop).await;
+        assert!(walls.foreign().is_empty() && walls.uncompared().is_empty());
+    });
+}
+
+/// What the comparison could not do is in the walls the run reads, not lost: without this computer's
+/// inventory key nothing is compared, the walls say so, and the run says it (an empty list that
+/// reads as "no node has these disks" is the failure this guards).
+#[test]
+fn x_delta_ops_cmd_9_the_walls_say_when_the_disks_could_not_be_compared() {
+    use super::super::fleet::{Labelled, Server, Walls};
+    use super::super::target::{self, Intent};
+    with_nodes(false, |ctl, nodes, key| async move {
+        report(&ctl, &nodes[1], &["WD-WCC4N0000002"], &key).await;
+        let free = target::claimed_for_test(Server::dedicated("dc1", "2345004"), "203.0.113.13");
+        let walls = Walls::read(
+            &ctl,
+            "trial",
+            &free,
+            Intent {
+                name: "n4",
+                allowed: None,
+            },
+            Labelled::Stop,
+        )
+        .await;
+        assert!(walls.foreign().is_empty());
+        assert_eq!(walls.uncompared().len(), 1, "{:?}", walls.uncompared());
+        assert!(
+            walls.uncompared()[0].contains("no inventory key"),
+            "{:?}",
+            walls.uncompared()
+        );
+    });
+}

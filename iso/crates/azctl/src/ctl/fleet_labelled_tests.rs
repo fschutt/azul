@@ -20,6 +20,15 @@ fn boot() -> BootDisk {
 
 /// What a dry run of [`flash`] says it would run on the rescue system, for `claim` and `labelled`.
 fn dry_run(claim: &Claimed<Server>, labelled: Labelled) -> String {
+    dry_run_with(claim, labelled, Vec::new())
+}
+
+/// The same, with the disks of other nodes (`(node, serial)`) the walls carry.
+fn dry_run_with(
+    claim: &Claimed<Server>,
+    labelled: Labelled,
+    foreign: Vec<(String, String)>,
+) -> String {
     let out = super::super::test_io::Captured::default();
     let io = crate::Io::new(out.clone(), out.clone());
     let (_run, _entered) = crate::ctx::begin(io);
@@ -31,8 +40,7 @@ fn dry_run(claim: &Claimed<Server>, labelled: Labelled) -> String {
         Path::new("/cache/node.toml"),
         &boot(),
         &["/dev/sdb".to_string()],
-        labelled,
-        &[],
+        &Walls::of(labelled, claim, foreign, Vec::new()),
         "",
         &[],
         None,
@@ -122,4 +130,79 @@ fn c2_4_c_a_plan_that_does_not_say_whether_labelled_disks_are_wiped_is_an_error_
     assert!(!plan_wipes_labelled(&plan).unwrap());
     plan.details = json!({"server": {"wipe_labelled": "yes"}});
     assert!(plan_wipes_labelled(&plan).is_err(), "a word is no bool");
+}
+
+// ---- X-DELTA-OPS-CMD-9: the walls are one value, built in one place -----------------------------
+
+/// The label wall the script is run with is what the flags asked for, lifted only for the server a
+/// node of the command sits on. `Labelled::Wipe` written into the walls (the label wall off for
+/// every server) passed every test: the two call sites passed a `Labelled` of their own to `flash`
+/// and no test ran them past the claim. Now `flash` takes the walls and the walls are made here.
+#[test]
+fn x_delta_ops_cmd_9_the_walls_carry_the_label_wall_the_flags_ask_for() {
+    for (asked, on_free, on_own) in [
+        (Labelled::Stop, Labelled::Stop, Labelled::Wipe),
+        (Labelled::Keep, Labelled::Keep, Labelled::Keep),
+        (Labelled::Wipe, Labelled::Wipe, Labelled::Wipe),
+    ] {
+        assert_eq!(
+            Walls::of(asked, &free(), Vec::new(), Vec::new()).labelled(),
+            on_free,
+            "{asked:?} on a server nobody sits on"
+        );
+        assert_eq!(
+            Walls::of(asked, &own(), Vec::new(), Vec::new()).labelled(),
+            on_own,
+            "{asked:?} on a node's own server"
+        );
+    }
+    // and through `flash`: a free server under `Stop` is not told to wipe what carries a label
+    let said = dry_run(&free(), Labelled::Stop);
+    assert!(
+        !said.contains("WIPE_LABELLED") && said.contains("KEEP_DATA=0"),
+        "{said}"
+    );
+}
+
+/// The serial wall reaches the script through `flash`, the one function that runs it: the serials
+/// the walls carry are spelt into `FOREIGN_SERIALS` as `node|serial` pairs, a server that no other
+/// node reported a disk for gets none, and the serial wall does not depend on the label wall (a
+/// node's own server, whose label wall is lifted, still must not write another node's disk). An
+/// `&[]` in place of the walls' serials passed every test.
+#[test]
+fn x_delta_ops_cmd_9_flash_hands_the_script_the_serials_of_the_other_nodes_disks() {
+    let said = dry_run(&free(), Labelled::Stop);
+    assert!(
+        !said.contains("FOREIGN_SERIALS"),
+        "no other node reported a disk: {said}"
+    );
+    let others = vec![
+        ("n1".to_string(), "wd-wcc4n0000001".to_string()),
+        ("n2".to_string(), "wd-wcc4n0000002".to_string()),
+    ];
+    let said = dry_run_with(&free(), Labelled::Stop, others.clone());
+    assert!(
+        said.contains("FOREIGN_SERIALS='n1|wd-wcc4n0000001 n2|wd-wcc4n0000002'"),
+        "{said}"
+    );
+    let said = dry_run_with(&own(), Labelled::Stop, others);
+    assert!(
+        said.contains("FOREIGN_SERIALS='n1|wd-wcc4n0000001 n2|wd-wcc4n0000002'")
+            && said.contains("WIPE_LABELLED=1"),
+        "a node's own server: the label wall is lifted, the serial wall is not: {said}"
+    );
+}
+
+/// What could not be compared is kept with the walls, in the words the comparison gave, for the run
+/// to say (the plan says [`DISKS_COMPARED`], the run says what it could not do).
+#[test]
+fn x_delta_ops_cmd_9_the_walls_keep_what_could_not_be_compared() {
+    let walls = Walls::of(
+        Labelled::Stop,
+        &free(),
+        Vec::new(),
+        vec!["this computer holds no inventory key".to_string()],
+    );
+    assert_eq!(walls.uncompared(), ["this computer holds no inventory key"]);
+    assert!(walls.foreign().is_empty());
 }

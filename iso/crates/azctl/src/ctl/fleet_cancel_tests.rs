@@ -57,16 +57,16 @@ fn rf31_a_cancelled_run_waits_for_no_port_and_opens_no_connection() {
 fn rf31_flash_of_a_cancelled_run_starts_nothing() {
     let (_run, _entered) = cancelled_run();
     let began = std::time::Instant::now();
+    let claim = target::claimed_for_test(Server::dedicated("dc1", "2345004"), "203.0.113.13");
     let e = flash(
-        &target::claimed_for_test(Server::dedicated("dc1", "2345004"), "203.0.113.13"),
+        &claim,
         Path::new("/cache/generic-x86-v1.img.zst"),
         &"ab".repeat(32),
         "",
         Path::new("/cache/node.toml"),
         &rescue_boot(),
         &["/dev/sdb".to_string()],
-        Labelled::Stop,
-        &[],
+        &Walls::of(Labelled::Stop, &claim, Vec::new(), Vec::new()),
         "",
         &[],
         None,

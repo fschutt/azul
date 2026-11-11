@@ -1,0 +1,23 @@
+# mutant: claim_server_refusal_deleted
+# guard: the run-time refusal of `claim_server` (the question may have waited for hours: a server that became
+#   another node's, or a provider list that stopped reading, between the plan and the run); with the guard off
+#   a server another node sits on is claimed (X-DELTA-OPS-CMD-9: the three lines of the refusal deleted)
+# killers:
+#   test azctl::ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_another_nodes_server_at_run_time
+#   test azctl::ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_when_the_providers_list_cannot_be_read
+# apply: git apply iso/mutants/claim_server_refusal_deleted.patch   (from the repository root; undo with git apply -R)
+--- a/iso/crates/azctl/src/ctl/target.rs
++++ b/iso/crates/azctl/src/ctl/target.rs
+@@ -398,12 +398,6 @@
+         ip_arg,
+         intent,
+     );
+-    if !check.refuses.is_empty() {
+-        return Err(out::err(
+-            out::REFUSED,
+-            format!("{}: {}", check.words, check.refuses.join("; ")),
+-        ));
+-    }
+     let row = listed
+         .ok()
+         .and_then(|rows| rows.into_iter().find(|s| s.id == server))
