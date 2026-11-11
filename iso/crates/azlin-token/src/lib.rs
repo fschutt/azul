@@ -1306,6 +1306,10 @@ impl<H: HttpPost> Service<H> {
         for what in tax::tick(&self.db, now).await {
             fail(what);
         }
+        // the money states that raise no page of their own (MONEY2-5)
+        for what in payments::money_problems(self, azlin_proto::units::UnixSecs::new(now)).await {
+            fail(what);
+        }
         payments::purge_handoffs(self, now).await;
         blind::purge_issues(self, now).await;
         pool::ensure_pools(self, now).await;

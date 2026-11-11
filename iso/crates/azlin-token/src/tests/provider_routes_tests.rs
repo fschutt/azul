@@ -5978,3 +5978,224 @@ fn x_delta_money2_9_a_failed_refund_and_a_won_dispute_restore_the_checkout() {
         "no correction"
     );
 }
+
+// ---- MONEY2-5: money states that raised no page, and the reconcile that expired before it read ------
+
+/// A signed Stripe event `id` of `kind` about `object`, created at `created` (its own time, which
+/// the replay window judges; the signature's time stays [`T0`]).
+fn stripe_event_created(id: &str, kind: &str, object: Value, created: i64) -> Request {
+    let body = serde_json::to_vec(&json!({"id": id, "object": "event", "created": created,
+                                          "type": kind, "data": {"object": object}}))
+    .unwrap();
+    Request {
+        headers: vec![(
+            "Stripe-Signature".into(),
+            stripe::sign("whsec_routes", T0, &body),
+        )],
+        body,
+        ..post("/v1/webhook/stripe", "")
+    }
+}
+
+/// MONEY2-5 (the old code: the reconcile EXPIRED every pending checkout older than eight days before
+/// it read a single session): the webhook endpoint failed for eight days, a payment made on day one
+/// never arrived as an event, and the checkout was expired unread - money taken, nothing booked,
+/// nobody told. The reconcile reads the sessions of the checkouts it is about to expire first: a
+/// paid one is approved (the drive handed out, the sale booked), an unpaid one expires after its
+/// read; a read that fails leaves the checkout pending (the provider may hold a payment for it) and
+/// says so, and one unreadable for twice its days is expired, said once.
+#[test]
+fn x_delta_money2_5_the_reconcile_reads_a_session_before_it_expires_its_checkout() {
+    let session = |status: &str, paid: &str| {
+        json!({"id": "cs_a", "object": "checkout.session", "status": status,
+               "payment_status": paid, "client_reference_id": REF, "amount_total": 5999,
+               "currency": "eur", "payment_intent": "pi_w1"})
+    };
+    let world = |age_days: i64| {
+        let (_, db) = sqlite_server();
+        let secret = checkout_at(&db, "stripe", "card", "pending", false);
+        db.exec(&format!(
+            "update checkouts set provider_session = 'cs_a', created_at = {} where id = 'ck_routes'",
+            T0 - age_days * 86_400
+        ));
+        pool_slot(&db);
+        (db, secret)
+    };
+    // paid on day one, read on day nine: approved, not expired
+    let (db, secret) = world(9);
+    let svc = sqlite_server_on(
+        &db,
+        vec![("checkout/sessions/cs_a", 200, session("complete", "paid"))],
+    );
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "a paid checkout older than eight days was expired unread"
+    );
+    assert_eq!(
+        handed_out(&db, &secret)["drive"]["id"],
+        "d_x",
+        "the drive is handed out"
+    );
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "one sale"
+    );
+    // unpaid: expired after its read
+    let (db, _) = world(9);
+    let svc = sqlite_server_on(
+        &db,
+        vec![("checkout/sessions/cs_a", 200, session("open", "unpaid"))],
+    );
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("expired"),
+        "the unpaid one ends after its read"
+    );
+    // not old enough: read, still pending
+    let (db, _) = world(2);
+    let svc = sqlite_server_on(
+        &db,
+        vec![("checkout/sessions/cs_a", 200, session("open", "unpaid"))],
+    );
+    ready(crate::providers::routes::reconcile(&svc, T0));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "within its days"
+    );
+    // the provider does not answer: unread, not expired - and said
+    let (db, _) = world(9);
+    let svc = sqlite_server_on(&db, vec![("checkout/sessions/cs_a", 503, json!({}))]);
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "unread: the provider may hold a payment"
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("reconcile: stripe")),
+        "{problems:?}"
+    );
+    // unreadable for twice its days: over, said once
+    let (db, _) = world(17);
+    let svc = sqlite_server_on(&db, vec![("checkout/sessions/cs_a", 503, json!({}))]);
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert_eq!(status_of(&db).as_deref(), Some("expired"));
+    assert!(
+        problems.iter().any(|p| p.contains("expired unread")),
+        "{problems:?}"
+    );
+}
+
+/// MONEY2-5, the pages: a stale event (older than the replay window: the provider never retries
+/// it and nothing recorded it), a short payment (the payer was charged less than asked and the
+/// checkout stays pending) and a paid drive nobody claimed reach the tick's events - once each,
+/// the first two when they happened, the third at the day's look. Entered through the webhook route
+/// and the tick.
+#[test]
+fn x_delta_money2_5_a_stale_event_a_short_payment_and_an_unclaimed_drive_reach_the_tick_s_events() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    // an event the replay window refuses: counted, answered 200, and said at once
+    let old = stripe_event_created(
+        "evt_old",
+        "checkout.session.completed",
+        completed(),
+        T0 - 8 * 86_400,
+    );
+    let r = ready(svc.handle(old, T0));
+    assert_eq!(body_of(&r)["stale"], 1, "{}", body_of(&r));
+    let said = |needle: &str| {
+        db.count(&format!(
+            "from node_events where node_id = 0 and level = 'error' and kind = 'token_tick' and message like '%{needle}%'"
+        ))
+    };
+    assert_eq!(
+        said("older than the replay window"),
+        1,
+        "a refused stale event was never said"
+    );
+    // a session paid with a tenth of the price: the shortfall is on record, nothing approved
+    let mut short = completed();
+    short["amount_total"] = json!(599);
+    let r = ready(svc.handle(
+        stripe_event("evt_short", "checkout.session.completed", short),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "setup: nothing approved"
+    );
+    // a paid drive handed out 40 days ago that nobody claimed: still `pool`, out of its slot
+    crate::sqlite_db::seed_drive(&db, "pool", T0 + 30 * 86_400, T0 - 40 * 86_400);
+    // the tick at the first minutes of a UTC day: the daily look runs
+    let midnight = (T0.div_euclid(86_400) + 1) * 86_400 + 60;
+    ready(svc.tick(midnight, &crate::SchedulerToken::scheduler()));
+    assert_eq!(
+        said("older than the replay window"),
+        1,
+        "the stale event was never said"
+    );
+    assert_eq!(
+        said("arrived for less than a checkout asks"),
+        1,
+        "the short payment was never said"
+    );
+    assert_eq!(
+        said("nobody claimed them"),
+        1,
+        "the unclaimed drive was never said"
+    );
+    // once: the next tick (outside the daily look) says none of them again
+    ready(svc.tick(midnight + 600, &crate::SchedulerToken::scheduler()));
+    assert_eq!(said("older than the replay window"), 1);
+    assert_eq!(said("arrived for less than a checkout asks"), 1);
+    assert_eq!(said("nobody claimed them"), 1);
+}
+
+/// MONEY2-3, the follow-up of the approval posting its own sale: the tick and an approval may post
+/// at the same moment, and the loser meets the row the other booked (UNIQUE: the `seq`, the event).
+/// That is not a stopped journal - the sale is booked, once - so it is no problem for the watcher; a
+/// posting that fails for another reason still is one. Before, every failed posting of the tick
+/// said "the tax journal could not post", so each such race was a false page.
+#[test]
+fn x_delta_money2_3_a_tick_that_meets_the_sale_another_run_booked_is_no_stopped_journal() {
+    let run = |other_run_first: bool| {
+        let (svc, db) = sqlite_server();
+        checkout_row(&db, "approved", false);
+        db.exec(&format!(
+            "insert into payment_events(id, at, checkout_id, kind, amount_cents, vat_country) values(1, {}, 'ck_routes', 'paid', 5999, 'DE')",
+            azlin_proto::time::day_start(T0)
+        ));
+        if other_run_first {
+            // the approval's posting commits between the tick's read and its insert
+            db.interleave(
+                "insert into tax_journal(",
+                "insert into tax_journal(seq, day, kind, checkout_id, event_id, country, scheme, rate_permille, gross_cents, net_cents, vat_cents, month, quarter, evidence, rule, conflict, service, prev_hash, hash, booked_day) values(1, 20000, 'sale', 'ck_routes', 1, 'DE', 'domestic', 190, 5999, 5041, 958, '2026-10', '2026-Q4', 'DE,-,-', 'declared_only', 0, 'x', 'genesis', 'other-run', 20000)",
+            );
+        } else {
+            db.fail_once("insert into tax_journal");
+        }
+        let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+        db.assert_spent();
+        problems
+    };
+    let met = run(true);
+    assert!(
+        !met.iter().any(|p| p.contains("could not post")),
+        "a race with the approval's posting paged: {met:?}"
+    );
+    let failed = run(false);
+    assert!(
+        failed.iter().any(|p| p.contains("could not post")),
+        "a posting that failed for another reason must still page: {failed:?}"
+    );
+}

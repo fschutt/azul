@@ -494,6 +494,22 @@ const UNBOOKED_SALE_SQL: &str = "select 1 as w from payment_events p \
     where p.checkout_id = ? and p.kind = 'paid' \
     and not exists (select 1 from tax_journal tj where tj.event_id = p.id) limit 1";
 
+/// How many payments in another currency have waited more than [`WAIT_DAYS`] for their euros.
+async fn stuck_sales<H: HttpPost>(
+    db: &Client<H>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Result<i64, HranaError> {
+    let rows = db
+        .query(STUCK_SQL, args![now.get() - WAIT_DAYS.secs().to_i64()])
+        .await?;
+    let Some(row) = rows.first() else {
+        return Err(HranaError::Protocol(
+            "the count of waiting sales answered no row".into(),
+        ));
+    };
+    Ok(row.i64("n"))
+}
+
 /// `insert into tax_journal(...)` with [`JOURNAL_COLUMNS`].
 fn insert_sql() -> String {
     let marks = ["?"; JOURNAL_COLUMNS.len()].join(", ");
@@ -532,10 +548,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     if let Some(first) = stranded.first().and_then(|r| r.opt_i64("n")) {
         after = after.min(first.saturating_sub(1));
     }
-    let stuck = db
-        .query(STUCK_SQL, args![now - WAIT_DAYS.secs().to_i64()])
-        .await?;
-    let stuck = stuck.first().map_or(0, |r| r.i64("n"));
+    let stuck = stuck_sales(db, azlin_proto::units::UnixSecs::new(now)).await?;
     if stuck > 0 {
         log_err(&format!(
             "tax journal: {stuck} payment(s) in another currency have waited more than {WAIT_DAYS} days for the euros their provider settled them for; the books book them only then", WAIT_DAYS = WAIT_DAYS.get()
@@ -744,7 +757,12 @@ pub async fn tick<H: HttpPost>(db: &Client<H>, now: i64) -> Vec<String> {
     let mut problems = Vec::new();
     if let Err(e) = post(db, now).await {
         log_err(&format!("tax journal: {e}"));
-        problems.push("the tax journal could not post".to_string());
+        // an approval posts its own sale ([`post_booked`]): a run that met its row or its `seq`
+        // is not a stopped journal - the other run booked it, and this tick's next look finds
+        // nothing behind
+        if e.kind() != Some(azlin_proto::hrana::StmtKind::Unique) {
+            problems.push("the tax journal could not post".to_string());
+        }
     }
     match unbooked_old(db, now).await {
         Ok(0) => {}
@@ -752,6 +770,16 @@ pub async fn tick<H: HttpPost>(db: &Client<H>, now: i64) -> Vec<String> {
             "{n} payment event(s) are older than two days and not in the tax journal"
         )),
         Err(e) => log_err(&format!("tax journal: unbooked events not counted: {e}")),
+    }
+    // a sale in another currency whose euros never came is booked by nobody and `unbooked_old`
+    // excludes it by design: it reaches the watcher here, not only the log (MONEY2-5)
+    match stuck_sales(db, azlin_proto::units::UnixSecs::new(now)).await {
+        Ok(0) => {}
+        Ok(n) => problems.push(format!(
+            "{n} payment(s) in another currency have waited more than {} days for the euros their provider settled them for: the books book them only then (`azctl payments unsettled`)",
+            WAIT_DAYS.get()
+        )),
+        Err(e) => log_err(&format!("tax journal: waiting sales not counted: {e}")),
     }
     problems
 }

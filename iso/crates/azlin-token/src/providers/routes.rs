@@ -1038,6 +1038,15 @@ pub async fn webhook<H: HttpPost>(
         log_err(&format!(
             "{provider}: {stale} event(s) outside the replay window were refused"
         ));
+        // the provider answers 200 and never retries one, and nothing recorded it: a payment, a
+        // refund or a dispute may be missing from the books with no sign. The watcher counts the
+        // token server's error events of the last hour, so it is said here, once per delivery
+        // (MONEY2-5)
+        let what = format!(
+            "{stale} {provider} webhook event(s) were older than the replay window and refused: the provider does not retry them, so a payment, a refund or a dispute may be missing from the books - read the provider's dashboard"
+        );
+        svc.record(&[crate::Problem::new(crate::EVENT_TICK, what)], now)
+            .await;
     }
     Ok(Response::json(
         200,
@@ -1558,6 +1567,10 @@ pub(crate) async fn apply<H: HttpPost>(
     }
 }
 
+/// How the reason of a short payment starts ([`short_payment`]'s words): the one literal the
+/// tick's page ([`payments::money_problems`]) finds its `declined` rows by (MONEY2-5).
+pub const SHORT_PAYMENT: &str = "the provider charged ";
+
 /// Why the money `o` says the provider took does not pay `c`, if it does not: another currency
 /// than the checkout's, or fewer minor units than it asks. A payment that approves or credits
 /// something is compared - a prepaid checkout's approval (its whole amount) and every paid month
@@ -1577,14 +1590,14 @@ pub(crate) fn short_payment(c: &Stored, o: &Outcome, debit: bool) -> Option<Stri
     if let Some(currency) = o.currency.as_deref() {
         if !currency.eq_ignore_ascii_case(&c.currency) {
             return Some(format!(
-                "the provider charged {currency}, the checkout is in {}",
+                "{SHORT_PAYMENT}{currency}, the checkout is in {}",
                 c.currency
             ));
         }
     }
     match o.amount_cents {
         Some(paid) if paid < c.amount_cents => Some(format!(
-            "the provider charged {paid}, the checkout asks {} (minor units of {})",
+            "{SHORT_PAYMENT}{paid}, the checkout asks {} (minor units of {})",
             c.amount_cents, c.currency
         )),
         _ => None,
@@ -2099,6 +2112,28 @@ async fn sweep_replaced<H: HttpPost>(
     c
 }
 
+/// Ends the pending checkout `id` past its days (`created_at` before `old`) once its provider's
+/// session was read (MONEY2-5): whatever the read said - unpaid, open, a payment that is approved
+/// or booked as late money by now - the checkout is over unless the read made it something else;
+/// the statement changes only a checkout that is still pending. A checkout still within its days
+/// is left alone.
+async fn expire_read<H: HttpPost>(
+    svc: &Service<H>,
+    id: &str,
+    created_at: Option<azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>>,
+    old: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    problems: &mut Vec<String>,
+) {
+    // a row that names no day is never expired here
+    if !created_at.is_some_and(|t| t < old) {
+        return;
+    }
+    let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
+    if let Err(e) = svc.db.execute(sql, args![id]).await {
+        problems.push(format!("reconcile: {e}"));
+    }
+}
+
 /// The hourly reconcile from the tick: pending provider checkouts are read back from their
 /// provider (a webhook may have been lost), and the ones past [`PENDING_DAYS`] are expired.
 /// Problems are returned for the tick's events.
@@ -2115,7 +2150,13 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         st.last_reconcile = now;
     }
     let old = azlin_proto::time::day_start(now) - PENDING_DAYS.secs().to_i64();
-    let expire = "update checkouts set status = 'expired' where status = 'pending' and provider is not null and created_at < ?";
+    let old_at = azlin_proto::units::UnixSecs::new(old);
+    // a pending checkout with no session at its provider can never be paid: it ends at its days.
+    // One WITH a session is read back FIRST, below - a payment made on day 1 whose webhook never
+    // arrived (a bad deploy, a rotated secret nobody noticed) is approved or booked as late money,
+    // never expired unread (MONEY2-5: the blanket expiry came before the read) - and ends after
+    // its read
+    let expire = "update checkouts set status = 'expired' where status = 'pending' and provider is not null and provider_session is null and created_at < ?";
     if let Err(e) = svc.db.execute(expire, args![old]).await {
         problems.push(format!("reconcile: {e}"));
         return problems;
@@ -2133,8 +2174,20 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
     let Some(http) = svc.provider_http.as_deref() else {
         return problems;
     };
-    let pending: Vec<Stored> = rows.iter().map(|r| Stored::of(&r)).collect();
-    for c in pending {
+    let pending: Vec<(
+        Stored,
+        Option<azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>>,
+    )> = rows
+        .iter()
+        .map(|r| {
+            (
+                Stored::of(&r),
+                r.opt_i64("created_at")
+                    .map(azlin_proto::units::UnixSecs::new),
+            )
+        })
+        .collect();
+    for (c, created_at) in pending {
         let (Some(provider), Some(_)) = (&c.provider, &c.provider_session) else {
             continue;
         };
@@ -2142,6 +2195,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         let Some(p) = svc.providers.get(&provider) else {
             continue;
         };
+        let id = c.id.clone();
         // a session a surface switch replaced and could not end is ended here (REVIEW28 T1-1 step
         // 7; MONEY-APPS-6), and the read below is of the session the checkout is on after that
         let c = sweep_replaced(svc, p, http, c, now, &mut problems).await;
@@ -2153,10 +2207,21 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
             Err(e) => {
                 // the code only: a checkout id next to a time would date its payment
                 problems.push(format!("reconcile: {provider}: {e}"));
+                // unread, a pending checkout is not expired: the provider may hold a payment for
+                // it. One that stayed unreadable for twice its days is over anyway - no session
+                // lasts so long - and says so once
+                if created_at.is_some_and(|t| t.get() < old - PENDING_DAYS.secs().to_i64()) {
+                    problems.push(format!(
+                        "reconcile: {provider}: a checkout older than {} days was expired unread",
+                        2 * PENDING_DAYS.get()
+                    ));
+                    expire_read(svc, &id, created_at, old_at, &mut problems).await;
+                }
                 continue;
             }
         };
         let Some(mut o) = p.adapter.map(&ev) else {
+            expire_read(svc, &id, created_at, old_at, &mut problems).await;
             continue;
         };
         // a read names its session: the checkout it was made for
@@ -2167,14 +2232,20 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         let key = format!("{provider}:{}", o.event_id);
         match payments::webhook_seen(&svc.db, &key).await {
             Ok(false) => {}
-            Ok(true) => continue,
+            Ok(true) => {
+                expire_read(svc, &id, created_at, old_at, &mut problems).await;
+                continue;
+            }
             Err(e) => {
                 problems.push(format!("reconcile: {}", crate::error_code(&e)));
                 continue;
             }
         }
         match apply(svc, p, &o, now, &payments::webhook_note(&key, now)).await {
-            Ok(_) => payments::webhook_applied(&svc.db, &key, now).await,
+            Ok(_) => {
+                payments::webhook_applied(&svc.db, &key, now).await;
+                expire_read(svc, &id, created_at, old_at, &mut problems).await;
+            }
             Err(e) => problems.push(format!("reconcile: {provider}: {}", crate::error_code(&e))),
         }
     }

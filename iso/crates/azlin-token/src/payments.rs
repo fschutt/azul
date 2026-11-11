@@ -1501,6 +1501,82 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     applied
 }
 
+/// What a short payment's `declined` row carries in its `action` once the tick has paged it
+/// ([`money_problems`]).
+const SHORT_PAYMENT_PAGED: &str = "paged: a short payment";
+
+/// A handed-out pool drive nobody claimed is looked at this many days after it left the pool
+/// (the review of MONEY2-5; a pool drive is at most [`pool::POOL_MAX_AGE_DAYS`] old when taken).
+pub const UNCLAIMED_AFTER_DAYS: Days = Days::new(20);
+
+/// The tick's daily look is the one that runs in the first seconds of a UTC day (the cron ticks
+/// every five minutes, so one run in 288).
+const DAILY_LOOK_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
+
+/// The money states that raise no page of their own, for the tick's events (MONEY2-5): one problem
+/// per class with its count. The watcher counts the token server's error events of the last hour,
+/// so each is said once when it happens and not every tick. (A webhook event the replay window
+/// refused is said by the webhook route itself, the moment it is refused: it has no state to
+/// look at later.)
+/// - payments that arrived for less than a checkout asks or in another currency
+///   ([`crate::providers::routes::SHORT_PAYMENT`]): the `declined` rows not paged yet, marked;
+/// - paid drives nobody picked up: pool drives handed out and still `pool` after
+///   [`UNCLAIMED_AFTER_DAYS`] (a pool drive is retired after [`pool::POOL_MAX_AGE_DAYS`] unused, so
+///   an older one left its slot), looked at once a day until a cash buyer's hand-over is purged
+///   ([`CASH_HANDOFF_KEPT_DAYS`]). The count needs no link to the payer (D37).
+/// A foreign sale that waits for its euros is [`crate::tax::tick`]'s. A database behind the code is
+/// the schema check's to say.
+pub async fn money_problems<H: HttpPost>(
+    svc: &Service<H>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Vec<String> {
+    let db = &svc.db;
+    let mut found = Vec::new();
+    let looks = [short_payments(db).await, unclaimed_drives(db, now).await];
+    for look in looks {
+        match look {
+            Ok(Some(what)) => found.push(what),
+            Ok(None) => {}
+            Err(e) if e.is_schema_gap() => {}
+            Err(e) => found.push(format!("money pages: {e}")),
+        }
+    }
+    found
+}
+
+async fn short_payments<H: HttpPost>(db: &Client<H>) -> Result<Option<String>, HranaError> {
+    let sql = "update payment_events set action = ? where kind = 'declined' and (action is null or action = '') and reason like ?";
+    let like = format!("{}%", crate::providers::routes::SHORT_PAYMENT);
+    let n = db.execute(sql, args![SHORT_PAYMENT_PAGED, like]).await?;
+    Ok((n > 0).then(|| {
+        format!("{n} payment(s) arrived for less than a checkout asks, or in another currency: the payer was charged and the checkout stays pending - `azctl payments list --all --kind declined` names them, the provider's dashboard refunds them")
+    }))
+}
+
+async fn unclaimed_drives<H: HttpPost>(
+    db: &Client<H>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Result<Option<String>, HranaError> {
+    let now = now.get();
+    if now.rem_euclid(86_400) >= DAILY_LOOK_SECS.to_i64() {
+        return Ok(None);
+    }
+    let left = pool::POOL_MAX_AGE_DAYS.secs().to_i64();
+    let newest = now - (left + UNCLAIMED_AFTER_DAYS.secs().to_i64());
+    let oldest = now - (left + CASH_HANDOFF_KEPT_DAYS.secs().to_i64());
+    let sql = "select count(*) as n from drives where status = 'pool' and deleted_at is null and created_at < ? and created_at >= ?";
+    let rows = db.query(sql, args![newest, oldest]).await?;
+    let Some(row) = rows.first() else {
+        return Err(HranaError::Protocol(
+            "the count of unclaimed drives answered no row".into(),
+        ));
+    };
+    let n = row.i64("n");
+    Ok((n > 0).then(|| {
+        format!("{n} paid drive(s) were handed out more than {} days ago and nobody claimed them: the payer's app never fetched the drive (a hand-over is kept {} days, a cash buyer's {}); a refund or a voucher is all that can be done", UNCLAIMED_AFTER_DAYS.get(), HANDOFF_KEPT_DAYS.get(), CASH_HANDOFF_KEPT_DAYS.get())
+    }))
+}
+
 /// Whether webhook event `id` was applied in the last [`WEBHOOK_IDS_KEPT_DAYS`]: its retry, or
 /// a replay of its signed body, changes nothing then.
 pub(crate) async fn webhook_seen<H: HttpPost>(db: &Client<H>, id: &str) -> Result<bool, Response> {
