@@ -519,7 +519,7 @@ pub async fn init_interactive(
     if non_interactive {
         e.turso_url = crate::ctx::var("AZLIN_TURSO_URL").ok().or(e.turso_url);
         if let Ok(t) = crate::ctx::var("AZLIN_TURSO_TOKEN") {
-            keychain::set(&secret_name(&env, "turso-token"), &t).map_err(|m| anyhow::anyhow!(m))?;
+            keychain::put(&secret_name(&env, "turso-token"), "the Turso token", &t)?;
         }
     } else {
         outln!("\nTurso (the admin plane, §4.6). Create the database with `turso db create azlin-{env}` and a token with\n`turso db tokens create azlin-{env}` (a full-access token for ctl; node tokens are minted by ctl).");
@@ -529,8 +529,7 @@ pub async fn init_interactive(
         )?);
         let token = prompt_secret("Turso token for ctl (leave empty to keep the stored one)")?;
         if !token.is_empty() {
-            keychain::set(&secret_name(&env, "turso-token"), &token)
-                .map_err(|m| anyhow::anyhow!(m))?;
+            keychain::put(&secret_name(&env, "turso-token"), "the Turso token", &token)?;
             outln!(
                 "  stored in the keychain as {}",
                 secret_name(&env, "turso-token")
@@ -543,40 +542,35 @@ pub async fn init_interactive(
                 "  {}: not a local sqld, no JWT seed needed",
                 e.turso_url.as_deref().unwrap_or("(no URL)")
             );
-        } else if keychain::holds_none(
-            "the JWT seed",
-            keychain::read(&secret_name(&env, "jwt-seed")),
-        )? {
+        } else {
             // only a key store that says it holds none gets one: a store that could not be read
             // stops the init (a new seed over the stored one would orphan the database's tokens)
-            let seed = azlin_proto::keys::Seed::generate();
-            keychain::set(&secret_name(&env, "jwt-seed"), &seed.to_b64())
-                .map_err(|m| anyhow::anyhow!(m))?;
-            outln!(
-                "  generated and stored as {}",
-                secret_name(&env, "jwt-seed")
-            );
-        } else {
-            outln!("  already present");
+            let name = secret_name(&env, "jwt-seed");
+            match keychain::seen(&name, "the JWT seed")? {
+                keychain::Seen::Absent(none) => {
+                    let seed = azlin_proto::keys::Seed::generate();
+                    keychain::create(none, &name, &seed.to_b64())
+                        .map_err(|m| anyhow::anyhow!(m))?;
+                    outln!("  generated and stored as {name}");
+                }
+                keychain::Seen::Found(..) => outln!("  already present"),
+            }
         }
         outln!("\nThe token master secret (derives the block secrets that verify temporary credentials, §4.9).");
         // as the seed: a new master over the stored one would orphan every block secret sealed
         // under it
-        if keychain::holds_none(
-            "the token master",
-            keychain::read(&secret_name(&env, "token-master")),
-        )? {
-            keychain::set(
-                &secret_name(&env, "token-master"),
-                &azlin_proto::b64(&azlin_proto::random_vec(32)),
-            )
-            .map_err(|m| anyhow::anyhow!(m))?;
-            outln!(
-                "  generated and stored as {}",
-                secret_name(&env, "token-master")
-            );
-        } else {
-            outln!("  already present");
+        let master = secret_name(&env, "token-master");
+        match keychain::seen(&master, "the token master")? {
+            keychain::Seen::Absent(none) => {
+                keychain::create(
+                    none,
+                    &master,
+                    &azlin_proto::b64(&azlin_proto::random_vec(32)),
+                )
+                .map_err(|m| anyhow::anyhow!(m))?;
+                outln!("  generated and stored as {master}");
+            }
+            keychain::Seen::Found(..) => outln!("  already present"),
         }
         outln!("\nOptional, for later commands (enter to skip):");
         e.domain = some(&prompt(
@@ -609,7 +603,7 @@ pub async fn init_interactive(
         ] {
             let value = prompt_secret(question)?;
             if !value.is_empty() {
-                keychain::set(&secret_name(&env, name), &value).map_err(|m| anyhow::anyhow!(m))?;
+                keychain::put(&secret_name(&env, name), &format!("the {name} URL"), &value)?;
             }
         }
     }
