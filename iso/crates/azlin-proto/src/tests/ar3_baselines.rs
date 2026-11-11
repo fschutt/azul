@@ -5,7 +5,7 @@
 
 use crate::pins::gate::Allow;
 
-/// CLASSIFIER: 48 hits in 35 places
+/// CLASSIFIER: 38 hits in 27 places
 pub const CLASSIFIER: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/archive.rs",
@@ -158,12 +158,6 @@ pub const CLASSIFIER: &[Allow] = &[
         "RF13: classified by hand until Classified takes it",
     ),
     Allow::exactly(
-        "iso/crates/azlin-token/src/idempotent.rs",
-        "x-azlin-outcome",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
         "iso/crates/azlin-token/src/providers/routes.rs",
         "a status number decided on",
         1,
@@ -177,7 +171,7 @@ pub const CLASSIFIER: &[Allow] = &[
     ),
 ];
 
-/// DECISION_READS: 233 hits in 91 places
+/// DECISION_READS: 226 hits in 88 places
 pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/approvers.rs",
@@ -390,12 +384,6 @@ pub const DECISION_READS: &[Allow] = &[
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(
-        "iso/crates/azctl/src/ctl/sites.rs",
-        "a defaulted read",
-        1,
-        "AR3-2 debt of round 30: match the Read, or state `// policy:`",
-    ),
-    Allow::exactly(
         "iso/crates/azctl/src/ctl/stack.rs",
         "a defaulted read",
         6,
@@ -505,12 +493,6 @@ pub const DECISION_READS: &[Allow] = &[
     ),
     Allow::exactly(
         "iso/crates/azctl/src/ctl/testing/store_view.rs",
-        "a defaulted read",
-        2,
-        "AR3-2 debt of round 30: match the Read, or state `// policy:`",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/trial.rs",
         "a defaulted read",
         2,
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
