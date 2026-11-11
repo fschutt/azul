@@ -13,12 +13,16 @@
 //! - [`committed`]: a gate never reads an uncommitted register or table (SCHEMA-MONEY2-26): the
 //!   last commit's copy of a file, with a documented fallback to the disk for a tree that is not a
 //!   git work tree, and the list of files that differ from the last commit.
+//! - [`baseline`]: the debt of a gate, a generated `<gate>.baseline.tsv` of counts per file and
+//!   needle, which the kit can lower and cannot raise; git is the ratchet.
 
 pub mod annotation;
+pub mod baseline;
 pub mod committed;
 
 pub use annotation::{
     id_is_valid, notes_of, parse_annotation, read, Annotation, Note, Reading, Site, GRAMMAR,
     ID_GRAMMAR,
 };
+pub use baseline::{Delta, Table};
 pub use committed::{changed, lookup, lookup_in, Committed, Lookup, Source};
