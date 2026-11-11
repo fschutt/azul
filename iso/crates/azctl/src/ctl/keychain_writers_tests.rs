@@ -21,12 +21,23 @@
 //! The migration is one file per commit: the writers of a file move to a witness, and its rows of
 //! the baseline fall in the same commit. B30-OPS-B's `x_delta_ops_cmd_25_no_creator_reads_what_is_
 //! stored_with_a_lenient_get` (custody_tests.rs) stays beside this gate; the seal replaces it.
+//!
+//! The lenient read has a gate of its own (X-DELTA-STRUCT-KIT-9): `keychain::get(` is `get_lenient`
+//! under its old name, so a caller that has not moved is no annotated exception, and a new creator
+//! that reads with `get` and writes with `put` would have been seen only by the older gate of
+//! custody_tests.rs. Its callers are counted in `iso/gates/keychain_lenient.baseline.tsv` and move
+//! to `get_lenient`, one file per commit, each stating why a failed read may read as none there;
+//! when the last has moved the baseline goes and the gate holds no debt.
 
 use azlin_proto::pins::gate::kit::{Debt, Gate};
 use azlin_proto::pins::gate::{Needle, Root};
 
 /// The debt of this gate: a path from the repository's root, one baseline per gate.
 const WRITERS: &str = "iso/gates/keychain_writers.baseline.tsv";
+
+/// The debt of the lenient-read gate: the callers of `keychain::get(` that have not moved to
+/// `get_lenient` yet.
+const LENIENT: &str = "iso/gates/keychain_lenient.baseline.tsv";
 
 /// What the gate looks for, each with a case it must find and one it must not (the kit runs them
 /// through the lexer first: a hit in a comment or a test module is no hit).
@@ -91,6 +102,43 @@ fn arch29_c4_every_write_of_a_secret_is_a_witnessed_one_or_a_baselined_debt() {
         needles: needles(),
         allows: &[],
         debt: Debt::Baseline(WRITERS),
+    }
+    .run();
+}
+
+/// The needle of the lenient-read gate: the old name of the lenient read.
+fn lenient_needles() -> Vec<Needle> {
+    vec![Needle::text(
+        "keychain::get(",
+        &[
+            "let seed = keychain::get(&name);",
+            "super::keychain::get(NAME)",
+            "let t = keychain::get(TOKEN_SECRET).map(|t| t.trim().to_string());",
+        ],
+        &[
+            "let seed = keychain::get_lenient(&name);",
+            "let seed = keychain::seen(&name, \"the seed\")?;",
+            "let seed = keychain::read(&name);",
+            "let v = Keyring::get(&ring, &name);",
+        ],
+    )]
+}
+
+/// X-DELTA-STRUCT-KIT-9: `keychain::get(` is the lenient read under its old name. The gate above
+/// finds only `get_lenient(`, so while `get(` has callers the seal's third leg (a lenient read says
+/// why) is vacuous: the callers are counted here, each moves to `get_lenient` with its reason in the
+/// commit of its file, and a new one fails with its file and line.
+#[test]
+fn x_delta_struct_kit_9_no_lenient_read_of_a_secret_goes_by_its_old_name_or_is_a_baselined_debt() {
+    Gate {
+        name: "a lenient read of a secret by its old name",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 100,
+        }],
+        needles: lenient_needles(),
+        allows: &[],
+        debt: Debt::Baseline(LENIENT),
     }
     .run();
 }
