@@ -153,9 +153,10 @@ fn reader(
 /// ownership") and a directory that cannot be entered ("fatal: cannot change to") say other things.
 const NO_REPOSITORY: &str = "fatal: not a git repository (or any";
 
-/// The environment a test adds to the git calls of its own thread: how it makes git see a
-/// repository the test user does not own (`GIT_TEST_ASSUME_DIFFERENT_OWNER`) without touching the
-/// environment of the other tests that run beside it.
+// The environment a test adds to the git calls of its own thread: how it makes git see a
+// repository the test user does not own (`GIT_TEST_ASSUME_DIFFERENT_OWNER`) without touching the
+// environment of the other tests that run beside it. (A plain comment: rustc warns about a doc
+// comment on a macro invocation.)
 #[cfg(test)]
 thread_local! {
     static TEST_ENV: std::cell::RefCell<Vec<(&'static str, &'static str)>> =
