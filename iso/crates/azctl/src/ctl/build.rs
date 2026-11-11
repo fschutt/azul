@@ -1882,21 +1882,39 @@ mod tests {
         }
     }
 
-    /// The node mounts XFS (data disks), FAT (the ESP with node.toml) and the kernel's own
-    /// pseudo file systems; every other file system is parsing code for disks it never sees.
+    /// The file systems a program of ours mounts, as `azlin_proto::kernel_needs::NEEDS` names them
+    /// (a `Mount` row with its consumer): the one list of them (XFS on the data disks, FAT on the
+    /// ESP with node.toml, efivarfs for the booted ESP of WO-11), as `CONFIG_*` names.
+    fn mounted_file_systems() -> Vec<String> {
+        azlin_proto::kernel_needs::NEEDS
+            .iter()
+            .filter(|n| {
+                n.want && matches!(n.consumer, azlin_proto::kernel_needs::Consumer::Mount(_))
+            })
+            .map(|n| format!("CONFIG_{}", n.option))
+            .collect()
+    }
+
+    /// The node mounts the file systems `kernel_needs::NEEDS` lists and the kernel's own pseudo
+    /// file systems; every other file system is parsing code for disks it never sees.
     #[test]
     fn no_unused_filesystem_is_enabled() {
-        let allowed = [
-            "CONFIG_XFS_FS",
-            "CONFIG_VFAT_FS",
-            "CONFIG_PROC_FS",
-            "CONFIG_SYSFS",
-            "CONFIG_TMPFS",
-        ];
+        let pseudo = ["CONFIG_PROC_FS", "CONFIG_SYSFS", "CONFIG_TMPFS"];
+        let mounted = mounted_file_systems();
+        // the list is the table's: the file systems of the node's disks are in it, others are not
+        for yes in ["CONFIG_XFS_FS", "CONFIG_VFAT_FS", "CONFIG_EFIVAR_FS"] {
+            assert!(mounted.iter().any(|m| m == yes), "{yes} not in {mounted:?}");
+        }
+        for no in ["CONFIG_EXT4_FS", "CONFIG_BTRFS_FS", "CONFIG_ISO9660_FS"] {
+            assert!(!mounted.iter().any(|m| m == no), "{no} is in {mounted:?}");
+        }
         for (t, opts) in kernel_options() {
             for (k, v) in &opts {
                 if k.ends_with("_FS") && v == "y" && value(&opts, k) == Some("y") {
-                    assert!(allowed.contains(&k.as_str()), "{t}: {k} is enabled");
+                    assert!(
+                        pseudo.contains(&k.as_str()) || mounted.contains(k),
+                        "{t}: {k} is enabled and no program of ours mounts it (a `Mount` row of kernel_needs::NEEDS names its consumer)"
+                    );
                 }
             }
             for off in ["CONFIG_EXT4_FS", "CONFIG_BTRFS_FS", "CONFIG_ISO9660_FS"] {
