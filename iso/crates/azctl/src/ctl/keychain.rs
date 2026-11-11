@@ -466,10 +466,7 @@ fn stand_in(name: &str) -> Option<String> {
 /// it could not be read (said): a step that makes a secret when there is none, or skips work when
 /// there is none, must not take a read that failed for an absent secret, and reads [`read`].
 pub fn get(name: &str) -> Option<String> {
-    if let Some(v) = stand_in(name) {
-        return Some(v);
-    }
-    keyring().get(name)
+    get_lenient(name)
 }
 
 /// The secret `name` as a three-way answer: its environment variable (not live's,
@@ -532,15 +529,161 @@ pub fn kept_or_made(
     what: &str,
     make: impl FnOnce() -> anyhow::Result<String>,
 ) -> anyhow::Result<(String, bool)> {
-    match read(name) {
-        Read::Found(v) => Ok((v, false)),
-        Read::Failed(why) => Err(not_read(what, &why)),
-        Read::Absent => {
+    match seen(name, what)? {
+        Seen::Found(v, _) => Ok((v, false)),
+        Seen::Absent(none) => {
             let v = make()?;
-            set(name, &v).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+            create(none, name, &v).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
             Ok((v, true))
         }
     }
+}
+
+// ---- the seal: a write of a secret needs the witness of a strict read (ARCH29 C4) ------------------
+//
+// [`set`] and [`delete`] write whatever they are told, and nothing ties a write to a read of what
+// it writes over: a read that failed treated as "none yet", then a write, is the defect behind
+// X-DELTA-OPS-CMD-3 to -6 and -25. The functions below are the other way in. A creator takes an
+// [`Absent`] and an overwrite or a removal takes a [`Found`], and the only places that make
+// either are [`seen`] (the strict read: a read that failed is an error there, never an absent
+// secret) and [`create`] (which hands back the `Found` of what it made). The old [`set`] and
+// [`delete`] stay while their callers move over, one file at a time; the gate in
+// `keychain_writers_tests.rs` lists the ones that have not.
+
+/// The proof that the key store was read and held nothing under `name`: the licence to make it.
+/// Minted only by [`seen`], bound to the name it was read under, and consumed by [`create`]. It has
+/// no other constructor and no `Clone`, `Default` or `Deserialize`: a creator that holds one read
+/// first, and what it read says there is nothing to write over.
+#[must_use = "an Absent is the licence to make the secret: pass it to create"]
+#[derive(Debug)]
+pub struct Absent {
+    name: String,
+}
+
+/// The proof that the key store held `name` when it was read ([`seen`]) or made ([`create`]): what
+/// a replacement or a removal names, so an overwrite shows what it overwrites. It holds the name,
+/// never the secret, and has no constructor beyond those two.
+#[derive(Debug)]
+pub struct Found {
+    name: String,
+}
+
+/// What the strict read of one secret found ([`seen`]). The proof in `Found` is read by the writers
+/// that move to the seal (the migration of `keychain::set` and `keychain::delete`, one file at a
+/// time); until the first of them does, only the tests read it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum Seen {
+    /// There: its value, and the proof that it was read.
+    Found(String, Found),
+    /// Not there: the licence to make it.
+    Absent(Absent),
+}
+
+/// What a `Seen` says never includes the secret.
+impl std::fmt::Debug for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Seen::Found(_, proof) => write!(f, "Seen::Found(<the secret>, {proof:?})"),
+            Seen::Absent(none) => write!(f, "Seen::Absent({none:?})"),
+        }
+    }
+}
+
+/// The strict read: the secret `name` ([`read`]) with the witness of what it found. A key store
+/// that could not be read stops the step with the key store's reason ([`not_read`], kind
+/// `failed`; `what` names the secret): nothing was changed, and no witness exists for a secret
+/// that may be there.
+///
+/// # Errors
+/// The key store could not be read.
+pub fn seen(name: &str, what: &str) -> anyhow::Result<Seen> {
+    match read(name) {
+        Read::Found(value) => Ok(Seen::Found(
+            value,
+            Found {
+                name: name.to_string(),
+            },
+        )),
+        Read::Absent => Ok(Seen::Absent(Absent {
+            name: name.to_string(),
+        })),
+        Read::Failed(why) => Err(not_read(what, &why)),
+    }
+}
+
+/// The words of a witness that was read for another secret than the one it is used on.
+fn wrong_witness(read_for: &str, used_on: &str) -> String {
+    format!("the key store was read for {read_for}, not for {used_on}: nothing was changed")
+}
+
+/// Makes `name`: the only creator. The key store held none when `absent` was read, and the new
+/// value is written, and the write checked, before this returns; what it hands back is the proof
+/// that `name` is there now (a cleanup of what a step made names it).
+///
+/// # Errors
+/// `absent` was read for another name; the key store did not take the value.
+pub fn create(absent: Absent, name: &str, value: &str) -> Result<Found, String> {
+    if absent.name != name {
+        return Err(wrong_witness(&absent.name, name));
+    }
+    set(name, value)?;
+    Ok(Found { name: absent.name })
+}
+
+/// Writes `value` over `name`, which `prev` says was read: an overwrite shows what it overwrites.
+/// No caller outside the tests until the writers move to the seal (one file per commit).
+///
+/// # Errors
+/// `prev` was read for another name; the key store did not take the value.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn replace(prev: &Found, name: &str, value: &str) -> Result<(), String> {
+    if prev.name != name {
+        return Err(wrong_witness(&prev.name, name));
+    }
+    set(name, value)
+}
+
+/// Removes what `prev` says was read (or made): a removal shows what it removes. No caller outside
+/// the tests until the writers move to the seal.
+///
+/// # Errors
+/// The key store did not take the removal.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn remove(prev: &Found) -> Result<(), String> {
+    delete(&prev.name)
+}
+
+/// Makes `name` hold `value` whatever it held, after a strict read ([`seen`]): made when there was
+/// none ([`create`]), written over when there was one ([`replace`]), and a key store that could not
+/// be read stops the step ([`not_read`]) with nothing written. For a value a person or a run
+/// chose, not one a step makes only when there is none ([`kept_or_made`]). `what` names the secret
+/// in both refusals (it could not be read; the key store did not take it). The proof that `name`
+/// is there now comes back (a cleanup of it names it). No caller outside the tests until the
+/// writers move to the seal.
+///
+/// # Errors
+/// The key store could not be read or did not take the value.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn put(name: &str, what: &str, value: &str) -> anyhow::Result<Found> {
+    let made = match seen(name, what)? {
+        Seen::Absent(none) => create(none, name, value),
+        Seen::Found(_, there) => replace(&there, name, value).map(|()| there),
+    };
+    made.map_err(|e| anyhow::anyhow!("the keychain did not take {what}: {e}"))
+}
+
+/// The secret `name` ([`get`] by the name that says what it does): its environment variable (not
+/// live's, [`stand_in`]), else the key store. None when the key store holds none AND when it could
+/// not be read (said). A caller that decides on the answer (makes a secret, skips work, refuses)
+/// reads [`seen`] or [`read`]; the callers that only show or pass on what is there keep this, each
+/// saying why at its site (`// gate:keychain::get_lenient( allow: <why> [<id>]`: the gate of
+/// `keychain_writers_tests.rs` counts them). [`get`] is this, under its old name, until its callers
+/// have moved.
+pub fn get_lenient(name: &str) -> Option<String> {
+    if let Some(v) = stand_in(name) {
+        return Some(v);
+    }
+    keyring().get(name)
 }
 
 /// The public half of the signing key `name` (from its environment variable, not live's, else the

@@ -674,3 +674,149 @@ fn c1_11_a_live_run_refuses_a_debug_builds_test_file_keychain() {
         assert_eq!(backend_for(Env::of("live")), Ok(Backend::MacOs));
     }
 }
+
+// ---- ARCH29 C4: the seal. A creator takes an Absent, an overwrite a Found --------------------------
+
+/// The gate that lists the writers that no witness reaches yet (a debt that burns down).
+#[path = "keychain_writers_tests.rs"]
+mod writers;
+
+/// A run whose key store is a counting double (the double itself is returned to look at).
+fn seal_io() -> (Arc<Counting>, crate::Io) {
+    let store = Arc::new(Counting::default());
+    let io = crate::Io::new(std::io::sink(), std::io::sink())
+        .with_keyring(Arc::new(Keyring::new(store.clone())));
+    (store, io)
+}
+
+/// The strict read mints the licence to make a secret only where nothing is stored, and a read that
+/// failed gives no witness at all: it is an error with the key store's reason, kind `failed`.
+#[test]
+fn arch29_c4_seen_mints_an_absent_only_where_nothing_is_stored_and_a_failed_read_is_an_error() {
+    let (store, io) = seal_io();
+    let (_run, _entered) = crate::ctx::begin(io);
+    match seen("trial/x", "the x").unwrap() {
+        Seen::Absent(_) => {}
+        other => panic!("nothing is stored: {other:?}"),
+    }
+    store.set("trial/x", "v").unwrap();
+    match seen("trial/x", "the x").unwrap() {
+        Seen::Found(v, _) => assert_eq!(v, "v"),
+        other => panic!("stored: {other:?}"),
+    }
+    store.lock_up_item(Some("trial/x"));
+    let e = seen("trial/x", "the x").unwrap_err();
+    let said = format!("{e:#}");
+    assert!(said.contains("the x") && said.contains(LOCKED), "{said}");
+    assert_eq!(super::super::out::kind_of(&e), super::super::out::FAILED);
+}
+
+/// `create` writes through an `Absent` before it returns, hands back the `Found` of what it made,
+/// and that proof is what a replacement and a cleanup name.
+#[test]
+fn arch29_c4_create_writes_through_an_absent_and_its_found_is_what_replace_and_remove_name() {
+    let (store, io) = seal_io();
+    let (_run, _entered) = crate::ctx::begin(io);
+    let Seen::Absent(none) = seen("trial/y", "the y").unwrap() else {
+        panic!("nothing is stored");
+    };
+    let made = create(none, "trial/y", "v1").unwrap();
+    assert_eq!(store.held("trial/y").as_deref(), Some("v1"));
+    replace(&made, "trial/y", "v2").unwrap();
+    assert_eq!(store.held("trial/y").as_deref(), Some("v2"));
+    remove(&made).unwrap();
+    assert_eq!(store.held("trial/y"), None);
+}
+
+/// A witness is for the secret it was read for: another name is refused with nothing written, and a
+/// store that takes no new entry hands back no proof.
+#[test]
+fn arch29_c4_a_witness_read_for_one_secret_writes_no_other_and_a_refused_write_makes_no_proof() {
+    let (store, io) = seal_io();
+    let (_run, _entered) = crate::ctx::begin(io);
+    let Seen::Absent(none) = seen("trial/a", "the a").unwrap() else {
+        panic!("nothing is stored");
+    };
+    let writes = store.writes();
+    let why = create(none, "trial/b", "v").unwrap_err();
+    assert!(why.contains("read for trial/a, not for trial/b"), "{why}");
+    assert_eq!((store.writes(), store.held("trial/b")), (writes, None));
+    store.set("trial/a", "mine").unwrap();
+    store.set("trial/b", "theirs").unwrap();
+    let Seen::Found(_, there) = seen("trial/a", "the a").unwrap() else {
+        panic!("stored");
+    };
+    let writes = store.writes();
+    let why = replace(&there, "trial/b", "z").unwrap_err();
+    assert!(why.contains("read for trial/a, not for trial/b"), "{why}");
+    assert_eq!(store.held("trial/b").as_deref(), Some("theirs"));
+    assert_eq!(store.writes(), writes);
+    // a store that takes no new entry: no proof, and the store's words
+    store.refuse_writes_of(Some("trial/c"));
+    let Seen::Absent(none) = seen("trial/c", "the c").unwrap() else {
+        panic!("nothing is stored");
+    };
+    let why = create(none, "trial/c", "v").unwrap_err();
+    assert!(why.contains(REFUSED_WRITE), "{why}");
+    assert_eq!(store.held("trial/c"), None);
+}
+
+/// `put` is the strict read and then the write: a key store that cannot be read writes nothing
+/// (it is no store without the secret), a missing secret is made, a stored one written over.
+#[test]
+fn arch29_c4_put_stops_on_a_failed_read_and_otherwise_creates_or_replaces() {
+    let (store, io) = seal_io();
+    let (_run, _entered) = crate::ctx::begin(io);
+    store.lock_up(true);
+    let e = put("trial/p", "the p", "v").unwrap_err();
+    assert!(format!("{e:#}").contains(LOCKED), "{e:#}");
+    assert_eq!(super::super::out::kind_of(&e), super::super::out::FAILED);
+    assert_eq!(store.writes(), 0, "a failed read writes nothing");
+    store.lock_up(false);
+    put("trial/p", "the p", "v1").unwrap();
+    assert_eq!(store.held("trial/p").as_deref(), Some("v1"));
+    put("trial/p", "the p", "v2").unwrap();
+    assert_eq!(store.held("trial/p").as_deref(), Some("v2"));
+    store.refuse_writes_of(Some("trial/q"));
+    let e = put("trial/q", "the q", "v").unwrap_err();
+    let said = format!("{e:#}");
+    assert!(
+        said.contains("did not take the q") && said.contains(REFUSED_WRITE),
+        "{said}"
+    );
+    assert_eq!(store.held("trial/q"), None);
+    // what it hands back is the proof of what it made, which a cleanup names
+    store.refuse_writes_of(None);
+    let made = put("trial/r", "the r", "v").unwrap();
+    remove(&made).unwrap();
+    assert_eq!(store.held("trial/r"), None);
+}
+
+/// `get_lenient` is today's `get` under the name that says what it does: a failed read and a
+/// missing secret both read as none, which is why every caller of it states its reason.
+#[test]
+fn arch29_c4_get_lenient_is_get_and_folds_a_failed_read_into_none() {
+    let (store, io) = seal_io();
+    let (_run, _entered) = crate::ctx::begin(io);
+    assert_eq!(get_lenient("trial/g"), None);
+    store.set("trial/g", "v").unwrap();
+    assert_eq!(get_lenient("trial/g").as_deref(), Some("v"));
+    assert_eq!(get_lenient("trial/g"), get("trial/g"));
+    store.lock_up(true);
+    assert_eq!(get_lenient("trial/g"), None, "locked reads as none");
+    assert_eq!(get_lenient("trial/g"), get("trial/g"));
+}
+
+/// What a `Seen` prints never includes the secret it found.
+#[test]
+fn arch29_c4_a_seen_never_prints_the_secret() {
+    let (store, io) = seal_io();
+    let (_run, _entered) = crate::ctx::begin(io);
+    store.set("trial/s", "the-secret-value").unwrap();
+    let said = format!("{:?}", seen("trial/s", "the s").unwrap());
+    assert!(!said.contains("the-secret-value"), "{said}");
+    assert!(
+        said.contains("trial/s"),
+        "the proof names the secret: {said}"
+    );
+}
