@@ -4,8 +4,10 @@
 //! from a keychain that could not be read, and says the latter: [`read`] answers [`Read::Found`],
 //! [`Read::Absent`] or [`Read::Failed`] with the keychain's reason, and a step that makes a secret
 //! when there is none, or that skips work when there is none, matches all three (a failed read is
-//! never an absent secret: ARCH28 AR3-2 step 1). [`get`] folds the last two into none and stays only
-//! for the callers that have not moved to [`read`] yet. Environment variables override for CI
+//! never an absent secret: ARCH28 AR3-2 step 1). [`get_lenient`] folds the last two into none and is
+//! the annotated exception for the callers that only show or pass on what is there (each says why at
+//! its site: `// gate:keychain::get_lenient( allow: <why> [<id>]`); [`get`] is its old name, which no
+//! code calls any more (a gate fails a new caller). Environment variables override for CI
 //! (`AZLIN_SECRET_<NAME>`). Where no keychain exists
 //! (containers, the cloud sandbox) an encrypted file (argon2id + XSalsa20-Poly1305) with a passphrase
 //! from `AZLIN_KEYCHAIN_PASSPHRASE` stands in, and `ctl` says so.
@@ -465,6 +467,10 @@ fn stand_in(name: &str) -> Option<String> {
 /// signing key unlocked for an operation that signs). None when the key store holds none and when
 /// it could not be read (said): a step that makes a secret when there is none, or skips work when
 /// there is none, must not take a read that failed for an absent secret, and reads [`read`].
+///
+/// This is [`get_lenient`] under its old name. No code calls it any more (X-DELTA-STRUCT-KIT-9: the
+/// nine callers moved, each with its reason, and the gate of `keychain_writers_tests.rs` fails a new
+/// one); it stays while tests call it, and goes with the last of them.
 pub fn get(name: &str) -> Option<String> {
     get_lenient(name)
 }
@@ -848,8 +854,7 @@ pub fn put(name: &str, what: &str, value: &str) -> anyhow::Result<Found> {
 /// not be read (said). A caller that decides on the answer (makes a secret, skips work, refuses)
 /// reads [`seen`] or [`read`]; the callers that only show or pass on what is there keep this, each
 /// saying why at its site (`// gate:keychain::get_lenient( allow: <why> [<id>]`: the gate of
-/// `keychain_writers_tests.rs` counts them). [`get`] is this, under its old name, until its callers
-/// have moved.
+/// `keychain_writers_tests.rs` requires it). [`get`] is this, under its old name.
 pub fn get_lenient(name: &str) -> Option<String> {
     if let Some(v) = stand_in(name) {
         return Some(v);
