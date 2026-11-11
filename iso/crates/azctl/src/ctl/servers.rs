@@ -839,10 +839,26 @@ pub async fn serials_of_other_nodes(ctl: &Ctl, env: &str, except: &[&str]) -> Ot
     for n in nodes.iter().filter(|n| !except.contains(&n.name.as_str())) {
         match serials_of(ctl, &key, n).await {
             Ok(list) => {
+                let mut short = 0usize;
                 for serial in list.iter().map(|s| normal_serial(s)) {
                     if serial.len() >= MIN_SERIAL {
                         seen.entry(serial).or_default().push(n.name.clone());
+                    } else {
+                        short += 1;
                     }
+                }
+                // said, not dropped: a node whose serials are all short is not compared at all,
+                // and the wall must not look active for it (X-DELTA-OPS-CMD-34)
+                if short > 0 {
+                    out.unchecked.push(format!(
+                        "{}: {short} disk serial(s) under {MIN_SERIAL} characters name no disk and are not compared{}",
+                        n.name,
+                        if short == list.len() {
+                            " (none of its disks is compared)"
+                        } else {
+                            ""
+                        }
+                    ));
                 }
             }
             Err(why) => out

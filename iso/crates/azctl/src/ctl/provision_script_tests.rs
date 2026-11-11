@@ -947,3 +947,162 @@ fn a_serial_that_cannot_be_read_stops_the_script_and_no_identity_passes() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(out.trim(), "passed");
 }
+
+// ---- X-DELTA-OPS-CMD-34: residues of the rescue script ---------------------------------------------------
+
+/// `bash -s` reads the script from stdin a byte at a time, and the header says no command reads it:
+/// `apt-get` was handed the script's own stdin and could take the rest of the script for an answer.
+/// The install gives both its calls none. A fake `apt-get` keeps whatever it reads from the stdin it
+/// is given, and the test pipes the "rest of the script" into the shell that runs the install.
+#[test]
+fn x_delta_ops_cmd_34_the_install_gives_apt_get_no_stdin() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let r = Rescue::new();
+    r.tool(
+        "apt-get",
+        "cat >> \"$FAKE_APT_STDIN\"\necho \"$*\" >> \"$FAKE_APT_CALLS\"\n",
+    );
+    let script = super::build::iso_dir()
+        .unwrap()
+        .join("image")
+        .join("provision-rescue.sh");
+    let seen = r.dir.path().join("apt-stdin");
+    let calls = r.dir.path().join("apt-calls");
+    let path = format!(
+        "{}:{}",
+        r.dir.path().join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut child = Command::new("bash")
+        .arg("-c")
+        .arg(format!(
+            "set -euo pipefail; source '{}'; install_missing_tools",
+            script.display()
+        ))
+        .env("PATH", path)
+        .env("FAKE_APT_STDIN", &seen)
+        .env("FAKE_APT_CALLS", &calls)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"THE REST OF THE SCRIPT\n")
+        .unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let called = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(
+        called.contains("update") && called.contains("install"),
+        "both calls ran: {called:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap_or_default(),
+        "",
+        "apt-get was given the script's stdin to read"
+    );
+}
+
+/// Two names of one data disk (`/dev/sdb` and its `/dev/disk/by-id/...` link) are one disk: it was
+/// compared against the boot disk and the metadata SSD by what `readlink -f` resolves to, never
+/// against another data disk, so it was formatted twice under two labels, and the second format
+/// destroys what the first made. `azctl`'s own check is textual: it cannot see the link.
+#[test]
+fn x_delta_ops_cmd_34_two_names_of_one_data_disk_are_refused() {
+    let r = Rescue::new();
+    let sdb = r.disk("sdb", b"", b"");
+    let sdc = r.disk("sdc", b"", b"");
+    let link = r.dir.path().join("by-id-ata-DISK-B");
+    std::os::unix::fs::symlink(&sdb, &link).unwrap();
+    let (code, _, err) = r.run(
+        "",
+        &format!(
+            "guard_distinct_disks {} {} {}",
+            sdb.display(),
+            sdc.display(),
+            link.display()
+        ),
+    );
+    assert_ne!(code, 0, "{err}");
+    assert!(
+        err.contains("by-id-ata-DISK-B") && err.contains("same disk"),
+        "{err}"
+    );
+    // distinct disks pass, and so does no disk at all
+    let (code, _, err) = r.run(
+        "",
+        &format!("guard_distinct_disks {} {}", sdb.display(), sdc.display()),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(r.run("", "guard_distinct_disks").0, 0);
+}
+
+/// The script's hints name what exists. The boot-disk guard said "(azctl --boot-data)" and azctl
+/// has `--no-boot-disk-data` (BOOT_DATA=1 is its default): the hint names that flag, and a pair
+/// check finds it on `node provision`. The refusal of a boot disk whose table was cut between the
+/// image and the partition (`plan_boot_data`) names the command that makes the partition again, in
+/// the script's own labels.
+#[test]
+fn x_delta_ops_cmd_34_the_hints_name_flags_azctl_has_and_a_way_out() {
+    use clap::CommandFactory;
+    let cli = crate::ctl::Cli::command();
+    let provision = cli
+        .find_subcommand("node")
+        .and_then(|n| n.find_subcommand("provision"))
+        .expect("node provision");
+    assert!(
+        provision
+            .get_arguments()
+            .any(|a| a.get_id().as_str() == "no_boot_disk_data"),
+        "the flag the hint names"
+    );
+    assert!(
+        provision
+            .get_arguments()
+            .all(|a| a.get_id().as_str() != "boot_data"),
+        "and no flag of the old hint's name"
+    );
+    // the boot-disk guard
+    let r = Rescue::new();
+    let boot = r.disk("boot", b"", b"");
+    r.blkid(&boot, 0, "PTTYPE=gpt");
+    r.labels(&boot, 0, "AZLINESP AZLINESP\\n azlin-data0");
+    let (code, _, err) = r.run(
+        "",
+        &format!(
+            "KEEP_DATA=1 BOOT_DATA=0 BOOT_DISK={d} BOOT_REAL={d} guard_boot_disk",
+            d = boot.display()
+        ),
+    );
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("--no-boot-disk-data") && !err.contains("--boot-data"),
+        "{err}"
+    );
+    // the cut table
+    let r3 = Rescue::new();
+    let mut head = vec![0u8; 4 * 512];
+    head.extend_from_slice(b"XFSB");
+    head.resize(4 * 512 + 108, 0);
+    head.extend_from_slice(b"azlin-data0\0");
+    let boot3 = r3.disk("boot", &head, b"");
+    let (code, _, err) = r3.run(
+        &format!("{b}\\n{b}1 AZLINESP\\n", b = boot3.display()),
+        &format!(
+            "KEEP_DATA=1 BOOT_DISK={b} BOOT_REAL={b} DATA_START=4; plan_boot_data",
+            b = boot3.display()
+        ),
+    );
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("sgdisk -n 3:4:0")
+            && err.contains("-c 3:azlin-data0")
+            && err.contains("run again"),
+        "the way out is named: {err}"
+    );
+}

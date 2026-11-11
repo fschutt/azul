@@ -133,7 +133,7 @@ plan_boot_data() {
   else
     # no partition is listed (a damaged table?): an azlin file system where partition 3 would start is no leftover
     label="$(xfs_label_at "$BOOT_REAL" "$DATA_START")" || die "the boot disk does not read at its sector $DATA_START"
-    case "$label" in "$DATA_PREFIX"*|"$META_LABEL") die "the boot disk's table lists no ${DATA_PREFIX}0, but an XFS labelled $label starts at sector $DATA_START: a damaged table over a data partition; not writing the image over it" ;; esac
+    case "$label" in "$DATA_PREFIX"*|"$META_LABEL") die "the boot disk's table lists no ${DATA_PREFIX}0, but an XFS labelled $label starts at sector $DATA_START: a damaged table over a data partition; not writing the image over it (a run cut between writing the image and making the partition leaves exactly this, and then \`sgdisk -n 3:$DATA_START:0 -t 3:8300 -c 3:${DATA_PREFIX}0 $BOOT_REAL\` makes it again: check that the XFS is the node's, then run again)" ;; esac
   fi
 }
 
@@ -150,8 +150,26 @@ guard_boot_disk() {
   esac
   if [ "${BOOT_DATA:-0}" != 1 ]; then
     l="$(data_labels_on "$BOOT_REAL")" || die "lsblk could not list the partitions of $BOOT_DISK: not guessing whether it holds a node's data"
-    [ -z "$l" ] || die "BOOT_DISK $BOOT_DISK carries $l: the image's partition table would drop it and leave the data orphaned; run again with BOOT_DATA=1 to keep it on the boot disk (azctl --boot-data)"
+    [ -z "$l" ] || die "BOOT_DISK $BOOT_DISK carries $l: the image's partition table would drop it and leave the data orphaned; run again with BOOT_DATA=1 to keep it on the boot disk (azctl sets it unless it was given --no-boot-disk-data: run it again without that)"
   fi
+}
+
+# install_missing_tools: what the rescue system lacks comes from its mirror. No command here reads stdin (the script arrives on it, and `bash -s`
+# reads it a byte at a time): apt-get is given none, so it cannot take the rest of the script for an answer.
+install_missing_tools() {
+  apt-get update -qq </dev/null && apt-get install -y -qq zstd gdisk parted xfsprogs coreutils util-linux </dev/null >/dev/null
+}
+
+# guard_distinct_disks DEV...: no two of them are one disk under two names (`/dev/sdb` and its `/dev/disk/by-id/...` link are): a disk listed
+# twice is formatted twice, under two labels, and the second format destroys what the first made. Each is compared by what `readlink -f`
+# resolves it to; the arguments are paths of block devices already.
+guard_distinct_disks() {
+  local seen="" d real
+  for d in "$@"; do
+    real="$(readlink -f "$d")"
+    case "$seen" in *"|$real|"*) die "$d is the same disk as another one of the list ($real): a disk is named once" ;; esac
+    seen="$seen|$real|"
+  done
 }
 
 PLAN_DEV=(); PLAN_ACT=(); PLAN_LABEL=()
@@ -296,7 +314,7 @@ for tool in zstd sgdisk partprobe mkfs.xfs blkid lsblk sha256sum; do
 done
 if [ "${#need[@]}" -gt 0 ]; then
   echo "== installing what the rescue system lacks: ${need[*]}"
-  apt-get update -qq && apt-get install -y -qq zstd gdisk parted xfsprogs coreutils util-linux >/dev/null
+  install_missing_tools
   for tool in "${need[@]}"; do command -v "$tool" >/dev/null || die "$tool is still missing after the install (no mirror?): nothing was written"; done
 fi
 
@@ -307,6 +325,7 @@ for d in "${DATA_DISKS[@]}"; do
   [ -b "$d" ] || die "data disk $d is not a block device"
   [ "$(readlink -f "$d")" != "$BOOT_REAL" ] || die "data disk $d is the boot disk $BOOT_DISK"
 done
+guard_distinct_disks ${DATA_DISKS[@]+"${DATA_DISKS[@]}"}
 if [ -n "$META_DISK" ]; then
   [ -b "$META_DISK" ] || die "META_DISK $META_DISK is not a block device"
   META_REAL="$(readlink -f "$META_DISK")"

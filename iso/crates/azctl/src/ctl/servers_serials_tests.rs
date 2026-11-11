@@ -131,9 +131,22 @@ fn x_ar4_24_the_serials_of_the_other_nodes_come_from_their_sealed_reports() {
             [("n2".to_string(), "wd-wcc4n0000002".to_string())],
             "n1 is the node the command acts on; the serial \"0\" names no disk"
         );
-        assert_eq!(others.unchecked.len(), 1, "{:?}", others.unchecked);
+        // n3 never reported, and n2's serial "0" is said (X-DELTA-OPS-CMD-34: it was dropped in
+        // silence)
+        assert_eq!(others.unchecked.len(), 2, "{:?}", others.unchecked);
         assert!(
-            others.unchecked[0].contains("n3") && others.unchecked[0].contains("never reported"),
+            others
+                .unchecked
+                .iter()
+                .any(|u| u.contains("n3") && u.contains("never reported")),
+            "{:?}",
+            others.unchecked
+        );
+        assert!(
+            others
+                .unchecked
+                .iter()
+                .any(|u| u.starts_with("n2:") && u.contains("1 disk serial(s) under 4 characters")),
             "{:?}",
             others.unchecked
         );
@@ -295,6 +308,34 @@ fn x_ar4_24_only_a_dedicated_server_is_compared_with_the_other_nodes_disks() {
         assert!(
             foreign.is_empty() && notes.is_empty(),
             "{foreign:?} {notes:?}"
+        );
+    });
+}
+
+/// X-DELTA-OPS-CMD-34: a serial under four characters names no disk and was dropped without a word
+/// (`if serial.len() >= MIN_SERIAL {` with no else), so a node whose serials are all short was
+/// not compared at all and the wall looked active. It is said now, with how many, and for a node
+/// none of whose disks can be compared, in words that say so.
+#[test]
+fn x_delta_ops_cmd_34_a_serial_too_short_to_name_a_disk_is_said_not_dropped() {
+    with_nodes(true, |ctl, nodes, key| async move {
+        report(&ctl, &nodes[0], &["0", "12", "abc"], &key).await;
+        report(&ctl, &nodes[1], &["WD-WCC4N0000002", "7"], &key).await;
+        let others = serials_of_other_nodes(&ctl, "trial", &[]).await;
+        assert_eq!(
+            others.serials,
+            [("n2".to_string(), "wd-wcc4n0000002".to_string())]
+        );
+        let said = others.unchecked.join("\n");
+        assert!(
+            said.contains("n1: 3 disk serial(s) under 4 characters")
+                && said.contains("none of its disks is compared"),
+            "{said}"
+        );
+        assert!(
+            said.contains("n2: 1 disk serial(s) under 4 characters")
+                && !said.contains("n2: 1 disk serial(s) under 4 characters name no disk and are not compared (none"),
+            "{said}"
         );
     });
 }
