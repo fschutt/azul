@@ -1445,6 +1445,29 @@ pub(crate) async fn apply<H: HttpPost>(
                     .map_err(db_err)?;
                 return Ok("period unpaid");
             }
+            // MONEY2-1: a failure event of an approved checkout takes its money back only for a
+            // debit the provider's own read still says did not succeed. An earlier attempt's
+            // failure delivered (or retried) after the approval - a card that failed 3-D Secure,
+            // then the payer paid with another in the same session; a debit that was submitted
+            // again - is no return: it reversed the paying customer's checkout for good, and the
+            // months not yet issued were refused. What it is, is the attempt's record.
+            if let Some(why) = failure_keeps_money(svc, p, &c, key.as_deref(), now).await? {
+                log_err(&format!(
+                    "{provider}: a failed payment of an approved checkout reverses nothing: {why}"
+                ));
+                keep_decline(
+                    svc,
+                    &c,
+                    reason,
+                    o.reason_text.as_deref(),
+                    &o.event_id,
+                    None,
+                    now,
+                    note,
+                )
+                .await?;
+                return Ok("failure kept");
+            }
             reverse(
                 svc,
                 &c,
@@ -1596,6 +1619,55 @@ fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
         .as_deref()
         .and_then(|m| svc.providers.registry.method(m));
     method.is_some_and(|m| m.family == azul_pay_methods::Family::BankDebit)
+}
+
+/// Why a failure event of the APPROVED checkout `c` does not take its money back (MONEY2-1), or
+/// `None` when it does: only a direct debit comes back by a bank's return, and only while the
+/// provider's own read of the failed payment (`payment`, the event's key; its answer is the event,
+/// as a hint's is) does not say the money arrived or is on its way. A card's failure after the
+/// approval is an attempt that came before the payment that approved it (Stripe keeps one
+/// PaymentIntent for a session's retries); a debit read as succeeded or processing is the same
+/// attempt's repeat. A read that may work later fails the event (the provider sends it again); one
+/// that never will, and an event that names no payment, keep the money as it is - the books never
+/// carry a return nobody saw - and the record says so for the operator.
+async fn failure_keeps_money<H: HttpPost>(
+    svc: &Service<H>,
+    p: &Provider,
+    c: &Stored,
+    payment: Option<&str>,
+    now: i64,
+) -> Result<Option<&'static str>, Response> {
+    if !pays_by_debit(svc, c) {
+        return Ok(Some("only a debit comes back by a failure event"));
+    }
+    let (Some(payment), Some(http)) = (payment, svc.provider_http.as_deref()) else {
+        return Ok(Some(
+            "the failed payment cannot be read back from the provider",
+        ));
+    };
+    match p.adapter.fetch(http, &p.keys, payment, now).await {
+        Ok(read) => {
+            let on_its_way = matches!(
+                p.adapter.map(&read),
+                Some(Outcome {
+                    kind: OutcomeKind::Paid { .. } | OutcomeKind::Pending | OutcomeKind::Authorized,
+                    ..
+                })
+            );
+            Ok(on_its_way
+                .then_some("the provider's own read of the payment says it did not fail: the event is an earlier attempt's"))
+        }
+        Err(e) if e.retryable() => Err(unavailable(p, "a failed payment was not read back", &e)),
+        Err(e) => {
+            log_err(&format!(
+                "{}: a failed payment was not read back: {e}",
+                p.keys.id
+            ));
+            Ok(Some(
+                "the failed payment could not be read back from the provider",
+            ))
+        }
+    }
 }
 
 /// The states of a checkout that closed without its money: a payment arriving for one is booked

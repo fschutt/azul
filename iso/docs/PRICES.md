@@ -1828,7 +1828,7 @@ pub struct Outcome {
   | Adapter | `Authorized` (approve, D37 good faith) | `Paid` / settled | `Reversal` |
   |---|---|---|---|
   | Stripe, card / PayPal / Wero | `payment_intent.succeeded` | the same | `charge.dispute.created`, `charge.refunded` |
-  | Stripe, SEPA | `payment_intent.processing` (mandate accepted, debit submitted) [stripe-testing] | `payment_intent.succeeded` | `payment_intent.payment_failed` after approval, `charge.dispute.created` |
+  | Stripe, SEPA | `payment_intent.processing` (mandate accepted, debit submitted) [stripe-testing] | `payment_intent.succeeded` | `payment_intent.payment_failed` after approval - only when the provider's own read of the PaymentIntent still says it did not succeed (a card's, or a debit read as succeeded or processing, is an earlier attempt's failure: a `declined` record, nothing reversed, MONEY2-1) -, `charge.dispute.created` |
   | GoCardless | the Billing Request fulfilled (mandate created) | the payment confirmed / paid out | payment failed, late failure, charged back [gocardless-sandbox] |
   | Mollie | `payment.paid` (cards); `payment.pending` / `open` for a SEPA first payment | `payment.paid` | chargeback, refund [mollie-webhooks-new] |
   | fake | `paid` | `paid` | `sepa_return`, `chargeback`, `refund` |

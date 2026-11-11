@@ -681,12 +681,14 @@ fn a_failed_debit_leaves_an_open_checkout_open_and_reverses_an_approved_prepaid_
             .any(|s| s.starts_with("update checkouts set status")),
         "the payer may try again: {all:#?}"
     );
+    // MONEY2-1: a debit comes back only when the provider's own read of the failed payment says
+    // it did not succeed (here: it needs a new payment method)
     let (svc, sent, _) = server(
         vec![(
             "where provider = ? and provider_ref",
             vec![row("approved", "stripe", "sepa_debit", false)],
         )],
-        vec![],
+        pi_state("requires_payment_method"),
     );
     ready(svc.handle(stripe_hook("payment_intent.payment_failed", failed), T0));
     let reversal = args_of(
@@ -2291,7 +2293,8 @@ fn a_failed_renewal_debit_reverses_only_a_credited_month() {
             .any(|s| s.starts_with("update checkouts set status")),
         "the plan is not reversed for one unpaid month: {all:#?}"
     );
-    // a month that was credited: its money goes back, as a SEPA return of that month
+    // a month that was credited: its money goes back, as a SEPA return of that month - when the
+    // provider's own read of the failed payment (MONEY2-1) says it did not succeed
     let (svc, sent, _) = server(
         vec![
             ("where provider = ? and provider_ref", vec![plan]),
@@ -2300,7 +2303,11 @@ fn a_failed_renewal_debit_reverses_only_a_credited_month() {
                 vec![vec![("seen", json!(1))]],
             ),
         ],
-        vec![],
+        vec![(
+            "payment_intents/pi_r2",
+            200,
+            intent_read("pi_r2", "requires_payment_method"),
+        )],
     );
     let r = ready(svc.handle(stripe_hook("payment_intent.payment_failed", failed), T0));
     assert_eq!(r.status, 200, "{}", body_of(&r));
@@ -2564,12 +2571,14 @@ fn the_reconcile_takes_a_session_paid_after_an_earlier_tick_read_it_unpaid() {
 fn an_event_older_than_seven_days_is_counted_stale_and_applies_nothing() {
     let approved = row("approved", "gocardless", "bacs_debit", false);
     let deliver = |at: i64| {
+        // the debit's failure is read back from GoCardless before it reverses the checkout
+        // (MONEY2-1): a payment that reads cancelled did not succeed
         let (svc, sent, _) = server(
             vec![(
                 "where provider = ? and provider_ref",
                 vec![approved.clone()],
             )],
-            vec![],
+            vec![("payments/PM1", 200, gc_payment("cancelled", None))],
         );
         let created = azlin_proto::time::rfc3339(at);
         let body = serde_json::to_vec(&json!({"events": [{
@@ -5182,4 +5191,208 @@ fn x_ar1_9_an_approval_cut_at_every_request_conserves_its_slot_and_its_handoff()
         },
     );
     assert!(ran.requests >= 5, "{ran:?}");
+}
+
+// ---- MONEY2-1: a failure event is no return of a payment that was served ---------------------------
+
+/// Stripe's `payment_intent.payment_failed` object for `pi_w1` of [`REF`]'s checkout: a card that
+/// did not pass 3-D Secure.
+fn pi_failed() -> Value {
+    json!({"id": "pi_w1", "object": "payment_intent", "amount": 5999, "currency": "eur",
+           "metadata": {"provider_ref": REF},
+           "last_payment_error": {"code": "authentication_required"}})
+}
+
+/// The provider's own read of `pi_w1` as `state` (`succeeded`, `processing`,
+/// `requires_payment_method`).
+fn pi_state(state: &str) -> Vec<(&'static str, u16, Value)> {
+    vec![("payment_intents/pi_w1", 200, intent_read("pi_w1", state))]
+}
+
+/// The kinds of the reversals booked for `ck_routes`.
+fn reversals_of(db: &crate::sqlite_db::Sqlite) -> Vec<Option<String>> {
+    db.column("select kind from payment_events where checkout_id = 'ck_routes' and kind in ('sepa_return', 'chargeback', 'refund') order by id")
+}
+
+/// MONEY2-1 (the old code: the `Failed` arm of `apply` reversed an approved non-recurring checkout
+/// with no look at its method): the payer's first card attempt fails (3-D Secure not finished), they
+/// pay with another card in the same Checkout Session - Stripe keeps one PaymentIntent - and the
+/// delivery of the first attempt's `payment_intent.payment_failed` is answered 503 and retried
+/// after the payment approved the checkout. Entered through the webhook route. The checkout stays
+/// approved (`issue` refuses every checkout that is not: the unissued months are still served),
+/// no reversal is booked and the books hold the sale alone; the failure is on record as an
+/// attempt's decline. On the old code the checkout was `reversed` and a `sepa_return` of the whole
+/// price was booked for a card.
+#[test]
+fn x_delta_money2_1_a_card_failure_delivered_after_the_approval_reverses_nothing() {
+    let (svc, db) = sqlite_server();
+    let secret = checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0 + 30,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"), "setup: paid");
+    assert_eq!(handed_out(&db, &secret)["drive"]["id"], "d_x", "setup");
+    // the retried failure of the earlier attempt
+    let r = ready(svc.handle(
+        stripe_event("evt_failed", "payment_intent.payment_failed", pi_failed()),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "a paid card checkout was reversed by an earlier attempt's failure event"
+    );
+    assert_eq!(
+        reversals_of(&db),
+        Vec::<Option<String>>::new(),
+        "a SEPA return was booked for a card"
+    );
+    assert_eq!(
+        db.count("from signup_handoff"),
+        1,
+        "the drive is still handed out"
+    );
+    // the books: the sale, and no return taking it back
+    ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
+    assert_eq!(
+        db.column("select kind from tax_journal order by seq"),
+        [Some("sale".to_string())],
+        "the sale alone"
+    );
+    // the attempt's failure is on record, once; its redelivery is a duplicate
+    assert_eq!(db.count("from payment_events where kind = 'declined'"), 1);
+    let again = ready(svc.handle(
+        stripe_event("evt_failed", "payment_intent.payment_failed", pi_failed()),
+        T0 + 90,
+    ));
+    assert_eq!(body_of(&again)["duplicates"], 1, "{}", body_of(&again));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+}
+
+/// MONEY2-1, the order: the failure comes first (the payer may try again: the checkout stays open
+/// and the decline is its poll's reason), the success approves it, and then the same failure is
+/// delivered again - under its own event id (a replay) and under a new one (Stripe sends one
+/// `payment_intent.payment_failed` per failed attempt, all about one PaymentIntent). The checkout
+/// stays approved with one sale through all of it.
+#[test]
+fn x_delta_money2_1_a_card_failure_before_the_payment_and_its_replays_after_it_leave_it_approved() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    let r = ready(svc.handle(
+        stripe_event("evt_fail_1", "payment_intent.payment_failed", pi_failed()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "the payer may try again"
+    );
+    assert_eq!(db.count("from payment_events where kind = 'declined'"), 1);
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0 + 30,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    // the replay of the first failure, and another failed attempt of the same PaymentIntent
+    for (id, at) in [("evt_fail_1", T0 + 60), ("evt_fail_2", T0 + 90)] {
+        let r = ready(svc.handle(
+            stripe_event(id, "payment_intent.payment_failed", pi_failed()),
+            at,
+        ));
+        assert_eq!(r.status, 200, "{id}: {}", body_of(&r));
+        assert_eq!(
+            status_of(&db).as_deref(),
+            Some("approved"),
+            "{id}: reversed a paid checkout"
+        );
+    }
+    assert_eq!(reversals_of(&db), Vec::<Option<String>>::new());
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid'"),
+        1,
+        "one sale"
+    );
+    assert_eq!(db.count("from signup_handoff"), 1, "one drive");
+}
+
+/// MONEY2-1, the debit that does come back: an approved SEPA checkout (approved in good faith when
+/// the debit was submitted) whose `payment_intent.payment_failed` the provider's own read confirms
+/// - the PaymentIntent needs a new payment method - is reversed as a SEPA return, as before. The
+/// same event for a debit whose PaymentIntent reads `succeeded` or `processing` (the failure of an
+/// earlier attempt, delivered late) reverses nothing.
+#[test]
+fn x_delta_money2_1_a_debit_comes_back_only_when_the_provider_s_read_says_it_failed() {
+    let run = |state: &str| {
+        let db = crate::sqlite_db::Sqlite::new();
+        checkout_at(&db, "stripe", "sepa_debit", "approved", false);
+        let svc = sqlite_server_on(&db, pi_state(state));
+        let r = ready(svc.handle(
+            stripe_event("evt_failed", "payment_intent.payment_failed", pi_failed()),
+            T0,
+        ));
+        assert_eq!(r.status, 200, "{state}: {}", body_of(&r));
+        db
+    };
+    let db = run("requires_payment_method");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("reversed"),
+        "the debit came back"
+    );
+    assert_eq!(reversals_of(&db), [Some("sepa_return".to_string())]);
+    for state in ["succeeded", "processing"] {
+        let db = run(state);
+        assert_eq!(
+            status_of(&db).as_deref(),
+            Some("approved"),
+            "{state}: the provider says it did not fail"
+        );
+        assert_eq!(reversals_of(&db), Vec::<Option<String>>::new(), "{state}");
+        assert_eq!(
+            db.count("from payment_events where kind = 'declined'"),
+            1,
+            "{state}"
+        );
+    }
+}
+
+/// MONEY2-1, a provider that does not answer: the failure of an approved debit is not decided on a
+/// read that did not happen. The event fails (the provider sends it again), nothing is written -
+/// not the reversal, not the note - and the retry, with the provider back, reverses it once.
+#[test]
+fn x_delta_money2_1_a_failed_debit_whose_read_does_not_answer_is_retried_not_decided() {
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "sepa_debit", "approved", false);
+    let down = sqlite_server_on(&db, vec![("payment_intents/pi_w1", 503, json!({}))]);
+    let r = ready(down.handle(
+        stripe_event("evt_failed", "payment_intent.payment_failed", pi_failed()),
+        T0,
+    ));
+    assert!(r.status >= 500, "refused, for a retry: {}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "nothing decided"
+    );
+    assert_eq!(reversals_of(&db), Vec::<Option<String>>::new());
+    assert_eq!(
+        db.count("from webhook_events"),
+        0,
+        "no note without its effect"
+    );
+    let up = sqlite_server_on(&db, pi_state("requires_payment_method"));
+    let r = ready(up.handle(
+        stripe_event("evt_failed", "payment_intent.payment_failed", pi_failed()),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"));
+    assert_eq!(reversals_of(&db), [Some("sepa_return".to_string())], "once");
 }

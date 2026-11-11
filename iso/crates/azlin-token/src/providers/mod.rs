@@ -1157,8 +1157,10 @@ pub enum OutcomeKind {
     Paid {
         period: Option<String>,
     },
-    /// A payment failed: nothing on an open checkout (the payer may try again), a SEPA return on
-    /// an approved one.
+    /// A payment failed: nothing on an open checkout (the payer may try again); on an approved one
+    /// a SEPA return only for a debit whose payment the provider's own read still says did not
+    /// succeed - any other failure of an approved checkout is an earlier attempt's, kept as its
+    /// record (MONEY2-1).
     Failed {
         reason: String,
     },
