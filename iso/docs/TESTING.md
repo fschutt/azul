@@ -309,6 +309,10 @@ keeps no count a lane types:
 - **A gate never reads an uncommitted register or table**: `kit::committed::read(path)` is the file as the
   last commit holds it (`git show HEAD:<path>`), with a documented fallback to the disk for a tree that is not
   a git work tree, a repository with no commit and a file that is new in this commit (`Source` says which).
+  "Not a work tree" is what git says (`LC_ALL=C`: exit 128 and `fatal: not a git repository (or any ...`) or no
+  `git` program; every other failure of the question is `Lookup::Failed`, never a fallback to the disk: a
+  repository the test user does not own ("detected dubious ownership": a checkout mounted into a container
+  with another uid), a `.git` file that names nothing, a directory that cannot be entered.
   The kit's baseline reads go through it.
 - `kit::Gate { name, roots, needles, allows, debt }.run()` is `gate::Gate` with all of it.
 

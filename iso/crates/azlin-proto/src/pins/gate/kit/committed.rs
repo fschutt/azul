@@ -9,7 +9,11 @@
 //!
 //! - the tree is not a git work tree, or there is no `git` program (a source archive, a container
 //!   that mounts the files without their `.git`): the committed copy does not exist there, and the
-//!   file on disk is the only copy;
+//!   file on disk is the only copy. "Not a work tree" is what git SAYS (`LC_ALL=C`, exit 128 and
+//!   `fatal: not a git repository (or any ...`, or the answer `false`), never what a failure looks
+//!   like from here: a repository the user does not own ("detected dubious ownership", the colima
+//!   and Docker runs of the Linux tests mount one), a `.git` file that names nothing, a directory
+//!   that cannot be entered, a git that was killed are [`Lookup::Failed`];
 //! - the repository has no commit yet;
 //! - the file is not in the last commit (a table that is new in this commit): the file on disk is
 //!   the new one.
@@ -142,22 +146,47 @@ fn reader(
     }
 }
 
+/// What git says for a directory that no repository holds, read with `LC_ALL=C` (exit 128): for a
+/// tree with no `.git` above it ("... (or any of the parent directories): .git") and for one that
+/// ends at a mount point ("... (or any parent up to mount point /x)"). A `.git` file that names
+/// nothing ("fatal: not a git repository: /x"), a dubious owner ("fatal: detected dubious
+/// ownership") and a directory that cannot be entered ("fatal: cannot change to") say other things.
+const NO_REPOSITORY: &str = "fatal: not a git repository (or any";
+
+/// The environment a test adds to the git calls of its own thread: how it makes git see a
+/// repository the test user does not own (`GIT_TEST_ASSUME_DIFFERENT_OWNER`) without touching the
+/// environment of the other tests that run beside it.
+#[cfg(test)]
+thread_local! {
+    static TEST_ENV: std::cell::RefCell<Vec<(&'static str, &'static str)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// `git -C <root> <args>`, bounded: [`GIT_POLLS`] polls of [`GIT_POLL`] and [`GIT_OUTPUT_LIMIT`]
-/// bytes of output. The repository is the one at `root`: a `GIT_DIR`, `GIT_WORK_TREE` or
-/// `GIT_INDEX_FILE` of the caller (a hook, a rebase) is not inherited.
+/// bytes of output, in the language of `LC_ALL=C` (the words of [`NO_REPOSITORY`] are English). The
+/// repository is the one at `root`: a `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` of the caller
+/// (a hook, a rebase) is not inherited.
 fn git(root: &Path, args: &[&str]) -> Result<Said, Gone> {
     let named = format!("git -C {} {}", root.display(), args.join(" "));
-    let spawned = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(root)
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
+        .stderr(Stdio::piped());
+    #[cfg(test)]
+    TEST_ENV.with(|vars| {
+        for (name, value) in vars.borrow().iter() {
+            command.env(name, value);
+        }
+    });
+    let spawned = command.spawn();
     let mut child = match spawned {
         Ok(child) => child,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Gone::NoGit),
@@ -203,11 +232,36 @@ fn line_of(said: &Said) -> String {
     String::from_utf8_lossy(&said.stdout).trim().to_string()
 }
 
-/// Whether `root` is inside a git work tree. No git program, or a git that says it is not: no.
-/// A git that does not answer: an error (it cannot be told).
+/// What `git rev-parse --is-inside-work-tree` said, as a decision: `true` (inside), `false` (git
+/// answers that it is not: the `.git` directory itself, a bare repository), or exit 128 with the
+/// words of [`NO_REPOSITORY`] (no repository holds the directory). Anything else is a failure of
+/// the question, not an answer to it: a repository the user does not own, a `.git` file that names
+/// nothing, a directory that cannot be entered, a git that a signal ended, an answer that is none.
+fn work_tree_of(said: &Said) -> Result<bool, String> {
+    if said.success {
+        return match line_of(said).as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(format!(
+                "git rev-parse --is-inside-work-tree answered {other:?}, which is neither true nor false"
+            )),
+        };
+    }
+    if said.exit == Some(128) && said.stderr.starts_with(NO_REPOSITORY) {
+        return Ok(false);
+    }
+    Err(format!(
+        "git rev-parse --is-inside-work-tree: exit {:?}: {}",
+        said.exit, said.stderr
+    ))
+}
+
+/// Whether `root` is inside a git work tree. No git program, or a git that says no repository
+/// holds it ([`work_tree_of`]): no. Any other failure of the question, or a git that does not
+/// answer: an error (it cannot be told).
 fn in_work_tree(root: &Path) -> Result<bool, String> {
     match git(root, &["rev-parse", "--is-inside-work-tree"]) {
-        Ok(said) => Ok(said.success && line_of(&said) == "true"),
+        Ok(said) => work_tree_of(&said),
         // policy: no git program is the documented fallback to the file on disk (module docs)
         Err(Gone::NoGit) => Ok(false),
         Err(Gone::Failed(why)) => Err(why),
@@ -588,5 +642,133 @@ mod tests {
         let dir = Repo::plain("nowork");
         let err = changed(&dir.root, &["a.rs".to_string()]).unwrap_err();
         assert!(err.contains("no git work tree"), "{err}");
+    }
+
+    /// A git answer for the table of [`work_tree_of`].
+    fn said(exit: Option<i32>, stdout: &str, stderr: &str) -> Said {
+        Said {
+            success: exit == Some(0),
+            exit,
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.to_string(),
+        }
+    }
+
+    /// X-DELTA-STRUCT-KIT-11: the question "is this a work tree" has two answers (git said yes, git
+    /// said no repository holds it) and everything else is a failure of the question. The words
+    /// are git's own, as `LC_ALL=C` prints them (read from git 2.39).
+    #[test]
+    fn x_delta_struct_kit_11_work_tree_of_falls_back_only_on_what_git_says_for_no_repository() {
+        // yes, and the two ways git says no
+        assert_eq!(work_tree_of(&said(Some(0), "true\n", "")), Ok(true));
+        assert_eq!(
+            work_tree_of(&said(Some(0), "false\n", "")),
+            Ok(false),
+            "inside the .git directory or a bare repository"
+        );
+        let none = "fatal: not a git repository (or any of the parent directories): .git";
+        assert_eq!(work_tree_of(&said(Some(128), "", none)), Ok(false));
+        let at_mount = "fatal: not a git repository (or any parent up to mount point /mnt)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).";
+        assert_eq!(work_tree_of(&said(Some(128), "", at_mount)), Ok(false));
+        // a failure of the question is no "not a work tree": each is an error with git's own words
+        for (exit, stderr, shows) in [
+            (
+                Some(128),
+                "fatal: detected dubious ownership in repository at '/work'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory /work",
+                "dubious ownership",
+            ),
+            (
+                Some(128),
+                "fatal: not a git repository: /nonexistent/azlin-gatekit",
+                "not a git repository: /nonexistent",
+            ),
+            (
+                Some(128),
+                "fatal: cannot change to '/gone': No such file or directory",
+                "cannot change to",
+            ),
+            (Some(129), "usage: git rev-parse", "usage"),
+            (None, "", "exit None"),
+            (Some(1), "", "exit Some(1)"),
+        ] {
+            let err = work_tree_of(&said(exit, "", stderr)).unwrap_err();
+            assert!(err.contains(shows), "{exit:?} {stderr:?}: {err}");
+        }
+        // an exit 0 with an answer that is none is no "false"
+        let err = work_tree_of(&said(Some(0), "maybe\n", "")).unwrap_err();
+        assert!(err.contains("neither true nor false"), "{err}");
+    }
+
+    /// X-DELTA-STRUCT-KIT-11 through the production function. Before, a git that failed to answer
+    /// the question was "not a work tree" and `lookup_in` read the file on disk: here a `.git`
+    /// file that names nothing (the checkout of a worktree whose main repository was removed)
+    /// made a gate read the working tree's copy of a table.
+    #[test]
+    fn x_delta_struct_kit_11_a_git_file_that_names_nothing_is_a_failure_and_the_disk_is_not_read() {
+        let dir = Repo::plain("gitfile");
+        dir.write(
+            ".git",
+            "gitdir: /nonexistent/azlin-gatekit-no-such-repository\n",
+        );
+        dir.write("table.tsv", "the copy on disk\n");
+        match lookup_in(&dir.root, "table.tsv") {
+            Lookup::Failed(why) => assert!(
+                why.contains("not a git repository: /nonexistent/azlin-gatekit"),
+                "{why}"
+            ),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        let err = changed(&dir.root, &["table.tsv".to_string()]).unwrap_err();
+        assert!(
+            err.contains("not a git repository: /nonexistent")
+                && !err.contains("is no git work tree"),
+            "{err}"
+        );
+        // the plain directory beside it, with no `.git` at all, is still the documented fallback
+        let plain = Repo::plain("nogit-beside");
+        plain.write("table.tsv", "only copy\n");
+        assert_eq!(
+            found(lookup_in(&plain.root, "table.tsv")).source,
+            Source::WorkTree
+        );
+    }
+
+    /// Sets `vars` in the environment of this thread's git calls and removes them when it drops.
+    struct GitEnv;
+
+    impl GitEnv {
+        fn set(vars: &[(&'static str, &'static str)]) -> GitEnv {
+            TEST_ENV.with(|e| e.borrow_mut().extend_from_slice(vars));
+            GitEnv
+        }
+    }
+
+    impl Drop for GitEnv {
+        fn drop(&mut self) {
+            TEST_ENV.with(|e| e.borrow_mut().clear());
+        }
+    }
+
+    /// X-DELTA-STRUCT-KIT-11: a repository the test user does not own (a checkout mounted into a
+    /// container with another uid) is refused by git; the old code read that as "no work tree"
+    /// and handed back the working tree's half-edited copy as if no commit held the file.
+    #[test]
+    fn x_delta_struct_kit_11_a_repository_the_user_does_not_own_fails_and_the_edit_is_not_read() {
+        let repo = Repo::new("owner");
+        repo.write("table.tsv", "committed\n");
+        repo.commit_all("a table");
+        repo.write("table.tsv", "somebody's half edit\n");
+        // with the owner it is as ever: the committed copy
+        assert_eq!(
+            found(lookup_in(&repo.root, "table.tsv")).text,
+            "committed\n"
+        );
+        let _other_owner = GitEnv::set(&[("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")]);
+        match lookup_in(&repo.root, "table.tsv") {
+            Lookup::Failed(why) => assert!(why.contains("dubious ownership"), "{why}"),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        let err = changed(&repo.root, &["table.tsv".to_string()]).unwrap_err();
+        assert!(err.contains("dubious ownership"), "{err}");
     }
 }
