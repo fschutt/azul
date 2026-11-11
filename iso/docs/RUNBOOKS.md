@@ -158,7 +158,7 @@ ordering. Steps 3-12 need units S4, S8 and S12.
    `<config>/trial/servers/s1/`.
 4. **The configuration volume**: the T640 has no metadata service, so `node.json` goes onto a small FAT image
    labelled `AZLINESP` (made by `--format esp`), attached through iDRAC as a USB disk. Servers at a provider with a
-   metadata service (Hetzner Cloud, an EC2-style or OpenStack cloud) take `node.json` as user-data instead. A server
+   metadata service (an EC2-style or OpenStack cloud) take `node.json` as user-data instead. A server
    booted over the network has no source of its own yet: init reads `node.toml` from fw_cfg, the `AZLINESP` volumes and
    the EC2-style metadata path only, and the kernel line's `azlin.metadata_url=` is not read by this release
    (`HARDCODED.md` lists it open), so give such a server the `AZLINESP` volume.
@@ -369,7 +369,7 @@ azctl backup repair <object id>         # an object whose shards no longer read,
 - The export node gets a read-only token for the databases it exports, in its sealed endpoints document. Remaining
   risk: a compromised export node can read those databases until that token ends.
 - **When the copy ends**: once three servers in three buildings hold the data, the object copy is deleted 30 days
-  later. Only maps, metadata snapshots and the control databases' exports keep going to a small storage box.
+  later. Only maps, metadata snapshots and the control databases' exports keep going to a small off-site store.
 
 ## Moving or rotating a control database (after unit S4)
 

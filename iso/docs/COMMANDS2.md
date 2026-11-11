@@ -224,8 +224,8 @@ GUI: **Servers › Map**.
 {
   "cluster": "eu1",
   "datacenters": [
-    { "id": "fra1", "provider": "rackrental", "metro": "fra", "state": "in" },
-    { "id": "fra2", "provider": "hetzner", "metro": "fra", "state": "in" },
+    { "id": "fra1", "provider": "colo-b", "metro": "fra", "state": "in" },
+    { "id": "fra2", "provider": "colo-c", "metro": "fra", "state": "in" },
     { "id": "fra3", "provider": "colo-a", "metro": "fra", "state": "maintenance" }
   ],
   "servers": [
@@ -331,7 +331,7 @@ GUI: **Keys**.
 |---|---|---|
 | `status` | | the presence and age of every key and secret, and what rotates when (never a value) |
 | `list` | `[--env <env>]` | the secrets repo's entries and the Keychain's keys, by name |
-| `get` | `<path>` | one value from the secrets repo, e.g. `live/providers/hetzner.token` |
+| `get` | `<path>` | one value from the secrets repo, e.g. `live/providers/<provider>.token` |
 | `set` | `<path> [-]` | sets a value (`-` reads from stdin) |
 | `edit` | `<file>` | decrypts a file into `$EDITOR` and encrypts it again on save; plaintext never stays on disk |
 | `recipients` | `list`, `add <age public key>`, `remove <key>` | who can open the secrets repo |

@@ -72,9 +72,29 @@ fn hits(line: &str, word: &str) -> bool {
     false
 }
 
+/// The directory of the type modules, as a path inside the source tree names it.
+const MODULES: &str = "ctl/providers/adapters/";
+
+/// `line` without the paths of the type modules in it, from the directory's name to the end of the
+/// word: a table of source files (a gate's allowances) names a module by its path, and a path to a
+/// type's module is no more a mention of the provider than the module is.
+fn without_module_paths(line: &str) -> String {
+    let (mut out, mut rest) = (String::new(), line);
+    while let Some(at) = rest.find(MODULES) {
+        out.push_str(&rest[..at]);
+        let path = &rest[at..];
+        let end = path
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | '`' | ':'))
+            .unwrap_or(path.len());
+        rest = &path[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The names in `line`.
 fn names_in(line: &str) -> Vec<&'static str> {
-    let lower = line.to_ascii_lowercase();
+    let lower = without_module_paths(line).to_ascii_lowercase();
     NAMES.iter().copied().filter(|w| hits(&lower, w)).collect()
 }
 
@@ -133,6 +153,22 @@ fn a_name_is_found_as_a_whole_word_only() {
     assert!(!hits("hel10", "hel1"));
     assert_eq!(names_in("Hetzner's Robot"), vec!["hetzner", "robot"]);
     assert!(names_in("a provider of type s3-compatible").is_empty());
+}
+
+/// A table of source files lists a type's module by its path; the same word in prose, or in the
+/// path of any other file, is still a mention.
+#[test]
+fn a_path_to_a_type_s_module_is_no_mention_and_the_same_word_elsewhere_is() {
+    let path = "(\"iso/crates/azctl/src/ctl/providers/adapters/hetzner_robot.rs\", 2),";
+    assert!(names_in(path).is_empty(), "{:?}", names_in(path));
+    let both = "(\"azctl/src/ctl/providers/adapters/hetzner_dns.rs\", 5), // Hetzner's DNS";
+    assert_eq!(names_in(both), vec!["hetzner"]);
+    let elsewhere = "(\"iso/crates/azctl/src/ctl/hetzner_helper.rs\", 2),";
+    assert_eq!(names_in(elsewhere), vec!["hetzner"]);
+    assert_eq!(
+        without_module_paths("a ctl/providers/adapters/x.rs b ctl/providers/adapters/y.rs c"),
+        "a  b  c"
+    );
 }
 
 #[test]

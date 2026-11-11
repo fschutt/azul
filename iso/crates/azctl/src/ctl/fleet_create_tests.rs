@@ -44,7 +44,7 @@ async fn create_answered(status: u16) -> anyhow::Error {
         &p,
         "vm-1",
         Some("small"),
-        Some("fsn1"),
+        Some("loc-a"),
         None,
         Intent {
             name: "vm-1",

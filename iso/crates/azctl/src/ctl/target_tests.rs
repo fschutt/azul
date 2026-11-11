@@ -93,8 +93,8 @@ fn listed(id: &str, name: &str, ip: &str) -> RentedServer {
         name: name.into(),
         ip: ip.into(),
         product: "EX-HDD12".into(),
-        location: "FSN1".into(),
-        datacenter: Some("FSN1-DC14".into()),
+        location: "LOC1".into(),
+        datacenter: Some("LOC1-DC14".into()),
         status: "ready".into(),
         ..RentedServer::default()
     }
@@ -184,7 +184,7 @@ fn c2_4_a_server_another_node_sits_on_is_refused_before_anything_is_reset() {
     for part in [
         "203.0.113.13",
         "EX-HDD12",
-        "FSN1-DC14",
+        "LOC1-DC14",
         "no node sits on it",
     ] {
         assert!(free.words.contains(part), "{part} not in {}", free.words);
