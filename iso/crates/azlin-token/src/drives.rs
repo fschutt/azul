@@ -1581,6 +1581,10 @@ async fn refresh_checks<H: HttpPost>(
             _ => d.status = "read_only".into(),
         }
     }
+    // a drive that is paid does not stay read-only on its bucket (MONEY2-8)
+    if d.status == "active" && d.period_until.is_some_and(|p| p > now) {
+        lift_stale_unpaid_hold(svc, &d).await;
+    }
     let body = req.json();
     let name = body
         .get("name")
@@ -1596,6 +1600,46 @@ async fn refresh_checks<H: HttpPost>(
     })
     .unwrap_or(J::Null);
     Ok((caller, answer))
+}
+
+/// A drive that is paid - active, its period ahead, as its MAC vouches for it - whose bucket still
+/// carries the unpaid hold (MONEY2-8): the payment (a period token's redemption, a voucher, a tier
+/// change) committed the drive's new period, and the lift of the hold, a statement of its own after
+/// that commit, did not go in (the bucket update answered 503, the invocation was cut). The nodes
+/// enforce the bucket's hold for every key of it, so a customer who paid stayed read-only until the
+/// app happened to retry the redemption, if it ever did; the app's own refresh lifts it now, and so
+/// for every path that pays. Only the unpaid hold is lifted (a pending lockdown or an operator's
+/// freeze holds on), and only while the drive is still as it was read. Best effort: a refresh never
+/// fails for it - a failure is logged and judged again at the next one. A bucket without the hold
+/// is not written (no new signed version per refresh).
+async fn lift_stale_unpaid_hold<H: HttpPost>(svc: &Service<H>, d: &Drive) {
+    let held = match rowsig::read_bucket(&svc.db, &d.bucket).await {
+        Ok(Some(row)) => row.holds.has(ReadOnlyWhy::Unpaid),
+        Ok(None) => false,
+        Err(e) => {
+            crate::log_err(&format!(
+                "drive {}: its bucket's hold was not read: {e}",
+                d.id
+            ));
+            return;
+        }
+    };
+    if !held {
+        return;
+    }
+    let mut with = Tx::new();
+    with.check(d.row().unchanged(), entitlement::MOVED);
+    let lift = |_: &mut Bucket, holds: &mut Holds| holds.lift(ReadOnlyWhy::Unpaid);
+    match change_bucket_with(svc, &d.bucket, &with, lift).await {
+        Ok(rowsig::BucketWrite::Written { .. }) => {}
+        // the drive moved after it was read, or its bucket is gone: judged again at the next refresh
+        Ok(_) => {}
+        Err(e) => crate::log_err(&format!(
+            "drive {}: a paid drive's unpaid hold was not lifted: {}",
+            d.id,
+            crate::error_code(&e)
+        )),
+    }
 }
 
 pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i64) -> ApiResult {

@@ -1128,3 +1128,62 @@ fn x_delta_money_apps_14_one_unpaid_drive_that_cannot_be_locked_does_not_stop_th
     );
     assert_eq!(db.count("from drive_archives where drive = 'd_y'"), 1);
 }
+
+// ---- MONEY2-8: a paid drive does not stay read-only on its bucket ---------------------------------
+
+/// MONEY2-8 (the old code: only the redemption's own retry lifted the bucket's unpaid hold): a
+/// lapsed, read-only drive is paid with a period token. The redemption commits - the token spent,
+/// the month added, the drive active - and the lift of the bucket's unpaid hold, a statement of its
+/// own after that commit, fails (the bucket update answers 503; the invocation may be cut). The
+/// nodes hold every key of a bucket to its read-only flag, so the customer who paid stayed
+/// read-only until the app retried the same token - and if it never retried (closed, a replaced
+/// computer) nothing else lifted it. The app's next refresh of its credentials now does, whichever
+/// way the month was paid; a bucket that has no hold is not written again by the refresh.
+#[test]
+fn x_delta_money2_8_a_paid_drive_whose_unpaid_hold_was_not_lifted_gets_it_lifted_at_its_next_refresh(
+) {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "read_only", T - 20 * DAY, T);
+    change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Unpaid));
+    let body = period_token(&db).to_string();
+    db.fail_once("update buckets set");
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/redeem", &body), T));
+    assert!(
+        r.status >= 500,
+        "the lift's bucket write failed: {}",
+        body_of(&r)
+    );
+    db.assert_spent();
+    let tomorrow = azlin_proto::time::day_start(T) + DAY;
+    assert_eq!(period(&db), tomorrow + 30 * DAY, "setup: the month went in");
+    assert_eq!(drive_status(&db).as_deref(), Some("active"), "setup: paid");
+    assert_eq!(db.count("from period_tokens"), 1, "setup: the token spent");
+    assert_eq!(
+        bucket_state(&db).0,
+        "1",
+        "setup: the lift did not go in, the customer who paid is read-only"
+    );
+    // the app never retries the token; its refresh, an hour later
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T + 3_600));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        bucket_state(&db).0,
+        "0",
+        "a drive that paid stayed read-only on its bucket"
+    );
+    // a refresh of a bucket that has no hold writes nothing: no new signed version each time
+    let version = db.column("select version from buckets where name = 'd-x'");
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T + 7_200));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        db.column("select version from buckets where name = 'd-x'"),
+        version
+    );
+    // and an operator's freeze on the same bucket is not the unpaid hold: it stays
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 20 * DAY, T);
+    change_bucket(&svc, |_, h| h.hold(ReadOnlyWhy::Operator));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(bucket_state(&db).0, "1", "the operator's hold holds on");
+}
