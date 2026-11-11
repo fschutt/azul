@@ -260,25 +260,67 @@ fn every_kind_of_run_is_a_lease_of_the_command_table() {
     }
 }
 
-/// X-DELTA-OPS-CMD-31: `OpKind::ALL` is the enumeration, whole and in order. `place` is an
-/// exhaustive match, so a kind added to the enum cannot be forgotten by it, and this test fails
-/// while `ALL` lacks it or lists it out of place: every registry keyed by `ALL` (the cut matrices
-/// of rf5_gate_tests, the leases of the command table, the begin sites) then sees the new kind.
+/// X-DELTA-OPS-CMD-31, X-DELTA-STRUCT-KIT-12: `OpKind::ALL` is the enumeration, whole and in order,
+/// and every registry keyed by it (the cut matrices of rf5_gate_tests, the leases of the command
+/// table, the begin sites) sees a new kind of run. `ALL` and the enum come out of one list
+/// (`op_kinds!`), so they cannot differ; the count here is the compiler's own - `lease_name` is an
+/// exhaustive match, one arm per kind, and a kind without an arm does not compile - read from the
+/// source, not from `ALL` (the test it replaces compared `ALL` with the places it was listed at
+/// itself, so a ninth kind that nobody added to a hand-written `ALL` passed it).
 #[test]
 fn x_delta_ops_cmd_31_all_lists_every_kind_of_run_in_order() {
     for (i, kind) in OpKind::ALL.iter().enumerate() {
         assert_eq!(
-            kind.place(),
-            i,
+            *kind as usize, i,
             "{kind:?} is not at its place in OpKind::ALL"
         );
     }
-    let last = OpKind::ALL.iter().map(|k| k.place()).max().expect("kinds");
-    assert_eq!(
-        OpKind::ALL.len(),
-        last + 1,
-        "a kind of run is missing from ALL"
-    );
+    list_matches_the_match(OpKind::ALL.len(), include_str!("operation.rs"))
+        .expect("a kind of run is missing from ALL");
+}
+
+/// The kinds `lease_name` names, as the exhaustive match of the source says them (`OpKind::X =>`).
+fn kinds_of_lease_name(src: &str) -> Vec<String> {
+    use azlin_proto::pins::source::{items, without_tests};
+    let toks = without_tests(&lex(src));
+    let item = items(&toks)
+        .into_iter()
+        .find(|i| i.name == "lease_name")
+        .expect("lease_name");
+    let t = &item.toks;
+    (0..t.len().saturating_sub(5))
+        .filter(|&i| {
+            t[i].is_ident("OpKind")
+                && t[i + 1].is_punct(':')
+                && t[i + 2].is_punct(':')
+                && t[i + 4].is_punct('=')
+                && t[i + 5].is_punct('>')
+        })
+        .filter_map(|i| t[i + 3].ident().map(String::from))
+        .collect()
+}
+
+/// Whether a list of `listed` kinds is as long as the match of `src` has arms.
+fn list_matches_the_match(listed: usize, src: &str) -> Result<(), String> {
+    let arms = kinds_of_lease_name(src);
+    if arms.len() == listed {
+        Ok(())
+    } else {
+        Err(format!(
+            "{listed} kinds listed, the arms of lease_name are {arms:?}"
+        ))
+    }
+}
+
+/// The reader finds the arms of a match, and a list that is shorter than the match is seen: a
+/// source with three kinds and a list of two is the second list this finding is about.
+#[test]
+fn x_delta_struct_kit_12_a_list_shorter_than_the_match_is_seen() {
+    let planted = "impl OpKind { pub const fn lease_name(self) -> &'static str { match self { OpKind::A => \"a\", OpKind::B => \"b\", OpKind::C => \"c\", } } }";
+    assert_eq!(kinds_of_lease_name(planted), ["A", "B", "C"]);
+    let said = list_matches_the_match(2, planted).expect_err("a ninth kind nobody listed");
+    assert!(said.contains("2 kinds listed"), "{said}");
+    list_matches_the_match(3, planted).expect("a list as long as the match");
 }
 
 /// A kind with no target (`token-master`, `rollout`) is its bare lease name, the name the command

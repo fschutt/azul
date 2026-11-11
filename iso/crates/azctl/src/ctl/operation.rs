@@ -30,10 +30,31 @@ use azlin_proto::units::{OperatorClock, Secs, UnixSecs};
 use super::control::Ctl;
 use super::out;
 
-/// What a run is, for the lease it holds. Every kind of run the command table names a lease for
-/// (`command_spec::COMMANDS`, `operation_tests::every_kind_of_run_is_a_lease_of_the_command_table`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpKind {
+/// The kinds of run, declared once: the enum and [`OpKind::ALL`] come out of the same list, so a
+/// kind cannot be in the one and missing from the other (X-DELTA-STRUCT-KIT-12: `ALL` was a second
+/// list beside the enum, and the test that said it failed while `ALL` lacked a kind compared `ALL`
+/// with the places it was listed at itself, so a ninth kind that nobody added to `ALL` passed).
+macro_rules! op_kinds {
+    ($($(#[$doc:meta])* $kind:ident,)*) => {
+        /// What a run is, for the lease it holds. Every kind of run the command table names a lease
+        /// for (`command_spec::COMMANDS`,
+        /// `operation_tests::every_kind_of_run_is_a_lease_of_the_command_table`).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum OpKind {
+            $($(#[$doc])* $kind,)*
+        }
+
+        impl OpKind {
+            /// Every kind, in the order of the enum. The cut matrices, the leases of the command
+            /// table and the begin sites are keyed by it
+            /// (`rf5_gate_tests::every_kind_of_run_has_a_cut_row`): a new kind reaches them here.
+            #[cfg(test)]
+            pub const ALL: [OpKind; [$(OpKind::$kind),*].len()] = [$(OpKind::$kind),*];
+        }
+    };
+}
+
+op_kinds! {
     /// `bucket move`: the copy passes, the switch, the sweep, the cleanup.
     BucketMove,
     /// `node replace`: the old node leaves, the new one is provisioned.
@@ -59,38 +80,6 @@ pub enum OpKind {
 }
 
 impl OpKind {
-    /// Every kind.
-    #[cfg(test)]
-    pub const ALL: [OpKind; 8] = [
-        OpKind::BucketMove,
-        OpKind::NodeReplace,
-        OpKind::NodeProvision,
-        OpKind::SiteDrain,
-        OpKind::TokenMaster,
-        OpKind::Rollout,
-        OpKind::BlockRekey,
-        OpKind::Restore,
-    ];
-
-    /// The place of the kind in [`OpKind::ALL`]. An exhaustive match: a kind added to the enum
-    /// does not compile in a test build until it has a place here, and the test that walks `ALL`
-    /// (`x_delta_ops_cmd_31_all_lists_every_kind_of_run_in_order`) fails until `ALL` holds it -
-    /// so every registry keyed by the enumeration (the cut matrices, the leases of the command
-    /// table, the begin sites) sees a new kind of run (X-DELTA-OPS-CMD-31).
-    #[cfg(test)]
-    pub(crate) const fn place(self) -> usize {
-        match self {
-            OpKind::BucketMove => 0,
-            OpKind::NodeReplace => 1,
-            OpKind::NodeProvision => 2,
-            OpKind::SiteDrain => 3,
-            OpKind::TokenMaster => 4,
-            OpKind::Rollout => 5,
-            OpKind::BlockRekey => 6,
-            OpKind::Restore => 7,
-        }
-    }
-
     /// The lease's name before its target: the `lease` of the commands that take it
     /// ([`super::command_spec::CommandSpec::lease`]).
     #[must_use]
