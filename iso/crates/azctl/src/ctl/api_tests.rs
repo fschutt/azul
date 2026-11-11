@@ -550,10 +550,18 @@ fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_it
         tokio::spawn(crate::localdb::serve(listener, db));
         format!("libsql://{addr}?tls=0")
     });
-    // the schema, and the lease of another run: a `bucket move d-x --finish` that is running now
+    // the schema, the bucket (a sweep of a name that is no bucket is refused: "no bucket d-x"), and
+    // the lease of another run: a `bucket move d-x --finish` that is running now
     let mover = rt.block_on(async {
         let ctl = Ctl::with_token(&url, None, "trial");
         ctl.apply_schema().await.unwrap();
+        // plain rows: this setup holds no token master to seal a block's key or sign a bucket with
+        for sql in [
+            "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1.test', 'a key', 1)",
+            "insert into buckets(name, block_id, quota_bytes, created_at) values('d-x', 1, 1073741824, 1)",
+        ] {
+            ctl.client.execute(sql, vec![]).await.unwrap();
+        }
         Operation::begin(&ctl, OpKind::BucketMove, "d-x")
             .await
             .expect("the finish's lease")
