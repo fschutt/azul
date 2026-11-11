@@ -1126,9 +1126,17 @@ fn x_ar1_19_a_verified_export_cannot_be_built_from_words() {
 // ---- X-AR1-14, X-DELTA-MONEY-APPS-11: an archive's state and its log line are one transaction ------
 
 /// A database with an archive row of drive `d_x` (locked at 100) and the root of the test folder's
-/// summary.
+/// summary. The row's parent, the drive, is there first: `drive_archives.drive` references
+/// `drives(id)`, and the stand-in enforces it.
 async fn an_archive_row(ctl: &Ctl) {
     ctl.apply_schema().await.unwrap();
+    ctl.client
+        .execute(
+            "insert into drives(id, bucket, block_id, tier, quota_bytes, status, created_at) values('d_x', 'b-x', 1, 'personal', 1, 'archived', 1)",
+            vec![],
+        )
+        .await
+        .unwrap();
     ctl.client
         .execute(
             "insert into drive_archives(drive, bucket, locked_at, period_until, state, manifest_blake3) values('d_x', 'b-x', 100, 50, 'locked', 'the-manifest')",
@@ -1329,13 +1337,6 @@ fn c1_ts9_the_archive_writers_delete_nothing_of_the_customers() {
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
     super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |ctl| async move {
         an_archive_row(&ctl).await;
-        ctl.client
-            .execute(
-                "insert into drives(id, bucket, block_id, tier, quota_bytes, status, created_at) values('d_x', 'b-x', 1, 'personal', 1, 'archived', 1)",
-                vec![],
-            )
-            .await
-            .unwrap();
         for table in [
             "drives",
             "buckets",
