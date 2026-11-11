@@ -84,7 +84,8 @@ impl Channels {
         let get = |s: Source<'_>| match s {
             // live's channels are its own, never a stand-in from the shell
             Source::Env(var) => super::env::var(super::env::Env::of(env), var),
-            Source::Keychain(name) => keychain::get(&secret_name(env, name)),
+            // gate:keychain::get_lenient( allow: one source of a chain (env, key store, secrets repo, config): a key store that cannot be read is said by the store and falls through to the next source, and nothing is made or written from it [X-DELTA-STRUCT-KIT-9]
+            Source::Keychain(name) => keychain::get_lenient(&secret_name(env, name)),
             Source::Secret(file, key) => secrets::provider(cfg, env, file, key),
             Source::Config => cfg.envs.get(env).and_then(|e| e.healthchecks_ping.clone()),
         };
