@@ -5328,14 +5328,16 @@ mod tests {
             }
         }
         let mut db = MetaDb::open_memory().unwrap();
+        // an upload id names one upload of the bucket (the table's key is (bucket, upload_id), as S3's
+        // ids are unique): three keys with several uploads each, and keys with one
         let made = [
             ("a", "u1"),
             ("a", "u2"),
             ("a", "u3"),
-            ("b", "u1"),
-            ("c/x", "u1"),
-            ("c/x", "u2"),
-            ("c/y", "u1"),
+            ("b", "u4"),
+            ("c/x", "u5"),
+            ("c/x", "u6"),
+            ("c/y", "u7"),
             ("d", "u9"),
         ];
         for (n, (key, id)) in made.iter().enumerate() {
@@ -5347,7 +5349,9 @@ mod tests {
                 user_meta: vec![],
                 at: 100 + n as i64,
             };
-            apply(&mut db, 1 + n as u64, create);
+            // every upload is made: a fixture that repeats an id replaces its earlier upload and
+            // lists fewer than it names (it listed 4 of 8 once)
+            assert_eq!(apply(&mut db, 1 + n as u64, create), RaftResponse::Ok);
         }
         // another bucket's upload and one outside the prefix are in the table and in no listing
         let other = RaftRequest::MultipartCreate {
