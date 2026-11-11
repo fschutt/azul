@@ -1185,11 +1185,18 @@ async fn node_move_held(
         has_toml,
         "{shown} is not here: `node move` needs the node's own node.toml (written by `node provision`)"
     );
-    // R01: a node whose metadata is on an SSD needs the new server's named, before anything changes
-    let on_ssd = std::fs::read_to_string(&toml_path)
-        .ok()
-        .and_then(|t| azlin_proto::node_toml::NodeToml::parse(&t).ok())
-        .is_some_and(|t| t.meta.dir.is_some());
+    // R01: a node whose metadata is on an SSD needs the new server's named, before anything changes.
+    // A copy that exists and cannot be read or parsed stops the run here, before the drain: it was
+    // read as "not on an SSD", and the move failed at its own read after the node was drained and
+    // the server reset (X-DELTA-OPS-CMD-24, the twin of `node_admin::copy_set`)
+    let on_ssd = match super::config::node_copy(&o.node)? {
+        Some((path, text)) => azlin_proto::node_toml::NodeToml::parse(&text)
+            .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?
+            .meta
+            .dir
+            .is_some(),
+        None => false,
+    };
     anyhow::ensure!(
         !on_ssd || boot.meta.is_some(),
         "{}: its node.toml keeps the metadata on an SSD ([meta] dir): name the new server's with --meta-disk",
