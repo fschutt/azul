@@ -7,7 +7,14 @@
 #   iso/scripts/ci-local.sh --since REV      the files changed since REV (after a commit: --since HEAD~1)
 #   iso/scripts/ci-local.sh --crate NAME     treat the crate as changed (azctl, azinit, azlin-proto, ...); repeatable
 #   iso/scripts/ci-local.sh --tests          also `cargo test --lib` the changed crates (slow: the coordinator runs the
-#                                            suites at the wave's RUN step, so lanes leave this off)
+#                                            suites at the wave's RUN step, so lanes leave this off), the tests of
+#                                            scripts/gates_ratchet.py, and the ratchet itself: the baselines of the
+#                                            source gates (iso/gates/*.baseline.tsv) of the work tree against the newest
+#                                            tag gates-green-<date> (the coordinator tags a green run of the suites; no tag
+#                                            yet: the work tree against HEAD). A new baseline file fails unless
+#                                            --allow-new-baseline names it (the commit that made it says why).
+#   iso/scripts/ci-local.sh --allow-new-baseline PATH   the baseline file PATH (from the repository's root) is new since
+#                                            the tag and may stand; repeatable
 #   iso/scripts/ci-local.sh --supply-chain   also the supply-chain gates (AZ_SC_REQUIRE=1 run_all.sh; needs the tools)
 #   iso/scripts/ci-local.sh --fuzz           also check the fuzz crate (it is checked when iso/fuzz changed)
 #
@@ -31,14 +38,16 @@ JOBS=(-j 3)
 
 since="" tests=0 supply=0 fuzz=0
 crates=()
+allow_new=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --since) since="${2:?--since REV}"; shift ;;
     --crate) crates+=("${2:?--crate NAME}"); shift ;;
     --tests) tests=1 ;;
+    --allow-new-baseline) allow_new+=("${2:?--allow-new-baseline PATH}"); shift ;;
     --supply-chain) supply=1 ;;
     --fuzz) fuzz=1 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -191,6 +200,26 @@ if [ "$supply" = 1 ]; then
   within "$ISO" "supply-chain gates" env AZ_SC_REQUIRE=1 scripts/supply-chain/run_all.sh
 else
   skip "supply-chain gates" "--supply-chain not given"
+fi
+# the baselines of the source gates only fall (ARCH29 C3a, X-DELTA-STRUCT-KIT-2): a script nobody runs against a tag that
+# does not exist stops no lane from raising a row by hand. --tests runs the script's own tests (python3, no cargo) and
+# the script: the baselines of the WORK TREE (so a raise is seen before its commit) against the newest gates-green-<date>
+# tag, which the coordinator makes after a green run of the suites; until the first tag exists the work tree is compared
+# with HEAD, and the missing tag is said, never hidden. A new baseline file fails unless --allow-new-baseline names it.
+if [ "$tests" = 1 ]; then
+  step "the baselines of the source gates only fall (iso/scripts/gates_ratchet.py)"
+  within "$ISO" "gates_ratchet.py's own tests" python3 -m unittest scripts/test_gates_ratchet.py
+  allow=()
+  for p in "${allow_new[@]+"${allow_new[@]}"}"; do allow+=(--allow-new "$p"); done
+  green="$(git -C "$ROOT" tag -l 'gates-green-*' | sort | tail -1)"
+  if [ -n "$green" ]; then
+    within "$ISO" "gates_ratchet.py: the work tree against $green" python3 scripts/gates_ratchet.py "$green" --worktree "${allow[@]+"${allow[@]}"}"
+  else
+    skip "gates_ratchet.py against a green tag" "no gates-green-<date> tag exists yet (the coordinator tags the first green run of the suites; docs/TESTING.md, The gate kit)"
+    within "$ISO" "gates_ratchet.py: the work tree against HEAD (no gates-green tag yet)" python3 scripts/gates_ratchet.py HEAD --worktree "${allow[@]+"${allow[@]}"}"
+  fi
+else
+  skip "gates_ratchet.py" "--tests not given"
 fi
 if [ "$tests" = 1 ] && [ ${#crates[@]} -gt 0 ]; then
   step "cargo test --lib per changed crate"

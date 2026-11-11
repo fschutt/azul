@@ -1,23 +1,38 @@
 #!/usr/bin/env python3
-"""gates_ratchet.py - the baselines of the source gates only fall (ARCH29 C3a).
+"""gates_ratchet.py - the baselines of the source gates only fall (ARCH29 C3a; X-DELTA-STRUCT-KIT-2).
 
     python3 scripts/gates_ratchet.py <green-ref>                 compare HEAD's baselines with <green-ref>'s
     python3 scripts/gates_ratchet.py <green-ref> --worktree      compare the files on disk instead of HEAD
-    python3 scripts/gates_ratchet.py <green-ref> --deny-new      a baseline file that did not exist at <green-ref> fails too
+    python3 scripts/gates_ratchet.py <green-ref> --allow-new P   the baseline file P, new since <green-ref>, may stand (repeatable)
     python3 scripts/gates_ratchet.py <green-ref> --root DIR      the repository (default: the one the current directory is in)
 
 A baseline is the generated debt of one source gate (`<gate>.baseline.tsv`, rows `file<TAB>needle<TAB>count`, written
 by GATE_BASELINE=write|init of azlin_proto::pins::gate::kit, which lowers a row and never raises one). The tool cannot
 raise a count; this script is the other half, the one that sees a hand edit: every tracked `*.baseline.tsv` is compared
-row by row with its copy at <green-ref> (the tag or commit of the last green run), and
+row by row with its copy at <green-ref> (the tag or commit of the last green run: the coordinator makes the tag
+`gates-green-<date>` after a green run of the suites, see docs/TESTING.md), and
 
-  * a count that is higher than at <green-ref>,
-  * a row (file and needle) that is new in a baseline that already existed
+  * a count that is higher than at <green-ref>                                          ROSE
+  * a row (file and needle) that is new in a baseline that already existed              NEW ROW
+  * a baseline file that did not exist at <green-ref>, unless --allow-new names it      NEW FILE
+  * a baseline that a gate still names and that is not there                            GONE / MISSING
+  * an --allow-new that names no new baseline file                                      STALE
 
-fail the run (exit 1, one line each). A row that fell or went away is reported and is fine. A baseline file that did not
-exist at <green-ref> is a new gate, or a table moved from `Allow::exactly` to a baseline: it is listed, and fails only
-with --deny-new (the review reads that the commit says why that debt exists). A baseline deleted since <green-ref> is fine
-(the gate's violations are gone). Exit 2: the ref is unknown, a baseline cannot be read or is malformed.
+fail the run (exit 1, one line each). A row that fell or went away is reported and is fine.
+
+A new baseline file is a new gate, or a table moved from `Allow::exactly`: the one way to a baseline that starts at
+today's counts, so it is the one place a raised count can hide (a baseline renamed with raised rows is a new file; a
+baseline deleted in one commit and written again by GATE_BASELINE=init in the next is one too, and against <green-ref>
+a ROSE). It therefore fails by default, and `--allow-new <path>` is the explicit word that the commit which made the
+file says why that debt exists and that its counts are the old table's (the coordinator passes it after reading the
+commit; the tag made after the next green run holds the file and makes the word stale). `--deny-new` is the default
+now and is accepted, and ignored, for the callers that still pass it.
+
+A baseline deleted since <green-ref> is fine when no gate names it any more (the gate's violations are gone, and
+the gate went with the file). A gate names its debt as `Debt::Baseline(<path>)`, the path a string literal that
+ends in .baseline.tsv beside it: while one does, the baseline must be there, because `GATE_BASELINE=init` would
+write a deleted one again at the code's counts, and the Rust gate fails on it too (the script says so without
+running cargo). Exit 2: the ref is unknown, a baseline cannot be read or is malformed.
 
 There is no global sum: two lanes never edit the same number, and the ratchet against drift is git, not a constant.
 The format is the kit's (`iso/scripts/gates_ratchet.golden.tsv` is one canonical file that the kit's test renders byte
@@ -27,12 +42,19 @@ without a sign or a leading zero; no blank line, no row twice.
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import subprocess
 import sys
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 HEADER = "file\tneedle\tcount"
 SUFFIX = ".baseline.tsv"
+# a gate names its baseline with this, and the path is a string literal beside it
+GATE_MARK = "Debt::Baseline"
+LITERAL = re.compile(r'"([^"\\\n]*' + re.escape(SUFFIX) + r')"')
+# the kit's own tests make scratch repositories with baselines of their own: they are no gates
+NOT_GATES = ("/pins/gate/kit/", "iso/target/")
 
 Rows = Dict[Tuple[str, str], int]
 
@@ -132,8 +154,6 @@ def baselines_on_disk(root: str) -> List[str]:
 
 
 def text_on_disk(root: str, path: str) -> Optional[str]:
-    import os
-
     full = os.path.join(root, path)
     if not os.path.exists(full):
         return None
@@ -142,6 +162,44 @@ def text_on_disk(root: str, path: str) -> Optional[str]:
             return f.read()
     except (OSError, UnicodeDecodeError) as e:
         raise Unreadable(f"{path}: {e}")
+
+
+def named_baselines(root: str, worktree: bool) -> Dict[str, str]:
+    """The baselines the source gates name, as path -> `file:line` of the first place that names it.
+
+    A gate names its debt as `Debt::Baseline(<path>)`; the path is a string literal that ends in .baseline.tsv
+    in the same file (a const beside the gate is the usual spelling). Comment lines name nothing, and neither
+    do the kit's own tests (scratch repositories)."""
+    if worktree:
+        done = git(root, "grep", "-I", "-l", "-z", "--untracked", "-F", "-e", GATE_MARK, "--", "*.rs")
+    else:
+        done = git(root, "grep", "-I", "-l", "-z", "-F", "-e", GATE_MARK, "HEAD", "--", "*.rs")
+    if done.returncode not in (0, 1):  # 1 is "no file holds it"
+        raise Unreadable("git grep: " + done.stderr.decode(errors="replace").strip())
+    named: Dict[str, str] = {}
+    for entry in sorted(done.stdout.decode("utf-8", errors="surrogateescape").split("\0")):
+        if not entry:
+            continue
+        path = entry[len("HEAD:"):] if not worktree and entry.startswith("HEAD:") else entry
+        if any(part in "/" + path for part in NOT_GATES):
+            continue
+        text = text_on_disk(root, path) if worktree else text_at(root, "HEAD", path)
+        if text is None:
+            continue
+        for n, line in enumerate(lines_of(text), 1):
+            if line.lstrip().startswith("//"):
+                continue
+            for found in LITERAL.finditer(line):
+                named.setdefault(normal(found.group(1)), f"{path}:{n}")
+    return named
+
+
+def normal(path: str) -> str:
+    """A path from the repository's root, `/`-separated, without a leading `./`."""
+    path = path.replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
 
 
 class Result:
@@ -172,52 +230,80 @@ def compare(path: str, then: Rows, now: Rows, out: Result) -> None:
         out.notes.append(f"{path}: {sum(then.values())} -> {sum(now.values())} hits ({fell} row(s) fell, {gone} gone)")
 
 
-def run(root: str, green: str, worktree: bool, deny_new: bool) -> Tuple[int, Result]:
+def run(root: str, green: str, worktree: bool, allow_new: Sequence[str] = ()) -> Tuple[int, Result]:
     out = Result()
     resolved = git(root, "rev-parse", "--verify", "--quiet", f"{green}^{{commit}}")
     if resolved.returncode != 0:
         raise Unreadable(f"{green!r} is no commit or tag of {root}")
+    here = "the work tree" if worktree else "HEAD"
     if worktree:
         names = baselines_on_disk(root)
         now_text = lambda p: text_on_disk(root, p)  # noqa: E731
     else:
         names = baselines_at(root, "HEAD")
         now_text = lambda p: text_at(root, "HEAD", p)  # noqa: E731
+    named = named_baselines(root, worktree)
+    allowed = {normal(p) for p in allow_new}
+    then_names = set(baselines_at(root, green))
+    present = set()
     for path in names:
         now = now_text(path)
         if now is None:
             continue  # tracked, deleted on disk: gone
+        present.add(path)
         then = text_at(root, green, path)
         now_rows = parse(now, path)
         if then is None:
-            out.new_files.append(f"NEW FILE {path}: {len(now_rows)} row(s), {sum(now_rows.values())} hit(s) (a new gate, or a table moved to a baseline: the commit says why this debt exists)")
+            out.new_files.append(path)
+            if path not in allowed:
+                out.failures.append(
+                    f"NEW FILE {path}: {len(now_rows)} row(s), {sum(now_rows.values())} hit(s) that {green} had no baseline for "
+                    "(a new gate, or a table moved from Allow::exactly, is the one place a raised count can hide: the commit that made it "
+                    f"must say why this debt exists and that the counts are the old table's, and then `--allow-new {path}` lets it stand)"
+                )
             continue
         compare(path, parse(then, f"{green}:{path}"), now_rows, out)
-    failed = bool(out.failures) or (deny_new and bool(out.new_files))
-    return (1 if failed else 0), out
+    for path in sorted(allowed - set(out.new_files)):
+        out.failures.append(
+            f"STALE --allow-new {path}: {here} has no new baseline file of that name (it is not a baseline, it existed at {green}, or it is gone): "
+            "an allowance nothing uses is a hole, drop it"
+        )
+    for path in sorted(then_names | set(named)):
+        if path in present:
+            continue
+        where = named.get(path)
+        if where is None:
+            out.notes.append(f"{path}: deleted since {green} (no gate names it any more)")
+            continue
+        kind, was = ("GONE", f"it was in {green}") if path in then_names else ("MISSING", f"{green} had none either")
+        out.failures.append(
+            f"{kind} {path}: {where} names it as its Debt::Baseline and {here} has no such file ({was}): a deleted baseline "
+            "is no paid debt, GATE_BASELINE=init would write it again at the code's counts, and the Rust gate fails on it too"
+        )
+    return (1 if out.failures else 0), out
 
 
 def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(prog="gates_ratchet.py", description="the baselines of the source gates only fall")
-    ap.add_argument("green_ref", help="the tag or commit of the last green run")
+    ap.add_argument("green_ref", help="the tag or commit of the last green run (gates-green-<date>)")
     ap.add_argument("--worktree", action="store_true", help="compare the files on disk, not HEAD's")
-    ap.add_argument("--deny-new", action="store_true", help="a baseline file that did not exist at the ref fails")
+    ap.add_argument("--allow-new", action="append", default=[], metavar="PATH",
+                    help="the baseline file PATH (from the repository's root) did not exist at the ref and may stand: its commit says why; repeatable")
+    ap.add_argument("--deny-new", action="store_true", help="accepted and ignored: a new baseline file fails by default")
     ap.add_argument("--root", default=None, help="a directory of the repository (default: the current one)")
     args = ap.parse_args(argv)
     try:
         root = toplevel(args.root)
-        code, res = run(root, args.green_ref, args.worktree, args.deny_new)
+        code, res = run(root, args.green_ref, args.worktree, args.allow_new)
     except Unreadable as e:
         print(f"gates_ratchet: {e}", file=sys.stderr)
         return 2
     for line in res.notes:
         print(line)
-    for line in res.new_files:
-        print(line)
     for line in res.failures:
         print(line)
     status = "FAIL" if code else "ok"
-    print(f"gates_ratchet {status}: {res.compared} baseline(s) compared with {args.green_ref} ({res.hits_then} -> {res.hits_now} hit(s)), {len(res.failures)} row(s) rose or are new, {len(res.new_files)} new file(s)")
+    print(f"gates_ratchet {status}: {res.compared} baseline(s) compared with {args.green_ref} ({res.hits_then} -> {res.hits_now} hit(s)), {len(res.failures)} failure(s), {len(res.new_files)} new file(s)")
     return code
 
 

@@ -60,6 +60,7 @@ The full-flow round, by hand (the Mac as processes, the Linux PC also with `--vm
 | `cargo test --workspace --features azctl/dev,azinit/dev` | unit tests: needles, EC (with the independent Reed-Solomon witness), meta.db, SigV4, credentials, paging rules, vouchers | nothing |
 | `python3 scripts/gen_commands_md.py --check target/debug/azctl` | [COMMANDS.md](COMMANDS.md) is current: every command the help lists has its section, each section's help block matches `--help` (exit 1 names the commands that changed; without `--check` it rewrites the file) | a built azctl |
 | `python3 -m unittest scripts/test_gen_commands_md.py` | the generator and its check against a stand-in azctl: the tree, the kept notes, a stale doc fails, a failing help stops it | Python |
+| `python3 -m unittest scripts/test_gates_ratchet.py` | the ratchet of the source gates' baselines on small repositories: a rise, a new row, a new file (fails unless `--allow-new` names it), a renamed or deleted-and-written-again baseline, a baseline a gate still names that is gone, `ci-local.sh --tests` running it | Python |
 | `azctl test purchase [--quick]` | the whole purchase through the payment sandbox: a signed ladder, a card checkout, the webhook, the sealed signup, the period tokens, a file on the new drive, a renewal, a returned debit, a chargeback, a refund, the books | a running environment |
 | `azctl test money` | declined cards and their reasons, a renewal at the locked price, refunds, a provider that hangs, a sanctioned country, the books recomputed from the journal | a running environment |
 | `azctl test contract` | the token server's contract with AzDrive's Buy storage: options and tiers per country and currency, sanctions, the method order | a running environment |
@@ -276,8 +277,28 @@ keeps no count a lane types:
   (`CI`/`AZ_CI`) and outside a git work tree: a baseline records committed code, never a neighbour's half-edit.
   The coordinator's refresh after a run is `GATE_BASELINE=write cargo test ...` on a clean tree, one commit.
 - **The ratchet is git**: `python3 scripts/gates_ratchet.py <last-green-tag>` (from `iso/`) compares every
-  tracked `*.baseline.tsv` with its copy at the tag and fails on a row that rose or a row that is new in a
-  baseline that existed (`--deny-new` also fails a new baseline file, `--worktree` reads the files on disk).
+  tracked `*.baseline.tsv` with its copy at the tag and fails on
+  - a row that rose (`ROSE`) or a row that is new in a baseline that existed (`NEW ROW`);
+  - a baseline file that is new since the tag (`NEW FILE`) unless `--allow-new <path>` names it. This is the
+    default (`--deny-new` is accepted and ignored): a baseline renamed with raised rows, and one deleted in a
+    commit and written again by `GATE_BASELINE=init` in the next (a `ROSE` against the tag), both begin as a
+    "new file" at the code's counts, the one place a raised count can hide. A table moved from `Allow::exactly`
+    is the legitimate case: the commit that makes the file says why the debt exists and that its counts are the
+    old table's, and the coordinator passes `--allow-new <path>` after reading that; once the next tag holds the
+    file the word is stale and fails (`STALE`), so none stays;
+  - a baseline that a gate still names, as the path literal beside its `Debt::Baseline(..)`, and that is gone
+    (`GONE`, or `MISSING` when the tag had none either): `init` would write it again at today's counts, and the
+    Rust gate fails on it too, which the script says without cargo.
+
+  `--worktree` reads the files on disk, which is what `ci-local.sh --tests` does so that a hand-raised row is
+  seen before its commit. **The tag is the coordinator's, not a lane's**: after the first green baseline run of
+  the suites (and after each later green run) the coordinator tags that commit `gates-green-<date>` (for
+  example `git tag gates-green-2026-11-12 <commit>`; a second tag the same day is `gates-green-2026-11-12.2`)
+  and hands the tag to the script: `ci-local.sh --tests` takes the newest `gates-green-*` tag itself and runs
+  `gates_ratchet.py` and its own tests (`python3 -m unittest scripts/test_gates_ratchet.py`; `--allow-new-baseline
+  <path>` passes the word on), and the coordinator's RUN step calls `python3 scripts/gates_ratchet.py <tag>`
+  on HEAD. No tag exists yet: until it does `ci-local.sh --tests` lists the tag as "not run" (never "ok") and
+  compares the work tree with HEAD, which catches an uncommitted raise and a baseline written again.
   There is no global sum, so two lanes never edit the same number.
 - **A gate never reads an uncommitted register or table**: `kit::committed::read(path)` is the file as the
   last commit holds it (`git show HEAD:<path>`), with a documented fallback to the disk for a tree that is not
