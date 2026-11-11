@@ -9,10 +9,10 @@ use ed25519_dalek::SigningKey;
 use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{
-    body_of, bucket_read_only, call, rows, rows_of, writes, PENDING, T,
+    body_of, bucket_read_only, call, rows, rows_of, writes, PENDING, T, TOKEN,
 };
 use crate::tests::{post, ready, scripted, scripted_sent, Row};
-use crate::Request;
+use crate::{Request, Response};
 
 fn key(n: u8) -> SigningKey {
     SigningKey::from_bytes(&[n; 32])
@@ -113,6 +113,16 @@ fn the_insert(sent: &[J], table: &str) -> Option<J> {
         .cloned()
 }
 
+/// A recovery signature that is not one of the drive's, on a call the drive's token vouched for (a
+/// change of the recovery keys): the call is refused - 403 `bad_recovery_signature` - and not
+/// answered with the 401 an app reads as "the token is gone" and answers by signing the user out
+/// of the drive (REVIEW28 T1-7, recovery::not_the_token). The calls no token vouches for - the
+/// lockdown and its cancel - keep their 401.
+fn assert_not_the_drives_key(r: &Response, what: &str) {
+    assert_eq!(r.status, 403, "{what}: {}", body_of(r));
+    assert_eq!(body_of(r)["error"], "bad_recovery_signature", "{what}");
+}
+
 #[test]
 fn a_drive_takes_a_second_recovery_key_with_its_own_id_and_label() {
     let (kit, passkey) = (key(1), key(2));
@@ -168,7 +178,7 @@ fn adding_a_recovery_key_takes_a_current_key_s_signature_once_the_drive_has_one(
     for (k, w) in [(&stranger, what.as_str()), (&kit, replace.as_str())] {
         let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
         let r = ready(svc.handle(call("POST", path, &signed(k, w, fields())), T));
-        assert_eq!(r.status, 401, "{w}: {}", body_of(&r));
+        assert_not_the_drives_key(&r, w);
         assert!(writes(&seen).is_empty(), "{w}");
     }
     // a drive without any key takes its first one on the token alone
@@ -265,7 +275,7 @@ fn removing_a_recovery_key_takes_the_drive_token_and_a_current_key_and_never_the
     assert!(writes(&seen).is_empty());
     let (svc, seen) = scripted(two());
     let r = ready(svc.handle(call("DELETE", path, &remove(&stranger, "rk_passkey")), T));
-    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_not_the_drives_key(&r, "a key the drive does not have");
     assert!(writes(&seen).is_empty());
     // both: gone, while another is left (a key may sign its own removal)
     let (svc, seen) = scripted(two());
@@ -352,7 +362,7 @@ fn replacing_the_recovery_key_takes_the_current_key_s_signature() {
     for (k, w) in [(&stranger, what.as_str()), (&kit, other.as_str())] {
         let (svc, seen) = scripted(answers("owner", false, Some(&kit), vec![]));
         let r = ready(svc.handle(call("POST", path, &signed(k, w, fields())), T));
-        assert_eq!(r.status, 401, "{w}: {}", body_of(&r));
+        assert_not_the_drives_key(&r, w);
         assert!(writes(&seen).is_empty(), "{w}");
     }
     // the same request twice: its nonce counted once
@@ -373,9 +383,24 @@ fn replacing_the_recovery_key_takes_the_current_key_s_signature() {
 fn cancelling_a_recovery_lockdown_takes_the_recovery_key_s_signature_not_a_device() {
     // F12 (option 1): the recovery key wins; a stolen device cannot call the owner's recovery off
     let (kit, passkey, stranger) = (key(1), key(2), key(3));
+    // the family the lockdown made: the cancel reads the drive's unrevoked `recovery-pending`
+    // families (`select * from drive_tokens where revoked_at is null and (...)`) and revokes each
+    let pending_family: Row = rows(PENDING, true)
+        .into_iter()
+        .find(|(needle, _)| *needle == "from drive_tokens where family")
+        .and_then(|(_, found)| found.into_iter().next())
+        .expect("setup: the pending family's row");
     let pending = || {
         let table = vec![key_row("rk_passkey", &passkey, "passkey")];
-        answers("owner", true, Some(&kit), table)
+        let mut a = answers("owner", true, Some(&kit), table);
+        a.insert(
+            0,
+            (
+                "select * from drive_tokens where revoked_at is null",
+                vec![pending_family.clone()],
+            ),
+        );
+        a
     };
     let path = "/v1/drives/d_x/lockdown/cancel";
     let cancel = |k: &SigningKey, what: &str| signed(k, what, json!({}));
@@ -393,14 +418,55 @@ fn cancelling_a_recovery_lockdown_takes_the_recovery_key_s_signature_not_a_devic
         assert!(writes(&seen).is_empty(), "{w}");
     }
     // any of the drive's keys, without a token: called off
-    let (svc, seen) = scripted(pending());
+    let (svc, seen, sent) = scripted_sent(pending());
     let r = ready(svc.handle(post(path, &cancel(&passkey, "lockdown-cancel:d_x")), T));
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(body_of(&r)["cancelled"], true);
     let written = writes(&seen);
     let has = |needle: &str| written.iter().any(|s| s.contains(needle));
     assert!(has("lockdown_pending_until = null"), "{written:#?}");
-    assert!(has("member = 'recovery-pending'"), "{written:#?}");
+    // and the pending family is revoked by the statement that carries the MAC of its revoked state
+    // (REVIEW28-delta MONEY-APPS-13, commit 8ca2bd333): the one family the script has, as the
+    // cancel's reason says, with a MAC a token master verifies over the family revoked at `T`
+    let sent = sent.lock().unwrap().clone();
+    let revoke = sent
+        .iter()
+        .find(|s| {
+            let sql = s["sql"].as_str().unwrap_or("");
+            sql.starts_with("update drive_tokens set revoked_at = ?, revoked_reason = ?, mac = ?")
+        })
+        .expect("the pending family is revoked, with its MAC");
+    let arg = |i: usize| {
+        revoke["args"][i]["value"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    let (at, reason, family) = (arg(0), arg(1), arg(3));
+    let want = (
+        T.to_string(),
+        "lockdown_cancelled".to_string(),
+        "f_p".to_string(),
+    );
+    assert_eq!((at, reason, family), want, "{revoke}");
+    let revoked = rowsig::FamilyRow {
+        family: "f_p".into(),
+        drive: "d_x".into(),
+        member: PENDING.into(),
+        current_hash: crate::token_hash(TOKEN),
+        generation: 0,
+        used_hashes: String::new(),
+        created_at: T - 86_400,
+        last_used_at: Some(T - 86_400),
+        revoked_at: Some(T),
+        current_used: true,
+    };
+    let verifies = rowsig::mac_ok(
+        &[master()],
+        &rowsig::family_msg(&revoked),
+        Some(arg(2).as_str()),
+    );
+    assert!(verifies, "the MAC is of the revoked family: {revoke}");
     // nothing pending: nothing to call off
     let (svc, _) = scripted(answers("owner", false, Some(&kit), vec![]));
     let r = ready(svc.handle(post(path, &cancel(&kit, "lockdown-cancel:d_x")), T));
