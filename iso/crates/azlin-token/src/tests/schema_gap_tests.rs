@@ -109,7 +109,8 @@ fn x_ar3_n6_a_database_without_generations_is_no_database_from_before_them() {
 
 /// The schema gap is a fact the tick states, not a guard turned off in silence: the database
 /// behind this build's schema is a problem of the tick (it pages as `token-server:errors`), one
-/// ahead of it is said too, and the version is read once an hour.
+/// ahead of it is logged and not paged (the documented rollout migrates the database first,
+/// X-DELTA-OPS-CMD-29), and the version is read once an hour.
 #[test]
 fn x_ar3_n6_the_tick_says_when_the_schema_is_behind_or_ahead() {
     let (svc, db) = sqlite_service();
@@ -127,16 +128,14 @@ fn x_ar3_n6_the_tick_says_when_the_schema_is_behind_or_ahead() {
     assert_eq!(behind.len(), 1, "{behind:?}");
     assert!(behind[0].starts_with("schema behind"), "{behind:?}");
     assert!(behind[0].contains("azctl schema apply"), "{behind:?}");
-    // ahead: a server rolled back under its database
+    // ahead: the database was migrated first, as the rollout says: no page (it was one on every
+    // rollout, until the new server came up)
     db.exec(&format!(
         "update schema_meta set version = {}",
         azlin_proto::hrana::SCHEMA_VERSION + 1
     ));
     let ahead = said(T + 7200);
-    assert!(
-        ahead.len() == 1 && ahead[0].starts_with("schema ahead"),
-        "{ahead:?}"
-    );
+    assert!(ahead.is_empty(), "{ahead:?}");
     // an earlier epoch is behind whatever its version says
     db.exec(&format!(
         "update schema_meta set epoch = 0, version = {}",

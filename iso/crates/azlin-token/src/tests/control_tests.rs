@@ -339,6 +339,27 @@ fn a_tick_records_what_failed_where_the_watcher_sees_it_and_names_no_checkout() 
     );
 }
 
+/// X-DELTA-OPS-CMD-29: the tick took ANY failure to ask for its lease for "no table, tick
+/// unguarded" - a rate limit, a 5xx, a locked blip - and two isolates then refilled the pools,
+/// booked the journal and stepped ACME side by side, which is what the lease is for. Only a database
+/// without the table ticks unguarded now; one that cannot be asked skips its turn, and sends
+/// nothing else: the lease is the only statement of this tick.
+#[test]
+fn x_delta_ops_cmd_29_a_tick_that_cannot_ask_for_its_lease_skips_its_turn() {
+    let (svc, seen, _sent, _applied) =
+        crate::tests::scripted_failing(vec![], vec!["insert into leases"]);
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().any(|s| s.contains("insert into leases")),
+        "it asked for the lease: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|s| s.contains("leases")),
+        "nothing else of the tick ran beside an isolate that may hold the lease: {seen:?}"
+    );
+}
+
 /// REVIEW28 T2-4: a tax journal run that fails reaches the watcher as a problem of the tick (with
 /// no checkout or SQL in it, D37). It was only logged, the Worker keeps no log, and the books
 /// stopped without anyone hearing of it.

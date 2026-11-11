@@ -1046,8 +1046,10 @@ impl<H: HttpPost> Service<H> {
     /// ([`azlin_proto::hrana::SCHEMA_EPOCH`], [`azlin_proto::hrana::SCHEMA_VERSION`]) is a problem
     /// of the tick - it pages as `token-server:errors` - and every guard that reads what the
     /// database lacks answers 503; an out-of-order deploy (the database comes first) is loud on
-    /// the first tick, not a guard turned off in silence. A database ahead of the server is said
-    /// too (a server rolled back), and a version that could not be read is not "up to date".
+    /// the first tick, not a guard turned off in silence. A database ahead of the server is
+    /// logged and not paged: the documented rollout migrates the database FIRST, so every rollout
+    /// shows an older server under a newer database for a while (X-DELTA-OPS-CMD-29); a version
+    /// that could not be read is not "up to date".
     pub async fn schema_problems(&self, now: i64) -> Vec<Problem> {
         {
             let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1100,7 +1102,14 @@ impl<H: HttpPost> Service<H> {
             std::cmp::Ordering::Less => {
                 said("behind (`azctl schema apply`; the database comes first)")
             }
-            std::cmp::Ordering::Greater => said("ahead (this server is older than its database)"),
+            std::cmp::Ordering::Greater => {
+                // expected during a rollout (the database comes first): said in the log, no page
+                log_err(&format!(
+                    "schema ahead: the database is at {epoch}.{version}, this build expects {}.{} (this server is older than its database: expected until the rollout reaches it)",
+                    ours.0, ours.1
+                ));
+                Vec::new()
+            }
             std::cmp::Ordering::Equal => Vec::new(),
         }
     }
@@ -1219,17 +1228,29 @@ impl<H: HttpPost> Service<H> {
         // one tick at a time across this server's isolates (RF5): one that finds another's lease
         // skips its turn, so two never refill the pools, book the journal or take a step of the
         // account policy side by side. A database without the leases table (schema apply has
-        // not reached it) ticks unguarded, as before.
+        // not reached it) ticks unguarded, as before, and says so; any other failure to ask - a
+        // rate limit, a 5xx, a blip - is not knowing whether another isolate holds the lease, and
+        // ticking beside it is what the lease is for: the turn is skipped, the next one asks again
+        // (X-DELTA-OPS-CMD-29).
         let holder = azlin_proto::lease::holder("token-tick");
-        let lease =
-            match azlin_proto::lease::take(&self.db, TICK_LEASE, &holder, TICK_LEASE_SECS).await {
-                Ok(azlin_proto::lease::Taken::Ours(l)) => Some(l),
-                Ok(azlin_proto::lease::Taken::Held { .. }) => return,
-                Err(e) => {
-                    log_err(&format!("tick: no lease ({e}); ticking unguarded"));
-                    None
-                }
-            };
+        let lease = match azlin_proto::lease::take(&self.db, TICK_LEASE, &holder, TICK_LEASE_SECS)
+            .await
+        {
+            Ok(azlin_proto::lease::Taken::Ours(l)) => Some(l),
+            Ok(azlin_proto::lease::Taken::Held { .. }) => return,
+            Err(e) if e.is_schema_gap() => {
+                log_err(&format!(
+                        "tick: the leases table is not there ({e}); ticking unguarded until `azctl schema apply`"
+                    ));
+                None
+            }
+            Err(e) => {
+                log_err(&format!(
+                    "tick: the lease could not be asked ({e}); this turn is skipped"
+                ));
+                return;
+            }
+        };
         self.tick_held(now).await;
         if let Some(l) = lease {
             if let Err(e) = l.release(&self.db).await {

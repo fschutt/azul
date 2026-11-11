@@ -676,6 +676,24 @@ fn a_tick_while_another_isolate_ticks_does_nothing() {
     assert_eq!(db.count("from leases"), 0, "and gave the lease back");
 }
 
+/// X-DELTA-OPS-CMD-29, the control of the skipped turn: a database that has no leases table (schema
+/// apply has not reached it) is the one case that ticks unguarded, as before - the account
+/// policy's step to read-only runs - and it is said in the log. A tick that cannot ask at all
+/// skips its turn (control_tests).
+#[test]
+fn x_delta_ops_cmd_29_a_tick_on_a_database_without_the_leases_table_runs_unguarded() {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T - 20 * DAY, T);
+    db.exec("drop table leases");
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
+    let status = db.column("select status from drives where id = 'd_x'")[0].clone();
+    assert_eq!(
+        status.as_deref(),
+        Some("read_only"),
+        "no leases table: the tick ran"
+    );
+}
+
 /// TESTREVIEW27 (guards_sqlite_tests.rs:420): an isolate that died holding the tick's lease
 /// holds it only until the lease's end: the next tick after that takes it over and does its
 /// work - here the account policy's step to read-only - and gives it back. The end is the
