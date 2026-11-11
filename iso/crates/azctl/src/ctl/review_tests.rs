@@ -574,7 +574,10 @@ fn k3_azctl_state_files_are_replaced_whole() {
 /// everyone) instead of `write_private`: one with `.to_toml()` in it, or one of the next four
 /// that writes the variable a `let x = ....to_toml()` bound.
 fn node_toml_plain_writes(src: &str) -> Vec<String> {
-    let code = src.find("#[cfg(test)]\nmod ").map_or(src, |at| &src[..at]);
+    // the lexer's reading of the file, test items and comments left out wherever they stand: a cut
+    // at the first `#[cfg(test)] mod` read lines 1-108 of the 9,634-line mod.rs, whose first test
+    // module is a declaration at line 109 (X-DELTA-OPS-CMD-10)
+    let code = azlin_proto::pins::gate::code(src);
     let flat: String = code.split_whitespace().collect::<Vec<_>>().join(" ");
     let stmts: Vec<&str> = flat.split(';').collect();
     let mut bound: Vec<(usize, String)> = Vec::new();
@@ -666,6 +669,25 @@ fn no_node_toml_is_written_without_write_private() {
         "let text = toml.to_toml(); config::write_private(p, text.as_bytes())?; std::fs::write(q, context)?;"
     )
     .is_empty());
+    // X-DELTA-OPS-CMD-10: a test module that comes FIRST hides nothing that follows it (the old cut
+    // read nothing of a file that begins with one, and lines 1-108 of mod.rs), and one that comes
+    // last or sits in the middle is left out as before
+    assert_eq!(
+        node_toml_plain_writes(
+            "#[cfg(test)]\nmod disklife_tests;\nfn run() { std::fs::write(&p, node_toml.to_toml()).unwrap(); }"
+        )
+        .len(),
+        1,
+        "a plain write after a declared test module is found"
+    );
+    assert_eq!(
+        node_toml_plain_writes(
+            "#[cfg(test)]\nmod tests {\n    fn t() { std::fs::write(&p, x.to_toml()).unwrap(); }\n}\nfn run() { config::write_private(&p, x.to_toml().as_bytes())?; }"
+        )
+        .len(),
+        0,
+        "a plain write inside a test module is no production write"
+    );
 }
 
 // ---- H7: a secret never goes on a command line on its way into the keychain -------------------------
