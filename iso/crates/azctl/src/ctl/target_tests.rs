@@ -1058,6 +1058,10 @@ fn c2_4_c_a_move_plan_says_whether_labelled_disks_are_formatted() {
 #[test]
 fn c2_4_c_keep_data_and_wipe_labelled_together_are_refused_in_the_plan_and_in_the_run() {
     with_fleet(|ctl, cfg, api| async move {
+        // a run names a registered profile before it reaches the flags (a plan does not)
+        super::super::profiles::register(&ctl, &["kvm-x86-v3-virtio".to_string()], false)
+            .await
+            .unwrap();
         let ops = ops_of(ctl, &cfg);
         let plan = sites::node_move(
             &cfg,
