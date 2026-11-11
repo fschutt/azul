@@ -103,7 +103,8 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
     }
     // the ones that ask without an audit row first are the two that bootstrap an environment, the
     // restore of a database, whose row comes after it (X-DELTA-OPS-CMD-7), the edit of the shared
-    // store and the two probes that make a test bucket (X-DELTA-OPS-CMD-21)
+    // store, the two probes that make a test bucket (X-DELTA-OPS-CMD-21) and the first run that
+    // lays the shared store out, which has no trail yet (`secrets init`, X-DELTA-STRUCT-KIT-6)
     let asks: Vec<&str> = COMMANDS
         .iter()
         .filter(|c| c.live == Live::Ask)
@@ -115,6 +116,7 @@ fn what_changes_something_asks_in_live_and_what_does_not_never_does() {
             "schema apply",
             "speed",
             "selftest",
+            "secrets init",
             "secrets edit",
             "secrets set",
             "backup restore"
@@ -836,4 +838,519 @@ fn no_new_arm_guards_itself_by_hand() {
         ],
     }
     .run();
+}
+
+// ---- X-DELTA-STRUCT-KIT-6: what writes the shared secrets store is a changing row -------------------------
+
+use azlin_proto::pins::source::{self, Tok};
+
+/// What writes the shared secrets store, as (module, function): `secrets::set` (what every command
+/// that stores one secret ends in), the commit-and-push every write of the store ends in, and the
+/// push itself. Everything above them in the call graph changes the environment: the store is shared
+/// by every operator and every node's secrets come out of it.
+const STORE_WRITERS: [(&str, &str); 3] = [
+    ("secrets", "set"),
+    ("secrets", "commit_and_push"),
+    ("git", "push"),
+];
+
+/// A function of the library, for the walk: its module, its name, and the functions it calls as
+/// (module, function).
+struct Fun {
+    module: String,
+    name: String,
+    calls: BTreeSet<(String, String)>,
+}
+
+/// Which modules define a function of each name: how a bare call finds its callee.
+fn defined_in(modules: &[(String, Vec<Tok>)]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut defined: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (module, toks) in modules {
+        for item in source::items(toks) {
+            defined.entry(item.name).or_default().insert(module.clone());
+        }
+    }
+    defined
+}
+
+/// The calls the tokens `t` of a function of module `own` make, as (module, function): `module::f(`
+/// names its module, `Self::f(` and a bare `f(` the function's own, or else the one module that
+/// defines that name. A method call (`.f(`) is not followed (the writers are free functions), and a
+/// name no module defines is dropped.
+fn calls_of(
+    t: &[Tok],
+    own: &str,
+    defined: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for i in 0..t.len() {
+        let Some(name) = t[i].ident() else { continue };
+        if !t.get(i + 1).is_some_and(|x| x.is_punct('(')) {
+            continue;
+        }
+        let mut start = i;
+        let mut path = vec![name];
+        while start >= 3 && t[start - 1].is_punct(':') && t[start - 2].is_punct(':') {
+            let Some(segment) = t[start - 3].ident() else {
+                break;
+            };
+            path.push(segment);
+            start -= 3;
+        }
+        path.reverse();
+        // `x.f(` is a method, `fn f(` the item itself
+        if path.len() == 1
+            && start >= 1
+            && (t[start - 1].is_punct('.') || t[start - 1].is_ident("fn"))
+        {
+            continue;
+        }
+        let (qualifier, name) = match path.as_slice() {
+            [n] => (None, *n),
+            [.., q, n] => (Some(*q), *n),
+            [] => continue,
+        };
+        let module = match qualifier {
+            Some("self" | "Self") => Some(own.to_string()),
+            Some(q) if q != "super" && q != "crate" => Some(q.to_string()),
+            _ => defined.get(name).and_then(|ms| {
+                if ms.contains(own) {
+                    Some(own.to_string())
+                } else if ms.len() == 1 {
+                    ms.iter().next().cloned()
+                } else {
+                    None
+                }
+            }),
+        };
+        if let Some(m) = module {
+            out.insert((m, name.to_string()));
+        }
+    }
+    out
+}
+
+/// The functions that reach one of `seeds` through the calls of `modules`, the seeds included.
+fn reaching(modules: &[(String, Vec<Tok>)], seeds: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    let defined = defined_in(modules);
+    let funs: Vec<Fun> = modules
+        .iter()
+        .flat_map(|(module, toks)| {
+            source::items(toks)
+                .into_iter()
+                .map(|item| Fun {
+                    module: module.clone(),
+                    calls: calls_of(&item.toks, module, &defined),
+                    name: item.name,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut hit: BTreeSet<(String, String)> = seeds
+        .iter()
+        .map(|(m, f)| (m.to_string(), f.to_string()))
+        .collect();
+    loop {
+        let before = hit.len();
+        for f in &funs {
+            if f.calls.iter().any(|c| hit.contains(c)) {
+                hit.insert((f.module.clone(), f.name.clone()));
+            }
+        }
+        if hit.len() == before {
+            return hit;
+        }
+    }
+}
+
+fn opens(t: &Tok) -> bool {
+    t.is_punct('(') || t.is_punct('[') || t.is_punct('{')
+}
+
+fn closes(t: &Tok) -> bool {
+    t.is_punct(')') || t.is_punct(']') || t.is_punct('}')
+}
+
+/// The index of the bracket that closes the one at `t[open]`.
+fn closing(t: &[Tok], open: usize) -> usize {
+    let mut depth = 0i32;
+    for (i, tok) in t.iter().enumerate().skip(open) {
+        if opens(tok) {
+            depth += 1;
+        } else if closes(tok) {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+    }
+    t.len().saturating_sub(1)
+}
+
+/// One arm of a `match`: its pattern and its body.
+struct Arm {
+    head: Vec<Tok>,
+    body: Vec<Tok>,
+}
+
+/// The arms of the `match` whose `{` is `t[open]`: each pattern up to its `=>` outside any bracket,
+/// each body a block, or an expression up to the `,` outside any bracket.
+fn arms(t: &[Tok], open: usize) -> Vec<Arm> {
+    let close = closing(t, open);
+    let mut out = Vec::new();
+    let mut i = open + 1;
+    while i < close {
+        let mut depth = 0i32;
+        let mut j = i;
+        while j < close {
+            let tok = &t[j];
+            if opens(tok) {
+                depth += 1;
+            } else if closes(tok) {
+                depth -= 1;
+            } else if depth == 0
+                && tok.is_punct('=')
+                && t.get(j + 1).is_some_and(|n| n.is_punct('>'))
+            {
+                break;
+            }
+            j += 1;
+        }
+        if j >= close {
+            break;
+        }
+        let start = j + 2;
+        let end = if t.get(start).is_some_and(|x| x.is_punct('{')) {
+            closing(t, start) + 1
+        } else {
+            let mut depth = 0i32;
+            let mut k = start;
+            while k < close {
+                let tok = &t[k];
+                if opens(tok) {
+                    depth += 1;
+                } else if closes(tok) {
+                    depth -= 1;
+                } else if depth == 0 && tok.is_punct(',') {
+                    break;
+                }
+                k += 1;
+            }
+            k
+        };
+        out.push(Arm {
+            head: t[i..j].to_vec(),
+            body: t[start.min(close)..end.min(close)].to_vec(),
+        });
+        i = end;
+        if t.get(i).is_some_and(|x| x.is_punct(',')) {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The `{` of the first `match cmd {` in `body`: the match on the subcommand.
+fn match_on_cmd(body: &[Tok]) -> Option<usize> {
+    (0..body.len().saturating_sub(2))
+        .find(|&i| {
+            body[i].is_ident("match") && body[i + 1].is_ident("cmd") && body[i + 2].is_punct('{')
+        })
+        .map(|i| i + 2)
+}
+
+/// `AddRecipient` as clap names it: `add-recipient`.
+fn kebab(camel: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in camel.chars().enumerate() {
+        if c.is_uppercase() {
+            if i > 0 {
+                out.push('-');
+            }
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The command words a pattern names: the variant of each `XCmd::Variant` in it, in order
+/// (`Cmd::Schema { cmd: SchemaCmd::Apply }` is `schema apply`).
+fn command_words(head: &[Tok]) -> Vec<String> {
+    let mut words = Vec::new();
+    for w in head.windows(4) {
+        if let (Some(owner), true, true, Some(variant)) = (
+            w[0].ident(),
+            w[1].is_punct(':'),
+            w[2].is_punct(':'),
+            w[3].ident(),
+        ) {
+            if owner.ends_with("Cmd") {
+                words.push(kebab(variant));
+            }
+        }
+    }
+    words
+}
+
+/// The arms that stand for one command (no further match on the subcommand inside), below the
+/// `match cmd {` at `t[open]`: the command path they stand for, and their body.
+fn leaf_arms(t: &[Tok], open: usize, prefix: &[String], out: &mut Vec<(String, Vec<Tok>)>) {
+    for arm in arms(t, open) {
+        let mut words = prefix.to_vec();
+        words.extend(command_words(&arm.head));
+        match match_on_cmd(&arm.body) {
+            Some(inner) => leaf_arms(&arm.body, inner, &words, out),
+            None => out.push((words.join(" "), arm.body)),
+        }
+    }
+}
+
+/// The commands that reach a writer of the shared store: the CLI arms of `run` by the command path
+/// they stand for, and the typed functions (function, row) of `typed`.
+struct Pushing {
+    cli: BTreeSet<String>,
+    typed: Vec<(String, Option<String>)>,
+}
+
+/// The two kinds of caller of the writers, found by walking the calls of `modules` up from `seeds`.
+/// The CLI's arms are those of `run` in the module `ctl` (the match on the command and its
+/// subcommands, read from the tokens); the typed functions come from [`scan_typed`].
+fn pushing(modules: &[(String, Vec<Tok>)], typed: &Typed, seeds: &[(&str, &str)]) -> Pushing {
+    let hit = reaching(modules, seeds);
+    let defined = defined_in(modules);
+    let ctl = modules
+        .iter()
+        .find(|(m, _)| m == "ctl")
+        .expect("the ctl module");
+    let run = source::items(&ctl.1)
+        .into_iter()
+        .find(|i| i.owner.is_none() && i.name == "run")
+        .expect("ctl's run");
+    let root = match_on_cmd(&run.toks).expect("run's match on the command");
+    let mut leaves = Vec::new();
+    leaf_arms(&run.toks, root, &[], &mut leaves);
+    let cli = leaves
+        .iter()
+        .filter(|(_, body)| {
+            calls_of(body, "ctl", &defined)
+                .iter()
+                .any(|c| hit.contains(c))
+        })
+        .map(|(path, _)| path.clone())
+        .collect();
+    // `super::providers::configured::add(` is (configured, add)
+    let key = |path: &str| {
+        let mut parts = path.rsplit("::");
+        let name = parts.next()?;
+        let module = parts.next()?;
+        Some((module.to_string(), name.to_string()))
+    };
+    let typed = typed
+        .callees
+        .iter()
+        .filter(|(_, _, callees)| {
+            callees
+                .iter()
+                .filter_map(|c| key(c))
+                .any(|k| hit.contains(&k))
+        })
+        .map(|(function, row, _)| (function.clone(), row.clone()))
+        .collect();
+    Pushing { cli, typed }
+}
+
+/// What is wrong with the rows of the commands that write the shared store: each must name a
+/// changing row. The local stack's commands (`dev ...`, `test ...`), by their arms and by their typed
+/// twins (`stack_up`), work on an environment that is never live, with a throwaway store of its own,
+/// and are left out as the debt list of the plans leaves them out. A function whose row a helper
+/// chooses is a change.
+fn not_changing(found: &Pushing, effect_of: &dyn Fn(&str) -> Option<Effect>) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for path in found
+        .cli
+        .iter()
+        .filter(|p| !p.starts_with("dev ") && !p.starts_with("test "))
+    {
+        match effect_of(path) {
+            Some(e) if e.changes() => {}
+            Some(e) => wrong.push(format!(
+                "`{path}` is a {e:?} row and its arm writes the shared secrets store: live asks nothing and no audit row is written"
+            )),
+            None => wrong.push(format!(
+                "the arm of `{path}` writes the shared secrets store and that path names no row of the table (a variant whose clap name is not its name in kebab case?)"
+            )),
+        }
+    }
+    for (function, row) in &found.typed {
+        let Some(row) = row else { continue };
+        if row.starts_with("dev ") || row.starts_with("test ") {
+            continue;
+        }
+        match effect_of(row) {
+            Some(e) if e.changes() => {}
+            Some(e) => wrong.push(format!(
+                "the typed `{function}` names the {e:?} row `{row}` and writes the shared secrets store"
+            )),
+            None => wrong.push(format!(
+                "the typed `{function}` writes the shared secrets store and names no row (`{row}`)"
+            )),
+        }
+    }
+    wrong
+}
+
+/// The library's modules as the build walks them from its root, by their last name.
+fn library() -> Vec<(String, Vec<Tok>)> {
+    let root = azlin_proto::pins::gate::repo().join("iso/crates/azctl/src/lib.rs");
+    source::modules(&root)
+        .into_iter()
+        .map(|m| {
+            (
+                m.path
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "crate".to_string()),
+                m.toks,
+            )
+        })
+        .collect()
+}
+
+/// X-DELTA-STRUCT-KIT-6, X-DELTA-OPS-CMD-21: `providers add` and `providers set` encrypt a secret
+/// into the shared store, commit it and push it, and `secrets init` commits and pushes the recipient
+/// file, and all three were `local` rows: live asked nothing and wrote no audit row first, where
+/// `secrets set live/..` asks. The sweep of 6876943a6 listed the callers' paths of `secrets::set`,
+/// not the rows above them, and `misfiled` reasons by callees shared between a changing row and a
+/// light one, which a function reached by one row only never is. This walks up the call graph from
+/// the writers to the arms of `run` and the typed functions, and wants a changing row at each.
+#[test]
+fn x_delta_struct_kit_6_what_writes_the_shared_secrets_store_is_a_changing_row() {
+    let modules = library();
+    let seen = scan_typed(&[
+        ("api.rs", include_str!("api.rs")),
+        ("api_golive.rs", include_str!("api_golive.rs")),
+    ]);
+    let found = pushing(&modules, &seen, &STORE_WRITERS);
+    // the walk is no vacuous one: the commands that obviously write the store are found, by both
+    // kinds of caller
+    for path in [
+        "secrets set",
+        "secrets edit",
+        "secrets add-recipient",
+        "secrets remove-recipient",
+        "secrets init",
+        "providers add",
+        "providers set",
+    ] {
+        assert!(
+            found.cli.contains(path),
+            "the walk does not see `{path}`: {:?}",
+            found.cli
+        );
+    }
+    for function in [
+        "provider_add",
+        "provider_set",
+        "secrets_init",
+        "setup_secret_set",
+    ] {
+        assert!(
+            found.typed.iter().any(|(f, _)| f == function),
+            "the walk does not see the typed `{function}`: {:?}",
+            found.typed
+        );
+    }
+    // `providers remove` edits ctl.toml only and its secrets stay: it is no writer of the store
+    assert!(!found.cli.contains("providers remove"), "{:?}", found.cli);
+    let wrong = not_changing(&found, &|p| spec_of(p).map(|s| s.effect));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The gate's own proof, on the real library: judged by the rows of 6876943a6 (`providers add`,
+/// `providers set`, `providers remove`, `secrets init` and the typed `golive cert-check` as `local`
+/// rows) it names the three commands that write the store, by their arms and by their typed twins,
+/// and the typed `golive cert-check` (a "check" that stores the ACME account's key; the review's list
+/// did not have it) - and not `providers remove`.
+#[test]
+fn x_delta_struct_kit_6_the_walk_names_the_rows_that_were_local() {
+    let former = |path: &str| match path {
+        "providers add" | "providers set" | "providers remove" | "secrets init"
+        | "golive cert-check" => Some(Effect::Local),
+        other => spec_of(other).map(|s| s.effect),
+    };
+    let seen = scan_typed(&[
+        ("api.rs", include_str!("api.rs")),
+        ("api_golive.rs", include_str!("api_golive.rs")),
+    ]);
+    let wrong = not_changing(&pushing(&library(), &seen, &STORE_WRITERS), &former);
+    let named = |what: &str| wrong.iter().filter(|w| w.contains(what)).count();
+    for row in ["providers add", "providers set", "secrets init"] {
+        assert!(
+            named(&format!("`{row}` is a Local row")) == 1,
+            "{row}: {wrong:#?}"
+        );
+        assert!(
+            named(&format!("names the Local row `{row}`")) >= 1,
+            "the typed twin of {row}: {wrong:#?}"
+        );
+    }
+    // the one the review missed and the walk found: a "check" that stores the ACME account's key
+    assert!(
+        named("names the Local row `golive cert-check`") >= 1,
+        "{wrong:#?}"
+    );
+    assert_eq!(named("providers remove"), 0, "{wrong:#?}");
+}
+
+/// The walk on a small library of its own: a CLI arm and a typed function above a writer are found
+/// through two levels of calls, a read next to them is not, and a changing row passes where a local
+/// one is named.
+#[test]
+fn x_delta_struct_kit_6_the_walk_finds_a_local_row_above_the_writer_on_a_planted_library() {
+    let src = |s: &str| source::without_tests(&source::lex(s));
+    let modules = vec![
+        ("git".to_string(), src("pub fn push() {}")),
+        (
+            "secrets".to_string(),
+            src("pub fn set() { commit_and_push() } fn commit_and_push() { git::push() }"),
+        ),
+        (
+            "configured".to_string(),
+            src("pub fn add() { secrets::set() } pub fn list() {}"),
+        ),
+        (
+            "ctl".to_string(),
+            src("async fn run(cmd: Cmd) { match cmd { Cmd::Providers { cmd } => { match cmd { ProvidersCmd::Add { name } => { configured::add() } ProvidersCmd::List => { configured::list() } } } Cmd::Status => { status() } } }"),
+        ),
+    ];
+    let typed = scan_typed(&[(
+        "x.rs",
+        "pub fn provider_add(io: Io) -> R { call(io, None, \"providers add\", false, |c, e, _| async move { super::providers::configured::add(&c) }) }\n\
+         pub fn providers_list(io: Io) -> R { call(io, None, \"providers list\", false, |c, e, _| async move { super::providers::configured::list(&c) }) }\n\
+         fn call() { call_unaudited(a) }\n",
+    )]);
+    let found = pushing(&modules, &typed, &STORE_WRITERS);
+    assert_eq!(
+        found.cli.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["providers add"],
+        "{:?}",
+        found.cli
+    );
+    assert_eq!(
+        found.typed,
+        [(
+            "provider_add".to_string(),
+            Some("providers add".to_string())
+        )]
+    );
+    let local = |p: &str| (p == "providers add").then_some(Effect::Local);
+    let wrong = not_changing(&found, &local);
+    assert_eq!(wrong.len(), 2, "{wrong:#?}");
+    let change = |p: &str| (p == "providers add").then_some(Effect::Change);
+    assert!(not_changing(&found, &change).is_empty());
+    // a path that names no row is named too, not passed
+    let none = |_: &str| None;
+    assert_eq!(not_changing(&found, &none).len(), 2);
 }

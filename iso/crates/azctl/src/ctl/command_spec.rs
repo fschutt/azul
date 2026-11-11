@@ -420,7 +420,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("alerts silence add").on(ALERTS),
     read("alerts silence list"),
     change("alerts silence expire").on(ALERTS),
-    local("secrets init").on(SECRETS).plan(),
+    // lays out the shared store: the age identity, the recipient file, committed and pushed (not
+    // with `--local`: the local stack's own throwaway repo). A change of the environment, asked in
+    // live; no audit row first, a first run has no trail yet, as `schema apply` and `secrets set`
+    // (X-DELTA-STRUCT-KIT-6, X-DELTA-OPS-CMD-21: it was a `local` row, and live asked nothing)
+    change("secrets init").on(SECRETS).plan().asks(),
     // re-encrypts a file of the shared store and pushes it: a change of the environment the
     // file's folder names, asked in live (X-DELTA-OPS-CMD-21; it was a `local` row)
     change("secrets edit").on(SECRETS).asks(),
@@ -439,8 +443,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("secrets issuer-keys").on(SECRETS).plan(),
     read("providers types"),
     read("providers list"),
-    local("providers add").on(PROVIDER).plan(),
-    local("providers set").on(PROVIDER).plan(),
+    // add and set encrypt the provider's secret fields into the shared store (`secrets::set`:
+    // commit, push) and write its settings to ctl.toml: changes of the environment, asked in live
+    // with their audit row first (X-DELTA-STRUCT-KIT-6, X-DELTA-OPS-CMD-21: they were `local` rows)
+    change("providers add").on(PROVIDER).plan(),
+    change("providers set").on(PROVIDER).plan(),
+    // out of ctl.toml only: its secrets stay in the store (`configured::remove`), so this one is
+    // a change of this computer
     local("providers remove").on(PROVIDER).plan(),
     read("providers status").plan(),
     change("lb sync").on(ENV).plan(),
@@ -544,7 +553,6 @@ pub const TYPED: &[CommandSpec] = &[
     local("map edit").on(MAP),
     local("golive save-media"),
     local("golive save-config-disk"),
-    local("golive cert-check").on(CONFIG),
     local("golive worker-setting").on(CONFIG),
     local("golive payments-mode").on(CONFIG),
     local("golive payments-public").on(CONFIG),
@@ -552,6 +560,11 @@ pub const TYPED: &[CommandSpec] = &[
     // audit trail, so live asks and writes no row), a secret made in the shared store
     change("setup turso-create").on(ENV).plan().asks(),
     change("golive cash-key").on(SECRETS),
+    // "check" and a setting: `cert_setup::setup` makes the ACME account's key and stores it in the
+    // shared store (`secrets::set`: commit, push) when the store has none yet, and the zone it is
+    // given is kept as the token server's setting; found by the walk of X-DELTA-STRUCT-KIT-6 (it
+    // was a `local` row)
+    change("golive cert-check").on(CERT),
     change("golive worker deploy").on(CLOUD).plan(),
     change("golive webhook-test").on(CLOUD),
     change("golive drill").on(ENV).plan(),
