@@ -45,7 +45,7 @@ fn c6_7_the_verify_row_is_read_as_written() {
             row.wrong,
             row.unreadable,
             row.missing,
-            row.size,
+            row.size_mismatches,
             row.etag,
             row.records
         ),
@@ -279,16 +279,17 @@ fn x_ar3_ne7_item3_does_not_tick_on_a_drill_that_failed_or_a_row_it_cannot_read(
 #[test]
 fn x_ar3_ne7_item6_counts_days_from_the_first_heartbeat_and_wants_no_page() {
     let now = 1_800_000_000;
+    let at = azlin_proto::units::UnixSecs::new(now);
     let none: [(String, i64); 0] = [];
-    assert_eq!(daily_item(Some(now - 40 * DAYS), now, &none).0, State::Held);
-    assert_eq!(daily_item(Some(now - 30 * DAYS), now, &none).0, State::Held);
-    let (state, evidence) = daily_item(Some(now - 29 * DAYS), now, &none);
+    assert_eq!(daily_item(Some(now - 40 * DAYS), at, &none).0, State::Held);
+    assert_eq!(daily_item(Some(now - 30 * DAYS), at, &none).0, State::Held);
+    let (state, evidence) = daily_item(Some(now - 29 * DAYS), at, &none);
     assert_eq!(state, State::NotHeld, "{evidence}");
-    let (state, evidence) = daily_item(None, now, &none);
+    let (state, evidence) = daily_item(None, at, &none);
     assert_eq!(state, State::NotHeld, "{evidence}");
     assert!(evidence.contains("no heartbeat recorded"), "{evidence}");
     let page = [("node_down".to_string(), now - 3 * DAYS)];
-    let (state, evidence) = daily_item(Some(now - 40 * DAYS), now, &page);
+    let (state, evidence) = daily_item(Some(now - 40 * DAYS), at, &page);
     assert_eq!(state, State::NotHeld, "{evidence}");
     assert!(
         evidence.contains("1 page(s)") && evidence.contains("node_down"),

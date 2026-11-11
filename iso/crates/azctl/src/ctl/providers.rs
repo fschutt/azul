@@ -407,7 +407,7 @@ impl Api {
             .await
     }
 
-    /// [`Api::call`] with a body that is not JSON: `bytes` as they are, of `content_type` (the
+    /// [`Api::call`] with a body that is not JSON: `body` as it is, of `content_type` (the
     /// Worker upload's multipart form). The transport decides as it does for every call - the
     /// recordings, a dry run, the stand-in server or the API itself - so a body never goes to the
     /// API a run was told to keep away from (REVIEW28 C2-11).
@@ -417,7 +417,7 @@ impl Api {
         method: &str,
         path: &str,
         content_type: &str,
-        bytes: Vec<u8>,
+        body: Vec<u8>,
     ) -> anyhow::Result<Value> {
         let content_type = content_type.to_string();
         self.call_with(
@@ -426,7 +426,7 @@ impl Api {
             path,
             Payload::Raw {
                 content_type,
-                bytes,
+                bytes: body,
             },
         )
         .await

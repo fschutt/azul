@@ -47,7 +47,9 @@ pub struct AuditRow {
     pub wrong: u64,
     pub unreadable: u64,
     pub missing: u64,
-    pub size: u64,
+    /// Objects whose size is not the record's (a count; the JSON key stays `size`).
+    #[serde(rename = "size")]
+    pub size_mismatches: u64,
     pub etag: u64,
     /// How many objects were compared with recorded hashes (0: a run without `--records`, which
     /// cannot find wrong bytes, only a size or ETag that disagrees).
@@ -69,7 +71,7 @@ impl AuditRow {
             wrong: rep.wrong_bytes.len() as u64,
             unreadable: rep.unreadable.len() as u64,
             missing: rep.missing_from_bucket.len() as u64,
-            size: rep.size_mismatch.len() as u64,
+            size_mismatches: rep.size_mismatch.len() as u64,
             etag: rep.etag_mismatch.len() as u64,
             records: rep.verified_against_records,
             limited,
@@ -80,7 +82,7 @@ impl AuditRow {
     /// Anything lost, wrong, unreadable or mismatched.
     #[must_use]
     pub fn has_findings(&self) -> bool {
-        self.wrong + self.unreadable + self.missing + self.size + self.etag > 0
+        self.wrong + self.unreadable + self.missing + self.size_mismatches + self.etag > 0
     }
 
     /// A run over the whole bucket that read at least one object and found nothing: the only
@@ -97,7 +99,7 @@ pub fn audit_detail(rep: &Report, limited: bool) -> String {
     let r = AuditRow::of(rep, limited);
     serde_json::json!({
         "v": r.v, "bucket": r.bucket, "objects": r.objects, "wrong": r.wrong,
-        "unreadable": r.unreadable, "missing": r.missing, "size": r.size, "etag": r.etag,
+        "unreadable": r.unreadable, "missing": r.missing, "size": r.size_mismatches, "etag": r.etag,
         "records": r.records, "limited": r.limited, "ok": r.ok,
     })
     .to_string()

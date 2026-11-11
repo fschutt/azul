@@ -365,7 +365,7 @@ pub struct DrillRow {
     pub block: String,
     pub ok: bool,
     pub objects: u64,
-    pub bytes: u64,
+    pub bytes: azlin_proto::units::ByteSize,
     pub detail: String,
 }
 
@@ -403,7 +403,7 @@ pub fn read_drill(detail: &str) -> Option<DrillRow> {
         block: block.to_string(),
         ok,
         objects: 0,
-        bytes: 0,
+        bytes: azlin_proto::units::ByteSize::ZERO,
         detail: rest.to_string(),
     })
 }

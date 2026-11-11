@@ -461,9 +461,14 @@ impl GitHub {
         }
         std::fs::create_dir_all(to)?;
         let zip_path = to.join(format!(".artifact-{}.zip", artifact.id));
-        let fetched = save_body(&mut r, &zip_path, &what, artifact.download_cap())
-            .await
-            .and_then(|()| unzip(&zip_path, to));
+        let fetched = save_body(
+            &mut r,
+            &zip_path,
+            &what,
+            azlin_proto::units::ByteSize::new(artifact.download_cap()),
+        )
+        .await
+        .and_then(|()| unzip(&zip_path, to));
         let _ = std::fs::remove_file(&zip_path);
         fetched
     }
@@ -476,8 +481,9 @@ async fn save_body(
     r: &mut reqwest::Response,
     path: &Path,
     what: &str,
-    cap: u64,
+    cap: azlin_proto::units::ByteSize,
 ) -> anyhow::Result<()> {
+    let cap = cap.get();
     let too_long = || {
         out::err(
             out::REFUSED,

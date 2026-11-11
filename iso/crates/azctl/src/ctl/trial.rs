@@ -402,8 +402,12 @@ const FIRST_HEARTBEAT_SQL: &str = "select min(oldest_at) as n from (select min(a
 /// Item 6 from the time of the first heartbeat (none: nothing was reported yet), now, and the
 /// pages of the last 30 days (`(kind, sent_at)`, oldest first).
 #[must_use]
-pub fn daily_item(first: Option<i64>, now: i64, pages: &[(String, i64)]) -> (State, String) {
-    let days = first.map_or(0, |f| (now - f).max(0) / DAY);
+pub fn daily_item(
+    first: Option<i64>,
+    now: azlin_proto::units::UnixSecs,
+    pages: &[(String, i64)],
+) -> (State, String) {
+    let days = first.map_or(0, |f| (now.get() - f).max(0) / DAY);
     let first_page = pages
         .first()
         .map(|(kind, at)| format!(" (first: {kind} at {})", ymd(*at)))
@@ -442,7 +446,7 @@ async fn item6(ctl: &Ctl, t: i64) -> TrialItem {
                     )
                 })
                 .collect();
-            let (state, evidence) = daily_item(first, t, &pages);
+            let (state, evidence) = daily_item(first, azlin_proto::units::UnixSecs::new(t), &pages);
             item(state, ITEM6, evidence)
         }
         (Err(e), _) | (_, Err(e)) => unread(ITEM6, &e),
