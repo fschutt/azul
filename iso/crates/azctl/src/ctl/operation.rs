@@ -475,17 +475,6 @@ pub async fn end(op: Option<Operation>) {
     }
 }
 
-/// [`Operation::still`] of a run that holds one, as an error a step boundary returns with `?`.
-///
-/// # Errors
-/// The loss, in words.
-pub fn still(op: Option<&Operation>) -> anyhow::Result<()> {
-    match op {
-        Some(op) => Ok(op.still()?),
-        None => Ok(()),
-    }
-}
-
 /// [`Operation::checkpoint`] of a run that holds one; a plan holds no lease and still honours
 /// the cancel.
 ///

@@ -102,7 +102,9 @@ fn c1_1_a_run_stopped_for_the_length_of_its_lease_is_lost_before_its_renewal_say
             "{:?}",
             op.still()
         );
-        let e = super::still(Some(&op)).expect_err("the loop's boundary");
+        // the loop's boundary asks the lease and the cancel flag at once (`checkpoint`; the lease
+        // alone is no boundary any more: a Stop must be seen at the next step too)
+        let e = super::checkpoint(Some(&op)).expect_err("the loop's boundary");
         assert!(format!("{e:#}").contains("stopped for longer"), "{e:#}");
         op.end().await;
     });

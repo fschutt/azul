@@ -3560,8 +3560,12 @@ async fn copy_pass(
         }
         if batch.len() >= 64 || (order.is_none() && !batch.is_empty()) {
             // a run that stalled past its lease writes no further batch on the destination: the
-            // run that took over would find its objects deleted and overwritten (REVIEW28 C1-1)
-            operation::still(op)?;
+            // run that took over would find its objects deleted and overwritten (REVIEW28 C1-1);
+            // and a run that was told to stop writes none either: one pass over a bucket of a
+            // terabyte takes hours, and the Stop must be seen at the next batch, not at the end
+            // of the pass (X-DELTA-STRUCT-KIT-1). The failure arm that cleans up after a stop
+            // does not come through here: it deletes to its end ([`delete_all`])
+            operation::checkpoint(op)?;
             let work = std::mem::take(&mut batch);
             let results = futures::stream::iter(work)
                 .map(|(st, o, cond)| async move {
@@ -4014,6 +4018,15 @@ pub fn sweep_pending(freeze: Option<(i64, i64)>, row_block: i64) -> Option<(i64,
 /// instead of reading the emptied old copy and deleting the live destination's objects; a try
 /// that finds the lease lost ends the sweep at once, pending. The freeze knob goes only while it
 /// is still the value this sweep read (a newer move of the bucket has written its own).
+///
+/// A Stop is seen at each try's start and at each batch of the pass ([`operation::checkpoint`]),
+/// and the wait between two tries ends with it (X-DELTA-STRUCT-KIT-1): the sweep stays pending and
+/// the error is the checkpoint's own, [`crate::ctx::Cancelled`], not a reason in words. A lost
+/// lease ends the sweep at once too, as the [`Lost`] it is.
+///
+/// # Errors
+/// Why the sweep is not done: the last try's reason in words ([`SWEEP_TRIES`] spent), a lost lease
+/// ([`Lost`]), or the stop ([`crate::ctx::was_cancelled`]).
 #[allow(clippy::too_many_arguments)]
 async fn sweep_until_done(
     ctl: &Ctl,
@@ -4025,7 +4038,7 @@ async fn sweep_until_done(
     blocks: [i64; 2],
     freeze_knob: &str,
     op: &Operation,
-) -> Result<PassStats, String> {
+) -> anyhow::Result<PassStats> {
     let mut why = String::new();
     for attempt in 1..=SWEEP_TRIES {
         if attempt > 1 {
@@ -4033,13 +4046,12 @@ async fn sweep_until_done(
                 "  sweep pending (try {} of {SWEEP_TRIES}): {why}",
                 attempt - 1
             );
-            tokio::time::sleep(std::time::Duration::from_secs(SWEEP_RETRY_SECS)).await;
+            // a Stop ends the wait at once; the checkpoint below is what says so
+            crate::ctx::sleep(std::time::Duration::from_secs(SWEEP_RETRY_SECS)).await;
         }
         // a lease that is not this run's any more ends the sweep: whoever holds it now owns the
-        // move, and a try of this run would only fail at its first batch
-        if let Err(lost) = op.still() {
-            return Err(lost.to_string());
-        }
+        // move, and a try of this run would only fail at its first batch; so does a Stop
+        op.checkpoint()?;
         if let Err(e) = move_protocol_ready(ctl, &blocks).await {
             why = e;
             continue;
@@ -4059,10 +4071,18 @@ async fn sweep_until_done(
                 end_sweep(ctl, freeze_knob, blocks[0], freeze_at).await;
                 return Ok(p);
             }
+            // a Stop, or a lease another run took meanwhile, ends the sweep now: the next try
+            // would find the same and a retry in 30 s would only wait for it
+            Err(e)
+                if crate::ctx::was_cancelled(&e)
+                    || e.downcast_ref::<operation::Lost>().is_some() =>
+            {
+                return Err(e)
+            }
             Err(e) => why = format!("{e:#}"),
         }
     }
-    Err(why)
+    Err(anyhow::anyhow!(why))
 }
 
 /// The sweep is done: its freeze knob goes - only while the knob is still the value this sweep read
@@ -4165,8 +4185,14 @@ pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str, op: &Operation) -> anyho
             }
             Ok(true)
         }
+        // the stop stays the stop (a typed error the caller and the window know), with what it
+        // left: the sweep stays pending
+        Err(e) if crate::ctx::was_cancelled(&e) => Err(e.context(format!(
+            "the sweep of {bucket}'s move from {} to {} stays pending: `azctl bucket sweep {bucket}` runs it again",
+            old.name, new.name
+        ))),
         Err(why) => anyhow::bail!(
-            "the sweep of {bucket}'s move from {} to {} is still pending ({why}): the old copy stays until it is done; run `azctl bucket move {bucket} --to {}` again",
+            "the sweep of {bucket}'s move from {} to {} is still pending ({why:#}): the old copy stays until it is done; run `azctl bucket move {bucket} --to {}` again",
             old.name,
             new.name,
             new.name
@@ -4662,7 +4688,7 @@ async fn bucket_move_held(
                 );
             }
         }
-        Err(why) => say!("  SWEEP PENDING: {why}; the late writes and deletes {} took before the switch are not all on {} yet. `azctl bucket move {bucket} --to {}` runs it again; the old copy stays until it is done", src.name, dst.name, dst.name),
+        Err(why) => say!("  SWEEP PENDING: {why:#}; the late writes and deletes {} took before the switch are not all on {} yet. `azctl bucket move {bucket} --to {}` runs it again; the old copy stays until it is done", src.name, dst.name, dst.name),
     }
     let detail = format!(
         "{bucket}: {} -> {} ({} objects, {}; {} deleted on the way; {} s since the start){}",
@@ -4683,8 +4709,16 @@ async fn bucket_move_held(
     }
     say!("moved {bucket}: {} objects ({}) copied to {}; the old copy stays {} days (`azctl bucket move {bucket} --to {} --finish`)", total.copied, azinit::util::human_bytes(total.bytes), dst.name, old_copy_days(b.retention_days).get(), dst.name);
     if let Err(why) = swept {
+        // a Stop that ended the sweep stays the typed stop (the caller and the window know it),
+        // with what it left: the bucket switched, the sweep is pending
+        if crate::ctx::was_cancelled(&why) {
+            return Err(why.context(format!(
+                "{bucket} switched to {}, and the stop left its sweep pending: `azctl bucket move {bucket} --to {}` runs it again",
+                dst.name, dst.name
+            )));
+        }
         anyhow::bail!(
-            "{bucket} switched to {}, but its sweep is pending ({why}): `azctl bucket move {bucket} --to {}` runs it again",
+            "{bucket} switched to {}, but its sweep is pending ({why:#}): `azctl bucket move {bucket} --to {}` runs it again",
             dst.name,
             dst.name
         );
@@ -5801,3 +5835,7 @@ mod cancel_tests;
 #[cfg(test)]
 #[path = "fleet_commands_tests.rs"]
 mod commands_tests;
+
+#[cfg(test)]
+#[path = "fleet_stop_tests.rs"]
+mod stop_tests;
