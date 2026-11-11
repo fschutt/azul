@@ -1034,7 +1034,7 @@ pub async fn key_init(ctl: &Ctl, env: &str) -> anyhow::Result<(MapKey, bool)> {
         ));
     }
     let k = MapKey::generate(0);
-    keychain::set(&key_name(env), &k.entry()).map_err(|e| anyhow::anyhow!("keychain: {e}"))?;
+    keychain::put(&key_name(env), "the map key", &k.entry())?;
     insert_key_row(ctl, &k.root_row(now())).await?;
     Ok((k, true))
 }
@@ -1070,8 +1070,8 @@ pub async fn key_rotate(ctl: &Ctl, env: &str) -> anyhow::Result<MapKey> {
     };
     let gen = old.gen.saturating_add(1);
     let kept = secret_name(env, &format!("map-key-g{gen}"));
-    let keep = |name: &str, k: &MapKey| {
-        keychain::set(name, &k.entry()).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+    let keep = |name: &str, k: &MapKey| -> anyhow::Result<()> {
+        keychain::put(name, &format!("the map key `{name}`"), &k.entry()).map(|_| ())
     };
     keep(&secret_name(env, &format!("map-key-g{}", old.gen)), &old)?;
     let published = key_rows(ctl).await?.into_iter().find(|r| r.gen == gen);
