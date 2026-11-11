@@ -37,13 +37,19 @@ pub fn updating() -> bool {
     }
 }
 
+/// Whether this run is CI's: `CI` or `AZ_CI` is set, and not empty, `false` or `0` (as runners set
+/// it). The one reading of the two variables: [`mode`] and the gate kit's `GATE_BASELINE` ask it.
+pub fn in_ci(ci: Option<&str>, az_ci: Option<&str>) -> bool {
+    let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty() && v != "false" && v != "0");
+    set(ci) || set(az_ci)
+}
+
 /// [`updating`]'s rule, from the variables `UPDATE_PINS`, `CI` and `AZ_CI`: whether to write,
 /// or why not to run at all. `CI` counts unless empty, `false` or `0` (as runners set it).
 pub fn mode(update: Option<&str>, ci: Option<&str>, az_ci: Option<&str>) -> Result<bool, String> {
-    let set = |v: Option<&str>| v.is_some_and(|v| !v.is_empty() && v != "false" && v != "0");
-    let in_ci = set(ci) || set(az_ci);
+    let ci_run = in_ci(ci, az_ci);
     match update {
-        Some(u) if in_ci => Err(format!(
+        Some(u) if ci_run => Err(format!(
             "UPDATE_PINS={u} where CI runs (CI or AZ_CI is set): CI only checks the pins. Regenerate them on a checkout ({REGENERATE}) and commit the diff"
         )),
         Some(u) => Ok(u == "1"),

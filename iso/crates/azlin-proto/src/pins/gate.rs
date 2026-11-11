@@ -428,17 +428,22 @@ impl Allow {
     }
 }
 
-/// What is wrong with `hits` under `allows`: each hit no allowance takes, each allowance whose
-/// count is not the number of hits it takes, each allowance that takes none. Empty: the gate holds.
-pub fn judge(hits: &[Hit], allows: &[Allow]) -> Vec<String> {
-    let mut wrong = Vec::new();
+/// What `allows` leave of `hits` (each hit no allowance takes, in the order of `hits`), and what is
+/// wrong with the allowances themselves: each whose count is not the number of hits it takes and
+/// each that takes none. [`judge`] and the gate kit's judgement are built on it.
+fn apply<'a>(
+    hits: impl IntoIterator<Item = &'a Hit>,
+    allows: &[Allow],
+) -> (Vec<&'a Hit>, Vec<String>) {
+    let mut left = Vec::new();
     let mut taken = vec![0usize; allows.len()];
     for h in hits {
         match allows.iter().position(|a| a.takes(h)) {
             Some(i) => taken[i] += 1,
-            None => wrong.push(format!("{}:{}: {} ({})", h.rel, h.line, h.text, h.needle)),
+            None => left.push(h),
         }
     }
+    let mut wrong = Vec::new();
     for (a, n) in allows.iter().zip(&taken) {
         match a.count {
             Some(c) if c != *n => wrong.push(format!(
@@ -456,6 +461,18 @@ pub fn judge(hits: &[Hit], allows: &[Allow]) -> Vec<String> {
             _ => {}
         }
     }
+    (left, wrong)
+}
+
+/// What is wrong with `hits` under `allows`: each hit no allowance takes, each allowance whose
+/// count is not the number of hits it takes, each allowance that takes none. Empty: the gate holds.
+pub fn judge(hits: &[Hit], allows: &[Allow]) -> Vec<String> {
+    let (left, allowance) = apply(hits, allows);
+    let mut wrong: Vec<String> = left
+        .iter()
+        .map(|h| format!("{}:{}: {} ({})", h.rel, h.line, h.text, h.needle))
+        .collect();
+    wrong.extend(allowance);
     wrong
 }
 

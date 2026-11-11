@@ -15,10 +15,14 @@
 //!   git work tree, and the list of files that differ from the last commit.
 //! - [`baseline`]: the debt of a gate, a generated `<gate>.baseline.tsv` of counts per file and
 //!   needle, which the kit can lower and cannot raise; git is the ratchet.
+//! - [`judgement`]: [`judge`] takes the hits with their annotations, the old API's allowances and
+//!   the [`Debt`], and answers with the findings; [`Gate::run`] is the whole gate. `GATE_BASELINE=
+//!   write` lowers the baselines that fell, `=init` creates one, both on a clean tree only.
 
 pub mod annotation;
 pub mod baseline;
 pub mod committed;
+pub mod judgement;
 
 pub use annotation::{
     id_is_valid, notes_of, parse_annotation, read, Annotation, Note, Reading, Site, GRAMMAR,
@@ -26,3 +30,4 @@ pub use annotation::{
 };
 pub use baseline::{Delta, Table};
 pub use committed::{changed, lookup, lookup_in, Committed, Lookup, Source};
+pub use judgement::{judge, judge_in, verdict, Debt, Gate, Mode, Verdict, ENV};
