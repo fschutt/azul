@@ -216,18 +216,26 @@ pub(crate) fn loopback_base(base: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// `base` as a stand-in that may be sent the environment's credentials.
+/// `base`, named by the variable `var`, as a stand-in that may be sent the environment's
+/// credentials (`what`: "provider credentials", "Turso token"); `example` is an address that is
+/// accepted. The one rule of every stand-in that gets a credential of the environment: the
+/// provider API (C2-11) and the control database (X-DELTA-OPS-CMD-26).
 ///
 /// # Errors
 /// It is not on this computer (`usage`); nothing was sent.
-fn stand_in_here(base: &str) -> anyhow::Result<()> {
+pub(crate) fn stand_in_here(
+    var: &str,
+    what: &str,
+    example: &str,
+    base: &str,
+) -> anyhow::Result<()> {
     if loopback_base(base) {
         return Ok(());
     }
     Err(out::err(
         out::USAGE,
         format!(
-            "AZLIN_PROVIDER_API {base}: a stand-in server gets the environment's provider credentials, so it must be on this computer (http://127.0.0.1:<port>); nothing was sent"
+            "{var} {base}: a stand-in server gets the environment's {what}, so it must be on this computer ({example}); nothing was sent"
         ),
     ))
 }
@@ -376,7 +384,12 @@ impl Api {
     fn creds_for(&self, ep: &Endpoint, mock: Option<&str>) -> anyhow::Result<Creds> {
         match mock {
             Some(base) => {
-                stand_in_here(base)?;
+                stand_in_here(
+                    "AZLIN_PROVIDER_API",
+                    "provider credentials",
+                    "http://127.0.0.1:<port>",
+                    base,
+                )?;
                 Ok(self.auth(ep).unwrap_or_default())
             }
             None => self.auth(ep),

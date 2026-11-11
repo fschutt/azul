@@ -207,3 +207,48 @@ async fn c2_10_a_retried_delete_that_finds_the_record_gone_is_done() {
         .expect_err("a 404 to a GET is an error");
     assert!(format!("{e:#}").contains("404"), "{e:#}");
 }
+
+/// X-DELTA-OPS-CMD-26: outside live `AZLIN_TURSO_URL` replaced the control database's address while
+/// the environment's token stayed the keychain's, so that token went wherever the variable pointed.
+/// The rule of `AZLIN_PROVIDER_API` (C2-11) holds for it too, through the one helper: another
+/// address is refused before anything is sent, the computer's own address connects, and a token
+/// given beside the variable (CI) is the caller's own choice.
+#[test]
+fn x_delta_ops_cmd_26_a_turso_stand_in_gets_the_environments_token_only_on_this_computer() {
+    use super::super::control::Ctl;
+    let dir = tempfile::tempdir().unwrap();
+    let io = |url: &str| {
+        crate::Io::new(std::io::sink(), std::io::sink())
+            .with_var("AZLIN_CONFIG_DIR", dir.path().join("config"))
+            .with_var("AZLIN_KEYCHAIN", "file")
+            .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+            .with_var("AZLIN_TURSO_URL", url)
+            .with_var("AZLIN_SECRET_TRIAL_TURSO_TOKEN", "the-trials-token")
+    };
+    let cfg = CtlConfig::default();
+    {
+        let (_run, _in) = crate::ctx::begin(io("libsql://other.example.turso.io"));
+        let e = Ctl::connect(&cfg, "trial")
+            .err()
+            .expect("the keychain's token to another address");
+        assert_eq!(out::kind_of(&e), out::USAGE, "{e:#}");
+        let said = format!("{e:#}");
+        assert!(
+            said.contains("AZLIN_TURSO_URL")
+                && said.contains("Turso token")
+                && said.contains("this computer"),
+            "{said}"
+        );
+        assert!(!said.contains("the-trials-token"), "{said}");
+    }
+    {
+        let (_run, _in) = crate::ctx::begin(io("libsql://127.0.0.1:8080?tls=0"));
+        Ctl::connect(&cfg, "trial").expect("the computer's own address");
+    }
+    {
+        let (_run, _in) = crate::ctx::begin(
+            io("libsql://other.example.turso.io").with_var("AZLIN_TURSO_TOKEN", "a-ci-token"),
+        );
+        Ctl::connect(&cfg, "trial").expect("a token given beside the variable");
+    }
+}

@@ -3,8 +3,8 @@
 use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
 
 use super::{
-    describe, live_refusal, live_refused, var, Class, Env, DEV, FAMILIES, LIVE, LIVE_SECRET_PREFIX,
-    TRIAL, VARS,
+    describe, live_refusal, live_refused, var, Class, Env, DEV, FAMILIES, FAMILY_SECRET_PREFIX,
+    LIVE, TRIAL, VARS,
 };
 
 #[test]
@@ -82,11 +82,36 @@ fn k10_2_3_4_6_a_live_run_refuses_every_stand_in_variable_and_never_reads_one() 
         assert_eq!(live_refusal(Env::Trial), None);
         assert_eq!(live_refusal(Env::Dev), None);
     }
-    let secret = format!("{LIVE_SECRET_PREFIX}TURSO_TOKEN");
+    let secret = format!("{FAMILY_SECRET_PREFIX}LIVE_TURSO_TOKEN");
     let (_run, _in) = crate::ctx::begin(io().with_var(&secret, "t"));
     let m = live_refusal(Env::Live).expect("a live keychain stand-in refused");
     assert!(m.contains(&secret), "{m}");
     assert_eq!(live_refusal(Env::Trial), None);
+}
+
+/// X-DELTA-OPS-CMD-26: the keychain's guard refused a variable for a name whose first segment is
+/// `live`, and live's `secrets/age-identity`, `pair/..`, `ci/github-token` and `build/..` have none:
+/// `AZLIN_SECRET_SECRETS_AGE_IDENTITY` from a shell stood in during `--env live`. A live run refuses
+/// every `AZLIN_SECRET_*` variable, whatever name or environment it spells; trial and the local
+/// environment take them as before.
+#[test]
+fn x_delta_ops_cmd_26_a_live_run_refuses_every_secret_stand_in_whatever_its_name() {
+    for name in [
+        "AZLIN_SECRET_SECRETS_AGE_IDENTITY",
+        "AZLIN_SECRET_PAIR_PHONE",
+        "AZLIN_SECRET_CI_GITHUB_TOKEN",
+        "AZLIN_SECRET_TRIAL_TOKEN_MASTER",
+        "AZLIN_SECRET_LIVE_TURSO_TOKEN",
+    ] {
+        let (_run, _in) = crate::ctx::begin(io().with_var(name, "stand-in"));
+        let m = live_refusal(Env::Live).unwrap_or_else(|| panic!("{name} is not refused in live"));
+        assert!(m.contains(name), "{m}");
+        assert_eq!(live_refusal(Env::Trial), None, "{name}");
+        assert_eq!(live_refusal(Env::Dev), None, "{name}");
+    }
+    // no variable of the family, no refusal
+    let (_run, _in) = crate::ctx::begin(io().with_var("AZLIN_SECRETS_NOT_THE_FAMILY", "x"));
+    assert_eq!(live_refusal(Env::Live), None);
 }
 
 /// K10-3: `AZLIN_DOMAIN` left in a shell never names a live node's hostname or `lb sync`'s DNS

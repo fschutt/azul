@@ -167,6 +167,22 @@ impl Ctl {
                 .map(|s| mint_jwt(&s, "rw", now() + 30 * 86_400, None))
                 .transpose()?,
         };
+        // a database named by the shell (outside live: `AZLIN_TURSO_URL`) is sent the environment's
+        // OWN token - the keychain's - only when it is on this computer: that token to an address a
+        // variable names is the credential's leak. A token given beside it (`AZLIN_TURSO_TOKEN`, CI)
+        // is the caller's own choice. The rule of `AZLIN_PROVIDER_API` (C2-11), one helper
+        // (X-DELTA-OPS-CMD-26).
+        if token.is_some()
+            && super::env::var(kind, "AZLIN_TURSO_URL").is_some()
+            && super::env::var(kind, "AZLIN_TURSO_TOKEN").is_none()
+        {
+            super::providers::stand_in_here(
+                "AZLIN_TURSO_URL",
+                "Turso token",
+                "libsql://127.0.0.1:<port>?tls=0",
+                &url,
+            )?;
+        }
         Ok(Ctl {
             client: control_client(&url, token),
             env: env.to_string(),

@@ -136,9 +136,10 @@ pub enum Class {
     /// Tunes something; it points the run at nothing else.
     Config,
     /// Names where the operator's own configuration or secrets live (`AZLIN_CONFIG_DIR`,
-    /// `AZLIN_SECRETS_REPO`). Live takes it: a leftover one fails closed (the folder holds no
-    /// live section, the repo no live secret), where a stand-in database or provider would
-    /// succeed against the wrong target, and every isolated run of the tests sets it.
+    /// `AZLIN_SECRETS_REPO`). Live takes it, because every isolated run of the tests sets it - and
+    /// a leftover one does NOT fail closed: `secrets::repo` opens any directory as it is, so an
+    /// old clone of the real repo works as live's (X-DELTA-OPS-CMD-26). The one thing that names
+    /// where live's configuration is, is what an operator sets on purpose.
     Location,
     /// Points the run at another thing than the configuration names: a database, a provider, a
     /// domain, a folder of configuration or secrets. A trial takes it; live refuses it.
@@ -231,11 +232,14 @@ const fn refused(name: &'static str, class: Class, why: &'static str) -> EnvVar 
 /// the tests, the local stack); live connects only to what its configuration, keychain and
 /// secrets repo name.
 ///
-/// Not refused on purpose: `AZLIN_CONFIG_DIR` and `AZLIN_SECRETS_REPO` ([`Class::Location`]: a
-/// leftover one fails closed, and every isolated run of the tests sets them), and what azctl SETS
-/// for the apps it starts - `AZLIN_CONFIG`, `AZLIN_TOKEN_URL`, `AZLIN_S3_URL`, `AZLIN_DATA`,
-/// `AZLIN_PROFILE` (REVIEW28 X-AR4-23 named them; no run reads them) - and `AZLIN_SQLD` and
-/// `AZLIN_DEV_STATE`, which only locate programs and folders of the local stack.
+/// Not refused on purpose: `AZLIN_CONFIG_DIR` and `AZLIN_SECRETS_REPO` ([`Class::Location`]: every
+/// isolated run of the tests sets them; a leftover one is not closed by anything), and what azctl
+/// SETS for the apps it starts - `AZLIN_CONFIG`, `AZLIN_TOKEN_URL`, `AZLIN_S3_URL`, `AZLIN_DATA`,
+/// `AZLIN_PROFILE` (REVIEW28 X-AR4-23 named them; no run of a command reads them, except that
+/// `AZLIN_CONFIG` is read by `dev use-local` and `dev use-default`, which switch the apps' config
+/// file) - and `AZLIN_SQLD` and `AZLIN_DEV_STATE`, which only locate programs and folders of the
+/// local stack. Every `AZLIN_SECRET_*` variable is refused in live ([`FAMILY_SECRET_PREFIX`]
+/// names the family), whatever the secret's own name (X-DELTA-OPS-CMD-26).
 pub const VARS: &[EnvVar] = &[
     // ---- a live run refuses these ----
     refused(
@@ -433,7 +437,7 @@ pub const VARS: &[EnvVar] = &[
 ];
 
 /// Variables named by a prefix: `AZLIN_SECRET_<ENV>_<FILE>_<KEY>` stands in for a secret of the
-/// secrets repo; `AZLIN_SECRET_LIVE_<NAME>` for live's ([`LIVE_SECRET_PREFIX`]) is refused.
+/// secrets repo; in a live run every one is refused ([`FAMILY_SECRET_PREFIX`]).
 pub const FAMILIES: &[EnvVar] = &[EnvVar {
     name: "AZLIN_SECRET_",
     class: Class::Secret,
@@ -441,7 +445,7 @@ pub const FAMILIES: &[EnvVar] = &[EnvVar {
     why: "a secret of the secrets repo (its environment's, as the next letters say)",
 }];
 
-/// The variables a live run refuses, by name (the families aside, [`LIVE_SECRET_PREFIX`]).
+/// The variables a live run refuses, by name (the families aside, [`FAMILY_SECRET_PREFIX`]).
 pub fn live_refused() -> impl Iterator<Item = &'static str> {
     VARS.iter().filter(|v| v.refused_in_live).map(|v| v.name)
 }
@@ -454,12 +458,15 @@ pub fn describe(name: &str) -> Option<&'static EnvVar> {
         .or_else(|| FAMILIES.iter().find(|f| name.starts_with(f.name)))
 }
 
-/// The prefix of the variables that stand in for live's keychain and secrets repo entries
-/// (`AZLIN_SECRET_LIVE_<NAME>`, K10-4): live reads its own store, its signing keys behind the
-/// unlock prompt.
-pub const LIVE_SECRET_PREFIX: &str = "AZLIN_SECRET_LIVE_";
+/// The prefix of every variable that stands in for a secret of the keychain or the secrets repo
+/// (`AZLIN_SECRET_<ENV>_<NAME>`): live reads its own store, its signing keys behind the unlock
+/// prompt, so a live run takes none of them. The keychain's per-name guard knows only a name whose
+/// first segment is `live` (K10-4); a name with no environment in front (`secrets/age-identity`,
+/// `pair/..`, `ci/github-token`, `build/..`) has none to match, so the run refuses the whole
+/// family (X-DELTA-OPS-CMD-26).
+pub const FAMILY_SECRET_PREFIX: &str = "AZLIN_SECRET_";
 
-/// The [`live_refused`] variables and `AZLIN_SECRET_LIVE_*` ones set in this run.
+/// The [`live_refused`] variables and the `AZLIN_SECRET_*` ones set in this run.
 #[must_use]
 pub fn live_refused_set() -> Vec<String> {
     let mut set: Vec<String> = live_refused()
@@ -470,7 +477,7 @@ pub fn live_refused_set() -> Vec<String> {
         .into_iter()
         .chain(std::env::vars_os())
         .filter_map(|(k, _)| k.into_string().ok())
-        .filter(|k| k.starts_with(LIVE_SECRET_PREFIX))
+        .filter(|k| k.starts_with(FAMILY_SECRET_PREFIX))
         .collect();
     secrets.sort();
     secrets.dedup();
@@ -479,7 +486,7 @@ pub fn live_refused_set() -> Vec<String> {
 }
 
 /// Why a run of `env` refuses: live and one of the [`live_refused`] variables (or an
-/// `AZLIN_SECRET_LIVE_*` one) set. Said, not passed over in silence: whoever set it meant
+/// `AZLIN_SECRET_*` one) set. Said, not passed over in silence: whoever set it meant
 /// something else to happen.
 #[must_use]
 pub fn live_refusal(env: Env) -> Option<String> {
