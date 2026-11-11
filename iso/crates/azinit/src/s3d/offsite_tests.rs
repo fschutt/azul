@@ -4509,22 +4509,41 @@ async fn b4_4_a_snapshot_older_than_the_purge_grace_is_not_compared_with_the_cop
 
 impl Mem {
     /// A live version of `parts` (one chunk each, with the BLAKE3 the chunk has), as a big object is:
-    /// its ETag is a multipart one, so only the chunk hashes check its bytes.
+    /// its ETag is a multipart one, so only the chunk hashes check its bytes. A placed chunk enters
+    /// meta.db only through the checked commit of an upload session (a plain `Put` naming one that
+    /// was never committed is refused: "placed chunk .. was never committed"), and its id is the one
+    /// the session's nonce gives, so the version is written the way the node writes it.
     fn put_chunked(&self, key: &str, parts: &[Vec<u8>], at: i64) -> u64 {
         let body: Vec<u8> = parts.concat();
+        let nonce = *blake3::hash(format!("{key}@{at}").as_bytes()).as_bytes();
+        let mut session = [0u8; 16];
+        session.copy_from_slice(&nonce[..16]);
         let chunks = parts
             .iter()
             .enumerate()
             .map(|(i, p)| {
                 azlin_proto::raft::ChunkRef::placed(
-                    [i as u8 + 1; 16],
+                    azlin_proto::ingest::chunk_id(&nonce, 0, i as u32),
                     p.len() as u32,
                     *blake3::hash(p).as_bytes(),
                     1,
                 )
             })
             .collect();
-        let r = self.apply(RaftRequest::Put {
+        let roomy = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+        let opened = self.apply(RaftRequest::SessionOpen {
+            bucket: "b".into(),
+            session,
+            nonce,
+            reserved: body.len() as u64,
+            chunk_limit: parts.len() as u32,
+            ttl_secs: 3600,
+            at,
+            quota: roomy,
+            replaces: None,
+        });
+        assert_eq!(opened, RaftResponse::Ok, "the session of {key}");
+        let r = self.apply(RaftRequest::Commit {
             bucket: "b".into(),
             key: key.into(),
             meta: ObjectMeta {
@@ -4536,7 +4555,13 @@ impl Mem {
             },
             if_match: None,
             if_none_match_any: false,
-            quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+            quota: roomy,
+            proof: azlin_proto::raft::Proof {
+                session,
+                object: 0,
+                checked: true,
+                ..Default::default()
+            },
         });
         let RaftResponse::Written { version, .. } = r else {
             panic!("{r:?}")
