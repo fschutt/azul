@@ -548,42 +548,45 @@ fn all_lists(t: &[azlin_proto::pins::source::Tok]) -> Vec<AllList> {
 }
 
 /// `ALL` lists the scan cannot check against an enum, each by its file and its type (the enum's
-/// name, or the type as written), with why. Anything else it cannot read fails.
+/// name, or the type as written), with why. Anything else it cannot read fails. The table is one
+/// exception with one register id, X-DELTA-TESTFIX-10: lists of structs, names and constants, the
+/// bit set of the verbs, and the lists a macro writes with their enum from one table ("complete by
+/// construction").
 const ALL_UNCHECKED: &[(&str, &str, &str)] = &[
     (
         "apps/azctl/src/runbooks.rs",
         "Runbook",
-        "a list of structs, no enum",
+        "a list of structs, no enum (X-DELTA-TESTFIX-10)",
     ),
     (
         "iso/crates/azlin-tax/src/books.rs",
         "[&str;5]",
-        "a list of names",
+        "a list of names (X-DELTA-TESTFIX-10)",
     ),
     (
         "iso/crates/azlin-proto/src/placement/map.rs",
         "[(&str,Rule);6]",
-        "named struct constants",
+        "named struct constants (X-DELTA-TESTFIX-10)",
     ),
     (
         "iso/crates/azinit/src/s3d/state.rs",
         "StateFile",
-        "the macro writes the enum and its ALL from one table: complete by construction",
+        "the macro writes the enum and its ALL from one table: complete by construction (X-DELTA-TESTFIX-10)",
     ),
     (
         "iso/crates/azlin-proto/src/events.rs",
         "EventKind",
-        "the macro writes the enum and its ALL from one table: complete by construction",
+        "the macro writes the enum and its ALL from one table: complete by construction (X-DELTA-TESTFIX-10)",
     ),
     (
         "iso/crates/azlin-proto/src/admin_doc.rs",
         "Route",
-        "the macro writes the enum and its ALL from one table: complete by construction",
+        "the macro writes the enum and its ALL from one table: complete by construction (X-DELTA-TESTFIX-10)",
     ),
     (
         "iso/crates/azlin-proto/src/authority.rs",
         "Verb",
-        "the set of all four verbs as one bit set (Verb::ALL = READ | ADD | UPDATE | DELETE), no enum",
+        "the set of all four verbs as one bit set (Verb::ALL = READ | ADD | UPDATE | DELETE), no enum (X-DELTA-TESTFIX-10)",
     ),
 ];
 
@@ -1531,21 +1534,23 @@ fn pins_moved_without_a_reason(log: &str) -> Vec<String> {
     out
 }
 
-/// Commits that moved a recorded answer without the trailer, made on the day the rule began (and one re-pin
-/// of the same day by the coordinator), before their author had read it. History is not amended, so each is named here by its first ten digits
-/// with why nothing else moved. The table is closed: a commit made after it carries the trailer.
+/// Commits that moved a recorded answer without the trailer, before their author had read the rule
+/// (X-DELTA-TESTFIX-13): two made on the day the rule began (2026-11-05), and the coordinator's re-pin
+/// of iso/AZUL_CONTRACT of 2026-11-11, six days after it. History is not amended, so each is named
+/// here by its first ten digits with why nothing else moved. The table is closed: a commit made after
+/// it carries the trailer.
 const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
     (
         "285a27631a",
-        "REVIEW28 C2-5, the pager: the Cloud servers' recorded answer was renamed to the file name of the paged request (`servers_per_page=50`) and carries the whole `meta.pagination` the pager reads; no golden, digest or contract moved",
+        "REVIEW28 C2-5, the pager: the Cloud servers' recorded answer was renamed to the file name of the paged request (`servers_per_page=50`) and carries the whole `meta.pagination` the pager reads; no golden, digest or contract moved (X-DELTA-TESTFIX-13)",
     ),
     (
         "0e7d89c11b",
-        "REVIEW28 C2-2, C2-TS3: Cloudflare's recorded pool list gained the `description` stamp the new `lb sync` writes and reads; no golden, digest or contract moved",
+        "REVIEW28 C2-2, C2-TS3: Cloudflare's recorded pool list gained the `description` stamp the new `lb sync` writes and reads; no golden, digest or contract moved (X-DELTA-TESTFIX-13)",
     ),
     (
         "07738ff748",
-        "X-DELTA-AZDRIVE-MONEY-12, the coordinator's re-pin of iso/AZUL_CONTRACT to the pushed azul 0.0.17 tip (32dd4011b), written by rf12_pin_azul_contract under UPDATE_PINS=1 before the coordinator had read this rule; the commit message names the contract version, the digest and the pushed commit; nothing else moved",
+        "X-DELTA-AZDRIVE-MONEY-12, the coordinator's re-pin of iso/AZUL_CONTRACT to the pushed azul 0.0.17 tip (32dd4011b), written by rf12_pin_azul_contract under UPDATE_PINS=1 before the coordinator had read this rule; the commit message names the contract version, the digest and the pushed commit; nothing else moved (X-DELTA-TESTFIX-13)",
     ),
 ];
 
