@@ -1519,6 +1519,11 @@ pub trait PgHost: Send + Sync + 'static {
     /// The scrub found `n` bad or unreadable needles on the disk `label`: one of the counts the
     /// drain rule reads.
     fn note_scrub_bad(&self, label: &str, n: u64);
+    /// How long one pass of [`scrub_loop`] waits for the steps it started before it goes on without the
+    /// slow ones, which run meanwhile and are counted when they end: the pace, [`SCRUB_PACE`].
+    fn scrub_bound(&self) -> Duration {
+        SCRUB_PACE
+    }
 }
 
 impl PgHost for Node {
@@ -1563,15 +1568,29 @@ impl PgHost for Node {
 }
 
 /// The scrubs' loop on a node: one volume per disk per step, all disks side by side, each within
-/// its own disk's budget, and none while groups short of shards are being rebuilt (repair goes
-/// first; [`scrub_waits`]). Once an hour it also audits a sample of codewords (all 6 shards of a
+/// its own disk's budget and at its own pace, and none while groups short of shards are being rebuilt
+/// (repair goes first; [`scrub_waits`]). Once an hour it also audits a sample of codewords (all 6 shards of a
 /// chunk against each other). The bad or unreadable needles a step finds, and the ones a compaction
 /// took out of the disk's index (X-NODE3-L-2), are told to the node's record of the disk
 /// ([`PgHost::note_scrub_bad`]): the count that drains a disk that cannot be read.
+///
+/// Each disk's step is a task of its own: a pass starts one on every disk that has none running and waits
+/// for the ones it started ([`PgHost::scrub_bound`] at most), not for the slow ones of earlier passes. A
+/// step with doubts - the needles a disk will not hand over, which a rotting disk has in every volume, and
+/// the shards its reads met errors on - waits twice half a minute inside the policy of
+/// [`crate::s3d::store::shard::volume::settle_unread`] and takes a minute or two; the pass joined every step,
+/// so one such disk set the pace of all of them, one volume in 70 to 130 seconds, and the four weeks of the
+/// deep scrub were gone for the healthy disks too (X-DELTA-NODE5-10). A step that ends later is counted at
+/// the next pass, and its disk is stepped again then.
 pub async fn scrub_loop<H: PgHost>(host: Arc<H>) {
     // the repair's count of shards rebuilt or moved, and when it last grew
     let mut repaired = host.pg().repaired.load(Ordering::Relaxed);
     let mut progress_at: Option<i64> = None;
+    // the steps that have not ended: their tasks, and the disk each is for (a task that panics or is
+    // cancelled gives its disk back too)
+    let mut running: tokio::task::JoinSet<(DiskId, std::io::Result<scrub::Step>)> =
+        tokio::task::JoinSet::new();
+    let mut busy: BTreeMap<tokio::task::Id, DiskId> = BTreeMap::new();
     loop {
         host.wait(SCRUB_PACE).await;
         if host.draining() {
@@ -1581,6 +1600,10 @@ pub async fn scrub_loop<H: PgHost>(host: Arc<H>) {
             continue;
         };
         let pg = host.pg().clone();
+        // what the steps that ended since the last pass did counts first, whatever this pass does
+        while let Some(done) = running.try_join_next_with_id() {
+            ended(&*host, &pg, &store, &mut busy, done);
+        }
         let h = pg.health();
         let t = host.now().get();
         let repaired_now = pg.repaired.load(Ordering::Relaxed);
@@ -1595,48 +1618,117 @@ pub async fn scrub_loop<H: PgHost>(host: Arc<H>) {
             pg.audited(UnixSecs::new(t));
             host.audit().await;
         }
-        let steps = pg.serving_disks(&store).disks.into_iter().map(|disk| {
-            let store = store.clone();
-            let engine = pg.clone();
-            async move {
-                let r = scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
-                (disk, r)
+        let mut started: BTreeSet<tokio::task::Id> = BTreeSet::new();
+        for disk in pg.serving_disks(&store).disks {
+            if busy.values().any(|d| *d == disk) {
+                // its last step is still running: one at a time, each at its own pace
+                continue;
             }
-        });
-        for (disk, r) in futures::future::join_all(steps).await {
-            // what a compaction took out of this disk since the last pass counts like what a step found
-            let mut bad = pg.scrub.take_bad(disk);
-            match r {
-                Ok(s) => {
-                    // bad needles count toward the disk's health (its drain advice), and so do the
-                    // ones the disk would not hand over in any look - unlisted now, and rebuilt - so
-                    // that a disk that cannot be read is not left alone for ever (X-DELTA-NODE2-1,
-                    // X-DELTA-NODE3-1: `Step::bad_needles` is the one count)
-                    bad = bad.saturating_add(s.bad_needles());
-                    if s.forgotten > 0 || s.unlisted > 0 {
-                        pg.repair_now(None);
-                    }
-                }
-                // a disk taken out meanwhile (a compaction) has nothing to scrub
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => crate::event!(
-                    log::Level::Error,
-                    "scrub",
-                    "disk {disk}: the scrub step failed: {e}"
-                ),
+            let (store, engine) = (store.clone(), pg.clone());
+            let id = running
+                .spawn(async move {
+                    let r =
+                        scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
+                    (disk, r)
+                })
+                .id();
+            busy.insert(id, disk);
+            started.insert(id);
+        }
+        // the steps this pass started end within the pace, or the pass goes on without them
+        let waiting = async {
+            while started.iter().any(|id| busy.contains_key(id)) {
+                let Some(done) = running.join_next_with_id().await else {
+                    break;
+                };
+                ended(&*host, &pg, &store, &mut busy, done);
             }
-            if bad > 0 {
-                let label = store
-                    .stats()
-                    .into_iter()
-                    .find(|d| d.disk == disk)
-                    .map(|d| d.label);
-                match label {
-                    Some(label) => host.note_scrub_bad(&label, bad),
-                    // not told: kept for the next pass, never dropped
-                    None => pg.scrub.note_bad(disk, bad),
-                }
+        };
+        if tokio::time::timeout(host.scrub_bound(), waiting)
+            .await
+            .is_err()
+        {
+            log::debug!(
+                target: "azlin::scrub",
+                "{} scrub steps are still running; the pass goes on without them",
+                busy.len()
+            );
+        }
+    }
+}
+
+/// How the task of one scrub step ended: its id, the disk it was for and what the step found - or why the task
+/// has nothing to say (it panicked, or was cancelled).
+type StepEnd =
+    Result<(tokio::task::Id, (DiskId, std::io::Result<scrub::Step>)), tokio::task::JoinError>;
+
+/// A scrub step ended: what it did, counted. `done` is the end of its task; the disk it was for is free again.
+fn ended<H: PgHost>(
+    host: &H,
+    pg: &PgEngine,
+    store: &ShardStore,
+    busy: &mut BTreeMap<tokio::task::Id, DiskId>,
+    done: StepEnd,
+) {
+    match done {
+        Ok((id, (disk, r))) => {
+            busy.remove(&id);
+            counted(host, pg, store, disk, r);
+        }
+        Err(e) => {
+            // a step that panicked or was cancelled has nothing to count, and its disk is free again
+            let disk = busy.remove(&e.id());
+            crate::event!(
+                log::Level::Error,
+                "scrub",
+                "disk {}: the scrub step stopped: {e}",
+                disk.map_or_else(|| "?".to_string(), |d| d.to_string())
+            );
+        }
+    }
+}
+
+/// What one scrub step of `disk` found, told to the node: the bad or unreadable needles (and what a compaction
+/// took out of the disk since) count toward the disk's health, and a disk that gave shards up is repaired
+/// now.
+fn counted<H: PgHost>(
+    host: &H,
+    pg: &PgEngine,
+    store: &ShardStore,
+    disk: DiskId,
+    r: std::io::Result<scrub::Step>,
+) {
+    // what a compaction took out of this disk since the last pass counts like what a step found
+    let mut bad = pg.scrub.take_bad(disk);
+    match r {
+        Ok(s) => {
+            // bad needles count toward the disk's health (its drain advice), and so do the
+            // ones the disk would not hand over in any look - unlisted now, and rebuilt - so
+            // that a disk that cannot be read is not left alone for ever (X-DELTA-NODE2-1,
+            // X-DELTA-NODE3-1: `Step::bad_needles` is the one count)
+            bad = bad.saturating_add(s.bad_needles());
+            if s.forgotten > 0 || s.unlisted > 0 {
+                pg.repair_now(None);
             }
+        }
+        // a disk taken out meanwhile (a compaction) has nothing to scrub
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => crate::event!(
+            log::Level::Error,
+            "scrub",
+            "disk {disk}: the scrub step failed: {e}"
+        ),
+    }
+    if bad > 0 {
+        let label = store
+            .stats()
+            .into_iter()
+            .find(|d| d.disk == disk)
+            .map(|d| d.label);
+        match label {
+            Some(label) => host.note_scrub_bad(&label, bad),
+            // not told: kept for the next pass, never dropped
+            None => pg.scrub.note_bad(disk, bad),
         }
     }
 }

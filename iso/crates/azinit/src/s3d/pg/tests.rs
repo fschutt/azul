@@ -141,6 +141,9 @@ impl Stage0 {
             waits: AtomicU64::new(0),
             asked: AtomicU64::new(0),
             audits: AtomicU64::new(0),
+            // the steps of a stage end in a moment: a pass waits for them as the loop did before the bound was
+            // there, however long a loaded machine takes (a test that holds a step sets a short one)
+            bound: Mutex::new(Duration::from_secs(600)),
         })
     }
 }
@@ -165,9 +168,17 @@ pub(crate) struct StageHost {
     asked: AtomicU64,
     /// The hour's codeword audits the loop asked for.
     pub audits: AtomicU64,
+    /// How long one pass of the scrub's loop waits for the steps it started ([`PgHost::scrub_bound`]).
+    bound: Mutex<Duration>,
 }
 
 impl StageHost {
+    /// The scrub loop's wait for the steps of a pass, `to` instead of the long one of a stage: a test
+    /// that holds a step in its pause does not wait for it, as a node does not (it waits the pace).
+    pub fn set_scrub_bound(&self, to: Duration) {
+        *self.bound.lock().unwrap_or_else(|p| p.into_inner()) = to;
+    }
+
     /// The clock now.
     pub fn at(&self) -> i64 {
         self.clock.load(Ordering::SeqCst)
@@ -234,6 +245,10 @@ impl PgHost for StageHost {
 
     fn note_scrub_bad(&self, label: &str, n: u64) {
         self.life.note_scrub_bad(label, n);
+    }
+
+    fn scrub_bound(&self) -> Duration {
+        *self.bound.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 

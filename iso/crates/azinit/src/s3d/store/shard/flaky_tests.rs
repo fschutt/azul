@@ -10,7 +10,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// What a planted fault does to a read it meets.
@@ -164,12 +164,96 @@ fn take(path: &Path, offset: u64, len: usize, hit: Hit) -> bool {
 /// here, and a test reads the gaps the production policy kept ([`pauses`]).
 static PAUSES: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
 
-/// A pause of `gap` between two looks at needles of the volumes in `dir`: noted, not made.
+/// A pause of `gap` between two looks at needles of the volumes in `dir`: noted, not made - unless the
+/// test holds the pauses of that directory ([`hold`]), which stand where they are until it lets them go.
 pub fn slept(dir: &Path, gap: Duration) {
     PAUSES
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .push((dir.to_path_buf(), gap));
+    let gate = HOLDS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .find(|g| g.dir == dir)
+        .cloned();
+    if let Some(gate) = gate {
+        gate.stuck.fetch_add(1, Ordering::SeqCst);
+        let (open, wake) = (&gate.open, &gate.wake);
+        let mut open = open.lock().unwrap_or_else(|p| p.into_inner());
+        let until = std::time::Instant::now() + HOLD_MAX;
+        while !*open {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            open = wake
+                .wait_timeout(open, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        gate.stuck.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The longest a held pause stands: a test that forgets to let it go does not hang the run.
+const HOLD_MAX: Duration = Duration::from_secs(60);
+
+struct Gate {
+    dir: PathBuf,
+    /// Opened by [`Hold::release`] (or its drop): the pauses go on.
+    open: Mutex<bool>,
+    wake: Condvar,
+    /// The pauses standing in the gate now.
+    stuck: AtomicU32,
+}
+
+static HOLDS: Mutex<Vec<Arc<Gate>>> = Mutex::new(Vec::new());
+
+/// The pauses of the policy in one directory, held: while the guard lives and is not released, a
+/// pause ([`slept`]) for that directory blocks its thread, as the real one does for half a minute - the
+/// thread of a scrub step with doubts is in it - so a test can see what goes on beside a step that
+/// takes minutes.
+pub struct Hold {
+    gate: Arc<Gate>,
+}
+
+/// Holds the pauses of the policy in `dir` until the guard is released or dropped.
+pub fn hold(dir: &Path) -> Hold {
+    let gate = Arc::new(Gate {
+        dir: dir.to_path_buf(),
+        open: Mutex::new(false),
+        wake: Condvar::new(),
+        stuck: AtomicU32::new(0),
+    });
+    HOLDS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(gate.clone());
+    Hold { gate }
+}
+
+impl Hold {
+    /// How many pauses stand held now.
+    pub fn stuck(&self) -> u32 {
+        self.gate.stuck.load(Ordering::SeqCst)
+    }
+
+    /// Lets the held pauses go on (and every later one of the directory is made as a noted one).
+    pub fn release(&self) {
+        *self.gate.open.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        self.gate.wake.notify_all();
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.release();
+        HOLDS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|g| !Arc::ptr_eq(g, &self.gate));
+    }
 }
 
 /// The gaps the policy kept between its looks at needles of the volumes in `dir`, in order.

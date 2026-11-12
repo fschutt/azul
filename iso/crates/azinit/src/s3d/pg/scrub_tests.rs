@@ -1422,3 +1422,115 @@ async fn x_delta_node5_9_the_scrub_loop_counts_nothing_against_a_disk_for_a_serv
         );
     }
 }
+
+/// X-DELTA-NODE5-10: one rotting disk paced the scrub of every disk. A step with doubts - a needle the disk
+/// will not hand over, which a rotting disk has in every volume - waits twice half a minute inside the
+/// policy and takes a minute or two; the scrub's loop joined every disk's step, so the pass waited for the
+/// slowest and the volumes of the HEALTHY disks went one in 70 to 130 seconds instead of one in ten - on
+/// 16 TB disks that is weeks of waiting in the pauses alone, and the four weeks of the deep scrub were gone
+/// for every disk. Through `scrub_loop` on a stage whose second disk has a needle it will not hand over and
+/// whose pause is HELD (the thread of its step stands in the policy's pause, as it does for half a minute on a
+/// node): the first pass comes back after the loop's bound, with the healthy disk's volume checked and the
+/// slow disk's step still running; each later pass checks the healthy disk's NEXT volume while the slow
+/// disk's step stands where it is - and is not started a second time; and when the pause goes on, the step
+/// ends and its shard is counted and unlisted. RED by the loop joining every step: the first pass does not
+/// come back while the pause is held.
+#[tokio::test]
+async fn x_delta_node5_10_a_disk_whose_step_waits_in_the_policy_does_not_pace_the_scrub_of_the_others(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let (slow, healthy) = (s.placement(c.pg).disks[2], s.placement(c.pg).disks[3]);
+    fill(&s, slow, 40).await;
+    // enough volumes that its deep run is still going on after the passes below (64 KiB volumes: about 16 needles)
+    fill(&s, healthy, 100).await;
+    let (path, offset, len) = s.store.locate(slow, &skey(&c, 2)).await.unwrap();
+    let from = offset + shard_payload_at(len);
+    let planted = flaky::plant(&path, from, from + u64::from(len), flaky::Hit::Eio, None);
+    let (slow_dir, _) = s.store.paths(slow).unwrap();
+    let (healthy_dir, _) = s.store.paths(healthy).unwrap();
+    let held = flaky::hold(&slow_dir);
+    let host = s.host(NOW, 10);
+    // a stage waits for the steps of a pass ten minutes (they end in a moment) and a node the pace, ten
+    // seconds: the held step must not make the test wait for either
+    host.set_scrub_bound(Duration::from_secs(6));
+    let looper = tokio::spawn(crate::s3d::pg::scrub_loop(host.clone()));
+    let volume_of_healthy = || s.engine.scrub.get(healthy, &healthy_dir).deep_volume;
+    // the first pass starts the steps of every disk; the slow one stands in its pause, the pass waits
+    // the bound for it and goes on
+    tokio::time::timeout(Duration::from_secs(60), host.pass())
+        .await
+        .expect("the pass waited for the step of a disk that stands in the policy's pause");
+    for _ in 0..200 {
+        if held.stuck() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(held.stuck(), 1, "the slow disk's step is not in its pause");
+    let mut healthy_at = vec![volume_of_healthy()];
+    assert!(
+        healthy_at[0] > 0,
+        "the healthy disk's first volume was not checked in the first pass"
+    );
+    // the next passes: the healthy disk goes on, a volume each, and the slow disk's step is left alone
+    for _ in 0..3 {
+        // a pass waits for the steps it started and for nothing else: it comes back long before the bound
+        let began = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(30), host.pass())
+            .await
+            .expect("a pass waited for the slow disk's step");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "a pass took {:?}: it waited for the slow disk's step, which no pass started",
+            began.elapsed()
+        );
+        healthy_at.push(volume_of_healthy());
+    }
+    assert!(
+        healthy_at.windows(2).all(|w| w[1] > w[0]),
+        "the healthy disk did not go one volume a pass while the slow one waited: {healthy_at:?}"
+    );
+    let slow_state = s.engine.scrub.get(slow, &slow_dir);
+    assert_eq!(
+        slow_state.deep_volume, 0,
+        "the slow disk's step ended while its pause was held"
+    );
+    assert_eq!(
+        flaky::pauses(&slow_dir).len(),
+        1,
+        "the slow disk was stepped again while its step ran: {:?}",
+        flaky::pauses(&slow_dir)
+    );
+    // the pause goes on: the step ends, and the shard it could not read is unlisted and counted
+    held.release();
+    let label = s
+        .store
+        .stats()
+        .into_iter()
+        .find(|d| d.disk == slow)
+        .unwrap()
+        .label;
+    for _ in 0..40 {
+        host.pass().await;
+        if host.life.scrub_bad_of(&label) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    looper.abort();
+    assert_eq!(
+        host.life.scrub_bad_of(&label),
+        1,
+        "the slow disk's step was not counted when it ended"
+    );
+    assert!(s.engine.scrub.get(slow, &slow_dir).deep_volume > 0);
+    let held_row = s.store.peek(slow, vec![skey(&c, 2)]).await.unwrap();
+    assert_eq!(
+        held_row[0],
+        Held::Absent,
+        "the shard the disk would not hand over was not unlisted"
+    );
+    drop(planted);
+}
