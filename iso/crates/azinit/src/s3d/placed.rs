@@ -625,8 +625,18 @@ impl BodyWritten {
 }
 
 async fn abort_session(node: &Node, session: [u8; 16]) {
+    abort_session_via(|req| node.propose(req), session).await
+}
+
+/// [`abort_session`] over `propose`: the proposal of a SessionAbort, and what is said when it
+/// does not come back Ok. The seam [`write_session`]'s tests drive.
+async fn abort_session_via<P, PF>(propose: P, session: [u8; 16])
+where
+    P: FnOnce(RaftRequest) -> PF,
+    PF: std::future::Future<Output = Result<RaftResponse, NodeError>>,
+{
     let req = RaftRequest::SessionAbort { session, at: 0 };
-    match node.propose(req).await {
+    match propose(req).await {
         Ok(RaftResponse::Ok) | Ok(RaftResponse::NoSuchSession) => {}
         Ok(other) => {
             log::warn!(target: "azlin::ingest", "session {} abort: {other:?}", azlin_proto::hex(&session))
@@ -810,13 +820,24 @@ pub fn session_chunk_limit(declared: u64, max_size: ByteSize) -> u32 {
     wanted.min(most)
 }
 
-/// The SessionOpen a placed write proposes ([`write_body`]): `declared` bytes held against
-/// `quota` (less the object `replaces` names when it commits) for [`SESSION_SECS`], its chunk ids
-/// from `nonce` ([`session_chunk_limit`]).
+/// The bytes a placed write's session holds against the quota while its body is in: the declared
+/// length, and for a body of unknown length (`None`: no Content-Length) all it may grow to,
+/// `max_size`. A cut upload leaves up to as many shards as [`session_chunk_limit`]'s ids allow, so
+/// what the quota holds and what the garbage collection must find are one bound (X-DELTA-EDGE-7:
+/// such a body held 0 while its ids were sized for `max_size`). A known empty body (`Some(0)`)
+/// holds nothing.
+pub fn session_reserve(declared: Option<u64>, max_size: ByteSize) -> u64 {
+    declared.unwrap_or(max_size.get())
+}
+
+/// The SessionOpen a placed write proposes ([`write_body`]): [`session_reserve`] bytes held
+/// against `quota` (less the object `replaces` names when it commits) for [`SESSION_SECS`], its
+/// chunk ids from `nonce` ([`session_chunk_limit`], by the declared length, `max_size` when it is
+/// unknown or 0).
 pub fn session_open(
     bucket: &str,
     replaces: Option<&str>,
-    declared: u64,
+    declared: Option<u64>,
     max_size: ByteSize,
     quota: QuotaCheck,
     session: [u8; 16],
@@ -826,8 +847,8 @@ pub fn session_open(
         bucket: bucket.to_string(),
         session,
         nonce,
-        reserved: declared,
-        chunk_limit: session_chunk_limit(declared, max_size),
+        reserved: session_reserve(declared, max_size),
+        chunk_limit: session_chunk_limit(declared.unwrap_or(0), max_size),
         ttl_secs: SESSION_SECS.to_i64(),
         at: 0,
         quota,
@@ -836,15 +857,17 @@ pub fn session_open(
 }
 
 /// Writes a request body: placed when this server runs placed storage, else through the block
-/// path. A placed write opens its session first (holding `declared` bytes against `quota`, or
-/// against `share`'s cap for a share's write, less the object `replaces` names when it commits),
-/// and aborts it when the body or too many shards fail.
+/// path. A placed write opens its session first (holding the body's length against `quota`, or
+/// against `share`'s cap for a share's write, less the object `replaces` names when it commits;
+/// `declared` is `None` for a body of unknown length, which holds all `max_size` allows,
+/// [`session_reserve`]), and aborts it when the body or too many shards fail
+/// ([`write_session`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn write_body<S>(
     node: &Node,
     bucket: &str,
     replaces: Option<&str>,
-    declared: u64,
+    declared: Option<u64>,
     quota: QuotaCheck,
     body: S,
     max_size: ByteSize,
@@ -870,31 +893,59 @@ where
             "this server has no cluster map yet".into(),
         ));
     }
+    write_session(
+        ctx.shards.clone(),
+        node.maps.clone(),
+        |req| node.propose(req),
+        |s| end_unknown_open(node, s),
+        bucket,
+        replaces,
+        declared,
+        quota,
+        body,
+        max_size,
+        share,
+    )
+    .await
+}
+
+/// The placed half of [`write_body`], with what it needs of the node handed in: the shards
+/// (`shards`, `views`), the metadata group's `propose`, and what ends a session whose open
+/// answered with an error that may still apply (`end_open`). It opens the session, writes the
+/// body under it, and aborts the session when the body or its shards fail, so a body that breaks
+/// off leaves no hold and its chunk ids go to the garbage collection. The seam the wiring's
+/// tests drive: a stage-0 store and an in-memory meta.db stand in for the node (X-DELTA-EDGE T25).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_session<T, V, S, P, PF>(
+    shards: Arc<T>,
+    views: V,
+    propose: P,
+    end_open: impl FnOnce([u8; 16]),
+    bucket: &str,
+    replaces: Option<&str>,
+    declared: Option<u64>,
+    quota: QuotaCheck,
+    body: S,
+    max_size: ByteSize,
+    share: Option<&str>,
+) -> Result<BodyWritten, NodeError>
+where
+    T: ingest::Shards,
+    V: ingest::Views + Clone,
+    S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+    P: Fn(RaftRequest) -> PF,
+    PF: std::future::Future<Output = Result<RaftResponse, NodeError>>,
+{
     let mut session = [0u8; 16];
     azlin_proto::random_bytes(&mut session);
     let mut nonce = [0u8; 32];
     azlin_proto::random_bytes(&mut nonce);
-    let limit = session_chunk_limit(declared, max_size);
+    let limit = session_chunk_limit(declared.unwrap_or(0), max_size);
     let open = session_open(bucket, replaces, declared, max_size, quota, session, nonce);
-    open_session(
-        node.propose(super::s3::charged(share, open)),
-        session,
-        |s| end_unknown_open(node, s),
-    )
-    .await?;
+    open_session(propose(super::s3::charged(share, open)), session, end_open).await?;
     // each chunk takes the newest map the node has: a body that spans a new epoch writes its
     // later chunks under it
-    match ingest::write_body(
-        ctx.shards.clone(),
-        node.maps.clone(),
-        bucket,
-        nonce,
-        limit,
-        body,
-        max_size,
-    )
-    .await
-    {
+    match ingest::write_body(shards, views, bucket, nonce, limit, body, max_size).await {
         Ok(w) => Ok(BodyWritten {
             chunks: w.chunks,
             md5: w.md5,
@@ -905,7 +956,7 @@ where
             quota,
         }),
         Err(e) => {
-            abort_session(node, session).await;
+            abort_session_via(&propose, session).await;
             Err(e)
         }
     }
@@ -1029,7 +1080,7 @@ where
             node,
             bucket,
             None,
-            want,
+            Some(want),
             quota,
             part_body,
             ByteSize::new(want),
@@ -2012,4 +2063,4 @@ pub async fn status(node: &Node) -> azlin_proto::admin_doc::StoreV1 {
 
 #[cfg(test)]
 #[path = "placed_tests.rs"]
-mod tests;
+pub(crate) mod tests;

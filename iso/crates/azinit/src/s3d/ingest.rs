@@ -989,7 +989,7 @@ async fn whole_then_slice<T: Shards>(
 
 #[cfg(test)]
 #[path = "ingest_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "review27/ingest.rs"]

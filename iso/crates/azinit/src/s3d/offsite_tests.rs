@@ -3920,7 +3920,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
     s.etag = "d41d8cd98f00b204e9800998ecf8427e".into();
     let (declared, max_size) = restore_sizes(&s);
     let quota = QuotaCheck::Exempt(ExemptReason::OffsiteRestore);
-    let open = session_open("b", None, declared, max_size, quota, [7; 16], [7; 32]);
+    let open = session_open("b", None, Some(declared), max_size, quota, [7; 16], [7; 32]);
     assert_eq!(log(&mut db, open), RaftResponse::Ok, "the session opens");
     // an empty body: no chunk, no receipt
     let written = BodyWritten {

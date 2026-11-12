@@ -1307,3 +1307,363 @@ fn x_delta_node2_6_an_id_file_that_cannot_be_looked_at_is_not_a_wiped_disk() {
     forget_stale_index(&dir3, &ix3);
     assert!(ix3.exists(), "an index of a disk with its id was removed");
 }
+
+// ---- a placed write against a stage-0 store and an in-memory meta.db (X-DELTA-EDGE T25, EDGE-7) ----
+//
+// `write_session` is what `write_body` runs once the node has been asked for its shards and its
+// proposals: here the shards are the twelve disks of stage 0 and each proposal is applied to a real
+// meta.db, so a hold and an orphan row are the apply's own.
+
+use std::sync::atomic::AtomicU64;
+
+use azlin_proto::raft::StoredBytes;
+
+use crate::s3d::gc;
+use crate::s3d::ingest::tests::{body, stage0, Stage0, BUCKET};
+use crate::s3d::meta::db::MetaDb;
+
+/// A quota no test write comes near.
+pub(crate) const ROOMY: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
+
+/// The metadata group, in memory: every proposal is logged with the bytes the bucket's open
+/// sessions held just before it applied, then applied to a meta.db as the leader's log would.
+pub(crate) struct MemMeta {
+    db: Mutex<MetaDb>,
+    applied: AtomicU64,
+    log: Mutex<Vec<(&'static str, u64)>>,
+    /// Proposals of this kind get no answer: the leader is not reached.
+    lost: Mutex<Option<&'static str>>,
+}
+
+impl MemMeta {
+    pub(crate) fn new() -> Arc<MemMeta> {
+        Arc::new(MemMeta {
+            db: Mutex::new(MetaDb::open_memory().unwrap()),
+            applied: AtomicU64::new(0),
+            log: Mutex::new(Vec::new()),
+            lost: Mutex::new(None),
+        })
+    }
+
+    /// A proposal as the node makes it: logged, then applied, or lost when its kind is.
+    pub(crate) fn propose(&self, req: RaftRequest) -> Result<RaftResponse, NodeError> {
+        let kind = req.kind();
+        let held = self.reserved();
+        self.log.lock().unwrap().push((kind, held));
+        if *self.lost.lock().unwrap() == Some(kind) {
+            return Err(NodeError::Unavailable("no leader answers (test)".into()));
+        }
+        Ok(self.apply(&req))
+    }
+
+    /// An entry of the test's own (a retention tick), applied and not counted as a proposal.
+    pub(crate) fn apply(&self, req: &RaftRequest) -> RaftResponse {
+        let mut db = self.db.lock().unwrap();
+        let index = self.applied.fetch_add(1, Ordering::Relaxed) + 1;
+        let tx = db.conn.transaction().unwrap();
+        let r = MetaDb::apply(&tx, index, req).unwrap();
+        tx.commit().unwrap();
+        r
+    }
+
+    /// From now on proposals of `kind` never reach the group.
+    pub(crate) fn lose(&self, kind: &'static str) {
+        *self.lost.lock().unwrap() = Some(kind);
+    }
+
+    /// The kinds of the proposals made, in order.
+    pub(crate) fn kinds(&self) -> Vec<&'static str> {
+        self.log.lock().unwrap().iter().map(|(k, _)| *k).collect()
+    }
+
+    /// What the bucket's open sessions held when the first proposal of `kind` was made.
+    pub(crate) fn held_before(&self, kind: &str) -> Option<u64> {
+        let log = self.log.lock().unwrap();
+        log.iter().find(|(k, _)| *k == kind).map(|(_, held)| *held)
+    }
+
+    /// What the bucket's open sessions hold now.
+    pub(crate) fn reserved(&self) -> u64 {
+        self.db.lock().unwrap().reserved(BUCKET).unwrap()
+    }
+
+    pub(crate) fn with_db<T>(&self, f: impl FnOnce(&MetaDb) -> T) -> T {
+        f(&self.db.lock().unwrap())
+    }
+}
+
+/// Stage 0 and an in-memory meta.db: what a placed write needs of a node.
+pub(crate) struct Rig {
+    pub(crate) stage: Stage0,
+    pub(crate) meta: Arc<MemMeta>,
+}
+
+impl Rig {
+    pub(crate) fn new() -> Rig {
+        Rig {
+            stage: stage0(),
+            meta: MemMeta::new(),
+        }
+    }
+
+    /// `write_session`, with this rig's shards and meta.
+    pub(crate) async fn write<S>(
+        &self,
+        declared: Option<u64>,
+        quota: QuotaCheck,
+        max_size: ByteSize,
+        body: S,
+    ) -> Result<BodyWritten, NodeError>
+    where
+        S: futures::Stream<Item = Result<Bytes, NodeError>> + Unpin,
+    {
+        let meta = self.meta.clone();
+        write_session(
+            self.stage.shards.clone(),
+            self.stage.view.clone(),
+            move |req| {
+                let meta = meta.clone();
+                async move { meta.propose(req) }
+            },
+            |_| {},
+            BUCKET,
+            None,
+            declared,
+            quota,
+            body,
+            max_size,
+            None,
+        )
+        .await
+    }
+
+    /// The live shards on the twelve disks, by their indexes.
+    pub(crate) async fn live_shards(&self) -> usize {
+        let mut n = 0;
+        for disk in 1..=12u32 {
+            let dump = self.stage.shards.store.index_dump(disk).await.unwrap();
+            n += String::from_utf8_lossy(&dump)
+                .lines()
+                .filter(|l| l.starts_with("shard ") && l.ends_with(" 0"))
+                .count();
+        }
+        n
+    }
+
+    /// One pass of the garbage collection's work: the shards of every chunk id the queues name are
+    /// dropped. How many shards it dropped.
+    pub(crate) async fn gc_pass(&self) -> u64 {
+        let chunks = self.meta.with_db(|db| gc::queued(db).unwrap().chunks);
+        gc::drop_chunks(&self.stage.shards.store, &chunks).await.0
+    }
+}
+
+/// A request body of `len` bytes in uneven pieces that then breaks off, as a client does that dies
+/// in the middle of an upload.
+fn breaking_off(len: usize) -> impl futures::Stream<Item = Result<Bytes, NodeError>> + Unpin {
+    let mut pieces: Vec<Result<Bytes, NodeError>> = body(len)
+        .chunks(700_001)
+        .map(|c| Ok(Bytes::copy_from_slice(c)))
+        .collect();
+    pieces.push(Err(NodeError::Body("the client broke off (test)".into())));
+    futures::stream::iter(pieces)
+}
+
+/// X-DELTA-EDGE T25 (E13): a client dies 3.9 MiB into a body of 16 MiB, before its first chunk is
+/// whole. The write answers the body's error; the proposals are the SessionOpen and one
+/// SessionAbort and nothing else; the upload held its 16 MiB while the body was in and the abort
+/// ended the hold; an orphan row names the session's chunk ids for the garbage collection; and no
+/// shard is on any of the twelve disks. RED when a failed body's abort is not proposed: the session
+/// stays open with its hold for seven days.
+#[tokio::test]
+async fn a_body_that_breaks_off_aborts_its_session_and_nothing_stays() {
+    let rig = Rig::new();
+    let declared = 16u64 << 20;
+    let cut = rig
+        .write(
+            Some(declared),
+            ROOMY,
+            ByteSize::new(declared),
+            breaking_off(3_900_000),
+        )
+        .await;
+    assert!(matches!(cut, Err(NodeError::Body(_))), "{cut:?}");
+    assert_eq!(
+        rig.meta.kinds(),
+        ["SessionOpen", "SessionAbort"],
+        "the proposals the write made, in order"
+    );
+    assert_eq!(
+        rig.meta.held_before("SessionAbort"),
+        Some(declared),
+        "the upload held its bytes while the body was in"
+    );
+    assert_eq!(rig.meta.reserved(), 0, "the abort ended the hold");
+    let orphans = rig.meta.with_db(|db| db.orphans(10).unwrap());
+    assert_eq!(orphans.len(), 1, "one orphan row: {orphans:?}");
+    assert_eq!(orphans[0].chunk_limit, 4, "ids for the 16 MiB it declared");
+    assert_eq!(
+        rig.live_shards().await,
+        0,
+        "a body cut before its first chunk was whole wrote no shard"
+    );
+}
+
+/// X-DELTA-EDGE T25: the same after two whole chunks went up (9.9 MB of 16 MiB): twelve live
+/// shards stay until one pass of the garbage collection, which drops them and leaves none.
+#[tokio::test]
+async fn a_body_cut_after_two_chunks_leaves_twelve_shards_until_one_collection_pass_drops_them() {
+    let rig = Rig::new();
+    let declared = 16u64 << 20;
+    let cut = rig
+        .write(
+            Some(declared),
+            ROOMY,
+            ByteSize::new(declared),
+            breaking_off(9_900_000),
+        )
+        .await;
+    assert!(matches!(cut, Err(NodeError::Body(_))), "{cut:?}");
+    assert_eq!(rig.meta.kinds(), ["SessionOpen", "SessionAbort"]);
+    assert_eq!(rig.meta.reserved(), 0);
+    assert_eq!(
+        rig.live_shards().await,
+        12,
+        "two whole chunks of six shards were written"
+    );
+    assert_eq!(rig.gc_pass().await, 12, "the pass drops all twelve");
+    assert_eq!(rig.live_shards().await, 0, "and leaves none");
+}
+
+/// X-DELTA-EDGE T25: the abort is proposed and never answered (no leader reached). The write
+/// still answers the body's error; the session stays open with its hold and its shards - the
+/// collection takes nothing of an open session - until a retention tick past its seven days ends
+/// it: then the hold is gone, the orphan row is there and one pass drops the twelve shards.
+#[tokio::test]
+async fn a_body_cut_when_the_abort_is_lost_keeps_its_hold_until_the_session_expires() {
+    let rig = Rig::new();
+    rig.meta.lose("SessionAbort");
+    let declared = 16u64 << 20;
+    let cut = rig
+        .write(
+            Some(declared),
+            ROOMY,
+            ByteSize::new(declared),
+            breaking_off(9_900_000),
+        )
+        .await;
+    assert!(
+        matches!(cut, Err(NodeError::Body(_))),
+        "the body's error is the answer whether or not the abort got through: {cut:?}"
+    );
+    assert_eq!(rig.meta.kinds(), ["SessionOpen", "SessionAbort"]);
+    assert_eq!(rig.meta.reserved(), declared, "the session is still open");
+    assert!(rig.meta.with_db(|db| db.orphans(10).unwrap().is_empty()));
+    assert_eq!(
+        rig.gc_pass().await,
+        0,
+        "nothing of an open session is dropped"
+    );
+    assert_eq!(rig.live_shards().await, 12);
+    // the retention tick of the leader; the session opened at 0 and lives SESSION_SECS
+    let tick = |at: i64| RaftRequest::Retention {
+        at,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![],
+    };
+    let end = SESSION_SECS.to_i64();
+    rig.meta.apply(&tick(end));
+    assert_eq!(
+        rig.meta.reserved(),
+        declared,
+        "at its very end it still holds"
+    );
+    rig.meta.apply(&tick(end + 1));
+    assert_eq!(rig.meta.reserved(), 0, "a tick past its end freed the hold");
+    assert_eq!(
+        rig.meta.with_db(|db| db.orphans(10).unwrap()).len(),
+        1,
+        "and left the orphan row"
+    );
+    assert_eq!(rig.gc_pass().await, 12);
+    assert_eq!(rig.live_shards().await, 0);
+}
+
+/// X-DELTA-EDGE-7 (E13): a body of unknown length (no Content-Length) cut after three chunks. Its
+/// session held 0 while its chunk ids were sized for `max_size`, so the shards it left were
+/// counted by nothing until the abort and the collection; now it holds all it may grow to while
+/// the body is in, the number its ids are sized for. RED on the old code: nothing was held when
+/// the abort was proposed.
+#[tokio::test]
+async fn x_delta_edge_7_a_body_of_unknown_length_holds_all_it_may_grow_to_while_it_is_in() {
+    let rig = Rig::new();
+    let max = 16u64 << 20;
+    let cut = rig
+        .write(None, ROOMY, ByteSize::new(max), breaking_off(13 << 20))
+        .await;
+    assert!(matches!(cut, Err(NodeError::Body(_))), "{cut:?}");
+    assert_eq!(
+        rig.meta.held_before("SessionAbort"),
+        Some(max),
+        "the upload held what its body may grow to while three chunks went up"
+    );
+    assert_eq!(rig.meta.reserved(), 0, "the abort ended the hold");
+    let orphans = rig.meta.with_db(|db| db.orphans(10).unwrap());
+    assert_eq!(
+        orphans.first().map(|o| o.chunk_limit),
+        Some(4),
+        "its ids are sized for the same bound: {orphans:?}"
+    );
+    assert_eq!(rig.live_shards().await, 18, "three whole chunks of six");
+    assert_eq!(rig.gc_pass().await, 18);
+    assert_eq!(rig.live_shards().await, 0);
+}
+
+/// X-DELTA-EDGE-7: what a session holds is decided in one place, [`session_reserve`]: the declared
+/// length, `max_size` for an unknown one, nothing for a body known to be empty - so an empty
+/// object still fits a full bucket, and a body that may be anything does not fit a bucket that
+/// cannot hold all it may grow to (refused at the open: no session, no shard, the body unread).
+#[tokio::test]
+async fn x_delta_edge_7_an_unknown_length_needs_room_for_the_most_and_an_empty_body_needs_none() {
+    let max = ByteSize::new(16 << 20);
+    assert_eq!(session_reserve(Some(10 << 20), max), 10 << 20);
+    assert_eq!(session_reserve(None, max), 16 << 20);
+    assert_eq!(session_reserve(Some(0), max), 0);
+    let rig = Rig::new();
+    let tight = QuotaCheck::Enforce(StoredBytes(8 << 20));
+    let refused = rig.write(None, tight, max, breaking_off(5 << 20)).await;
+    assert!(
+        matches!(refused, Err(NodeError::QuotaExceeded)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        rig.meta.kinds(),
+        ["SessionOpen"],
+        "the open was refused: no session, so none is aborted"
+    );
+    assert_eq!(rig.live_shards().await, 0, "the body was never read");
+    // a declared length within the quota is taken
+    let taken = rig
+        .write(
+            Some(1 << 20),
+            tight,
+            max,
+            futures::stream::empty::<Result<Bytes, NodeError>>(),
+        )
+        .await;
+    assert!(taken.is_ok(), "{taken:?}");
+    // a bucket with no room at all still takes an empty body
+    let none = QuotaCheck::Enforce(StoredBytes(0));
+    let empty = Rig::new();
+    let taken = empty
+        .write(
+            Some(0),
+            none,
+            max,
+            futures::stream::empty::<Result<Bytes, NodeError>>(),
+        )
+        .await;
+    assert!(taken.is_ok(), "{taken:?}");
+    assert_eq!(empty.meta.reserved(), 0);
+}

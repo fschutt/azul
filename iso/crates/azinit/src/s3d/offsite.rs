@@ -4394,9 +4394,18 @@ impl RestoreTarget for Arc<Node> {
         quota: QuotaCheck,
         body: BodyStream,
     ) -> Result<BodyWritten, String> {
-        super::placed::write_body(self, &s.bucket, None, declared, quota, body, max_size, None)
-            .await
-            .map_err(|e| e.to_string())
+        super::placed::write_body(
+            self,
+            &s.bucket,
+            None,
+            Some(declared),
+            quota,
+            body,
+            max_size,
+            None,
+        )
+        .await
+        .map_err(|e| e.to_string())
     }
 
     async fn write_in_parts(

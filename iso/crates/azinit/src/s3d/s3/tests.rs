@@ -1772,3 +1772,52 @@ fn k5_1_a_usage_that_does_not_read_signs_no_proof() {
         "K5-1: a usage proof was signed for retained bytes that did not read: {signed:?}"
     );
 }
+
+/// X-DELTA-EDGE T26 (E13): a client that stalls without a word after 3.9 MB of a 16 MiB body. The
+/// front's guard cuts the body at the idle limit (`BodyTimeout`, 60-63 s after the last byte, on
+/// the paused clock) and the placed write aborts its session when it hears of it: exactly one
+/// SessionAbort follows the SessionOpen, the hold ends, an orphan row is left for the garbage
+/// collection and no shard was written (the body never made a whole chunk). The clock is paused
+/// for the cut alone: the store's reads after it run on real threads.
+#[tokio::test]
+async fn a_silent_stall_aborts_the_session_after_the_front_cuts_the_body() {
+    use crate::s3d::placed::tests::{Rig, ROOMY};
+    use std::time::Duration;
+    let rig = Rig::new();
+    let declared = 16u64 << 20;
+    tokio::time::pause();
+    let (body, flag) = guard_body(
+        sent(vec![(Duration::ZERO, 4_089_446)], true),
+        limits::S3_BODY,
+    );
+    let stream = AzlinS3::body_stream(Some(StreamingBlob::from(body)));
+    let started = tokio::time::Instant::now();
+    let cut = rig
+        .write(
+            Some(declared),
+            ROOMY,
+            azlin_proto::units::ByteSize::new(declared),
+            stream,
+        )
+        .await;
+    let waited = started.elapsed();
+    tokio::time::resume();
+    assert!(matches!(cut, Err(NodeError::BodyTimeout)), "{cut:?}");
+    assert!(
+        waited >= Duration::from_secs(60) && waited <= Duration::from_secs(63),
+        "the front cut the body after {waited:?} of silence"
+    );
+    assert_eq!(flag.get(), Some(Over::Idle));
+    assert_eq!(
+        rig.meta.kinds(),
+        ["SessionOpen", "SessionAbort"],
+        "exactly one abort, proposed once the cut reached the write"
+    );
+    assert_eq!(rig.meta.reserved(), 0, "the abort ended the hold");
+    assert_eq!(
+        rig.meta.with_db(|db| db.orphans(10).unwrap()).len(),
+        1,
+        "an orphan row names the session for the collection"
+    );
+    assert_eq!(rig.live_shards().await, 0, "no shard was written");
+}

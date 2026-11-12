@@ -134,7 +134,7 @@ fn r39_an_unknown_length_put_opens_a_session_sized_for_5_gib_at_most() {
         let opened = super::placed::session_open(
             "b",
             None,
-            0,
+            None,
             max,
             QuotaCheck::of_quota(None),
             [0; 16],

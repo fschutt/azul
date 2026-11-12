@@ -18,7 +18,7 @@ use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
 use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
 
-const BUCKET: &str = "drive-a";
+pub(crate) const BUCKET: &str = "drive-a";
 const NONCE: [u8; 32] = [9; 32];
 
 fn key() -> SigningKey {
@@ -56,18 +56,18 @@ fn map() -> ClusterMap {
     m
 }
 
-struct Stage0 {
-    _dir: tempfile::TempDir,
-    faults: Arc<Faults>,
-    shards: Arc<StoreShards>,
-    view: Arc<Placed>,
+pub(crate) struct Stage0 {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) faults: Arc<Faults>,
+    pub(crate) shards: Arc<StoreShards>,
+    pub(crate) view: Arc<Placed>,
 }
 
 fn label(disk: u32) -> String {
     format!("azlin-data{disk}")
 }
 
-fn stage0() -> Stage0 {
+pub(crate) fn stage0() -> Stage0 {
     let dir = tempfile::tempdir().unwrap();
     let specs = (1..=12)
         .map(|id| DiskSpec {
@@ -108,7 +108,7 @@ fn stage0() -> Stage0 {
     }
 }
 
-fn body(len: usize) -> Vec<u8> {
+pub(crate) fn body(len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
     blake3::Hasher::new()
         .update(b"ingest test body")

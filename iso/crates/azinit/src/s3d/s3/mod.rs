@@ -1000,7 +1000,10 @@ impl S3 for AzlinS3 {
                     &cx.rid,
                 ));
             }
-            let declared = input.content_length.unwrap_or(0).max(0) as u64;
+            // None: no Content-Length, a body of unknown length, for which the session holds all
+            // the body may grow to (X-DELTA-EDGE-7); the early checks below see 0 as before
+            let sent_length = input.content_length.map(|n| n.max(0) as u64);
+            let declared = sent_length.unwrap_or(0);
             if too_large_for_one_put(declared) {
                 return Err(self.azlin(
                     &cx,
@@ -1048,7 +1051,7 @@ impl S3 for AzlinS3 {
                 &self.node,
                 &input.bucket,
                 Some(&input.key),
-                declared,
+                sent_length,
                 quota,
                 &mut body,
                 MAX_PUT_SIZE,
@@ -1781,7 +1784,9 @@ impl S3 for AzlinS3 {
                     &cx.rid,
                 ));
             }
-            let declared = input.content_length.unwrap_or(0).max(0) as u64;
+            // None: no Content-Length, as for PutObject
+            let sent_length = input.content_length.map(|n| n.max(0) as u64);
+            let declared = sent_length.unwrap_or(0);
             if too_large_for_one_put(declared) {
                 return Err(self.azlin(
                     &cx,
@@ -1819,7 +1824,7 @@ impl S3 for AzlinS3 {
                 &self.node,
                 &input.bucket,
                 None,
-                declared,
+                sent_length,
                 quota,
                 &mut body,
                 MAX_PUT_SIZE,
