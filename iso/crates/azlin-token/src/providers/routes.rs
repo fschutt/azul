@@ -61,7 +61,6 @@ const SECOND_PAYMENT_READS: usize = 4;
 /// refund of its whole month reached it on another isolate after this one read it).
 const PLAN_CHANGED: &str = "the plan was reversed or ended meanwhile";
 const PERIOD_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'paid' and provider_ref = ? limit 1";
-const REVERSAL_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = ? and provider_ref = ? limit 1";
 const DECLINE_SEEN: &str = "select 1 as seen from payment_events where checkout_id = ? and kind = 'declined' and provider_ref = ? limit 1";
 
 /// A stored provider checkout, as the routes need it.
@@ -1981,11 +1980,20 @@ async fn reverse<H: HttpPost>(
     now: i64,
     note: &Stmt,
 ) -> Result<&'static str, Response> {
-    if let Some(k) = &key {
-        if recorded(svc, REVERSAL_SEEN, args![c.id.clone(), r.kind(), k.clone()]).await? {
-            return Ok("reversal counted before");
-        }
-    }
+    // once per provider key, and one that was restored never stood (MONEY3-4): a reversal under
+    // this key that no correction answers is the event's repeat; a restored one is not, and a debit
+    // that fails again after its first failure was restored is a reversal of its own, booked under
+    // a reference of its own (the books hold one per checkout, kind and reference)
+    let key = match key {
+        Some(k) => match payments::reversal_ref(&svc.db, &c.id, r.kind(), &k)
+            .await
+            .map_err(db_err)?
+        {
+            payments::ReversalRef::Standing => return Ok("reversal counted before"),
+            payments::ReversalRef::Book(booked) => Some(booked),
+        },
+        None => None,
+    };
     let fx = payments::Fx {
         currency: &c.currency,
         eur_cents: eur,

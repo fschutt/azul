@@ -538,8 +538,9 @@ async fn post_event(endpoint: &str, secret: &str, body: String) -> anyhow::Resul
     Ok(())
 }
 
-/// The id (and `provider_ref`) of the `refund` event a decision is: the checkout, the cents that
-/// were refunded of it before (`refunded_before`, from the books) and the cents that go back now.
+/// The id (and `provider_ref`) of the `refund` event a decision is: the checkout, the cents of
+/// refunds ever booked for it before (`refunded_before`, `RefundBooks::booked` - those that did not
+/// stand included, so it only grows) and the cents that go back now.
 /// The same decision on the same books is the same event, and the token server counts one event
 /// once (`webhook_events`, and the unique `payment_events` row of a checkout's kind and
 /// `provider_ref`): a run that is sent twice - the first request slow, or two runs at once, both
@@ -699,8 +700,8 @@ pub async fn refund(
         "paid_cents": paid,
         "refunded_cents": books.refunded,
         "refund_cents": amount,
-        "reversal_threshold_cents": books.threshold,
-        "event_id": refund_ref(&id, books.refunded, amount),
+        "booked_cents": books.booked,
+        "event_id": refund_ref(&id, books.booked, amount),
         "token_url": url,
     });
     if dry_run {
@@ -723,7 +724,7 @@ pub async fn refund(
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     let body = refund_event(
         &id,
-        books.refunded,
+        books.booked,
         amount,
         azlin_proto::units::UnixSecs::new(now()),
     )
@@ -756,10 +757,10 @@ async fn repeat_of(
     books: &RefundBooks,
     amount: i64,
 ) -> anyhow::Result<Option<Repeat>> {
-    if books.refunded < amount {
+    if books.booked < amount {
         return Ok(None);
     }
-    let before = refund_ref(checkout, books.refunded - amount, amount);
+    let before = refund_ref(checkout, books.booked - amount, amount);
     let rows = ctl
         .client
         .query(

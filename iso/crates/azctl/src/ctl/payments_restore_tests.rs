@@ -14,8 +14,10 @@ const HASH2: &str = "6af7319dd1bf95dff1b4961259f2528b1b3f81506d7c3918";
 async fn seed_wrongly_reversed(ctl: &Ctl, kind: &str) {
     ctl.apply_schema().await.unwrap();
     azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
-    let checkout = "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_method) \
-                    values('ck_1', '100GB', 'card', 12, 5999, 'DE', 190, 'reversed', 0, 'EUR', 'stripe', 'card')";
+    // approved before it was reversed: the approval stamps its day (a restore approves again only
+    // a checkout that was approved, MONEY3-5)
+    let checkout = "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_method, approved_at) \
+                    values('ck_1', '100GB', 'card', 12, 5999, 'DE', 190, 'reversed', 0, 'EUR', 'stripe', 'card', 86400)";
     ctl.client.execute(checkout, vec![]).await.unwrap();
     let insert =
         "insert into payment_events(id, at, checkout_id, kind, amount_cents, vat_country) \
@@ -128,6 +130,117 @@ fn x_delta_money2_1_restore_undoes_a_wrong_reversal_through_the_command() {
             format!("{again:#}").contains("restored already"),
             "{again:#}"
         );
+    });
+}
+
+/// A card checkout `id` (5999) in `status`, approved on day 1 unless `approved_at` says otherwise,
+/// with the payment events `(id, kind, cents)` of the books.
+async fn seed_card(
+    ctl: &Ctl,
+    id: &str,
+    status: &str,
+    approved_at: Option<i64>,
+    events: &[(i64, &str, i64)],
+) {
+    let checkout = "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_method, approved_at) \
+                    values(?, '100GB', 'card', 12, 5999, 'DE', 190, ?, 0, 'EUR', 'stripe', 'card', ?)";
+    ctl.client
+        .execute(checkout, args![id, status, approved_at])
+        .await
+        .unwrap();
+    let insert = "insert into payment_events(id, at, checkout_id, kind, amount_cents, vat_country) values(?, ?, ?, ?, ?, 'DE')";
+    for (event, kind, cents) in events {
+        ctl.client
+            .execute(insert, args![*event, DAY, id, *kind, *cents])
+            .await
+            .unwrap();
+    }
+}
+
+/// MONEY3-4 and MONEY3-5: the plan of a restore says what the server's own statement will do, from
+/// the same expressions (`restore_approval`), and the run agrees. (a) a goodwill refund that stands
+/// below what was paid does not keep a restored chargeback's checkout reversed (the old plan listed it
+/// as a reversal still standing and said "restore them too"); (b) a checkout that never was approved
+/// stays reversed and the plan says to refund it (the old plan promised the months issued again);
+/// (c) refunds that stand and still reach what was paid are named.
+#[test]
+fn x_delta_money3_4_the_restore_plan_says_what_the_server_will_do() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
+        // (a) a goodwill refund of 5.99 that stands, a wrong chargeback
+        let events = [
+            (1, "paid", 5999),
+            (2, "refund", 599),
+            (3, "chargeback", 5999),
+        ];
+        seed_card(&ctl, "ck_a", "reversed", Some(DAY), &events).await;
+        let plan = restore(&ctl, 3, None, true, true).await.unwrap();
+        assert!(
+            plan.steps.iter().any(|s| s.contains("approved again")),
+            "{plan:?}"
+        );
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        let done = restore(&ctl, 3, None, true, false).await.unwrap();
+        assert_eq!(done.result["approved"], true, "{done:?}");
+        assert_eq!(status_of(&ctl, "ck_a").await, "approved");
+        // (b) a refund that came before its payment, so nothing was ever handed out
+        seed_card(
+            &ctl,
+            "ck_b",
+            "reversed",
+            None,
+            &[(11, "refund", 5999), (12, "paid", 5999)],
+        )
+        .await;
+        let plan = restore(&ctl, 11, None, true, true).await.unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("never approved") && w.contains("STAYS reversed")),
+            "{:?}",
+            plan.warnings
+        );
+        assert!(
+            !plan.steps.iter().any(|s| s.contains("approved again")),
+            "{:?}",
+            plan.steps
+        );
+        let done = restore(&ctl, 11, None, true, false).await.unwrap();
+        assert_eq!(done.result["approved"], false, "{done:?}");
+        assert_eq!(status_of(&ctl, "ck_b").await, "reversed");
+        let rows = ctl
+            .client
+            .query(
+                "select 1 from payment_events where checkout_id = 'ck_b' and kind = 'paid' and provider_ref = ?",
+                args![restore_ref(11)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.len(),
+            1,
+            "the money did not go back: the correction is booked"
+        );
+        // (c) a full refund and a chargeback: restoring the chargeback does not approve it
+        let events = [
+            (21, "paid", 5999),
+            (22, "refund", 5999),
+            (23, "chargeback", 5999),
+        ];
+        seed_card(&ctl, "ck_c", "reversed", Some(DAY), &events).await;
+        let plan = restore(&ctl, 23, None, true, true).await.unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("stay reversed") || w.contains("stays reversed"))
+                && plan.warnings.iter().any(|w| w.contains("(#22)")),
+            "{:?}",
+            plan.warnings
+        );
+        let done = restore(&ctl, 23, None, true, false).await.unwrap();
+        assert_eq!(done.result["approved"], false, "{done:?}");
     });
 }
 

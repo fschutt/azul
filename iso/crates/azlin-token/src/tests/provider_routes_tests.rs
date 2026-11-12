@@ -2367,11 +2367,15 @@ fn checkout_at(
 ) -> [u8; 32] {
     let (months, amount) = if recurring { (1, 599) } else { (12, 5999) };
     let (secret, public) = azlin_proto::claim::generate();
+    // an approved checkout was approved some time: the approval stamps its day (a restore, MONEY3-5,
+    // approves again only a checkout that was)
+    let approved_at = (status == "approved").then(|| azlin_proto::time::day_start(T0 - 86_400));
     db.exec(&format!(
-        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, claim_key) values('ck_routes', '1TB', 'card', {months}, {amount}, 'DE', 190, '{status}', {}, 'EUR', '{provider}', '{REF}', '{method}', {}, '{}')",
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, claim_key, approved_at) values('ck_routes', '1TB', 'card', {months}, {amount}, 'DE', 190, '{status}', {}, 'EUR', '{provider}', '{REF}', '{method}', {}, '{}', {})",
         T0 - 86_400,
         i64::from(recurring),
-        azlin_proto::b64(&public)
+        azlin_proto::b64(&public),
+        approved_at.map_or("null".to_string(), |d| d.to_string())
     ));
     secret
 }
@@ -6370,7 +6374,7 @@ fn x_delta_money3_2_a_full_refund_of_an_accepted_short_cash_booking_reverses_the
         .expect("read")
         .expect("the checkout");
     assert_eq!(
-        (books.paid, books.refunded, books.threshold),
+        (books.paid, books.refunded, books.booked),
         (2000, 2000, 2000)
     );
     assert_eq!(books.left(), 0);
@@ -6403,7 +6407,7 @@ fn x_delta_money3_2_the_correction_of_a_restored_chargeback_is_not_cash_that_can
         crate::payments::RefundBooks {
             paid: 5999,
             refunded: 0,
-            threshold: 5999
+            booked: 0
         },
         "the correction of the chargeback was counted as cash paid again"
     );
@@ -6414,5 +6418,228 @@ fn x_delta_money3_2_the_correction_of_a_restored_chargeback_is_not_cash_that_can
     let books = ready(crate::payments::refund_books(&svc.db, "ck_routes"))
         .expect("read")
         .expect("the checkout");
-    assert_eq!((books.paid, books.threshold), (5999, 5999));
+    assert_eq!((books.paid, books.refunded), (5999, 0));
+}
+
+// ---- MONEY3-4 / MONEY3-5: a restored reversal is no standing one; a never-approved checkout stays reversed ----
+
+/// Restores reversal `event` on the Worker's clock at `at`.
+fn restore_at(
+    svc: &Service<crate::sqlite_db::Sqlite>,
+    event: i64,
+    at: i64,
+) -> crate::payments::Restored {
+    ready(crate::payments::restore_reversal(
+        &svc.db,
+        event,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(at),
+        None,
+    ))
+    .expect("restored")
+}
+
+/// A Stripe refund `id` of `cents` of `ck_routes`'s payment.
+fn refund_of(id: &str, cents: i64) -> Value {
+    json!({"id": id, "object": "refund", "amount": cents, "payment_intent": "pi_w1",
+           "metadata": {"provider_ref": REF}, "status": "succeeded"})
+}
+
+/// MONEY3-4 (a): the old restore approved a checkout again only when EVERY reversal row of it had a
+/// correction, so a goodwill refund of 5.00 that was never meant to reverse anything kept a wrongly
+/// booked chargeback's checkout reversed, and the plan's only way out was to "restore" the goodwill
+/// refund too (booking a sale of 5.00 that really went back). The restore applies the rule
+/// `record_reversal` applies the other way: nothing that STANDS reverses the checkout - no chargeback
+/// or return without a correction, the refunds without one below what was paid - and the plan
+/// (`restore_approval`, the same expressions) says the same before it is written. A refund that
+/// still reaches what was paid keeps it reversed, and restoring that one approves it.
+#[test]
+fn x_delta_money3_4_a_refund_that_stands_below_what_was_paid_does_not_keep_a_restored_chargeback_reversed(
+) {
+    use crate::payments::Approval;
+    // a goodwill refund of 599 of 5999, then a wrong chargeback
+    let (svc, db) = approved_card();
+    ready(svc.handle(
+        stripe_event("evt_good", "refund.created", refund_of("re_good", 599)),
+        T0 + 30,
+    ));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"), "setup: a part");
+    ready(svc.handle(
+        stripe_event("evt_du", "charge.dispute.created", dispute()),
+        T0 + 60,
+    ));
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"), "setup");
+    let chargeback = reversal_id(&db, "chargeback");
+    assert_eq!(
+        ready(crate::payments::restore_approval(&svc.db, chargeback)).expect("plan"),
+        Some(Approval::Yes),
+        "the plan judges what the statement will"
+    );
+    assert_eq!(
+        restore_at(&svc, chargeback, T0 + 90),
+        crate::payments::Restored::Booked { approved: true }
+    );
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "a refund below what was paid kept the checkout reversed"
+    );
+    // a refund that still reaches what was paid, and a chargeback: restoring the chargeback is not enough
+    let (svc, db) = approved_card();
+    ready(svc.handle(
+        stripe_event("evt_full", "refund.created", refund_of("re_full", 5999)),
+        T0 + 30,
+    ));
+    ready(svc.handle(
+        stripe_event("evt_du", "charge.dispute.created", dispute()),
+        T0 + 60,
+    ));
+    let (refund, chargeback) = (reversal_id(&db, "refund"), reversal_id(&db, "chargeback"));
+    assert_eq!(
+        ready(crate::payments::restore_approval(&svc.db, chargeback)).expect("plan"),
+        Some(Approval::Stands {
+            returns: vec![],
+            refunds: vec![refund]
+        })
+    );
+    assert_eq!(
+        restore_at(&svc, chargeback, T0 + 90),
+        crate::payments::Restored::Booked { approved: false }
+    );
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"));
+    assert_eq!(
+        ready(crate::payments::restore_approval(&svc.db, refund)).expect("plan"),
+        Some(Approval::Yes)
+    );
+    assert_eq!(
+        restore_at(&svc, refund, T0 + 120),
+        crate::payments::Restored::Booked { approved: true }
+    );
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+}
+
+/// MONEY3-4 (c): a debit's first failure was a return that did not stand and the operator restored it;
+/// the debit fails again, under a NEW event id and the same PaymentIntent. The old key dedupe found
+/// the restored row under the key and booked nothing, so the payer whose bank returned the debit for
+/// real kept the drive and the months. Now the restored one is no repeat: the second failure is a
+/// reversal of its own, booked under a reference of its own (the books hold one per checkout, kind
+/// and reference); a third delivery of that failure under yet another id is a repeat of the one that
+/// stands.
+#[test]
+fn x_delta_money3_4_a_debit_whose_first_failure_was_restored_and_fails_again_is_booked() {
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "sepa_debit", "approved", false);
+    let svc = sqlite_server_on(&db, pi_state("requires_payment_method"));
+    let failed = |id: &str, at: i64| {
+        let r = ready(svc.handle(
+            stripe_event(id, "payment_intent.payment_failed", pi_failed()),
+            at,
+        ));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+    };
+    failed("evt_f1", T0);
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"), "setup");
+    let first = reversal_id(&db, "sepa_return");
+    assert_eq!(
+        restore_at(&svc, first, T0 + 30),
+        crate::payments::Restored::Booked { approved: true }
+    );
+    assert_eq!(status_of(&db).as_deref(), Some("approved"), "setup");
+    // the debit fails again: a new event, the same payment
+    failed("evt_f2", T0 + 60);
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("reversed"),
+        "the second failure of a debit whose first was restored was dropped as a repeat"
+    );
+    assert_eq!(
+        db.column("select provider_ref from payment_events where kind = 'sepa_return' order by id"),
+        [Some("pi_w1".to_string()), Some("pi_w1~2".to_string())]
+    );
+    // the same failure again, under a third event id: the reversal that stands counts once
+    failed("evt_f3", T0 + 90);
+    assert_eq!(
+        db.count("from payment_events where kind = 'sepa_return'"),
+        2
+    );
+}
+
+/// MONEY3-4 (d): after the restore of a partial refund the receipt of `GET /v1/checkout/{id}` is
+/// the sale, not the correction (which the tick books as a sale of the refund's amount, dated the day
+/// of the restore): the old `last_sale` took the newest entry that is no reversal.
+#[test]
+fn x_delta_money3_4_the_receipt_after_a_partial_refund_restore_is_the_sale() {
+    let (svc, db) = approved_card();
+    ready(svc.handle(
+        stripe_event("evt_good", "refund.created", refund_of("re_good", 599)),
+        T0 + 30,
+    ));
+    let refund = reversal_id(&db, "refund");
+    restore_at(&svc, refund, T0 + 60);
+    ready(crate::tax::post(&svc.db, T0 + 90)).expect("posted");
+    assert_eq!(
+        db.column("select kind from tax_journal order by seq"),
+        [
+            Some("sale".to_string()),
+            Some("reversal".to_string()),
+            Some("sale".to_string())
+        ],
+        "setup: the correction is a sale entry"
+    );
+    let r = ready(svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 120));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        body_of(&r)["receipt"]["gross_cents"],
+        5999,
+        "the receipt is the 5.99 correction's: {}",
+        body_of(&r)
+    );
+}
+
+/// MONEY3-5 (the old code: restore approved whatever was `reversed`): a refund's webhook is delivered
+/// before the payment's (the order `late_sale` exists for), the payment books a sale and hands nothing
+/// out, and the refund then fails - `refund.failed`, or `payments restore`. The old restore approved the
+/// checkout: the poll answered `approved` with no sealed signup, `issue` refused its key, and the payer
+/// had paid for nothing while the operator saw "approved again". Now the correction is booked (the
+/// money did not go back), the checkout stays reversed, and the plan says it was never approved.
+#[test]
+fn x_delta_money3_5_a_restore_of_a_checkout_that_was_never_approved_leaves_it_reversed() {
+    use crate::payments::Approval;
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    let r = ready(svc.handle(stripe_event("evt_re", "refund.created", refund()), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0 + 30,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"), "setup");
+    assert_eq!(
+        db.count("from signup_handoff"),
+        0,
+        "setup: nothing was handed out"
+    );
+    let refund = reversal_id(&db, "refund");
+    assert_eq!(
+        ready(crate::payments::restore_approval(&svc.db, refund)).expect("plan"),
+        Some(Approval::NeverApproved)
+    );
+    // the refund failed at the provider
+    let r = ready(svc.handle(
+        stripe_event("evt_failed", "refund.failed", refund_as("failed")),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        db.count("from payment_events where kind = 'paid' and provider_ref like 'restore:%'"),
+        1,
+        "the correction is booked: the money did not go back"
+    );
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("reversed"),
+        "a checkout nothing was handed out for was approved"
+    );
+    assert_eq!(db.count("from signup_handoff"), 0);
 }

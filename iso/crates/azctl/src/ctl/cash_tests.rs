@@ -974,7 +974,7 @@ fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_o
             .await
             .expect("a plan");
         assert_eq!(plan.details["refund_cents"], 500, "{:?}", plan.details);
-        assert_eq!(plan.details["reversal_threshold_cents"], 500);
+        assert_eq!(plan.details["paid_cents"], 500);
         assert!(
             plan.steps.iter().any(|s| s.contains("is reversed")),
             "{:?}",

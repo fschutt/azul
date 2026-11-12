@@ -1011,9 +1011,16 @@ async fn last_sale<H: HttpPost>(
     db: &Client<H>,
     checkout_id: &str,
 ) -> Result<Option<Entry>, HranaError> {
-    let sql = "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
-               order by seq desc limit 1";
-    let rows = query(db, sql, args![checkout_id]).await?;
+    // not the correction of a reversal that did not stand (MONEY3-4): it is booked as a sale of the
+    // reversal's amount, and after a partial refund was restored the receipt of the checkout is
+    // still the sale, not the 5.00 that went back and came again
+    let sql = format!(
+        "select * from tax_journal where checkout_id = ? and kind != 'reversal' \
+         and not exists (select 1 from payment_events pe where pe.id = tax_journal.event_id and {}) \
+         order by seq desc limit 1",
+        crate::payments::correction_sql("pe")
+    );
+    let rows = query(db, &sql, args![checkout_id]).await?;
     Ok(rows.first().and_then(entry_of))
 }
 

@@ -7,7 +7,10 @@ use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, Row, Stmt};
 use azlin_proto::outcome::{Outcome, Undoable};
 use azlin_tax::money::{totals, Money};
-use azlin_token::payments::{restore_ref, Restored, ACCEPTED, REVERSALS, STOP_MANDATE};
+use azlin_token::payments::{
+    answered_sql, restore_approval, restore_ref, Approval, Restored, ACCEPTED, REVERSALS,
+    STOP_MANDATE,
+};
 use azlin_token::providers::{Checkout, Http, Provider, Providers};
 use azul_pay_methods::currency::{decimal_text, parse_decimal, CurrencyConverter};
 use azul_pay_methods::Amount;
@@ -615,13 +618,6 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
     Ok(a)
 }
 
-/// The reversals of checkout `?` other than event `?` that no correction answers yet: they still
-/// stand ([`restore`]).
-const STANDING_SQL: &str = "select r.id from payment_events r where r.checkout_id = ? and r.id != ? \
-    and r.kind in ('sepa_return', 'chargeback', 'refund') \
-    and not exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = r.checkout_id and x.provider_ref = 'restore:' || r.id) \
-    order by r.id";
-
 /// `payments restore <id> [--note ..]`: a reversal that did not stand is undone (MONEY2-1): a paid
 /// checkout a failure event of an earlier attempt reversed before the token server stopped doing
 /// that, a refund that failed at the provider, a dispute the merchant won. ONE transaction in the
@@ -661,13 +657,15 @@ pub async fn restore(
         );
         return Err(out::err(out::REFUSED, why));
     }
-    let standing: Vec<i64> = ctl
-        .client
-        .query(STANDING_SQL, args![e.checkout_id.clone(), id])
-        .await?
-        .iter()
-        .map(|r| r.i64("id"))
-        .collect();
+    // what the restore will do to the checkout, by the expressions its own statement reads
+    // (MONEY3-4, MONEY3-5): the plan and the server are one rule
+    let approval = restore_approval(&ctl.client, id).await?;
+    let standing: Vec<i64> = match &approval {
+        Some(Approval::Stands { returns, refunds }) => {
+            returns.iter().chain(refunds.iter()).copied().collect()
+        }
+        _ => Vec::new(),
+    };
     let status = doc.checkout.as_ref().map(|c| c.status.clone());
     let amount = money(e.amount_cents, &e.currency);
     let summary = format!(
@@ -684,24 +682,46 @@ pub async fn restore(
             "mark payment event #{id} handled (restored): no `payment-reversal` page waits for it"
         ));
     }
-    match (status.as_deref(), standing.is_empty()) {
-        (Some("reversed"), true) => a.steps.push(format!(
+    match &approval {
+        Some(Approval::Yes) => a.steps.push(format!(
             "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again",
             e.checkout_id
         )),
-        (Some("reversed"), false) => a.warnings.push(format!(
-            "checkout {} stays reversed: other reversal(s) of it still stand ({}): restore them too",
-            e.checkout_id,
-            standing
-                .iter()
-                .map(|n| format!("#{n}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+        Some(Approval::NeverApproved) => a.warnings.push(format!(
+            "checkout {} was never approved: its payment arrived after this reversal, so nothing was handed out and no issue key was made. The correction is booked (the money did not go back) and the checkout STAYS reversed - approving it would answer `approved` with nothing to open. Refund the payment at the provider",
+            e.checkout_id
         )),
-        (other, _) => a.steps.push(format!(
-            "checkout {} is {}: only the books' correction is written",
-            e.checkout_id,
-            other.unwrap_or("not on record")
+        Some(Approval::Stands { returns, refunds }) => {
+            let list = |ids: &[i64]| {
+                let list: Vec<String> = ids.iter().map(|n| format!("#{n}")).collect();
+                list.join(", ")
+            };
+            let mut still = Vec::new();
+            if !returns.is_empty() {
+                still.push(format!(
+                    "a chargeback or a return still stands ({})",
+                    list(returns)
+                ));
+            }
+            if !refunds.is_empty() {
+                still.push(format!(
+                    "the refunds that stand still reach what was paid ({})",
+                    list(refunds)
+                ));
+            }
+            a.warnings.push(format!(
+                "checkout {} stays reversed: {}: restore those too",
+                e.checkout_id,
+                still.join("; ")
+            ));
+        }
+        Some(Approval::NotReversed(now_is)) => a.steps.push(format!(
+            "checkout {} is {now_is}: only the books' correction is written",
+            e.checkout_id
+        )),
+        None => a.steps.push(format!(
+            "checkout {} is not on record: only the books' correction is written",
+            e.checkout_id
         )),
     }
     if let Some(m) = doc.mandate.as_ref().filter(|m| m.stopped) {
@@ -1377,10 +1397,16 @@ pub(crate) async fn judge_retry(
             ask.payment, note.day, ask.today, ask.provider, ask.provider, ask.event, ask.checkout, ask.payment
         )));
     }
+    // a refund a correction answers (it failed at the provider and was restored) did not apply:
+    // the books name it, but it is no reason to refuse the ask again (MONEY3-4)
+    let booked_sql = format!(
+        "select r.id from payment_events r where r.checkout_id = ? and r.kind = 'refund' and r.amount_cents = ? and r.at >= ? and not {} order by r.id limit 1",
+        answered_sql("r")
+    );
     let booked = ctl
         .client
         .query(
-            "select id from payment_events where checkout_id = ? and kind = 'refund' and amount_cents = ? and at >= ? order by id limit 1",
+            &booked_sql,
             args![ask.checkout, ask.cents, note.day * 86_400],
         )
         .await?;

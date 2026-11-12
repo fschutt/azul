@@ -67,9 +67,9 @@ pub const LATE_SECOND_PAYMENT: &str =
     "a second payment of a checkout that was paid already: refund it";
 
 /// The action of the `paid` event [`restore_reversal`] books for a REFUND that did not stand (it
-/// failed at the provider, or was booked by mistake): the books' correction of the reversal. Like a
-/// second payment ([`LATE_SECOND_PAYMENT`]) it raises the amount the checkout's refunds must reach
-/// before it is reversed again.
+/// failed at the provider, or was booked by mistake): the books' correction of the reversal. The
+/// refund it answers no longer counts among the refunds that stand ([`answered_sql`]), so the
+/// checkout is reversed again only by refunds that reach what it was paid for without it.
 pub const RESTORED_REFUND: &str = "restored: a refund that did not stand";
 
 /// The action of the `paid` event [`restore_reversal`] books for a SEPA return or a chargeback that
@@ -1811,10 +1811,12 @@ async fn reverse_within<H: HttpPost>(
 ) -> Result<(), Response> {
     // the reversals before this one on its mandate (or checkout): the second stops the mandate
     // (a reversal that was restored never stood: the second one is the first, not a repeat)
-    let earlier_sql = "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
-         where pe.kind in ('sepa_return', 'chargeback', 'refund') and coalesce(pe.action, '') != ? \
-         and not exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = pe.checkout_id and x.provider_ref = 'restore:' || pe.id) \
-         and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)";
+    let earlier_sql = format!(
+        "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id \
+         where {} and coalesce(pe.action, '') != ? \
+         and ((c.mandate_ref is not null and c.mandate_ref = (select mandate_ref from checkouts where id = ?)) or pe.checkout_id = ?)",
+        standing_sql("pe")
+    );
     let earlier_args = args![REFUNDED_ON_REQUEST, checkout, checkout];
     // a refund the operator asked for is the operator's own decision: handled, never a repeat;
     // a database that does not answer is an error, never "not asked" (ARCH27 K5-11)
@@ -1832,7 +1834,7 @@ async fn reverse_within<H: HttpPost>(
     for _ in 0..azlin_proto::rowsig::CAS_TRIES {
         let earlier = svc
             .db
-            .query(earlier_sql, earlier_args.clone())
+            .query(&earlier_sql, earlier_args.clone())
             .await
             .map_err(db_err)?
             .first()
@@ -1862,8 +1864,9 @@ async fn reverse_within<H: HttpPost>(
             tx.check(
                 Check::Exists(
                     format!(
-                        "select 1 from checkouts where id = ? and {REFUNDED_SQL} + ? <= {}",
-                        paid_sql()
+                        "select 1 from checkouts where id = ? and {} + ? <= {}",
+                        standing_refunds_sql(false),
+                        base_sql()
                     ),
                     args![checkout, amount],
                 ),
@@ -1873,11 +1876,10 @@ async fn reverse_within<H: HttpPost>(
         tx.push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
             .push(Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref.clone(), action]))
             .extend(fx_row(fx.currency, amount, fx.eur_cents, day))
-            // a refund of a part (goodwill) leaves the checkout paid until the refunds together
-            // reach what it was paid for (`threshold_sql`, this refund counted); every other
-            // reversal reverses it
+            // a refund of a part (goodwill) leaves the checkout paid until the refunds that stand
+            // reach what it was paid for (this refund counted); every other reversal reverses it
             .push(Stmt::new(
-                format!("update checkouts set status = 'reversed' where id = ? and (? != 'refund' or {REFUNDED_SQL} >= {})", threshold_sql()),
+                format!("update checkouts set status = 'reversed' where id = ? and (? != 'refund' or {} >= {})", standing_refunds_sql(false), base_sql()),
                 args![checkout, kind],
             ));
         match svc.db.commit(&tx).await {
@@ -1900,8 +1902,9 @@ async fn reverse_within<H: HttpPost>(
 /// was paid for it (MONEY3-2).
 const REFUND_OVER_PAID: &str = "the refunds would pass what was paid for the checkout";
 
-/// Whether `s` can stand inside a SQL string literal as it is. The actions and the method spliced
-/// into the books' sums below hold no quote; a change that gave one a quote fails to compile.
+/// Whether `s` can stand inside a SQL string literal as it is. The actions, the method and the
+/// prefix spliced into the books' expressions below hold no quote; a change that gave one a quote
+/// fails to compile.
 const fn literal_safe(s: &str) -> bool {
     let b = s.as_bytes();
     let mut i = 0;
@@ -1915,56 +1918,92 @@ const fn literal_safe(s: &str) -> bool {
 }
 
 const _: () = assert!(
-    literal_safe(LATE_SECOND_PAYMENT)
-        && literal_safe(RESTORED_REFUND)
-        && literal_safe(RESTORED_RETURN)
-        && literal_safe(cash::METHOD),
-    "an action spliced into the books' sums must hold no quote"
+    literal_safe(LATE_SECOND_PAYMENT) && literal_safe(RESTORE_PREFIX) && literal_safe(cash::METHOD),
+    "a word spliced into the books' expressions must hold no quote"
 );
 
-/// What was paid for the checkout (`checkouts.id` of the statement it sits in), in cents, as a
-/// scalar subquery: its `paid` events - the sale, a second payment, the correction of a refund that
-/// did not stand - and not the correction of a return or a chargeback that did not stand (that
-/// money never went back, so it was paid once).
-fn paid_sql() -> String {
+/// The start of a correction's provider reference ([`restore_ref`]).
+const RESTORE_PREFIX: &str = "restore:";
+
+/// SQL, `r` an alias of `payment_events`: the reversal `r` has a correction - a `paid` event of its
+/// checkout whose provider reference names it ([`restore_ref`]) - so it did not stand. The one
+/// reading of "a correction answers it" every reader of the books shares (MONEY3-4, K24): the
+/// restore's approval, a reversal's count of the earlier ones on its mandate, the standing refunds
+/// the reversal and the cap of a cash refund judge by, the key a repeated failure is counted under,
+/// and azctl's judgement of a retried refund.
+pub fn answered_sql(r: &str) -> String {
     format!(
-        "(select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid' and coalesce(p.action, '') != '{RESTORED_RETURN}')"
+        "exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = {r}.checkout_id and x.provider_ref = '{RESTORE_PREFIX}' || {r}.id)"
     )
 }
 
-/// What the refunds of the checkout (`checkouts.id` of the statement it sits in) come to, in cents.
-const REFUNDED_SQL: &str = "(select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = checkouts.id and r.kind = 'refund')";
-
-/// What the refunds of the checkout (`checkouts.id` of the statement it sits in) must reach before it
-/// is reversed, as one expression; the transaction of `reverse_within` and `refund_books` (azctl's
-/// plan) both read it, so what the plan says and what the server does are one rule (MONEY3-2, K24).
-/// - cash by post: what was paid ([`paid_sql`]). The cash the operator counted is what the customer
-///   got back, whatever the price said: an `--accept-short` activation that took less than the
-///   price is reversed by a refund of all of it, and the customer keeps no months for money returned;
-/// - every other method: the checkout's price, and what a second payment of it
-///   ([`LATE_SECOND_PAYMENT`]) or a refund that did not stand ([`RESTORED_REFUND`]) adds: refunding
-///   the payment the payer made twice leaves the checkout, and the months the payer paid once, as
-///   they were (MONEY-APPS-6), and the refunds that follow a restored one are counted against what
-///   the payer paid.
-fn threshold_sql() -> String {
+/// SQL, `r` an alias of `payment_events`: `r` is a reversal that stands - a SEPA return, a chargeback
+/// or a refund no correction answers ([`answered_sql`]).
+pub fn standing_sql(r: &str) -> String {
     format!(
-        "case when checkouts.method = '{}' then {} else checkouts.amount_cents + (select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid' and p.action in ('{LATE_SECOND_PAYMENT}', '{RESTORED_REFUND}')) end",
+        "{r}.kind in ('{}') and not {}",
+        REVERSALS.join("', '"),
+        answered_sql(r)
+    )
+}
+
+/// SQL, `p` an alias of `payment_events`: `p` is a correction - the `paid` event [`restore_reversal`]
+/// books for a reversal that did not stand, not a sale: the receipt of a checkout, and the money it
+/// was paid, are not its. A sale has no provider reference at all (null), which is no correction: the
+/// `coalesce` keeps the negation of this true for it (SQL's `not null` is null).
+pub fn correction_sql(p: &str) -> String {
+    format!(
+        "({p}.kind = 'paid' and coalesce(substr({p}.provider_ref, 1, {}), '') = '{RESTORE_PREFIX}')",
+        RESTORE_PREFIX.len()
+    )
+}
+
+/// What the refunds of the checkout (`checkouts.id` of the statement it sits in) that stand come to,
+/// in cents, as a scalar subquery: its `refund` events no correction answers. `except`: one more
+/// argument, an event id left out as if it had its correction already ([`restore_approval`], the
+/// plan of a restore, judges the books as they will be).
+fn standing_refunds_sql(except: bool) -> String {
+    let except = if except { " and r.id != ?" } else { "" };
+    format!(
+        "(select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = checkouts.id and r.kind = 'refund' and not {}{except})",
+        answered_sql("r")
+    )
+}
+
+/// How many cents of refunds were ever booked for the checkout (`checkouts.id` of the statement it
+/// sits in), those that did not stand included.
+const BOOKED_REFUNDS_SQL: &str = "(select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = checkouts.id and r.kind = 'refund')";
+
+/// What the checkout (`checkouts.id` of the statement it sits in) was paid for, in cents, as one
+/// expression: what its refunds that stand must reach before it is reversed, and what they may not
+/// pass for cash (MONEY3-2, MONEY3-4: the one rule the transaction that books a refund, the plan of
+/// azctl's cash refund and the restore's approval all read).
+/// - cash by post: the cash booked (every `paid` event that is not a correction). The cash the
+///   operator counted is what the customer got back, whatever the price said: an `--accept-short`
+///   activation that took less than the price is reversed by a refund of all of it, and the
+///   customer keeps no months for money returned;
+/// - every other method: the checkout's price, and what a second payment of it
+///   ([`LATE_SECOND_PAYMENT`]) adds: refunding the payment the payer made twice leaves the checkout,
+///   and the months the payer paid once, as they were (MONEY-APPS-6).
+fn base_sql() -> String {
+    format!(
+        "case when checkouts.method = '{}' then (select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid' and not {}) else checkouts.amount_cents + (select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid' and p.action = '{LATE_SECOND_PAYMENT}') end",
         cash::METHOD,
-        paid_sql()
+        correction_sql("p")
     )
 }
 
 /// What the books say of one checkout's money, for a refund and for the reversal it may cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RefundBooks {
-    /// What was paid for it: its `paid` events, less the corrections of returns that did not stand.
+    /// What it was paid for in all, the corrections not counted: for cash the cash booked, for any
+    /// other method the price and its second payments. What its refunds must reach to reverse it.
     pub paid: i64,
-    /// What was refunded of it so far.
+    /// What stands of the refunds booked: those no correction answers.
     pub refunded: i64,
-    /// The total the refunds must reach before the checkout is reversed: the server's rule, the one
-    /// its transaction judges by (cash: what was paid; any other method: the price and what the
-    /// restores and second payments add).
-    pub threshold: i64,
+    /// How many cents of refunds were ever booked, those that did not stand included. It only
+    /// grows, so the id of a refund derived from it (azctl) is never that of another refund.
+    pub booked: i64,
 }
 
 impl RefundBooks {
@@ -1973,10 +2012,10 @@ impl RefundBooks {
         (self.paid - self.refunded).max(0)
     }
 
-    /// Whether the refunds, with `amount` more, reverse the checkout: the server's rule for the
-    /// plan's sentence.
+    /// Whether the refunds that stand, with `amount` more, reverse the checkout: the server's rule
+    /// for the plan's sentence.
     pub fn reversed_by(&self, amount: i64) -> bool {
-        self.refunded.saturating_add(amount) >= self.threshold
+        self.refunded.saturating_add(amount) >= self.paid
     }
 }
 
@@ -1987,15 +2026,51 @@ pub async fn refund_books<H: HttpPost>(
     checkout: &str,
 ) -> Result<Option<RefundBooks>, HranaError> {
     let sql = format!(
-        "select {} as paid, {REFUNDED_SQL} as refunded, {} as threshold from checkouts where id = ?",
-        paid_sql(),
-        threshold_sql()
+        "select {} as paid, {} as refunded, {BOOKED_REFUNDS_SQL} as booked from checkouts where id = ?",
+        base_sql(),
+        standing_refunds_sql(false)
     );
     let rows = db.query(&sql, args![checkout]).await?;
     Ok(rows.first().map(|r| RefundBooks {
         paid: r.i64("paid"),
         refunded: r.i64("refunded"),
-        threshold: r.i64("threshold"),
+        booked: r.i64("booked"),
+    }))
+}
+
+/// The provider reference a reversal is booked under, judged against the ones booked under its key
+/// before (MONEY3-4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ReversalRef {
+    /// A reversal under this key stands: the event repeats it, and books nothing.
+    Standing,
+    /// The reference to book under: the key itself, or `<key>~<n>` when reversals under the key
+    /// were restored before (they did not stand, and the books hold one reversal per checkout, kind
+    /// and reference: a debit that fails again after its first failure was restored is a reversal of
+    /// its own).
+    Book(String),
+}
+
+/// What a reversal of `kind` under the provider's `key` is, for `checkout`: a repeat of one that
+/// stands, or a new reversal and its reference ([`ReversalRef`]). The reversals under the key are
+/// `key` itself and `key~<n>`, matched by prefix without a pattern (a key holds `_`).
+pub(crate) async fn reversal_ref<H: HttpPost>(
+    db: &Client<H>,
+    checkout: &str,
+    kind: &str,
+    key: &str,
+) -> Result<ReversalRef, HranaError> {
+    let sql = format!(
+        "select {} as restored from payment_events r where r.checkout_id = ? and r.kind = ? and (r.provider_ref = ? or substr(r.provider_ref, 1, length(?) + 1) = ? || '~')",
+        answered_sql("r")
+    );
+    let rows = db.query(&sql, args![checkout, kind, key, key, key]).await?;
+    if rows.iter().any(|r| r.i64("restored") == 0) {
+        return Ok(ReversalRef::Standing);
+    }
+    Ok(ReversalRef::Book(match rows.len() {
+        0 => key.to_string(),
+        n => format!("{key}~{}", n + 1),
     }))
 }
 
@@ -2005,18 +2080,102 @@ const NOT_RESTORABLE: &str = "the event is no reversal, or it was restored alrea
 
 /// The provider reference of the compensating `paid` event of reversal `event`: what ties the two.
 pub fn restore_ref(event: i64) -> String {
-    format!("restore:{event}")
+    format!("{RESTORE_PREFIX}{event}")
 }
 
 /// What [`restore_reversal`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restored {
-    /// The compensating sale is booked. `approved`: the checkout is approved again - every
-    /// reversal of it is restored now; false: another reversal of it stands and it stays reversed.
+    /// The compensating sale is booked. `approved`: the checkout is approved again; false: what
+    /// still stands (a chargeback or a return no correction answers, refunds that reach what was
+    /// paid) reverses it, or it never was approved ([`Approval`]), and it stays reversed.
     Booked { approved: bool },
     /// Nothing was written: the event is no reversal, or it was restored before (or the event's
     /// own note was written first by another delivery).
     Nothing,
+}
+
+/// What restoring a reversal does to its checkout, as [`restore_reversal`] decides it and as azctl's
+/// plan says it (MONEY3-4, MONEY3-5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Approval {
+    /// The checkout is approved again.
+    Yes,
+    /// The checkout is not reversed (its status): only the books' correction is written.
+    NotReversed(String),
+    /// The checkout never was approved: its payment arrived after its reversal, so no drive was
+    /// handed out and no issue key made (`late_sale`). The correction is booked and the checkout
+    /// stays reversed: approving it would answer `approved` with nothing to open, and `issue` would
+    /// refuse every month. The payment is to be refunded.
+    NeverApproved,
+    /// It stays reversed: a chargeback or a SEPA return no correction answers still stands
+    /// (`returns`, their events), or the refunds that stand still reach what was paid (`refunds`,
+    /// their events; none while they do not).
+    Stands {
+        returns: Vec<i64>,
+        refunds: Vec<i64>,
+    },
+}
+
+/// What restoring reversal `event` would do to its checkout - the books as they will be once its
+/// correction is in, by the expressions [`restore_reversal`]'s own statement reads - or none when
+/// there is no such event. The plan of `azctl payments restore` says it before anything is written.
+pub async fn restore_approval<H: HttpPost>(
+    db: &Client<H>,
+    event: i64,
+) -> Result<Option<Approval>, HranaError> {
+    let sql = "select c.id as checkout, c.status as status, c.approved_at is not null as approved from payment_events e join checkouts c on c.id = e.checkout_id where e.id = ?";
+    let rows = db.query(sql, args![event]).await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let (checkout, status) = (row.str("checkout"), row.str("status"));
+    if status != "reversed" {
+        return Ok(Some(Approval::NotReversed(status)));
+    }
+    if row.i64("approved") == 0 {
+        return Ok(Some(Approval::NeverApproved));
+    }
+    // what stands without this reversal: chargebacks and returns, and the refunds that still reach
+    let returns_sql = format!(
+        "select r.id from payment_events r where r.checkout_id = ? and r.id != ? and r.kind in ('sepa_return', 'chargeback') and not {} order by r.id",
+        answered_sql("r")
+    );
+    let returns: Vec<i64> = db
+        .query(&returns_sql, args![checkout.clone(), event])
+        .await?
+        .iter()
+        .map(|r| r.i64("id"))
+        .collect();
+    let reach_sql = format!(
+        "select {} >= {} as reach from checkouts where id = ?",
+        standing_refunds_sql(true),
+        base_sql()
+    );
+    let reach = db.query(&reach_sql, args![event, checkout.clone()]).await?;
+    let Some(reach) = reach.first() else {
+        return Err(HranaError::Protocol(
+            "the books of a checkout answered no row".into(),
+        ));
+    };
+    let refunds: Vec<i64> = if reach.i64("reach") == 1 {
+        let sql = format!(
+            "select r.id from payment_events r where r.checkout_id = ? and r.id != ? and r.kind = 'refund' and not {} order by r.id",
+            answered_sql("r")
+        );
+        db.query(&sql, args![checkout, event])
+            .await?
+            .iter()
+            .map(|r| r.i64("id"))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Some(if returns.is_empty() && refunds.is_empty() {
+        Approval::Yes
+    } else {
+        Approval::Stands { returns, refunds }
+    }))
 }
 
 /// Undoes reversal `event` (a SEPA return, a chargeback or a refund that did not stand: MONEY2-1's
@@ -2028,9 +2187,13 @@ pub enum Restored {
 ///   [`RESTORED_RETURN`]). The journal is append-only: the reversal's entry stays and the tick books
 ///   the correction as a sale of the day it is made, which later reversals take back like any sale;
 /// - the reversal itself is marked handled when it has no decision on it yet ([`RESTORED_MARK`]);
-/// - the checkout is approved again (`reversed` -> `approved`, a compare-and-set) once EVERY reversal
-///   of it has such a correction. A stopped mandate stays stopped: that is `payments stop-mandate`'s
-///   record, not this one's.
+/// - the checkout is approved again (`reversed` -> `approved`, a compare-and-set) when it was
+///   approved before and nothing that stands reverses it any more: no chargeback or return without a
+///   correction, and the refunds without one below what it was paid for - the rule
+///   [`record_reversal`] applies the other way (MONEY3-4: a goodwill refund that stands does not keep
+///   a wrongly reversed checkout reversed). A checkout that never was approved stays reversed
+///   (MONEY3-5; [`Approval::NeverApproved`]). A stopped mandate stays stopped: that is `payments
+///   stop-mandate`'s record, not this one's.
 ///
 /// Once per reversal: a second restore finds the correction and writes nothing. `now` is the
 /// caller's own clock (the Worker's for a webhook, the operator's for `azctl payments restore`):
@@ -2042,21 +2205,24 @@ pub async fn restore_reversal<H: HttpPost, C: azlin_proto::units::Clock>(
     note: Option<Stmt>,
 ) -> Result<Restored, HranaError> {
     let day = azlin_proto::time::day_start(now.get());
-    const CORRECTION_OF: &str =
-        "x.kind = 'paid' and x.checkout_id = r.checkout_id and x.provider_ref = 'restore:' || r.id";
     let booked = format!(
         "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref, action) \
-         select ?, r.checkout_id, 'paid', r.amount_cents, c.vat_country, 'restore:' || r.id, case r.kind when 'refund' then ? else ? end \
+         select ?, r.checkout_id, 'paid', r.amount_cents, c.vat_country, '{RESTORE_PREFIX}' || r.id, case r.kind when 'refund' then ? else ? end \
          from payment_events r join checkouts c on c.id = r.checkout_id \
-         where r.id = ? and r.kind in ('sepa_return', 'chargeback', 'refund') \
-         and not exists (select 1 from payment_events x where {correction})",
-        correction = CORRECTION_OF
+         where r.id = ? and r.kind in ('{}') \
+         and not {}",
+        REVERSALS.join("', '"),
+        answered_sql("r")
     );
+    // the correction of this reversal is in by now (the statement above), so the checkout's
+    // standing returns and refunds are those of the books as they will be
     let approved = format!(
-        "update checkouts set status = 'approved' where id = (select checkout_id from payment_events where id = ?) and status = 'reversed' \
-         and not exists (select 1 from payment_events r where r.checkout_id = checkouts.id and r.kind in ('sepa_return', 'chargeback', 'refund') \
-         and not exists (select 1 from payment_events x where {correction}))",
-        correction = CORRECTION_OF
+        "update checkouts set status = 'approved' where id = (select checkout_id from payment_events where id = ?) and status = 'reversed' and approved_at is not null \
+         and not exists (select 1 from payment_events r where r.checkout_id = checkouts.id and r.kind in ('sepa_return', 'chargeback') and not {}) \
+         and {} < {}",
+        answered_sql("r"),
+        standing_refunds_sql(false),
+        base_sql()
     );
     let mut tx = Tx::new();
     tx.extend(note)

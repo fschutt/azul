@@ -2234,8 +2234,10 @@ They are on the operator's list in notes/USER-TODO.md.
   `invoice.paid`, `invoice.payment_failed`, `customer.subscription.deleted`. Three of them undo a booking
   (MONEY2-9): a refund that came to `failed` or `canceled` (`refund.updated`, `refund.failed`) and a dispute
   closed `won` (`charge.dispute.closed`) restore the reversal they were booked
-  under - the books' correction and the checkout approved again once no other reversal of it stands
-  (`azctl payments restore <event>` does the same by hand); a dispute lost, a refund that succeeded
+  under - the books' correction, and the checkout approved again when it was approved before and nothing that
+  stands reverses it any more: no chargeback or return without a correction, the refunds without one below what
+  was paid (`azctl payments restore <event>` does the same by hand; a checkout whose payment came after its
+  reversal was never approved and stays reversed); a dispute lost, a refund that succeeded
   and every other status change are ignored. An endpoint made before this lists none of the three:
   add them in the Stripe dashboard. Its signing secret (`whsec_...`) is `stripe.webhook_secret`; while Stripe rolls it,
   both the old and the new one, comma-separated (Stripe signs with both until the old one ends).

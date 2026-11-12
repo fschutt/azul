@@ -941,6 +941,47 @@ fn x_delta_money_apps_4_the_plan_of_a_retry_is_judged_before_anything_is_asked()
     });
 }
 
+/// MONEY3-4 (b): a refund that failed at the provider and was restored did not apply. The retry of
+/// its ask was refused for "a refund of that amount booked since the ask - it applied, asking again
+/// would refund twice": the booked refund was the failed one. A standing booked refund still refuses
+/// it (the control); once a correction answers it, the ask is made again with the same key.
+#[test]
+fn x_delta_money3_4_a_retry_is_not_refused_for_a_refund_that_was_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let first = the_ask();
+        let http = asked_into_the_void(&ctl, &first).await;
+        // the webhook booked the refund of 4.99 since the ask
+        let day = first.today * 86_400;
+        ctl.client
+            .execute(
+                "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(50, ?, 'ck_1', 'refund', 499, 're_1')",
+                args![day],
+            )
+            .await
+            .unwrap();
+        let (kind, said) = retried(&ctl, &http, &first)
+            .await
+            .expect_err("a refund of that amount stands: it applied");
+        assert_eq!(kind, out::REFUSED, "{said}");
+        assert!(said.contains("was booked"), "{said}");
+        assert_eq!(http.asked().len(), 1, "the provider was not asked");
+        // the refund failed at the provider and was restored: it did not apply
+        ctl.client
+            .execute(
+                "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?, 'ck_1', 'paid', 499, ?, ?)",
+                args![day, azlin_token::payments::restore_ref(50), azlin_token::payments::RESTORED_REFUND],
+            )
+            .await
+            .unwrap();
+        retried(&ctl, &http, &first)
+            .await
+            .expect("the refund did not stand: asked again");
+        assert_eq!(http.asked().len(), 2, "asked again with the same key");
+    });
+}
+
 // ---- payments refund itself, up to the provider (REVIEW28 C6-TS4) --------------------------------
 
 /// `payments refund` reads the event and its checkout and refuses, before it asks a provider for
