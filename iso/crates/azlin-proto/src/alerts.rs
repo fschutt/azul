@@ -1408,11 +1408,12 @@ pub struct NodeFacts {
     /// damaged.
     pub offsite_gap_at: Option<i64>,
     /// The node's newest `offsite_unreadable` event: versions the copier set aside have waited for
-    /// hours, so the copy lacks them.
-    pub offsite_unreadable_at: Option<crate::units::UnixSecs>,
+    /// hours, so the copy lacks them. When the control database took it, by its own clock
+    /// (`watcher::SEEN_AT`), never the node's.
+    pub offsite_unreadable_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
     /// The node's newest `offsite_purge_burst` event: more purged versions wait to leave the
-    /// copy than the node allows.
-    pub offsite_purge_burst_at: Option<crate::units::UnixSecs>,
+    /// copy than the node allows. When the control database took it, by its own clock.
+    pub offsite_purge_burst_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// The node's newest `tls_pin` event: a far end it pins (Turso, an encrypted DNS server)

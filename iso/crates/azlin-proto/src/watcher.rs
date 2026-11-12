@@ -544,10 +544,11 @@ pub fn facts_from(
                 offsite_lag_at: event_at(n.id, "offsite_lag"),
                 offsite_missing_at: event_at(n.id, "offsite_missing"),
                 offsite_gap_at: event_at(n.id, "offsite_gap"),
+                // `event_at` reads `SEEN_AT`: the control database's receipt of the event
                 offsite_unreadable_at: event_at(n.id, "offsite_unreadable")
-                    .map(crate::units::UnixSecs::new),
+                    .map(crate::units::UnixSecs::<crate::units::DbClock>::new),
                 offsite_purge_burst_at: event_at(n.id, "offsite_purge_burst")
-                    .map(crate::units::UnixSecs::new),
+                    .map(crate::units::UnixSecs::<crate::units::DbClock>::new),
                 events_dropped_at: event_at(n.id, "events_dropped"),
                 tls_pin_at: event_at(n.id, "tls_pin"),
                 // events_sql reads disk_full at error level only: the metadata disk's
