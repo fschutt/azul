@@ -194,7 +194,11 @@ long as the target is reachable. A pass reads at most its budget, 2 GiB or what 
 in that window (about 66 GB a pass at 4 TB); the next pass goes on where it stopped, and `azctl
 offsite status` says when the whole copy was last read back. A version over 256 MiB is checked by
 four of its chunks, one without chunk hashes is counted as not read; versions waiting for their
-purge (deleted or overwritten) are checked by name only. A copy bigger than the bandwidth allows
+purge (deleted or overwritten) are checked by name only. A version is read back against what the
+metadata holds: the BLAKE3 of its chunks (placed versions), else the MD5 its ETag is (a single-part
+upload), else only its size (a multipart upload without chunk hashes), and `azctl offsite status`
+counts them apart ("N read back and verified (a by BLAKE3, b by MD5)", and the versions compared by
+their size alone on a line of their own): a size alone is no verification. A copy bigger than the bandwidth allows
 needs a longer coverage window.
 
 What a restore takes the deletions from is the copy's newest snapshot of the group's metadata:

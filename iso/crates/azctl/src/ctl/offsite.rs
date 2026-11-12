@@ -725,11 +725,27 @@ pub fn audit_text(a: Option<&OffsiteAudit>) -> String {
         return format!("audit: no pass finished yet{running}\n{swept}");
     };
     let done = azlin_proto::time::rfc3339(last.done_at.get());
+    // how they were verified (REVIEW28 X-AR3-NC4); a pass of a node from before the counts has
+    // only the total
+    let how = if last.by_blake3 + last.by_md5 > 0 {
+        format!(
+            " and verified ({} by BLAKE3, {} by MD5)",
+            last.by_blake3, last.by_md5
+        )
+    } else {
+        String::new()
+    };
     let mut out = format!(
-        "audit: last pass {done}{running}: {} versions checked, {} read back ({} bytes), {} gaps found, {} written again\n",
+        "audit: last pass {done}{running}: {} versions checked, {} read back{how} ({} bytes read), {} gaps found, {} written again\n",
         last.checked, last.read_back, last.read_bytes.get(), last.found, last.rewritten
     );
     out.push_str(&swept);
+    if last.size_only > 0 {
+        out.push_str(&format!(
+            "  {} version(s) compared by their size alone: no hash vouches for their bytes\n",
+            last.size_only
+        ));
+    }
     if last.unverified > 0 {
         out.push_str(&format!(
             "  {} big version(s) with no chunk hashes were not read back\n",
@@ -893,6 +909,7 @@ mod tests {
         assert!(audit_text(Some(&none_yet)).contains("no pass finished yet (a pass is running)"));
         let a: OffsiteAudit = serde_json::from_value(json!({ "running": false, "checked": 0, "last": {
             "started_at": 1000, "done_at": 1060, "checked": 40, "read_back": 2, "read_bytes": 10,
+            "by_blake3": 1, "by_md5": 1, "size_only": 3,
             "found": 2, "rewritten": 1,
             "gaps": [
                 { "path": "objects/a/1.obj", "version": 1, "kind": "Missing", "rewritten": true },
@@ -903,10 +920,29 @@ mod tests {
         let t = audit_text(Some(&a));
         assert!(
             t.contains(
-                "40 versions checked, 2 read back (10 bytes), 2 gaps found, 1 written again"
+                "40 versions checked, 2 read back and verified (1 by BLAKE3, 1 by MD5) (10 bytes read), 2 gaps found, 1 written again"
             ),
             "{t}"
         );
+        // a size alone is said apart and never as verified (REVIEW28 X-AR3-NC4)
+        assert!(
+            t.contains(
+                "3 version(s) compared by their size alone: no hash vouches for their bytes"
+            ),
+            "{t}"
+        );
+        // a node from before the counts: the total only, no size-only line
+        let old: OffsiteAudit = serde_json::from_value(json!({ "running": false, "checked": 0, "last": {
+            "started_at": 1000, "done_at": 1060, "checked": 40, "read_back": 2, "read_bytes": 10,
+            "found": 0, "rewritten": 0, "gaps": [],
+        }}))
+        .unwrap();
+        let before = audit_text(Some(&old));
+        assert!(
+            before.contains("40 versions checked, 2 read back (10 bytes read), 0 gaps found"),
+            "{before}"
+        );
+        assert!(!before.contains("size alone"), "{before}");
         assert!(t.contains("open gap objects/a/2.obj (version 2)"), "{t}");
         assert!(
             !t.contains("objects/a/1.obj"),
