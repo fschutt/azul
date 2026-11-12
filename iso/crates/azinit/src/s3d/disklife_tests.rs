@@ -926,3 +926,41 @@ fn chaosstore28_an_unmapped_disk_admission_refuses_is_said_once() {
         None
     );
 }
+
+/// X-DELTA-INTEGRITY3-12: after a burn-in the v1 store takes a disk back when no evacuation of the operator's
+/// holds it - its EVACUATING marker is gone - and a marker that cannot be looked at is not a marker that is
+/// gone: the disk stays out and the next look asks again. `exists()` read the failed stat as "gone" and
+/// returned a disk an evacuation was emptying to the v1 store. Through `v1_back_after_burnin`, the decision
+/// `look` makes at the end of a burn-in. RED by `exists()`: the disk's flag falls while the marker cannot be
+/// looked at.
+#[test]
+fn x_delta_integrity3_12_a_marker_that_cannot_be_looked_at_keeps_the_v1_disk_out() {
+    use crate::s3d::store::faults::Faults;
+    use crate::s3d::store::{Disk as V1Disk, EVACUATING_MARKER};
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join(EVACUATING_MARKER);
+    // the operator's evacuation runs: the disk opens evacuating
+    std::fs::write(&marker, br#"{"since":5}"#).unwrap();
+    let v1 = V1Disk::open(dir.path(), 1 << 20, Arc::new(Faults::default())).unwrap();
+    let out = || v1.evacuating.load(Ordering::Relaxed);
+    assert!(out(), "setup: the marker evacuates the disk");
+    // the marker stays: settled, and the disk stays out
+    v1_back_after_burnin(&v1, dir.path()).unwrap();
+    assert!(out(), "a disk whose evacuation runs went back");
+    // the marker is gone but its stat fails: the error, and the disk stays out
+    std::fs::remove_file(&marker).unwrap();
+    let planted = crate::util::present::fault::plant(&marker);
+    assert!(
+        v1_back_after_burnin(&v1, dir.path()).is_err(),
+        "a marker that cannot be looked at was settled"
+    );
+    assert!(out(), "a marker that cannot be looked at was read as gone");
+    assert_eq!(planted.fired(), 1);
+    drop(planted);
+    // gone, and looked at: the disk is back
+    v1_back_after_burnin(&v1, dir.path()).unwrap();
+    assert!(
+        !out(),
+        "the disk did not come back when its marker was gone"
+    );
+}

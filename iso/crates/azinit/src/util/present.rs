@@ -108,11 +108,12 @@ mod tests {
 
     /// X-DELTA-INTEGRITY3-12: no decision about a file on a disk is made with `.exists()`. The sweep of
     /// azinit found it in the decisions that put a metadata group on a disk, open or create an index, replace
-    /// a meta.db, remove the home's state files and mark a disk: each now goes through [`present`], where a
-    /// failed stat is the error. What is left is counted here, by file, with what each does when the stat
-    /// fails (all of them: nothing is deleted, created over or skipped for good; a probe of the kernel's
-    /// sysfs answers "not a disk" for a disk that is not there either). A new `.exists()` in the node's code
-    /// is a new decision and is registered here or goes through [`present`].
+    /// a meta.db, remove the home's state files, mark a disk and give a disk back to the v1 store after a
+    /// burn-in: each now goes through [`present`], where a failed stat is the error. What is left is counted
+    /// here, by file, with what each does when the stat fails (all of them: nothing is deleted, created over
+    /// or skipped for good; a probe of the kernel's sysfs answers "not a disk" for a disk that is not there
+    /// either). A new `.exists()` in the node's code is a new decision and is registered here or goes
+    /// through [`present`].
     #[test]
     fn x_delta_integrity3_12_no_exists_decides_about_a_file_on_a_disk_but_the_registered_ones() {
         use azlin_proto::pins::gate::{self, Allow, Gate, Needle, Root};
@@ -173,8 +174,8 @@ mod tests {
                 Allow::exactly(
                     "iso/crates/azinit/src/s3d/disklife.rs",
                     ".exists()",
-                    2,
-                    "sysfs /sys/block/<dev> (a disk the kernel does not list is a vanished one); the v1 block store (dying code) takes its disk back after a burn-in when its EVACUATING marker is gone: look() needs a node, so the failed-stat case has no test - open, X-DELTA-INTEGRITY3-12",
+                    1,
+                    "sysfs /sys/block/<dev> (a disk the kernel does not list is a vanished one)",
                 ),
                 Allow::exactly(
                     "iso/crates/azinit/src/s3d/inventory.rs",

@@ -651,6 +651,9 @@ struct Watch {
     unmount_asked: bool,
     /// The v1 store was told to write nothing there while a burn-in runs.
     v1_paused: bool,
+    /// The marker that says whether an evacuation holds the disk could not be looked at when the burn-in
+    /// ended, and the node said so ([`v1_back_after_burnin`]): said once, until a look settles it.
+    v1_unlooked: bool,
     /// The shard store's last refusal of the disk, to say each change once.
     gate: Option<String>,
     /// Admission's last refusal of the disk while the map does not hold it ([`admission_event`]).
@@ -1019,6 +1022,18 @@ fn wipe(side: &DiskSide<'_>, d: &DataDisk, map: Option<(u32, DiskState)>) -> Res
             .entry(d.label.clone())
             .or_default()
             .v1_paused = true;
+    }
+    Ok(())
+}
+
+/// What the end of a burn-in does to the v1 store's pause of the disk at `dir` (the pause [`wipe`] sets):
+/// the disk is taken back when no evacuation of the operator's holds it - its EVACUATING marker is gone -
+/// and left out while the marker stays. A marker whose stat fails is not a marker that is gone (a failed
+/// stat read as "none" returned a disk to the v1 store that an evacuation was emptying,
+/// X-DELTA-INTEGRITY3-12): that is the error, the disk stays out, and the caller asks again at its next look.
+fn v1_back_after_burnin(v1: &super::store::Disk, dir: &Path) -> std::io::Result<()> {
+    if !crate::util::present::present(&dir.join(super::store::EVACUATING_MARKER))? {
+        v1.evacuating.store(false, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -1553,12 +1568,31 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             e.seen = Some(seen);
             // the v1 store gets the disk back once its burn-in ended
             if e.v1_paused && !running {
-                if let Some(v1) = node.store.disk(&d.label) {
-                    if !d.dir.join(super::store::EVACUATING_MARKER).exists() {
-                        v1.evacuating.store(false, Ordering::Relaxed);
+                match node
+                    .store
+                    .disk(&d.label)
+                    .map(|v1| v1_back_after_burnin(&v1, &d.dir))
+                {
+                    // the marker cannot be looked at: the disk stays out and the next look asks again,
+                    // said once
+                    Some(Err(why)) => {
+                        if !std::mem::replace(&mut e.v1_unlooked, true) {
+                            events.push((
+                                log::Level::Warn,
+                                format!(
+                                    "{} (disk {}): the v1 store does not get the disk back yet, its {} marker cannot be looked at: {why}",
+                                    d.label,
+                                    d.tag,
+                                    super::store::EVACUATING_MARKER
+                                ),
+                            ));
+                        }
+                    }
+                    _ => {
+                        e.v1_paused = false;
+                        e.v1_unlooked = false;
                     }
                 }
-                e.v1_paused = false;
             }
             let row = DiskRow {
                 node_id: node.node_id,
