@@ -3230,6 +3230,142 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
     assert_eq!(issued[0].as_deref(), Some("0"), "nothing counted");
 }
 
+/// MONEY5-7 (the old code: `mandate_stopped` read every event that carried the stop word, a reversal
+/// a correction answers included, so the stop a dispute the merchant won - or a refund that failed -
+/// had carried stayed for good: every month of every checkout on the mandate refused with a final
+/// word, every new payment declined, and no command lifts it). Two plans of one payer's mandate `MD1`
+/// are charged back once each; the second chargeback is a repeat and stops the mandate, and the
+/// payer's prepaid year on it is refused its month 2 (`mandate_stopped`). The merchant wins the
+/// SECOND dispute (`charge.dispute.closed`, won): that reversal did not stand and the stop it carried
+/// goes with it - the same ask now gets its month, counted once. The control: where the FIRST
+/// dispute is the one won, the stop sits on the second chargeback, which stands, and the mandate
+/// stays stopped (a restore lifts the stop of its own reversal and no other). Entered through the
+/// provider's webhook and the issue route.
+#[test]
+fn x_delta_money5_7_a_mandate_whose_stopping_reversal_was_restored_runs_again_and_gets_its_next_month(
+) {
+    let dispute = |id: &str, pi: &str, status: &str| {
+        json!({"id": id, "object": "dispute", "amount": 599, "payment_intent": pi,
+               "currency": "eur", "reason": "fraudulent", "status": status})
+    };
+    // the payer's two plans charged back once each, and a prepaid year on the mandate (month 1
+    // issued 40 days ago, month 2 due); the second chargeback stops the mandate
+    let stopped_mandate = || {
+        let (svc, db) = sqlite_server();
+        plan_on_md1(&db, "ck_a", "pr_aaaaaaaaaaaaaaaaaaaaaaaaaa", "pi_a");
+        plan_on_md1(&db, "ck_b", "pr_bbbbbbbbbbbbbbbbbbbbbbbbbb", "pi_b");
+        let day = azlin_proto::time::day_start(T0 - 40 * 86_400);
+        // approved before they were reversed: a restore approves again only such a checkout
+        db.exec(&format!(
+            "update checkouts set approved_at = {day} where id in ('ck_a', 'ck_b')"
+        ));
+        let (issue_key, issue_hash) = crate::payments::new_issue_key();
+        db.exec(&format!(
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, approved_at, tokens_issued, currency, provider, provider_ref, provider_method, recurring, mandate_ref, issue_key_hash) values('ck_c', '1TB', 'sepa', 12, 5999, 'DE', 190, 'approved', {day}, {day}, 1, 'EUR', 'stripe', 'pr_cccccccccccccccccccccccccc', 'sepa_debit', 0, 'MD1', '{issue_hash}')"
+        ));
+        for (event, du, pi, at) in [
+            ("evt_du_a", "du_a", "pi_a", T0),
+            ("evt_du_b", "du_b", "pi_b", T0 + 60),
+        ] {
+            let r = ready(svc.handle(
+                stripe_event(
+                    event,
+                    "charge.dispute.created",
+                    dispute(du, pi, "needs_response"),
+                ),
+                at,
+            ));
+            assert_eq!(body_of(&r)["applied"], 1, "{}", body_of(&r));
+        }
+        assert_eq!(
+            db.column("select action from payment_events where checkout_id = 'ck_b' and kind = 'chargeback'"),
+            vec![Some(crate::payments::STOP_MANDATE.to_string())],
+            "setup: the second chargeback on the mandate stops it"
+        );
+        svc.cfg.lock().unwrap().year = 2026;
+        let issuer = crate::blind::Issuer::generate().expect("an issuer key");
+        let pem = issuer.public_pem().expect("a pem");
+        svc.state
+            .lock()
+            .unwrap()
+            .issuer_keys
+            .insert("1TB/2026".into(), issuer);
+        (svc, db, pem, issue_key)
+    };
+    let issue = |svc: &Service<crate::sqlite_db::Sqlite>, pem: &str, key: &str, at: i64| {
+        let (_, blinded) = crate::blind::client_blind(pem, "1TB", 2026).expect("blinded");
+        let body = json!({"checkout_id": "ck_c", "issue_key": key, "key_id": "1TB/2026",
+                          "blinded": [blinded]});
+        ready(svc.handle(post("/v1/tokens/issue", &body.to_string()), at))
+    };
+    let refusal =
+        |r: &crate::Response| serde_json::from_slice::<azlin_contract::IssueRefusal>(&r.body).ok();
+    let issued = |db: &crate::sqlite_db::Sqlite| {
+        db.column("select tokens_issued from checkouts where id = 'ck_c'")[0].clone()
+    };
+    let stopped = Some(azlin_contract::IssueRefusal::MandateStopped);
+
+    // the second dispute is won: the stop it carried goes with it
+    let (svc, db, pem, key) = stopped_mandate();
+    let r = issue(&svc, &pem, &key, T0 + 90);
+    assert_eq!(
+        (r.status, refusal(&r)),
+        (409, stopped.clone()),
+        "setup: stopped"
+    );
+    assert_eq!(issued(&db).as_deref(), Some("1"), "nothing counted");
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_du_b_won",
+            "charge.dispute.closed",
+            dispute("du_b", "pi_b", "won"),
+        ),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        db.column("select status from checkouts where id = 'ck_b'")[0].as_deref(),
+        Some("approved"),
+        "the dispute the merchant won left its checkout reversed"
+    );
+    let r = issue(&svc, &pem, &key, T0 + 150);
+    assert_eq!(
+        (r.status, refusal(&r)),
+        (200, None),
+        "the mandate is still stopped by a reversal that did not stand: {}",
+        body_of(&r)
+    );
+    assert_eq!(
+        body_of(&r)["blind_signatures"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        issued(&db).as_deref(),
+        Some("2"),
+        "the month is counted once"
+    );
+
+    // the control: the FIRST dispute won - the stop sits on the second, which stands
+    let (svc, db, pem, key) = stopped_mandate();
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_du_a_won",
+            "charge.dispute.closed",
+            dispute("du_a", "pi_a", "won"),
+        ),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let r = issue(&svc, &pem, &key, T0 + 150);
+    assert_eq!(
+        (r.status, refusal(&r)),
+        (409, stopped),
+        "a stop on a reversal that stands is lifted by nothing else: {}",
+        body_of(&r)
+    );
+    assert_eq!(issued(&db).as_deref(), Some("1"), "nothing counted");
+}
+
 /// TESTREVIEW27 (time.rs:160): a provider's event stamped in its local time is as old as it is.
 /// GoCardless's payment confirmed an hour ago, written at +02:00, is fresh and books its month.
 /// Before, the offset was dropped: the event read as an hour ahead - past the 300 s a provider's

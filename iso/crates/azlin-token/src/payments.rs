@@ -900,18 +900,19 @@ pub fn issue_key_ok(stored_hash: Option<&str>, given: Option<&str>) -> bool {
     !key.is_empty() && azlin_proto::ct_eq(issue_key_hash(key).as_bytes(), want.as_bytes())
 }
 
-/// Whether `mandate` was stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no
-/// drive and no period token for any checkout of it.
+/// Whether `mandate` is stopped (§18.2: a repeated reversal, or `payments stop-mandate`): no drive
+/// and no period token for any checkout of it. A stop that sits on a reversal a correction answers
+/// ([`restore_reversal`]: a refund that failed, a dispute the merchant won) is no stop any more
+/// ([`stopping_sql`], MONEY5-7).
 pub async fn mandate_stopped<H: HttpPost>(
     svc: &Service<H>,
     mandate: &str,
 ) -> Result<bool, Response> {
-    let sql = "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.action = ? limit 1";
-    let rows = svc
-        .db
-        .query(sql, args![mandate, STOP_MANDATE])
-        .await
-        .map_err(db_err)?;
+    let sql = format!(
+        "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and {} limit 1",
+        stopping_sql("pe")
+    );
+    let rows = svc.db.query(&sql, args![mandate]).await.map_err(db_err)?;
     Ok(!rows.is_empty())
 }
 
@@ -2003,7 +2004,10 @@ const fn literal_safe(s: &str) -> bool {
 }
 
 const _: () = assert!(
-    literal_safe(LATE_SECOND_PAYMENT) && literal_safe(RESTORE_PREFIX) && literal_safe(cash::METHOD),
+    literal_safe(LATE_SECOND_PAYMENT)
+        && literal_safe(RESTORE_PREFIX)
+        && literal_safe(cash::METHOD)
+        && literal_safe(STOP_MANDATE),
     "a word spliced into the books' expressions must hold no quote"
 );
 
@@ -2015,7 +2019,7 @@ const RESTORE_PREFIX: &str = "restore:";
 /// reading of "a correction answers it" every reader of the books shares (MONEY3-4, K24): the
 /// restore's approval, a reversal's count of the earlier ones on its mandate, the standing refunds
 /// the reversal and the cap of a cash refund judge by, the key a repeated failure is counted under,
-/// and azctl's judgement of a retried refund.
+/// azctl's judgement of a retried refund, and the stop of a mandate ([`stopping_sql`], MONEY5-7).
 pub fn answered_sql(r: &str) -> String {
     format!(
         "exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = {r}.checkout_id and x.provider_ref = '{RESTORE_PREFIX}' || {r}.id)"
@@ -2029,6 +2033,22 @@ pub fn standing_sql(r: &str) -> String {
         "{r}.kind in ('{}') and not {}",
         REVERSALS.join("', '"),
         answered_sql(r)
+    )
+}
+
+/// SQL, `pe` an alias of `payment_events`: `pe` carries the stop of its checkout's mandate
+/// ([`STOP_MANDATE`]) and the reversal it sits on stands ([`answered_sql`]). A stop is a decision about
+/// a reversal that stood - the second one on a mandate, which the webhook stops it by itself on, or
+/// the one the operator stopped it on (`azctl payments stop-mandate`) - and a reversal a correction
+/// answers did not stand, so its stop goes with it: the mandate runs again, its months are issued and
+/// its payments approved. Read as the bare action, a restored stop kept the mandate stopped for good
+/// with every month refused by a final word and no command to lift it (MONEY5-7). The one reading of
+/// "this mandate is stopped": the token server's refusals ([`mandate_stopped`]) and azctl's view of
+/// the mandate and its restore plan read this and no copy of it.
+pub fn stopping_sql(pe: &str) -> String {
+    format!(
+        "{pe}.action = '{STOP_MANDATE}' and not {}",
+        answered_sql(pe)
     )
 }
 
@@ -2290,8 +2310,10 @@ pub async fn restore_approval<H: HttpPost>(
 ///   correction, and the refunds without one below what it was paid for - the rule
 ///   [`record_reversal`] applies the other way (MONEY3-4: a goodwill refund that stands does not keep
 ///   a wrongly reversed checkout reversed). A checkout that never was approved stays reversed
-///   (MONEY3-5; [`Approval::NeverApproved`]). A stopped mandate stays stopped: that is `payments
-///   stop-mandate`'s record, not this one's.
+///   (MONEY3-5; [`Approval::NeverApproved`]). The stop a restored reversal carries goes with it (the
+///   action stays on the row as the record of what it was; [`stopping_sql`] reads a stop only where no
+///   correction answers the reversal, MONEY5-7): the mandate runs again unless another stop that
+///   stands sits on it. A stop on another reversal stays.
 ///
 /// Once per reversal: a second restore finds the correction and writes nothing. `dated` says whose
 /// clock dates the correction - only its day is written, as `at` of the `paid` event, which the
@@ -2781,7 +2803,7 @@ mod tests {
         let stopped: crate::tests::Row = vec![("stopped", json!(1))];
         let (svc, seen) = crate::tests::scripted(vec![
             ("from checkouts where id", vec![checkout]),
-            ("pe.action = ?", vec![stopped]),
+            ("as stopped from payment_events", vec![stopped]),
         ]);
         let r = ready(approve(&svc, "ck_1", 1_791_255_600));
         let seen = seen.lock().unwrap().clone();
