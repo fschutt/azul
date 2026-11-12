@@ -2688,8 +2688,9 @@ fn reported(node: &Node) -> Reported {
     }
 }
 
-/// How often the S3 counters become a `block_stats` row (the leader's) or are dropped (a follower's).
-const STATS_EVERY_SECS: i64 = 300;
+/// How often the S3 counters become a `block_stats` row (the leader's) or are dropped (a follower's): the sample
+/// the watcher's cover of a datacenter outage counts in ([`azlin_proto::alerts::BLOCK_STATS_PERIOD`]).
+const STATS_EVERY_SECS: i64 = azlin_proto::alerts::BLOCK_STATS_PERIOD.to_i64();
 
 /// What a heartbeat does with the node's S3 counters (REVIEW28 P2-8). The block's S3 window is the
 /// leader's: it writes a row every five minutes. A follower's counters are no sample of the block, so

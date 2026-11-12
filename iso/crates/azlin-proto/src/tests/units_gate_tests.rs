@@ -116,7 +116,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-proto/src/acme/node.rs", 5),
     ("azlin-proto/src/acme/order.rs", 2),
     ("azlin-proto/src/admin_token.rs", 7),
-    ("azlin-proto/src/alerts.rs", 48),
+    ("azlin-proto/src/alerts.rs", 47),
     ("azlin-proto/src/announce.rs", 2),
     ("azlin-proto/src/approval.rs", 2),
     ("azlin-proto/src/backup.rs", 5),
@@ -187,7 +187,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 /// and azctl's name the clock they stamp from - `drives::revocation`, `ban_drive` and
 /// `received_share_revocations` take a `UnixSecs<C>` instead of a raw `now`, so the operator's path
 /// no longer types its second as the Worker's.
-const LEFT: usize = 907;
+const LEFT: usize = 906;
 
 /// The ratchet's cap: [`LEFT`] must EQUAL it, never sit below it (X-DELTA-INTEGRITY3-16). The cap was
 /// `LEFT <= 915` from 2026-11-04 on, while the count fell to 910 and then to 907: a cap above the count
@@ -195,7 +195,7 @@ const LEFT: usize = 907;
 /// of that line. Equal, every move of `LEFT` - a lowering as much as a raise - is an edit of this line
 /// too, and a raise is a number going UP on a line that says it never does. 915 to 907 on 2026-11-12,
 /// the count then (the table's own, read by `rf8_the_files_left_to_convert_each_hold_exactly_their_count`).
-const LEFT_CAP: usize = 907;
+const LEFT_CAP: usize = 906;
 
 /// Whether the ratchet `name` is tight: its count EQUALS its cap. A cap above the count is room for
 /// a raise to hide in; a count above the cap is the raise itself (X-DELTA-INTEGRITY3-16).

@@ -981,7 +981,7 @@ fn disk_attention_page_open(at: Option<i64>, now: i64) -> bool {
         nodes: vec![NodeFacts {
             id: 1,
             block_id: 1,
-            created_at: now - 30 * 86_400,
+            created_at: UnixSecs::new(now - 30 * 86_400),
             reported_at: Some(now - 10),
             ready: true,
             disk_attention_at: at,

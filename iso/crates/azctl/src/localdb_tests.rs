@@ -1427,3 +1427,46 @@ async fn p2_5_an_undelivered_daily_report_is_offered_again_until_a_channel_takes
         third.resolved
     );
 }
+
+/// X-AR6-f69c344c-4 through the run: a server registered ten minutes ago that has not reported yet (`server add`) is
+/// on the status page the run publishes, as joining, and in no verdict: the block stays whole and no page opens for
+/// it. Before, the exclusion of P2-14 sat in the view the page is made from, and the server was missing from `nodes`
+/// for the hour.
+#[tokio::test]
+async fn x_ar6_f69c344c_4_a_joining_server_is_on_the_published_status_page_and_in_no_verdict() {
+    let (_db, c) = control_db(&[1, 2]).await;
+    for node in [1, 2] {
+        c.execute(
+            "insert into node_status(node_id, release, reported_at, ready, missing_pieces, failed_disks) values(?, 'v1', ?, 1, 0, '')",
+            vec![Value::Integer(node), Value::Integer(NOW - 30)],
+        )
+        .await
+        .unwrap();
+    }
+    c.execute(
+        "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(3, 1, 2, 'n3', 'x', 'x', 'h:1', 'http://n', ?)",
+        vec![Value::Integer(NOW - 600)],
+    )
+    .await
+    .unwrap();
+    let out = azlin_proto::watcher::run_once(&c, NOW, None).await.unwrap();
+    let nodes = out.status["blocks"][0]["nodes"]
+        .as_array()
+        .expect("the page lists the block's nodes");
+    assert_eq!(nodes.len(), 3, "{}", out.status);
+    let new = nodes
+        .iter()
+        .find(|n| n["name"] == "n3")
+        .expect("the new server is on the page");
+    assert_eq!(new["joining"], true);
+    assert_eq!(new["up"], false);
+    assert_eq!(out.status["status"], "ok", "{}", out.status);
+    let keys: Vec<String> = out.opened.iter().map(|a| a.key()).collect();
+    assert!(
+        !keys
+            .iter()
+            .any(|k| k == "block-down:b1" || k == "node-down:n3"),
+        "a server that has had no hour yet pages nothing: {keys:?}"
+    );
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+}

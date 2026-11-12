@@ -468,35 +468,89 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
     for k in &paged {
         assert!(read.contains(k), "the query asks for {k}, no fact takes it");
     }
-    // each of them, as a row of the query's answer, reaches a node's facts
-    for (i, k) in paged.iter().enumerate() {
-        let mut t = fixture();
-        t.events.rows.push(args![1i64, *k, NOW - HOUR]);
-        let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
-        let n1 = f
-            .nodes
-            .iter()
-            .find(|n| n.id == 1)
-            .cloned()
-            .unwrap_or_default();
-        let base = facts_from(
-            &fixture(),
-            NOW,
-            crate::units::Secs::new(120),
-            Some(NOW + 3 * DAY),
-        );
-        let n1_before = base
-            .nodes
-            .iter()
-            .find(|n| n.id == 1)
-            .cloned()
-            .unwrap_or_default();
-        assert_ne!(
-            n1, n1_before,
-            "#{i} {k}: the event changed no fact of its node"
+    // each of them, as a row of the query's answer, reaches ITS fact of the node and no other (P2-TS2): the check
+    // here was that "something about node 1 changed", so a kind mapped to the wrong field passed
+    let kinds: Vec<&str> = EVENT_FACTS.iter().map(|(k, _)| *k).collect();
+    for k in &paged {
+        assert!(
+            kinds.contains(k),
+            "the query asks for {k}: no row of EVENT_FACTS says which fact it sets"
         );
     }
+    for k in &kinds {
+        assert!(
+            *k == "disk_full" || paged.contains(k),
+            "{k} is in EVENT_FACTS and the query never asks for it"
+        );
+    }
+    let node_of = |f: &alerts::Facts, id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let base = facts_from(
+        &fixture(),
+        NOW,
+        crate::units::Secs::new(120),
+        Some(NOW + 3 * DAY),
+    );
+    for (kind, fact) in EVENT_FACTS {
+        let mut t = fixture();
+        t.events.rows.push(args![1i64, kind, NOW - HOUR]);
+        let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+        let n1 = node_of(&f, 1);
+        assert_eq!(
+            fact(&n1),
+            Some(NOW - HOUR),
+            "{kind}: the event did not reach its fact"
+        );
+        for (other, other_fact) in EVENT_FACTS {
+            if other != kind {
+                assert_eq!(
+                    other_fact(&n1),
+                    other_fact(&node_of(&base, 1)),
+                    "{kind} also set the fact of {other}"
+                );
+            }
+        }
+        for n in f.nodes.iter().filter(|n| n.id != 1) {
+            assert_eq!(
+                fact(n),
+                fact(&node_of(&base, n.id)),
+                "{kind}: node {} took node 1's event",
+                n.id
+            );
+        }
+    }
 }
+
+/// The fact of a node each paged event kind sets: the whole mapping, one row per kind (REVIEW28 P2-TS2).
+type EventFact = fn(&alerts::NodeFacts) -> Option<i64>;
+
+const EVENT_FACTS: [(&str, EventFact); 16] = [
+    ("tls_expired", |n| n.tls_expired_at),
+    ("piece_lost", |n| n.piece_lost_at),
+    ("map_refused", |n| n.map_refused_at),
+    ("pg_at_risk", |n| n.pg_at_risk_at),
+    ("disk_attention", |n| n.disk_attention_at),
+    ("disks_server_wide", |n| n.disks_server_wide_at),
+    ("disks_missing", |n| n.disks_missing_at),
+    ("meta_corrupt", |n| n.meta_corrupt_at),
+    ("offsite_lag", |n| n.offsite_lag_at),
+    ("offsite_missing", |n| n.offsite_missing_at),
+    ("offsite_gap", |n| n.offsite_gap_at),
+    ("offsite_unreadable", |n| {
+        n.offsite_unreadable_at.map(crate::units::UnixSecs::get)
+    }),
+    ("offsite_purge_burst", |n| {
+        n.offsite_purge_burst_at.map(crate::units::UnixSecs::get)
+    }),
+    ("events_dropped", |n| n.events_dropped_at),
+    ("tls_pin", |n| n.tls_pin_at),
+    ("disk_full", |n| n.meta_disk_full_at),
+];
 
 #[test]
 fn the_open_reversals_of_the_payment_side_reach_the_facts() {
@@ -1291,4 +1345,131 @@ fn x_ar3_n9_node_status_repair_left_is_unknown_not_zero() {
     );
     assert_eq!(Count::Known(3).known(), Some(3));
     assert_eq!(Count::Unreadable.known(), None);
+}
+
+/// REVIEW28 P2-TS3: the address (`203.0.113.9`) and the token (`tok_canary`) had no field in the facts to be
+/// planted in, so two of the six canary checks of `no_name_address_release_or_boot_id_of_the_fixture_reaches_a_notice`
+/// could never fail. Here they are planted in the ROWS the watcher reads - a node's cluster address, a token in the
+/// free text a node's report and a block's columns carry - and the whole path runs: the rows, the facts, the rules,
+/// the page rows and the four renderings of every notice.
+#[test]
+fn p2_ts3_no_address_or_token_planted_in_the_rows_reaches_a_notice() {
+    use crate::alerts::{
+        discord_body, due_notices, mail, render, webhook_body, Notice, PageClass, PageRow,
+    };
+    const CANARIES: [&str; 6] = [
+        "secret-host",
+        "bucket-canary",
+        "boot-canary",
+        "v1.0.0-canary",
+        "203.0.113.9",
+        "tok_canary",
+    ];
+    let mut t = fixture();
+    // the token: where a node's free text lands - an unknown field of the conditions it reports - and in a
+    // block's endpoint and key columns
+    t.status.rows[2][6] = Value::Text(format!(
+        r#"{{"dns_stale_since":{},"note":"tok_canary"}}"#,
+        NOW - HOUR
+    ));
+    t.blocks.rows[0][2] = Value::Text("https://bucket-canary-1.example/?token=tok_canary".into());
+    t.blocks.rows[1][3] = Value::Text("tok_canary".into());
+    // planted: each canary is in some cell the watcher reads, so the check cannot pass on an empty fixture
+    let cells: Vec<&Value> = [&t.blocks, &t.nodes, &t.status, &t.boots]
+        .into_iter()
+        .flat_map(|r| r.rows.iter().flatten())
+        .collect();
+    for c in CANARIES {
+        assert!(
+            cells
+                .iter()
+                .any(|v| matches!(v, Value::Text(s) if s.contains(c))),
+            "{c} is in no row of the fixture"
+        );
+    }
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+    let n3 = f.nodes.iter().find(|n| n.id == 3).expect("node 3");
+    assert!(
+        n3.conditions.dns_stale_since.is_some(),
+        "the conditions with an unknown field still read: {:?}",
+        n3.conditions
+    );
+    let alerts = alerts::evaluate(&f);
+    assert!(alerts.len() >= 5, "{alerts:?}");
+    for a in &alerts {
+        for resolved in [false, true] {
+            let n = Notice {
+                page: Some(1),
+                key: a.key(),
+                class: a.class,
+                node: a.node,
+                block: a.block,
+                resolved,
+                text: render(a.class, a.node, a.block, resolved),
+            };
+            let all = format!(
+                "{} {} {} {:?}",
+                n.text,
+                discord_body(&n),
+                webhook_body(&n),
+                mail(&n)
+            );
+            for c in CANARIES {
+                assert!(!all.contains(c), "{c} in {all}");
+            }
+        }
+    }
+    // what a run sends: the due notices of the page rows these alerts open
+    let rows: Vec<PageRow> = alerts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| PageRow {
+            id: i as i64 + 1,
+            key: a.key(),
+            class: PageClass::Known(a.class),
+            node: a.node,
+            block: a.block,
+            opened_at: NOW,
+            ..Default::default()
+        })
+        .collect();
+    let due = due_notices(&rows, &[], NOW, None);
+    assert!(!due.notices.is_empty());
+    for n in &due.notices {
+        for c in CANARIES {
+            assert!(!n.text.contains(c), "{c} in {}", n.text);
+        }
+    }
+}
+
+/// X-AR6-e9b1bdba-3: the pages the watcher reads back reach as far as the longest dedup window (a day today);
+/// a longer window with the same lookback would forget a page it must still hold off.
+#[test]
+fn x_ar6_e9b1bdba_3_the_pages_lookback_covers_the_longest_dedup_window() {
+    let longest = alerts::RULES
+        .iter()
+        .map(|r| r.dedup_secs.to_i64())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        PAGES_LOOKBACK_SECS >= longest,
+        "the lookback ({PAGES_LOOKBACK_SECS} s) is shorter than a dedup window ({longest} s)"
+    );
+}
+
+/// X-AR3-ND2 (the failed-disk list): a heartbeat row whose `failed_disks` is null is a node that reported no
+/// list; an empty text is a list of none. The first is blind for `disk-failed` and the run says so.
+#[test]
+fn x_ar3_nd2_a_null_failed_disk_list_is_unreported_and_an_empty_one_is_none_failed() {
+    let mut t = fixture();
+    t.status.rows[1][4] = Value::Null;
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+    let node = |id: i64| f.nodes.iter().find(|n| n.id == id).cloned().unwrap();
+    assert!(node(2).failed_disks_unreported);
+    assert_eq!(node(2).failed_disks, 0);
+    assert!(!node(1).failed_disks_unreported, "an empty list is a list");
+    assert_eq!(node(1).failed_disks, 0);
+    assert!(!node(3).failed_disks_unreported);
+    let eval = alerts::evaluate_all(&f);
+    assert_eq!(eval.unreported_disks, vec![2], "{:?}", eval.problems());
 }

@@ -39,6 +39,10 @@ pub struct NodeHealth {
     /// hourly `tls_expired` event, AZINITREVIEW gap 8).
     #[serde(default)]
     pub cert_expired: bool,
+    /// Registered less than an hour ago and no heartbeat yet ([`crate::alerts::NodeFacts::joining`]): the status
+    /// page lists it, no verdict counts it ([`BlockHealth::counted`], X-AR6-f69c344c-4).
+    #[serde(default)]
+    pub joining: bool,
 }
 
 impl NodeHealth {
@@ -90,6 +94,18 @@ pub fn servers_margin(servers: usize) -> u32 {
 }
 
 impl BlockHealth {
+    /// The block as its verdict sees it: without the servers that are still joining. They are on the status
+    /// page and no member of the stripe yet.
+    pub fn counted(&self) -> BlockHealth {
+        BlockHealth {
+            block_id: self.block_id,
+            name: self.name.clone(),
+            k: self.k,
+            m: self.m,
+            nodes: self.nodes.iter().filter(|n| !n.joining).cloned().collect(),
+        }
+    }
+
     /// How many of its nodes the block can lose and still serve: `m` for a laid-out block (one
     /// piece of every chunk per slot), [`servers_margin`] when the layout has no parity. The one
     /// decision the pager, the status page and `azctl status` share (REVIEW28 P2-1).

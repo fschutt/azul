@@ -277,8 +277,12 @@ pub const CANARY_FIRST_SECS: crate::units::Secs = crate::units::Secs::hours(24);
 /// runs daily, so two hours of retries pass before it pages.
 pub const BACKUP_STALE_SECS: crate::units::Secs = crate::units::Secs::new(26 * 3600);
 /// The window the customer-facing S3 alerts judge (ENTERPRISE27 M39): `block_stats` holds a row
-/// every 5 minutes from each block's leader.
+/// every [`BLOCK_STATS_PERIOD`] from each block's leader.
 pub const S3_WINDOW_SECS: crate::units::Secs = crate::units::Secs::mins(15);
+/// How often a block's leader writes a `block_stats` row: one sample of the window. The node takes its own
+/// cadence from this constant (azinit `status.rs`), so the cover below cannot drift from what it covers
+/// (X-AR6-e9b1bdba-3).
+pub const BLOCK_STATS_PERIOD: crate::units::Secs = crate::units::Secs::mins(5);
 /// `s3-errors`: this share (in percent) of the window's requests ended in a server error...
 pub const S3_ERROR_PERCENT: i64 = 5;
 /// ... of at least this many requests (a quiet block's single failure pages nobody).
@@ -288,10 +292,11 @@ pub const S3_P99_MS: crate::units::Millis = crate::units::Millis::new(2_000);
 /// ... and the window held at least this many samples.
 pub const S3_MIN_SAMPLES: i64 = 2;
 /// How long a datacenter's outage covers the customer-facing S3 alerts after it ended: the window
-/// they judge ([`S3_WINDOW_SECS`]) and one sample (the leader writes `block_stats` every 5 minutes),
-/// so a sample written just after the datacenter answered again, which still holds the outage's
-/// errors, is out of the window before the cover ends.
-pub const DC_COVER_SECS: crate::units::Secs = crate::units::Secs::mins(20);
+/// they judge ([`S3_WINDOW_SECS`]) and one sample ([`BLOCK_STATS_PERIOD`]), so a sample written just
+/// after the datacenter answered again, which still holds the outage's errors, is out of the window
+/// before the cover ends. The RULES texts of `s3-errors` and `s3-latency` say its minutes (a test holds them).
+pub const DC_COVER_SECS: crate::units::Secs =
+    crate::units::Secs::new(S3_WINDOW_SECS.get() + BLOCK_STATS_PERIOD.get());
 /// A bucket move's sweep pending this long after its freeze pages its destination block
 /// (`move-sweep-pending`): the move tries it for five minutes itself first.
 pub const MOVE_SWEEP_GRACE_SECS: crate::units::Secs = crate::units::Secs::new(15 * 60);
@@ -366,7 +371,7 @@ pub static RULES: [Rule; 59] = [
         subject: SubjectKind::Node,
         title: "node {node} (block {block}) did not come up after the last update",
         cleared: "node {node} (block {block}) serves after the update",
-        todo: "Halt the rollout (`azctl rollout halt`) and read the boot's lines (`azctl node logs {node} --boot`). If the new release is at fault, roll back (`azctl rollback <version>`).",
+        todo: "Halt the rollout (`azctl rollout halt`: the way forward stops on every node, a rollback the release key allowed is still followed) and read the boot's lines (`azctl node logs {node} --boot`). If the new release is at fault, roll back (`azctl rollback <version>`).",
         when: "the newest boot is an update and does not serve 15 minutes after it started, or the node handed over to an update 15 minutes ago and no newer boot came",
         dedup_secs: Secs::hours(1),
         clear_secs: Secs::ZERO,
@@ -379,7 +384,7 @@ pub static RULES: [Rule; 59] = [
         subject: SubjectKind::Node,
         title: "node {node} (block {block}) went back to its previous release after the last update",
         cleared: "node {node} (block {block}) booted without a rollback",
-        todo: "The node runs its previous release again. Halt the rollout (`azctl rollout halt`) and read why the new release did not come up (`azctl node logs {node} --boot`).",
+        todo: "The node runs its previous release again. Halt the rollout (`azctl rollout halt`: the way forward stops, the way back stays open) and read why the new release did not come up (`azctl node logs {node} --boot`).",
         when: "the newest boot reports a rollback of another release: the update did not come up and the old slot booted",
         dedup_secs: Secs::hours(24),
         clear_secs: Secs::ZERO,
@@ -392,7 +397,7 @@ pub static RULES: [Rule; 59] = [
         subject: SubjectKind::Node,
         title: "node {node} (block {block}) kept crashing and rolled its release back",
         cleared: "",
-        todo: "The storage daemon failed to start five times in ten minutes and init went back to the other slot. Halt the rollout (`azctl rollout halt`) and read the crashed boot's lines (`azctl node logs {node} --boot`).",
+        todo: "The storage daemon failed to start five times in ten minutes and init went back to the other slot. Halt the rollout (`azctl rollout halt`: the way forward stops, the way back stays open) and read the crashed boot's lines (`azctl node logs {node} --boot`).",
         when: "a boot of the last 24 hours rolled its own release back",
         dedup_secs: Secs::hours(24),
         clear_secs: Secs::ZERO,
@@ -1352,8 +1357,9 @@ pub struct NodeFacts {
     /// The node's name, for the status page; never put into a notice.
     pub name: String,
     /// When the node was registered: a node that never reported counts as down only an hour
-    /// after it.
-    pub created_at: i64,
+    /// after it. The time of the OPERATOR's computer at `server add` (azctl stamps it), read by the
+    /// Worker's clock: [`NodeFacts::registered_ago`] is the one place the two meet (X-AR2-C6).
+    pub created_at: crate::units::UnixSecs<crate::units::OperatorClock>,
     /// The heartbeat's time, by the node's clock; none if it never sent one.
     pub reported_at: Option<i64>,
     /// How long ago the control database took the node's last heartbeat, by the database's own
@@ -1375,6 +1381,10 @@ pub struct NodeFacts {
     pub pg_short_groups: crate::control::Count,
     /// Disks the node reports as failed (`disk-failed`, and a second fault for its block).
     pub failed_disks: u32,
+    /// The node's heartbeat carries no list of failed disks at all (a release before it): `failed_disks` is
+    /// then 0 only as a count of nothing, and `disk-failed` is blind for the node (X-AR3-ND2). A reported
+    /// empty list is a list ("no disk failed").
+    pub failed_disks_unreported: bool,
     /// The node runs placed storage (it reports `pg_health`): each chunk's shards are spread
     /// over its disks, so a failed disk is judged by the placement-group rules, not counted as
     /// a failed piece of its block's stripe.
@@ -1460,7 +1470,25 @@ impl NodeFacts {
     /// hour (REVIEW28 P2-14: one `server add` was a false `block-down` until the server reported).
     pub fn joining(&self, now: crate::units::UnixSecs) -> bool {
         self.heartbeat_age(now).is_none()
-            && now.get().saturating_sub(self.created_at) <= NEVER_REPORTED_SECS.to_i64()
+            && self
+                .registered_ago(crate::units::UnixSecs::<crate::units::WorkerClock>::new(
+                    now.get(),
+                ))
+                .get()
+                <= NEVER_REPORTED_SECS.get()
+    }
+
+    /// How long ago azctl registered the node, by the Worker's `now` against the operator's stamp
+    /// (`nodes.created_at`): the two clocks differ by the operator's clock error, which the spans this is
+    /// judged against (an hour for [`NodeFacts::joining`], a day for the canary's first round) swallow. Nothing
+    /// finer may read it. A stamp ahead of `now` is no age at all (zero).
+    pub fn registered_ago(
+        &self,
+        now: crate::units::UnixSecs<crate::units::WorkerClock>,
+    ) -> crate::units::Secs {
+        crate::units::Secs::new(
+            u64::try_from(now.get().saturating_sub(self.created_at.get())).unwrap_or(0),
+        )
     }
 
     /// Seconds since the heartbeat; none if the node never sent one. On the control database's
@@ -1595,8 +1623,21 @@ impl Facts {
         .collect()
     }
 
-    /// Every block's health for the block rules and the status page.
+    /// Every block's health for the block rules: the servers that count as members of it. A server registered
+    /// less than an hour ago that has not reported yet is none (P2-14: a `server add` is no failure of its block);
+    /// the status page lists it all the same ([`Facts::status_health`]).
     pub fn health(&self) -> Vec<BlockHealth> {
+        self.block_health(false)
+    }
+
+    /// Every block's health for the status page: as [`Facts::health`], with the servers that are still joining
+    /// listed (`joining: true`, no heartbeat), so that a `server add` does not vanish from `status.json`'s `nodes`
+    /// for the hour (X-AR6-f69c344c-4). The verdicts count none of them ([`BlockHealth::counted`]).
+    pub fn status_health(&self) -> Vec<BlockHealth> {
+        self.block_health(true)
+    }
+
+    fn block_health(&self, with_joining: bool) -> Vec<BlockHealth> {
         let now = self.now;
         self.blocks
             .iter()
@@ -1609,9 +1650,10 @@ impl Facts {
                     .nodes
                     .iter()
                     .filter(|n| n.block_id == b.id)
+                    .map(|n| (n, n.joining(crate::units::UnixSecs::new(now))))
                     // a server that has not reported yet is no failure of its block (P2-14)
-                    .filter(|n| !n.joining(crate::units::UnixSecs::new(now)))
-                    .map(|n| NodeHealth {
+                    .filter(|(_, joining)| with_joining || !joining)
+                    .map(|(n, joining)| NodeHealth {
                         node_id: n.id,
                         name: n.name.clone(),
                         heartbeat_age: n.heartbeat_age(crate::units::UnixSecs::new(now)),
@@ -1625,6 +1667,7 @@ impl Facts {
                         cert_expired: n.tls_expired_at.is_some_and(|t| {
                             now.saturating_sub(t) < TLS_EXPIRED_WINDOW_SECS.to_i64()
                         }),
+                        joining,
                     })
                     .collect(),
             })
@@ -1821,6 +1864,9 @@ pub struct Evaluation {
     /// The reporting nodes whose repair counts are not known (not reported, or unreadable): `repair-stuck`
     /// is blind for them (X-AR3-ND2), and a count nobody read is no "0 missing".
     pub unknown_repair: Vec<UnknownRepair>,
+    /// The reporting nodes whose heartbeat carries no list of failed disks: `disk-failed` is blind for them
+    /// (X-AR3-ND2), and the run says so.
+    pub unreported_disks: Vec<i64>,
 }
 
 /// A reporting node whose repair counts are unknown ([`Evaluation::unknown_repair`]).
@@ -1836,6 +1882,7 @@ pub struct UnknownRepair {
 struct NodeNotes {
     ignored_boot: Option<IgnoredBoot>,
     unknown_repair: Option<crate::control::Count>,
+    unreported_disks: bool,
 }
 
 impl Evaluation {
@@ -1868,6 +1915,11 @@ impl Evaluation {
                 ))
             })
             .chain(repair)
+            .chain(self.unreported_disks.iter().map(|node| {
+                Problem::new(format!(
+                    "node {node}: it reports no list of failed disks: its disk-failed rule is blind"
+                ))
+            }))
             .collect()
     }
 }
@@ -1916,10 +1968,14 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
     }
     let mut ignored = Vec::new();
     let mut unknown_repair = Vec::new();
+    let mut unreported_disks = Vec::new();
     for n in &facts.nodes {
         let (alerts, notes) = node_alerts(facts, n, blocks_down.contains(&n.block_id));
         out.extend(alerts);
         ignored.extend(notes.ignored_boot);
+        if notes.unreported_disks {
+            unreported_disks.push(n.id);
+        }
         unknown_repair.extend(
             notes
                 .unknown_repair
@@ -1933,6 +1989,7 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
         alerts: out,
         ignored,
         unknown_repair,
+        unreported_disks,
     }
 }
 
@@ -2124,6 +2181,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
     let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
     let mut out = Vec::new();
     let mut unknown_repair = None;
+    let mut unreported_disks = false;
     // the boot pages, from the rows as they stand: an unsigned row may open a page, it explains nothing
     let at = crate::units::UnixSecs::<crate::units::WorkerClock>::new(now);
     let claims = boot_shapes(
@@ -2200,6 +2258,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         if n.failed_disks > 0 {
             out.push(alert(Class::DiskFailed));
         }
+        unreported_disks = n.failed_disks_unreported;
         let repair = crate::control::repair_of(n.missing_pieces, n.pg_short_groups);
         if repair.known().is_some_and(|left| left > 0)
             && lasted(n.repair_progress_at, REPAIR_STUCK_SECS.to_i64())
@@ -2284,6 +2343,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         NodeNotes {
             ignored_boot: ignored,
             unknown_repair,
+            unreported_disks,
         },
     )
 }
@@ -2332,9 +2392,9 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     }
     // ENTERPRISE27 M41: a canary that never ran is no canary either, once the first server has
     // been registered for a day
-    let first_server = f.nodes.iter().map(|n| n.created_at).min();
-    let never = s.canary_at.is_none()
-        && first_server.is_some_and(|t| now.saturating_sub(t) >= CANARY_FIRST_SECS.to_i64());
+    let at = crate::units::UnixSecs::<crate::units::WorkerClock>::new(now);
+    let first_server = f.nodes.iter().map(|n| n.registered_ago(at)).max();
+    let never = s.canary_at.is_none() && first_server.is_some_and(|ago| ago >= CANARY_FIRST_SECS);
     if never
         || s.canary_at
             .is_some_and(|t| now.saturating_sub(t) >= CANARY_STALLED_SECS.to_i64())

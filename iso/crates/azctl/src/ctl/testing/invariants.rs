@@ -746,6 +746,7 @@ pub async fn pages_from_turso_with(
                         .unwrap_or(0),
                     smart_warning_disks: 0,
                     cert_expired: false,
+                    joining: false,
                 }
             })
             .collect(),

@@ -600,7 +600,9 @@ pub fn facts_from(
                 id: n.id,
                 block_id: n.block_id,
                 name: n.name.clone(),
-                created_at: n.created_at,
+                created_at: crate::units::UnixSecs::<crate::units::OperatorClock>::new(
+                    n.created_at,
+                ),
                 reported_at: st.as_ref().and_then(|s| s.reported_at),
                 heard_age: heard.and_then(|h| h.age()),
                 clock_offset: heard.and_then(|h| h.clock_offset()),
@@ -614,6 +616,8 @@ pub fn facts_from(
                     .and_then(|s| s.failed_disks.as_deref())
                     .map(|f| f.split(',').filter(|x| !x.trim().is_empty()).count() as u32)
                     .unwrap_or(0),
+                // no list at all is not "no disk failed" (X-AR3-ND2): the run says it
+                failed_disks_unreported: st.as_ref().is_some_and(|s| s.failed_disks.is_none()),
                 smart_warning_disks: warn
                     .iter()
                     .filter(|((nid, _), v)| *nid == n.id && v.2)
@@ -1019,7 +1023,8 @@ pub fn status_json(health: &[BlockHealth], now: i64, down_secs: crate::units::Se
     let blocks: Vec<Value> = health
         .iter()
         .map(|b| {
-            let v = paging::assess_with(b, down_secs);
+            // a server that is still joining is listed, and no member of the verdict (X-AR6-f69c344c-4)
+            let v = paging::assess_with(&b.counted(), down_secs);
             json!({
                 "block": b.name,
                 "layout": format!("{}+{}", b.k, b.m),
@@ -1035,13 +1040,14 @@ pub fn status_json(health: &[BlockHealth], now: i64, down_secs: crate::units::Se
                     "pg_short_groups": n.pg_short_groups,
                     "failed_disks": n.failed_disks,
                     "cert_expired": n.cert_expired,
+                    "joining": n.joining,
                 })).collect::<Vec<_>>(),
             })
         })
         .collect();
     let all_ok = health
         .iter()
-        .all(|b| paging::assess_with(b, down_secs).can_serve);
+        .all(|b| paging::assess_with(&b.counted(), down_secs).can_serve);
     json!({
         "updated_at": crate::time::rfc3339(now),
         "status": if all_ok { "ok" } else { "degraded" },
@@ -1263,7 +1269,7 @@ pub async fn run_once_probed<H: HttpPost>(
         out.problems
             .push(Problem::new(format!("watcher upkeep: {e}")));
     }
-    out.status = status_json(&facts.health(), now, down_secs);
+    out.status = status_json(&facts.status_health(), now, down_secs);
     Ok(out)
 }
 

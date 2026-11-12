@@ -12,15 +12,14 @@ const MIN: i64 = 60;
 const HOUR: i64 = 3600;
 const DAY: i64 = 86_400;
 
-/// Strings of the fixtures that must never reach a notice: node and block names, boot ids,
-/// releases, addresses, tokens.
-const CANARIES: [&str; 6] = [
+/// Strings of the fixtures that must never reach a notice: node and block names, boot ids and
+/// releases. An address and a token have no field in `Facts` to be planted in: they are planted in the
+/// ROWS the watcher reads and checked there (watcher_rows_tests `p2_ts3_..`, REVIEW28 P2-TS3).
+const CANARIES: [&str; 4] = [
     "secret-host",
     "bucket-canary",
     "boot-canary",
     "v1.0.0-canary",
-    "203.0.113.9",
-    "tok_canary",
 ];
 
 /// A boot's `upgrade` text, built with the type that owns it (REVIEW28 P2-9: a renamed prefix breaks
@@ -34,7 +33,7 @@ fn node(id: i64, block: i64) -> NodeFacts {
         id,
         block_id: block,
         name: format!("secret-host-{id}.example.com"),
-        created_at: NOW - 30 * DAY,
+        created_at: UnixSecs::new(NOW - 30 * DAY),
         reported_at: Some(NOW - 10),
         ready: true,
         missing_pieces: Count::Known(0),
@@ -651,10 +650,10 @@ fn two_nodes_down_in_a_two_plus_one_block_page_the_block_and_cover_the_nodes() {
 fn a_node_that_never_reported_is_down_only_an_hour_after_it_was_registered() {
     let mut f = healthy(2, 1);
     f.nodes[2].reported_at = None;
-    f.nodes[2].created_at = NOW - 10 * MIN;
+    f.nodes[2].created_at = UnixSecs::new(NOW - 10 * MIN);
     // the block rules count it down at once (one failure: nothing), node-down waits
     assert!(keys(&f).is_empty());
-    f.nodes[2].created_at = NOW - 2 * HOUR;
+    f.nodes[2].created_at = UnixSecs::new(NOW - 2 * HOUR);
     assert_eq!(keys(&f), strings(&["node-down:n3"]));
 }
 
@@ -728,7 +727,7 @@ fn p2_1_a_one_plus_zero_block_with_cluster_servers_loses_as_many_as_the_code_all
 fn p2_14_a_server_that_has_not_reported_yet_is_no_failure_of_its_block() {
     let joining = |id: i64, registered: i64| NodeFacts {
         reported_at: None,
-        created_at: NOW - registered,
+        created_at: UnixSecs::new(NOW - registered),
         ..node(id, 1)
     };
     // stage 0, then `server add` twice: neither has booted
@@ -1530,7 +1529,7 @@ fn the_canary_pages_when_a_round_found_damage_and_warns_when_it_stopped() {
         "M41: servers for 30 days and never a canary round"
     );
     for n in &mut f.nodes {
-        n.created_at = NOW - CANARY_FIRST_SECS.to_i64() + 600;
+        n.created_at = UnixSecs::new(NOW - CANARY_FIRST_SECS.to_i64() + 600);
     }
     assert!(
         keys(&f).is_empty(),
@@ -2630,4 +2629,364 @@ fn x_ar3_nd2_an_unknown_repair_count_never_pages_repair_stuck_and_keeps_the_mark
     silent.nodes[2].missing_pieces = Count::NotReported;
     silent.nodes[2].reported_at = Some(NOW - HOUR);
     assert!(evaluate_all(&silent).unknown_repair.is_empty());
+}
+
+// ---- P2-TS5: every class fires from some fixture --------------------------------------------------------
+
+/// The healthy facts of a 2+1 block with `set` applied: the one thing wrong that a rule reads.
+fn wrong(set: impl FnOnce(&mut Facts)) -> Facts {
+    let mut f = healthy(2, 1);
+    set(&mut f);
+    f
+}
+
+/// A fixture for each class that [`everything_wrong`] leaves quiet (REVIEW28 P2-TS5): the other 29 fire there,
+/// and `Test` and `More` are no rule's (the CLI opens a test page, the rate limit sends its summary).
+fn fixtures_of_the_quiet_classes() -> Vec<(Class, Facts)> {
+    let ago = Some(NOW - HOUR);
+    let db = |t: i64| Some(UnixSecs::<crate::units::DbClock>::new(t));
+    let capacity = |growth: bool, fill: bool, closed: i64| {
+        wrong(move |f| {
+            f.service.capacity = Some(CapacityFacts {
+                at: NOW - 60,
+                growth,
+                fill,
+                closed,
+            })
+        })
+    };
+    vec![
+        // two failed disks on the one node that fails: a second problem beside the first
+        (
+            Class::BlockSecondFault,
+            wrong(|f| f.nodes[0].failed_disks = 2),
+        ),
+        (
+            Class::NodeDown,
+            wrong(|f| f.nodes[0].reported_at = Some(NOW - 30 * MIN)),
+        ),
+        (Class::PgAtRisk, wrong(|f| f.nodes[0].pg_at_risk_at = ago)),
+        (
+            Class::MapRefused,
+            wrong(|f| f.nodes[0].map_refused_at = ago),
+        ),
+        (
+            Class::DiskAttention,
+            wrong(|f| f.nodes[0].disk_attention_at = ago),
+        ),
+        (
+            Class::DisksServerWide,
+            wrong(|f| f.nodes[0].disks_server_wide_at = ago),
+        ),
+        (
+            Class::DisksMissing,
+            wrong(|f| f.nodes[0].disks_missing_at = ago),
+        ),
+        (
+            Class::MetaCorrupt,
+            wrong(|f| f.nodes[0].meta_corrupt_at = ago),
+        ),
+        (
+            Class::MetaDiskFull,
+            wrong(|f| f.nodes[0].meta_disk_full_at = ago),
+        ),
+        (Class::TlsPin, wrong(|f| f.nodes[0].tls_pin_at = ago)),
+        (
+            Class::OffsiteLag,
+            wrong(|f| f.nodes[0].offsite_lag_at = ago),
+        ),
+        (
+            Class::OffsiteMissing,
+            wrong(|f| f.nodes[0].offsite_missing_at = ago),
+        ),
+        (
+            Class::OffsiteGap,
+            wrong(|f| f.nodes[0].offsite_gap_at = ago),
+        ),
+        (
+            Class::OffsiteUnreadable,
+            wrong(|f| f.nodes[0].offsite_unreadable_at = db(NOW - HOUR)),
+        ),
+        (
+            Class::OffsitePurgeBurst,
+            wrong(|f| f.nodes[0].offsite_purge_burst_at = db(NOW - HOUR)),
+        ),
+        (Class::CapacityGrowth, capacity(true, false, 0)),
+        (Class::TierFill, capacity(false, true, 0)),
+        (Class::TierClosed, capacity(false, false, 1)),
+        (
+            Class::PaymentReversal,
+            wrong(|f| f.service.open_reversals = Some(1)),
+        ),
+        (
+            Class::LatePayment,
+            wrong(|f| f.service.late_payments = Some(1)),
+        ),
+        (
+            Class::CertUnknown,
+            wrong(|f| f.service.ct_unknown = Some(1)),
+        ),
+        // from 07:00 UTC on, while there are servers to report on
+        (Class::DailyReport, later(&healthy(2, 1), 8 * HOUR)),
+        (
+            Class::TokenServerUnreachable,
+            wrong(|f| f.service.token_unreachable_since = ago),
+        ),
+        (
+            Class::MoveSweepPending,
+            wrong(|f| f.blocks[0].move_sweep_pending_since = ago),
+        ),
+        (
+            Class::MoveFrozen,
+            wrong(|f| f.blocks[0].move_frozen_since = Some(NOW - 2 * HOUR)),
+        ),
+        (
+            Class::S3Errors,
+            wrong(|f| {
+                f.blocks[0].s3 = Some(S3Window {
+                    requests: 1_000,
+                    errors: 100,
+                    p99_min_ms: 100,
+                    samples: 3,
+                })
+            }),
+        ),
+        (
+            Class::S3Latency,
+            wrong(|f| {
+                f.blocks[0].s3 = Some(S3Window {
+                    requests: 10,
+                    errors: 0,
+                    p99_min_ms: 3_000,
+                    samples: 3,
+                })
+            }),
+        ),
+        (
+            Class::EndpointUnreachable,
+            wrong(|f| f.blocks[0].unreachable_since = ago),
+        ),
+    ]
+}
+
+/// REVIEW28 P2-TS5: `every_rule_fires_on_its_fixture_and_covered_alerts_stay_quiet` fired 29 of the classes and
+/// nothing walked [`Class::ALL`], so a class whose rule stopped firing (or was never reachable) passed. Every
+/// class fires from a fixture here - `everything_wrong`'s or one of its own - or is the planner's: the CLI's
+/// test page and the rate limit's summary.
+#[test]
+fn p2_ts5_walking_class_all_every_class_fires_from_a_fixture() {
+    let loud: Vec<Class> = evaluate(&everything_wrong())
+        .iter()
+        .map(|a| a.class)
+        .collect();
+    let quiet = fixtures_of_the_quiet_classes();
+    let mut listed: Vec<Class> = Vec::new();
+    for (class, facts) in &quiet {
+        assert!(!listed.contains(class), "{}: two fixtures", class.id());
+        listed.push(*class);
+        assert!(
+            !loud.contains(class),
+            "{} fires in `everything_wrong` already: one fixture is enough",
+            class.id()
+        );
+        assert!(
+            evaluate(facts).iter().any(|a| a.class == *class),
+            "{}: its fixture does not fire it: {:?}",
+            class.id(),
+            keys(facts)
+        );
+    }
+    for class in Class::ALL {
+        let by_a_rule = loud.contains(&class) || listed.contains(&class);
+        let by_the_planner = matches!(class, Class::Test | Class::More);
+        assert!(
+            by_a_rule || by_the_planner,
+            "{}: no fixture fires it",
+            class.id()
+        );
+        assert!(
+            !(by_a_rule && by_the_planner),
+            "{}: a rule fires it after all: move it out of the planner's two",
+            class.id()
+        );
+    }
+    // the planner's two, through the path that sends them
+    let test_page = Alert::plain(Class::Test);
+    let due = due_notices(&[row(1, &test_page, NOW)], &[], NOW, None);
+    assert!(
+        due.notices.iter().any(|n| n.class == Class::Test),
+        "{:?}",
+        due.notices
+    );
+    let many: Vec<PageRow> = (1..=15)
+        .map(|n| row(n, &Alert::of_node(Class::DiskFailed, n, 1), NOW))
+        .collect();
+    assert!(
+        due_notices(&many, &[], NOW, None)
+            .notices
+            .iter()
+            .any(|n| n.class == Class::More),
+        "the rate limit's summary"
+    );
+}
+
+// ---- LANE-N1-2, X-AR6-e9b1bdba-3 ------------------------------------------------------------------------
+
+/// LANE-N1-2: since b8c6c432 a halt freezes the way forward only and a rollback the release key allowed is still
+/// followed, but the three todo texts that send the operator to halt said only "halt the rollout" - as if it froze
+/// the way back too. They say what a halt does now.
+#[test]
+fn lane_n1_2_the_todo_texts_that_send_the_operator_to_halt_say_what_a_halt_does() {
+    for class in [
+        Class::UpgradeStuck,
+        Class::UpgradeRolledBack,
+        Class::CrashLoopRollback,
+    ] {
+        let todo = class.rule().todo;
+        assert!(
+            todo.contains("`azctl rollout halt`"),
+            "{}: {todo}",
+            class.id()
+        );
+        assert!(
+            todo.contains("the way forward stops"),
+            "{}: a halt stops the way forward: {todo}",
+            class.id()
+        );
+        assert!(
+            todo.contains("a rollback the release key allowed is still followed")
+                || todo.contains("the way back stays open"),
+            "{}: the way back is open under a halt: {todo}",
+            class.id()
+        );
+    }
+}
+
+/// X-AR6-e9b1bdba-3: "the 15-minute window plus one 5-minute sample" was a literal `mins(20)`, again in two RULES
+/// texts and the docs. It is the two constants it is made of, and the texts say its minutes.
+#[test]
+fn x_ar6_e9b1bdba_3_the_datacenter_cover_is_the_window_plus_one_sample_and_the_texts_say_so() {
+    assert_eq!(
+        DC_COVER_SECS.get(),
+        S3_WINDOW_SECS.get() + BLOCK_STATS_PERIOD.get()
+    );
+    let minutes = DC_COVER_SECS.get() / 60;
+    for class in [Class::S3Errors, Class::S3Latency] {
+        let when = class.rule().when;
+        assert!(
+            when.contains(&format!("nor for {minutes} minutes after")),
+            "{}: the text and the cover differ ({minutes} minutes): {when}",
+            class.id()
+        );
+    }
+}
+
+// ---- X-AR6-f69c344c-4: the status page keeps a joining server -------------------------------------------
+
+/// X-AR6-f69c344c-4: the P2-14 exclusion sat in the view that also feeds `status.json`, so a server registered
+/// less than an hour ago without a heartbeat was missing from the page's `nodes` for that hour (it used to show
+/// `up: false, heartbeat_age: null`). The page lists it with `joining: true`; no verdict counts it, the rules'
+/// view leaves it out as before.
+#[test]
+fn x_ar6_f69c344c_4_a_joining_server_is_on_the_status_page_and_in_no_verdict() {
+    let mut f = healthy(1, 0);
+    f.nodes.push(NodeFacts {
+        reported_at: None,
+        created_at: UnixSecs::new(NOW - 10 * MIN),
+        ..node(2, 1)
+    });
+    let doc = crate::watcher::status_json(&f.status_health(), NOW, Secs::new(120));
+    let nodes = doc["blocks"][0]["nodes"].as_array().expect("nodes");
+    assert_eq!(nodes.len(), 2, "the new server is on the page: {doc}");
+    let new = nodes
+        .iter()
+        .find(|n| n["name"] == "secret-host-2.example.com")
+        .expect("the new server");
+    assert_eq!(new["joining"], true);
+    assert_eq!(new["up"], false);
+    assert!(new["heartbeat_age"].is_null(), "{new}");
+    assert_eq!(nodes[0]["joining"], false);
+    // no verdict counts it: the block is whole and the page says ok
+    assert_eq!(doc["status"], "ok", "{doc}");
+    assert_eq!(doc["blocks"][0]["can_serve"], true);
+    assert_eq!(doc["blocks"][0]["failures"], 0);
+    assert_eq!(doc["blocks"][0]["degraded"], false);
+    // the rules' view still leaves it out, and nothing pages
+    assert_eq!(f.health()[0].nodes.len(), 1);
+    assert!(keys(&f).is_empty(), "{:?}", keys(&f));
+    // a server past its hour is a member of the stripe on the page and in the verdict: down, and the block with it
+    let mut late = healthy(1, 0);
+    late.nodes.push(NodeFacts {
+        reported_at: None,
+        created_at: UnixSecs::new(NOW - 2 * HOUR),
+        ..node(2, 1)
+    });
+    let doc = crate::watcher::status_json(&late.status_health(), NOW, Secs::new(120));
+    let nodes = doc["blocks"][0]["nodes"].as_array().expect("nodes");
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes.iter().all(|n| n["joining"] == false), "{doc}");
+    assert!(doc["blocks"][0]["failures"].as_u64() >= Some(1), "{doc}");
+}
+
+// ---- X-AR2-C6: the clock of the registration time -------------------------------------------------------
+
+/// X-AR2-C6: `nodes.created_at` is the operator's computer's time at `server add`, read by the Worker's clock. The
+/// one place they meet names it, and the spans it is judged against (an hour, a day) are far past the clock error a
+/// computer with a clock set within minutes has; a stamp ahead of the Worker is no age at all.
+#[test]
+fn x_ar2_c6_the_registration_age_is_the_one_place_the_operators_clock_meets_the_workers() {
+    use crate::units::{Secs as S, WorkerClock};
+    let at = UnixSecs::<WorkerClock>::new(NOW);
+    let mut n = node(1, 1);
+    n.created_at = UnixSecs::new(NOW - 90 * MIN);
+    assert_eq!(n.registered_ago(at), S::new(90 * 60));
+    n.created_at = UnixSecs::new(NOW + 10 * MIN);
+    assert_eq!(
+        n.registered_ago(at),
+        S::ZERO,
+        "an operator clock ahead: no age"
+    );
+    // the hour a joining server waits, with the operator's clock a few minutes off either way
+    for skew in [-5 * MIN, 0, 5 * MIN] {
+        let mut j = node(1, 1);
+        j.reported_at = None;
+        j.created_at = UnixSecs::new(NOW - 2 * HOUR + skew);
+        assert!(
+            !j.joining(UnixSecs::new(NOW)),
+            "two hours is past the hour whatever the operator's clock ({skew} s)"
+        );
+        j.created_at = UnixSecs::new(NOW - 10 * MIN + skew);
+        assert!(
+            j.joining(UnixSecs::new(NOW)),
+            "ten minutes is inside it ({skew} s)"
+        );
+    }
+}
+
+// ---- X-AR3-ND2: the failed-disk list ----------------------------------------------------------------------
+
+/// X-AR3-ND2: `unwrap_or(0)` made a node whose heartbeat carries no list of failed disks a node with "no disk
+/// failed". `disk-failed` is blind for it and the run says so; a reported empty list is a list.
+#[test]
+fn x_ar3_nd2_a_reporting_node_without_a_failed_disk_list_is_blind_for_disk_failed_and_the_run_says_so(
+) {
+    let mut f = healthy(2, 1);
+    f.nodes[1].failed_disks_unreported = true;
+    let eval = evaluate_all(&f);
+    assert_eq!(eval.unreported_disks, vec![2]);
+    let problems = eval.problems();
+    assert!(
+        problems.iter().any(|p| p
+            .text
+            .contains("node 2: it reports no list of failed disks")),
+        "{problems:?}"
+    );
+    assert!(!keys(&f).contains(&"disk-failed:n2".to_string()));
+    // the control: a reported list (an empty one: no disk failed) has none of it
+    assert!(evaluate_all(&healthy(2, 1)).unreported_disks.is_empty());
+    // a node that is silent has no list to be blind to: only its silence
+    let mut silent = healthy(2, 1);
+    silent.nodes[1].failed_disks_unreported = true;
+    silent.nodes[1].reported_at = Some(NOW - HOUR);
+    assert!(evaluate_all(&silent).unreported_disks.is_empty());
 }
