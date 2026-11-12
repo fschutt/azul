@@ -569,3 +569,142 @@ fn x_delta_ops_cmd_32_the_reject_plan_names_the_checkout() {
         );
     });
 }
+
+// ---- cash refund: a consumer's withdrawal of a cash purchase is bookable (MONEY2-12) ----------------
+
+/// MONEY2-12 (the old code: no azctl command booked a cash refund - "refund it by hand" - and the
+/// sale stayed in the sales journal and the VAT return, the checkout stayed approved and went on
+/// issuing months): `cash refund` posts ONE signed `refund` event of the cents that go back to the
+/// token server's provider webhook, the mirror of `activate`'s `paid`, only for a code that checks
+/// out and names a cash checkout whose cash was booked, never for more than is left; the plan posts
+/// nothing; `--amount` defaults to everything not refunded yet.
+#[test]
+fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
+    let dir = tempfile::tempdir().unwrap();
+    dev_state_with_the_cash_key(dir.path());
+    std::fs::write(
+        dir.path().join(dev::WEBHOOK_SECRET_FILE),
+        "whsec_cash_test_secret\n",
+    )
+    .unwrap();
+    let server = StubServer::start(|_| Reply::json(200, json!({ "ok": true })));
+    let dev_json = dev::DevJson {
+        token_url: server.base.clone(),
+        ..dev::DevJson::default()
+    };
+    std::fs::write(
+        dir.path().join("dev.json"),
+        serde_json::to_vec(&dev_json).unwrap(),
+    )
+    .unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        seed_cash_checkout(&ctl, &id).await;
+        let letter = code(&id, 1188);
+        let cfg = CtlConfig::default();
+        // no cash booked yet (the checkout still waits): nothing to refund, nothing posted
+        let none = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+            .await
+            .expect_err("no cash was booked");
+        assert!(
+            format!("{none:#}").contains("nothing to refund"),
+            "{none:#}"
+        );
+        // the cash was activated: approved, one `paid` event of the 1188 counted
+        ctl.client
+            .execute(
+                "update checkouts set status = 'approved' where id = ?",
+                args![id.clone()],
+            )
+            .await
+            .unwrap();
+        ctl.client
+            .execute(
+                "insert into payment_events(at, checkout_id, kind, amount_cents) values(?, ?, 'paid', 1188)",
+                args![azlin_proto::time::day_start(now()), id.clone()],
+            )
+            .await
+            .unwrap();
+        // more than was paid: refused
+        let over = refund(&ctl, &cfg, "dev", &letter, Some(2000), true, false)
+            .await
+            .expect_err("more than is left");
+        assert!(format!("{over:#}").contains("left to refund"), "{over:#}");
+        // a code that does not check out: refused
+        let other = tcash::activation_code(b"another key", &id, 1188, "EUR").unwrap();
+        let wrong = refund(&ctl, &cfg, "dev", &other, Some(500), true, false)
+            .await
+            .expect_err("the MAC is wrong");
+        assert!(format!("{wrong:#}").contains("MAC"), "{wrong:#}");
+        // the plan posts nothing
+        let plan = refund(&ctl, &cfg, "dev", &letter, Some(500), true, true)
+            .await
+            .expect("a plan");
+        assert!(plan.dry_run && !plan.done, "{plan:?}");
+        assert!(server.seen().is_empty(), "{:?}", server.seen());
+        // the run: one signed refund event of the 500
+        let done = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+            .await
+            .expect("booked");
+        assert!(done.done, "{done:?}");
+        let seen = server.seen();
+        assert_eq!(seen.len(), 1, "one post: {seen:?}");
+        let post = &seen[0];
+        assert_eq!(
+            (post.method.as_str(), post.path.as_str()),
+            ("POST", "/v1/webhook/provider")
+        );
+        let signature = post
+            .header(&azlin_token::payments::SIGNATURE_HEADER.to_ascii_lowercase())
+            .expect("signed");
+        assert!(
+            azlin_token::payments::webhook_signature_ok(
+                Some("whsec_cash_test_secret"),
+                &post.body,
+                Some(signature)
+            ),
+            "the webhook secret signed it"
+        );
+        let event = post.json();
+        assert_eq!(event["event"], "refund");
+        assert_eq!(event["checkout_id"], id.as_str());
+        assert_eq!(event["amount_cents"], 500);
+        assert_eq!(event["method"], tcash::METHOD);
+        // no --amount: everything not refunded yet (the stand-in books nothing, so all 1188)
+        refund(&ctl, &cfg, "dev", &letter, None, true, false)
+            .await
+            .expect("booked");
+        let last = server.seen().pop().expect("a second post");
+        assert_eq!(last.json()["amount_cents"], 1188);
+    });
+}
+
+/// The event and the refusal are pure: a refund event is the provider's shape with its own ids,
+/// and the refusal names what is left.
+#[test]
+fn a_refund_event_is_new_every_run_and_the_refusal_names_what_is_left() {
+    let id = checkout_id();
+    let a = refund_event(&id, 500, azlin_proto::units::UnixSecs::new(T), "n1");
+    assert_eq!(
+        (a["event"].as_str(), a["amount_cents"].as_i64()),
+        (Some("refund"), Some(500))
+    );
+    assert_ne!(
+        a["event_id"],
+        refund_event(&id, 500, azlin_proto::units::UnixSecs::new(T), "n2")["event_id"]
+    );
+    assert_ne!(
+        a["provider_ref"],
+        refund_event(&id, 500, azlin_proto::units::UnixSecs::new(T), "n2")["provider_ref"]
+    );
+    let doc = cash_doc(&code(&id, 1188), Some(KEY), Some(facts(&id, "approved")), T);
+    assert_eq!(refund_refusal(&doc, 1188, 0, 1188), None);
+    assert_eq!(refund_refusal(&doc, 1188, 600, 588), None, "the rest");
+    let why = refund_refusal(&doc, 1188, 600, 600).expect("more than is left");
+    assert!(why.contains("left to refund"), "{why}");
+    assert!(
+        refund_refusal(&doc, 1188, 0, 0).is_some(),
+        "nothing goes back"
+    );
+    assert!(refund_refusal(&doc, 0, 0, 100).is_some(), "no cash booked");
+}

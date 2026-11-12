@@ -476,10 +476,28 @@ pub async fn activate(
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     let nonce = azlin_proto::random_id("");
     let body = paid_event(&id, received, now(), &nonce).to_string();
-    let sig = azlin_token::payments::webhook_signature(&secret, body.as_bytes());
+    post_event(&endpoint, &secret, body).await?;
+    let after = facts(ctl, &id).await?.map(|f| status_now(&f, now()));
+    let detail = format!("{id} {}", euros(received));
+    ctl.log_done("ctl", "payments-cash-activate", Some(&detail))
+        .await;
+    if after.as_deref() != Some("approved") {
+        let now_is = after.clone().unwrap_or_else(|| "gone".into());
+        a.warnings.push(format!(
+            "the checkout is {now_is} now, not approved: `azctl payments list --all` shows its events"
+        ));
+    }
+    a.finish(json!({ "status": after }));
+    Ok(a)
+}
+
+/// Signs `body` with the webhook secret and posts it to the token server's provider webhook
+/// (`endpoint`); anything but a 2xx is a failure with the server's own words.
+async fn post_event(endpoint: &str, secret: &str, body: String) -> anyhow::Result<()> {
+    let sig = azlin_token::payments::webhook_signature(secret, body.as_bytes());
     let http = azinit::util::http::build_client(std::time::Duration::from_secs(30));
     let r = http
-        .post(&endpoint)
+        .post(endpoint)
         .header(azlin_token::payments::SIGNATURE_HEADER, sig)
         .header("content-type", "application/json")
         .body(body)
@@ -495,16 +513,164 @@ pub async fn activate(
         let why = format!("the token server answered {status}: {shown}");
         return Err(out::err(out::FAILED, why));
     }
-    let after = facts(ctl, &id).await?.map(|f| status_now(&f, now()));
-    let detail = format!("{id} {}", euros(received));
-    ctl.log_done("ctl", "payments-cash-activate", Some(&detail))
-        .await;
-    if after.as_deref() != Some("approved") {
-        let now_is = after.clone().unwrap_or_else(|| "gone".into());
-        a.warnings.push(format!(
-            "the checkout is {now_is} now, not approved: `azctl payments list --all` shows its events"
+    Ok(())
+}
+
+/// The `refund` event `refund` signs and posts to the token server's webhook, the mirror of
+/// [`paid_event`]: `amount_cents` what goes back, its `provider_ref` and `event_id` new for every
+/// run (`nonce`), so two partial refunds of one checkout are two events and a run whose answer was
+/// lost and run again is judged by the books, not by an id.
+pub fn refund_event(
+    checkout_id: &str,
+    amount: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
+    nonce: &str,
+) -> Value {
+    json!({
+        "event": "refund",
+        "event_id": format!("cash-refund-{checkout_id}-{nonce}"),
+        "created_at": now.get(),
+        "checkout_id": checkout_id,
+        "amount_cents": amount,
+        "provider_ref": format!("cash-refund-{nonce}"),
+        "method": tcash::METHOD,
+    })
+}
+
+/// Why `refund` of `amount` cents must not run on `doc` (none: it may): the code must read, check
+/// out (its MAC) and name a cash checkout; cash must have been booked for it (`paid`, the cents
+/// the operator counted, [`activate`]); and the refunds already booked plus this one may not pass
+/// it.
+pub fn refund_refusal(doc: &CashDoc, paid: i64, refunded: i64, amount: i64) -> Option<String> {
+    if !doc.reads {
+        return Some(doc.problems.join("; "));
+    }
+    if doc.mac != "ok" {
+        let why = "the code does not check out (its MAC): a typo, or another server's code";
+        return Some(why.into());
+    }
+    let Some(f) = &doc.checkout else {
+        return Some("no such checkout on this environment".into());
+    };
+    if f.method != tcash::METHOD {
+        return Some(format!("checkout {} is not a cash checkout", f.id));
+    }
+    if paid <= 0 {
+        return Some(format!(
+            "no cash was booked for checkout {} ({}): there is nothing to refund",
+            f.id, f.status
         ));
     }
+    if amount <= 0 {
+        return Some("--amount takes the cents that go back, above 0".into());
+    }
+    let left = paid - refunded;
+    if amount > left {
+        return Some(format!(
+            "{} of the {} booked for checkout {} is left to refund, not {}",
+            euros(left.max(0)),
+            euros(paid),
+            f.id,
+            euros(amount)
+        ));
+    }
+    None
+}
+
+/// `payments cash refund <code> [--amount <cents>]`: cash that went back to the customer (a
+/// withdrawal within 14 days, a drive that could not be handed over: MONEY2-2) is booked - the same
+/// signed event `activate` posts its `paid` with, as a `refund`: `payment_events`, the tax journal's
+/// reversal (the sale was in the sales journal and the VAT return until this), and the checkout
+/// reversed once the refunds reach what was paid, so it issues no more months. The money itself
+/// goes back by hand: nothing here sends it. `--amount` defaults to everything not refunded yet.
+#[allow(clippy::too_many_arguments)]
+pub async fn refund(
+    ctl: &Ctl,
+    cfg: &CtlConfig,
+    env: &str,
+    code: &str,
+    amount: Option<i64>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let doc = show(ctl, cfg, env, code).await?;
+    let id = doc.checkout_id.clone().unwrap_or_default();
+    let sums = ctl
+        .client
+        .query(
+            "select coalesce(sum(case when kind = 'paid' then amount_cents else 0 end), 0) as paid, \
+             coalesce(sum(case when kind = 'refund' then amount_cents else 0 end), 0) as refunded \
+             from payment_events where checkout_id = ?",
+            args![id.clone()],
+        )
+        .await?;
+    let (paid, refunded) = sums
+        .first()
+        .map(|r| (r.i64("paid"), r.i64("refunded")))
+        .ok_or_else(|| anyhow::anyhow!("the sums of the payment events answered no row"))?;
+    let amount = amount.unwrap_or_else(|| (paid - refunded).max(0));
+    if let Some(why) = refund_refusal(&doc, paid, refunded, amount) {
+        return Err(out::err(out::REFUSED, why));
+    }
+    let url = token_url(cfg, env).ok_or_else(|| {
+        let why = format!(
+            "no token server address for env {env}: `azctl config set envs.{env}.token_server <url>`"
+        );
+        out::err(out::NOT_CONFIGURED, why)
+    })?;
+    let secret = webhook_secret(cfg, env).ok_or_else(|| {
+        let why = format!("no webhook secret for env {env} (`{env}/token-server.webhook_secret`)");
+        out::err(out::NOT_CONFIGURED, why)
+    })?;
+    let endpoint = format!("{url}/v1/webhook/provider");
+    let summary = format!(
+        "Refund cash checkout {id}: {} of the {} paid goes back",
+        euros(amount),
+        euros(paid)
+    );
+    let mut a = Action::new("payments cash refund", dry_run, summary);
+    a.steps.push(format!(
+        "post a `refund` event for checkout {id} ({}) to {endpoint}, signed with the webhook secret: a refund in payment_events and a reversal in the tax journal",
+        euros(amount)
+    ));
+    if refunded + amount >= paid {
+        a.steps.push(format!(
+            "the refunds then reach what was paid: checkout {id} is reversed and issues no more months"
+        ));
+    } else {
+        a.steps.push(format!(
+            "a part of it: checkout {id} stays paid ({} refunded of {})",
+            euros(refunded + amount),
+            euros(paid)
+        ));
+    }
+    a.warnings
+        .push("this books the refund, it sends no money: give the cash back yourself".into());
+    a.details = json!({
+        "checkout_id": id,
+        "paid_cents": paid,
+        "refunded_cents": refunded,
+        "refund_cents": amount,
+        "token_url": url,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("book a refund of {} on cash checkout {id}?", euros(amount));
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let nonce = azlin_proto::random_id("");
+    let body = refund_event(
+        &id,
+        amount,
+        azlin_proto::units::UnixSecs::new(now()),
+        &nonce,
+    )
+    .to_string();
+    post_event(&endpoint, &secret, body).await?;
+    let after = facts(ctl, &id).await?.map(|f| f.status);
+    let detail = format!("{id} {}", euros(amount));
+    ctl.log_done("ctl", "payments-cash-refund", Some(&detail))
+        .await;
     a.finish(json!({ "status": after }));
     Ok(a)
 }

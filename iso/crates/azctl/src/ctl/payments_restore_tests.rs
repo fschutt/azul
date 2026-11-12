@@ -231,3 +231,35 @@ fn vet_settlement_judges_every_row_against_the_events_charge() {
         "{refused:?}"
     );
 }
+
+/// MONEY2-12: `payments refund` of a payment that no provider took (cash by post) says where the
+/// refund is booked now - the cash command - and not only "by hand".
+#[test]
+fn x_delta_money2_12_payments_refund_of_a_cash_payment_names_the_cash_command() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        ctl.client
+            .execute(
+                "insert into checkouts(id, tier, method, months, amount_cents, status, created_at, currency) values('ck_cash', '100GB', 'cash', 12, 1188, 'approved', 0, 'EUR')",
+                vec![],
+            )
+            .await
+            .unwrap();
+        ctl.client
+            .execute(
+                "insert into payment_events(id, at, checkout_id, kind, amount_cents) values(1, 86400, 'ck_cash', 'paid', 1188)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let cfg = config::CtlConfig::default();
+        let refused = refund(&cfg, &ctl, "trial", 1, None, None, false, true, true)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("payments cash refund"),
+            "{refused:#}"
+        );
+    });
+}

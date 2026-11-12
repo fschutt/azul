@@ -1160,8 +1160,10 @@ pub async fn refund(
         .opt_str("provider")
         .filter(|p| p != "fake" && p != "cash")
         .ok_or_else(|| {
+            // cash by post has its own command: the code on the customer's letter proves the
+            // checkout, and the refund is a signed event like the activation (MONEY2-12)
             refuse(format!(
-                "checkout {checkout} was not paid through a provider: refund it by hand"
+                "checkout {checkout} was not paid through a provider: give the money back yourself; for cash by post `azctl payments cash refund <the activation code>` books it"
             ))
         })?;
     let currency = r.opt_str("currency").unwrap_or_else(|| "EUR".into());

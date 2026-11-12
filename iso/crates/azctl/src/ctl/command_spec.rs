@@ -345,6 +345,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("payments cash show"),
     money("payments cash activate").on(PAYMENT).plan(),
     change("payments cash reject").on(PAYMENT).plan(),
+    money("payments cash refund").on(PAYMENT).plan(),
     read("payments unsettled"),
     money("payments refund").on(PAYMENT).plan(),
     money("payments import-settlement").on(PAYMENT).plan(),

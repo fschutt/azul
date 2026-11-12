@@ -2021,6 +2021,19 @@ pub enum CashCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The cash went back to the customer (a withdrawal, a drive that could not be handed over):
+    /// book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales
+    /// journal and the VAT return take the sale back and the checkout stops issuing months. It sends
+    /// no money.
+    Refund {
+        code: String,
+        /// The cents that go back; default everything not refunded yet.
+        #[arg(long)]
+        amount: Option<i64>,
+        /// Show the plan; post nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -8651,6 +8664,15 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     } => {
                         live_guard_unless(&cfg, dry_run, &e, yes).await?;
                         let a = cash::reject(&ctl, &cfg, &e, &code, &reason, yes, dry_run).await?;
+                        out::emit(&a, |a| action_text(a, out::done_line))?;
+                    }
+                    // the command table asks and writes the audit row first (a `money` row)
+                    CashCmd::Refund {
+                        code,
+                        amount,
+                        dry_run,
+                    } => {
+                        let a = cash::refund(&ctl, &cfg, &e, &code, amount, yes, dry_run).await?;
                         out::emit(&a, |a| action_text(a, out::done_line))?;
                     }
                 },

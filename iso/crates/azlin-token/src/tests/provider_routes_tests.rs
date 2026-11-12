@@ -5752,7 +5752,7 @@ fn x_delta_money2_1_a_restored_reversal_approves_the_checkout_again_and_books_it
     let done = ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::new(T0 + 60),
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 60),
         None,
     ));
     assert_eq!(
@@ -5794,7 +5794,7 @@ fn x_delta_money2_1_a_restored_reversal_approves_the_checkout_again_and_books_it
     let again = ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::new(T0 + 120),
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 120),
         None,
     ));
     assert_eq!(again.ok(), Some(crate::payments::Restored::Nothing));
@@ -5814,7 +5814,7 @@ fn x_delta_money2_1_a_restored_reversal_approves_the_checkout_again_and_books_it
     ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::new(T0 + 60),
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 60),
         None,
     ))
     .expect("restored");
@@ -5848,7 +5848,7 @@ fn x_delta_money2_1_a_checkout_with_two_reversals_is_approved_again_only_when_bo
     let first = ready(crate::payments::restore_reversal(
         &svc.db,
         refund_event,
-        azlin_proto::units::UnixSecs::new(T0 + 90),
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 90),
         None,
     ));
     assert_eq!(
@@ -5860,7 +5860,7 @@ fn x_delta_money2_1_a_checkout_with_two_reversals_is_approved_again_only_when_bo
     let second = ready(crate::payments::restore_reversal(
         &svc.db,
         dispute_event,
-        azlin_proto::units::UnixSecs::new(T0 + 120),
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 120),
         None,
     ));
     assert_eq!(
@@ -5876,7 +5876,7 @@ fn x_delta_money2_1_a_checkout_with_two_reversals_is_approved_again_only_when_bo
     let none = ready(crate::payments::restore_reversal(
         &svc.db,
         paid,
-        azlin_proto::units::UnixSecs::new(T0 + 150),
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 150),
         None,
     ));
     assert_eq!(none.ok(), Some(crate::payments::Restored::Nothing));
@@ -6197,5 +6197,71 @@ fn x_delta_money2_3_a_tick_that_meets_the_sale_another_run_booked_is_no_stopped_
     assert!(
         failed.iter().any(|p| p.contains("could not post")),
         "a posting that failed for another reason must still page: {failed:?}"
+    );
+}
+
+// ---- MONEY2-12: a cash buyer's refund is bookable --------------------------------------------------
+
+/// The operator's signed `refund` event for the cash checkout `ck_routes`, in the shape
+/// `azctl payments cash refund` posts (`cash::refund_event`: its `event_id` and `provider_ref` new
+/// for every run), through `/v1/webhook/provider`.
+fn cash_refund_event(cents: i64, nonce: &str, created_at: i64) -> Request {
+    let body = json!({"event": "refund", "event_id": format!("cash-refund-ck_routes-{nonce}"),
+                      "created_at": created_at, "checkout_id": "ck_routes",
+                      "amount_cents": cents, "provider_ref": format!("cash-refund-{nonce}"),
+                      "method": "cash"})
+    .to_string();
+    let sig = crate::payments::webhook_signature("whsec_cash", body.as_bytes());
+    Request {
+        headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+        ..post("/v1/webhook/provider", &body)
+    }
+}
+
+/// MONEY2-12 (the old code: no azctl command booked a cash refund, so the sale stayed in the sales
+/// journal and the VAT return and the checkout stayed approved): the event the new command posts is
+/// taken by the token server's provider webhook for a cash checkout. A part leaves the checkout paid
+/// (a goodwill refund), the refunds that reach what was paid reverse it (it issues no more months),
+/// each is a `refund` payment event and a reversal in the journal, a repeat of one event id books
+/// nothing, and the total cannot pass what was paid.
+#[test]
+fn x_delta_money2_12_a_cash_refund_event_books_the_refund_and_the_reversal() {
+    let (svc, db) = approved_at_t0("cash");
+    let refunds = "from payment_events where checkout_id = 'ck_routes' and kind = 'refund'";
+    let r = ready(svc.handle(cash_refund_event(599, "n1", T0 + 60), T0 + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(db.count(refunds), 1, "the part is booked");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "a part leaves it paid"
+    );
+    // the same event again: nothing more
+    let again = ready(svc.handle(cash_refund_event(599, "n1", T0 + 60), T0 + 90));
+    assert_eq!(body_of(&again)["duplicate"], true, "{}", body_of(&again));
+    assert_eq!(db.count(refunds), 1);
+    // the rest: the refunds reach what was paid, the checkout is reversed
+    let r = ready(svc.handle(cash_refund_event(5999 - 599, "n2", T0 + 120), T0 + 120));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(db.count(refunds), 2);
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("reversed"),
+        "the refunds reach what was paid"
+    );
+    // the books: the sale and its two reversals take the money back
+    ready(crate::tax::post(&svc.db, T0 + 180)).expect("posted");
+    assert_eq!(
+        db.column("select kind from tax_journal order by seq"),
+        [
+            Some("sale".to_string()),
+            Some("reversal".to_string()),
+            Some("reversal".to_string())
+        ]
+    );
+    assert_eq!(
+        db.column("select sum(gross_cents) from tax_journal")[0].as_deref(),
+        Some("0"),
+        "the sale is back out of the sales journal"
     );
 }
