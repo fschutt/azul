@@ -908,7 +908,7 @@ fn a_poll_runs_none_of_the_periodic_work_and_asks_no_provider() {
     let (svc, sent, seen) = server(
         vec![
             (
-                "where status = 'pending' and provider is not null and provider_session",
+                "where status = 'pending' and provider in",
                 vec![pending.clone()],
             ),
             ("where provider = ? and provider_ref", vec![pending.clone()]),
@@ -1195,7 +1195,7 @@ fn the_hourly_reconcile_finds_a_payment_whose_webhook_was_lost() {
     let (svc, sent, seen) = server(
         vec![
             (
-                "where status = 'pending' and provider is not null and provider_session",
+                "where status = 'pending' and provider in",
                 vec![pending.clone()],
             ),
             ("where provider = ? and provider_ref", vec![pending.clone()]),
@@ -4222,7 +4222,7 @@ fn x_delta_money_apps_2_the_reconcile_reads_back_a_66_character_stripe_session()
     let (svc, sent, seen) = server(
         vec![
             (
-                "where status = 'pending' and provider is not null and provider_session",
+                "where status = 'pending' and provider in",
                 vec![pending.clone()],
             ),
             ("where provider = ? and provider_ref", vec![pending.clone()]),
@@ -6771,4 +6771,146 @@ fn x_delta_money3_9_a_failed_debit_that_cannot_be_read_back_is_kept_and_said() {
         T0 + 60,
     ));
     assert_eq!(said(&db), 0);
+}
+
+// ---- MONEY3-7: the reconcile's batch is not held by checkouts it cannot read --------------------------
+
+/// A pending checkout `id` of `provider` with the session `session`, made `age_days` days before
+/// [`T0`] (the minimum a reconcile reads).
+fn pending_of(
+    db: &crate::sqlite_db::Sqlite,
+    id: &str,
+    provider: &str,
+    session: &str,
+    reference: &str,
+    age_days: i64,
+) {
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, provider_session) values('{id}', '1TB', 'card', 12, 5999, 'DE', 190, 'pending', {}, 'EUR', '{provider}', '{reference}', 'card', 0, '{session}')",
+        T0 - age_days * 86_400
+    ));
+}
+
+/// The Stripe session of `ck_routes` as a read of it answers, paid.
+fn paid_session() -> Value {
+    json!({"id": "cs_a", "object": "checkout.session", "status": "complete",
+           "payment_status": "paid", "client_reference_id": REF, "amount_total": 5999,
+           "currency": "eur", "payment_intent": "pi_w1"})
+}
+
+/// `ck_routes` pending on its session `cs_a`, made a day before [`T0`], with a pool drive.
+fn waiting_paid_checkout(db: &crate::sqlite_db::Sqlite) {
+    checkout_at(db, "stripe", "card", "pending", false);
+    db.exec(&format!(
+        "update checkouts set provider_session = 'cs_a', created_at = {} where id = 'ck_routes'",
+        T0 - 86_400
+    ));
+    pool_slot(db);
+}
+
+/// MONEY3-7 (the old code: the hourly batch was the 20 OLDEST pending checkouts with a session, and a
+/// provider this server holds no settings for (removed, never configured here, a key missing) left
+/// 20 of them for up to 90 days - the retention - that sorted first and were skipped unread each
+/// hour, so the paid checkout of a provider that is configured, the lost webhook the reconcile is
+/// for, was never reached): 20 old pending checkouts of an unknown provider and one paid checkout of a
+/// known one - the next run approves the paid one. The unknown provider's rows take no place in the
+/// batch, and end at their days, said once with how many.
+#[test]
+fn x_delta_money3_7_checkouts_of_a_provider_nobody_reads_do_not_hold_back_a_paid_one() {
+    let (_, db) = sqlite_server();
+    waiting_paid_checkout(&db);
+    for n in 0..20 {
+        pending_of(
+            &db,
+            &format!("ck_gone_{n}"),
+            "gonepay",
+            &format!("cs_g{n}"),
+            &format!("pr_gone{n}"),
+            3,
+        );
+    }
+    let svc = sqlite_server_on(&db, vec![("checkout/sessions/cs_a", 200, paid_session())]);
+    let problems = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "the paid checkout waited behind 20 checkouts of a provider nobody reads"
+    );
+    assert_eq!(
+        db.count("from checkouts where provider = 'gonepay' and status = 'pending'"),
+        20,
+        "within their days they are left as they are"
+    );
+    // past their days they end, said once with how many
+    let later = sqlite_server_on(&db, vec![]);
+    let problems = ready(crate::providers::routes::reconcile(&later, T0 + 6 * 86_400));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p
+                .contains("20 pending checkout(s) of a provider this server has no settings for")),
+        "{problems:?}"
+    );
+    assert_eq!(
+        db.count("from checkouts where provider = 'gonepay' and status = 'expired'"),
+        20
+    );
+}
+
+/// MONEY3-7, the batch of a provider that IS configured: 25 older pending checkouts whose sessions
+/// cannot be read (the provider answers 503 for them) fill the window of the 20 oldest, and the
+/// paid checkout behind them was never read. The cursor of the tick's state walks the list: the first
+/// run reads the first 20 and reaches no further, the next hour reads on from there and approves it.
+#[test]
+fn x_delta_money3_7_the_batch_walks_past_checkouts_it_cannot_read() {
+    let (_, db) = sqlite_server();
+    waiting_paid_checkout(&db);
+    for n in 0..25 {
+        pending_of(
+            &db,
+            &format!("ck_u_{n:02}"),
+            "stripe",
+            &format!("cs_u{n}"),
+            &format!("pr_u{n}"),
+            3,
+        );
+    }
+    let svc = sqlite_server_on(
+        &db,
+        vec![
+            ("checkout/sessions/cs_u", 503, json!({})),
+            ("checkout/sessions/cs_a", 200, paid_session()),
+        ],
+    );
+    let first = ready(crate::providers::routes::reconcile(&svc, T0));
+    assert_eq!(
+        first
+            .iter()
+            .filter(|p| p.starts_with("reconcile: stripe"))
+            .count(),
+        20,
+        "{first:?}"
+    );
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "not reached yet"
+    );
+    let second = ready(crate::providers::routes::reconcile(&svc, T0 + 3600));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "the same 20 oldest were read again and the paid checkout never: {second:?}"
+    );
+    // the list is at its end: the next run starts at the oldest again
+    let third = ready(crate::providers::routes::reconcile(&svc, T0 + 7200));
+    assert_eq!(
+        third
+            .iter()
+            .filter(|p| p.starts_with("reconcile: stripe"))
+            .count(),
+        20,
+        "{third:?}"
+    );
 }

@@ -811,6 +811,9 @@ pub struct State {
     /// When pending provider checkouts were last read back from their providers
     /// ([`providers::routes::reconcile`]).
     pub last_reconcile: i64,
+    /// Where the next reconcile's batch of pending checkouts starts: after this `(created_at, id)`
+    /// (the last one the run before read), none from the oldest ([`providers::routes::reconcile`]).
+    pub reconcile_after: Option<(i64, String)>,
     /// A development server's webhook fault (`POST /v1/dev/fail-next-webhook-apply`).
     pub webhook_fault: WebhookFault,
     /// A development server's last provider events and what became of each (`GET

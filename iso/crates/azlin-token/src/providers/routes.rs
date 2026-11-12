@@ -2247,16 +2247,70 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         problems.push(format!("reconcile: {e}"));
         return problems;
     }
-    let sql = "select * from checkouts where status = 'pending' and provider is not null and provider_session is not null order by created_at limit ?";
+    // The checkouts of a provider this server holds no settings for cannot be read back, ever: they
+    // take no place in the batch below (20 of them, the oldest, held back every other provider's
+    // reads until the retention took the rows: MONEY3-7) and end at their days, said once with how
+    // many. Their payments, if any, arrive on that provider's webhook, which this server has no
+    // adapter for either.
+    let ids: Vec<&str> = svc
+        .providers
+        .list
+        .iter()
+        .map(|p| p.keys.id.as_str())
+        .collect();
+    let marks = vec!["?"; ids.len()].join(", ");
+    let mut gone = ids
+        .iter()
+        .map(|id| azlin_proto::hrana::Value::from(*id))
+        .collect::<Vec<_>>();
+    gone.push(azlin_proto::hrana::Value::from(old));
+    let expire_gone = format!("update checkouts set status = 'expired' where status = 'pending' and provider is not null and provider_session is not null and provider not in ({marks}) and created_at < ?");
+    match svc.db.execute(&expire_gone, gone).await {
+        Ok(0) => {}
+        Ok(n) => problems.push(format!(
+            "reconcile: {n} pending checkout(s) of a provider this server has no settings for were expired at their days: nothing can read them back"
+        )),
+        Err(e) => {
+            problems.push(format!("reconcile: {e}"));
+            return problems;
+        }
+    }
+    // The batch: the checkouts of the providers it can read, in the order of (created_at, id) AFTER
+    // the cursor the last run left (MONEY3-7). The oldest 20 every time made a window that checkouts
+    // it could not read, or that stay unpaid within their days, held for good; the cursor walks the
+    // list, and a run that reaches its end starts again at the oldest.
+    let (after_at, after_id) = {
+        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.reconcile_after.clone().unwrap_or((-1, String::new()))
+    };
+    let sql = format!("select * from checkouts where status = 'pending' and provider in ({marks}) and provider_session is not null and (created_at > ? or (created_at = ? and id > ?)) order by created_at, id limit ?");
+    let mut a = ids
+        .iter()
+        .map(|id| azlin_proto::hrana::Value::from(*id))
+        .collect::<Vec<_>>();
+    a.push(azlin_proto::hrana::Value::from(after_at));
+    a.push(azlin_proto::hrana::Value::from(after_at));
+    a.push(azlin_proto::hrana::Value::from(after_id));
+    a.push(azlin_proto::hrana::Value::from(RECONCILE_BATCH));
     // a database without the provider columns is behind the code: a problem for the tick's
     // events, not a reconcile that found nothing to read back (REVIEW28 X-AR3-N6)
-    let rows = match svc.db.query(sql, args![RECONCILE_BATCH]).await {
+    let rows = match svc.db.query(&sql, a).await {
         Ok(r) => r,
         Err(e) => {
             problems.push(format!("reconcile: {e}"));
             return problems;
         }
     };
+    {
+        let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.reconcile_after = (rows.len() as i64 >= RECONCILE_BATCH)
+            .then(|| {
+                rows.iter()
+                    .last()
+                    .map(|r| (r.i64("created_at"), r.str("id")))
+            })
+            .flatten();
+    }
     let Some(http) = svc.provider_http.as_deref() else {
         return problems;
     };
