@@ -755,15 +755,30 @@ impl StateMachine {
         let dir = db_path.parent().map(Path::to_path_buf).unwrap_or_default();
         std::fs::create_dir_all(&dir)?;
         let marker = dir.join(RECOVER_FILE);
-        let marked = marker.exists();
-        let problems = if db_path.exists() {
+        // a file whose stat fails is not "not there": the start refuses rather than skip a recovery the
+        // operator asked for, open a meta.db unchecked, or replace one it could not look at
+        // (X-DELTA-INTEGRITY3-12: `exists()` read every failed stat as absent)
+        let look = |p: &Path| {
+            crate::util::present::present(p).map_err(|e| {
+                std::io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{}: whether it is there is not known: {e}; meta.db is neither kept nor replaced on a guess",
+                        p.display()
+                    ),
+                )
+            })
+        };
+        let marked = look(&marker)?;
+        let db_there = look(db_path)?;
+        let problems = if db_there {
             quick_check_file(db_path)
         } else {
             Vec::new()
         };
         // the log no longer holds the entries up to its purge point: a meta.db that has not
         // applied them (missing, new, or older) can only come back from a snapshot
-        let applied = if db_path.exists() && problems.is_empty() {
+        let applied = if db_there && problems.is_empty() {
             applied_index(db_path)
         } else {
             None
@@ -814,15 +829,22 @@ impl StateMachine {
         }
         // put the broken file and its WAL aside: never replayed onto the restored file
         crate::s3d::status::start_step("recovering meta.db: putting the snapshot in place");
-        let kept_aside = if db_path.exists() {
+        let kept_aside = if db_there {
             let aside = dir.join(format!("meta.db.broken-{}", crate::util::now()));
-            rename_synced(db_path, &aside)?;
+            // which of the WAL and the shared memory are there is known BEFORE anything moves: a stale
+            // WAL left beside the restored file would be replayed onto it, so a sidecar that cannot
+            // be looked at stops the recovery with meta.db where it is, never after it was moved
+            let mut sidecars = Vec::new();
             for suffix in ["-wal", "-shm"] {
                 let from = PathBuf::from(format!("{}{suffix}", db_path.display()));
-                if from.exists() {
+                if look(&from)? {
                     let to = PathBuf::from(format!("{}{suffix}", aside.display()));
-                    rename_synced(&from, &to)?;
+                    sidecars.push((from, to));
                 }
+            }
+            rename_synced(db_path, &aside)?;
+            for (from, to) in sidecars {
+                rename_synced(&from, &to)?;
             }
             Some(aside)
         } else {
@@ -1872,6 +1894,56 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(sm.lock().object("b", "k1", false).unwrap().is_none());
+    }
+
+    /// X-DELTA-INTEGRITY3-12: a file of the recovery whose stat fails is not "not there". `exists()` read
+    /// every failed stat as absent: a recovery the operator marked was skipped, a meta.db that could not
+    /// be looked at was opened unchecked, and a stale WAL that could not be looked at was left beside the
+    /// restored file (SQLite replays a WAL onto the database next to it), after meta.db had already been
+    /// moved aside. Now each of the three stops the open with an error that says what could not be looked at
+    /// and NOTHING moved: meta.db where it was, its WAL beside it, no `.broken-` file. RED by `exists()`: the
+    /// planted failure is never made, the open succeeds and meta.db is put aside.
+    #[tokio::test]
+    async fn x_delta_integrity3_12_a_meta_db_whose_files_cannot_be_looked_at_is_not_opened_unchecked_replaced_or_half_moved(
+    ) {
+        use crate::util::present::fault;
+        for which in ["the recovery mark", "meta.db", "its WAL"] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("meta/meta.db");
+            let snaps = dir.path().join("meta/snapshots");
+            {
+                let mut sm = open(dir.path());
+                sm.apply(vec![entry(1, "k1")]).await.unwrap();
+            }
+            // a damaged meta.db with a WAL beside it: the recovery that puts both aside
+            corrupt(&db);
+            let wal = std::path::PathBuf::from(format!("{}-wal", db.display()));
+            std::fs::write(&wal, b"a stale wal").unwrap();
+            let path = match which {
+                "the recovery mark" => dir.path().join("meta").join(RECOVER_FILE),
+                "meta.db" => db.clone(),
+                _ => wal.clone(),
+            };
+            let planted = fault::plant(&path);
+            let err = StateMachine::open_checked(&db, &snaps, None, None)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("{which}: the open went on past a file it could not look at")
+                });
+            assert!(err.to_string().contains("not known"), "{which}: {err}");
+            assert_eq!(planted.fired(), 1, "{which}");
+            drop(planted);
+            assert!(db.exists(), "{which}: meta.db was moved");
+            let aside = std::fs::read_dir(dir.path().join("meta"))
+                .unwrap()
+                .flatten()
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("meta.db.broken-")
+                });
+            assert!(!aside, "{which}: a recovery was half made");
+        }
     }
 
     #[tokio::test]

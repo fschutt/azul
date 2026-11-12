@@ -53,7 +53,7 @@ fn the_metadata_group_lives_on_the_ssd_with_its_log_mirrored_on_the_first_data_d
         dir: Some("/data/azlin-meta".into()),
         mirror: None,
     };
-    let p = meta_paths(&meta, &[PathBuf::from("/data/azlin-data0")]);
+    let p = meta_paths(&meta, &[PathBuf::from("/data/azlin-data0")]).unwrap();
     assert_eq!(p.dir, Path::new("/data/azlin-meta/meta"));
     assert_eq!(
         p.mirror.as_deref(),
@@ -68,7 +68,7 @@ fn the_metadata_group_lives_on_the_ssd_with_its_log_mirrored_on_the_first_data_d
 
 #[test]
 fn without_an_ssd_the_metadata_goes_on_the_first_data_disk_mirrored_on_the_second() {
-    let p = meta_paths(&MetaToml::default(), &[PathBuf::from("/data/azlin-data0")]);
+    let p = meta_paths(&MetaToml::default(), &[PathBuf::from("/data/azlin-data0")]).unwrap();
     assert_eq!(p.dir, Path::new("/data/azlin-data0/meta"));
     assert_eq!(p.mirror, None, "one disk: nowhere to mirror");
     assert_eq!(p.indexes, None);
@@ -76,7 +76,7 @@ fn without_an_ssd_the_metadata_goes_on_the_first_data_disk_mirrored_on_the_secon
         PathBuf::from("/data/azlin-data0"),
         PathBuf::from("/data/azlin-data1"),
     ];
-    let p = meta_paths(&MetaToml::default(), &two);
+    let p = meta_paths(&MetaToml::default(), &two).unwrap();
     assert_eq!(p.dir, Path::new("/data/azlin-data0/meta"));
     assert_eq!(
         p.mirror.as_deref(),
@@ -97,15 +97,15 @@ fn the_metadata_stays_on_the_disks_that_hold_it_whichever_mounted_first() {
     }
     std::fs::create_dir_all(disk(2)).unwrap();
     let all = [disk(0), disk(1), disk(2)];
-    let p = meta_paths(&MetaToml::default(), &all);
+    let p = meta_paths(&MetaToml::default(), &all).unwrap();
     assert_eq!(p.dir, disk(0).join("meta"));
     assert_eq!(p.mirror, Some(disk(1).join("meta-mirror")));
     // data0 did not mount: the mirror on data1 is opened, the log is rebuilt next to it
-    let p = meta_paths(&MetaToml::default(), &[disk(1), disk(2)]);
+    let p = meta_paths(&MetaToml::default(), &[disk(1), disk(2)]).unwrap();
     assert_eq!(p.mirror, Some(disk(1).join("meta-mirror")));
     assert_eq!(p.dir, disk(2).join("meta"));
     // data1 did not mount: data0's log, a new mirror on data2 (rebuilt from it)
-    let p = meta_paths(&MetaToml::default(), &[disk(0), disk(2)]);
+    let p = meta_paths(&MetaToml::default(), &[disk(0), disk(2)]).unwrap();
     assert_eq!(p.dir, disk(0).join("meta"));
     assert_eq!(p.mirror, Some(disk(2).join("meta-mirror")));
     // with an SSD, its mirror stays on the data disk that holds it
@@ -113,8 +113,56 @@ fn the_metadata_stays_on_the_disks_that_hold_it_whichever_mounted_first() {
         dir: Some("/data/azlin-meta".into()),
         mirror: None,
     };
-    let p = meta_paths(&ssd, &[disk(0), disk(1)]);
+    let p = meta_paths(&ssd, &[disk(0), disk(1)]).unwrap();
     assert_eq!(p.mirror, Some(disk(1).join("meta-mirror")));
+}
+
+/// X-DELTA-INTEGRITY3-12: a disk whose group files cannot be looked at (the stat of `meta/raft.db` fails)
+/// is no disk without them. `exists()` read the failure as "none here": without an SSD the group was put
+/// on the first data disk that is not the mirror - an empty disk - and the node started an empty group
+/// there (R01, the case the function's own doc forbids; the commit of e2a5e6ea3 swept `placed.rs` for
+/// `.exists()` and called the other uses tests). Now the start gets an error naming the disk, and with the
+/// disks readable the group stays where it is. With an SSD the mirror's root moves the same way. RED by
+/// `exists()` for `present()` in `first_holding` (the mutant): the planted failure is never made and the
+/// group is put on data0.
+#[test]
+fn x_delta_integrity3_12_a_disk_whose_group_files_cannot_be_looked_at_is_not_a_disk_without_them() {
+    use crate::util::present::fault;
+    let dir = tempfile::tempdir().unwrap();
+    let disk = |i: u32| dir.path().join(format!("azlin-data{i}"));
+    std::fs::create_dir_all(disk(0)).unwrap();
+    std::fs::create_dir_all(disk(1).join("meta")).unwrap();
+    std::fs::write(disk(1).join("meta").join("raft.db"), b"log").unwrap();
+    std::fs::create_dir_all(disk(1).join("meta-mirror")).unwrap();
+    std::fs::write(disk(1).join("meta-mirror").join("raft.db"), b"log").unwrap();
+    let all = [disk(0), disk(1)];
+    // the control: both disks look fine, the group stays on the disk that holds it
+    let ok = meta_paths(&MetaToml::default(), &all).unwrap();
+    assert_eq!(ok.dir, disk(1).join("meta"));
+    // data1's log cannot be looked at: no group is put on the empty data0
+    let planted = fault::plant(&disk(1).join("meta").join("raft.db"));
+    let err = meta_paths(&MetaToml::default(), &all)
+        .expect_err("the group was put on the next disk for a disk that could not be looked at");
+    assert!(err.to_string().contains("azlin-data1"), "{err}");
+    assert!(err.to_string().contains("not known"), "{err}");
+    assert_eq!(planted.fired(), 1);
+    drop(planted);
+    // with an SSD, the mirror's root: data1's mirror log cannot be looked at
+    let ssd = MetaToml {
+        dir: Some("/data/azlin-meta".into()),
+        mirror: None,
+    };
+    let planted = fault::plant(&disk(1).join("meta-mirror").join("raft.db"));
+    assert!(
+        meta_paths(&ssd, &all).is_err(),
+        "the mirror moved to the first disk"
+    );
+    assert_eq!(planted.fired(), 1);
+    drop(planted);
+    assert_eq!(
+        meta_paths(&ssd, &all).unwrap().mirror,
+        Some(disk(1).join("meta-mirror"))
+    );
 }
 
 #[test]
@@ -123,7 +171,7 @@ fn a_mirror_named_in_node_toml_wins() {
         dir: Some("/data/azlin-meta".into()),
         mirror: Some("/data/azlin-data5".into()),
     };
-    let p = meta_paths(&meta, &[PathBuf::from("/data/azlin-data0")]);
+    let p = meta_paths(&meta, &[PathBuf::from("/data/azlin-data0")]).unwrap();
     assert_eq!(
         p.mirror.as_deref(),
         Some(Path::new("/data/azlin-data5/meta-mirror"))

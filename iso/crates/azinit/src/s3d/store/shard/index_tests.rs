@@ -224,6 +224,35 @@ fn volumes_are_listed_with_their_ends_and_a_sealed_one_says_so() {
     assert_eq!(rows, vec![(1, 4096, true), (2, 0, false)]);
 }
 
+/// X-DELTA-INTEGRITY3-12: an index file whose stat fails is not "no index yet". `exists()` read the failure
+/// as absent, and the open made a NEW index over the good one (the recovery scan then cleared and rebuilt it
+/// from the volumes: a day on a big disk, the voids lost). Now the open is an error that says so, the disk
+/// stays out and the next open - the stat works again - finds the index and its rows as they were. RED by
+/// `exists()`: the planted failure is never made and the open succeeds.
+#[test]
+fn x_delta_integrity3_12_an_index_that_cannot_be_looked_at_is_not_a_new_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("index.db");
+    let (mut ix, _) = Index::open(&path, cfg()).unwrap();
+    let h = header(1, 0, 3, b"abc");
+    ix.apply(&[Change::Volume(1), needle(1, 0, h, true)])
+        .unwrap();
+    drop(ix);
+    let planted = crate::util::present::fault::plant(&path);
+    let err = Index::open(&path, cfg())
+        .err()
+        .expect("an index that cannot be looked at was opened as a new one");
+    assert!(err.to_string().contains("not known"), "{err}");
+    assert_eq!(planted.fired(), 1);
+    drop(planted);
+    let (ix, rebuild) = Index::open(&path, cfg()).unwrap();
+    assert!(!rebuild, "the index was thrown away");
+    assert!(
+        ix.live(&key(1, 0, 3)).unwrap().is_some(),
+        "its rows are as they were"
+    );
+}
+
 #[test]
 fn a_corrupt_index_file_is_moved_aside_and_rebuilt() {
     let dir = tempfile::tempdir().unwrap();

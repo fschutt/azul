@@ -80,42 +80,73 @@ pub struct MetaPaths {
 /// disk with the mirror on another. Files a disk already holds (`meta/raft.db`,
 /// `meta-mirror/raft.db`) stay where they are, whichever disk mounted first: a boot without the
 /// disk that held `meta/` opens the mirror (the log comes back from it), never an empty group on
-/// the next disk (R01).
-pub fn meta_paths(meta: &MetaToml, data: &[PathBuf]) -> MetaPaths {
-    let holds = |d: &Path, sub: &str| d.join(sub).join("raft.db").exists();
+/// the next disk (R01). A disk that cannot be looked at (its stat fails: EIO, EACCES) is not a disk
+/// that holds no group files: that is an error, and the start does not go on to put the group on
+/// the next disk (X-DELTA-INTEGRITY3-12; `Path::exists` read every failed stat as "none here").
+pub fn meta_paths(meta: &MetaToml, data: &[PathBuf]) -> std::io::Result<MetaPaths> {
     let first = data.first().cloned().unwrap_or_default();
     let named_mirror = meta.mirror.as_deref().map(PathBuf::from);
     match meta.dir.as_deref().filter(|d| !d.trim().is_empty()) {
         Some(ssd) => {
             let ssd = Path::new(ssd);
-            let mirror_root = named_mirror
-                .or_else(|| data.iter().find(|d| holds(d, "meta-mirror")).cloned())
-                .unwrap_or(first);
-            MetaPaths {
+            let mirror_root = match named_mirror {
+                Some(m) => m,
+                None => first_holding(data, "meta-mirror", None)?
+                    .cloned()
+                    .unwrap_or(first),
+            };
+            Ok(MetaPaths {
                 dir: ssd.join("meta"),
                 mirror: Some(mirror_root.join("meta-mirror")),
                 indexes: Some(ssd.join("index")),
-            }
+            })
         }
         None => {
-            let held = data.iter().find(|d| holds(d, "meta"));
-            let mirror = named_mirror.or_else(|| {
-                data.iter()
-                    .find(|d| Some(*d) != held && holds(d, "meta-mirror"))
-                    .cloned()
-            });
+            let held = first_holding(data, "meta", None)?;
+            let mirror = match named_mirror {
+                Some(m) => Some(m),
+                None => first_holding(data, "meta-mirror", held)?.cloned(),
+            };
             let primary = held
                 .cloned()
                 .or_else(|| data.iter().find(|d| Some(*d) != mirror.as_ref()).cloned())
                 .unwrap_or(first);
             let mirror = mirror.or_else(|| data.iter().find(|d| **d != primary).cloned());
-            MetaPaths {
+            Ok(MetaPaths {
                 dir: primary.join("meta"),
                 mirror: mirror.map(|m| m.join("meta-mirror")),
                 indexes: None,
-            }
+            })
         }
     }
+}
+
+/// The first of `data` (but `skip`) that holds `<sub>/raft.db`; none when every one was looked at and
+/// none does; an error when a disk cannot be looked at ([`crate::util::present::present`]).
+fn first_holding<'a>(
+    data: &'a [PathBuf],
+    sub: &str,
+    skip: Option<&PathBuf>,
+) -> std::io::Result<Option<&'a PathBuf>> {
+    for d in data {
+        if Some(d) == skip {
+            continue;
+        }
+        let log = d.join(sub).join("raft.db");
+        let here = crate::util::present::present(&log).map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!(
+                    "{}: whether this disk holds the metadata group's files is not known: {e}",
+                    log.display()
+                ),
+            )
+        })?;
+        if here {
+            return Ok(Some(d));
+        }
+    }
+    Ok(None)
 }
 
 /// The metadata group's voters as the map names them, at their servers' cluster addresses; when

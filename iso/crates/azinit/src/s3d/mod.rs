@@ -1902,7 +1902,9 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         owner::check_meta(std::path::Path::new(ssd), cfg.node_id)
             .map_err(Fault::environment_err)?;
     }
-    let meta_paths = placed::meta_paths(&meta_cfg, &dirs);
+    // a disk whose metadata files cannot be looked at is the environment's: the group is not put on the next disk
+    let meta_paths = placed::meta_paths(&meta_cfg, &dirs)
+        .map_err(|e| Fault::environment(format!("the metadata group's files: {e}")))?;
     let home = state::StateHome::at(state_home(&meta_paths, &dirs)?);
     let newcomer = settle_disks(&home, &meta_paths, &dirs)?;
     // The admin port answers from here on (REVIEW28 B7-2): 503 with the step the start is at, on
@@ -2495,8 +2497,22 @@ fn settle_disks(
         log::warn!(target: "azlin::meta", "{} staging file(s) a crash left removed: {gone:?}", gone.len());
     }
     let mirror_log = meta.mirror.as_ref().map(|m| m.join("raft.db"));
-    let fresh_log =
-        !meta.dir.join("raft.db").exists() && !mirror_log.as_ref().is_some_and(|m| m.exists());
+    // whether the Raft log is there decides a newcomer's audit mark: a log whose stat fails is not "no log
+    // yet" - the start is refused (the disk's, not the release's) rather than the mark written on a guess
+    // (X-DELTA-INTEGRITY3-12)
+    let log_there = |p: &std::path::Path| {
+        crate::util::present::present(p).map_err(|e| {
+            Fault::environment(format!(
+                "{}: whether the Raft log is there is not known: {e}",
+                p.display()
+            ))
+        })
+    };
+    let fresh_log = !log_there(&meta.dir.join("raft.db"))?
+        && !match &mirror_log {
+            Some(m) => log_there(m)?,
+            None => false,
+        };
     // K4-1: kept in the state home before the log exists, so a restart in the middle of the
     // newcomer's first slot audit is still a newcomer's
     let audit_path = home.file(state::StateFile::Audit);
@@ -2685,8 +2701,12 @@ fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
 /// new one: its log is missing, not new (R01). Once the node is in a group, its disks say so.
 async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
     let mut said: Option<raft::Bootstrap> = None;
-    let earlier = raft::earlier_group(&data_dirs, node.node_id);
+    let mut earlier = raft::earlier_group(&data_dirs, node.node_id);
     loop {
+        // a disk that could not be looked at is looked at again: the answer waits for the disk, never for a guess
+        if matches!(earlier, raft::Earlier::Unknown(_)) {
+            earlier = raft::earlier_group(&data_dirs, node.node_id);
+        }
         match node.raft.is_initialized().await {
             Ok(true) => {
                 raft::mark_group(&data_dirs, node.node_id);
@@ -2722,7 +2742,7 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
         let decision = if members.is_empty() {
             raft::Bootstrap::Wait
         } else {
-            raft::bootstrap_decision(members.len(), me_in, &answers, earlier.is_some())
+            raft::bootstrap_decision(members.len(), me_in, &answers, earlier.refuses())
         };
         match decision {
             raft::Bootstrap::Initialize => match node.raft.initialize(members.clone()).await {
@@ -2749,14 +2769,23 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
                 "node {} has no Raft log and the block runs: waiting for its leader to add this node",
                 node.node_id
             ),
-            raft::Bootstrap::Refuse if said != Some(decision) => crate::event!(
-                log::Level::Error,
-                "meta_corrupt",
-                "node {} has no Raft log at {}, but it was in a metadata group ({}): its log is missing, not new, so it forms no new group and takes no writes. Mount the disk that holds meta/ or meta-mirror/ again, or restore meta from the off-site copy",
-                node.node_id,
-                node.meta_paths.dir.display(),
-                earlier.as_deref().unwrap_or_default()
-            ),
+            raft::Bootstrap::Refuse if said != Some(decision) => match &earlier {
+                raft::Earlier::Unknown(why) => crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "node {} has no Raft log at {}, and a data disk cannot be looked at ({why}): whether this node was in a metadata group is not known, so it forms no new group and takes no writes until the disk answers (it asks again every 2 s)",
+                    node.node_id,
+                    node.meta_paths.dir.display()
+                ),
+                other => crate::event!(
+                    log::Level::Error,
+                    "meta_corrupt",
+                    "node {} has no Raft log at {}, but it was in a metadata group ({}): its log is missing, not new, so it forms no new group and takes no writes. Mount the disk that holds meta/ or meta-mirror/ again, or restore meta from the off-site copy",
+                    node.node_id,
+                    node.meta_paths.dir.display(),
+                    other.why()
+                ),
+            },
             raft::Bootstrap::Wait if said != Some(decision) => crate::event!(
                 log::Level::Warn,
                 "bootstrap",
@@ -5033,6 +5062,37 @@ mod tests {
         assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
         assert_eq!(purge_point(Read::Found(7)).unwrap(), Some(7));
         assert_eq!(purge_point(Read::Absent).unwrap(), None);
+    }
+
+    /// X-DELTA-INTEGRITY3-12: a Raft log whose stat fails is not "no log yet". `fresh_log` read the failure
+    /// as absent and the start wrote the newcomer's audit mark (the node audits its slot before serving, for a
+    /// log it may well have). Now the start is refused as the environment's fault, naming the file, and no
+    /// mark is written. RED by `exists()`: the planted failure is never made and the mark is written.
+    #[test]
+    fn x_delta_integrity3_12_a_raft_log_that_cannot_be_looked_at_is_not_a_fresh_log() {
+        use crate::contract::exit::{code_of, EX_TEMPFAIL};
+        let meta = tempfile::tempdir().unwrap();
+        let disk = tempfile::tempdir().unwrap();
+        let paths = placed::MetaPaths {
+            dir: meta.path().join("meta"),
+            mirror: None,
+            indexes: None,
+        };
+        std::fs::create_dir_all(&paths.dir).unwrap();
+        let home = state::StateHome::at(meta.path());
+        let planted = crate::util::present::fault::plant(&paths.dir.join("raft.db"));
+        let err = settle_disks(&home, &paths, &[disk.path().to_path_buf()])
+            .expect_err("a log that cannot be looked at was taken for none");
+        assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
+        assert!(format!("{err:#}").contains("raft.db"), "{err:#}");
+        assert_eq!(planted.fired(), 1);
+        assert!(
+            !meta.path().join(repair::AUDIT_FILE).exists(),
+            "the newcomer's mark was written on a guess"
+        );
+        // the control: no log and the stat works - a newcomer, as ever
+        drop(planted);
+        assert!(settle_disks(&home, &paths, &[disk.path().to_path_buf()]).unwrap());
     }
 
     /// X-DELTA-NODE-INIT-14: no data directory is the disks not being there - init starts s3d with no

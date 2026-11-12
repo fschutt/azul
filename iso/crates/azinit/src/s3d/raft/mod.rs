@@ -451,41 +451,95 @@ pub fn mark_owner(text: &str) -> Option<u64> {
         .ok()
 }
 
+/// What the data disks say of node `me` having been in a metadata group before ([`earlier_group`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Earlier {
+    /// Every data disk was looked at and none says the node was in a group.
+    Never,
+    /// A disk says it was (what it carries).
+    Was(String),
+    /// A disk could not be looked at (its stat failed: EIO, EACCES) and none says it was: whether the
+    /// node was in a group is NOT known, and an unknown is no "never" - an empty log on a node that was
+    /// in a group is a missing log, and a new group beside it would take writes that vanish when the old
+    /// log comes back (X-DELTA-INTEGRITY3-12).
+    Unknown(String),
+}
+
+impl Earlier {
+    /// The node forms no new group: it was in one, or may have been.
+    pub fn refuses(&self) -> bool {
+        !matches!(self, Earlier::Never)
+    }
+
+    /// What it was that made the node refuse, in words (an empty string for [`Earlier::Never`]).
+    pub fn why(&self) -> &str {
+        match self {
+            Earlier::Never => "",
+            Earlier::Was(w) | Earlier::Unknown(w) => w,
+        }
+    }
+}
+
 /// What says node `me` was in a metadata group before, when its Raft log is empty: a data disk
-/// with its group mark, or one with shard volumes (only a running group writes shards). None for
-/// a node that never was. A disk whose mark names another node was moved here from it: that
+/// with its group mark, or one with shard volumes (only a running group writes shards). `Never`
+/// for a node that never was. A disk whose mark names another node was moved here from it: that
 /// node's group and shards say nothing about this one (DURABLE27 round 2: such a disk refused a
-/// new group for good).
-pub fn earlier_group(data_dirs: &[std::path::PathBuf], me: u64) -> Option<String> {
+/// new group for good). A disk that cannot be looked at is [`Earlier::Unknown`] unless another disk says
+/// the node was in a group: a failed stat is not "no mark here" ([`crate::util::present::present`]).
+pub fn earlier_group(data_dirs: &[std::path::PathBuf], me: u64) -> Earlier {
+    let mut unknown: Option<String> = None;
     for d in data_dirs {
         let mark = d.join(GROUP_MARK);
-        if mark.exists() {
-            let owner = crate::util::safe_fs::read_regular_string(&mark, 4096)
-                .ok()
-                .and_then(|t| mark_owner(&t));
-            match owner {
-                Some(n) if n != me => {
-                    log::warn!(target: "azlin::bootstrap", "{} carries the group mark of node {n}, not of this node {me}: a disk moved here; it says nothing about this node's group", d.display());
-                    continue;
+        match crate::util::present::present(&mark) {
+            Ok(true) => {
+                let owner = crate::util::safe_fs::read_regular_string(&mark, 4096)
+                    .ok()
+                    .and_then(|t| mark_owner(&t));
+                match owner {
+                    Some(n) if n != me => {
+                        log::warn!(target: "azlin::bootstrap", "{} carries the group mark of node {n}, not of this node {me}: a disk moved here; it says nothing about this node's group", d.display());
+                        continue;
+                    }
+                    _ => return Earlier::Was(format!("{} carries {GROUP_MARK}", d.display())),
                 }
-                _ => return Some(format!("{} carries {GROUP_MARK}", d.display())),
+            }
+            Ok(false) => {}
+            Err(e) => {
+                unknown.get_or_insert(format!("{}: {e}", mark.display()));
+                continue;
             }
         }
         let shards = d.join(crate::s3d::store::shard::volume::SHARD_DIR);
-        if crate::s3d::store::shard::volume::volume_numbers(&shards).is_ok_and(|v| !v.is_empty()) {
-            return Some(format!("{} holds shard volumes", shards.display()));
+        match crate::s3d::store::shard::volume::volume_numbers(&shards) {
+            Ok(v) if !v.is_empty() => {
+                return Earlier::Was(format!("{} holds shard volumes", shards.display()))
+            }
+            Ok(_) => {}
+            Err(e) => {
+                unknown.get_or_insert(format!("{}: {e}", shards.display()));
+            }
         }
     }
-    None
+    match unknown {
+        Some(why) => Earlier::Unknown(why),
+        None => Earlier::Never,
+    }
 }
 
 /// Marks every data disk as one of a node in a metadata group ([`GROUP_MARK`]). A disk that
-/// cannot take the mark is logged; the others still carry it.
+/// cannot take the mark is logged; the others still carry it. A disk whose mark cannot be looked
+/// at is not written over: it may carry one (another node's, or this one's), and a failed stat is
+/// not "none yet" (X-DELTA-INTEGRITY3-12).
 pub fn mark_group(data_dirs: &[std::path::PathBuf], node: u64) {
     for d in data_dirs {
         let p = d.join(GROUP_MARK);
-        if p.exists() {
-            continue;
+        match crate::util::present::present(&p) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                log::warn!(target: "azlin::bootstrap", "{}: not marked, it cannot be looked at: {e}", p.display());
+                continue;
+            }
         }
         let body = serde_json::json!({ "node": node, "since": crate::util::now() }).to_string();
         if let Err(e) = crate::util::durable::DurableFile::new(&p).replace(body.as_bytes()) {
@@ -553,7 +607,8 @@ impl PeerRaft {
 /// the membership change), so a majority of pristine answers is not enough: two newcomers would
 /// form a second history with the founder as a voter.
 ///
-/// `earlier` is [`earlier_group`]: a node that was in a group never forms a new one.
+/// `earlier` is [`Earlier::refuses`] of [`earlier_group`]: a node that was in a group, or may have
+/// been, never forms a new one.
 pub fn bootstrap_decision(
     members: usize,
     me_in_members: bool,
@@ -2092,11 +2147,11 @@ mod tests {
         for d in &disks {
             std::fs::create_dir_all(d).unwrap();
         }
-        assert_eq!(earlier_group(&disks, 1), None, "a new node");
+        assert_eq!(earlier_group(&disks, 1), Earlier::Never, "a new node");
         mark_group(&disks, 1);
         // data0 (with the log) is gone: the others still say it
         let rest = disks.get(1..).unwrap().to_vec();
-        assert!(earlier_group(&rest, 1).is_some());
+        assert!(earlier_group(&rest, 1).refuses());
         // a disk with shard volumes from before the marks says it too
         let old = dir.path().join("old");
         let shards = old.join(crate::s3d::store::shard::volume::SHARD_DIR);
@@ -2106,7 +2161,7 @@ mod tests {
             b"x",
         )
         .unwrap();
-        assert!(earlier_group(&[old], 1).unwrap().contains("shard volumes"));
+        assert!(earlier_group(&[old], 1).why().contains("shard volumes"));
     }
 
     /// DURABLE27 round 2 (a K4 pattern): the group mark named no node, so a data disk moved from
@@ -2119,10 +2174,10 @@ mod tests {
         let moved = dir.path().join("azlin-data0");
         std::fs::create_dir_all(&moved).unwrap();
         mark_group(std::slice::from_ref(&moved), 5);
-        assert!(earlier_group(std::slice::from_ref(&moved), 5).is_some());
+        assert!(earlier_group(std::slice::from_ref(&moved), 5).refuses());
         assert_eq!(
             earlier_group(std::slice::from_ref(&moved), 7),
-            None,
+            Earlier::Never,
             "node 5's disk stops node 7"
         );
         std::fs::write(
@@ -2134,12 +2189,92 @@ mod tests {
             mark_owner("node 5 is in a metadata group since 1700000000\n"),
             Some(5)
         );
-        assert_eq!(earlier_group(std::slice::from_ref(&moved), 7), None);
-        assert!(earlier_group(std::slice::from_ref(&moved), 5).is_some());
+        assert_eq!(
+            earlier_group(std::slice::from_ref(&moved), 7),
+            Earlier::Never
+        );
+        assert!(earlier_group(std::slice::from_ref(&moved), 5).refuses());
         std::fs::write(moved.join(GROUP_MARK), "?").unwrap();
         assert!(
-            earlier_group(std::slice::from_ref(&moved), 7).is_some(),
+            earlier_group(std::slice::from_ref(&moved), 7).refuses(),
             "a mark that names no node refuses"
+        );
+    }
+
+    /// X-DELTA-INTEGRITY3-12: a data disk the node cannot look at says nothing about its having been in a
+    /// group. `earlier_group` read a failed stat of the group mark - and a shard directory that did not
+    /// list - as "none here", so a node whose Raft log was lost, with every member pristine and one disk
+    /// failing, formed a NEW group (`Initialize`) over its missing one: the writes of the new group
+    /// vanish when the old log comes back (R01). Now the disks that cannot be looked at make the answer
+    /// `Unknown`, which refuses like `Was`; a disk that says the node was in a group wins over one that
+    /// cannot be looked at; and a node whose disks were all looked at and say nothing is still a new node.
+    /// Entered through `earlier_group` and the decision the bootstrap loop makes of it. RED by `exists()`
+    /// for `present()` (the mutant): a planted stat failure on the mark is `Never` and the group is
+    /// formed.
+    #[test]
+    fn x_delta_integrity3_12_a_disk_that_cannot_be_looked_at_is_not_evidence_that_the_node_was_never_in_a_group(
+    ) {
+        use crate::util::present::fault;
+        let dir = tempfile::tempdir().unwrap();
+        let disk = |i: u32| dir.path().join(format!("azlin-data{i}"));
+        for i in 0..2 {
+            std::fs::create_dir_all(disk(i)).unwrap();
+        }
+        let both = [disk(0), disk(1)];
+        // the control: every disk looked at, none says anything - a new node forms its group
+        let earlier = earlier_group(&both, 1);
+        assert_eq!(earlier, Earlier::Never);
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), pristine()], earlier.refuses()),
+            Bootstrap::Initialize
+        );
+        // data1's group mark cannot be looked at (the stat fails): not "no mark" - the node refuses
+        let planted = fault::plant(&disk(1).join(GROUP_MARK));
+        let earlier = earlier_group(&both, 1);
+        assert!(
+            matches!(&earlier, Earlier::Unknown(why) if why.contains("azlin-data1")),
+            "{earlier:?}"
+        );
+        assert_eq!(planted.fired(), 1);
+        assert_eq!(
+            bootstrap_decision(3, true, &[pristine(), pristine()], earlier.refuses()),
+            Bootstrap::Refuse,
+            "a node with a disk it cannot look at formed a new group"
+        );
+        // a disk that says it WAS in a group is the answer, whatever the other one does
+        std::fs::write(disk(0).join(GROUP_MARK), r#"{"node": 1, "since": 5}"#).unwrap();
+        assert!(matches!(earlier_group(&both, 1), Earlier::Was(_)));
+        // a shard directory that does not list is the same unknown (ENOTDIR: a file where it should be)
+        drop(planted);
+        std::fs::remove_file(disk(0).join(GROUP_MARK)).unwrap();
+        let shards = disk(1).join(crate::s3d::store::shard::volume::SHARD_DIR);
+        std::fs::write(&shards, b"not a directory").unwrap();
+        assert!(matches!(earlier_group(&both, 1), Earlier::Unknown(_)));
+    }
+
+    /// X-DELTA-INTEGRITY3-12: a disk whose group mark cannot be looked at is not written over - the mark
+    /// may be there (this node's, or another's: a disk moved here). `exists()` read the failure as "no mark
+    /// yet" and wrote one. RED by `exists()`: the mark is written.
+    #[test]
+    fn x_delta_integrity3_12_a_disk_whose_mark_cannot_be_looked_at_is_not_marked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (
+            dir.path().join("azlin-data0"),
+            dir.path().join("azlin-data1"),
+        );
+        for d in [&a, &b] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let planted = crate::util::present::fault::plant(&b.join(GROUP_MARK));
+        mark_group(&[a.clone(), b.clone()], 7);
+        assert_eq!(planted.fired(), 1);
+        assert!(
+            a.join(GROUP_MARK).exists(),
+            "the disk that could be looked at is marked"
+        );
+        assert!(
+            !b.join(GROUP_MARK).exists(),
+            "a disk whose mark could not be looked at was written over"
         );
     }
 

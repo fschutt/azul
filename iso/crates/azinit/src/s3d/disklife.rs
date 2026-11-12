@@ -881,11 +881,17 @@ async fn stored_bytes(side: &DiskSide<'_>, d: &DataDisk, map: Option<(u32, DiskS
 /// or the Raft log's mirror, by the node's metadata paths `paths`: they lie on it, or a `meta/`
 /// or `meta-mirror/` directory is there (left by another configuration of the node, it may still
 /// be the only copy).
+///
+/// A directory that cannot be looked at (its stat fails) is not "none": the disk may hold the only copy of
+/// the group's files, and a disk that cannot be counted is never empty and never offered for pulling
+/// (X-DELTA-INTEGRITY3-12: `is_dir()` read the failure as "no `meta/` here").
 fn holds_meta_at(paths: &super::placed::MetaPaths, dir: &Path) -> bool {
     paths.dir.starts_with(dir)
         || paths.mirror.as_ref().is_some_and(|m| m.starts_with(dir))
-        || dir.join("meta").is_dir()
-        || dir.join("meta-mirror").is_dir()
+        // collapse-ok: a stat that fails is read as "holds", the safe side for a disk offered for pulling
+        || ["meta", "meta-mirror"]
+            .iter()
+            .any(|sub| crate::util::present::dir(&dir.join(sub)).unwrap_or(true))
 }
 
 /// The files a burn-in's wipe takes from the disk at `dir`: its shard directory (volumes, index,

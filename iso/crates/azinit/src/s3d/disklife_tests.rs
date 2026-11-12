@@ -571,6 +571,17 @@ fn a_disk_holding_the_metadata_group_is_burned_in_but_never_offered_for_pulling(
     assert!(holds_meta_at(&paths, &data0));
     assert!(holds_meta_at(&paths, &data1));
     assert!(!holds_meta_at(&paths, &data2), "a plain data disk");
+    // X-DELTA-INTEGRITY3-12: a `meta/` that cannot be looked at is not "none" - the disk may hold the only
+    // copy, and a disk that cannot be counted is never empty. `is_dir()` read the failure as absent and the
+    // plain disk was offered for pulling.
+    for sub in ["meta", "meta-mirror"] {
+        let planted = crate::util::present::fault::plant(&data2.join(sub));
+        assert!(
+            holds_meta_at(&paths, &data2),
+            "a {sub}/ that cannot be looked at counted as none"
+        );
+        assert!(planted.fired() >= 1);
+    }
     // a meta/ another configuration left counts too: it may be the only copy
     let elsewhere = crate::s3d::placed::MetaPaths {
         dir: root.path().join("ssd").join("meta"),

@@ -194,7 +194,20 @@ impl Index {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        if path.exists() {
+        // an index that cannot be looked at is neither new nor damaged: the open fails, the disk stays out
+        // and the next open tries again, as for an index that cannot be read right now
+        // ([`Unusable::Now`]). `exists()` read the failure as "no index yet": the open made a new one and
+        // the recovery scan rebuilt it from the volumes over the good one (X-DELTA-INTEGRITY3-12)
+        let there = crate::util::present::present(path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "{}: whether the index is there is not known: {e}",
+                    path.display()
+                ),
+            )
+        })?;
+        if there {
             match Index::open_checked(path, cfg) {
                 Ok(ix) => return Ok((ix, false)),
                 Err(Unusable::Now(e)) => return Err(e),

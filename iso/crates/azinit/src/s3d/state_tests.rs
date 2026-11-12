@@ -148,6 +148,127 @@ fn k4_12_when_the_home_flips_back_the_newer_set_wins() {
     );
 }
 
+/// X-DELTA-INTEGRITY3-12: a file of the newer set that cannot be looked at is not "not held". The settling
+/// removed the home's own file for it (the set is taken whole: what it does not hold, the home no
+/// longer keeps): unsent events, revocations, pins went on a disk's silence. Now every file of the set
+/// is looked at before anything moves or goes; one that cannot be looked at is a problem, and the home keeps
+/// its files, the marker and the counters as they were (the next start tries again). RED by `exists()`/
+/// `is_ok_and` (the old reads): the planted failure is never made and the events file is removed.
+#[test]
+fn x_delta_integrity3_12_a_file_of_the_newer_set_that_cannot_be_looked_at_removes_nothing_of_the_home(
+) {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 100);
+    put(ssd.path(), StateFile::ControlSticky, "old");
+    put(
+        ssd.path(),
+        StateFile::EventsUnsent,
+        "not yet sent on the SSD",
+    );
+    mark(d1.path(), 200);
+    put(d1.path(), StateFile::ControlSticky, "new");
+    let home = StateHome::at(ssd.path());
+    // the newer set's events file cannot be looked at
+    let planted =
+        crate::util::present::fault::plant(&d1.path().join(StateFile::EventsUnsent.name()));
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(300));
+    assert_eq!(planted.fired(), 1);
+    assert_eq!(s.problems.len(), 1, "{:?}", s.problems);
+    assert!(
+        s.problems[0].contains(StateFile::EventsUnsent.name()),
+        "{:?}",
+        s.problems
+    );
+    assert_eq!(s.took_from, None, "a set taken on a guess");
+    assert_eq!(
+        get(ssd.path(), StateFile::EventsUnsent).as_deref(),
+        Some("not yet sent on the SSD"),
+        "the home's file was removed because its source could not be asked"
+    );
+    assert_eq!(
+        get(ssd.path(), StateFile::ControlSticky).as_deref(),
+        Some("old")
+    );
+    assert_eq!(
+        get(d1.path(), StateFile::ControlSticky).as_deref(),
+        Some("new")
+    );
+    assert_eq!(
+        read_marker(ssd.path()).unwrap(),
+        Some(Marker {
+            since: 100,
+            moves: 0
+        }),
+        "the marker moved"
+    );
+    // the next start, the disk answering again, settles as it always did
+    drop(planted);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(300));
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(s.took_from.as_deref(), Some(d1.path()));
+    assert_eq!(get(ssd.path(), StateFile::EventsUnsent), None);
+}
+
+/// X-DELTA-INTEGRITY3-12, the first settling (no marker anywhere: the layout before the state home): a
+/// home file that cannot be looked at is not "lacking" (a copy carried over it may be older), and a
+/// copy on a data disk that cannot be looked at is not "none" (it may be the newest): each is a problem
+/// and the file is carried from no one on a guess. RED by `exists()`/`ok()?`: the home's file is carried
+/// over and the other disk's copy is passed over.
+#[test]
+fn x_delta_integrity3_12_a_home_file_or_a_copy_that_cannot_be_looked_at_is_a_problem_not_a_lack() {
+    // (a) the home's file cannot be looked at: the copy on the data disk is not carried over it
+    let ssd = tempfile::tempdir().unwrap();
+    let d0 = tempfile::tempdir().unwrap();
+    put(d0.path(), StateFile::TlsKey, "-----BEGIN PRIVATE KEY-----");
+    let home = StateHome::at(ssd.path());
+    let planted = crate::util::present::fault::plant(&ssd.path().join(StateFile::TlsKey.name()));
+    let s = settle(&home, &[d0.path().to_path_buf()], UnixSecs::new(1_000));
+    assert_eq!(planted.fired(), 1);
+    assert!(
+        s.problems
+            .iter()
+            .any(|p| p.contains(StateFile::TlsKey.name())),
+        "{:?}",
+        s.problems
+    );
+    assert!(
+        !s.carried.contains(&StateFile::TlsKey),
+        "carried over a file that may be there"
+    );
+    assert_eq!(get(ssd.path(), StateFile::TlsKey), None);
+    assert_eq!(
+        get(d0.path(), StateFile::TlsKey).as_deref(),
+        Some("-----BEGIN PRIVATE KEY-----")
+    );
+    drop(planted);
+    // (b) a copy on the second data disk cannot be looked at: the first disk's older copy is not taken
+    // as the newest
+    let ssd = tempfile::tempdir().unwrap();
+    let (d0, d1) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    put(d0.path(), StateFile::TlsKey, "older");
+    let home = StateHome::at(ssd.path());
+    let planted = crate::util::present::fault::plant(&d1.path().join(StateFile::TlsKey.name()));
+    let s = settle(
+        &home,
+        &[d0.path().to_path_buf(), d1.path().to_path_buf()],
+        UnixSecs::new(1_000),
+    );
+    assert_eq!(planted.fired(), 1);
+    assert!(
+        s.problems
+            .iter()
+            .any(|p| p.contains(&d1.path().display().to_string())),
+        "{:?}",
+        s.problems
+    );
+    assert_eq!(
+        get(ssd.path(), StateFile::TlsKey),
+        None,
+        "an older copy was taken for the newest"
+    );
+}
+
 /// The home that is the newest keeps its set, and a stale set on a data disk is removed, so it
 /// cannot win later when the home flips to that disk.
 #[test]

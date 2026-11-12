@@ -457,6 +457,16 @@ fn merge_memories(
     }
 }
 
+/// Whether `p` is a regular file of the node's state (a symlink is none): false when it is not there, and
+/// the error - with the path - when it cannot be looked at. A failed stat is not "not held": a file the
+/// settling removed from the home for it, or a copy it passed over, is the node's state forgotten on a
+/// disk's silence (X-DELTA-INTEGRITY3-12).
+fn holds_file(p: &Path) -> Result<bool, String> {
+    crate::util::present::lstat(p)
+        .map(|m| m.is_some_and(|m| m.is_file()))
+        .map_err(|e| format!("{}: {e}", p.display()))
+}
+
 /// Settles the node's state into `home` at start, from the data disks `dirs` (the home may be one
 /// of them): the set of the newest home the disks show is moved in, whole; a home that never had
 /// a marker (before RF3) takes the newest copy of each file it lacks. Then the home is marked (one
@@ -530,39 +540,74 @@ pub fn settle(
     };
     match take {
         Some(src) => {
-            // the newer home's set, whole: a file it does not hold is one it no longer kept
-            s.took_from = Some(src.to_path_buf());
-            for f in StateFile::ALL {
-                let from = src.join(f.name());
-                let held = std::fs::symlink_metadata(&from).is_ok_and(|m| m.is_file());
-                match (held, f.carry()) {
-                    (true, _) => match carry_one(home, f, &from) {
-                        Ok(()) => s.carried.push(f),
-                        Err(e) => s.problems.push(e),
-                    },
-                    (false, Carry::Move | Carry::Merge) => {
-                        if let Err(e) = DurableFile::new(home.file(f)).remove() {
-                            s.problems.push(format!("{}: {e}", home.file(f).display()));
+            // the newer home's set, whole: a file it does not hold is one it no longer kept - and one it
+            // cannot be asked about is not "not held": the home's own file would be removed for it. Every
+            // file of the set is looked at before anything moves or goes (X-DELTA-INTEGRITY3-12)
+            let holds: Vec<(StateFile, PathBuf, bool)> = StateFile::ALL
+                .into_iter()
+                .filter_map(|f| {
+                    let from = src.join(f.name());
+                    match holds_file(&from) {
+                        Ok(held) => Some((f, from, held)),
+                        Err(e) => {
+                            s.problems.push(e);
+                            None
                         }
                     }
-                    (false, Carry::Highest) => {}
+                })
+                .collect();
+            if s.problems.is_empty() {
+                s.took_from = Some(src.to_path_buf());
+                for (f, from, held) in holds {
+                    match (held, f.carry()) {
+                        (true, _) => match carry_one(home, f, &from) {
+                            Ok(()) => s.carried.push(f),
+                            Err(e) => s.problems.push(e),
+                        },
+                        (false, Carry::Move | Carry::Merge) => {
+                            if let Err(e) = DurableFile::new(home.file(f)).remove() {
+                                s.problems.push(format!("{}: {e}", home.file(f).display()));
+                            }
+                        }
+                        (false, Carry::Highest) => {}
+                    }
                 }
             }
         }
         None if mine.is_none() => {
             // before the markers: each file the home lacks, from the disk with its newest copy
             for f in StateFile::ALL {
-                if home.file(f).exists() {
+                // a home file or a copy that cannot be looked at is a problem, not "none": carrying over
+                // a file that may be there, or from a disk that is not the newest copy's, is a guess
+                match crate::util::present::present(&home.file(f)) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => {
+                        s.problems.push(format!("{}: {e}", home.file(f).display()));
+                        continue;
+                    }
+                }
+                let mut newest: Option<(Option<std::time::SystemTime>, PathBuf)> = None;
+                let mut unknown = false;
+                for d in &others {
+                    let p = d.join(f.name());
+                    match crate::util::present::lstat(&p) {
+                        Ok(Some(at)) if at.is_file() => {
+                            let at = (at.modified().ok(), p);
+                            if newest.as_ref().is_none_or(|n| at.0 >= n.0) {
+                                newest = Some(at);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            s.problems.push(format!("{}: {e}", p.display()));
+                            unknown = true;
+                        }
+                    }
+                }
+                if unknown {
                     continue;
                 }
-                let newest = others
-                    .iter()
-                    .map(|d| d.join(f.name()))
-                    .filter_map(|p| {
-                        let at = std::fs::symlink_metadata(&p).ok()?;
-                        at.is_file().then(|| (at.modified().ok(), p))
-                    })
-                    .max_by_key(|(at, _)| *at);
                 if let Some((_, from)) = newest {
                     match carry_one(home, f, &from) {
                         Ok(()) => s.carried.push(f),
@@ -575,12 +620,35 @@ pub fn settle(
             // the home is the newest: a floor it lacks still comes over (the highest wins)
             for f in StateFile::ALL
                 .into_iter()
-                .filter(|f| f.carry() == Carry::Highest && !home.file(*f).exists())
+                .filter(|f| f.carry() == Carry::Highest)
             {
-                let from = others
-                    .iter()
-                    .map(|d| d.join(f.name()))
-                    .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()));
+                match crate::util::present::present(&home.file(f)) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(e) => {
+                        s.problems.push(format!("{}: {e}", home.file(f).display()));
+                        continue;
+                    }
+                }
+                let mut from: Option<PathBuf> = None;
+                let mut unknown = false;
+                for d in &others {
+                    let p = d.join(f.name());
+                    match holds_file(&p) {
+                        Ok(true) => {
+                            from = Some(p);
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            s.problems.push(e);
+                            unknown = true;
+                        }
+                    }
+                }
+                if unknown {
+                    continue;
+                }
                 if let Some(from) = from {
                     match carry_one(home, f, &from) {
                         Ok(()) => s.carried.push(f),

@@ -12,6 +12,7 @@ pub mod ioclass;
 pub mod logging;
 pub mod logrec;
 pub mod panics;
+pub mod present;
 pub mod safe_fs;
 /// The log scrubber, shared with the token server and azctl (it moved to azlin-proto, RF10).
 pub use azlin_proto::scrub;

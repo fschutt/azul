@@ -55,8 +55,10 @@ pub fn evacuation_done(dir: &Path) -> io::Result<()> {
 pub fn evacuating_at_open(dir: &Path) -> bool {
     let path = dir.join(EVACUATING_MARKER);
     let Ok(text) = crate::util::safe_fs::read_regular_string(&path, 4096) else {
-        // none, or one that does not read: an unreadable marker evacuates (the safe side)
-        return path.exists();
+        // none, or one that does not read: an unreadable marker evacuates (the safe side), and so does a
+        // marker whose stat fails (X-DELTA-INTEGRITY3-12)
+        // collapse-ok: a stat that fails is read as "there", the safe side; exists() read it as "none"
+        return crate::util::present::present(&path).unwrap_or(true);
     };
     let done = serde_json::from_str::<serde_json::Value>(&text)
         .ok()
@@ -955,6 +957,25 @@ mod tests {
         );
         let disk = Disk::open(d.path(), 1 << 20, Arc::new(Faults::default())).unwrap();
         assert!(disk.writable());
+    }
+
+    /// X-DELTA-INTEGRITY3-12: an EVACUATING marker whose stat fails is not "no marker". A disk whose
+    /// evacuation was running took pieces again when its marker could not be looked at (`exists()` false);
+    /// the unreadable marker already evacuates, and so does one that cannot be looked at. RED by `exists()`.
+    #[test]
+    fn x_delta_integrity3_12_a_marker_that_cannot_be_looked_at_evacuates() {
+        let d = tempfile::tempdir().unwrap();
+        let marker = d.path().join(EVACUATING_MARKER);
+        assert!(
+            !evacuating_at_open(d.path()),
+            "setup: no marker, no evacuation"
+        );
+        let planted = crate::util::present::fault::plant(&marker);
+        assert!(
+            evacuating_at_open(d.path()),
+            "a marker that cannot be looked at was read as none"
+        );
+        assert_eq!(planted.fired(), 1);
     }
 
     /// K5 (ARCH27 PATTERN store/mod.rs:530-539): what a disk stores is an error when part of it
