@@ -10,3 +10,8 @@ azlin-proto	std::path::Path::is_dir	6	0
 azlin-proto	std::path::Path::is_file	9	0
 azlin-token	std::path::Path::exists	3	1
 azlin-token	std::path::Path::is_dir	2	0
+azinit	azlin_proto::units::UnixSecs::on	1	1
+azinit	clippy::unimplemented	1	0
+azinit	std::path::Path::exists	74	6
+azinit	std::path::Path::is_dir	9	6
+azinit	std::path::Path::is_file	1	1
