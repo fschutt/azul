@@ -5037,13 +5037,16 @@ async fn run(
                     dry_run,
                 } => {
                     // the command table asks in live before this arm runs (a plan asks nothing)
+                    // under the lease its row names, taken by the admission before this arm ran; a
+                    // plan holds none
                     let a = if dry_run {
                         fleet::bucket_move_plan(&ctl, &name, &to, finish, yes).await?
                     } else if finish {
                         let ops = ops_for(&cfg, &e).await?;
-                        fleet::bucket_finish_action(&ops, &name, yes).await?
+                        fleet::bucket_finish_held(&ops, &name, yes, admitted.held()?).await?
                     } else {
-                        fleet::bucket_move_action(&ctl, &name, &to, yes).await?
+                        fleet::bucket_move_action_held(&ctl, &name, &to, yes, admitted.held()?)
+                            .await?
                     };
                     out::emit(&a, |a| action_text(a, out::done_line))?;
                 }

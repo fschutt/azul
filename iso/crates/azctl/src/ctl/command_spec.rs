@@ -22,6 +22,7 @@
 use std::sync::Arc;
 
 use super::config::{self, CtlConfig};
+use super::control::Ctl;
 use super::env::Env;
 use super::operation::{OpKind, Operation};
 use super::out;
@@ -763,6 +764,62 @@ fn kind_of(spec: &CommandSpec, lease: &str) -> anyhow::Result<OpKind> {
     })
 }
 
+/// A command that another command runs inside itself (`site drain` moves buckets, `overflow up`
+/// provisions nodes, a replace re-keys blocks), or that a harness runs as a function: the lease of
+/// THAT command's row, taken now on `target`. No question and no audit row: the command that runs it
+/// asked, and wrote its own. The caller gives the lease back with [`Admitted::end`], and takes the
+/// run from [`Admitted::held`].
+///
+/// This is the only way a function takes a lease for a command that no arm admitted: through the
+/// row's name, never through a kind written at the call.
+///
+/// # Errors
+/// `command` has no row, or its row names no lease; or another run holds the lease (`refused`,
+/// naming the holder and when it ends).
+pub(super) async fn admit_inside(
+    ctl: &Ctl,
+    command: &str,
+    target: &str,
+) -> anyhow::Result<Admitted> {
+    let spec = spec_of(command).ok_or_else(|| no_row(command))?;
+    let Some(lease) = spec.lease else {
+        return Err(out::err(
+            out::FAILED,
+            format!("`{command}` names no lease in the command table (ctl/command_spec.rs): it cannot be run inside another command"),
+        ));
+    };
+    let kind = kind_of(spec, lease)?;
+    Ok(Admitted {
+        op: Some(Arc::new(Operation::begin(ctl, kind, target).await?)),
+    })
+}
+
+/// `run` under the lease of the command `command` on `target` ([`admit_inside`]), given back when
+/// `run` is done, whatever it came to: the shape of a nested run. `plan`: a plan changes nothing
+/// and holds nothing, and `run` is handed an admission without a lease.
+///
+/// # Errors
+/// As [`admit_inside`], or what `run` answers.
+pub(super) async fn within<T, Fut>(
+    ctl: &Ctl,
+    command: &str,
+    target: &str,
+    plan: bool,
+    run: impl FnOnce(Admitted) -> Fut,
+) -> anyhow::Result<T>
+where
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    let inner = if plan {
+        Admitted::unleased()
+    } else {
+        admit_inside(ctl, command, target).await?
+    };
+    let done = run(inner.clone()).await;
+    inner.end().await;
+    done
+}
+
 /// The refusal of a command (or typed action) the table has no row for.
 fn no_row(command: &str) -> anyhow::Error {
     out::err(
@@ -877,9 +934,10 @@ fn lease_target(
             })
     };
     Ok(match spec.path {
-        // `bucket sweep` names the lease of a bucket's move: a sweep beside a `--finish` that purges
-        // the old copy it reads deleted the live destination's objects (X-DELTA-OPS-CMD-1)
-        "bucket sweep" => Some(arg("name")?),
+        // a bucket's move, its `--finish` and its sweep share the lease of the bucket: a sweep beside a
+        // `--finish` that purges the old copy it reads deleted the live destination's objects
+        // (X-DELTA-OPS-CMD-1)
+        "bucket sweep" | "bucket move" => Some(arg("name")?),
         // the other leased rows follow, one commit each: until a row's arm is moved here its arm
         // takes the lease itself
         _ => None,

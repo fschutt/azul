@@ -720,11 +720,22 @@ fn x_ar1_7_every_kind_of_run_is_begun_by_some_command() {
             })
             .sum()
     };
+    // a row of the table whose admission takes the kind's lease (`lease_tests::LEASED`: the rows
+    // whose lease is taken by the admission and not by an arm) begins it too
+    let admitted = |kind: OpKind| {
+        crate::ctl::lease_tests::LEASED
+            .iter()
+            .filter(|l| {
+                crate::ctl::command_spec::spec_of(l.row).and_then(|s| s.lease)
+                    == Some(kind.lease_name())
+            })
+            .count()
+    };
     // the kinds are the enumeration's (`OpKind::ALL`), not a list of names written beside it
     for kind in OpKind::ALL {
         let name = format!("{kind:?}");
         assert!(
-            begins(&name) > 0,
+            begins(&name) + admitted(kind) > 0,
             "no command begins {kind:?}: its lease is in the table and nothing takes it"
         );
     }

@@ -14,6 +14,7 @@ use azlin_proto::units::{ByteSize, Days, OperatorClock, PartPlan, Secs, UnixSecs
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::command_spec;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::operation::{self, OpKind, Operation, Owned};
@@ -2952,10 +2953,25 @@ pub async fn bucket_finish_action(
     bucket: &str,
     yes: bool,
 ) -> anyhow::Result<Action> {
-    let op = Operation::begin(&ops.ctl, OpKind::BucketMove, bucket).await?;
-    let done = finish_purging(ops, bucket, yes, &op).await;
-    op.end().await;
-    match done? {
+    command_spec::within(
+        &ops.ctl,
+        "bucket move",
+        bucket,
+        false,
+        |admitted| async move { bucket_finish_held(ops, bucket, yes, admitted.held()?).await },
+    )
+    .await
+}
+
+/// [`bucket_finish_action`] under the lease of the run that calls it: `bucket move --finish` takes
+/// it by its admission, the move of a drained site by [`command_spec::within`].
+pub async fn bucket_finish_held(
+    ops: &super::ops::Ops,
+    bucket: &str,
+    yes: bool,
+    op: &Operation,
+) -> anyhow::Result<Action> {
+    match finish_purging(ops, bucket, yes, op).await? {
         MoveDone::Finished { block, objects } => {
             let mut a = finish_action(bucket, &block, false);
             a.finish(json!({ "bucket": bucket, "old_block": block, "deleted_objects": objects }));
@@ -4285,10 +4301,12 @@ pub async fn bucket_move(
     finish: bool,
     yes: bool,
 ) -> anyhow::Result<()> {
-    let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;
-    let done = bucket_move_held(ctl, bucket, to, finish, yes, &op).await;
-    op.end().await;
-    done.map(|_| ())
+    command_spec::within(ctl, "bucket move", bucket, false, |admitted| async move {
+        bucket_move_held(ctl, bucket, to, finish, yes, admitted.held()?)
+            .await
+            .map(|_| ())
+    })
+    .await
 }
 
 /// [`bucket_move`] (without `--finish`), answering with the action document (REVIEW28 WO-6): the
@@ -4299,9 +4317,22 @@ pub async fn bucket_move_action(
     to: &str,
     yes: bool,
 ) -> anyhow::Result<Action> {
-    let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;
-    let done = bucket_move_held(ctl, bucket, to, false, yes, &op).await;
-    op.end().await;
+    command_spec::within(ctl, "bucket move", bucket, false, |admitted| async move {
+        bucket_move_action_held(ctl, bucket, to, yes, admitted.held()?).await
+    })
+    .await
+}
+
+/// [`bucket_move_action`] under the lease of the run that calls it: `bucket move` takes it by its
+/// admission, before its arm runs.
+pub async fn bucket_move_action_held(
+    ctl: &Ctl,
+    bucket: &str,
+    to: &str,
+    yes: bool,
+    op: &Operation,
+) -> anyhow::Result<Action> {
+    let done = bucket_move_held(ctl, bucket, to, false, yes, op).await;
     Ok(move_result(bucket, to, done?))
 }
 

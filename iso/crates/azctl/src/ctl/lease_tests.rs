@@ -231,6 +231,17 @@ impl World {
         });
     }
 
+    /// The other run is over: its lease row is gone.
+    fn release(&self, name: &str) {
+        self.rt.block_on(async {
+            self.ctl()
+                .client
+                .execute("delete from leases where name = ?", args![name])
+                .await
+                .unwrap();
+        });
+    }
+
     /// When the lease `name` ends, by the database's clock.
     fn until(&self, name: &str) -> i64 {
         self.rt.block_on(async {
@@ -279,6 +290,38 @@ impl World {
 const BUCKET: &[&str] = &[
     "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1.test', 'a key', 1)",
     "insert into buckets(name, block_id, quota_bytes, created_at) values('d-x', 1, 1073741824, 1)",
+];
+
+/// [`BUCKET`] and a second block to move it to.
+const BUCKET_AND_BLOCK: &[&str] = &[
+    "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1.test', 'a key', 1)",
+    "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(2, 'b2', 'http://b2.test', 'a key', 1)",
+    "insert into buckets(name, block_id, quota_bytes, created_at) values('d-x', 1, 1073741824, 1)",
+];
+
+/// One command line of a row of the table that names a lease, and the lease its admission takes:
+/// the rows whose arms the admission serves. `every_leased_row_...` (once every row is here) holds
+/// this list to the table; `operation_tests` reads the kinds of run off it.
+pub(super) struct Leased {
+    /// The row's path in the command table.
+    pub(super) row: &'static str,
+    /// The command line after `azctl --env trial`.
+    pub(super) argv: &'static [&'static str],
+    /// The lease the admission takes: the row's lease name and what it is keyed by.
+    pub(super) lease: &'static str,
+}
+
+pub(super) const LEASED: &[Leased] = &[
+    Leased {
+        row: "bucket sweep",
+        argv: &["bucket", "sweep", "d-x"],
+        lease: "bucket-move:d-x",
+    },
+    Leased {
+        row: "bucket move",
+        argv: &["bucket", "move", "d-x", "--to", "b2"],
+        lease: "bucket-move:d-x",
+    },
 ];
 
 // ---- bucket sweep (X-DELTA-OPS-CMD-1) -------------------------------------------------------------
@@ -338,4 +381,86 @@ fn x_delta_ops_cmd_1_a_bucket_sweep_works_under_its_lease_and_a_second_run_is_re
         "bucket-move:d-x",
         &["from buckets"],
     );
+}
+
+// ---- bucket move ---------------------------------------------------------------------------------
+
+/// `bucket move` through `crate::run`, in both of its runs (the move itself and its `--finish`):
+/// the lease `bucket-move:d-x` stands while the command works - the arm read the bucket's row under
+/// it - it is given back when the run FAILED (no token master here: the move stops after it read the
+/// rows), and a second run while another holds it is refused naming the holder and the end, before
+/// the arm read a row. Its plan holds none. The hand `Operation::begin` of `bucket_move_action` and
+/// `bucket_finish_action` is gone; the arm calls the `_held` forms with the admission's run, and
+/// `Admitted::held` refuses an admission that took none. Red on the old code: the admission took no
+/// lease for `bucket move`, so the arm's `held()` finds none and the run exits 1 without reading the
+/// bucket.
+#[test]
+fn c5b_a_bucket_move_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET_AND_BLOCK);
+    for (what, argv) in [
+        ("a move", &["bucket", "move", "d-x", "--to", "b2"][..]),
+        (
+            "its finish",
+            &["bucket", "move", "d-x", "--to", "b2", "--finish"][..],
+        ),
+    ] {
+        let ran = w.run(argv);
+        assert_eq!(ran.code, 1, "{what}: {}", ran.said());
+        assert!(
+            ran.did_work("from buckets"),
+            "{what}: the arm never read the bucket: {}",
+            ran.said()
+        );
+        assert!(
+            ran.worked_under("bucket-move:d-x"),
+            "{what}: the arm read the database without its lease: {}",
+            ran.said()
+        );
+        assert!(
+            w.leases().is_empty(),
+            "{what}: the failed run kept its lease: {}",
+            ran.said()
+        );
+        w.assert_refused(argv, "bucket-move:d-x", &["from buckets", "from blocks"]);
+        w.release("bucket-move:d-x");
+    }
+    // a plan reads and holds nothing
+    let plan = w.run(&["bucket", "move", "d-x", "--to", "b2", "--dry-run"]);
+    assert_eq!(plan.code, 0, "{}", plan.said());
+    assert!(
+        !plan
+            .glimpses
+            .iter()
+            .any(|g| g.leases.iter().any(|l| l == "bucket-move:d-x")),
+        "a plan held the lease: {}",
+        plan.said()
+    );
+}
+
+/// The admission of every row that is served so far takes the lease its row names before any arm
+/// runs, on what the row is keyed by, and gives it back when it is ended: `Admitted::op` is the run
+/// the arm is handed. (The whole table, once every row is here: `every_leased_row_...`.)
+#[test]
+fn c5b_the_admission_of_a_leased_row_holds_its_lease_before_any_arm_runs() {
+    for l in LEASED {
+        let w = World::new(BUCKET_AND_BLOCK);
+        let admission = w.admission(l.argv);
+        let admitted = admission
+            .result
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{}: {e:#}", l.row));
+        assert_eq!(
+            w.leases(),
+            [l.lease],
+            "{}: nothing of the command has run, and its lease stands",
+            l.row
+        );
+        assert!(
+            admitted.op().is_some(),
+            "{}: the arm is handed the run",
+            l.row
+        );
+        w.end(admission);
+        assert!(w.leases().is_empty(), "{}: the lease goes back", l.row);
+    }
 }
