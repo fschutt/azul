@@ -738,27 +738,29 @@ def git(*args: str) -> Tuple[int, str, str]:
 
 
 def committed_baseline() -> Tuple[Optional[Baseline], str]:
-    """The baseline of the newest gates-green-* tag, else of HEAD: (rows, the ref's name), or (None, why there is none to compare
-    with). "There is none" is only what git SAYS - the file is not in the tree of the ref, or this is no git work tree; a git
-    that fails to answer is a failed run, never "nothing to compare with" (a failed read is not an absent value)."""
+    """The baseline the work tree's may not rise above: the newest gates-green-* tag's copy, else - a tag made before the file
+    existed has none - HEAD's: (rows, the ref's name), or (None, why there is none to compare with). "There is none" is only what
+    git SAYS: the file is in no tree of the refs, or this is no git work tree; a git that fails to answer is a failed run, never
+    "nothing to compare with" (a failed read is not an absent value)."""
     rc, out, err = git("tag", "-l", "gates-green-*")
     if rc != 0:
         if "not a git repository (or any" in err:  # a `.git` file that names nothing says "not a git repository: <path>": a failure
             return None, "not a git work tree: no commit to compare the baseline with"
         raise Broken(f"git tag failed ({rc}): {err.strip()[-200:]}")
-    tags = out.split()
-    ref = sorted(tags)[-1] if tags else "HEAD"
-    rc, out, err = git("ls-tree", "--name-only", ref, "--", BASELINE_REL)
-    if rc != 0:
-        if "Not a valid object name" in err and ref == "HEAD":
-            return None, "a repository with no commit yet: no commit to compare the baseline with"
-        raise Broken(f"git ls-tree {ref} failed ({rc}): {err.strip()[-200:]}")
-    if not out.strip():
-        return None, f"{BASELINE_REL} is new since {ref}"
-    rc, out, err = git("show", f"{ref}:{BASELINE_REL}")
-    if rc != 0:
-        raise Broken(f"git show {ref}:{BASELINE_REL} failed ({rc}): {err.strip()[-200:]}")
-    return parse_baseline(out), ref
+    tags = sorted(out.split())
+    refs = tags[-1:] + ["HEAD"]
+    for ref in refs:
+        rc, out, err = git("ls-tree", "--name-only", ref, "--", BASELINE_REL)
+        if rc != 0:
+            if "Not a valid object name" in err and ref == "HEAD":
+                return None, "a repository with no commit yet: no commit to compare the baseline with"
+            raise Broken(f"git ls-tree {ref} failed ({rc}): {err.strip()[-200:]}")
+        if out.strip():
+            rc, out, err = git("show", f"{ref}:{BASELINE_REL}")
+            if rc != 0:
+                raise Broken(f"git show {ref}:{BASELINE_REL} failed ({rc}): {err.strip()[-200:]}")
+            return parse_baseline(out), ref
+    return None, f"{BASELINE_REL} is new since {' and '.join(refs)}"
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

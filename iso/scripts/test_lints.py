@@ -512,6 +512,22 @@ class Committed(unittest.TestCase):
         rows, ref = lt.committed_baseline()
         self.assertEqual((rows, ref), (BASE, "gates-green-2026-01-01"), "the newest green tag is the reference, not HEAD")
 
+    def test_a_green_tag_made_before_the_file_existed_falls_back_to_head(self):
+        self.git("init", "-q", ".")
+        (self.root / "x").write_text("x")
+        self.git("add", "x")
+        self.git("commit", "-q", "-m", "x")
+        self.git("tag", "gates-green-2026-01-01")  # a green run before iso/lints/baseline.tsv was made
+        rows, why = lt.committed_baseline()
+        self.assertIsNone(rows)
+        self.assertIn("gates-green-2026-01-01 and HEAD", why)
+        (self.root / "iso" / "lints").mkdir(parents=True)
+        (self.root / "iso" / "lints" / "baseline.tsv").write_text(lt.render_baseline(BASE), encoding="utf-8")
+        self.git("add", "iso/lints/baseline.tsv")
+        self.git("commit", "-q", "-m", "baseline")
+        rows, ref = lt.committed_baseline()
+        self.assertEqual((rows, ref), (BASE, "HEAD"), "the tag has no such file: the last commit is the ratchet until the next green tag")
+
     def test_a_git_that_fails_is_a_failed_run_never_nothing_to_compare_with(self):
         (self.root / ".git").write_text(f"gitdir: {self.root / 'nowhere'}\n")  # a `.git` file that names nothing
         with self.assertRaises(lt.Broken):
