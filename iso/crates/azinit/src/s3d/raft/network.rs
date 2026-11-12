@@ -350,7 +350,8 @@ mod tests {
         node: u64,
         log: Arrivals,
         at: u64,
-        failing: std::sync::atomic::AtomicU32,
+        /// How many arrivals at `at` are still to fail.
+        failing: std::sync::Mutex<u32>,
     }
 
     impl RpcHandler for Recorder {
@@ -376,11 +377,12 @@ mod tests {
                     .unwrap_or_else(|p| p.into_inner())
                     .push((self.node, req.offset));
                 tokio::time::sleep(HOLD).await;
-                let fails = req.offset == self.at
-                    && self
-                        .failing
-                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                        .is_ok();
+                let fails = req.offset == self.at && {
+                    let mut left = self.failing.lock().unwrap_or_else(|p| p.into_inner());
+                    let fail = *left > 0;
+                    *left = left.saturating_sub(1);
+                    fail
+                };
                 if fails {
                     return (StatusCode::INTERNAL_SERVER_ERROR, Bytes::new());
                 }
@@ -406,7 +408,7 @@ mod tests {
                 node,
                 log: log.clone(),
                 at,
-                failing: std::sync::atomic::AtomicU32::new(failing),
+                failing: std::sync::Mutex::new(failing),
             }),
         ));
         addr
@@ -616,5 +618,22 @@ mod tests {
             .await
             .expect("a restarted send waited for the place it holds itself")
             .unwrap();
+    }
+
+    /// X-DELTA-NODE5-8, the pair of [`SNAPSHOT_CHUNK_TRIES`]: it is the retry budget of the chunk loop of the
+    /// openraft this crate pins - `SNAPSHOT_CHUNK_MAX_RETRIES` of 0.9.25, private to openraft, so it cannot be read
+    /// from here - and the place of a send goes back with it. The number is right for that version only: a new
+    /// openraft's `Chunked::send_snapshot` (`network/snapshot_transport.rs`) is read before this test is changed.
+    #[test]
+    fn x_delta_node5_8_the_chunk_tries_are_those_of_the_openraft_the_crate_pins() {
+        let manifest = include_str!("../../../../../Cargo.toml");
+        assert!(
+            manifest.contains(r#"openraft = { version = "=0.9.25""#),
+            "the workspace pins another openraft than 0.9.25: read its chunk loop's retry budget and check SNAPSHOT_CHUNK_TRIES (network.rs) before this test is changed"
+        );
+        assert_eq!(
+            SNAPSHOT_CHUNK_TRIES, 5,
+            "openraft 0.9.25's SNAPSHOT_CHUNK_MAX_RETRIES"
+        );
     }
 }
