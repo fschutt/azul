@@ -1490,7 +1490,8 @@ pub(crate) async fn apply<H: HttpPost>(
                 )
                 .await?;
                 if unread {
-                    say_unread_debits(svc, provider, why, now).await;
+                    let at = azlin_proto::units::UnixSecs::new(now);
+                    say_unread_debits(svc, provider, why, at).await;
                 }
                 return Ok("failure kept");
             }
@@ -1698,8 +1699,13 @@ pub const UNREAD_DEBIT_FAILURE: &str = "a failed debit could not be read back fr
 /// [`UNREAD_DEBITS_DAYS`] days), as an event of the tick for the watcher: no return was booked for any
 /// of them, so each payer keeps the drive and the months not yet issued, and the Worker keeps no log.
 /// A failed write is logged; the decision itself is not changed.
-async fn say_unread_debits<H: HttpPost>(svc: &Service<H>, provider: &str, why: &str, now: i64) {
-    let since = azlin_proto::time::day_start(now) - UNREAD_DEBITS_DAYS.secs().to_i64();
+async fn say_unread_debits<H: HttpPost>(
+    svc: &Service<H>,
+    provider: &str,
+    why: &str,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) {
+    let since = azlin_proto::time::day_start(now.get()) - UNREAD_DEBITS_DAYS.secs().to_i64();
     let sql = "select count(*) as n from payment_events where kind = 'declined' and substr(reason, 1, ?) = ? and at >= ?";
     let n = match svc
         .db
@@ -1723,7 +1729,7 @@ async fn say_unread_debits<H: HttpPost>(svc: &Service<H>, provider: &str, why: &
     let what = format!(
         "{count} failed debit(s) could not be read back from {provider} ({why}): no return was booked, so each payer keeps the drive and the months not yet issued - `azctl payments list --all --kind declined` names them; the restricted key's read of payments (PRICES.md 13.4) is the usual cause"
     );
-    svc.record(&[crate::Problem::new(crate::EVENT_TICK, what)], now)
+    svc.record_noted(&[crate::Problem::new(crate::EVENT_TICK, what)], &[], now)
         .await;
 }
 

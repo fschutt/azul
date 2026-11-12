@@ -1121,7 +1121,8 @@ impl<H: HttpPost> Service<H> {
     /// (`token-server:errors`), the tick deletes them after [`EVENTS_KEPT_SECS`]. Each is logged
     /// too; when the database is what failed, the log is all there is.
     pub async fn record(&self, problems: &[Problem], now: i64) {
-        self.record_noted(problems, &[], now).await;
+        self.record_noted(problems, &[], azlin_proto::units::UnixSecs::new(now))
+            .await;
     }
 
     /// [`Service::record`], then `noted`: the statements that note the states the problems page as
@@ -1132,7 +1133,7 @@ impl<H: HttpPost> Service<H> {
         &self,
         problems: &[Problem],
         noted: &[azlin_proto::hrana::Stmt],
-        now: i64,
+        now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
     ) -> bool {
         if problems.is_empty() {
             return true;
@@ -1142,7 +1143,7 @@ impl<H: HttpPost> Service<H> {
             .map(|p| {
                 log_err(&p.message);
                 let message: String = p.message.chars().take(500).collect();
-                azlin_proto::stmts::node_event(0, now, "error", p.kind, &message, 1)
+                azlin_proto::stmts::node_event(0, now.get(), "error", p.kind, &message, 1)
             })
             .collect();
         if let Err(e) = self.db.execute_many(&stmts).await {
@@ -1373,7 +1374,8 @@ impl<H: HttpPost> Service<H> {
         for p in providers::routes::reconcile(self, now).await {
             problems.push(Problem::new(EVENT_TICK, p));
         }
-        self.record_noted(&problems, &noted, now).await;
+        self.record_noted(&problems, &noted, azlin_proto::units::UnixSecs::new(now))
+            .await;
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
         // this server's Turso token ends
         let token_until = self
