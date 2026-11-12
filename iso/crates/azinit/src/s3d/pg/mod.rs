@@ -1551,11 +1551,9 @@ impl PgHost for Node {
         tokio::time::sleep(base)
     }
 
-    fn audit(&self) -> impl std::future::Future<Output = ()> + Send {
-        async move {
-            if let Some(svc) = self.shards.get() {
-                audit(&self.self_arc(), svc).await;
-            }
+    async fn audit(&self) {
+        if let Some(svc) = self.shards.get() {
+            audit(&self.self_arc(), svc).await;
         }
     }
 

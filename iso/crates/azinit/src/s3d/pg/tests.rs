@@ -220,20 +220,16 @@ impl PgHost for StageHost {
         UnixSecs::new(self.at())
     }
 
-    fn wait(&self, _base: Duration) -> impl std::future::Future<Output = ()> + Send {
-        async move {
-            self.waits.fetch_add(1, Ordering::SeqCst);
-            if let Ok(permit) = self.go.acquire().await {
-                permit.forget();
-            }
-            self.advance(self.step);
+    async fn wait(&self, _base: Duration) {
+        self.waits.fetch_add(1, Ordering::SeqCst);
+        if let Ok(permit) = self.go.acquire().await {
+            permit.forget();
         }
+        self.advance(self.step);
     }
 
-    fn audit(&self) -> impl std::future::Future<Output = ()> + Send {
-        async move {
-            self.audits.fetch_add(1, Ordering::SeqCst);
-        }
+    async fn audit(&self) {
+        self.audits.fetch_add(1, Ordering::SeqCst);
     }
 
     fn note_scrub_bad(&self, label: &str, n: u64) {
