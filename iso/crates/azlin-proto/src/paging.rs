@@ -42,6 +42,15 @@ pub struct NodeHealth {
 }
 
 impl NodeHealth {
+    /// Whether the node's repair counts are unknown: it could not read them ([`MISSING_UNKNOWN`] on the
+    /// wire) or reports none. A count nobody read is no "no repair": SMART warnings on its peers count
+    /// toward a second problem, as they do during a repair (X-AR3-ND2).
+    ///
+    /// [`MISSING_UNKNOWN`]: crate::control::MISSING_UNKNOWN
+    pub fn repair_unknown(&self) -> bool {
+        self.missing_pieces < 0 || self.pg_short_groups < 0
+    }
+
     pub fn is_down(&self) -> bool {
         self.is_down_after(HEARTBEAT_DOWN_SECS)
     }
@@ -170,10 +179,9 @@ pub fn assess_with(block: &BlockHealth, down_secs: crate::units::Secs) -> BlockV
             .iter()
             .filter(|n| !is_down(n) && n.failed_disks > 0)
             .count() as u32;
-    let repairing = block
-        .nodes
-        .iter()
-        .any(|n| crate::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0);
+    let repairing = block.nodes.iter().any(|n| {
+        n.repair_unknown() || crate::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0
+    });
     let smart_on_peers: u32 = block
         .nodes
         .iter()
@@ -398,6 +406,27 @@ mod tests {
         assert!(
             serde_json::from_str::<BlockVerdict>(&newer).is_err(),
             "{newer}"
+        );
+    }
+
+    /// X-AR3-ND2: SMART warnings on a block's peers count toward a second problem during a repair. A node whose
+    /// repair counts are unknown - it could not read them (-1) or reported none - might be repairing: the
+    /// warnings count, as they do for a known repair. The control: counts known to be 0 leave the block at
+    /// one failure, no page.
+    #[test]
+    fn x_ar3_nd2_peers_with_an_unknown_repair_count_let_smart_warnings_count() {
+        let mut b = block(2, 1, &[true, false, false]);
+        b.nodes[2].smart_warning_disks = 1;
+        assert!(
+            assess(&b).page.is_none(),
+            "known 0: one failure, nothing to page"
+        );
+        b.nodes[1].missing_pieces = crate::control::MISSING_UNKNOWN;
+        assert!(b.nodes[1].repair_unknown());
+        assert_eq!(
+            assess(&b).page.as_ref().map(|p| p.key.as_str()),
+            Some("block-second-fault:b1"),
+            "an unknown count is no \"no repair\""
         );
     }
 

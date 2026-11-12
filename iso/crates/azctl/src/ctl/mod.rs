@@ -9359,7 +9359,7 @@ async fn run(
                     "resolved": o.resolved,
                     "notices": o.notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>(),
                     "held": o.held,
-                    "problems": o.problems,
+                    "problems": o.problems.iter().map(|p| p.text.clone()).collect::<Vec<_>>(),
                     "status": o.status,
                 });
                 let text = format!(

@@ -1382,7 +1382,7 @@ mod tests {
         assert!(!status(Some("{")).rollout_blockers().is_empty());
         assert_eq!(
             status(Some(&short)).repair_left(),
-            2,
+            azlin_proto::control::Count::Known(2),
             "the repair-stuck alert's work"
         );
     }

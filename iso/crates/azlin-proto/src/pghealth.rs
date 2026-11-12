@@ -574,6 +574,10 @@ pub struct CheckInput {
     /// list of no warnings: the row says it is unverified, never "no SMART warnings" (REVIEW28
     /// C2-19).
     pub smart_unread: Option<String>,
+    /// How many disks' SMART snapshots the check read (the flags above are the ones among them that warn).
+    /// Green needs evidence (X-AR3-N8): a read that found no disk at all is no reading, and an empty list of
+    /// flags beside no disks was a green "No SMART warnings" about things nobody looked at.
+    pub smart_disks: usize,
     /// Other things the command could not read (a server's configuration check), each in words:
     /// what could not be read is unverified, not healthy.
     pub unread: Vec<String>,
@@ -1031,37 +1035,41 @@ pub fn assess(input: &CheckInput) -> Assessment {
         .iter()
         .map(|f| format!("{}/{}: {}", f.node, f.disk, f.what))
         .collect();
-    let smart_level = input
-        .smart
-        .iter()
-        .map(|f| f.level)
-        .max()
-        .unwrap_or(Level::Green);
+    let smart_worst = input.smart.iter().map(|f| f.level).max();
     if let Some(why) = &input.smart_unread {
         // K5: a list that did not read says nothing: the snapshots may hold a disk that is dying
         rows.push(row(
             "smart",
-            Level::Amber.max(smart_level),
+            Level::Amber.max(smart_worst.unwrap_or(Level::Amber)),
             "SMART snapshots not read".to_string(),
             &format!("The hourly SMART snapshots could not be read ({why}): their warnings, if any, are unverified, not absent."),
             "Run the check again; `azctl disks` reads the same snapshots.",
         ));
     } else {
-        rows.push(row(
-            "smart",
-            smart_level,
-            if flagged.is_empty() {
-                "No SMART warnings".to_string()
-            } else {
-                format!("{} disks with SMART warnings", flagged.len())
-            },
-            &if flagged.is_empty() {
-                "The hourly SMART snapshots show no growing defects.".to_string()
-            } else {
-                format!("{}.", some(&flagged))
-            },
-            "`azctl disks`; a disk whose defects grow is drained (`azctl disk state <id> draining`).",
-        ));
+        match smart_worst {
+            Some(level) => rows.push(row(
+                "smart",
+                level,
+                format!("{} disks with SMART warnings", flagged.len()),
+                &format!("{}.", some(&flagged)),
+                "`azctl disks`; a disk whose defects grow is drained (`azctl disk state <id> draining`).",
+            )),
+            // no flag: Green only when some disk's snapshot was read and did not raise one
+            None if input.smart_disks > 0 => rows.push(row(
+                "smart",
+                Level::Green,
+                "No SMART warnings".to_string(),
+                "The hourly SMART snapshots show no growing defects.",
+                "`azctl disks`; a disk whose defects grow is drained (`azctl disk state <id> draining`).",
+            )),
+            None => rows.push(row(
+                "smart",
+                Level::Amber,
+                "No SMART snapshot was read".to_string(),
+                "No disk's hourly SMART snapshot reached the check: nothing is verified, not even that no disk warns.",
+                "Run the check again; `azctl disks` reads the same snapshots, and each node's disk monitor writes them hourly.",
+            )),
+        }
     }
     if !input.unread.is_empty() {
         rows.push(row(

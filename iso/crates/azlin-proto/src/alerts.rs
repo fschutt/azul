@@ -1366,11 +1366,13 @@ pub struct NodeFacts {
     /// The heartbeat's readiness; a node that reports but is not ready counts as down for the block.
     pub ready: bool,
     /// Pieces the node should hold and does not and repair can rebuild (a lost chunk's are not
-    /// among them, ARCH27 K1-10).
-    pub missing_pieces: i64,
+    /// among them, ARCH27 K1-10): a count, or not reported, or unreadable - never taken for 0
+    /// (X-AR3-ND2).
+    pub missing_pieces: crate::control::Count,
     /// Its placement groups short of shards (`pg_health`); `repair-stuck` watches whether these
-    /// and the pieces go down ([`crate::control::repair_left`]).
-    pub pg_short_groups: i64,
+    /// and the pieces go down ([`crate::control::repair_of`]). Not reported is a node without
+    /// placed storage: no group is short.
+    pub pg_short_groups: crate::control::Count,
     /// Disks the node reports as failed (`disk-failed`, and a second fault for its block).
     pub failed_disks: u32,
     /// The node runs placed storage (it reports `pg_health`): each chunk's shards are spread
@@ -1510,8 +1512,9 @@ pub struct BootFacts {
 /// The control plane's own state.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServiceFacts {
-    /// The token server's error events of the last [`SERVER_ERRORS_SECS`].
-    pub server_errors: i64,
+    /// The token server's error events of the last [`SERVER_ERRORS_SECS`]; none when the count could not be
+    /// read (a count nobody read is no "no errors": the class is blind, [`Facts::blind`]).
+    pub server_errors: Option<i64>,
     /// When the token server's hourly upkeep last ran (its `service_status` row).
     pub token_server_tick_at: Option<i64>,
     /// When the token server's Turso token ends.
@@ -1525,11 +1528,11 @@ pub struct ServiceFacts {
     /// The token server's capacity status (`capacity_status`); none before it wrote one.
     pub capacity: Option<CapacityFacts>,
     /// Unexpired certificates for our names in the CT logs that we did not issue (`ct_certs`
-    /// with `known = 0`).
-    pub ct_unknown: i64,
+    /// with `known = 0`); none when the count could not be read.
+    pub ct_unknown: Option<i64>,
     /// SEPA returns and chargebacks of the last [`REVERSALS_WINDOW_SECS`] nobody decided on
-    /// (`payment_events` without an action).
-    pub open_reversals: i64,
+    /// (`payment_events` without an action); none when the count could not be read.
+    pub open_reversals: Option<i64>,
     /// Late payments nobody has answered with a refund (`payment_events` of an action that says the
     /// money arrived after its checkout closed, [`crate::payment_events::unhandled_late_stmt`]);
     /// none when the count could not be read: that is no evidence of none, so the class is blind
@@ -1579,11 +1582,17 @@ impl Facts {
     /// evidence that the condition is gone. A page of such a class stays exactly as it is
     /// ([`keep_unread`]): never resolved on a value nobody read, never opened on one either.
     pub fn blind(&self) -> Vec<Class> {
-        let mut out = Vec::new();
-        if self.service.late_payments.is_none() {
-            out.push(Class::LatePayment);
-        }
-        out
+        let s = &self.service;
+        [
+            (s.server_errors, Class::TokenServerErrors),
+            (s.ct_unknown, Class::CertUnknown),
+            (s.open_reversals, Class::PaymentReversal),
+            (s.late_payments, Class::LatePayment),
+        ]
+        .into_iter()
+        .filter(|(count, _)| count.is_none())
+        .map(|(_, class)| class)
+        .collect()
     }
 
     /// Every block's health for the block rules and the status page.
@@ -1607,8 +1616,10 @@ impl Facts {
                         name: n.name.clone(),
                         heartbeat_age: n.heartbeat_age(crate::units::UnixSecs::new(now)),
                         ready: n.ready,
-                        missing_pieces: n.missing_pieces,
-                        pg_short_groups: n.pg_short_groups,
+                        // the status documents' numbers: unknown is [`crate::control::MISSING_UNKNOWN`]
+                        // (a node that reports no groups has no placed storage: none are short)
+                        missing_pieces: wire(n.missing_pieces, crate::control::MISSING_UNKNOWN),
+                        pg_short_groups: wire(n.pg_short_groups, 0),
                         failed_disks: if n.placed_storage { 0 } else { n.failed_disks },
                         smart_warning_disks: n.smart_warning_disks,
                         cert_expired: n.tls_expired_at.is_some_and(|t| {
@@ -1618,6 +1629,17 @@ impl Facts {
                     .collect(),
             })
             .collect()
+    }
+}
+
+/// A count as the status documents carry it: the number, [`crate::control::MISSING_UNKNOWN`] when the node
+/// could not read it, `not_reported` when it reported none.
+fn wire(count: crate::control::Count, not_reported: i64) -> i64 {
+    use crate::control::Count;
+    match count {
+        Count::Known(n) => i64::try_from(n).unwrap_or(i64::MAX),
+        Count::Unreadable => crate::control::MISSING_UNKNOWN,
+        Count::NotReported => not_reported,
     }
 }
 
@@ -1722,25 +1744,69 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
         }
         // the repair's work left: it made progress when it went down; more of it (a new
         // failure) is no progress
-        let left = crate::control::repair_left(n.missing_pieces, n.pg_short_groups);
-        if left > 0 {
-            let key = format!("{REPAIR_MARK}{}", n.id);
-            let at = match find(&key) {
-                Some(p) if left >= p.value => p.at,
-                _ => now,
-            };
-            out.push(Mark {
-                key,
-                tag: String::new(),
-                value: left,
-                at,
-            });
-            n.repair_progress_at = Some(at);
-        } else {
-            n.repair_progress_at = None;
+        let key = format!("{REPAIR_MARK}{}", n.id);
+        match crate::control::repair_of(n.missing_pieces, n.pg_short_groups) {
+            crate::control::Count::Known(left) if left > 0 => {
+                let left = i64::try_from(left).unwrap_or(i64::MAX);
+                let at = match find(&key) {
+                    Some(p) if left >= p.value => p.at,
+                    _ => now,
+                };
+                out.push(Mark {
+                    key,
+                    tag: String::new(),
+                    value: left,
+                    at,
+                });
+                n.repair_progress_at = Some(at);
+            }
+            crate::control::Count::Known(_) => n.repair_progress_at = None,
+            // a count nobody read says neither that repair made progress nor that it finished: the
+            // mark stays as it was, and no page stands on it ([`node_alerts`])
+            crate::control::Count::NotReported | crate::control::Count::Unreadable => {
+                n.repair_progress_at = find(&key).map(|p| p.at);
+                if let Some(p) = find(&key) {
+                    out.push(p.clone());
+                }
+            }
         }
     }
     out
+}
+
+/// One thing a watcher run could not look at or could not believe (REVIEW28 X-AR3-ND4): typed, so
+/// nothing downstream sorts it by its words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    /// The table whose READ failed (a table or a column an older database lacks): the run leaves a write
+    /// to the same table out. None for a problem that is not that (a row it cannot read, a rule that is blind).
+    pub table: Option<&'static str>,
+    /// What the operator reads.
+    pub text: String,
+}
+
+impl Problem {
+    /// A problem that is not a table's read.
+    pub fn new(text: impl Into<String>) -> Problem {
+        Problem {
+            table: None,
+            text: text.into(),
+        }
+    }
+
+    /// The read of `table` failed or came back unusable.
+    pub fn of(table: &'static str, text: impl Into<String>) -> Problem {
+        Problem {
+            table: Some(table),
+            text: text.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Problem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
 }
 
 /// What a run's rules found: the alerts that hold, and the boot rows they would have believed had a
@@ -1752,15 +1818,46 @@ pub struct Evaluation {
     /// The silent nodes whose own boot rows say their silence is the boot's doing, and no signature backs
     /// the row (X-AR2-A2): `node-down` pages for them all the same, and each is a problem of the run.
     pub ignored: Vec<IgnoredBoot>,
+    /// The reporting nodes whose repair counts are not known (not reported, or unreadable): `repair-stuck`
+    /// is blind for them (X-AR3-ND2), and a count nobody read is no "0 missing".
+    pub unknown_repair: Vec<UnknownRepair>,
+}
+
+/// A reporting node whose repair counts are unknown ([`Evaluation::unknown_repair`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownRepair {
+    pub node: i64,
+    /// [`crate::control::Count::NotReported`] or [`crate::control::Count::Unreadable`].
+    pub count: crate::control::Count,
+}
+
+/// What a node's rules could not believe or see ([`node_alerts`]'s second answer).
+#[derive(Default)]
+struct NodeNotes {
+    ignored_boot: Option<IgnoredBoot>,
+    unknown_repair: Option<crate::control::Count>,
 }
 
 impl Evaluation {
-    /// The run's problems that come of this evaluation, in words: one line per ignored boot row.
-    pub fn problems(&self) -> Vec<String> {
+    /// The run's problems that come of this evaluation, in words: one line per ignored boot row and per
+    /// node whose repair counts are unknown.
+    pub fn problems(&self) -> Vec<Problem> {
+        let repair = self.unknown_repair.iter().map(|u| {
+            Problem::new(match u.count {
+                crate::control::Count::Unreadable => format!(
+                    "node {}: it could not read its missing pieces: its repair-stuck rule is blind",
+                    u.node
+                ),
+                crate::control::Count::NotReported | crate::control::Count::Known(_) => format!(
+                    "node {}: it reports no missing-pieces count: its repair-stuck rule is blind",
+                    u.node
+                ),
+            })
+        });
         self.ignored
             .iter()
             .map(|i| {
-                format!(
+                Problem::new(format!(
                     "unsigned boot row ignored for node {}: it says {}; nothing vouches for it, so the silence is paged as node-down",
                     i.node,
                     i.shapes
@@ -1768,8 +1865,9 @@ impl Evaluation {
                         .map(|s| s.describe())
                         .collect::<Vec<_>>()
                         .join(" and ")
-                )
+                ))
             })
+            .chain(repair)
             .collect()
     }
 }
@@ -1817,10 +1915,16 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
         );
     }
     let mut ignored = Vec::new();
+    let mut unknown_repair = Vec::new();
     for n in &facts.nodes {
-        let (alerts, ignore) = node_alerts(facts, n, blocks_down.contains(&n.block_id));
+        let (alerts, notes) = node_alerts(facts, n, blocks_down.contains(&n.block_id));
         out.extend(alerts);
-        ignored.extend(ignore);
+        ignored.extend(notes.ignored_boot);
+        unknown_repair.extend(
+            notes
+                .unknown_repair
+                .map(|count| UnknownRepair { node: n.id, count }),
+        );
     }
     out.extend(service_alerts(facts));
     out.sort();
@@ -1828,6 +1932,7 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
     Evaluation {
         alerts: out,
         ignored,
+        unknown_repair,
     }
 }
 
@@ -2012,12 +2117,13 @@ fn explains_silence(
 /// A node's boot, its silence, its own conditions, its disks, repair, token and logs.
 /// `block_down`: its block cannot serve, which already says the node is down. The second answer: the
 /// unsigned boot rows that claim to explain a silence this run pages as `node-down` all the same.
-fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, Option<IgnoredBoot>) {
+fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeNotes) {
     let now = f.now;
     let alert = |class| Alert::of_node(class, n.id, n.block_id);
     let within = |t: Option<i64>, window: i64| t.is_some_and(|t| now.saturating_sub(t) < window);
     let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
     let mut out = Vec::new();
+    let mut unknown_repair = None;
     // the boot pages, from the rows as they stand: an unsigned row may open a page, it explains nothing
     let at = crate::units::UnixSecs::<crate::units::WorkerClock>::new(now);
     let claims = boot_shapes(
@@ -2094,10 +2200,16 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, Optio
         if n.failed_disks > 0 {
             out.push(alert(Class::DiskFailed));
         }
-        if crate::control::repair_left(n.missing_pieces, n.pg_short_groups) > 0
+        let repair = crate::control::repair_of(n.missing_pieces, n.pg_short_groups);
+        if repair.known().is_some_and(|left| left > 0)
             && lasted(n.repair_progress_at, REPAIR_STUCK_SECS.to_i64())
         {
             out.push(alert(Class::RepairStuck));
+        }
+        // a node that reports but whose repair counts are unknown is blind to `repair-stuck` (X-AR3-ND2):
+        // the run says so
+        if repair.known().is_none() {
+            unknown_repair = Some(repair);
         }
     }
     if within(n.piece_lost_at, EVENT_WINDOW_SECS.to_i64()) {
@@ -2167,7 +2279,13 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, Optio
     {
         out.push(alert(Class::LogsDropped));
     }
-    (out, ignored)
+    (
+        out,
+        NodeNotes {
+            ignored_boot: ignored,
+            unknown_repair,
+        },
+    )
 }
 
 /// The token server and the control plane's own tokens.
@@ -2178,10 +2296,10 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         t.is_some_and(|t| t.saturating_sub(now) < SERVICE_TOKEN_WARN_SECS.to_i64())
     };
     let mut out = Vec::new();
-    if s.server_errors > 0 {
+    if s.server_errors.is_some_and(|n| n > 0) {
         out.push(Alert::plain(Class::TokenServerErrors));
     }
-    if s.ct_unknown > 0 {
+    if s.ct_unknown.is_some_and(|n| n > 0) {
         out.push(Alert::plain(Class::CertUnknown));
     }
     if s.token_server_tick_at
@@ -2247,7 +2365,7 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
             out.push(Alert::plain(Class::TierClosed));
         }
     }
-    if s.open_reversals > 0 {
+    if s.open_reversals.is_some_and(|n| n > 0) {
         out.push(Alert::plain(Class::PaymentReversal));
     }
     // X-AR3-M1: money taken for a checkout that cannot be served pages until a refund answers it

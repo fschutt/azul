@@ -349,6 +349,7 @@ fn input(now: i64) -> CheckInput {
         )],
         smart: Vec::new(),
         smart_unread: None,
+        smart_disks: 1,
         unread: Vec::new(),
         offsite_lag_secs: Some(crate::units::Secs::new(120)),
         offsite_unreadable: None,
@@ -704,4 +705,38 @@ fn p2_13_the_survey_stamp_is_read_on_the_nodes_own_clock() {
             stale.title
         );
     }
+}
+
+/// X-AR3-N8: `smart_level = max().unwrap_or(Level::Green)` and "No SMART warnings" for an empty list: a read
+/// that found no disk at all - no snapshot reached the check - was a green verdict about nothing. Green needs
+/// a disk whose snapshot was read and raised no flag; none read is amber with its words, and a read that
+/// failed is still its own row (C2-19).
+#[test]
+fn x_ar3_n8_a_read_that_found_no_disk_is_no_reading_never_green() {
+    let mut i = input(NOW);
+    i.smart_disks = 0;
+    let a = assess(&i);
+    assert_eq!(row(&a, "smart").level, Level::Amber, "{:?}", a.rows);
+    assert_eq!(row(&a, "smart").title, "No SMART snapshot was read");
+    assert!(a.verdict >= Level::Amber, "{:?}", a.rows);
+    assert!(
+        a.rows.iter().all(|r| r.title != "No SMART warnings"),
+        "{:?}",
+        a.rows
+    );
+    // one disk read and no flag: green, with its evidence
+    i.smart_disks = 3;
+    let a = assess(&i);
+    assert_eq!(row(&a, "smart").level, Level::Green);
+    assert_eq!(row(&a, "smart").title, "No SMART warnings");
+    assert_eq!(a.verdict, Level::Green, "{:?}", a.rows);
+    // a flag keeps its level whatever the count of disks says
+    i.smart = vec![SmartFlag {
+        node: "n1".into(),
+        disk: "sda".into(),
+        level: Level::Red,
+        what: "3 pending sectors".into(),
+    }];
+    i.smart_disks = 0;
+    assert_eq!(row(&assess(&i), "smart").level, Level::Red);
 }

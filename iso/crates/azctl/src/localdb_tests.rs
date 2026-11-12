@@ -602,14 +602,16 @@ async fn a_data_disks_disk_full_is_not_a_meta_disk_page() {
 #[tokio::test]
 async fn a_populated_database_reads_through_the_current_queries() {
     let (_db, c) = control_db(&[1, 2, 3]).await;
-    // every node beats (no node or block is down); node 1 reports its token, the others do not
+    // every node beats (no node or block is down); node 1 reports its token, the others do not. A heartbeat
+    // carries its counts (the missing pieces, the list of failed disks - empty: none): a row without them is a
+    // node whose repair and disk rules are blind, which a run says as a problem (X-AR3-ND2)
     for (node, until) in [
         (1, Value::Integer(NOW + 10 * DAY)),
         (2, Value::Null),
         (3, Value::Null),
     ] {
         c.execute(
-            "insert into node_status(node_id, release, reported_at, ready, token_until) values(?, 'v1', ?, 1, ?)",
+            "insert into node_status(node_id, release, reported_at, ready, token_until, missing_pieces, failed_disks) values(?, 'v1', ?, 1, ?, 0, '')",
             vec![Value::Integer(node), Value::Integer(NOW - 30), until],
         )
         .await
@@ -1333,7 +1335,9 @@ async fn p2_4_a_failing_bookkeeping_batch_costs_the_marks_not_the_notices() {
         out.notices
     );
     assert!(
-        out.problems.iter().any(|p| p.contains("watcher upkeep")),
+        out.problems
+            .iter()
+            .any(|p| p.text.contains("watcher upkeep")),
         "{:?}",
         out.problems
     );

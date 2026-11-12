@@ -19,6 +19,8 @@ enum Say {
     Rows(Vec<&'static str>, Vec<Vec<J>>),
     /// SQLite's message for a table the database lacks.
     NoSuchTable(&'static str),
+    /// The statement fails with this message (a locked database).
+    Fails(&'static str),
 }
 
 fn int(v: i64) -> J {
@@ -118,6 +120,7 @@ impl Scripted {
             Say::NoSuchTable(t) => {
                 json!({"type": "error", "error": {"message": format!("no such table: {t}")}})
             }
+            Say::Fails(why) => json!({"type": "error", "error": {"message": why}}),
         }
     }
 }
@@ -233,7 +236,9 @@ fn x_ar3_m1_an_unreadable_payment_table_is_a_problem_and_an_open_page_stays() {
     ] {
         let out = run(&Scripted::new(vec![(LATE, say), page.clone()]));
         assert!(
-            out.problems.iter().any(|p| p.contains("payment_events")),
+            out.problems
+                .iter()
+                .any(|p| p.text.contains("payment_events")),
             "{what}: the run says it could not look: {:?}",
             out.problems
         );
@@ -307,7 +312,7 @@ fn x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_
     assert!(
         out.problems
             .iter()
-            .any(|p| p.contains("zz-newer:n7") && p.contains("does not know")),
+            .any(|p| p.text.contains("zz-newer:n7") && p.text.contains("does not know")),
         "{:?}",
         out.problems
     );
@@ -326,4 +331,177 @@ fn x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_
         "one resolve ran, for the page from before the alerts: {:?}",
         db.statements()
     );
+}
+
+/// The rows of `alert_silences` as the statement reads them.
+const SILENCE_COLS: [&str; 6] = ["id", "matchers", "starts_at", "ends_at", "reason", "author"];
+
+/// X-AR3-ND4: a silence the watcher cannot read (a matcher label of a newer azctl, text that is no list)
+/// silenced nothing and said nothing - the operator saw the silence in `azctl alert silence list` and the
+/// page notified all the same. Each is a problem of the run now. The clean-up of `alert_silences` still
+/// runs (the TABLE read; one row did not decode), and it is left out only when the table is the one that
+/// did not read - decided by the problem's table, not by a search of its words.
+#[test]
+fn x_ar3_nd4_an_unreadable_silence_is_a_problem_and_only_a_missing_table_skips_the_clean_up() {
+    let rows = Say::Rows(
+        SILENCE_COLS.to_vec(),
+        vec![
+            vec![
+                int(5),
+                text("not json"),
+                int(NOW - 60),
+                int(NOW + 3600),
+                text("x"),
+                text("y"),
+            ],
+            vec![
+                int(6),
+                text(r#"["no-such-label=3"]"#),
+                int(NOW - 60),
+                int(NOW + 3600),
+                text("x"),
+                text("y"),
+            ],
+        ],
+    );
+    let db = Scripted::new(vec![("select id, matchers", rows)]);
+    let out = run(&db);
+    for id in [5, 6] {
+        assert!(
+            out.problems
+                .iter()
+                .any(|p| p.text.contains(&format!("silence {id} cannot be read"))),
+            "silence {id}: {:?}",
+            out.problems
+        );
+    }
+    assert!(
+        out.problems.iter().all(|p| p.table.is_none()),
+        "a row that does not decode is no table's failure: {:?}",
+        out.problems
+    );
+    assert!(
+        db.statements()
+            .iter()
+            .any(|s| s.starts_with("delete from alert_silences")),
+        "the clean-up ran: the table was read"
+    );
+    // the table is missing: its own problem says so, and the clean-up that would fail the same way is left out
+    let missing = Scripted::new(vec![(
+        "select id, matchers",
+        Say::NoSuchTable("alert_silences"),
+    )]);
+    let out = run(&missing);
+    assert!(
+        out.problems
+            .iter()
+            .any(|p| p.table == Some("alert_silences")),
+        "{:?}",
+        out.problems
+    );
+    assert!(
+        !missing
+            .statements()
+            .iter()
+            .any(|s| s.starts_with("delete from alert_silences")),
+        "{:?}",
+        missing.statements()
+    );
+}
+
+/// X-AR3-ND4: a mute of a class this build does not know is a problem of the run, not a skipped row.
+#[test]
+fn x_ar3_nd4_a_mute_of_a_class_this_build_does_not_know_is_a_problem() {
+    let rows = Say::Rows(
+        vec!["class", "node_id", "block_id", "until"],
+        vec![
+            vec![text("node-down"), int(7), null(), int(NOW + 3600)],
+            vec![
+                text("a-class-of-a-newer-watcher"),
+                null(),
+                null(),
+                int(NOW + 3600),
+            ],
+        ],
+    );
+    let out = run(&Scripted::new(vec![("select class, node_id", rows)]));
+    let said: Vec<&str> = out
+        .problems
+        .iter()
+        .map(|p| p.text.as_str())
+        .filter(|t| t.contains("a mute cannot be read here"))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", out.problems);
+    assert!(said[0].contains("a-class-of-a-newer-watcher"), "{said:?}");
+}
+
+/// X-AR3-ND5: three `?` sit between the page rows being written and the notices being returned; the run's
+/// problems died with the `Err`. A run that fails keeps what it had noted: here the payment table is
+/// missing (a problem) and the insert of the page that opens fails on a locked database.
+#[test]
+fn x_ar3_nd5_a_run_that_fails_keeps_the_problems_it_had_noted() {
+    let db = Scripted::new(vec![
+        (LATE, Say::NoSuchTable("payment_events")),
+        ("node_id = 0 and level = 'error'", count(3)),
+        ("insert into pages", Say::Fails("database is locked")),
+    ]);
+    let client = Client::new(db.clone(), "http://turso.invalid", None);
+    let err = crate::hrana::ready(run_once(&client, NOW, None))
+        .expect_err("the page cannot be written: the run fails");
+    assert!(
+        err.problems
+            .iter()
+            .any(|p| p.table == Some("payment_events")),
+        "the problem noted before the failure is on the error: {:?}",
+        err.problems
+    );
+    let said = err.to_string();
+    assert!(
+        said.contains("database is locked") && said.contains("payment_events"),
+        "the hosts print the error: {said}"
+    );
+}
+
+/// X-AR3-ND2: a count nobody read is not 0. Each count a page stands on - the token server's errors, the
+/// unknown certificates, the open reversals, the late payments - answers one row whenever its table reads;
+/// none is a problem of the run, and the page that is open stays open (it was resolved by a 0 nobody read).
+#[test]
+fn x_ar3_nd2_an_unread_count_is_never_zero_and_never_resolves_its_page() {
+    let counts: [(&str, &str, &str); 4] = [
+        (
+            "token-server-errors",
+            "node_id = 0 and level = 'error'",
+            "node_events",
+        ),
+        ("cert-unknown", "from ct_certs where known = 0", "ct_certs"),
+        (
+            "payment-reversal",
+            "kind in ('sepa_return', 'chargeback')",
+            "payment_events",
+        ),
+        ("late-payment", LATE, "payment_events"),
+    ];
+    for (class, needle, table) in counts {
+        let page = (
+            PAGES,
+            Say::Rows(PAGE_COLS.to_vec(), vec![open_page(7, class, Some(class))]),
+        );
+        let out = run(&Scripted::new(vec![
+            (needle, Say::Rows(vec![], vec![])),
+            page.clone(),
+        ]));
+        assert!(
+            out.problems.iter().any(|p| p.table == Some(table)),
+            "{class}: the count that answered no row is a problem of {table}: {:?}",
+            out.problems
+        );
+        assert!(
+            out.resolved.is_empty(),
+            "{class}: an unread count resolved its page: {:?}",
+            out.resolved
+        );
+        // and a count that read 0 resolves it, as before
+        let read = run(&Scripted::new(vec![(needle, count(0)), page]));
+        assert_eq!(read.resolved, vec![class.to_string()], "{class}");
+    }
 }

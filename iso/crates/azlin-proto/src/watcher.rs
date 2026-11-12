@@ -11,12 +11,12 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use crate::alerts::{self, Alert, Mark, Mute, Notice, PageRow, Step};
+use crate::alerts::{self, Alert, Mark, Mute, Notice, PageRow, Problem, Step};
 use crate::args;
 use crate::control::rows::{row_block, row_node, row_status};
-use crate::control::{Block, Node};
+use crate::control::{Block, Count, Node, NodeStatus};
 use crate::events::{EventClass, EventKind};
-use crate::hrana::{Client, HranaError, HttpPost, Rows, Stmt};
+use crate::hrana::{Client, HranaError, HttpPost, Row, Rows, Stmt};
 use crate::paging::{self, BlockHealth, HEARTBEAT_DOWN_SECS};
 
 /// What one run did and what it wants sent.
@@ -35,7 +35,7 @@ pub struct Outcome {
     /// What went wrong without stopping the run: a table or column the database lacks, the marks,
     /// the watcher's own status row. Each may leave a rule blind, so the host logs each and the
     /// dead-man switch hears "failed" ([`Self::healthy`]).
-    pub problems: Vec<String>,
+    pub problems: Vec<Problem>,
     /// The status page's document (`/status.json`).
     pub status: Value,
 }
@@ -153,24 +153,47 @@ pub fn crashes_sql() -> String {
 const PAGES_SQL: &str = "select * from pages where resolved_at is null or resolved_at > ?";
 
 /// The rows of `sql`, none when the table or a column does not exist yet (an older database).
-/// The run goes on, but the rules that read those rows are blind, so `missing` gets SQLite's
-/// message (it names the table or column) for the run's problems.
+/// The run goes on, but the rules that read those rows are blind, so `missing` gets a problem about
+/// `table` that says so, with SQLite's message (it names the table or column).
 async fn rows_or_none<H: HttpPost>(
     db: &Client<H>,
+    table: &'static str,
     sql: &str,
     args: Vec<crate::hrana::Value>,
-    missing: &mut Vec<String>,
+    missing: &mut Vec<Problem>,
 ) -> Result<Rows, HranaError> {
     match db.query(sql, args).await {
         Ok(r) => Ok(r),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such") => {
-            missing.push(format!(
-                "{msg}: the rules that read it see nothing (`azctl schema apply`)"
+        Err(e) if e.is_schema_gap() => {
+            missing.push(Problem::of(
+                table,
+                format!("{e}: the rules that read it see nothing (`azctl schema apply`)"),
             ));
             Ok(Default::default())
         }
         Err(e) => Err(e),
     }
+}
+
+/// [`rows_or_none`] of a COUNT: it answers one row whenever its table reads, so none is a count nobody
+/// read - said as a problem of the run, never taken for 0 (X-AR3-ND2: an unread count resolved the
+/// pages that stood on it).
+async fn count_or_none<H: HttpPost>(
+    db: &Client<H>,
+    table: &'static str,
+    sql: &str,
+    args: Vec<crate::hrana::Value>,
+    missing: &mut Vec<Problem>,
+) -> Result<Rows, HranaError> {
+    let before = missing.len();
+    let rows = rows_or_none(db, table, sql, args, missing).await?;
+    if rows.rows.is_empty() && missing.len() == before {
+        missing.push(Problem::of(
+            table,
+            format!("{table}: a count answered no row: the rule that reads it is blind"),
+        ));
+    }
+    Ok(rows)
 }
 
 /// Runs `stmts`; a table or column an older database lacks is a problem to report, not a failed
@@ -179,7 +202,7 @@ async fn execute_or_note<H: HttpPost>(
     db: &Client<H>,
     stmts: &[Stmt],
     what: &str,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) -> Result<(), HranaError> {
     if stmts.is_empty() {
         return Ok(());
@@ -189,10 +212,52 @@ async fn execute_or_note<H: HttpPost>(
         // the statements are a pipeline: its failure is a `Partial` that `is_schema_gap` sees
         // through (REVIEW28 X-AR3-NA1, X-AR3-NA3)
         Err(e) if e.is_schema_gap() => {
-            problems.push(format!("{what}: {e} (`azctl schema apply`)"));
+            problems.push(Problem::new(format!("{what}: {e} (`azctl schema apply`)")));
             Ok(())
         }
         Err(e) => Err(e),
+    }
+}
+
+/// A run that failed after it had noted what it could not look at (X-AR3-ND5): the error, and the
+/// problems the run had gathered, which died with the `Err` before. Its `Display` is the error's, then
+/// the problems, so the hosts that print the error say both.
+#[derive(Debug)]
+pub struct RunError {
+    /// What failed.
+    pub source: HranaError,
+    /// What the run had noted before it failed.
+    pub problems: Vec<Problem>,
+}
+
+impl RunError {
+    fn of(source: HranaError, problems: &[Problem]) -> RunError {
+        RunError {
+            source,
+            problems: problems.to_vec(),
+        }
+    }
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.source)?;
+        if !self.problems.is_empty() {
+            let texts: Vec<&str> = self.problems.iter().map(|p| p.text.as_str()).collect();
+            write!(
+                f,
+                " (the run had noted {} problem(s): {})",
+                texts.len(),
+                texts.join("; ")
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for RunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
     }
 }
 
@@ -261,20 +326,24 @@ pub struct Tables {
     /// `at`: when the newest `daily-report` page was delivered (n19).
     pub daily: Rows,
     /// The reads that found a table or column missing; [`run_once`] reports them as problems.
-    pub missing: Vec<String>,
+    pub missing: Vec<Problem>,
 }
 
 /// What the block health and the status page need.
-async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables, HranaError> {
-    let mut missing = Vec::new();
+async fn read_health_tables<H: HttpPost>(
+    db: &Client<H>,
+    now: i64,
+    missing: &mut Vec<Problem>,
+) -> Result<Tables, HranaError> {
     let events = rows_or_none(
         db,
+        "node_events",
         &events_sql(),
         args![
             now - alerts::EVENT_WINDOW_SECS.to_i64(),
             now + alerts::CLOCK_AHEAD_SECS.to_i64()
         ],
-        &mut missing,
+        missing,
     )
     .await?;
     Ok(Tables {
@@ -299,82 +368,101 @@ async fn read_health_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tab
             )
             .await?,
         events,
-        missing,
         ..Default::default()
     })
 }
 
 /// Everything the rules read at `now`.
 pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables, HranaError> {
-    let mut t = read_health_tables(db, now).await?;
-    let m = &mut t.missing;
-    t.boots = rows_or_none(db, BOOTS_SQL, vec![], m).await?;
+    let mut missing = Vec::new();
+    let at = crate::units::UnixSecs::<crate::units::WorkerClock>::new(now);
+    let mut t = read_tables_noting(db, at, &mut missing).await?;
+    t.missing = missing;
+    Ok(t)
+}
+
+/// [`read_tables`] that leaves the problems it met in `m`, even when a read fails on the way: a run that
+/// fails keeps what it had noted (X-AR3-ND5). The tables it returns carry none themselves.
+async fn read_tables_noting<H: HttpPost>(
+    db: &Client<H>,
+    at: crate::units::UnixSecs<crate::units::WorkerClock>,
+    m: &mut Vec<Problem>,
+) -> Result<Tables, HranaError> {
+    let now = at.get();
+    let mut t = read_health_tables(db, now, m).await?;
+    t.boots = rows_or_none(db, "node_boot", BOOTS_SQL, vec![], m).await?;
     t.crashes = rows_or_none(
         db,
+        "node_boot",
         &crashes_sql(),
         args![now - alerts::EVENT_WINDOW_SECS.to_i64()],
         m,
     )
     .await?;
-    t.certs = rows_or_none(db, "select block_id, not_after from tls_certs", vec![], m).await?;
+    let sql = "select block_id, not_after from tls_certs";
+    t.certs = rows_or_none(db, "tls_certs", sql, vec![], m).await?;
     let sql = "select node_id, not_after from tls_node_certs";
-    t.own_certs = rows_or_none(db, sql, vec![], m).await?;
+    t.own_certs = rows_or_none(db, "tls_node_certs", sql, vec![], m).await?;
     let sql = "select node_id, phase, attempts from acme_orders";
-    t.renewals = rows_or_none(db, sql, vec![], m).await?;
+    t.renewals = rows_or_none(db, "acme_orders", sql, vec![], m).await?;
     let sql = "select b.id as block_id, s.epoch as epoch from blocks b left join block_secrets s on s.block_id = b.id and s.not_after > ? order by b.id";
-    t.sealed = rows_or_none(db, sql, args![now], m).await?;
+    t.sealed = rows_or_none(db, "block_secrets", sql, args![now], m).await?;
     // the node's own report of its token (node_status.token_until), else the newest delivered
     let sql = "select n.id as id, s.token_until as token_until, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n left join node_status s on s.node_id = n.id";
-    t.tokens = match rows_or_none(db, sql, vec![], m).await? {
+    t.tokens = match rows_or_none(db, "node_status", sql, vec![], m).await? {
         r if r.cols.is_empty() => {
             let older = "select n.id as id, (select max(t.not_after) from node_tokens t where t.node_id = n.id) as delivered from nodes n";
-            rows_or_none(db, older, vec![], m).await?
+            rows_or_none(db, "node_tokens", older, vec![], m).await?
         }
         r => r,
     };
     let sql =
         "select count(*) as n from node_events where node_id = 0 and level = 'error' and at > ?";
-    t.errors = rows_or_none(db, sql, args![now - alerts::SERVER_ERRORS_SECS.to_i64()], m).await?;
+    let since = now - alerts::SERVER_ERRORS_SECS.to_i64();
+    t.errors = count_or_none(db, "node_events", sql, args![since], m).await?;
     let sql = "select service, reported_at, token_until from service_status";
-    t.service = rows_or_none(db, sql, vec![], m).await?;
+    t.service = rows_or_none(db, "service_status", sql, vec![], m).await?;
     let sql = format!(
         "select max({SEEN_AT}) as at, max(case when ok = 0 then {SEEN_AT} end) as failed_at from canary_runs"
     );
-    t.canary = rows_or_none(db, &sql, vec![], m).await?;
+    t.canary = rows_or_none(db, "canary_runs", &sql, vec![], m).await?;
     // the token server's capacity gate and alerts (its tick writes the one row)
     let sql = "select at, growth, fill, closed from capacity_status where id = 1";
-    t.capacity = rows_or_none(db, sql, vec![], m).await?;
+    t.capacity = rows_or_none(db, "capacity_status", sql, vec![], m).await?;
     let sql = "select count(*) as n from ct_certs where known = 0 and not_after > ?";
-    t.ct = rows_or_none(db, sql, args![now], m).await?;
+    t.ct = count_or_none(db, "ct_certs", sql, args![now], m).await?;
     // the payment side's reversals waiting for the operator (`azctl payments accept` / `stop-mandate`)
     let sql = "select count(*) as n from payment_events where kind in ('sepa_return', 'chargeback') and (action is null or action = '') and at >= ?";
     let since = now - alerts::REVERSALS_WINDOW_SECS.to_i64();
-    t.reversals = rows_or_none(db, sql, args![since], m).await?;
-    // money taken for a checkout that cannot be served and not refunded yet (X-AR3-M1): a count
-    // always answers one row, so none is a table that did not read, said as a problem of the run
+    t.reversals = count_or_none(db, "payment_events", sql, args![since], m).await?;
+    // money taken for a checkout that cannot be served and not refunded yet (X-AR3-M1)
     let late = crate::payment_events::unhandled_late_stmt();
-    let before = m.len();
-    t.late = rows_or_none(db, &late.sql, late.args, m).await?;
-    if t.late.rows.is_empty() && m.len() == before {
-        m.push("payment_events: the count of late payments answered no row: the late-payment rule is blind".to_string());
-    }
+    t.late = count_or_none(db, "payment_events", &late.sql, late.args, m).await?;
     // the control database's daily export (B10): its newest success, and whether a node makes it
     let sql = format!(
         "select max({SEEN_AT}) as at from node_events where kind = 'backup_export' and level = 'info'"
     );
     debug_assert_eq!(EventKind::BackupExport.as_str(), "backup_export");
-    t.exported = rows_or_none(db, &sql, vec![], m).await?;
+    t.exported = rows_or_none(db, "node_events", &sql, vec![], m).await?;
     let sql = "select value from node_config where key = ?";
-    t.export_nodes = rows_or_none(db, sql, args![EXPORT_NODES_KEY], m).await?;
+    t.export_nodes = rows_or_none(db, "node_config", sql, args![EXPORT_NODES_KEY], m).await?;
     // an operator's grant on a customer's bucket in live (azctl's event beside its audit row)
     let sql = "select max(at) as at from node_events where node_id = 0 and kind = ? and at > ?";
     let since = now - alerts::OPERATOR_CREDENTIAL_WINDOW_SECS.to_i64();
-    t.credentials = rows_or_none(db, sql, args![OPERATOR_CREDENTIAL_EVENT, since], m).await?;
+    t.credentials = rows_or_none(
+        db,
+        "node_events",
+        sql,
+        args![OPERATOR_CREDENTIAL_EVENT, since],
+        m,
+    )
+    .await?;
     // the bucket moves left unfinished: a sweep pending, a freeze that outlived its move
-    t.moves = rows_or_none(db, MOVES_SQL, vec![], m).await?;
+    t.moves = rows_or_none(db, "node_config", MOVES_SQL, vec![], m).await?;
     // what the blocks' customers saw (M39): the leaders' 5-minute samples of the window
     t.s3 = rows_or_none(
         db,
+        "block_stats",
         S3_SQL,
         args![
             now - alerts::S3_WINDOW_SECS.to_i64(),
@@ -385,7 +473,7 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     .await?;
     // the watcher's own daily-report notice: once a day (n19)
     let key = alerts::Class::DailyReport.id();
-    t.daily = rows_or_none(db, DAILY_SQL, args![key], m).await?;
+    t.daily = rows_or_none(db, "pages", DAILY_SQL, args![key], m).await?;
     Ok(t)
 }
 
@@ -403,16 +491,16 @@ pub fn turso_export_at(export_nodes: Option<&str>, newest: Option<i64>) -> Optio
 /// The nodes whose reported conditions do not read (K5): each is a problem of the run, so the
 /// dead-man switch hears "failed" instead of the node's firewall, time, DNS and control-age rules
 /// looking at nothing.
-pub fn conditions_problems(t: &Tables) -> Vec<String> {
+pub fn conditions_problems(t: &Tables) -> Vec<Problem> {
     t.status
         .iter()
         .filter_map(|r| {
             let text = r.opt_str("conditions")?;
             match alerts::NodeConditions::parse(&text) {
-                crate::outcome::Read::Failed(e) => Some(format!(
+                crate::outcome::Read::Failed(e) => Some(Problem::new(format!(
                     "node {}: its conditions do not read ({e}): its condition rules are blind",
                     r.i64("node_id")
-                )),
+                ))),
                 crate::outcome::Read::Found(_) | crate::outcome::Read::Absent => None,
             }
         })
@@ -517,8 +605,10 @@ pub fn facts_from(
                 heard_age: heard.and_then(|h| h.age()),
                 clock_offset: heard.and_then(|h| h.clock_offset()),
                 ready: st.as_ref().is_some_and(|s| s.ready),
-                missing_pieces: st.as_ref().and_then(|s| s.missing_pieces).unwrap_or(0),
-                pg_short_groups: st.as_ref().and_then(|s| s.pg_short_groups).unwrap_or(0),
+                // a count nobody reported or the node could not read is unknown, never 0 missing
+                // (X-AR3-ND2): the rules and the run say so
+                missing_pieces: st.as_ref().map_or(Count::NotReported, NodeStatus::missing),
+                pg_short_groups: st.as_ref().map_or(Count::NotReported, NodeStatus::pg_short),
                 failed_disks: st
                     .as_ref()
                     .and_then(|s| s.failed_disks.as_deref())
@@ -638,7 +728,8 @@ pub fn facts_from(
         blocks: block_facts,
         nodes: node_facts,
         service: alerts::ServiceFacts {
-            server_errors: t.errors.first().map(|r| r.i64("n")).unwrap_or(0),
+            // none when the count did not read: the class is blind then, never "no errors"
+            server_errors: t.errors.first().map(|r| r.i64("n")),
             token_server_tick_at: token_server.and_then(|r| r.opt_i64("reported_at")),
             token_server_token_until: token_server.and_then(|r| r.opt_i64("token_until")),
             watcher_token_until,
@@ -650,9 +741,8 @@ pub fn facts_from(
                 fill: r.bool("fill"),
                 closed: r.i64("closed"),
             }),
-            ct_unknown: t.ct.first().map(|r| r.i64("n")).unwrap_or(0),
-            open_reversals: t.reversals.first().map(|r| r.i64("n")).unwrap_or(0),
-            // none when the count did not read: the class is blind then, never "no late payments"
+            ct_unknown: t.ct.first().map(|r| r.i64("n")),
+            open_reversals: t.reversals.first().map(|r| r.i64("n")),
             late_payments: t.late.first().map(|r| r.i64("n")),
             turso_export_at: turso_export_at(
                 t.export_nodes.first().map(|r| r.str("value")).as_deref(),
@@ -747,14 +837,14 @@ pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
 /// The open pages whose class this build does not know (X-AR3-ND1): each is a problem of the run, so the
 /// dead-man switch hears "failed" and the operator reads that a watcher and an azctl of other builds are
 /// at work. They stay open: this build has no rule that could say their condition is gone.
-pub fn page_problems(rows: &[PageRow]) -> Vec<String> {
+pub fn page_problems(rows: &[PageRow]) -> Vec<Problem> {
     rows.iter()
         .filter(|r| r.resolved_at.is_none())
         .filter_map(|r| match &r.class {
-            alerts::PageClass::Unknown(class) => Some(format!(
+            alerts::PageClass::Unknown(class) => Some(Problem::new(format!(
                 "page {} is of class `{class}`, which this build does not know: it stays open (a newer watcher or azctl wrote it)",
                 r.key
-            )),
+            ))),
             alerts::PageClass::Known(_) | alerts::PageClass::Legacy => None,
         })
         .collect()
@@ -776,16 +866,34 @@ pub fn open_stmt(alert: &Alert, now: i64) -> Stmt {
     )
 }
 
+/// A mute row, or why this build cannot read it.
+fn mute_of(r: &Row<'_>) -> Result<Mute, String> {
+    let text = r.str("class");
+    let class = alerts::Class::from_id(&text)
+        .ok_or_else(|| format!("its class `{text}` is not one this build knows"))?;
+    Ok(Mute {
+        class,
+        node: r.opt_i64("node_id"),
+        block: r.opt_i64("block_id"),
+        until: r.i64("until"),
+    })
+}
+
 /// The mutes (`alert_mutes`: `class, node_id, block_id, until`); a class this watcher does not
-/// know is skipped.
+/// know is skipped, so it mutes nothing rather than everything ([`mute_problems`] says so).
 pub fn mutes_from(rows: &Rows) -> Vec<Mute> {
+    rows.iter().filter_map(|r| mute_of(&r).ok()).collect()
+}
+
+/// The mutes of `rows` this build cannot read, one problem each (X-AR3-ND4: they were skipped without a
+/// word, so the page the operator had muted notified and nothing said why).
+pub fn mute_problems(rows: &Rows) -> Vec<Problem> {
     rows.iter()
         .filter_map(|r| {
-            Some(Mute {
-                class: alerts::Class::from_id(&r.str("class"))?,
-                node: r.opt_i64("node_id"),
-                block: r.opt_i64("block_id"),
-                until: r.i64("until"),
+            mute_of(&r).err().map(|why| {
+                Problem::new(format!(
+                    "a mute cannot be read here: {why}: it mutes nothing, its pages notify"
+                ))
             })
         })
         .collect()
@@ -816,28 +924,44 @@ pub fn mute_stmts(
 /// The silences in force at a run (`alert_silences`), newest first.
 pub const SILENCES_SQL: &str = "select id, matchers, starts_at, ends_at, reason, author from alert_silences where ends_at > ? order by id desc";
 
+/// A silence row, or why this build cannot read it.
+fn silence_of(r: &Row<'_>) -> Result<alerts::Silence, String> {
+    let texts: Vec<String> = serde_json::from_str(&r.str("matchers"))
+        .map_err(|e| format!("its matchers are no list of texts ({e})"))?;
+    let matchers: Vec<alerts::Matcher> = texts
+        .iter()
+        .map(|m| alerts::Matcher::parse(m))
+        .collect::<Result<_, _>>()?;
+    if matchers.is_empty() {
+        return Err("it holds no matcher".to_string());
+    }
+    Ok(alerts::Silence {
+        id: r.i64("id"),
+        matchers,
+        starts_at: r.i64("starts_at"),
+        ends_at: r.i64("ends_at"),
+        reason: r.str("reason"),
+        author: r.str("author"),
+    })
+}
+
 /// The silences of `rows` (`alert_silences`); a row whose matchers this watcher cannot read (a
-/// label of a newer azctl) is skipped, so it silences nothing rather than everything.
+/// label of a newer azctl) is skipped, so it silences nothing rather than everything
+/// ([`silence_problems`] says so).
 pub fn silences_from(rows: &Rows) -> Vec<alerts::Silence> {
+    rows.iter().filter_map(|r| silence_of(&r).ok()).collect()
+}
+
+/// The silences of `rows` this build cannot read, one problem each (X-AR3-ND4: they were skipped without a
+/// word, so the operator saw the silence in `azctl alert silence list` and the page notified all the same).
+pub fn silence_problems(rows: &Rows) -> Vec<Problem> {
     rows.iter()
         .filter_map(|r| {
-            let matchers: Vec<alerts::Matcher> =
-                serde_json::from_str::<Vec<String>>(&r.str("matchers"))
-                    .ok()?
-                    .iter()
-                    .map(|m| alerts::Matcher::parse(m))
-                    .collect::<Result<_, _>>()
-                    .ok()?;
-            if matchers.is_empty() {
-                return None;
-            }
-            Some(alerts::Silence {
-                id: r.i64("id"),
-                matchers,
-                starts_at: r.i64("starts_at"),
-                ends_at: r.i64("ends_at"),
-                reason: r.str("reason"),
-                author: r.str("author"),
+            silence_of(&r).err().map(|why| {
+                Problem::new(format!(
+                    "silence {} cannot be read here: {why}: it silences nothing, its pages notify",
+                    r.i64("id")
+                ))
             })
         })
         .collect()
@@ -886,7 +1010,7 @@ pub fn test_stmt(now: crate::units::UnixSecs<crate::units::OperatorClock>) -> St
 
 /// The block health view from the control tables (the status page, `azctl status`).
 pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHealth>, HranaError> {
-    let t = read_health_tables(db, now).await?;
+    let t = read_health_tables(db, now, &mut Vec::new()).await?;
     Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS, None).health())
 }
 
@@ -931,7 +1055,7 @@ pub async fn run_once<H: HttpPost>(
     db: &Client<H>,
     now: i64,
     down_secs: Option<crate::units::Secs>,
-) -> Result<Outcome, HranaError> {
+) -> Result<Outcome, RunError> {
     run_once_probed(db, now, down_secs, &Probes::default()).await
 }
 
@@ -975,11 +1099,14 @@ pub async fn run_once_probed<H: HttpPost>(
     now: i64,
     down_secs: Option<crate::units::Secs>,
     probes: &Probes,
-) -> Result<Outcome, HranaError> {
+) -> Result<Outcome, RunError> {
     let down_secs = down_secs.unwrap_or(HEARTBEAT_DOWN_SECS);
     let mut out = Outcome::default();
-    let tables = read_tables(db, now).await?;
-    out.problems.extend(tables.missing.iter().cloned());
+    // every read and write below that fails the run carries what the run had noted so far (X-AR3-ND5)
+    let at = crate::units::UnixSecs::<crate::units::WorkerClock>::new(now);
+    let tables = read_tables_noting(db, at, &mut out.problems)
+        .await
+        .map_err(|e| RunError::of(e, &out.problems))?;
     out.problems.extend(conditions_problems(&tables));
     let own_token = db.token().as_deref().and_then(crate::hrana::jwt_exp);
     let mut facts = facts_from(&tables, now, down_secs, own_token);
@@ -992,14 +1119,18 @@ pub async fn run_once_probed<H: HttpPost>(
     }
     facts.service.token_probe = probes.token_server;
     let sql = "select key, tag, value, at from alert_marks";
-    let marks = marks_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
+    let marks = rows_or_none(db, "alert_marks", sql, vec![], &mut out.problems)
+        .await
+        .map_err(|e| RunError::of(e, &out.problems))?;
+    let marks = marks_from(&marks);
     let new_marks = alerts::advance_marks(&mut facts, &marks);
     let evaluation = alerts::evaluate_all(&facts);
     out.problems.extend(evaluation.problems());
     let wanted = evaluation.alerts;
     let mut rows = page_rows(
         &db.query(PAGES_SQL, args![now - PAGES_LOOKBACK_SECS])
-            .await?,
+            .await
+            .map_err(|e| RunError::of(e, &out.problems))?,
     );
     out.problems.extend(page_problems(&rows));
     let was_open: Vec<i64> = rows
@@ -1017,7 +1148,10 @@ pub async fn run_once_probed<H: HttpPost>(
     for step in steps {
         match step {
             Step::Open(a) => {
-                let r = db.execute_many(&[open_stmt(&a, now)]).await?;
+                let r = db
+                    .execute_many(&[open_stmt(&a, now)])
+                    .await
+                    .map_err(|e| RunError::of(e, &out.problems))?;
                 let id = r
                     .first()
                     .and_then(|r| r.first())
@@ -1056,7 +1190,9 @@ pub async fn run_once_probed<H: HttpPost>(
         }
     }
     if !stmts.is_empty() {
-        db.execute_many(&stmts).await?;
+        db.execute_many(&stmts)
+            .await
+            .map_err(|e| RunError::of(e, &out.problems))?;
     }
     out.open = rows
         .iter()
@@ -1070,12 +1206,28 @@ pub async fn run_once_probed<H: HttpPost>(
         })
         .collect();
     let sql = "select class, node_id, block_id, until from alert_mutes where until > ?";
-    let mutes = mutes_from(&rows_or_none(db, sql, args![now], &mut out.problems).await?);
-    let mut silences =
-        silences_from(&rows_or_none(db, SILENCES_SQL, args![now], &mut out.problems).await?);
+    let mute_rows = rows_or_none(db, "alert_mutes", sql, args![now], &mut out.problems)
+        .await
+        .map_err(|e| RunError::of(e, &out.problems))?;
+    out.problems.extend(mute_problems(&mute_rows));
+    let mutes = mutes_from(&mute_rows);
+    let silence_rows = rows_or_none(
+        db,
+        "alert_silences",
+        SILENCES_SQL,
+        args![now],
+        &mut out.problems,
+    )
+    .await
+    .map_err(|e| RunError::of(e, &out.problems))?;
+    out.problems.extend(silence_problems(&silence_rows));
+    let mut silences = silences_from(&silence_rows);
     silences.extend(mutes.iter().map(alerts::Silence::from));
     let sql = "select id, site from nodes";
-    let sites = sites_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
+    let site_rows = rows_or_none(db, "nodes", sql, vec![], &mut out.problems)
+        .await
+        .map_err(|e| RunError::of(e, &out.problems))?;
+    let sites = sites_from(&site_rows);
     let last_more = marks
         .iter()
         .find(|m| m.key == alerts::MORE_MARK)
@@ -1090,7 +1242,14 @@ pub async fn run_once_probed<H: HttpPost>(
         "delete from alert_mutes where until < ?",
         args![now - MUTES_KEPT_SECS],
     ));
-    if !silences.is_empty() || out.problems.iter().all(|p| !p.contains("alert_silences")) {
+    // the clean-up of `alert_silences` is left out when that table is the one that did not read (a typed
+    // fact of the problem, X-AR3-ND4: it was a search for the table's name in the problems' words)
+    if !silences.is_empty()
+        || out
+            .problems
+            .iter()
+            .all(|p| p.table != Some("alert_silences"))
+    {
         upkeep.push(Stmt::new(
             "delete from alert_silences where ends_at < ?",
             args![now - MUTES_KEPT_SECS],
@@ -1101,7 +1260,8 @@ pub async fn run_once_probed<H: HttpPost>(
     // and the watcher's own row (a problem of the run: the dead-man switch hears /fail), never this
     // run's notices (REVIEW28 P2-4: `?` threw them away on a "database is locked")
     if let Err(e) = execute_or_note(db, &upkeep, "watcher upkeep", &mut out.problems).await {
-        out.problems.push(format!("watcher upkeep: {e}"));
+        out.problems
+            .push(Problem::new(format!("watcher upkeep: {e}")));
     }
     out.status = status_json(&facts.health(), now, down_secs);
     Ok(out)

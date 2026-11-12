@@ -1,6 +1,7 @@
 //! The alert rules on fixture facts, the dedup, mute and rate-limit planning, and the text table.
 
 use super::*;
+use crate::control::Count;
 use crate::creds::{epoch_of, epoch_window};
 use crate::keys::Seed;
 use crate::nodesig::{BootReport, NodeSigned, Refused, VerifiedBoot};
@@ -36,6 +37,7 @@ fn node(id: i64, block: i64) -> NodeFacts {
         created_at: NOW - 30 * DAY,
         reported_at: Some(NOW - 10),
         ready: true,
+        missing_pieces: Count::Known(0),
         token_until: Some(NOW + 20 * DAY),
         boot: Some(BootFacts {
             boot_id: format!("boot-canary-{id}"),
@@ -73,15 +75,15 @@ fn healthy(k: u32, m: u32) -> Facts {
         blocks: vec![block(1, k, m)],
         nodes: (1..=(k + m) as i64).map(|i| node(i, 1)).collect(),
         service: ServiceFacts {
-            server_errors: 0,
+            server_errors: Some(0),
             token_server_tick_at: Some(NOW - 600),
             token_server_token_until: Some(NOW + 60 * DAY),
             watcher_token_until: Some(NOW + 60 * DAY),
             canary_at: Some(NOW - 600),
             canary_failed_at: None,
             capacity: None,
-            ct_unknown: 0,
-            open_reversals: 0,
+            ct_unknown: Some(0),
+            open_reversals: Some(0),
             late_payments: Some(0),
             turso_export_at: Some(NOW - 3 * HOUR),
             operator_credential_at: None,
@@ -329,7 +331,7 @@ fn everything_wrong() -> Facts {
         dc_down_ago: None,
     };
     n3.failed_disks = 1;
-    n3.missing_pieces = 5;
+    n3.missing_pieces = Count::Known(5);
     n3.repair_progress_at = Some(NOW - 3 * HOUR);
     n3.token_until = Some(NOW + DAY);
     n3.piece_lost_at = Some(NOW - HOUR);
@@ -362,15 +364,15 @@ fn everything_wrong() -> Facts {
     }
     f.nodes.extend([n4, n5, n6]);
     f.service = ServiceFacts {
-        server_errors: 3,
+        server_errors: Some(3),
         token_server_tick_at: Some(NOW - 5 * HOUR),
         token_server_token_until: Some(NOW + 3 * DAY),
         watcher_token_until: Some(NOW + 3 * DAY),
         canary_at: Some(NOW - 5 * HOUR),
         canary_failed_at: Some(NOW - 5 * HOUR),
         capacity: None,
-        ct_unknown: 0,
-        open_reversals: 0,
+        ct_unknown: Some(0),
+        open_reversals: Some(0),
         late_payments: Some(0),
         turso_export_at: Some(NOW - 2 * DAY),
         operator_credential_at: Some(NOW - 600),
@@ -1043,7 +1045,7 @@ fn a_block_that_would_not_survive_a_datacenter_loss_warns_and_an_unknown_one_doe
 #[test]
 fn repair_without_progress_for_two_hours_lost_chunks_and_failed_disks_alert() {
     let mut f = healthy(2, 1);
-    f.nodes[0].missing_pieces = 10;
+    f.nodes[0].missing_pieces = Count::Known(10);
     f.nodes[0].repair_progress_at = Some(NOW - HOUR);
     assert!(keys(&f).is_empty());
     f.nodes[0].repair_progress_at = Some(NOW - 3 * HOUR);
@@ -1068,7 +1070,7 @@ fn a_stale_copy_of_the_control_tables_alerts_after_thirty_minutes() {
 #[test]
 fn the_token_server_and_the_tokens_alert_before_they_end() {
     let mut f = healthy(2, 1);
-    f.service.server_errors = 1;
+    f.service.server_errors = Some(1);
     assert_eq!(keys(&f), strings(&["token-server-errors"]));
     let mut g = healthy(2, 1);
     g.service.token_server_tick_at = Some(NOW - 2 * HOUR);
@@ -1132,7 +1134,7 @@ fn dropped_log_lines_count_from_the_second_look_for_an_hour() {
 #[test]
 fn repair_progress_is_when_the_missing_pieces_last_went_down() {
     let mut f = healthy(2, 1);
-    f.nodes[1].missing_pieces = 10;
+    f.nodes[1].missing_pieces = Count::Known(10);
     let m1 = advance_marks(&mut f, &[]);
     assert_eq!(f.nodes[1].repair_progress_at, Some(NOW));
     let mut g = later(&f, 3 * HOUR);
@@ -1144,12 +1146,12 @@ fn repair_progress_is_when_the_missing_pieces_last_went_down() {
     );
     assert_eq!(keys(&g), strings(&["repair-stuck:n2"]));
     let mut h = g.clone();
-    h.nodes[1].missing_pieces = 9;
+    h.nodes[1].missing_pieces = Count::Known(9);
     advance_marks(&mut h, &m2);
     assert_eq!(h.nodes[1].repair_progress_at, Some(NOW + 3 * HOUR));
     assert!(keys(&h).is_empty());
     let mut done = h.clone();
-    done.nodes[1].missing_pieces = 0;
+    done.nodes[1].missing_pieces = Count::Known(0);
     let m3 = advance_marks(&mut done, &m2);
     assert!(m3.iter().all(|m| !m.key.starts_with(REPAIR_MARK)), "{m3:?}");
     let more = Mark {
@@ -1642,7 +1644,7 @@ fn the_capacity_status_opens_the_growth_fill_and_closed_tier_alerts_while_it_is_
 #[test]
 fn a_sepa_return_or_chargeback_nobody_decided_on_pages_the_operator() {
     let mut f = healthy(4, 2);
-    f.service.open_reversals = 2;
+    f.service.open_reversals = Some(2);
     assert_eq!(keys(&f), strings(&["payment-reversal"]));
     let rule = Class::PaymentReversal.rule();
     assert_eq!(rule.severity, Severity::Warning);
@@ -1652,7 +1654,7 @@ fn a_sepa_return_or_chargeback_nobody_decided_on_pages_the_operator() {
         rule.todo
     );
     // decided (accepted, or the mandate stopped): nothing open, nothing to page
-    f.service.open_reversals = 0;
+    f.service.open_reversals = Some(0);
     assert!(keys(&f).is_empty(), "{:?}", keys(&f));
 }
 
@@ -1911,7 +1913,7 @@ fn a_burst_of_purges_waiting_to_leave_the_off_site_copy_pages_the_operator() {
 fn a_certificate_for_our_names_that_we_did_not_issue_pages_the_operator() {
     let mut f = healthy(2, 1);
     assert!(keys(&f).is_empty());
-    f.service.ct_unknown = 1;
+    f.service.ct_unknown = Some(1);
     assert_eq!(keys(&f), strings(&["cert-unknown"]));
     let rule = RULES
         .iter()
@@ -2470,7 +2472,9 @@ fn x_ar2_a2_an_unsigned_row_of_each_shape_does_not_silence_a_node_that_is_down()
             eval.problems()
         );
         assert!(
-            eval.problems()[0].starts_with("unsigned boot row ignored for node 1"),
+            eval.problems()[0]
+                .text
+                .starts_with("unsigned boot row ignored for node 1"),
             "{}: {:?}",
             shape.name,
             eval.problems()
@@ -2569,4 +2573,61 @@ fn x_ar2_a2_a_signed_row_of_another_node_or_of_another_boot_does_not_silence_a_n
         "a crash of hours ago is no explanation of this silence: {:?}",
         keys(&crash)
     );
+}
+
+// ---- X-AR3-ND2 / X-AR3-N9: a count a node did not report is unknown, never "0 missing" ----------------
+
+/// X-AR3-ND2: `facts_from` read the repair counts with `unwrap_or(0)`, so a node that did not report a
+/// count, or could not read its own, was "0 missing" to the rules while the rollout gate read the same
+/// `None` as "no count: blocked". The rules stand on nothing they were not told: `repair-stuck` never pages
+/// for an unknown count and the mark of the repair it watches stays as it was (neither progress nor an end);
+/// a reporting node whose counts are unknown is a problem of the run.
+#[test]
+fn x_ar3_nd2_an_unknown_repair_count_never_pages_repair_stuck_and_keeps_the_mark() {
+    for unknown in [Count::NotReported, Count::Unreadable] {
+        let mut f = healthy(2, 1);
+        f.nodes[2].missing_pieces = unknown;
+        f.nodes[2].repair_progress_at = Some(NOW - 3 * HOUR);
+        let eval = evaluate_all(&f);
+        assert!(
+            !eval.alerts.iter().any(|a| a.class == Class::RepairStuck),
+            "{unknown:?}: no repair-stuck page stands on a count nobody read"
+        );
+        assert_eq!(eval.unknown_repair.len(), 1, "{unknown:?}");
+        assert_eq!(eval.unknown_repair[0].node, 3);
+        let says = eval
+            .problems()
+            .iter()
+            .any(|p| p.text.starts_with("node 3:"));
+        assert!(says, "{unknown:?}: {:?}", eval.problems());
+        // the mark: a repair that was under way is neither finished nor moving
+        let mark = Mark {
+            key: format!("{REPAIR_MARK}3"),
+            tag: String::new(),
+            value: 5,
+            at: NOW - 3 * HOUR,
+        };
+        let mut g = healthy(2, 1);
+        g.nodes[2].missing_pieces = unknown;
+        let after = advance_marks(&mut g, &[mark.clone()]);
+        assert!(
+            after.contains(&mark),
+            "{unknown:?}: the mark was dropped: {after:?}"
+        );
+        assert_eq!(
+            g.nodes[2].repair_progress_at,
+            Some(NOW - 3 * HOUR),
+            "{unknown:?}"
+        );
+    }
+    // the same node with the count KNOWN pages: the control
+    let mut f = healthy(2, 1);
+    f.nodes[2].missing_pieces = Count::Known(5);
+    f.nodes[2].repair_progress_at = Some(NOW - 3 * HOUR);
+    assert!(keys(&f).contains(&"repair-stuck:n3".to_string()));
+    // and a node that is silent has no repair counts to be blind to: only its silence
+    let mut silent = healthy(2, 1);
+    silent.nodes[2].missing_pieces = Count::NotReported;
+    silent.nodes[2].reported_at = Some(NOW - HOUR);
+    assert!(evaluate_all(&silent).unknown_repair.is_empty());
 }

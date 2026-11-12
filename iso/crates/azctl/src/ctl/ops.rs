@@ -764,7 +764,9 @@ impl Ops {
             + rr.first().map(|r| int(r, "n")).unwrap_or(0);
         let repairs_running = statuses
             .iter()
-            .filter(|s| s.repair_left() > 0)
+            // a node whose repair counts are unknown is not listed as repairing: it is not known to be
+            // (the Overview shows the count it could not read; X-AR3-N9)
+            .filter(|s| s.repair_left().known().is_some_and(|n| n > 0))
             .map(|s| RepairRunning {
                 node: name_of(&nodes, s.node_id),
                 missing_pieces: s.missing_pieces.unwrap_or(0),
@@ -995,7 +997,7 @@ impl Ops {
                 .map(|n| {
                     let st = statuses.iter().find(|s| s.node_id == n.id);
                     let missing = st.and_then(|s| s.missing_pieces).unwrap_or(0);
-                    let left = st.map_or(0, NodeStatus::repair_left);
+                    let left = st.and_then(|s| s.repair_left().known()).unwrap_or(0);
                     RepairNode {
                         name: n.name.clone(),
                         missing_pieces: missing,
@@ -1577,7 +1579,7 @@ pub fn node_row(
         (false, true) => "up",
     };
     let missing = st.and_then(|s| s.missing_pieces).unwrap_or(0);
-    let left = st.map_or(0, NodeStatus::repair_left);
+    let left = st.and_then(|s| s.repair_left().known()).unwrap_or(0);
     NodeRow {
         name: n.name.clone(),
         id: n.id,

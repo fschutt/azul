@@ -23,16 +23,22 @@ fn row(node: &str, disk: &str, state: &str, pending: i64, temp: Option<i64>) -> 
 /// says why, and the verdict is amber about SMART, not the green of "No SMART warnings".
 #[test]
 fn c2_19_a_failed_disks_read_reaches_the_verdict_as_unread_not_as_no_warnings() {
-    let (flags, unread) = smart_input(Err("turso: 500".into()));
+    let (flags, unread, disks) = smart_input(Err("turso: 500".into()));
     assert!(flags.is_empty());
     assert_eq!(unread.as_deref(), Some("turso: 500"));
-    let (flags, unread) = smart_input(Ok(vec![row("s1", "azlin-data3", "failed", 0, None)]));
+    assert_eq!(disks, 0);
+    let (flags, unread, disks) = smart_input(Ok(vec![row("s1", "azlin-data3", "failed", 0, None)]));
     assert_eq!(flags.len(), 1);
     assert_eq!(unread, None);
-    let (flags, unread) = smart_input(Ok(Vec::new()));
-    assert!(
-        flags.is_empty() && unread.is_none(),
-        "a read that found nothing is a read"
+    assert_eq!(disks, 1);
+    // X-AR3-N8: a read that found no disk has no flags and no failure, and the verdict still cannot be
+    // green: it carries how many disks were read (none), which `assess` judges
+    let (flags, unread, disks) = smart_input(Ok(Vec::new()));
+    assert!(flags.is_empty() && unread.is_none() && disks == 0);
+    let healthy = smart_input(Ok(vec![row("s1", "azlin-data1", "ok", 0, Some(35))]));
+    assert_eq!(
+        (healthy.0.len(), healthy.1.is_none(), healthy.2),
+        (0, true, 1)
     );
 }
 

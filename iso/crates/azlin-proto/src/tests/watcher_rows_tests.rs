@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::alerts::{Alert, Class, Mark, NodeConditions};
+use crate::control::{Count, NodeStatus};
 use crate::creds::epoch_of;
 use crate::hrana::Value;
 use crate::upgrade_mark::UpgradeMark;
@@ -311,7 +312,7 @@ fn events_sql_ignores_a_row_stamped_past_the_clock_ahead_bound() {
     );
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let client = crate::hrana::Client::new(Recorder(seen.clone()), "libsql://db.example", None);
-    let read = block_on(read_health_tables(&client, NOW));
+    let read = block_on(read_health_tables(&client, NOW, &mut Vec::new()));
     assert!(read.is_ok(), "the double answers every statement");
     let requests = seen.lock().unwrap().clone();
     let events: Vec<&String> = requests
@@ -505,7 +506,7 @@ fn the_open_reversals_of_the_payment_side_reach_the_facts() {
         crate::units::Secs::new(120),
         Some(NOW + 3 * DAY),
     );
-    assert_eq!(f.service.open_reversals, 1);
+    assert_eq!(f.service.open_reversals, Some(1));
     let mut none = fixture();
     none.reversals = rows(&["n"], vec![]);
     let f = facts_from(
@@ -515,8 +516,13 @@ fn the_open_reversals_of_the_payment_side_reach_the_facts() {
         Some(NOW + 3 * DAY),
     );
     assert_eq!(
-        f.service.open_reversals, 0,
-        "an older database without payments reads as none"
+        f.service.open_reversals, None,
+        "a count nobody read is no 0 (an older database without payments): the class is blind"
+    );
+    assert!(
+        f.blind().contains(&Class::PaymentReversal),
+        "{:?}",
+        f.blind()
     );
 }
 
@@ -559,7 +565,7 @@ fn fixture_turso_rows_become_the_facts_the_rules_read() {
     assert_eq!(n(2).boot, None, "no boot row");
     assert_eq!(n(5).crash_rollback_at, Some(NOW - 2 * HOUR));
     assert_eq!(n(6).tls_expired_at, Some(NOW - 600));
-    assert_eq!(f.service.server_errors, 2);
+    assert_eq!(f.service.server_errors, Some(2));
     assert_eq!(f.service.token_server_tick_at, Some(NOW - 600));
     assert_eq!(f.service.token_server_token_until, Some(NOW + 60 * DAY));
     assert_eq!(f.service.watcher_token_until, Some(NOW + 3 * DAY));
@@ -809,7 +815,7 @@ fn a_table_the_database_lacks_is_a_problem_of_the_run_and_the_dead_man_switch_he
         .expect("a missing table does not stop the run");
     for t in ["node_boot", "alert_marks", "service_status"] {
         assert!(
-            out.problems.iter().any(|p| p.contains(t)),
+            out.problems.iter().any(|p| p.text.contains(t)),
             "the rules that read {t} are blind, so the run says so: {:?}",
             out.problems
         );
@@ -880,7 +886,7 @@ fn turso_down_or_locked_fails_the_run_so_the_dead_man_switch_hears_it() {
     assert!(
         out.problems
             .iter()
-            .any(|p| p.contains("watcher upkeep") && p.contains("locked")),
+            .any(|p| p.text.contains("watcher upkeep") && p.text.contains("locked")),
         "{:?}",
         out.problems
     );
@@ -1071,7 +1077,7 @@ fn unreadable_conditions_are_a_problem_of_the_run() {
     };
     let problems = conditions_problems(&t);
     assert_eq!(problems.len(), 1, "K5: {problems:?}");
-    assert!(problems[0].contains("node 2"), "{problems:?}");
+    assert!(problems[0].text.contains("node 2"), "{problems:?}");
 }
 
 /// M39: each block's block_stats samples of the window reach its facts summed (requests, server
@@ -1208,4 +1214,81 @@ fn p2_2_cluster_servers_past_a_one_plus_zero_layout_make_no_static_dc_claim() {
     let stage1_prime = cluster(&["DC-A", "DC-B", "DC-C"]);
     assert_eq!(claim(&stage1_prime), None, "before: Some(false)");
     assert!(!dc_loss(&stage1_prime), "no standing page at stage 1'");
+}
+
+/// X-AR3-ND2, through the readers: a status row with no missing-pieces value is `NotReported`, one with the
+/// node's own "could not read" (-1) is `Unreadable`, a number is `Known`; none of them is `Known(0)`. The
+/// run says it for the nodes that report, and a node with no status row at all is not reported either.
+#[test]
+fn x_ar3_nd2_a_node_that_did_not_report_its_counts_is_unknown_never_zero_missing() {
+    let mut t = fixture();
+    // columns: node_id, reported_at, ready, missing_pieces, ...
+    t.status.rows[0][3] = Value::Null;
+    t.status.rows[1][3] = Value::Integer(-1);
+    t.status.rows[2][3] = Value::Integer(4);
+    t.status.rows.truncate(5);
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+    let n = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(n(1).missing_pieces, Count::NotReported);
+    assert_eq!(n(2).missing_pieces, Count::Unreadable);
+    assert_eq!(n(3).missing_pieces, Count::Known(4));
+    assert_eq!(n(4).missing_pieces, Count::Known(0), "a reported 0 is a 0");
+    assert_eq!(
+        n(6).missing_pieces,
+        Count::NotReported,
+        "no status row at all"
+    );
+    let problems = alerts::evaluate_all(&f).problems();
+    let said = |needle: &str| problems.iter().any(|p| p.text.contains(needle));
+    assert!(
+        said("node 1: it reports no missing-pieces count"),
+        "{problems:?}"
+    );
+    assert!(
+        said("node 2: it could not read its missing pieces"),
+        "{problems:?}"
+    );
+    assert!(!said("node 3:"), "{problems:?}");
+    // the status page's numbers: unknown is the node's own -1, a node without groups has none short
+    let health = f.health();
+    let nodes: Vec<_> = health.iter().flat_map(|b| b.nodes.iter()).collect();
+    let of = |id: i64| nodes.iter().find(|n| n.node_id == id).copied().cloned();
+    assert_eq!(
+        of(1).map(|n| (n.missing_pieces, n.pg_short_groups)),
+        Some((-1, 0))
+    );
+    assert!(of(1).is_some_and(|n| n.repair_unknown()));
+    assert_eq!(of(3).map(|n| n.missing_pieces), Some(4));
+}
+
+/// X-AR3-N9: `NodeStatus::repair_left` summed `unwrap_or(0)` of the nested sentinel: a node that did not
+/// report and one that could not read both had "0 to repair". Known, unreadable and not reported are three
+/// answers; a node without placed storage reports no groups and none are short.
+#[test]
+fn x_ar3_n9_node_status_repair_left_is_unknown_not_zero() {
+    let st = |missing: Option<i64>, groups: Option<i64>| NodeStatus {
+        missing_pieces: missing,
+        pg_short_groups: groups,
+        ..Default::default()
+    };
+    assert_eq!(st(Some(5), Some(2)).repair_left(), Count::Known(7));
+    assert_eq!(st(Some(5), None).repair_left(), Count::Known(5));
+    assert_eq!(st(Some(0), None).repair_left(), Count::Known(0));
+    assert_eq!(st(None, Some(2)).repair_left(), Count::NotReported);
+    assert_eq!(st(None, None).repair_left(), Count::NotReported);
+    assert_eq!(st(Some(-1), None).repair_left(), Count::Unreadable);
+    assert_eq!(st(Some(0), Some(-1)).repair_left(), Count::Unreadable);
+    assert_eq!(
+        Count::from_wire(Some(-7)),
+        Count::Unreadable,
+        "only -1 is written, any negative does not read"
+    );
+    assert_eq!(Count::Known(3).known(), Some(3));
+    assert_eq!(Count::Unreadable.known(), None);
 }

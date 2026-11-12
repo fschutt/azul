@@ -803,6 +803,52 @@ impl Heard {
 /// pages and opened the rollout gate. The failure itself pages as `meta_corrupt`.
 pub const MISSING_UNKNOWN: i64 = -1;
 
+/// A count a node reports in its heartbeat, as the rules read it (REVIEW28 X-AR3-N9, X-AR3-ND2): the
+/// wire says three things - a number, [`MISSING_UNKNOWN`], and no value at all - and `unwrap_or(0)` made
+/// all three "0 missing", so a node that did not report, or could not read its own meta.db, counted as
+/// a node with nothing to repair. The nested sentinel is a type; the wire is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Count {
+    /// The node reported no count (a release before it, a node without that engine).
+    #[default]
+    NotReported,
+    /// The node tried to read it and could not ([`MISSING_UNKNOWN`] on the wire).
+    Unreadable,
+    /// A count the node read.
+    Known(u64),
+}
+
+impl Count {
+    /// A count as the wire holds it: none is not reported, a negative number (only
+    /// [`MISSING_UNKNOWN`] is written) does not read, any other number is the count.
+    pub fn from_wire(v: Option<i64>) -> Count {
+        match v {
+            None => Count::NotReported,
+            Some(n) => u64::try_from(n).map_or(Count::Unreadable, Count::Known),
+        }
+    }
+
+    /// The number, when the node read one: a visible choice at each site that goes on without it.
+    pub fn known(self) -> Option<u64> {
+        match self {
+            Count::Known(n) => Some(n),
+            Count::NotReported | Count::Unreadable => None,
+        }
+    }
+}
+
+/// What repair still has to do at a node, from its two counts: known when the pieces count is known and the
+/// groups count is known or not reported (a node without placed storage reports no groups, and none are
+/// short); unreadable when either count is; not reported when the pieces count is not.
+pub fn repair_of(missing: Count, pg_short: Count) -> Count {
+    match (missing, pg_short) {
+        (Count::Unreadable, _) | (_, Count::Unreadable) => Count::Unreadable,
+        (Count::NotReported, _) => Count::NotReported,
+        (Count::Known(m), Count::NotReported) => Count::Known(m),
+        (Count::Known(m), Count::Known(p)) => Count::Known(m.saturating_add(p)),
+    }
+}
+
 impl NodeStatus {
     /// Whether the node reported that nothing is missing: only a reported 0. A count it could not
     /// read ([`MISSING_UNKNOWN`]) or did not report is not "nothing" (K5-2).
@@ -821,14 +867,22 @@ impl NodeStatus {
         out
     }
 
+    /// The missing pieces it can rebuild, as the node reported them ([`Count`]).
+    pub fn missing(&self) -> Count {
+        Count::from_wire(self.missing_pieces)
+    }
+
+    /// Its placement groups short of shards, as the node reported them ([`Count`]).
+    pub fn pg_short(&self) -> Count {
+        Count::from_wire(self.pg_short_groups)
+    }
+
     /// What repair still has to do here: the missing pieces it can rebuild and the placement
-    /// groups short of shards, each going down is progress (the repair-stuck alert); an unknown
-    /// count adds nothing (it pages as `meta_corrupt`).
-    pub fn repair_left(&self) -> i64 {
-        repair_left(
-            self.missing_pieces.unwrap_or(0),
-            self.pg_short_groups.unwrap_or(0),
-        )
+    /// groups short of shards, each going down is progress (the repair-stuck alert). A count the
+    /// node did not report or could not read is unknown, never 0 (X-AR3-N9; it pages as
+    /// `meta_corrupt` when it cannot read its own meta.db): see [`repair_of`].
+    pub fn repair_left(&self) -> Count {
+        repair_of(self.missing(), self.pg_short())
     }
 }
 

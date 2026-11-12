@@ -65,13 +65,14 @@ pub fn acting_server(m: &ClusterMap, pg: u32) -> Option<ServerId> {
     m.disk(*d).map(|k| k.server)
 }
 
-/// The SMART part of the check's input from the read of the disks: the flags, or - when the read
-/// failed - no flags and why. An empty list of flags is a green "No SMART warnings"; a read that
-/// failed must not look like one (REVIEW28 C2-19).
-pub fn smart_input(read: Result<Vec<DiskRow>, String>) -> (Vec<SmartFlag>, Option<String>) {
+/// The SMART part of the check's input from the read of the disks: the flags, why the read failed, and
+/// how many disks were read. An empty list of flags beside disks that were read is a green "No SMART
+/// warnings"; a read that failed (REVIEW28 C2-19) and a read that found no disk at all (X-AR3-N8) must not
+/// look like one: the verdict counts the disks.
+pub fn smart_input(read: Result<Vec<DiskRow>, String>) -> (Vec<SmartFlag>, Option<String>, usize) {
     match read {
-        Ok(rows) => (smart_flags(&rows), None),
-        Err(why) => (Vec::new(), Some(why)),
+        Ok(rows) => (smart_flags(&rows), None, rows.len()),
+        Err(why) => (Vec::new(), Some(why), 0),
     }
 }
 
@@ -189,7 +190,7 @@ pub async fn check(
     if let Err(e) = &read {
         say!("SMART snapshots not read: {e}");
     }
-    let (smart, smart_unread) = smart_input(read);
+    let (smart, smart_unread, smart_disks) = smart_input(read);
     // the off-site copy's lag: the leader copies, every server says what it knows
     let mut offsite = Vec::new();
     for n in &nodes {
@@ -207,6 +208,7 @@ pub async fn check(
         config,
         smart,
         smart_unread,
+        smart_disks,
         unread,
         offsite_lag_secs: super::offsite::lag_of(&offsite)
             .and_then(azlin_proto::units::Secs::from_i64),
