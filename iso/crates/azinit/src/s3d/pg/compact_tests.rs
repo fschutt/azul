@@ -2238,8 +2238,9 @@ async fn x_delta_node5_4_the_next_compaction_keeps_the_fresh_needle_of_a_shard_w
 /// of the same store never count that as the disk's error) must not be judged by the policy as the disk's
 /// failing looks: it was unlisted and went with its old volume. Now the window is given up, naming the
 /// file and the shortage, every old volume stays as it was, nothing is taken out, the disk is back in
-/// service and every live shard reads. (a) the window's own two reads of a needle meet a shortage - every
-/// read of that needle does, the policy's looks too; (b) the window's two reads fail with EIO and the
+/// service and every live shard reads. (a) the window's own two reads of a needle meet a shortage - and
+/// nothing after them does: only the window's own arm for a shortage gives it up, a look of the policy
+/// would read the needle whole; (b) the window's two reads fail with EIO and the
 /// policy's looks meet a shortage. The control at the same size - EIO on every look - is
 /// `x_delta_node3_2_a_needle_the_disk_will_not_hand_over_is_unlisted_and_the_window_finishes`. RED by the
 /// shortage read as the disk's failing look: the window finishes, `bad` is 1 and the shard is gone.
@@ -2268,14 +2269,16 @@ async fn x_delta_node5_9_a_window_that_meets_a_shortage_of_the_server_is_given_u
                 flaky::plant_after(&path, offset, end, flaky::Hit::Emfile, 1, None),
             ]
         } else {
-            // every read of the needle but the walk's header read meets a shortage
+            // the walk's header read passes and the window's two reads of the needle - the first, and the one
+            // from the device - meet a shortage; the fault is used up then, so a look of the policy would read the
+            // needle whole: only the window's own arm for a shortage can give the window up here
             vec![flaky::plant_after(
                 &path,
                 offset,
                 end,
                 flaky::Hit::Emfile,
                 1,
-                None,
+                Some(2),
             )]
         };
         let r = s.pass(NOW).await;
