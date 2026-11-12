@@ -5399,39 +5399,52 @@ fn x_delta_money2_1_a_failed_debit_whose_read_does_not_answer_is_retried_not_dec
 
 // ---- MONEY2-2: a paid cash buyer's hand-over outlives a card payer's --------------------------------
 
+/// The cash checkout `ck_routes` (price 5999) activated at `T0` with `paid` cents counted, through the
+/// production path `azctl payments cash activate` takes (the operator's signed `paid` event on
+/// `/v1/webhook/provider`, ten days after the order): a `paid` below the price is an `--accept-short`
+/// activation.
+fn approved_cash_paying(
+    paid: i64,
+) -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
+    let (svc, db) = sqlite_server();
+    pool_slot(&db);
+    let (_, public) = azlin_proto::claim::generate();
+    db.exec(&format!(
+        "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('ck_routes', '1TB', 'cash', 12, 5999, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}')",
+        T0 - 10 * 86_400,
+        azlin_proto::b64(&public)
+    ));
+    svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
+    let body = json!({"event": "paid", "event_id": "cash-ck_routes", "created_at": T0,
+                      "checkout_id": "ck_routes", "amount_cents": paid, "provider_ref": "cash"})
+    .to_string();
+    let sig = crate::payments::webhook_signature("whsec_cash", body.as_bytes());
+    let event = Request {
+        headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+        ..post("/v1/webhook/provider", &body)
+    };
+    let r = ready(svc.handle(event, T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"), "cash: setup");
+    (svc, db)
+}
+
 /// A checkout `ck_routes` paid and approved at `T0` through the production path of its method, on
 /// a database of its own with one pool drive: a card (Stripe's `checkout.session.completed`) or
 /// cash by post (the operator's signed `paid` event on `/v1/webhook/provider`, as `azctl payments
 /// cash activate` posts it, ten days after the order).
 fn approved_at_t0(method: &str) -> (Service<crate::sqlite_db::Sqlite>, crate::sqlite_db::Sqlite) {
+    if method == "cash" {
+        return approved_cash_paying(5999);
+    }
     let (svc, db) = sqlite_server();
     pool_slot(&db);
-    if method == "cash" {
-        let (_, public) = azlin_proto::claim::generate();
-        db.exec(&format!(
-            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('ck_routes', '1TB', 'cash', 12, 5999, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}')",
-            T0 - 10 * 86_400,
-            azlin_proto::b64(&public)
-        ));
-        svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
-        let body = json!({"event": "paid", "event_id": "cash-ck_routes", "created_at": T0,
-                          "checkout_id": "ck_routes", "amount_cents": 5999, "provider_ref": "cash"})
-        .to_string();
-        let sig = crate::payments::webhook_signature("whsec_cash", body.as_bytes());
-        let event = Request {
-            headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
-            ..post("/v1/webhook/provider", &body)
-        };
-        let r = ready(svc.handle(event, T0));
-        assert_eq!(r.status, 200, "{}", body_of(&r));
-    } else {
-        checkout_row(&db, "pending", false);
-        let r = ready(svc.handle(
-            stripe_event("evt_paid", "checkout.session.completed", completed()),
-            T0,
-        ));
-        assert_eq!(r.status, 200, "{}", body_of(&r));
-    }
+    checkout_row(&db, "pending", false);
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(
         status_of(&db).as_deref(),
         Some("approved"),
@@ -6264,4 +6277,142 @@ fn x_delta_money2_12_a_cash_refund_event_books_the_refund_and_the_reversal() {
         Some("0"),
         "the sale is back out of the sales journal"
     );
+}
+
+// ---- MONEY3-2: the cap and the threshold of a cash refund are the server's -------------------------
+
+/// The operator's signed event of `kind` (`refund`, `chargeback`) for the cash checkout `ck_routes`
+/// with the event id `id`, through `/v1/webhook/provider`.
+fn cash_event(kind: &str, id: &str, cents: i64, created_at: i64) -> Request {
+    let body = json!({"event": kind, "event_id": id, "created_at": created_at,
+                      "checkout_id": "ck_routes", "amount_cents": cents, "provider_ref": id,
+                      "method": "cash"})
+    .to_string();
+    let sig = crate::payments::webhook_signature("whsec_cash", body.as_bytes());
+    Request {
+        headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+        ..post("/v1/webhook/provider", &body)
+    }
+}
+
+/// MONEY3-2 (the old code: the cap of "no more than was paid" was a read in azctl, so two runs that
+/// both read "5999 left" were both booked, 8000 refunded of 5999 paid): another run's refund of 4000
+/// commits between this run's read and its transaction (`interleave`), and this run's refund of 4000
+/// is refused by the server's own check, in the transaction that would book it - 409
+/// `refund_over_paid`, nothing written, not even the event's note, so its retry is judged again.
+/// The control: without the other run the same event is booked.
+#[test]
+fn x_delta_money3_2_two_cash_refunds_that_together_pass_what_was_paid_book_only_the_first() {
+    let refunds = "from payment_events where checkout_id = 'ck_routes' and kind = 'refund'";
+    let (svc, db) = approved_at_t0("cash");
+    db.interleave(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action)",
+        &format!(
+            "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref) values({}, 'ck_routes', 'refund', 4000, 'cash-refund-ck_routes-0-4000')",
+            azlin_proto::time::day_start(T0)
+        ),
+    );
+    let this = cash_event("refund", "cash-refund-ck_routes-0-4000-b", 4000, T0 + 60);
+    let r = ready(svc.handle(this, T0 + 60));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "refund_over_paid", "{}", body_of(&r));
+    assert_eq!(
+        db.count(refunds),
+        1,
+        "only the run that was first is booked"
+    );
+    assert_eq!(
+        db.count("from webhook_events where event_id = 'cash-refund-ck_routes-0-4000-b'"),
+        0,
+        "the refused run noted nothing: its retry is judged again"
+    );
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    // the control: nobody else booked, the same event is booked
+    let (svc, db) = approved_at_t0("cash");
+    let this = cash_event("refund", "cash-refund-ck_routes-0-4000-b", 4000, T0 + 60);
+    let r = ready(svc.handle(this, T0 + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(db.count(refunds), 1);
+}
+
+/// MONEY3-2 (c), K24 (the old code: the plan compared the refunds with the cash booked and the
+/// server with the price, so an `activate --accept-short` checkout fully refunded stayed approved and
+/// kept issuing months): a checkout activated for 2000 of its 5999 is reversed when the refunds reach
+/// the 2000 that were paid - the customer got all the cash back - and not before; no more than the
+/// 2000 is booked.
+#[test]
+fn x_delta_money3_2_a_full_refund_of_an_accepted_short_cash_booking_reverses_the_checkout() {
+    let refunds = "from payment_events where checkout_id = 'ck_routes' and kind = 'refund'";
+    let (svc, db) = approved_cash_paying(2000);
+    let r = ready(svc.handle(cash_event("refund", "r-1", 1000, T0 + 30), T0 + 30));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "a part of the cash leaves it paid"
+    );
+    // more than is left of what was paid: refused, though the price is 5999
+    let over = ready(svc.handle(cash_event("refund", "r-over", 1001, T0 + 45), T0 + 45));
+    assert_eq!(over.status, 409, "{}", body_of(&over));
+    assert_eq!(db.count(refunds), 1);
+    // the rest of the cash: the refunds reach what was paid
+    let r = ready(svc.handle(cash_event("refund", "r-2", 1000, T0 + 60), T0 + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("reversed"),
+        "all the cash went back and the checkout still issues months"
+    );
+    let poll = ready(svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 90));
+    assert_eq!(body_of(&poll)["status"], "reversed", "{}", body_of(&poll));
+    // the plan's number is the same rule: nothing is left to refund
+    let books = ready(crate::payments::refund_books(&svc.db, "ck_routes"))
+        .expect("read")
+        .expect("the checkout");
+    assert_eq!(
+        (books.paid, books.refunded, books.threshold),
+        (2000, 2000, 2000)
+    );
+    assert_eq!(books.left(), 0);
+}
+
+/// MONEY3-2: the books' `paid` is what the money was paid once: the correction of a chargeback
+/// that did not stand is a `paid` event too (the journal is append-only) but no cash that can go
+/// back, so a refund of more than the cash that came stays refused after such a restore. The
+/// threshold of a card checkout is still its price.
+#[test]
+fn x_delta_money3_2_the_correction_of_a_restored_chargeback_is_not_cash_that_can_go_back() {
+    let (svc, db) = approved_at_t0("cash");
+    let r = ready(svc.handle(cash_event("chargeback", "cb-1", 5999, T0 + 30), T0 + 30));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"), "setup");
+    let event = reversal_id(&db, "chargeback");
+    ready(crate::payments::restore_reversal(
+        &svc.db,
+        event,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 60),
+        None,
+    ))
+    .expect("restored");
+    assert_eq!(status_of(&db).as_deref(), Some("approved"), "setup");
+    let books = ready(crate::payments::refund_books(&svc.db, "ck_routes"))
+        .expect("read")
+        .expect("the checkout");
+    assert_eq!(
+        books,
+        crate::payments::RefundBooks {
+            paid: 5999,
+            refunded: 0,
+            threshold: 5999
+        },
+        "the correction of the chargeback was counted as cash paid again"
+    );
+    let r = ready(svc.handle(cash_event("refund", "r-6000", 6000, T0 + 90), T0 + 90));
+    assert_eq!(r.status, 409, "{}", body_of(&r));
+    // a card checkout: its price, as before
+    let (svc, _db) = approved_card();
+    let books = ready(crate::payments::refund_books(&svc.db, "ck_routes"))
+        .expect("read")
+        .expect("the checkout");
+    assert_eq!((books.paid, books.threshold), (5999, 5999));
 }

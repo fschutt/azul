@@ -687,24 +687,30 @@ fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
     });
 }
 
-/// The event and the refusal are pure: a refund event is the provider's shape with its own ids,
-/// and the refusal names what is left.
+/// The event and the refusal are pure: a refund event is the provider's shape, its id the books'
+/// (the same decision on the same books is the same event, another cents or other books another
+/// one), and the refusal names what is left.
 #[test]
-fn a_refund_event_is_new_every_run_and_the_refusal_names_what_is_left() {
+fn a_refund_event_is_the_books_decision_and_the_refusal_names_what_is_left() {
     let id = checkout_id();
-    let a = refund_event(&id, 500, azlin_proto::units::UnixSecs::new(T), "n1");
+    let a = refund_event(&id, 0, 500, azlin_proto::units::UnixSecs::new(T));
     assert_eq!(
         (a["event"].as_str(), a["amount_cents"].as_i64()),
         (Some("refund"), Some(500))
     );
-    assert_ne!(
-        a["event_id"],
-        refund_event(&id, 500, azlin_proto::units::UnixSecs::new(T), "n2")["event_id"]
+    // the same decision on the same books, a minute later: the same event (MONEY3-2)
+    let again = refund_event(&id, 0, 500, azlin_proto::units::UnixSecs::new(T + 60));
+    assert_eq!(a["event_id"], again["event_id"]);
+    assert_eq!(a["provider_ref"], again["provider_ref"]);
+    assert_eq!(
+        a["event_id"], a["provider_ref"],
+        "one id, as the books name it"
     );
-    assert_ne!(
-        a["provider_ref"],
-        refund_event(&id, 500, azlin_proto::units::UnixSecs::new(T), "n2")["provider_ref"]
-    );
+    // other books (a refund booked in between), other cents: other events
+    let on_top = refund_event(&id, 500, 500, azlin_proto::units::UnixSecs::new(T));
+    assert_ne!(a["event_id"], on_top["event_id"]);
+    let other_cents = refund_event(&id, 0, 501, azlin_proto::units::UnixSecs::new(T));
+    assert_ne!(a["event_id"], other_cents["event_id"]);
     let doc = cash_doc(&code(&id, 1188), Some(KEY), Some(facts(&id, "approved")), T);
     assert_eq!(refund_refusal(&doc, 1188, 0, 1188), None);
     assert_eq!(refund_refusal(&doc, 1188, 600, 588), None, "the rest");
@@ -715,4 +721,306 @@ fn a_refund_event_is_new_every_run_and_the_refusal_names_what_is_left() {
         "nothing goes back"
     );
     assert!(refund_refusal(&doc, 0, 0, 100).is_some(), "no cash booked");
+}
+
+// ---- MONEY3-2: a cash refund is judged by the books, once --------------------------------------------
+
+/// A dev state folder for a cash command that posts to `token_url`: the cash key, the webhook
+/// secret and the token server's address.
+fn dev_state_posting_to(dir: &std::path::Path, token_url: &str) {
+    dev_state_with_the_cash_key(dir);
+    std::fs::write(
+        dir.join(dev::WEBHOOK_SECRET_FILE),
+        "whsec_cash_test_secret\n",
+    )
+    .unwrap();
+    let dev_json = dev::DevJson {
+        token_url: token_url.to_string(),
+        ..dev::DevJson::default()
+    };
+    std::fs::write(dir.join("dev.json"), serde_json::to_vec(&dev_json).unwrap()).unwrap();
+}
+
+/// The cash checkout `id` activated for `paid` cents (its books: approved, one `paid` event).
+async fn approved_cash(ctl: &Ctl, id: &str, paid: i64) {
+    seed_cash_checkout(ctl, id).await;
+    ctl.client
+        .execute(
+            "update checkouts set status = 'approved' where id = ?",
+            args![id],
+        )
+        .await
+        .unwrap();
+    ctl.client
+        .execute(
+            "insert into payment_events(at, checkout_id, kind, amount_cents) values(?, ?, 'paid', ?)",
+            args![azlin_proto::time::day_start(now()), id, paid],
+        )
+        .await
+        .unwrap();
+}
+
+/// MONEY3-2 (the old code: `event_id` and `provider_ref` came from a fresh nonce every run, so a run
+/// whose answer was lost and that was run again was a second event): the token server booked the
+/// refund and its answer was lost (a 502 of the front); the operator runs the same decision again
+/// on the same books, and it is the same event - the server's `webhook_seen` makes it nothing -
+/// so ONE refund is booked. The first run's words say the refund may be booked and where to look.
+#[test]
+fn x_delta_money3_2_a_cash_refund_run_again_after_a_lost_answer_is_the_same_event() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let dir = tempfile::tempdir().unwrap();
+    // the token server: it books each event id once, and the answer of its first reply is lost
+    let booked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let first = Arc::new(AtomicBool::new(true));
+    let (book, lose) = (booked.clone(), first.clone());
+    let server = StubServer::start(move |seen| {
+        let id = seen.json()["event_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut taken = book.lock().unwrap();
+        let duplicate = taken.contains(&id);
+        if !duplicate {
+            taken.push(id);
+        }
+        if lose.swap(false, Ordering::SeqCst) {
+            Reply::text(502, "bad gateway")
+        } else {
+            Reply::json(200, json!({ "ok": true, "duplicate": duplicate }))
+        }
+    });
+    dev_state_posting_to(dir.path(), &server.base);
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        approved_cash(&ctl, &id, 1188).await;
+        let letter = code(&id, 1188);
+        let cfg = CtlConfig::default();
+        let lost = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+            .await
+            .expect_err("the answer was lost");
+        let said = format!("{lost:#}");
+        assert!(said.contains("may be booked"), "{said}");
+        assert!(said.contains("payments list"), "{said}");
+        // the same decision on the same books
+        refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+            .await
+            .expect("answered");
+        let seen = server.seen();
+        assert_eq!(seen.len(), 2, "two posts");
+        assert_eq!(
+            seen[0].json()["event_id"],
+            seen[1].json()["event_id"],
+            "a run is a new event every time"
+        );
+        assert_eq!(
+            seen[0].json()["provider_ref"],
+            seen[1].json()["provider_ref"]
+        );
+        assert_eq!(
+            booked.lock().unwrap().len(),
+            1,
+            "the refund was booked twice"
+        );
+        assert_eq!(
+            seen[0].json()["event_id"],
+            refund_ref(&id, 0, 500).as_str(),
+            "the books' id"
+        );
+    });
+}
+
+/// MONEY3-2: a failed post says whether the refund may be booked. A 5xx of the server or its front,
+/// and a connection that went in and was cut (a timeout is the same kind of end), may be the answer to
+/// an event the server wrote: the sentence says so and where to look. A server that refused (409),
+/// and a connection that never opened (nothing listens), booked nothing, and say nothing of the sort.
+#[test]
+fn x_delta_money3_2_a_failed_post_says_whether_the_refund_may_be_booked() {
+    use std::io::Read;
+    let dir = tempfile::tempdir().unwrap();
+    let answer = std::sync::Arc::new(std::sync::Mutex::new((502u16, "bad gateway".to_string())));
+    let said = answer.clone();
+    let server = StubServer::start(move |_| {
+        let (status, text) = said.lock().unwrap().clone();
+        Reply::text(status, &text)
+    });
+    // a server that takes the request and hangs up without a word
+    let hangs_up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hung = format!("http://{}", hangs_up.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in hangs_up.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+        }
+    });
+    // an address nothing listens on
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    let state = dir.path().to_path_buf();
+    dev_state_posting_to(dir.path(), &server.base);
+    let base = server.base.clone();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        approved_cash(&ctl, &id, 1188).await;
+        let letter = code(&id, 1188);
+        let cfg = CtlConfig::default();
+        let run = |url: String| {
+            let (state, ctl, letter, cfg) = (state.clone(), &ctl, letter.clone(), &cfg);
+            async move {
+                dev_state_posting_to(&state, &url);
+                let e = refund(ctl, cfg, "dev", &letter, Some(500), true, false)
+                    .await
+                    .expect_err("the post failed");
+                (out::kind_of(&e), format!("{e:#}"))
+            }
+        };
+        let (kind, text) = run(base.clone()).await;
+        assert_eq!(kind, out::FAILED, "{text}");
+        assert!(
+            text.contains("answered 502") && text.contains("may be booked"),
+            "{text}"
+        );
+        *answer.lock().unwrap() = (409, "{\"error\":\"refund_over_paid\"}".to_string());
+        let (kind, text) = run(base).await;
+        assert_eq!(kind, out::FAILED, "{text}");
+        assert!(text.contains("refund_over_paid"), "{text}");
+        assert!(
+            !text.contains("may be booked"),
+            "a refusal booked nothing: {text}"
+        );
+        let (kind, text) = run(hung).await;
+        assert_eq!(kind, out::UNREACHABLE, "{text}");
+        assert!(text.contains("may be booked"), "a cut connection: {text}");
+        let (kind, text) = run(closed).await;
+        assert_eq!(kind, out::UNREACHABLE, "{text}");
+        assert!(!text.contains("may be booked"), "nothing was sent: {text}");
+    });
+}
+
+/// MONEY3-2: after a run whose answer was lost and that DID book, the books hold a refund of the same
+/// cents on top of exactly the books this one would sit on - a second refund of those cents and a
+/// repeat of that run are the same command line, and only the operator knows which. The plan says so
+/// (a warning) and names the refund; `--yes` never books it (refused, nothing posted); another
+/// cents books as before, its id on top of what is refunded.
+#[test]
+fn x_delta_money3_2_a_refund_that_looks_like_the_run_before_it_is_not_booked_on_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = StubServer::start(|_| Reply::json(200, json!({ "ok": true })));
+    dev_state_posting_to(dir.path(), &server.base);
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let id = checkout_id();
+        approved_cash(&ctl, &id, 1188).await;
+        // the earlier run booked its refund of 500 (its answer was lost)
+        ctl.client
+            .execute(
+                "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(50, ?, ?, 'refund', 500, ?)",
+                args![azlin_proto::time::day_start(now()), id.clone(), refund_ref(&id, 0, 500)],
+            )
+            .await
+            .unwrap();
+        let letter = code(&id, 1188);
+        let cfg = CtlConfig::default();
+        let plan = refund(&ctl, &cfg, "dev", &letter, Some(500), true, true)
+            .await
+            .expect("a plan");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("payment event #50") && w.contains("IS the refund")),
+            "{:?}",
+            plan.warnings
+        );
+        let refused = refund(&ctl, &cfg, "dev", &letter, Some(500), true, false)
+            .await
+            .expect_err("the same cents on top of the run before");
+        assert_eq!(out::kind_of(&refused), out::REFUSED);
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("#50") && said.contains("without --yes"),
+            "{said}"
+        );
+        assert!(server.seen().is_empty(), "{:?}", server.seen());
+        // other cents are another decision: booked, on top of the 500
+        refund(&ctl, &cfg, "dev", &letter, Some(300), true, false)
+            .await
+            .expect("booked");
+        let seen = server.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].json()["event_id"],
+            refund_ref(&id, 500, 300).as_str()
+        );
+        assert_eq!(seen[0].json()["amount_cents"], 300);
+    });
+}
+
+/// MONEY3-2 (c), K24: the plan's sentence is the server's rule, read from the books by the same
+/// expressions. An activation accepted short (500 of 1188) is reversed by a refund of the 500 that
+/// were paid; and the correction of a chargeback that did not stand is no cash that can go back (the
+/// old sums took it for 1188 more, so the default refund was 2376 of 1188 paid).
+#[test]
+fn x_delta_money3_2_the_plan_reverses_by_the_servers_rule_and_counts_cash_paid_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = StubServer::start(|_| Reply::json(200, json!({ "ok": true })));
+    dev_state_posting_to(dir.path(), &server.base);
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let cfg = CtlConfig::default();
+        // accepted short: 500 of 1188
+        let short = checkout_id();
+        approved_cash(&ctl, &short, 500).await;
+        let plan = refund(&ctl, &cfg, "dev", &code(&short, 1188), None, true, true)
+            .await
+            .expect("a plan");
+        assert_eq!(plan.details["refund_cents"], 500, "{:?}", plan.details);
+        assert_eq!(plan.details["reversal_threshold_cents"], 500);
+        assert!(
+            plan.steps.iter().any(|s| s.contains("is reversed")),
+            "{:?}",
+            plan.steps
+        );
+        let part = refund(
+            &ctl,
+            &cfg,
+            "dev",
+            &code(&short, 1188),
+            Some(200),
+            true,
+            true,
+        )
+        .await
+        .expect("a plan");
+        assert!(
+            part.steps.iter().any(|s| s.contains("stays paid")),
+            "{:?}",
+            part.steps
+        );
+        // a chargeback booked and restored: its correction is a `paid` event, not more cash
+        let restored = checkout_id();
+        approved_cash(&ctl, &restored, 1188).await;
+        ctl.client
+            .execute(
+                "insert into payment_events(id, at, checkout_id, kind, amount_cents, provider_ref) values(100, ?, ?, 'chargeback', 1188, 'cb-1')",
+                args![azlin_proto::time::day_start(now()), restored.clone()],
+            )
+            .await
+            .unwrap();
+        ctl.client
+            .execute(
+                "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?, ?, 'paid', 1188, 'restore:100', ?)",
+                args![azlin_proto::time::day_start(now()), restored.clone(), azlin_token::payments::RESTORED_RETURN],
+            )
+            .await
+            .unwrap();
+        let plan = refund(&ctl, &cfg, "dev", &code(&restored, 1188), None, true, true)
+            .await
+            .expect("a plan");
+        assert_eq!(
+            plan.details["refund_cents"], 1188,
+            "the correction of a chargeback was refundable cash: {:?}",
+            plan.details
+        );
+        assert!(server.seen().is_empty(), "plans post nothing");
+    });
 }

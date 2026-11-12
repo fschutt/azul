@@ -7,7 +7,9 @@
 
 use azlin_proto::args;
 use azlin_proto::hrana::{Row, Stmt, Tx, TxError};
+use azlin_proto::outcome::Classified;
 use azlin_token::cash as tcash;
+use azlin_token::payments::RefundBooks;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -15,6 +17,7 @@ use super::config::{self, CtlConfig};
 use super::control::Ctl;
 use super::out::{self, Action};
 use super::payments::euros;
+use super::providers::Answered;
 use super::target::{Target, TargetKind, Targets};
 use super::{dev, secrets};
 use azinit::util::now;
@@ -491,8 +494,16 @@ pub async fn activate(
     Ok(a)
 }
 
+/// What a post that may have gone in says to the operator (MONEY3-2): no answer came back, or the
+/// server's side failed after it may have written. The event is booked or it is not; running the
+/// command again without looking can book it twice.
+const MAY_BE_BOOKED: &str =
+    "the event may be booked: look at `azctl payments list --all` before you run this again";
+
 /// Signs `body` with the webhook secret and posts it to the token server's provider webhook
-/// (`endpoint`); anything but a 2xx is a failure with the server's own words.
+/// (`endpoint`); anything but a 2xx is a failure with the server's own words, and a failure that
+/// may have been booked anyway says so ([`MAY_BE_BOOKED`]): a connection that never opened sent
+/// nothing, but a timeout, a reset or a 5xx may be the answer to an event the server wrote.
 async fn post_event(endpoint: &str, secret: &str, body: String) -> anyhow::Result<()> {
     let sig = azlin_token::payments::webhook_signature(secret, body.as_bytes());
     let http = azinit::util::http::build_client(std::time::Duration::from_secs(30));
@@ -503,36 +514,59 @@ async fn post_event(endpoint: &str, secret: &str, body: String) -> anyhow::Resul
         .body(body)
         .send()
         .await
-        .map_err(|e| out::err(out::UNREACHABLE, format!("{endpoint}: {e}")))?;
+        .map_err(|e| {
+            let may = !e.is_connect();
+            let why = if may {
+                format!("{endpoint}: {e} - {MAY_BE_BOOKED}")
+            } else {
+                format!("{endpoint}: {e}")
+            };
+            out::err(out::UNREACHABLE, why)
+        })?;
     let status = r.status().as_u16();
     let text = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
         .await
         .unwrap_or_default();
     if !(200..300).contains(&status) {
         let shown: String = text.chars().take(300).collect();
-        let why = format!("the token server answered {status}: {shown}");
+        let mut why = format!("the token server answered {status}: {shown}");
+        if Answered(status).failure().may_have_applied() {
+            why.push_str(&format!(" - {MAY_BE_BOOKED}"));
+        }
         return Err(out::err(out::FAILED, why));
     }
     Ok(())
 }
 
+/// The id (and `provider_ref`) of the `refund` event a decision is: the checkout, the cents that
+/// were refunded of it before (`refunded_before`, from the books) and the cents that go back now.
+/// The same decision on the same books is the same event, and the token server counts one event
+/// once (`webhook_events`, and the unique `payment_events` row of a checkout's kind and
+/// `provider_ref`): a run that is sent twice - the first request slow, or two runs at once, both
+/// having read the same books - books one refund (MONEY3-2). Two partial refunds of one checkout
+/// are two events because the books between them differ. (An id with a nonce in it, as this had,
+/// made every run a new event.)
+pub fn refund_ref(checkout_id: &str, refunded_before: i64, amount: i64) -> String {
+    format!("cash-refund-{checkout_id}-{refunded_before}-{amount}")
+}
+
 /// The `refund` event `refund` signs and posts to the token server's webhook, the mirror of
-/// [`paid_event`]: `amount_cents` what goes back, its `provider_ref` and `event_id` new for every
-/// run (`nonce`), so two partial refunds of one checkout are two events and a run whose answer was
-/// lost and run again is judged by the books, not by an id.
+/// [`paid_event`]: `amount_cents` what goes back, its `event_id` and `provider_ref` [`refund_ref`]
+/// (what the books held before it, `refunded_before`).
 pub fn refund_event(
     checkout_id: &str,
+    refunded_before: i64,
     amount: i64,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
-    nonce: &str,
 ) -> Value {
+    let id = refund_ref(checkout_id, refunded_before, amount);
     json!({
         "event": "refund",
-        "event_id": format!("cash-refund-{checkout_id}-{nonce}"),
+        "event_id": id,
         "created_at": now.get(),
         "checkout_id": checkout_id,
         "amount_cents": amount,
-        "provider_ref": format!("cash-refund-{nonce}"),
+        "provider_ref": id,
         "method": tcash::METHOD,
     })
 }
@@ -604,23 +638,23 @@ pub async fn refund(
         };
         return Err(out::err(out::REFUSED, why));
     };
-    let sums = ctl
-        .client
-        .query(
-            "select coalesce(sum(case when kind = 'paid' then amount_cents else 0 end), 0) as paid, \
-             coalesce(sum(case when kind = 'refund' then amount_cents else 0 end), 0) as refunded \
-             from payment_events where checkout_id = ?",
-            args![id.clone()],
-        )
-        .await?;
-    let (paid, refunded) = sums
-        .first()
-        .map(|r| (r.i64("paid"), r.i64("refunded")))
-        .ok_or_else(|| anyhow::anyhow!("the sums of the payment events answered no row"))?;
-    let amount = amount.unwrap_or_else(|| (paid - refunded).max(0));
-    if let Some(why) = refund_refusal(&doc, paid, refunded, amount) {
+    // what the books say, read with the expressions the server's own transaction judges by: what
+    // was paid, what was refunded, and what the refunds must reach to reverse the checkout
+    // (MONEY3-2: the plan and the server are one rule)
+    let found = azlin_token::payments::refund_books(&ctl.client, &id).await?;
+    let Some(books) = found else {
+        // no such checkout: the document's own refusal, in its own order (the code, its MAC)
+        let why = refund_refusal(&doc, 0, 0, 1);
+        let why = why.unwrap_or_else(|| "no such checkout on this environment".into());
+        return Err(out::err(out::REFUSED, why));
+    };
+    let amount = amount.unwrap_or_else(|| books.left());
+    if let Some(why) = refund_refusal(&doc, books.paid, books.refunded, amount) {
         return Err(out::err(out::REFUSED, why));
     }
+    // the run just before this one, if the books show it: a refund of the same cents booked on top
+    // of the refunds this one would sit on (a run whose answer was lost, and is run again)
+    let repeat = repeat_of(ctl, &id, &books, amount).await?;
     let url = token_url(cfg, env).ok_or_else(|| {
         let why = format!(
             "no token server address for env {env}: `azctl config set envs.{env}.token_server <url>`"
@@ -632,6 +666,7 @@ pub async fn refund(
         out::err(out::NOT_CONFIGURED, why)
     })?;
     let endpoint = format!("{url}/v1/webhook/provider");
+    let paid = books.paid;
     let summary = format!(
         "Refund cash checkout {id}: {} of the {} paid goes back",
         euros(amount),
@@ -642,37 +677,55 @@ pub async fn refund(
         "post a `refund` event for checkout {id} ({}) to {endpoint}, signed with the webhook secret: a refund in payment_events and a reversal in the tax journal",
         euros(amount)
     ));
-    if refunded + amount >= paid {
+    // the server's own rule: its transaction reverses the checkout by the same expression
+    if books.reversed_by(amount) {
         a.steps.push(format!(
             "the refunds then reach what was paid: checkout {id} is reversed and issues no more months"
         ));
     } else {
         a.steps.push(format!(
             "a part of it: checkout {id} stays paid ({} refunded of {})",
-            euros(refunded + amount),
+            euros(books.refunded + amount),
             euros(paid)
         ));
     }
     a.warnings
         .push("this books the refund, it sends no money: give the cash back yourself".into());
+    if let Some(r) = &repeat {
+        a.warnings.push(repeat_sentence(&id, amount, r));
+    }
     a.details = json!({
         "checkout_id": id,
         "paid_cents": paid,
-        "refunded_cents": refunded,
+        "refunded_cents": books.refunded,
         "refund_cents": amount,
+        "reversal_threshold_cents": books.threshold,
+        "event_id": refund_ref(&id, books.refunded, amount),
         "token_url": url,
     });
     if dry_run {
         return Ok(a);
     }
-    let question = format!("book a refund of {} on cash checkout {id}?", euros(amount));
+    // in doubt the answer of the earlier run decides, never `--yes`: a refund of the same cents
+    // right after one is the one thing a run that lost its answer and a second refund look alike in
+    if let (Some(r), true) = (&repeat, yes) {
+        return Err(out::err(out::REFUSED, repeat_sentence(&id, amount, r)));
+    }
+    let question = match &repeat {
+        Some(r) => format!(
+            "book ANOTHER refund of {} on cash checkout {id} (the same cents as payment event #{}, booked {})?",
+            euros(amount),
+            r.event,
+            azlin_proto::time::ymd(r.day.get())
+        ),
+        None => format!("book a refund of {} on cash checkout {id}?", euros(amount)),
+    };
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    let nonce = azlin_proto::random_id("");
     let body = refund_event(
         &id,
+        books.refunded,
         amount,
         azlin_proto::units::UnixSecs::new(now()),
-        &nonce,
     )
     .to_string();
     post_event(&endpoint, &secret, body).await?;
@@ -682,6 +735,52 @@ pub async fn refund(
         .await;
     a.finish(json!({ "status": after }));
     Ok(a)
+}
+
+/// A refund the books hold that looks like the run just before the one being made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Repeat {
+    /// Its payment event.
+    event: i64,
+    /// The day it was booked: the books' own day (`payment_events.at`, the Worker's stamp).
+    day: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+}
+
+/// The refund of the same cents the books hold on top of exactly the refunds this one would sit
+/// on, if there is one: its id is the one a run before this would have made ([`refund_ref`]). A run
+/// whose answer was lost and a second refund of the same cents are the same command line; only the
+/// operator knows which this is, so the command asks and never books on `--yes` (MONEY3-2).
+async fn repeat_of(
+    ctl: &Ctl,
+    checkout: &str,
+    books: &RefundBooks,
+    amount: i64,
+) -> anyhow::Result<Option<Repeat>> {
+    if books.refunded < amount {
+        return Ok(None);
+    }
+    let before = refund_ref(checkout, books.refunded - amount, amount);
+    let rows = ctl
+        .client
+        .query(
+            "select id, at from payment_events where checkout_id = ? and kind = 'refund' and provider_ref = ? order by id limit 1",
+            args![checkout, before],
+        )
+        .await?;
+    Ok(rows.first().map(|r| Repeat {
+        event: r.i64("id"),
+        day: azlin_proto::units::UnixSecs::new(r.i64("at")),
+    }))
+}
+
+/// What the operator reads when [`repeat_of`] found the refund before this one.
+fn repeat_sentence(checkout: &str, amount: i64, r: &Repeat) -> String {
+    format!(
+        "a refund of {} was booked on checkout {checkout} as payment event #{} on {}, on the books this one would sit on: if the answer of that run was lost, that IS the refund, and booking it again would count the cash twice (`azctl payments list --all`). A second refund of the same cents: run this again in a terminal, without --yes, and confirm it",
+        euros(amount),
+        r.event,
+        azlin_proto::time::ymd(r.day.get())
+    )
 }
 
 /// Why `reject` must not run on `doc` (none: it may): a code that reads with its MAC and names a

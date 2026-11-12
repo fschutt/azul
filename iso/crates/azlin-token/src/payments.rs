@@ -1711,15 +1711,23 @@ async fn record_event<H: HttpPost>(
         currency: crate::tax::BOOKS_CURRENCY,
         eur_cents: None,
     };
-    record_reversal(
+    // the operator's refund of cash is held to what was paid (MONEY3-2); the dev provider's
+    // events on other methods are the provider's word, as before
+    let limit = if is_cash && event == "refund" {
+        Limit::Paid
+    } else {
+        Limit::Provider
+    };
+    reverse_within(
         svc,
         checkout,
         event,
         amount,
         provider_ref,
         euros,
-        now,
+        azlin_proto::units::UnixSecs::new(now),
         Some(note),
+        limit,
     )
     .await?;
     Ok(Response::json(200, json!({"ok": true})))
@@ -1746,6 +1754,18 @@ pub(crate) fn fx_row(currency: &str, charged: i64, eur: Option<i64>, day: i64) -
     ))
 }
 
+/// What may limit the amount of a reversal the token server books (MONEY3-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// A provider's own record of what it took back: the provider is the authority and the books
+    /// follow it, whatever the amount.
+    Provider,
+    /// The operator's record of cash that went back by hand (`azctl payments cash refund`): the
+    /// refunds of the checkout together may not pass what was paid for it, and that is checked in
+    /// the transaction that books the refund, so two runs at once cannot both pass a read.
+    Paid,
+}
+
 /// Records a reversal (`kind`: one of [`REVERSALS`]) of `checkout` and blocks its tokens. A
 /// reversal costs at most one period: the first stays open for the operator, a repeat
 /// on the same mandate (or the same checkout without one) stops the mandate.
@@ -1761,6 +1781,33 @@ pub async fn record_reversal<H: HttpPost>(
     fx: Fx<'_>,
     now: i64,
     note: Option<Stmt>,
+) -> Result<(), Response> {
+    reverse_within(
+        svc,
+        checkout,
+        kind,
+        amount,
+        provider_ref,
+        fx,
+        azlin_proto::units::UnixSecs::new(now),
+        note,
+        Limit::Provider,
+    )
+    .await
+}
+
+/// [`record_reversal`] under `limit`, on the Worker's clock.
+#[allow(clippy::too_many_arguments)]
+async fn reverse_within<H: HttpPost>(
+    svc: &Service<H>,
+    checkout: &str,
+    kind: &str,
+    amount: i64,
+    provider_ref: Option<String>,
+    fx: Fx<'_>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    note: Option<Stmt>,
+    limit: Limit,
 ) -> Result<(), Response> {
     // the reversals before this one on its mandate (or checkout): the second stops the mandate
     // (a reversal that was restored never stood: the second one is the first, not a repeat)
@@ -1781,7 +1828,7 @@ pub async fn record_reversal<H: HttpPost>(
             .await
             .map_err(db_err)?
             .is_empty();
-    let day = azlin_proto::time::day_start(now);
+    let day = azlin_proto::time::day_start(now.get());
     for _ in 0..azlin_proto::rowsig::CAS_TRIES {
         let earlier = svc
             .db
@@ -1801,44 +1848,155 @@ pub async fn record_reversal<H: HttpPost>(
             // the count it decided by still holds (ARCH27 K2-22): two reversals at once are
             // never both the first, so the second stops the mandate
             .check(
-                Check::Exists(
-                    format!("select 1 where ({earlier_sql}) = ?"),
-                    {
-                        let mut a = earlier_args.clone();
-                        a.push(azlin_proto::hrana::Value::from(earlier));
-                        a
-                    },
-                ),
+                Check::Exists(format!("select 1 where ({earlier_sql}) = ?"), {
+                    let mut a = earlier_args.clone();
+                    a.push(azlin_proto::hrana::Value::from(earlier));
+                    a
+                }),
                 "another reversal was recorded meanwhile",
-            )
-            .push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
+            );
+        // MONEY3-2: what the operator says went back by hand is held to what was paid, here and
+        // not in a read of azctl's from before: the refunds booked so far (a run that committed a
+        // moment ago is among them) plus this one stay within what was paid
+        if limit == Limit::Paid {
+            tx.check(
+                Check::Exists(
+                    format!(
+                        "select 1 from checkouts where id = ? and {REFUNDED_SQL} + ? <= {}",
+                        paid_sql()
+                    ),
+                    args![checkout, amount],
+                ),
+                REFUND_OVER_PAID,
+            );
+        }
+        tx.push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
             .push(Stmt::new("insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?,?,?,?,?,?)", args![day, checkout, kind, amount, provider_ref.clone(), action]))
             .extend(fx_row(fx.currency, amount, fx.eur_cents, day))
             // a refund of a part (goodwill) leaves the checkout paid until the refunds together
-            // reach its amount (this one counted); every other reversal reverses it. A second
-            // payment booked for the checkout (LATE_SECOND_PAYMENT) raises that amount by its own:
-            // refunding the payment the payer made twice leaves the checkout, and the months the
-            // payer paid once, as they were (MONEY-APPS-6); a refund that was restored (it did
-            // not stand) raises it by its own amount the same way, so the refunds that follow
-            // are counted against what the payer paid
+            // reach what it was paid for (`threshold_sql`, this refund counted); every other
+            // reversal reverses it
             .push(Stmt::new(
-                "update checkouts set status = 'reversed' where id = ? and (? != 'refund' or (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'refund') >= amount_cents + (select coalesce(sum(amount_cents), 0) from payment_events where checkout_id = ? and kind = 'paid' and action in (?, ?)))",
-                args![
-                    checkout,
-                    kind,
-                    checkout,
-                    checkout,
-                    LATE_SECOND_PAYMENT,
-                    RESTORED_REFUND
-                ],
+                format!("update checkouts set status = 'reversed' where id = ? and (? != 'refund' or {REFUNDED_SQL} >= {})", threshold_sql()),
+                args![checkout, kind],
             ));
         match svc.db.commit(&tx).await {
             Ok(_) => return Ok(()),
+            Err(TxError::Refused(why)) if why == REFUND_OVER_PAID => {
+                return Err(Response::error(
+                    409,
+                    "refund_over_paid",
+                    "the refunds of this checkout would pass what was paid for it: `azctl payments list --all` shows what is booked",
+                ));
+            }
             Err(TxError::Refused(_)) => continue,
             Err(e) => return Err(tx_err(e)),
         }
     }
     Err(Response::error(503, "try_again", "try the request again"))
+}
+
+/// Why a cash refund's transaction is refused: the refunds of the checkout together would pass what
+/// was paid for it (MONEY3-2).
+const REFUND_OVER_PAID: &str = "the refunds would pass what was paid for the checkout";
+
+/// Whether `s` can stand inside a SQL string literal as it is. The actions and the method spliced
+/// into the books' sums below hold no quote; a change that gave one a quote fails to compile.
+const fn literal_safe(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\'' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(
+    literal_safe(LATE_SECOND_PAYMENT)
+        && literal_safe(RESTORED_REFUND)
+        && literal_safe(RESTORED_RETURN)
+        && literal_safe(cash::METHOD),
+    "an action spliced into the books' sums must hold no quote"
+);
+
+/// What was paid for the checkout (`checkouts.id` of the statement it sits in), in cents, as a
+/// scalar subquery: its `paid` events - the sale, a second payment, the correction of a refund that
+/// did not stand - and not the correction of a return or a chargeback that did not stand (that
+/// money never went back, so it was paid once).
+fn paid_sql() -> String {
+    format!(
+        "(select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid' and coalesce(p.action, '') != '{RESTORED_RETURN}')"
+    )
+}
+
+/// What the refunds of the checkout (`checkouts.id` of the statement it sits in) come to, in cents.
+const REFUNDED_SQL: &str = "(select coalesce(sum(r.amount_cents), 0) from payment_events r where r.checkout_id = checkouts.id and r.kind = 'refund')";
+
+/// What the refunds of the checkout (`checkouts.id` of the statement it sits in) must reach before it
+/// is reversed, as one expression; the transaction of `reverse_within` and `refund_books` (azctl's
+/// plan) both read it, so what the plan says and what the server does are one rule (MONEY3-2, K24).
+/// - cash by post: what was paid ([`paid_sql`]). The cash the operator counted is what the customer
+///   got back, whatever the price said: an `--accept-short` activation that took less than the
+///   price is reversed by a refund of all of it, and the customer keeps no months for money returned;
+/// - every other method: the checkout's price, and what a second payment of it
+///   ([`LATE_SECOND_PAYMENT`]) or a refund that did not stand ([`RESTORED_REFUND`]) adds: refunding
+///   the payment the payer made twice leaves the checkout, and the months the payer paid once, as
+///   they were (MONEY-APPS-6), and the refunds that follow a restored one are counted against what
+///   the payer paid.
+fn threshold_sql() -> String {
+    format!(
+        "case when checkouts.method = '{}' then {} else checkouts.amount_cents + (select coalesce(sum(p.amount_cents), 0) from payment_events p where p.checkout_id = checkouts.id and p.kind = 'paid' and p.action in ('{LATE_SECOND_PAYMENT}', '{RESTORED_REFUND}')) end",
+        cash::METHOD,
+        paid_sql()
+    )
+}
+
+/// What the books say of one checkout's money, for a refund and for the reversal it may cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RefundBooks {
+    /// What was paid for it: its `paid` events, less the corrections of returns that did not stand.
+    pub paid: i64,
+    /// What was refunded of it so far.
+    pub refunded: i64,
+    /// The total the refunds must reach before the checkout is reversed: the server's rule, the one
+    /// its transaction judges by (cash: what was paid; any other method: the price and what the
+    /// restores and second payments add).
+    pub threshold: i64,
+}
+
+impl RefundBooks {
+    /// What may still be refunded: never below 0.
+    pub fn left(&self) -> i64 {
+        (self.paid - self.refunded).max(0)
+    }
+
+    /// Whether the refunds, with `amount` more, reverse the checkout: the server's rule for the
+    /// plan's sentence.
+    pub fn reversed_by(&self, amount: i64) -> bool {
+        self.refunded.saturating_add(amount) >= self.threshold
+    }
+}
+
+/// The books of `checkout` as [`RefundBooks`], read with the same expressions the server's
+/// transaction judges by; none when there is no such checkout.
+pub async fn refund_books<H: HttpPost>(
+    db: &Client<H>,
+    checkout: &str,
+) -> Result<Option<RefundBooks>, HranaError> {
+    let sql = format!(
+        "select {} as paid, {REFUNDED_SQL} as refunded, {} as threshold from checkouts where id = ?",
+        paid_sql(),
+        threshold_sql()
+    );
+    let rows = db.query(&sql, args![checkout]).await?;
+    Ok(rows.first().map(|r| RefundBooks {
+        paid: r.i64("paid"),
+        refunded: r.i64("refunded"),
+        threshold: r.i64("threshold"),
+    }))
 }
 
 /// Why [`restore_reversal`]'s transaction is refused: the event is no reversal, or it was restored
