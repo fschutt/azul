@@ -3370,7 +3370,10 @@ async fn the_read_back_checks_each_chunk_s_blake3() {
         audit::verify_stream(pieces(whole.clone()), &meta)
             .await
             .unwrap(),
-        Ok(17)
+        Ok(audit::Verified {
+            method: audit::VerifyMethod::Blake3,
+            bytes: ByteSize::new(17)
+        })
     );
     let mut bad = whole.clone();
     bad[12] ^= 0x80;
@@ -3385,6 +3388,100 @@ async fn the_read_back_checks_each_chunk_s_blake3() {
         .await
         .unwrap()
         .is_err());
+}
+
+/// REVIEW28 X-AR3-NC4: `verify_stream` says how it verified, a closed enum, from what the metadata
+/// holds to compare the bytes with: chunk hashes, else the MD5 an ETag is, else the size alone. A
+/// stream of other bytes of the right length passes by its size alone, which is why a size alone is
+/// no verification.
+#[tokio::test]
+async fn x_ar3_nc4_verify_stream_says_how_it_verified() {
+    let body = b"0123456789".to_vec();
+    let stream = |bytes: Vec<u8>| -> BodyStream {
+        Box::pin(futures::stream::iter(vec![Ok(Bytes::from(bytes))]))
+    };
+    let mut md5 = crate::util::Md5::default();
+    md5.update(&body);
+    let md5_etag = azlin_proto::hex(&md5.finish());
+    let meta = |etag: &str| ObjectMeta {
+        size: azlin_proto::units::ByteSize::new(10),
+        etag: etag.into(),
+        ..Default::default()
+    };
+    let verified = |method| {
+        Ok(audit::Verified {
+            method,
+            bytes: ByteSize::new(10),
+        })
+    };
+    // an MD5 ETag: the bytes are compared with it
+    assert_eq!(
+        audit::verify_stream(stream(body.clone()), &meta(&md5_etag))
+            .await
+            .unwrap(),
+        verified(audit::VerifyMethod::Md5)
+    );
+    let other = b"abcdefghij".to_vec();
+    let why = audit::verify_stream(stream(other.clone()), &meta(&md5_etag))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(why.contains("MD5"), "{why}");
+    // a multipart upload's ETag is no MD5 of the bytes, and no chunk hashes: the size alone
+    let multipart = format!("{md5_etag}-2");
+    assert_eq!(
+        audit::verify_stream(stream(body.clone()), &meta(&multipart))
+            .await
+            .unwrap(),
+        verified(audit::VerifyMethod::SizeOnly)
+    );
+    assert_eq!(
+        audit::verify_stream(stream(other), &meta(&multipart))
+            .await
+            .unwrap(),
+        verified(audit::VerifyMethod::SizeOnly),
+        "other bytes of the right length pass by their size: it verifies nothing"
+    );
+    assert!(!audit::VerifyMethod::SizeOnly.verifies());
+}
+
+/// REVIEW28 X-AR3-NC4, through `audit::step` (the function the copier loop calls): the pass counts
+/// each version read back by the way it was verified. A version with chunk hashes is BLAKE3, one
+/// with an MD5 ETag is MD5, a multipart upload without chunk hashes only compared its size, and the
+/// size alone is no verification: `read_back` counts the two the hashes vouched for. The old code
+/// said 3 read back, whatever it had compared.
+#[tokio::test]
+async fn x_ar3_nc4_the_audit_says_how_each_version_was_verified() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    src.put_md5("by-md5", b"0123456789", 100);
+    src.put_etag(
+        "by-size",
+        b"0123456789",
+        101,
+        "9e107d9d372bb6826bd81d3542a419d6-2",
+    );
+    src.put_chunked("by-blake3", &[vec![7u8; 10], vec![8u8; 4]], 102);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let s = audit_pass(&src, &c, &mut st, 300, &audit_all()).await;
+    assert_eq!((s.checked, s.found), (3, 0), "{s:?}");
+    assert_eq!(
+        (s.by_blake3, s.by_md5, s.size_only),
+        (1, 1, 1),
+        "how each was verified: {s:?}"
+    );
+    assert_eq!(
+        s.read_back, 2,
+        "a size alone is no verification (the old code counted 3): {s:?}"
+    );
+    assert_eq!(s.read_back, s.by_blake3 + s.by_md5);
+    assert_eq!(
+        s.read_bytes.get(),
+        10 + 10 + 14,
+        "every read counts toward the budget"
+    );
 }
 
 /// What the copier has not reached, and what it set aside as unreadable here, are no gaps: the

@@ -163,6 +163,9 @@ fn the_offsite_status_reads_back_and_refuses_a_field_it_does_not_have() {
                 checked: 40,
                 read_back: 2,
                 read_bytes: ByteSize::new(10),
+                by_blake3: 1,
+                by_md5: 1,
+                size_only: 3,
                 found: 1,
                 rewritten: 1,
                 gaps: vec![AuditGap {
@@ -1164,4 +1167,50 @@ fn x_delta_edge_the_fsync_and_the_create_faults_read_by_their_names_and_a_misspe
             "{bad} was taken"
         );
     }
+}
+
+/// REVIEW28 X-AR3-NC4: the audit counted one "read back" whether it had compared BLAKE3 hashes, the
+/// MD5 an ETag is, or only the size. `count_read` is the one place the counts move: `read_back` is
+/// the versions a hash vouched for (BLAKE3 plus MD5), a size alone is its own count and never a
+/// verified one, and every read adds its bytes. A pass from a node of before the fields reads with
+/// zeros, and the methods have their names on the wire.
+#[test]
+fn x_ar3_nc4_a_read_back_counts_by_its_method_and_a_size_alone_is_no_verification() {
+    let mut p = AuditPass::default();
+    p.count_read(VerifyMethod::Blake3, ByteSize::new(10));
+    p.count_read(VerifyMethod::Blake3, ByteSize::new(2));
+    p.count_read(VerifyMethod::Md5, ByteSize::new(5));
+    p.count_read(VerifyMethod::SizeOnly, ByteSize::new(7));
+    assert_eq!(
+        (p.read_back, p.by_blake3, p.by_md5, p.size_only),
+        (3, 2, 1, 1),
+        "a size alone is not a read back that was verified: {p:?}"
+    );
+    assert_eq!(p.read_back, p.by_blake3 + p.by_md5);
+    assert_eq!(
+        p.read_bytes.get(),
+        24,
+        "every read counts toward the budget"
+    );
+    let verifying: Vec<&str> = VerifyMethod::ALL
+        .iter()
+        .filter(|m| m.verifies())
+        .map(|m| m.name())
+        .collect();
+    assert_eq!(verifying, ["blake3", "md5"]);
+    assert_eq!(
+        serde_json::to_value(VerifyMethod::SizeOnly).unwrap(),
+        json!("size_only")
+    );
+    for m in VerifyMethod::ALL {
+        assert_eq!(serde_json::to_value(m).unwrap(), json!(m.name()));
+    }
+    // a pass written before the fields
+    let old: AuditPass = serde_json::from_value(json!({
+        "started_at": 1, "done_at": 2, "checked": 3, "read_back": 2, "read_bytes": 10,
+        "found": 0, "rewritten": 0, "gaps": [],
+    }))
+    .unwrap();
+    assert_eq!((old.by_blake3, old.by_md5, old.size_only), (0, 0, 0));
+    assert_eq!(old.read_back, 2);
 }

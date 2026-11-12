@@ -363,6 +363,24 @@ fn fold_legacy(list: &mut Vec<Shortfall>, kind: ShortfallKind, line: &str) {
     }
 }
 
+impl AuditPass {
+    /// A version read back: `bytes` read, verified the way `method` says. The one place the counts
+    /// move, so `read_back` is always `by_blake3 + by_md5` and a size alone never counts as
+    /// verified.
+    pub fn count_read(&mut self, method: VerifyMethod, bytes: ByteSize) {
+        self.read_bytes = self.read_bytes.saturating_add(bytes);
+        let count = match method {
+            VerifyMethod::Blake3 => &mut self.by_blake3,
+            VerifyMethod::Md5 => &mut self.by_md5,
+            VerifyMethod::SizeOnly => &mut self.size_only,
+        };
+        *count = count.saturating_add(1);
+        if method.verifies() {
+            self.read_back = self.read_back.saturating_add(1);
+        }
+    }
+}
+
 impl RestoreReport {
     /// See [`RestoreState::passes`]: the ONE exit of the CLI, the drill, the GUI and the
     /// announcement (RF34). Nothing else reads `failed` or a shortfall to say "whole".
@@ -519,6 +537,47 @@ pub struct OffsiteAudit {
     pub swept_at: Option<UnixSecs>,
 }
 
+/// How the audit verified the bytes of a version it read back (REVIEW28 X-AR3-NC4: the audit
+/// counted one "read back" whether it had compared BLAKE3 hashes, the MD5 an ETag is, or only the
+/// size, so a version no hash vouched for read as verified as any other).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyMethod {
+    /// Each chunk's bytes matched the BLAKE3 the metadata holds for it (placed chunks; for a
+    /// version too big to read whole, the chunks the pass picked).
+    Blake3,
+    /// The bytes matched the MD5 the version's ETag is (a single-part upload).
+    Md5,
+    /// The file is as long as the version says and nothing more is known of its bytes: no chunk
+    /// hashes, and an ETag that is no MD5 (a multipart upload's). NOT verified.
+    SizeOnly,
+}
+
+impl VerifyMethod {
+    /// Every method, strongest first.
+    pub const ALL: [VerifyMethod; 3] = [
+        VerifyMethod::Blake3,
+        VerifyMethod::Md5,
+        VerifyMethod::SizeOnly,
+    ];
+
+    /// The name on the wire.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            VerifyMethod::Blake3 => "blake3",
+            VerifyMethod::Md5 => "md5",
+            VerifyMethod::SizeOnly => "size_only",
+        }
+    }
+
+    /// Whether a hash of the bytes vouched for them: only a size does not.
+    #[must_use]
+    pub const fn verifies(self) -> bool {
+        !matches!(self, VerifyMethod::SizeOnly)
+    }
+}
+
 /// One finished audit pass (also the running pass's counts in the copier's state file).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
@@ -527,9 +586,20 @@ pub struct AuditPass {
     pub done_at: UnixSecs,
     /// Versions whose place in the copy was checked.
     pub checked: u64,
-    /// Versions read back whole, and their bytes.
+    /// Versions read back whose bytes a hash vouched for ([`VerifyMethod::verifies`]): the sum of
+    /// `by_blake3` and `by_md5`. A version compared by its size alone is `size_only`, not here.
     pub read_back: u64,
+    /// The bytes read back, by every method.
     pub read_bytes: ByteSize,
+    /// Of `read_back`: by the BLAKE3 of their chunks.
+    #[serde(default)]
+    pub by_blake3: u64,
+    /// Of `read_back`: by the MD5 their ETag is.
+    #[serde(default)]
+    pub by_md5: u64,
+    /// Versions read back and compared by their size alone: no hash vouches for their bytes.
+    #[serde(default)]
+    pub size_only: u64,
     /// Gaps found, and how many of them were written again.
     pub found: u64,
     pub rewritten: u64,

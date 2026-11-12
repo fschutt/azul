@@ -125,7 +125,7 @@ impl Plan {
 
 // One gap (its path, version, kind and whether it was written again), and one finished pass with
 // the first [`MAX_LISTED`] gaps: the admin documents' types, which the status shows as they are.
-pub use azlin_proto::admin_doc::{AuditGap as Gap, AuditPass as Summary, GapKind};
+pub use azlin_proto::admin_doc::{AuditGap as Gap, AuditPass as Summary, GapKind, VerifyMethod};
 
 /// Where the audit stands; part of [`CopyState`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,18 +213,35 @@ fn split(path: &str) -> (&str, &str) {
     }
 }
 
+/// A version's bytes as the audit verified them: how, and how many bytes were read (REVIEW28
+/// X-AR3-NC4: the audit said only how many, so a size compared alone read as a hash compared).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Verified {
+    pub method: VerifyMethod,
+    pub bytes: ByteSize,
+}
+
 /// Checks the bytes of a stream against a version: its size, then each chunk's BLAKE3 when the
 /// metadata has them (placed chunks), else the MD5 its ETag is (a single-part upload), else the
-/// size alone. `Ok(Err(why))` is a damaged file; a read that broke off is the target's error.
+/// size alone, and says which ([`Verified::method`]; the size alone verifies nothing).
+/// `Ok(Err(why))` is a damaged file; a read that broke off is the target's error.
 pub async fn verify_stream(
     mut body: BodyStream,
     meta: &ObjectMeta,
-) -> Result<Result<u64, String>, String> {
+) -> Result<Result<Verified, String>, String> {
     let hashed = !meta.chunks.is_empty()
         && meta.chunks.iter().all(|c| c.blake3 != [0u8; 32])
         && meta.chunks.iter().map(|c| u64::from(c.len)).sum::<u64>() == meta.size.get();
     let etag = meta.etag.trim_matches('"');
     let md5_etag = !hashed && etag.len() == 32 && etag.bytes().all(|b| b.is_ascii_hexdigit());
+    // how the bytes are verified follows from what the metadata holds to compare them with
+    let method = if hashed {
+        VerifyMethod::Blake3
+    } else if md5_etag {
+        VerifyMethod::Md5
+    } else {
+        VerifyMethod::SizeOnly
+    };
     let mut md5 = crate::util::Md5::default();
     let mut chunk = 0usize;
     let mut in_chunk = 0u64;
@@ -275,7 +292,10 @@ pub async fn verify_stream(
     if md5_etag && azlin_proto::hex(&md5.finish()) != etag.to_ascii_lowercase() {
         return Ok(Err("the bytes do not match the version's MD5".into()));
     }
-    Ok(Ok(seen))
+    Ok(Ok(Verified {
+        method,
+        bytes: ByteSize::new(seen),
+    }))
 }
 
 /// Reads one version back from the copy: its sidecar must name it, its bytes must be its own. With
@@ -287,7 +307,7 @@ async fn read_back(
     meta: &ObjectMeta,
     path: &str,
     slices: Option<i64>,
-) -> Result<Result<u64, GapKind>, String> {
+) -> Result<Result<Verified, GapKind>, String> {
     let side = match dav.get_meta(&sidecar_path(path), SIDECAR_MAX).await {
         Ok(side) => side,
         // a sidecar that does not open under the key is damaged as one that does not parse
@@ -341,7 +361,7 @@ async fn read_slices(
     meta: &ObjectMeta,
     path: &str,
     seed: i64,
-) -> Result<Result<u64, GapKind>, String> {
+) -> Result<Result<Verified, GapKind>, String> {
     let mut offsets = Vec::with_capacity(meta.chunks.len());
     let mut at = 0u64;
     for c in &meta.chunks {
@@ -375,7 +395,11 @@ async fn read_slices(
         }
         read = read.saturating_add(len);
     }
-    Ok(Ok(read))
+    // each picked chunk matched its BLAKE3
+    Ok(Ok(Verified {
+        method: VerifyMethod::Blake3,
+        bytes: ByteSize::new(read),
+    }))
 }
 
 /// One step of the audit: starts a pass when one is due, checks versions until `plan.step_time`
@@ -568,11 +592,7 @@ async fn check_one<S: Source + ?Sized>(
                 st.audit.next_from = Some(row.cursor());
             } else {
                 match read_back(dav, row, &meta, &path, big.then_some(seed)).await? {
-                    Ok(n) => {
-                        let audit = &mut st.audit.running;
-                        audit.read_back = audit.read_back.saturating_add(1);
-                        audit.read_bytes = audit.read_bytes.saturating_add(ByteSize::new(n));
-                    }
+                    Ok(v) => st.audit.running.count_read(v.method, v.bytes),
                     Err(kind) => gap = Some(kind),
                 }
             }
