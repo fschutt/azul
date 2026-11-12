@@ -129,12 +129,12 @@ impl RaftNetwork<TypeConfig> for Network {
             // send that was cut off never waits for itself, and then it waits for its turn
             self.place = None;
             self.failed = 0;
+        }
+        if self.place.is_none() {
+            // a send that starts waits for its turn, and so does a chunk in the middle of a send that holds
+            // no place (its place went back before openraft was done with it) instead of going on beside
+            // the send that has the place now (X-DELTA-NODE5-8). One site takes the place for both.
             // policy: the places are never closed; were they, the send goes without one - uncapped, as it was
-            self.place = self.sends.places.clone().acquire_owned().await.ok();
-        } else if self.place.is_none() {
-            // a chunk in the middle of a send that holds no place (its place went back before openraft
-            // was done with it): it waits for its turn like a send that starts, instead of going on
-            // beside the send that has the place now (X-DELTA-NODE5-8)
             self.place = self.sends.places.clone().acquire_owned().await.ok();
         }
         // a chunk pays the link's background budget before it goes
