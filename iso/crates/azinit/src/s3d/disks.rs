@@ -729,6 +729,7 @@ fn adopt_into(
     store: &super::store::Store,
     answer: &super::health::LabelsAnswer,
     mounts: &str,
+    node_id: u64,
 ) -> Vec<String> {
     let roots: Vec<PathBuf> = store
         .disks()
@@ -739,6 +740,13 @@ fn adopt_into(
         .collect();
     let mut added = Vec::new();
     for (label, dir) in adoptable(answer, &|l| store.ever_had(l), &roots, mounts) {
+        // the owner check a start makes (ARCH27 C36): a disk marked for another node (moved here
+        // from another server) or whose mark does not read is not this node's to open - it is left
+        // out with a `data_dir` event, as at the start, and looked at again at the next look; a new
+        // disk is marked as this node's now (X-DELTA-NODE2-9)
+        if super::owner::owned_dirs(vec![dir.clone()], node_id).is_err() {
+            continue;
+        }
         match store.add_disk(&dir) {
             Ok(l) => added.push(l),
             // opened meanwhile by an operator's rescan
@@ -756,7 +764,12 @@ fn adopt_into(
 /// directory `health_dir`) and the kernel's table of mounts (`mounts`), both read here, and
 /// [`adopt_into`]. Nothing without init (process mode, or init has not looked yet): there is no
 /// list. The labels of the disks opened.
-fn adopt_once_in(store: &super::store::Store, health_dir: &Path, mounts: &Path) -> Vec<String> {
+fn adopt_once_in(
+    store: &super::store::Store,
+    health_dir: &Path,
+    mounts: &Path,
+    node_id: u64,
+) -> Vec<String> {
     let Some(answer) = super::inventory::labels_answer_in(health_dir) else {
         return Vec::new();
     };
@@ -767,7 +780,7 @@ fn adopt_once_in(store: &super::store::Store, health_dir: &Path, mounts: &Path) 
             return Vec::new();
         }
     };
-    adopt_into(store, &answer, &table)
+    adopt_into(store, &answer, &table, node_id)
 }
 
 /// [`adopt_once_in`] on this node: the real readings, an event for each disk opened.
@@ -776,6 +789,7 @@ fn adopt_once(node: &Node) {
         &node.store,
         Path::new(super::health::HEALTH_DIR),
         Path::new("/proc/self/mounts"),
+        node.node_id,
     );
     for l in &added {
         log::warn!(target: "azlin::disk_added", "disk {l} added: init mounted it after this process started");
