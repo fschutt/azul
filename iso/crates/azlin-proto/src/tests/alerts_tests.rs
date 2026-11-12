@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::creds::{epoch_of, epoch_window};
+use crate::keys::Seed;
+use crate::nodesig::{BootReport, NodeSigned, Refused, VerifiedBoot};
 use crate::units::{Secs, UnixSecs};
 
 const NOW: i64 = 1_791_590_400;
@@ -765,7 +767,7 @@ fn p2_14_a_server_that_has_not_reported_yet_is_no_failure_of_its_block() {
 }
 
 #[test]
-fn an_update_that_does_not_serve_after_fifteen_minutes_is_stuck_and_covers_the_silence() {
+fn an_update_that_does_not_serve_after_fifteen_minutes_is_stuck_and_pages_beside_the_silence() {
     let mut f = healthy(2, 1);
     if let Some(b) = f.nodes[0].boot.as_mut() {
         b.upgrade = mark(UpgradeMark::Pending("v2".into()));
@@ -777,7 +779,9 @@ fn an_update_that_does_not_serve_after_fifteen_minutes_is_stuck_and_covers_the_s
         b.started_at = NOW - 16 * MIN;
     }
     f.nodes[0].reported_at = Some(NOW - 16 * MIN);
-    assert_eq!(keys(&f), strings(&["upgrade-stuck:n1"]));
+    // the node is silent and its own unsigned row says why: that explains nothing (X-AR2-A2), the node's
+    // silence pages beside the update's
+    assert_eq!(keys(&f), strings(&["node-down:n1", "upgrade-stuck:n1"]));
     assert_eq!(
         Alert::of_node(Class::UpgradeStuck, 1, 1).severity(),
         Severity::Critical
@@ -804,7 +808,7 @@ fn a_hand_over_to_an_update_without_a_newer_boot_is_stuck_after_fifteen_minutes(
         b.updated_at = NOW - 20 * MIN;
     }
     f.nodes[1].reported_at = Some(NOW - 20 * MIN);
-    assert_eq!(keys(&f), strings(&["upgrade-stuck:n2"]));
+    assert_eq!(keys(&f), strings(&["node-down:n2", "upgrade-stuck:n2"]));
 }
 
 #[test]
@@ -848,23 +852,33 @@ fn p2_3_a_crash_loop_of_hours_ago_does_not_cover_a_later_silence() {
         keys(&f),
         strings(&["crash-loop-rollback:n1", "node-down:n1"])
     );
-    // the crash 5 minutes ago and the node silent for 11: init is rolling back, one notice
+    // the crash 5 minutes ago and the node silent for 11: init may be rolling back, and an unsigned row
+    // says so - it explains nothing (X-AR2-A2): both pages. The verified form is x_ar2_a2_* below
     f.nodes[0].crash_rollback_at = Some(NOW - 5 * MIN);
-    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
-    // the newest boot is still the crash-looped one: covered for as long as it is the newest
+    assert_eq!(
+        keys(&f),
+        strings(&["crash-loop-rollback:n1", "node-down:n1"])
+    );
+    // the newest boot is still the crash-looped one: the same
     f.nodes[0].crash_rollback_at = Some(NOW - 4 * HOUR);
     if let Some(b) = f.nodes[0].boot.as_mut() {
         b.upgrade = mark(UpgradeMark::Rollback(b.release.clone()));
     }
-    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
-    // no boot row at all: the 15 minutes alone
+    assert_eq!(
+        keys(&f),
+        strings(&["crash-loop-rollback:n1", "node-down:n1"])
+    );
+    // no boot row at all
     f.nodes[0].boot = None;
     assert_eq!(
         keys(&f),
         strings(&["crash-loop-rollback:n1", "node-down:n1"])
     );
     f.nodes[0].crash_rollback_at = Some(NOW - 14 * MIN);
-    assert_eq!(keys(&f), strings(&["crash-loop-rollback:n1"]));
+    assert_eq!(
+        keys(&f),
+        strings(&["crash-loop-rollback:n1", "node-down:n1"])
+    );
 }
 
 #[test]
@@ -880,7 +894,7 @@ fn a_boot_that_stops_half_way_is_stuck_after_fifteen_minutes() {
         b.started_at = NOW - 16 * MIN;
     }
     f.nodes[2].reported_at = Some(NOW - 16 * MIN);
-    assert_eq!(keys(&f), strings(&["boot-stuck:n3"]));
+    assert_eq!(keys(&f), strings(&["boot-stuck:n3", "node-down:n3"]));
 }
 
 #[test]
@@ -2305,4 +2319,254 @@ fn x_ar3_nd1_a_class_column_is_known_legacy_or_unknown() {
     assert_eq!(PageClass::Legacy.known(), None);
     assert_eq!(PageClass::Unknown("x".into()).known(), None);
     assert_eq!(PageClass::default(), PageClass::Legacy);
+}
+
+// ---- X-AR2-A2: a boot row explains a node's silence only when its node signed it -----------------------
+
+/// The four shapes of `node_boot` that set `explains_silence` before: node 1 of `healthy(2, 1)` is silent
+/// and its boot rows say why. Each case is the facts of one shape and the node's own signed rows that
+/// would back it (what a watcher holding a signed `node_boot` would verify).
+struct Shape {
+    name: &'static str,
+    facts: Facts,
+    /// The page the boot itself opens beside (or instead of) `node-down`.
+    page: &'static str,
+}
+
+fn node_boot_shapes() -> Vec<Shape> {
+    let silent = |mut f: Facts, ago: i64| {
+        f.nodes[0].reported_at = Some(NOW - ago);
+        f
+    };
+    // an unsigned row of a crash loop 5 minutes ago: init may still be rolling back
+    let mut crash = healthy(2, 1);
+    crash.nodes[0].crash_rollback_at = Some(NOW - 5 * MIN);
+    // the newest boot is the crash-looped one itself
+    let mut newest = healthy(2, 1);
+    newest.nodes[0].crash_rollback_at = Some(NOW - 4 * HOUR);
+    if let Some(b) = newest.nodes[0].boot.as_mut() {
+        b.upgrade = mark(UpgradeMark::Rollback(b.release.clone()));
+    }
+    let mut pending = healthy(2, 1);
+    if let Some(b) = pending.nodes[0].boot.as_mut() {
+        b.upgrade = mark(UpgradeMark::Pending("v2".into()));
+        b.phase = "s3d-started".into();
+        b.started_at = NOW - 16 * MIN;
+    }
+    let mut handover = healthy(2, 1);
+    if let Some(b) = handover.nodes[0].boot.as_mut() {
+        b.upgrade = mark(UpgradeMark::Handover("v2".into()));
+        b.phase = "stopping".into();
+        b.updated_at = NOW - 20 * MIN;
+    }
+    let mut stopped = healthy(2, 1);
+    if let Some(b) = stopped.nodes[0].boot.as_mut() {
+        b.upgrade = None;
+        b.phase = "disks".into();
+        b.started_at = NOW - 16 * MIN;
+    }
+    vec![
+        Shape {
+            name: "a crash loop 5 minutes ago",
+            facts: silent(crash, 11 * MIN),
+            page: "crash-loop-rollback:n1",
+        },
+        Shape {
+            name: "the newest boot is the crash-looped one",
+            facts: silent(newest, 11 * MIN),
+            page: "crash-loop-rollback:n1",
+        },
+        Shape {
+            name: "an update that does not serve",
+            facts: silent(pending, 16 * MIN),
+            page: "upgrade-stuck:n1",
+        },
+        Shape {
+            name: "a hand-over no boot followed",
+            facts: silent(handover, 20 * MIN),
+            page: "upgrade-stuck:n1",
+        },
+        Shape {
+            name: "a boot that stopped half way",
+            facts: silent(stopped, 16 * MIN),
+            page: "boot-stuck:n1",
+        },
+    ]
+}
+
+/// `boot`, a row naming `named`, signed with `signer`'s key and opened as node `opened_as`'s with the
+/// `sign_pubkey` of `key_of`: what a watcher that holds a signed `node_boot` does with it.
+fn proof_of(
+    named: i64,
+    opened_as: i64,
+    boot: &BootFacts,
+    signer: &Seed,
+    key_of: &Seed,
+) -> Result<VerifiedBoot, Refused> {
+    let key = crate::b64(key_of.identity().verifying_key().as_bytes());
+    let signed = NodeSigned::sign(
+        BootReport {
+            node_id: named as u64,
+            boot: boot.clone(),
+        },
+        signer,
+    );
+    VerifiedBoot::verify(signed, opened_as as u64, &key)
+}
+
+/// The rows of `facts`' first node as its own signed proofs: the newest boot, and the crash-looped one
+/// when the facts have a crash time.
+fn own_proofs(f: &mut Facts, seed: &Seed) {
+    let n = &mut f.nodes[0];
+    n.boot_proof = n
+        .boot
+        .as_ref()
+        .and_then(|b| proof_of(n.id, n.id, b, seed, seed).ok());
+    n.crash_proof = n.crash_rollback_at.and_then(|at| {
+        let crashed = BootFacts {
+            boot_id: "boot-before".into(),
+            started_at: at - 600,
+            updated_at: at,
+            phase: "stopping".into(),
+            release: "v2".into(),
+            upgrade: mark(UpgradeMark::Rollback("v2".into())),
+            clock_ok: true,
+            dropped: 0,
+        };
+        proof_of(n.id, n.id, &crashed, seed, seed).ok()
+    });
+}
+
+/// X-AR2-A2 (RED per shape): the four unsigned `node_boot` shapes - a crash loop, an update that does not
+/// serve, a hand-over no boot followed, a boot that stopped half way - each set `explains_silence` and so
+/// covered `node-down`. A node token can write any node's row: a forged `pending:` row for node Y, newest
+/// by `updated_at`, silenced Y's silence page for as long as Y stayed dead. An unsigned row of each shape
+/// explains NOTHING now: the node that is down pages as `node-down`, its boot's own page stands beside it,
+/// and the run says the row was ignored.
+#[test]
+fn x_ar2_a2_an_unsigned_row_of_each_shape_does_not_silence_a_node_that_is_down() {
+    for shape in node_boot_shapes() {
+        let eval = evaluate_all(&shape.facts);
+        let keys = {
+            let mut k: Vec<String> = eval.alerts.iter().map(Alert::key).collect();
+            k.sort();
+            k
+        };
+        assert!(
+            keys.contains(&"node-down:n1".to_string()),
+            "{}: the unsigned row silenced the node that is down: {keys:?}",
+            shape.name
+        );
+        assert!(
+            keys.contains(&shape.page.to_string()),
+            "{}: the boot's own page stands: {keys:?}",
+            shape.name
+        );
+        assert_eq!(
+            eval.problems().len(),
+            1,
+            "{}: the ignored row is a problem of the run: {:?}",
+            shape.name,
+            eval.problems()
+        );
+        assert!(
+            eval.problems()[0].starts_with("unsigned boot row ignored for node 1"),
+            "{}: {:?}",
+            shape.name,
+            eval.problems()
+        );
+    }
+}
+
+/// X-AR2-A2: the same facts with the node's own signed rows verified: the boot explains the silence, so
+/// `node-down` stands back for the boot's page, as it did for the unsigned row, and nothing is ignored.
+#[test]
+fn x_ar2_a2_a_correctly_signed_row_of_each_shape_does_explain_the_silence() {
+    for mut shape in node_boot_shapes() {
+        own_proofs(&mut shape.facts, &Seed([1; 32]));
+        let eval = evaluate_all(&shape.facts);
+        let keys: Vec<String> = eval.alerts.iter().map(Alert::key).collect();
+        assert!(
+            !keys.contains(&"node-down:n1".to_string()),
+            "{}: a row the node signed explains its silence: {keys:?}",
+            shape.name
+        );
+        assert!(
+            keys.contains(&shape.page.to_string()),
+            "{}: {keys:?}",
+            shape.name
+        );
+        assert!(
+            eval.problems().is_empty(),
+            "{}: {:?}",
+            shape.name,
+            eval.problems()
+        );
+    }
+}
+
+/// X-AR2-A2: what is not the node's own word explains nothing. Node 2 signs a row about node 1 (node 1's key
+/// does not open it); node 1's own row opened with node 2's key; a row node 2 signed naming node 1 read as
+/// node 2's (not its word). And a VALID row of node 1's - of a healthy boot, replayed while the unsigned
+/// newest row says an update is stuck - explains nothing either: the decision reads the verified content,
+/// never the unsigned columns beside it; likewise a verified crash row from hours ago behind an unsigned
+/// one that says "5 minutes ago".
+#[test]
+fn x_ar2_a2_a_signed_row_of_another_node_or_of_another_boot_does_not_silence_a_node() {
+    let (one, two) = (Seed([1; 32]), Seed([2; 32]));
+    let f = node_boot_shapes().remove(2).facts;
+    let boot = f.nodes[0].boot.clone().expect("a boot");
+    assert_eq!(
+        proof_of(1, 1, &boot, &two, &one),
+        Err(Refused::BadSignature),
+        "node 2's signature on a row about node 1, opened with node 1's key"
+    );
+    assert_eq!(
+        proof_of(1, 1, &boot, &one, &two),
+        Err(Refused::BadSignature),
+        "node 1's row opened with node 2's key"
+    );
+    assert_eq!(
+        proof_of(1, 2, &boot, &two, &two),
+        Err(Refused::NamesAnotherNode),
+        "a row that names node 1, signed by node 2, is not node 2's word"
+    );
+    // none of the three is a proof: node-down stands, beside the update's page
+    let keys = |f: &Facts| {
+        let mut k: Vec<String> = evaluate(f).iter().map(Alert::key).collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(&f), strings(&["node-down:n1", "upgrade-stuck:n1"]));
+    // a valid row of node 1's own, of a healthy boot, held while the unsigned row says otherwise
+    let serving = BootFacts {
+        phase: PHASE_SERVING.into(),
+        upgrade: None,
+        ..boot.clone()
+    };
+    let mut replay = f.clone();
+    replay.nodes[0].boot_proof = Some(proof_of(1, 1, &serving, &one, &one).expect("signed"));
+    assert_eq!(
+        keys(&replay),
+        strings(&["node-down:n1", "upgrade-stuck:n1"]),
+        "a verified boot that serves explains no silence"
+    );
+    // a verified crash row of hours ago behind an unsigned one of 5 minutes ago
+    let mut crash = node_boot_shapes().remove(0).facts;
+    let old = BootFacts {
+        boot_id: "boot-before".into(),
+        started_at: NOW - 4 * HOUR - 600,
+        updated_at: NOW - 4 * HOUR,
+        phase: "stopping".into(),
+        release: "v2".into(),
+        upgrade: mark(UpgradeMark::Rollback("v2".into())),
+        clock_ok: true,
+        dropped: 0,
+    };
+    crash.nodes[0].crash_proof = Some(proof_of(1, 1, &old, &one, &one).expect("signed"));
+    assert!(
+        keys(&crash).contains(&"node-down:n1".to_string()),
+        "a crash of hours ago is no explanation of this silence: {:?}",
+        keys(&crash)
+    );
 }

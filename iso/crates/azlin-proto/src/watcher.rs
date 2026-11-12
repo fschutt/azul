@@ -542,6 +542,9 @@ pub fn facts_from(
                 token_until: token_until(n.id),
                 boot: newest_boot(n.id),
                 crash_rollback_at: crash_at(n.id),
+                // no `node_boot` row is signed yet: no boot explains a silence (X-AR2-A2)
+                boot_proof: None,
+                crash_proof: None,
                 tls_expired_at: event_at(n.id, "tls_expired"),
                 own_cert_until: own_cert_until(n.id),
                 cert_renewal_failing: renewal_failing(n.id),
@@ -991,7 +994,9 @@ pub async fn run_once_probed<H: HttpPost>(
     let sql = "select key, tag, value, at from alert_marks";
     let marks = marks_from(&rows_or_none(db, sql, vec![], &mut out.problems).await?);
     let new_marks = alerts::advance_marks(&mut facts, &marks);
-    let wanted = alerts::evaluate(&facts);
+    let evaluation = alerts::evaluate_all(&facts);
+    out.problems.extend(evaluation.problems());
+    let wanted = evaluation.alerts;
     let mut rows = page_rows(
         &db.query(PAGES_SQL, args![now - PAGES_LOOKBACK_SECS])
             .await?,

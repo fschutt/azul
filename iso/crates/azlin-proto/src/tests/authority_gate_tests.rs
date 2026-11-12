@@ -183,8 +183,8 @@ fn an_advisory_table_decides_nothing_but_alerts_and_displays_without_a_named_fin
         "allowances for uses that are gone: take them out: {paid:?}"
     );
     assert!(
-        ADVISORY_ALLOWS.len() <= 3,
-        "ADVISORY_ALLOWS only shrinks (4 at the start of round 30; bucket_frozen left it with its signature)"
+        ADVISORY_ALLOWS.len() <= 2,
+        "ADVISORY_ALLOWS only shrinks (4 at the start of round 30; bucket_frozen left it with its signature, node_boot with X-AR2-A2)"
     );
     for a in ADVISORY_ALLOWS.iter().chain(UNSIGNED_ACTED_ON) {
         assert!(!a.why.is_empty(), "{}: say what the reader does", a.table);

@@ -173,6 +173,71 @@ impl NodeReport for FrozenRecord {
     }
 }
 
+/// A `node_boot` row as a node would say it (REVIEW28 X-AR2-A2): the fields the watcher's boot rules act
+/// on. The row is not signed in the schema yet (`node_boot` has no `sig` column; the signed form is a
+/// schema move, `azlin-proto/src/authority.rs` names its register row), so no watcher run holds a
+/// [`VerifiedBoot`] today and no boot row explains a silence: this fixes the type the decision takes, and
+/// the one place such a row is opened ([`VerifiedBoot::verify`]), before the column exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootReport {
+    /// The node that wrote the row.
+    pub node_id: u64,
+    /// What the row says: the boot, its phase, its update mark and its times.
+    pub boot: crate::alerts::BootFacts,
+}
+
+impl NodeReport for BootReport {
+    const TABLE: &'static str = "node_boot";
+
+    fn node_id(&self) -> u64 {
+        self.node_id
+    }
+
+    fn message(&self) -> Vec<u8> {
+        let b = &self.boot;
+        Msg::new(Self::TABLE)
+            .int(i64::try_from(self.node_id).unwrap_or(-1))
+            .text(&b.boot_id)
+            .int(b.started_at)
+            .int(b.updated_at)
+            .text(&b.phase)
+            .text(&b.release)
+            .opt_text(b.upgrade.as_deref())
+            .int(i64::from(b.clock_ok))
+            .int(b.dropped)
+            .bytes()
+    }
+}
+
+/// A boot row its node signed and the watcher verified under that node's key: what it says is the node's
+/// own word, and nobody else's token could have written it. The only way to make one is
+/// [`VerifiedBoot::verify`]; the rule that lets a boot explain a node's silence takes this and nothing
+/// weaker (`alerts::explains_silence`), so a row any node token could write cannot silence another
+/// node's `node-down` or its own (X-AR2-A2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedBoot {
+    report: BootReport,
+}
+
+impl VerifiedBoot {
+    /// `signed`, when `sign_pubkey` is the key of node `node_id`, the signature verifies under it and the
+    /// row names that node.
+    pub fn verify(
+        signed: NodeSigned<BootReport>,
+        node_id: u64,
+        sign_pubkey: &str,
+    ) -> Result<VerifiedBoot, Refused> {
+        signed
+            .verify(node_id, sign_pubkey)
+            .map(|report| VerifiedBoot { report })
+    }
+
+    /// What the node signed about its boot.
+    pub fn boot(&self) -> &crate::alerts::BootFacts {
+        &self.report.boot
+    }
+}
+
 /// The statement the leader records a freeze with: `bucket`'s stored bytes sealed to its block's
 /// key, as node `node_id` says it at `at` on its clock, with its signature over the
 /// [`FrozenRecord`]. Written once (`insert or ignore`): a row already there is judged by

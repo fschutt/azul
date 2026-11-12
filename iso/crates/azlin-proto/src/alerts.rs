@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::units::Secs;
 
+use crate::nodesig::VerifiedBoot;
 use crate::paging::{self, BlockHealth, NodeHealth, HEARTBEAT_DOWN_SECS};
 use crate::upgrade_mark::UpgradeMark;
 
@@ -353,7 +354,7 @@ pub static RULES: [Rule; 59] = [
         title: "node {node} (block {block}) stopped reporting",
         cleared: "node {node} (block {block}) reports again",
         todo: "Look at the node's last boot (`azctl node logs {node} --boot`). If the server hangs, reset it (`azctl node reset`); if it is gone, replace it (`azctl node replace`).",
-        when: "the node sent no heartbeat for 10 minutes (one that never reported: registered over an hour ago); not while its block cannot serve or its boot is stuck",
+        when: "the node sent no heartbeat for 10 minutes (one that never reported: registered over an hour ago); not while its block cannot serve (its boot's own page stands beside it: only a boot row the node signed could explain a silence, and none is signed yet)",
         dedup_secs: Secs::hours(1),
         clear_secs: Secs::mins(5),
         event: false,
@@ -1383,10 +1384,18 @@ pub struct NodeFacts {
     pub conditions: NodeConditions,
     /// When the node's Turso token ends (its own report, else the newest one sealed for it).
     pub token_until: Option<i64>,
-    /// The node's newest boot.
+    /// The node's newest boot, as its (unsigned) `node_boot` row says it: it pages (`upgrade-stuck`,
+    /// `boot-stuck`) and nothing more.
     pub boot: Option<BootFacts>,
-    /// The newest boot of the last day that rolled its own release back (a crash loop).
+    /// The newest boot of the last day that rolled its own release back (a crash loop), as an unsigned
+    /// row says it: it pages (`crash-loop-rollback`) and nothing more.
     pub crash_rollback_at: Option<i64>,
+    /// The newest boot row, when its node signed it and the watcher verified the signature: the only
+    /// input of "does the boot explain the node's silence" (X-AR2-A2). No row is signed yet, so the
+    /// watcher leaves it none and a stuck boot pages beside `node-down`.
+    pub boot_proof: Option<VerifiedBoot>,
+    /// The crash-looped boot's row, signed and verified likewise.
+    pub crash_proof: Option<VerifiedBoot>,
     /// The node's newest `tls_expired` event.
     pub tls_expired_at: Option<i64>,
     /// When the node's own certificate (`tls_node_certs`) ends; none before its first one.
@@ -1734,9 +1743,52 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
     out
 }
 
+/// What a run's rules found: the alerts that hold, and the boot rows they would have believed had a
+/// node signed them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Evaluation {
+    /// Every alert that holds, one covering another where a single incident would otherwise notify twice.
+    pub alerts: Vec<Alert>,
+    /// The silent nodes whose own boot rows say their silence is the boot's doing, and no signature backs
+    /// the row (X-AR2-A2): `node-down` pages for them all the same, and each is a problem of the run.
+    pub ignored: Vec<IgnoredBoot>,
+}
+
+impl Evaluation {
+    /// The run's problems that come of this evaluation, in words: one line per ignored boot row.
+    pub fn problems(&self) -> Vec<String> {
+        self.ignored
+            .iter()
+            .map(|i| {
+                format!(
+                    "unsigned boot row ignored for node {}: it says {}; nothing vouches for it, so the silence is paged as node-down",
+                    i.node,
+                    i.shapes
+                        .iter()
+                        .map(|s| s.describe())
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                )
+            })
+            .collect()
+    }
+}
+
+/// A silent node whose unsigned boot rows claim to explain its silence ([`Evaluation::ignored`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredBoot {
+    pub node: i64,
+    pub shapes: Vec<BootShape>,
+}
+
 /// Every alert that holds in `facts`, one covering another where a single incident would
 /// otherwise notify twice.
 pub fn evaluate(facts: &Facts) -> Vec<Alert> {
+    evaluate_all(facts).alerts
+}
+
+/// [`evaluate`] and what it could not believe ([`Evaluation`]).
+pub fn evaluate_all(facts: &Facts) -> Evaluation {
     let down_secs = if facts.down_secs > Secs::ZERO {
         facts.down_secs
     } else {
@@ -1764,13 +1816,19 @@ pub fn evaluate(facts: &Facts) -> Vec<Alert> {
                 .filter(|a| !(down && a.class == Class::EndpointUnreachable)),
         );
     }
+    let mut ignored = Vec::new();
     for n in &facts.nodes {
-        out.extend(node_alerts(facts, n, blocks_down.contains(&n.block_id)));
+        let (alerts, ignore) = node_alerts(facts, n, blocks_down.contains(&n.block_id));
+        out.extend(alerts);
+        ignored.extend(ignore);
     }
     out.extend(service_alerts(facts));
     out.sort();
     out.dedup();
-    out
+    Evaluation {
+        alerts: out,
+        ignored,
+    }
 }
 
 /// The `node_boot.phase` of a boot whose s3d answers its health check (init writes it).
@@ -1856,60 +1914,141 @@ fn block_alerts(f: &Facts, b: &BlockFacts) -> Vec<Alert> {
     out
 }
 
+/// A way a node's boot rows say its silence is the boot's doing: the four shapes of `node_boot` that
+/// covered `node-down` before X-AR2-A2 (the row any node token can write).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootShape {
+    /// A boot of the last day rolled its own release back (a crash loop): for one boot-stuck window after
+    /// it, and for as long as that boot is the node's newest. A node that came back on the old release
+    /// and fell silent later has another cause (REVIEW28 P2-3).
+    CrashLoop,
+    /// The newest boot is an update (`pending:`) that does not serve 15 minutes after it started.
+    UpdateNotServing,
+    /// The newest boot handed over to an update (`handover:`) 15 minutes ago and no newer boot came.
+    HandoverNoBoot,
+    /// The newest boot (not an update) stopped half way, 15 minutes after it started.
+    BootStopped,
+}
+
+impl BootShape {
+    /// The shape in a sentence's words.
+    pub const fn describe(self) -> &'static str {
+        match self {
+            BootShape::CrashLoop => "a crash-loop rollback",
+            BootShape::UpdateNotServing => "an update that did not come up",
+            BootShape::HandoverNoBoot => "a hand-over to an update that no boot followed",
+            BootShape::BootStopped => "a boot that stopped half way",
+        }
+    }
+}
+
+/// The shapes `boot` (a node's newest boot row) and `crash_at` (its newest crash-looped boot of the last
+/// day) make at `now`. One derivation of the four: the `upgrade-stuck` and `boot-stuck` pages read it from
+/// the unsigned rows (a page is an alert, which an unsigned row may open), and the suppression of
+/// `node-down` reads it from a verified row only ([`explains_silence`]).
+fn boot_shapes(
+    boot: Option<&BootFacts>,
+    crash_at: Option<crate::units::UnixSecs<crate::units::NodeClock>>,
+    now: crate::units::UnixSecs<crate::units::WorkerClock>,
+) -> Vec<BootShape> {
+    let (now, crash_at) = (now.get(), crash_at.map(crate::units::UnixSecs::get));
+    let within = |t: Option<i64>, window: i64| t.is_some_and(|t| now.saturating_sub(t) < window);
+    let lasted = |t: i64, secs: i64| now.saturating_sub(t) >= secs;
+    let crashed = within(crash_at, EVENT_WINDOW_SECS.to_i64());
+    let mut shapes = Vec::new();
+    // the crash loop explains the node's silence while init may still be rolling back: for one boot-stuck
+    // window after the crash-looped boot, and below for as long as that boot is the node's newest
+    if within(crash_at, BOOT_STUCK_SECS.to_i64()) {
+        shapes.push(BootShape::CrashLoop);
+    }
+    let Some(b) = boot else {
+        return shapes;
+    };
+    // init's mark of the boot's update, parsed once (REVIEW28 P2-9)
+    let mark = b.upgrade.as_deref().and_then(UpgradeMark::parse);
+    let serving = b.phase == PHASE_SERVING;
+    let stopping = b.phase == PHASE_STOPPING;
+    let pending = matches!(mark, Some(UpgradeMark::Pending(_)));
+    let handover = matches!(mark, Some(UpgradeMark::Handover(_)));
+    if pending && !serving && lasted(b.started_at, BOOT_STUCK_SECS.to_i64()) {
+        shapes.push(BootShape::UpdateNotServing);
+    }
+    if handover && stopping && lasted(b.updated_at, BOOT_STUCK_SECS.to_i64()) {
+        shapes.push(BootShape::HandoverNoBoot);
+    }
+    // init writes `rollback:<its own release>` when that release crash-looped (the boot of the crash
+    // loop itself), `rollback:<the new one>` when the old slot came up instead
+    let own = matches!(&mark, Some(UpgradeMark::Rollback(v)) if *v == b.release);
+    if crashed && own && !shapes.contains(&BootShape::CrashLoop) {
+        shapes.push(BootShape::CrashLoop);
+    }
+    if !pending
+        && !handover
+        && !serving
+        && !stopping
+        && lasted(b.started_at, BOOT_STUCK_SECS.to_i64())
+    {
+        shapes.push(BootShape::BootStopped);
+    }
+    shapes
+}
+
+/// Whether a node's boot explains its silence, so that `node-down` stands back for the boot's own page
+/// (X-AR2-A2). Decided from boot rows the node SIGNED and the watcher verified ([`VerifiedBoot`]), never
+/// from the rows as any node token could have written them: a node, or whoever holds its token, wrote
+/// `pending:`, `handover:`, `rollback:<own release>` or a phase that never reached `serving` for another
+/// node and silenced its page for as long as that row stayed its newest. Without a proof this is false:
+/// a page is cheaper than a silent dead node.
+fn explains_silence(
+    newest: Option<&VerifiedBoot>,
+    crashed: Option<&VerifiedBoot>,
+    now: crate::units::UnixSecs<crate::units::WorkerClock>,
+) -> bool {
+    let crash_at = crashed
+        .map(|c| crate::units::UnixSecs::<crate::units::NodeClock>::new(c.boot().updated_at));
+    !boot_shapes(newest.map(VerifiedBoot::boot), crash_at, now).is_empty()
+}
+
 /// A node's boot, its silence, its own conditions, its disks, repair, token and logs.
-/// `block_down`: its block cannot serve, which already says the node is down.
-fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
+/// `block_down`: its block cannot serve, which already says the node is down. The second answer: the
+/// unsigned boot rows that claim to explain a silence this run pages as `node-down` all the same.
+fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, Option<IgnoredBoot>) {
     let now = f.now;
     let alert = |class| Alert::of_node(class, n.id, n.block_id);
     let within = |t: Option<i64>, window: i64| t.is_some_and(|t| now.saturating_sub(t) < window);
     let lasted = |t: Option<i64>, secs: i64| t.is_some_and(|t| now.saturating_sub(t) >= secs);
     let mut out = Vec::new();
-    // a page about the boot explains the node's silence: it covers node-down
-    let mut explains_silence = false;
+    // the boot pages, from the rows as they stand: an unsigned row may open a page, it explains nothing
+    let at = crate::units::UnixSecs::<crate::units::WorkerClock>::new(now);
+    let claims = boot_shapes(
+        n.boot.as_ref(),
+        n.crash_rollback_at
+            .map(crate::units::UnixSecs::<crate::units::NodeClock>::new),
+        at,
+    );
     let crashed = within(n.crash_rollback_at, EVENT_WINDOW_SECS.to_i64());
     if crashed {
         out.push(alert(Class::CrashLoopRollback));
-        // the crash loop explains the node's silence while init may still be rolling back: for
-        // one boot-stuck window after the crash-looped boot, and below for as long as that boot is
-        // the node's newest. A node that came back on the old release and fell silent later has
-        // another cause (REVIEW28 P2-3: an event of the last day covered node-down for the day)
-        explains_silence = within(n.crash_rollback_at, BOOT_STUCK_SECS.to_i64());
     }
     if let Some(b) = &n.boot {
-        // init's mark of the boot's update, parsed once (REVIEW28 P2-9)
-        let mark = b.upgrade.as_deref().and_then(UpgradeMark::parse);
-        let serving = b.phase == PHASE_SERVING;
-        let stopping = b.phase == PHASE_STOPPING;
-        let pending = matches!(mark, Some(UpgradeMark::Pending(_)));
-        let handover = matches!(mark, Some(UpgradeMark::Handover(_)));
-        let stuck_update =
-            (pending && !serving && lasted(Some(b.started_at), BOOT_STUCK_SECS.to_i64()))
-                || (handover && stopping && lasted(Some(b.updated_at), BOOT_STUCK_SECS.to_i64()));
-        if stuck_update {
+        if claims.contains(&BootShape::UpdateNotServing)
+            || claims.contains(&BootShape::HandoverNoBoot)
+        {
             out.push(alert(Class::UpgradeStuck));
-            explains_silence = true;
         }
         // init writes `rollback:<its own release>` when that release crash-looped (the boot of
         // the crash loop itself), `rollback:<the new one>` when the old slot came up instead
+        let mark = b.upgrade.as_deref().and_then(UpgradeMark::parse);
         let rollback = match &mark {
             Some(UpgradeMark::Rollback(v)) => Some(v.as_str()),
             _ => None,
         };
         let own = rollback == Some(b.release.as_str());
-        if crashed && own {
-            explains_silence = true;
-        }
         if rollback.is_some() && !own && !crashed {
             out.push(alert(Class::UpgradeRolledBack));
         }
-        if !pending
-            && !handover
-            && !serving
-            && !stopping
-            && lasted(Some(b.started_at), BOOT_STUCK_SECS.to_i64())
-        {
+        if claims.contains(&BootShape::BootStopped) {
             out.push(alert(Class::BootStuck));
-            explains_silence = true;
         }
     }
     let age = n.heartbeat_age(crate::units::UnixSecs::new(now));
@@ -1918,9 +2057,15 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
         Some(a) => a > down_after,
         None => !n.joining(crate::units::UnixSecs::new(now)),
     };
-    if silent && !block_down && !explains_silence {
+    let explained = explains_silence(n.boot_proof.as_ref(), n.crash_proof.as_ref(), at);
+    if silent && !block_down && !explained {
         out.push(alert(Class::NodeDown));
     }
+    let ignored =
+        (silent && !block_down && !explained && !claims.is_empty()).then(|| IgnoredBoot {
+            node: n.id,
+            shapes: claims,
+        });
     // what the node reports about itself counts only while it reports: a silent node's last
     // conditions would only grow older
     let reporting = age.is_some_and(|a| a <= down_after);
@@ -2022,7 +2167,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     {
         out.push(alert(Class::LogsDropped));
     }
-    out
+    (out, ignored)
 }
 
 /// The token server and the control plane's own tokens.

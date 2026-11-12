@@ -5,8 +5,9 @@
 //! azlin-token's upkeep.rs, `WATCHER_READS`/`WATCHER_WRITES` in watcher.rs, the export token) plus a
 //! pin that derives them from the node's SQL, so the code could only widen them. Every node token
 //! may write all four verbs on 20 tables, and readers decided with unsigned node-writable rows:
-//! `node_status` routes new drives, `node_boot` suppresses pages, `restore_requests.status`
-//! triggers the leader, `bucket_frozen` authorized.
+//! `node_status` routes new drives, `node_boot` suppressed pages (until X-AR2-A2: a boot row now explains no
+//! silence unless its node signed it), `restore_requests.status` triggers the leader, `bucket_frozen`
+//! authorized.
 //!
 //! [`TABLES`] is the policy, one row per `create table` of `iso/schema/control.sql`: the verbs each
 //! role holds today, how a reader knows the row is genuine ([`Auth`]), the columns a reader acts on
@@ -247,17 +248,16 @@ pub const ADVISORY_ALLOWS: &[Allow] = &[
         basis: Basis::Decided("Q9"),
         why: "pick_block and node_list route on a node's report: it stays Advisory (no node signing now), and they read only a report younger than HEARTBEAT_DOWN and clamp disk_used to disk_total (X-AR2-A1, closed by B30-T-LIFE)",
     },
-    Allow {
-        table: "node_boot",
-        used: Some(Use::Suppress),
-        basis: Basis::Open("X-AR2-A2"),
-        why: "an unsigned boot row explains another node's silence",
-    },
+    // `node_boot` left this list with X-AR2-A2: an unsigned boot row explains no silence any more
+    // (alerts::explains_silence takes a nodesig::VerifiedBoot); it opens pages (an alert), nothing more.
+    // What it was in the list for under this table's name was never the boot rows' use: the Suppress use of
+    // `node_events` is the newest `backup_export` info row of any node, which keeps `backup-stale` from
+    // opening (watcher.rs `turso_export_at`), and a node token can insert one (X-DELTA-SCHEMA-MONEY2-27).
     Allow {
         table: "node_events",
         used: Some(Use::Suppress),
-        basis: Basis::Open("X-AR2-A2"),
-        why: "an unsigned event row explains another node's silence",
+        basis: Basis::Open("X-DELTA-SCHEMA-MONEY2-27"),
+        why: "the newest `backup_export` info row of any node keeps `backup-stale` (no off-site export of the control database for 26 hours) from opening, and a node token can insert one: the export node is to sign its success mark as a NodeSigned row the watcher verifies",
     },
 ];
 
@@ -910,7 +910,7 @@ pub const TABLES: &[Table] = &[
         GRANTS_ALL_READ,
         Auth::Advisory,
         &[],
-        &[Use::Alert, Use::Suppress, Use::Display],
+        &[Use::Alert, Use::Display],
     ),
     row(
         "node_logs",
