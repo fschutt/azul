@@ -6643,3 +6643,47 @@ fn x_delta_money3_5_a_restore_of_a_checkout_that_was_never_approved_leaves_it_re
     );
     assert_eq!(db.count("from signup_handoff"), 0);
 }
+
+// ---- MONEY3-8: a page is noted only once it is written -----------------------------------------------
+
+/// MONEY3-8 (the old code: `short_payments` marked the rows it counted as paged at the START of the
+/// tick and the events were written at its END, so a Turso 503 or a cut invocation between them lost the
+/// page while its marks stayed - a payer charged less than asked, a checkout that waits for ever, never
+/// paged again): the tick's write of its events fails once; the short payment is NOT noted, and the next
+/// tick pages it - once, the one after that says nothing more. Entered through the webhook route and
+/// the tick.
+#[test]
+fn x_delta_money3_8_a_short_payment_whose_page_was_not_written_is_paged_by_the_next_tick() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    let mut short = completed();
+    short["amount_total"] = json!(599);
+    let r = ready(svc.handle(
+        stripe_event("evt_short", "checkout.session.completed", short),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let paged = || {
+        db.count("from node_events where node_id = 0 and level = 'error' and kind = 'token_tick' and message like '%arrived for less than a checkout asks%'")
+    };
+    let unnoted = || {
+        db.count("from payment_events where kind = 'declined' and (action is null or action = '')")
+    };
+    assert_eq!(unnoted(), 1, "setup: a short payment waits for its page");
+    // the write of the tick's events fails once
+    db.fail_once("insert into node_events");
+    ready(svc.tick(T0 + 600, &crate::SchedulerToken::scheduler()));
+    db.assert_spent();
+    assert_eq!(paged(), 0, "the page was written though its write failed");
+    assert_eq!(
+        unnoted(),
+        1,
+        "the short payment was noted as paged though no page was written"
+    );
+    // the next tick pages it, once
+    ready(svc.tick(T0 + 1200, &crate::SchedulerToken::scheduler()));
+    assert_eq!(paged(), 1, "the short payment was never paged");
+    assert_eq!(unnoted(), 0, "noted once it was paged");
+    ready(svc.tick(T0 + 1800, &crate::SchedulerToken::scheduler()));
+    assert_eq!(paged(), 1, "paged again");
+}

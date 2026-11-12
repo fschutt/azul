@@ -1513,13 +1513,34 @@ pub const UNCLAIMED_AFTER_DAYS: Days = Days::new(20);
 /// every five minutes, so one run in 288).
 const DAILY_LOOK_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(300);
 
+/// A money state the tick pages: its words for the events, and the statement that notes the rows it
+/// counted as paged. The statement is run only once the page is written ([`Service::record_noted`]):
+/// noted before, a page that was not written (an invocation cut, a Turso 503 in the write) left its
+/// rows marked and the payer, charged less than asked, never paged again (MONEY3-8).
+#[derive(Debug, Clone)]
+pub struct Page {
+    /// The words of the tick's event.
+    pub what: String,
+    /// What notes the rows as paged, once the event is written; none for a state re-derived from
+    /// the books at every look.
+    pub noted: Option<Stmt>,
+}
+
+impl Page {
+    /// A page that notes nothing: the state is read again at the next look.
+    fn said(what: String) -> Page {
+        Page { what, noted: None }
+    }
+}
+
 /// The money states that raise no page of their own, for the tick's events (MONEY2-5): one problem
 /// per class with its count. The watcher counts the token server's error events of the last hour,
 /// so each is said once when it happens and not every tick. (A webhook event the replay window
 /// refused is said by the webhook route itself, the moment it is refused: it has no state to
 /// look at later.)
 /// - payments that arrived for less than a checkout asks or in another currency
-///   ([`crate::providers::routes::SHORT_PAYMENT`]): the `declined` rows not paged yet, marked;
+///   ([`crate::providers::routes::SHORT_PAYMENT`]): the `declined` rows not paged yet, noted by the
+///   page's own statement ([`Page::noted`]) after its event is written;
 /// - paid drives nobody picked up: pool drives handed out and still `pool` after
 ///   [`UNCLAIMED_AFTER_DAYS`] (a pool drive is retired after [`pool::POOL_MAX_AGE_DAYS`] unused, so
 ///   an older one left its slot), looked at once a day until a cash buyer's hand-over is purged
@@ -1530,27 +1551,48 @@ const DAILY_LOOK_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(
 pub async fn money_problems<H: HttpPost>(
     svc: &Service<H>,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-) -> Vec<String> {
+) -> Vec<Page> {
     let db = &svc.db;
     let mut found = Vec::new();
-    let looks = [short_payments(db).await, unclaimed_drives(db, now).await];
+    let looks = [
+        short_payments(db).await,
+        unclaimed_drives(db, now).await.map(|n| n.map(Page::said)),
+    ];
     for look in looks {
         match look {
-            Ok(Some(what)) => found.push(what),
+            Ok(Some(page)) => found.push(page),
             Ok(None) => {}
             Err(e) if e.is_schema_gap() => {}
-            Err(e) => found.push(format!("money pages: {e}")),
+            Err(e) => found.push(Page::said(format!("money pages: {e}"))),
         }
     }
     found
 }
 
-async fn short_payments<H: HttpPost>(db: &Client<H>) -> Result<Option<String>, HranaError> {
-    let sql = "update payment_events set action = ? where kind = 'declined' and (action is null or action = '') and reason like ?";
+/// How many short payments one page counts and notes (the rest are the next tick's).
+const SHORT_PAYMENTS_PER_PAGE: i64 = 100;
+
+/// The short payments not paged yet, read and NOT noted: the page carries the statement that notes
+/// exactly the rows it counted ([`Page::noted`]), by id, so a payment recorded after the read is
+/// not noted unseen.
+async fn short_payments<H: HttpPost>(db: &Client<H>) -> Result<Option<Page>, HranaError> {
+    let sql = "select id from payment_events where kind = 'declined' and (action is null or action = '') and reason like ? order by id limit ?";
     let like = format!("{}%", crate::providers::routes::SHORT_PAYMENT);
-    let n = db.execute(sql, args![SHORT_PAYMENT_PAGED, like]).await?;
-    Ok((n > 0).then(|| {
-        format!("{n} payment(s) arrived for less than a checkout asks, or in another currency: the payer was charged and the checkout stays pending - `azctl payments list --all --kind declined` names them, the provider's dashboard refunds them")
+    let rows = db.query(sql, args![like, SHORT_PAYMENTS_PER_PAGE]).await?;
+    let ids: Vec<i64> = rows.iter().map(|r| r.i64("id")).collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let marks = vec!["?"; ids.len()].join(", ");
+    let mut noted = args![SHORT_PAYMENT_PAGED];
+    noted.extend(ids.iter().map(|id| azlin_proto::hrana::Value::from(*id)));
+    let n = ids.len();
+    Ok(Some(Page {
+        what: format!("{n} payment(s) arrived for less than a checkout asks, or in another currency: the payer was charged and the checkout stays pending - `azctl payments list --all --kind declined` names them, the provider's dashboard refunds them"),
+        noted: Some(Stmt::new(
+            format!("update payment_events set action = ? where id in ({marks}) and (action is null or action = '')"),
+            noted,
+        )),
     }))
 }
 

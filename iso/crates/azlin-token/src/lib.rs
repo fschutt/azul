@@ -1118,8 +1118,21 @@ impl<H: HttpPost> Service<H> {
     /// (`token-server:errors`), the tick deletes them after [`EVENTS_KEPT_SECS`]. Each is logged
     /// too; when the database is what failed, the log is all there is.
     pub async fn record(&self, problems: &[Problem], now: i64) {
+        self.record_noted(problems, &[], now).await;
+    }
+
+    /// [`Service::record`], then `noted`: the statements that note the states the problems page as
+    /// paged ([`payments::Page::noted`]), run only when the events are written. A page whose write
+    /// failed leaves its rows unnoted and the next tick pages it again; a note that failed after
+    /// the page was written pages once more, never none (MONEY3-8). Whether the events are written.
+    pub async fn record_noted(
+        &self,
+        problems: &[Problem],
+        noted: &[azlin_proto::hrana::Stmt],
+        now: i64,
+    ) -> bool {
         if problems.is_empty() {
-            return;
+            return true;
         }
         let stmts: Vec<azlin_proto::hrana::Stmt> = problems
             .iter()
@@ -1134,7 +1147,17 @@ impl<H: HttpPost> Service<H> {
                 "events: {} problem(s) not recorded: {e}",
                 problems.len()
             ));
+            return false;
         }
+        if !noted.is_empty() {
+            if let Err(e) = self.db.execute_many(noted).await {
+                log_err(&format!(
+                    "events: {} page(s) written but not noted (they are paged again): {e}",
+                    noted.len()
+                ));
+            }
+        }
+        true
     }
 
     /// `master_generations`; none while the table is empty (a database before generations). A
@@ -1306,9 +1329,12 @@ impl<H: HttpPost> Service<H> {
         for what in tax::tick(&self.db, now).await {
             fail(what);
         }
-        // the money states that raise no page of their own (MONEY2-5)
-        for what in payments::money_problems(self, azlin_proto::units::UnixSecs::new(now)).await {
-            fail(what);
+        // the money states that raise no page of their own (MONEY2-5); the rows a page counted are
+        // noted as paged only once its event is written, below (MONEY3-8)
+        let mut noted: Vec<azlin_proto::hrana::Stmt> = Vec::new();
+        for page in payments::money_problems(self, azlin_proto::units::UnixSecs::new(now)).await {
+            fail(page.what);
+            noted.extend(page.noted);
         }
         payments::purge_handoffs(self, now).await;
         blind::purge_issues(self, now).await;
@@ -1344,7 +1370,7 @@ impl<H: HttpPost> Service<H> {
         for p in providers::routes::reconcile(self, now).await {
             problems.push(Problem::new(EVENT_TICK, p));
         }
-        self.record(&problems, now).await;
+        self.record_noted(&problems, &noted, now).await;
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
         // this server's Turso token ends
         let token_until = self
