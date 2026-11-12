@@ -552,6 +552,38 @@ impl Placer {
         placement: &Placement,
         dead: &OutSet,
     ) -> ([Option<DiskId>; SHARDS], u8) {
+        self.substituted_given(pg, placement, dead, &[])
+    }
+
+    /// [`Placer::substitutes`] for positions that choose one after the other: a chunk's six
+    /// positions are written at once and each chooses when its own disk fails, so one computes
+    /// its disk while another has taken its own already. `chosen` are the (position, disk) pairs
+    /// the other positions took. A chosen disk stands where it was taken: it is that position's
+    /// disk (no other position is given it) and the server and datacenter limits count it, as
+    /// they count a live home. Left to the dead set instead, it is a disk nobody may take that
+    /// no limit counts, and the positions that go around a skipped datacenter or two dead disks
+    /// end on one server or over-fill a datacenter (X-DELTA-TESTFIX-2). A chosen disk that is
+    /// dead now (its position found it dead and chooses again) is no occupant, nor is the pair
+    /// of a position whose own home answers.
+    pub fn substitutes_given(
+        &self,
+        pg: u32,
+        placement: &Placement,
+        dead: &OutSet,
+        chosen: &[(u8, DiskId)],
+    ) -> [Option<DiskId>; SHARDS] {
+        self.substituted_given(pg, placement, dead, chosen).0
+    }
+
+    /// [`Placer::substituted`] with the disks the other positions took ([`Placer::substitutes_given`]):
+    /// the loosening is that of the substitutes this computes, not of the chosen ones.
+    pub fn substituted_given(
+        &self,
+        pg: u32,
+        placement: &Placement,
+        dead: &OutSet,
+        chosen: &[(u8, DiskId)],
+    ) -> ([Option<DiskId>; SHARDS], u8) {
         let is_dead = |id: DiskId| -> bool {
             match self.disk_ix(id) {
                 Some(k) => {
@@ -569,6 +601,15 @@ impl Placer {
         for (slot, d) in cur.iter_mut().zip(placement.disks.iter()) {
             if !is_dead(*d) {
                 *slot = Some(*d);
+            }
+        }
+        // what the positions that chose before took stands where it was taken
+        for &(pos, disk) in chosen {
+            let held = cur.contains(&Some(disk));
+            if let Some(slot) = cur.get_mut(usize::from(pos)) {
+                if slot.is_none() && !held && !is_dead(disk) {
+                    *slot = Some(disk);
+                }
             }
         }
         // a position that finds no disk stays None; the others are still filled

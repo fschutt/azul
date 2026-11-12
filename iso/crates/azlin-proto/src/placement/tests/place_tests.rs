@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::vectors::{even, grid, maps};
 use crate::placement::liveness::{self, Liveness, OutSet, Subject};
 use crate::placement::map::{ClusterMap, DiskState, Rule};
-use crate::placement::place::{PlaceError, Placer};
+use crate::placement::place::{PlaceError, Placement, Placer};
 use crate::placement::{pg_of, PG_COUNT, SHARDS};
 
 #[test]
@@ -401,4 +401,229 @@ fn a_datacenters_only_server_follows_the_datacenter_rule() {
     assert!(skip(&pairs, t), "at once");
     assert!(!out(&pairs, t + 3599));
     assert!(out(&pairs, t + 3600));
+}
+
+/// X-DELTA-TESTFIX-2: the six positions of a chunk are written at once and each one that finds its
+/// disk dead chooses its substitute when IT fails, one after the other. A disk an earlier position
+/// took stands where it was taken ([`Placer::substitutes_given`]): no later position is given it
+/// AND the server and datacenter limits count it. The writer handed it to [`Placer::substitutes`]
+/// as a dead disk instead - a disk nobody may take that no limit counts, and the earlier position
+/// chosen again as if it had not chosen - so the positions that went around a skipped datacenter
+/// or two dead disks ended on one server (limit 1; the metadata group's check counts datacenters
+/// only) or over-filled a datacenter (a chunk refused that could be saved).
+///
+/// THREE_DCS (two per datacenter, one per server, servers not used whole) on three datacenters of
+/// three servers of three disks. The positions with a home in the datacenter of position 0's home
+/// go around it: (a) the datacenter is skipped from the start, (b) their disks die one after the
+/// other during the write; both orders of failure, over a sweep of groups. After the last choice
+/// every position has a disk, no disk is dead or twice used, and no server or datacenter holds more
+/// shards than the loosening the joint placement needs allows. The control is the old accounting: it
+/// must break that somewhere in the same sweep, or the sweep is about nothing.
+#[test]
+fn x_delta_testfix_2_a_disk_a_position_took_counts_against_its_server_and_its_datacenter() {
+    let map = grid(3, 3, 3, Rule::THREE_DCS, even);
+    let placer = Placer::new(&map);
+    let where_of = |d: u32| placer.location(d).expect("a disk of the map");
+    // the most shards of one chunk on a server and in a datacenter
+    let spread = |disks: &[u32]| -> (u8, u8) {
+        let (mut srv, mut dc) = (BTreeMap::new(), BTreeMap::new());
+        for d in disks {
+            let (s, c) = where_of(*d);
+            *srv.entry(s).or_insert(0u8) += 1;
+            *dc.entry(c).or_insert(0u8) += 1;
+        }
+        let top = |m: &BTreeMap<u32, u8>| m.values().copied().max().unwrap_or(0);
+        (top(&srv), top(&dc))
+    };
+    // what a position that has to choose is given: `new` is the placer's accounting of the
+    // disks the others took, else the writer's old one (they were dead disks)
+    let choose = |pg: u32,
+                  p: &Placement,
+                  dead: &OutSet,
+                  taken: &BTreeMap<u8, u32>,
+                  pos: u8,
+                  new: bool|
+     -> Option<u32> {
+        let others: Vec<(u8, u32)> = taken
+            .iter()
+            .filter(|(q, _)| **q != pos)
+            .map(|(q, d)| (*q, *d))
+            .collect();
+        let subs = if new {
+            placer.substitutes_given(pg, p, dead, &others)
+        } else {
+            let mut out = dead.clone();
+            out.disks.extend(others.iter().map(|(_, d)| *d));
+            placer.substitutes(pg, p, &out)
+        };
+        subs.get(usize::from(pos)).copied().flatten()
+    };
+    let mut broken = [Vec::new(), Vec::new()];
+    for (which, new) in [false, true].into_iter().enumerate() {
+        for pg in (0..PG_COUNT).step_by(5) {
+            let p = placer.place(pg).expect("placeable");
+            let dc0 = where_of(p.disks[0]).1;
+            let going: Vec<u8> = (0..SHARDS as u8)
+                .filter(|pos| where_of(p.disks[usize::from(*pos)]).1 == dc0)
+                .collect();
+            assert_eq!(going.len(), 2, "group {pg}: two homes in a datacenter");
+            for skipped in [true, false] {
+                let mut at_the_end = OutSet::default();
+                if skipped {
+                    at_the_end.dcs.insert(dc0);
+                } else {
+                    at_the_end
+                        .disks
+                        .extend(going.iter().map(|g| p.disks[usize::from(*g)]));
+                }
+                for order in [
+                    going.clone(),
+                    going.iter().rev().copied().collect::<Vec<u8>>(),
+                ] {
+                    let mut dead = if skipped {
+                        at_the_end.clone()
+                    } else {
+                        OutSet::default()
+                    };
+                    let mut taken: BTreeMap<u8, u32> = BTreeMap::new();
+                    for &pos in &order {
+                        if !skipped {
+                            dead.disks.insert(p.disks[usize::from(pos)]);
+                        }
+                        taken.remove(&pos);
+                        if let Some(d) = choose(pg, &p, &dead, &taken, pos, new) {
+                            taken.insert(pos, d);
+                        }
+                    }
+                    // the six disks the chunk's positions end on
+                    let fin: Option<Vec<u32>> = (0..SHARDS as u8)
+                        .map(|pos| {
+                            if going.contains(&pos) {
+                                taken.get(&pos).copied()
+                            } else {
+                                p.disks.get(usize::from(pos)).copied()
+                            }
+                        })
+                        .collect();
+                    let why = match fin {
+                        None => Some("a position found no disk".to_string()),
+                        Some(fin) => {
+                            let distinct: BTreeSet<u32> = fin.iter().copied().collect();
+                            let (dl, sl) =
+                                map.rule.limits(placer.substituted(pg, &p, &at_the_end).1);
+                            let (per_server, per_dc) = spread(&fin);
+                            let on_a_dead_one = fin.iter().find(|d| {
+                                let (s, c) = where_of(**d);
+                                at_the_end.disks.contains(*d)
+                                    || at_the_end.servers.contains(&s)
+                                    || at_the_end.dcs.contains(&c)
+                            });
+                            if distinct.len() != SHARDS {
+                                Some(format!("two positions on one disk: {fin:?}"))
+                            } else if let Some(d) = on_a_dead_one {
+                                Some(format!("disk {d} is dead: {fin:?}"))
+                            } else if per_server > sl || per_dc > dl {
+                                Some(format!(
+                                    "{per_server} on a server (limit {sl}), {per_dc} in a datacenter (limit {dl}): {fin:?}"
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some(why) = why {
+                        let kind = if skipped {
+                            "skipped datacenter"
+                        } else {
+                            "dead disks"
+                        };
+                        let first = *order.first().unwrap_or(&0);
+                        if let Some(list) = broken.get_mut(which) {
+                            list.push(format!("group {pg}, {kind}, position {first} first: {why}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let [old, new] = &broken;
+    eprintln!(
+        "old accounting broke {} cases, the given one {}",
+        old.len(),
+        new.len()
+    );
+    assert!(
+        new.is_empty(),
+        "{} cases break a promise, the first {:?}",
+        new.len(),
+        new.first()
+    );
+    assert!(
+        !old.is_empty(),
+        "the old accounting broke nothing in this sweep: the sweep is about nothing"
+    );
+}
+
+/// X-DELTA-TESTFIX-2, the small cases of [`Placer::substitutes_given`]: nothing chosen is
+/// `substitutes`; a chosen disk is no other position's; one that is dead now, or whose position's
+/// own home answers, stands for nothing.
+#[test]
+fn x_delta_testfix_2_substitutes_given_keeps_what_is_chosen_where_it_was_taken() {
+    let map = grid(3, 3, 3, Rule::THREE_DCS, even);
+    let placer = Placer::new(&map);
+    let pg = 11;
+    let p = placer.place(pg).expect("placeable");
+    let (_, dc0) = placer.location(p.disks[0]).expect("located");
+    let mut skip = OutSet::default();
+    skip.dcs.insert(dc0);
+    let going: Vec<usize> = (0..SHARDS)
+        .filter(|pos| placer.location(p.disks[*pos]).map(|l| l.1) == Some(dc0))
+        .collect();
+    let [first, second] = going[..] else {
+        panic!("two positions with a home in the datacenter: {going:?}")
+    };
+    // nothing chosen is the placer's own substitutes, and its relax
+    assert_eq!(
+        placer.substitutes_given(pg, &p, &skip, &[]),
+        placer.substitutes(pg, &p, &skip)
+    );
+    assert_eq!(
+        placer.substituted_given(pg, &p, &skip, &[]),
+        placer.substituted(pg, &p, &skip)
+    );
+    // the first position took the disk the second would have taken: the second goes elsewhere
+    let own = placer.substitutes(pg, &p, &skip);
+    let (took, would) = (own[first].expect("a disk"), own[second].expect("a disk"));
+    let given = placer.substitutes_given(pg, &p, &skip, &[(first as u8, would)]);
+    assert_ne!(
+        given[second],
+        Some(would),
+        "a chosen disk is no other position's"
+    );
+    assert_eq!(given[first], Some(would), "and it stays its position's");
+    assert_ne!(took, would, "setup: two disks");
+    // a chosen disk that is dead now stands for nothing: its position chooses again
+    let mut dead_now = skip.clone();
+    dead_now.disks.insert(would);
+    assert_eq!(
+        placer.substitutes_given(pg, &p, &dead_now, &[(first as u8, would)]),
+        placer.substitutes(pg, &p, &dead_now)
+    );
+    // a pair for a position whose own home answers is ignored (the home is that position's disk)
+    let live = (0..SHARDS)
+        .find(|pos| !going.contains(pos))
+        .expect("a live position");
+    assert_eq!(
+        placer.substitutes_given(pg, &p, &skip, &[(live as u8, would)]),
+        placer.substitutes(pg, &p, &skip)
+    );
+    // the same disk named for two positions is held once, by the first
+    let twice = placer.substitutes_given(
+        pg,
+        &p,
+        &skip,
+        &[(first as u8, would), (second as u8, would)],
+    );
+    assert_eq!(twice[first], Some(would));
+    assert_ne!(twice[second], Some(would));
 }
