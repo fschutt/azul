@@ -352,7 +352,7 @@ pub async fn import_ci(
                 "manifest.json",
                 "SHA256SUMS",
             ] {
-                if d.join(f).is_file() {
+                if super::look::file(&d.join(f))? {
                     std::fs::copy(d.join(f), stage.join(f))?;
                 }
             }

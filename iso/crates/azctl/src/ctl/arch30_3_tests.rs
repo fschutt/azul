@@ -382,3 +382,31 @@ fn x_arch30_3_a_node_disk_image_that_cannot_be_looked_at_is_left_as_it_is() {
     still_the_loop(&disk, "the node's disk");
 }
 
+/// The copy of an old local database is never written over one that cannot be looked at: the second name is
+/// taken (the time in it), as for a copy that is there.
+#[test]
+fn x_arch30_3_a_kept_database_copy_that_cannot_be_looked_at_is_not_written_over() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::schema::kept_path(dir.path(), 4, 77),
+        dir.path().join("data.sqlite.old-4"),
+        "nothing there: the first name"
+    );
+    plant_loop(&dir.path().join("data.sqlite.old-4"));
+    assert_eq!(
+        super::schema::kept_path(dir.path(), 4, 77),
+        dir.path().join("data.sqlite.old-4-77"),
+        "a copy that cannot be looked at is a copy"
+    );
+}
+
+/// `git init` of the secrets repo went on to make a repository where `.git` could not be looked at; now it stops
+/// there, naming it. A pin: gix refuses an existing `.git` as well.
+#[test]
+fn x_arch30_3_git_init_does_not_make_a_repository_over_a_dot_git_it_cannot_look_at() {
+    let dir = tempfile::tempdir().unwrap();
+    plant_loop(&dir.path().join(".git"));
+    let e = super::git::init(dir.path()).expect_err("a .git that cannot be looked at");
+    assert!(format!("{e:#}").contains(".git"), "{e:#}");
+    still_the_loop(&dir.path().join(".git"), "git init");
+}

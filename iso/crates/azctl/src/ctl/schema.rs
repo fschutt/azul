@@ -411,7 +411,8 @@ pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
 /// stack's state (a fresh `dev up` empties `sqld/`, never this), a second one with its time.
 pub fn kept_path(state: &std::path::Path, from: i64, now: i64) -> PathBuf {
     let first = state.join(format!("data.sqlite.old-{from}"));
-    if first.exists() {
+    // in doubt the first name is taken: a copy is never written over one that cannot be looked at
+    if !matches!(azinit::util::present::present(&first), Ok(false)) {
         state.join(format!("data.sqlite.old-{from}-{now}"))
     } else {
         first

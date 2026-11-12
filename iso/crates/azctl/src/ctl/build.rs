@@ -201,7 +201,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
         .filter(|i| wanted(i.name) && i.host.is_none_or(|h| h == host))
     {
         let p = dir.join(i.file);
-        if p.exists() && sha256_file(&p)? == i.sha256 {
+        if super::look::present(&p)? && sha256_file(&p)? == i.sha256 {
             say!("{:<8} {:<10} cached   {}", i.name, i.version, p.display());
             continue;
         }
@@ -234,7 +234,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
     if wanted("image") {
         if let Some(rt) = container_runtime() {
             let oci = dir.join("debian-build-image.tar");
-            if !oci.exists() {
+            if !super::look::present(&oci)? {
                 say!("image    saving {DEBIAN_IMAGE} as an OCI archive");
                 let _ = crate::ctx::command(&rt)
                     .args(["pull", DEBIAN_IMAGE])
@@ -250,7 +250,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
         }
     }
     let tools = dir.join("tools");
-    if wanted("s3s-fs") && !tools.join("bin").join("s3s-fs").exists() {
+    if wanted("s3s-fs") && !super::look::present(&tools.join("bin").join("s3s-fs"))? {
         say!("s3s-fs   cargo install s3s-fs {S3S_FS_VERSION}");
         let st = crate::ctx::command("cargo")
             .args([
@@ -267,7 +267,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
             say!("s3s-fs   install failed (the differential suite skips it)");
         }
     }
-    if wanted("minio") && !tools.join("bin").join("minio").exists() {
+    if wanted("minio") && !super::look::present(&tools.join("bin").join("minio"))? {
         say!("minio    go install {MINIO_SOURCE}");
         let st = crate::ctx::command("go")
             .args(["install", MINIO_SOURCE])
@@ -278,7 +278,7 @@ pub async fn fetch(only: Option<&str>, sync_bucket: bool) -> anyhow::Result<()> 
             say!("minio    install failed or no Go toolchain (the differential suite skips it)");
         }
     }
-    if wanted("warp") && !tools.join("bin").join("warp").exists() {
+    if wanted("warp") && !super::look::present(&tools.join("bin").join("warp"))? {
         say!("warp     fetching {WARP_URL}");
         let bytes = azinit::util::http::bytes_capped(
             client.get(WARP_URL).send().await?.error_for_status()?,
@@ -334,7 +334,7 @@ pub async fn sync_cache_bucket(dir: &Path) -> anyhow::Result<()> {
     let http = super::http::client(std::time::Duration::from_secs(1800))?;
     for i in INPUTS {
         let p = dir.join(i.file);
-        if !p.exists() {
+        if !super::look::present(&p)? {
             continue;
         }
         let key = format!("inputs/{}", i.file);
@@ -490,7 +490,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
     if o.offline {
         let vendor = cache.join("vendor");
         anyhow::ensure!(
-            vendor.exists(),
+            super::look::present(&vendor)?,
             "offline build needs the vendored crates: run `azctl build fetch` first"
         );
         let cfg = iso.join(".cargo").join("offline.toml");
@@ -552,7 +552,7 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
         );
         let mut env2 = env.clone();
         env2.push(("PATH".into(), path));
-        if !zigbuild_root.join("bin").join("cargo-zigbuild").is_file() {
+        if !super::look::file(&zigbuild_root.join("bin").join("cargo-zigbuild"))? {
             say!("installing cargo-zigbuild {ZIGBUILD_VERSION}");
             let mut cmd = crate::ctx::command("cargo");
             cmd.args([
@@ -845,11 +845,11 @@ fn ensure_zig(cache: &Path) -> anyhow::Result<PathBuf> {
         .find(|i| i.name == "zig" && i.host == Some(host));
     if let Some(pin) = pin {
         let dir = cache.join(format!("zig-{}-{host}", pin.version));
-        if dir.join("zig").exists() {
+        if super::look::present(&dir.join("zig"))? {
             return Ok(dir);
         }
         let tar = cache.join(pin.file);
-        if tar.exists() {
+        if super::look::present(&tar)? {
             std::fs::create_dir_all(&dir)?;
             let st = crate::ctx::command("tar")
                 .arg("-xf")
@@ -1117,7 +1117,9 @@ pub fn write_image_manifest(
     let mut sums = Vec::new();
     for file in ["kernel", "iso", "disk.img.zst", "manifest.json"] {
         let p = dir.join(file);
-        if p.is_file() {
+        // a file that cannot be looked at is an error: the list of checksums of an image is not written
+        // without one of its files, unsaid (ARCH30-3)
+        if super::look::file(&p)? {
             sums.push(azlin_proto::release::SumEntry {
                 sha256: sha256_file(&p)?,
                 file: file.to_string(),

@@ -857,7 +857,7 @@ pub async fn bump_kernel(version: Option<String>) -> anyhow::Result<()> {
         ".github/workflows/iso.yml",
     ] {
         let p = iso.join(rel);
-        let p = if p.exists() {
+        let p = if super::look::present(&p)? {
             p
         } else {
             iso.parent().map(|r| r.join(rel)).unwrap_or(p)

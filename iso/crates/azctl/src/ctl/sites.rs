@@ -1170,7 +1170,7 @@ pub async fn node_move_held(
         .join("nodes")
         .join(format!("{}.toml", o.node));
     let shown = toml_path.display().to_string();
-    let has_toml = toml_path.exists();
+    let has_toml = super::look::present(&toml_path)?;
     // the machine the node leaves, when the new server is another one (the hard reset of a node's
     // own server leaves nothing behind)
     let leaves = n

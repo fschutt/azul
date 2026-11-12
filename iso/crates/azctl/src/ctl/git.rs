@@ -105,7 +105,7 @@ fn open(dir: &Path) -> anyhow::Result<gix::Repository> {
 
 /// Makes `dir` a git repository with a work tree; one that is already there stays as it is.
 pub fn init(dir: &Path) -> anyhow::Result<()> {
-    if dir.join(".git").exists() {
+    if super::look::present(&dir.join(".git"))? {
         return Ok(());
     }
     std::fs::create_dir_all(dir)?;
