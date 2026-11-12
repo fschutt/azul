@@ -2132,6 +2132,11 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     )
     .await
     .map_err(|e| anyhow::anyhow!("raft: {e}"))?;
+    // Under init the node does not know yet whether its release is pending its promotion: until the
+    // first look at init's status (the network loop's first pass, a moment after the start) it tells
+    // its group it speaks only the base protocol, so no entry of a newer format is logged in that
+    // window either (X-DELTA-NODE2-4). Without init (process mode) nothing is ever pending.
+    raft.set_upgrade_pending(!platform.is_process());
 
     status::start_step("building the node");
     let admin_hash = cfg.admin_token_sha256.clone();

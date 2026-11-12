@@ -479,6 +479,10 @@ fn tick(node: &Node, seen: &mut Seen) {
             return;
         }
     };
+    // init's word on the upgrade: a node whose release is pending its promotion tells its Raft group
+    // it speaks only the base protocol (X-DELTA-NODE2-4); a status that did not read leaves the last
+    // word in force
+    node.raft.set_upgrade_pending(status.upgrade.pending);
     let prev = Some(FIREWALL_FAILED_SINCE.load(Ordering::Relaxed)).filter(|t| *t > 0);
     let since = firewall_failed_since(prev, Some(&status), UnixSecs::new(now));
     FIREWALL_FAILED_SINCE.store(since.unwrap_or(0), Ordering::Relaxed);

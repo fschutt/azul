@@ -95,6 +95,25 @@ pub fn set_node(id: u64) {
     update(|s| s.node_id = Some(id));
 }
 
+/// Whether `upgrade` ([`set_upgrade`]'s state) says this boot's release is pending its promotion: the
+/// cold-boot default is still the release before it, and init reboots into that one when this one
+/// fails. Read with the one owner of the marks, [`azlin_proto::upgrade_mark::UpgradeMark`] (the
+/// watcher reads them with it too); s3d is told through `admin_doc::UpgradeStatus` in init's network
+/// status (X-DELTA-NODE2-4).
+pub fn upgrade_is_pending(upgrade: Option<&str>) -> bool {
+    use azlin_proto::upgrade_mark::UpgradeMark;
+    matches!(
+        upgrade.and_then(UpgradeMark::parse),
+        Some(UpgradeMark::Pending(_))
+    )
+}
+
+/// Whether this boot's release is pending its promotion ([`upgrade_is_pending`] of the state now).
+/// Before [`init`] has started the state there is no upgrade to be in (`set_upgrade` needs it).
+pub fn pending() -> bool {
+    read(|s| upgrade_is_pending(s.upgrade.as_deref())).unwrap_or(false)
+}
+
 /// Sets the upgrade state. `pending:<v>`: release `v` booted and waits for its promotion.
 /// `handover:<v>`: `v` is staged and init is about to kexec into it. `rollback:<v>`: `v` was
 /// thrown out. `promoted:<v>`: `v` is the cold-boot default now.
@@ -141,4 +160,28 @@ pub fn json(lines: u64, dropped: u64) -> Option<String> {
         })
         .to_string()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// X-DELTA-NODE2-4: the states [`set_upgrade`] documents, read as "pending or not": only
+    /// `pending:<v>` is; a promoted, rolled-back or handed-over release, and no upgrade, are not.
+    #[test]
+    fn x_delta_node2_4_only_the_pending_state_is_pending() {
+        assert!(upgrade_is_pending(Some("pending:3.0.0")));
+        for other in ["promoted:3.0.0", "rollback:3.0.0", "handover:3.0.0", ""] {
+            assert!(!upgrade_is_pending(Some(other)), "{other:?}");
+        }
+        assert!(!upgrade_is_pending(None));
+        // the marks as the one owner writes them (`UpgradeMark`'s text), the pending one only
+        use azlin_proto::upgrade_mark::UpgradeMark;
+        assert!(upgrade_is_pending(Some(
+            &UpgradeMark::Pending("1.0.0".into()).to_string()
+        )));
+        assert!(!upgrade_is_pending(Some(
+            &UpgradeMark::Promoted("1.0.0".into()).to_string()
+        )));
+    }
 }

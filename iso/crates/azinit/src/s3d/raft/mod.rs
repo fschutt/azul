@@ -122,6 +122,11 @@ pub struct RaftNode {
     /// its log (a new node, or one that lost both log copies), so it may have voted in a term
     /// already (R37).
     no_votes_until: Option<tokio::time::Instant>,
+    /// This node's release came by kexec and is not promoted yet (init's status says so,
+    /// [`RaftNode::set_upgrade_pending`]): init reboots into the release before it when this one
+    /// fails, so the node does not tell its group it speaks a protocol that release cannot read
+    /// ([`RaftNode::protocol`], X-DELTA-NODE2-4).
+    upgrade_pending: AtomicBool,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -663,6 +668,7 @@ impl RaftNode {
             sm,
             stopping: AtomicBool::new(false),
             full_told: AtomicBool::new(false),
+            upgrade_pending: AtomicBool::new(false),
             words,
             asker,
             no_votes_until,
@@ -892,6 +898,42 @@ impl RaftNode {
         self.handle().is_some()
     }
 
+    /// Init's word on the upgrade: whether this node's release is pending its promotion
+    /// ([`azlin_proto::admin_doc::UpgradeStatus`]). While it is, the node tells its group - in its ping
+    /// and in the gate's reading of itself - that it speaks only the base protocol: a leader then logs
+    /// no entry of a newer format (the `Proposed` wrapper, the paged and the missing-piece entries) for
+    /// as long as any member can still be rolled back to a release that cannot decode it. The old
+    /// release's `get_log_state` decodes the last entry of its own log at every start and exits 1 on
+    /// one it does not know, and init's reboot into it (a crash loop, hung starts, the deadline) then
+    /// leaves a node that cannot start on its own data (X-DELTA-NODE2-4). Entries of the base protocol
+    /// are never held.
+    pub fn set_upgrade_pending(&self, pending: bool) {
+        if self.upgrade_pending.swap(pending, Ordering::Relaxed) != pending {
+            if pending {
+                log::info!(
+                    target: "azlin::raft",
+                    "this release is pending its promotion, or init's status is not read yet: the node tells its group it speaks only the base Raft protocol"
+                );
+            } else {
+                log::info!(
+                    target: "azlin::raft",
+                    "init's status says this release is not pending a promotion: the node tells its group the Raft protocol it is built with"
+                );
+            }
+        }
+    }
+
+    /// The Raft protocol this node tells its group it speaks: the one it is built with
+    /// ([`azlin_proto::raft::PROTOCOL`]), or the base protocol while its release is pending its
+    /// promotion ([`RaftNode::set_upgrade_pending`]).
+    fn protocol(&self) -> u32 {
+        if self.upgrade_pending.load(Ordering::Relaxed) {
+            azlin_proto::raft::PROTOCOL_BASE
+        } else {
+            azlin_proto::raft::PROTOCOL
+        }
+    }
+
     /// What this node answers to `/rpc/ping` (REVIEW28-delta X-DELTA-NODE-DATA-10): its Raft as
     /// the metrics have it, and whether a core runs at all, so that a peer does not read the empty
     /// state of a missing core as a node that never had a log ([`PeerRaft::of`]). `ready` and
@@ -912,7 +954,7 @@ impl RaftNode {
             applied: m.last_applied.map(|l| l.index).unwrap_or(0),
             ready,
             draining,
-            protocol: azlin_proto::raft::PROTOCOL,
+            protocol: self.protocol(),
             core,
         }
     }
@@ -990,14 +1032,22 @@ impl RaftNode {
         };
         let verdict = azlin_proto::raft::protocol_gate(need, members.keys().copied(), |id| {
             if id == self.id {
-                return Some(azlin_proto::raft::PROTOCOL);
+                return Some(self.protocol());
             }
             members.get(&id).and_then(|addr| self.words.word(id, addr))
         });
         if verdict.is_err() {
             self.say_unheard(need, &members);
         }
-        verdict
+        // this node's own word is the base one while its release is pending: say that, not only
+        // "upgrade them all first", which blames a rollout that may be finished
+        verdict.map_err(|why| {
+            if self.upgrade_pending.load(Ordering::Relaxed) {
+                format!("{why}; this node's release is not promoted yet, and until it is the node tells its group it speaks only the base protocol")
+            } else {
+                why
+            }
+        })
     }
 
     /// Asks the loop for a round now (a member nobody has heard may be one just added), without
@@ -2274,6 +2324,79 @@ mod tests {
             "{r:?}"
         );
         node.shutdown().await;
+    }
+
+    /// X-DELTA-NODE2-4: a pending release that raised the Raft protocol could be rolled back to the
+    /// release before it - init's reboot into the old default after a crash loop, hung starts or the
+    /// 50-minute deadline - and the group had written entries in the new format meanwhile (every
+    /// member's word reached the entry's protocol within 15 s of the start, and the first client write
+    /// after it was logged as `Proposed{..}`): the old release's `get_log_state` decodes the last entry
+    /// of its own log at every start, fails on a variant it does not know and exits 1 for ever - on a
+    /// one-node cluster the whole service, on the last node of three the node. Now a node whose release
+    /// is pending tells its group it speaks only the base protocol, in the ping the group asks
+    /// and in the gate's reading of the node itself, until init says it is promoted. Through the real
+    /// producer (`RaftNode::ping`, over the wire encoding) and the real consumer (`speaks`/`gate_for`,
+    /// what a leader asks before it seals an entry): the gate opens for a promoted node, closes
+    /// while the node is pending - a one-node group included, where the pending node is the whole
+    /// group - and opens again. Entries of the base protocol are never held. RED by the fix reverted
+    /// (the compiled `PROTOCOL` in the ping and in the gate): the pending node says 7 and the gate stays open.
+    #[tokio::test]
+    async fn x_delta_node2_4_a_pending_node_tells_its_group_the_base_protocol_and_the_gate_stays_closed(
+    ) {
+        use azlin_proto::raft::{PROPOSED_PROTOCOL, PROTOCOL, PROTOCOL_BASE};
+        // the peers' client is a reqwest client: it needs the process's crypto provider, which the
+        // node's `main` installs and a test installs for itself
+        crate::util::install_crypto_provider();
+        let said = |n: &RaftNode| {
+            let sent = n.ping(1, "1.6.0".into(), true, false);
+            azlin_proto::rpc::Ping::decode(&azlin_proto::rpc::encode(&sent))
+                .unwrap()
+                .protocol
+        };
+        // a group of two: this node and a member that speaks the current protocol
+        let dir = tempfile::tempdir().unwrap();
+        let node = group_of(dir.path(), &[(1, "127.0.0.1:1"), (2, "127.0.0.1:2")]).await;
+        node.set_asker(|id| (id == 2).then_some(PROTOCOL));
+        node.ask_members().await;
+        assert_eq!(said(&node), PROTOCOL);
+        assert!(
+            node.speaks(PROPOSED_PROTOCOL).await,
+            "the gate of a promoted group"
+        );
+        // init says this release is pending its promotion
+        node.set_upgrade_pending(true);
+        assert_eq!(
+            said(&node),
+            PROTOCOL_BASE,
+            "a pending node told its group it speaks the protocol it is built with"
+        );
+        assert!(
+            !node.speaks(PROPOSED_PROTOCOL).await,
+            "the gate opened for a group a pending node is in"
+        );
+        let why = node.gate_for(PROPOSED_PROTOCOL).await.unwrap_err();
+        assert!(why.contains("not promoted yet"), "{why}");
+        assert!(
+            node.speaks(PROTOCOL_BASE).await,
+            "base entries are never held"
+        );
+        // promoted: the gate opens, the ping says what the node is built with
+        node.set_upgrade_pending(false);
+        assert_eq!(said(&node), PROTOCOL);
+        assert!(node.speaks(PROPOSED_PROTOCOL).await);
+        node.shutdown().await;
+        // the one-node group (stage 0): the pending node is the whole group
+        let dir = tempfile::tempdir().unwrap();
+        let alone = group_of(dir.path(), &[(1, "127.0.0.1:1")]).await;
+        assert!(alone.speaks(PROPOSED_PROTOCOL).await);
+        alone.set_upgrade_pending(true);
+        assert!(
+            !alone.speaks(PROPOSED_PROTOCOL).await,
+            "a one-node cluster logged the new format under a release it can be rolled back from"
+        );
+        alone.set_upgrade_pending(false);
+        assert!(alone.speaks(PROPOSED_PROTOCOL).await);
+        alone.shutdown().await;
     }
 
     /// X-DELTA-NODE-DATA-10, the other side: a peer WITH a core that never had a log still reads

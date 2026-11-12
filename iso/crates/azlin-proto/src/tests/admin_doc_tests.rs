@@ -404,6 +404,7 @@ fn full_status() -> NodeAdminStatus {
             },
             vswitch: VswitchStatus::default(),
             time: TimeStatus::default(),
+            upgrade: UpgradeStatus::default(),
             at: Some(UnixSecs::new(5)),
         }),
         admin_token: AdminTokenLife {
@@ -1089,4 +1090,32 @@ fn x_delta_node_data_18_the_control_token_request_is_typed_and_round_trips() {
             "{bad} was taken (the tests build with deny_unknown_fields)"
         );
     }
+}
+
+/// X-DELTA-NODE2-4: init's status says whether this boot runs a release that is pending its promotion,
+/// and s3d reads it (a node in that state must not tell its Raft group it speaks a protocol the
+/// release before it cannot read). The new writer's `pending` reads back as it was written; a status
+/// from an init before the part - no `upgrade` key at all - reads as no upgrade, so a node that never
+/// heard of the field is never held at the base protocol.
+#[test]
+fn x_delta_node2_4_init_s_status_says_whether_the_release_is_pending_and_an_older_init_says_nothing(
+) {
+    let pending = NetStatus {
+        upgrade: UpgradeStatus { pending: true },
+        ..Default::default()
+    };
+    let text = serde_json::to_string(&pending).unwrap();
+    assert!(text.contains(r#""upgrade":{"pending":true}"#), "{text}");
+    let back: NetStatus = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, pending);
+    // an older init: the document has no `upgrade`
+    let mut old = serde_json::to_value(NetStatus::default()).unwrap();
+    old.as_object_mut()
+        .and_then(|o| o.remove("upgrade"))
+        .expect("the part is written");
+    let read: NetStatus = serde_json::from_value(old).unwrap();
+    assert!(
+        !read.upgrade.pending,
+        "a status without the part read as pending"
+    );
 }

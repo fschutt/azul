@@ -47,6 +47,10 @@ pub struct NetExtras {
     peers_error: Option<String>,
     /// Why node.toml was last not followed (said once).
     node_error: Option<String>,
+    /// Whether this boot's release is pending its promotion ([`super::status::pending`]; a test's
+    /// own): s3d reads it from the status and tells its Raft group it speaks only the base protocol
+    /// meanwhile (X-DELTA-NODE2-4).
+    upgrade_pending: fn() -> bool,
     /// Why the status file was last not written (said once).
     status_error: Option<String>,
     /// node.toml as it looked when last read: a change of `[vswitch]` or `[firewall]` at runtime
@@ -142,6 +146,7 @@ impl NetExtras {
             status_path: status_path.to_path_buf(),
             peers_error: None,
             node_error: None,
+            upgrade_pending: super::status::pending,
             status_error: None,
             // (a look that failed is none: the first pass of the loop looks again and says so)
             node_seen: seen(Path::new(super::NODE_TOML)).ok().flatten(),
@@ -293,6 +298,9 @@ impl NetExtras {
             firewall: self.firewall.status(),
             vswitch: self.vlan.status(),
             time: super::sntp::time_status(super::sntp::failing_since()),
+            upgrade: azlin_proto::admin_doc::UpgradeStatus {
+                pending: (self.upgrade_pending)(),
+            },
             at: None,
         }
     }
@@ -396,6 +404,36 @@ mod tests {
 
     fn status(path: &Path) -> NetStatus {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// X-DELTA-NODE2-4: init puts "this release is pending its promotion" into the status file s3d
+    /// reads (`NetStatus.upgrade.pending`), and rewrites it when the word changes (the promotion
+    /// thread clears it): through `write_status` for the producer and s3d's own reader of the file
+    /// (`netops::read_status_in`), the pair, so the field s3d acts on is the one init writes. A
+    /// status from a release that was never pending says so too.
+    #[test]
+    fn x_delta_node2_4_init_writes_the_pending_release_into_the_status_s3d_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("netx.json");
+        let mut x = NetExtras::with(
+            Firewall::boot(None, &mut NoKernel, 0),
+            Default::default(),
+            None,
+            &path,
+        );
+        let read = || crate::s3d::netops::read_status_in(&path).unwrap();
+        assert!(!read().upgrade.pending, "no upgrade: not pending");
+        // the bookkeeping found this release pending its promotion
+        x.upgrade_pending = || true;
+        x.write_status();
+        assert!(
+            read().upgrade.pending,
+            "s3d read a pending release as an ordinary one"
+        );
+        // the promotion thread promoted it: the status is rewritten
+        x.upgrade_pending = || false;
+        x.write_status();
+        assert!(!read().upgrade.pending);
     }
 
     fn failed_since(path: &Path) -> Option<i64> {

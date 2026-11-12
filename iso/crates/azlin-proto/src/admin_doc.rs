@@ -1170,6 +1170,9 @@ pub struct NetStatus {
     pub vswitch: VswitchStatus,
     #[serde(default)]
     pub time: TimeStatus,
+    /// The upgrade this boot is in; a status from before the field reads as no upgrade.
+    #[serde(default)]
+    pub upgrade: UpgradeStatus,
     /// When init wrote it, unix seconds.
     #[serde(default)]
     pub at: Option<UnixSecs>,
@@ -1245,6 +1248,18 @@ pub struct VswitchStatus {
     pub mtu: Option<u16>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// init's word on the upgrade this boot is in (X-DELTA-NODE2-4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct UpgradeStatus {
+    /// This boot runs a release that came by kexec and is not promoted yet: the cold-boot default is
+    /// still the release before it, and init reboots into that one when this one fails (a crash loop,
+    /// hung starts, its deadline). s3d does not tell its Raft group it speaks a protocol the release
+    /// before it cannot read while this is set.
+    #[serde(default)]
+    pub pending: bool,
 }
 
 /// init's clock.
