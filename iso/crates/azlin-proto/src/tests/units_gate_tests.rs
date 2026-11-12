@@ -189,6 +189,43 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 /// no longer types its second as the Worker's.
 const LEFT: usize = 907;
 
+/// The ratchet's cap: [`LEFT`] must EQUAL it, never sit below it (X-DELTA-INTEGRITY3-16). The cap was
+/// `LEFT <= 915` from 2026-11-04 on, while the count fell to 910 and then to 907: a cap above the count
+/// is room, and five (then eight) raw units could have been added, a row up and `LEFT` up, with no edit
+/// of that line. Equal, every move of `LEFT` - a lowering as much as a raise - is an edit of this line
+/// too, and a raise is a number going UP on a line that says it never does. 915 to 907 on 2026-11-12,
+/// the count then (the table's own, read by `rf8_the_files_left_to_convert_each_hold_exactly_their_count`).
+const LEFT_CAP: usize = 907;
+
+/// Whether the ratchet `name` is tight: its count EQUALS its cap. A cap above the count is room for
+/// a raise to hide in; a count above the cap is the raise itself (X-DELTA-INTEGRITY3-16).
+fn tight(name: &str, count: usize, cap: usize) -> Result<(), String> {
+    match count.cmp(&cap) {
+        std::cmp::Ordering::Equal => Ok(()),
+        std::cmp::Ordering::Less => Err(format!(
+            "{name} is {count} and its cap {cap}: the cap is {} above the count - lower {name}_CAP \
+             with {name}, a ratchet only goes down and has no room",
+            cap - count
+        )),
+        std::cmp::Ordering::Greater => Err(format!(
+            "{name} is {count}, {} above its cap {cap}: the raw units left only go down",
+            count - cap
+        )),
+    }
+}
+
+/// The negative control of the caps: the known-bad shapes fail. The cap that stood from 2026-11-04
+/// (915 over a count that had fallen to 910, then 907) is room and fails; so does a raise over the
+/// cap; the tight pair is the only one that passes.
+#[test]
+fn rf8_a_cap_above_the_count_is_refused_and_so_is_a_count_above_the_cap() {
+    assert_eq!(tight("LEFT", 907, 907), Ok(()));
+    let room = tight("LEFT", 907, 915).expect_err("a cap eight above the count");
+    assert!(room.contains("8 above the count"), "{room}");
+    let raised = tight("LEFT", 908, 907).expect_err("a count one above the cap");
+    assert!(raised.contains("1 above its cap"), "{raised}");
+}
+
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count
 /// is 0 (ARCH27 RF8 acceptance).
 const BYPASS: &[(&str, &str)] = &[];
@@ -786,7 +823,9 @@ fn rf8_the_files_left_to_convert_each_hold_exactly_their_count() {
         total, LEFT,
         "LEFT is the sum of the counts; it only goes down"
     );
-    const { assert!(LEFT <= 915, "the raw units left only go down") };
+    if let Err(why) = tight("LEFT", LEFT, LEFT_CAP) {
+        panic!("{why}");
+    }
 }
 
 /// The gate finds what it is there to find: each shape of the bug in a made-up module, and
@@ -860,6 +899,10 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
 
 #[path = "units_wider_baseline.rs"]
 mod wider;
+
+/// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
+/// (X-DELTA-INTEGRITY3-16): 592 on 2026-11-12, the cap and the count the same since 6cf5cd289.
+const WIDER_LEFT_CAP: usize = 592;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED
@@ -970,11 +1013,9 @@ fn rf8_the_wider_gate_holds_its_counts() {
     // added 18 raw `now`/`at`/`bytes` items to private functions and fields (the rows marked in
     // units_wider_baseline.rs), one moved to the public-names gate, and four of the first run's items
     // were typed or renamed away in that pass (github.rs, providers.rs, the shard store); 592 on
-    // 2026-11-12 (X-TESTFIX-REST-5): azctl's payments.rs `KEY_DAYS` is a `Days`
-    const {
-        assert!(
-            wider::WIDER_LEFT <= 592,
-            "the wider raw units left only go down (592 on 2026-11-12, 593 on 2026-11-11, 583 at the start of round 30)"
-        )
-    };
+    // 2026-11-12 (X-TESTFIX-REST-5): azctl's payments.rs `KEY_DAYS` is a `Days`. The cap is the
+    // count, as `LEFT_CAP` is `LEFT` (X-DELTA-INTEGRITY3-16): a lowering edits it as well.
+    if let Err(why) = tight("WIDER_LEFT", wider::WIDER_LEFT, WIDER_LEFT_CAP) {
+        panic!("{why}");
+    }
 }
