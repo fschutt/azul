@@ -25,6 +25,7 @@ use azlin_proto::needle::{shard_needle_size, SHARD_HEADER_LEN};
 use azlin_proto::pghealth::DEEP_SCRUB_SECS;
 use azlin_proto::placement::DiskId;
 use azlin_proto::shard::ShardKey;
+use azlin_proto::units::{NodeClock, UnixSecs};
 use serde::{Deserialize, Serialize};
 
 use super::budget::Budgets;
@@ -502,7 +503,7 @@ pub async fn step(
     now: i64,
 ) -> io::Result<Step> {
     let hinted = settle_hints(store, state, disk).await?;
-    match step_volume(store, state, budgets, disk, now).await {
+    match step_volume(store, state, budgets, disk, UnixSecs::<NodeClock>::new(now)).await {
         Ok(mut out) => {
             out.merge(hinted);
             Ok(out)
@@ -576,8 +577,9 @@ async fn step_volume(
     state: &ScrubState,
     budgets: Arc<Budgets>,
     disk: DiskId,
-    now: i64,
+    now: UnixSecs<NodeClock>,
 ) -> io::Result<Step> {
+    let now = now.get();
     let (shard_dir, index_path) = store
         .paths(disk)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
