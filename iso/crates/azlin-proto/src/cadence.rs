@@ -11,6 +11,14 @@ pub const HEARTBEAT: Secs = Secs::new(30);
 pub const HEARTBEAT_DEV_BUILD: Secs = Secs::new(10);
 /// How often a node polls the control database without node.toml's `[dev] poll_interval_secs`.
 pub const POLL: Secs = Secs::new(30);
+/// How old a node's copy of the control database may be before the node refuses writes (ENTERPRISE27
+/// n24; node.toml's `[dev] cache_max_age_secs` overrides it). Reads go on from the cache whatever its
+/// age, so a revocation made while the node cannot reach Turso counts from the node's first good
+/// poll: a credential minted before it is served until it expires
+/// ([`crate::creds::TEMP_LIFETIME_SECS`]), the longest a removed device keeps its access (E3 of the
+/// audit of the owner's edge cases; the node's test
+/// `auth_a_node_cut_off_from_turso_accepts_a_revoked_credential_only_until_its_expiry` pins it).
+pub const CONTROL_CACHE_MAX_AGE: Secs = Secs::hours(24);
 /// How often a node looks at its disks (on the image).
 pub const DISK_LOOK: Secs = Secs::mins(10);
 /// The longest a node leaves a disk's life row unwritten: it writes it when it changes, and at a

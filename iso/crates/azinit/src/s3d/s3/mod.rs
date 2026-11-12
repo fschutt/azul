@@ -18,6 +18,8 @@ pub mod auth;
 mod auth_tests;
 pub mod errors;
 #[cfg(test)]
+mod fake_turso_tests;
+#[cfg(test)]
 mod front_tests;
 pub mod limits;
 pub mod linger;

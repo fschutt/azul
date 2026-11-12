@@ -24,6 +24,7 @@ use azlin_proto::creds::{self, Credentials, Perms, Principal};
 use azlin_proto::keys::{seal_to_b64, BoxKey, Seed};
 
 use super::auth::{Auth, AuthNode, OUTSIDE_PREFIX};
+use super::fake_turso_tests::FakeTurso;
 use super::stub::{self, Answer, Seen};
 use crate::s3d::control::Control;
 
@@ -32,7 +33,7 @@ const BLOCK: u32 = 1;
 
 /// A node as the hooks see it: a control cache, request ids, no peers, a drain switch.
 struct TestNode {
-    control: Control,
+    control: Arc<Control>,
     seq: AtomicU64,
     draining: AtomicBool,
 }
@@ -128,7 +129,7 @@ fn node(f: &Fx, snap: ControlSnapshot) -> Arc<TestNode> {
     let control = Control::new(1, None, None, box_secret, Duration::from_secs(10), 86_400);
     control.install_snapshot(snap);
     Arc::new(TestNode {
-        control,
+        control: Arc::new(control),
         seq: AtomicU64::new(0),
         draining: AtomicBool::new(false),
     })
@@ -771,4 +772,204 @@ async fn auth_a_removed_node_refuses_a_valid_request_and_serves_it_once_register
     n.control.note_registration(true);
     let back = send(&front, request(&c, "GET", "/d-x/fenced.txt", b"")).await;
     assert_eq!(back.status, 200, "{back:?}");
+}
+
+// ---- E3 of the audit of the owner's edge cases: how long a removed device's credential works ------
+
+/// The control database a poll reads, with the fixture's rows ([`snapshot`], as SQL): the block and
+/// its key sealed to the node, the node's own row, the current epoch's secret sealed to the block,
+/// the buckets `d-x` and `d-y`. A database from before generations: no generation rows, every row
+/// counts unsigned (as the module's snapshot is).
+fn seeded(f: &Fx) -> FakeTurso {
+    let turso = FakeTurso::start();
+    let (node_sign, node_box) = f.seed.public_keys();
+    let sealed_key = seal_to_b64(&node_box, &f.block_key.0.to_bytes()).unwrap();
+    let sealed_secret = seal_to_b64(&f.block_key.public_b64(), &f.secret).unwrap();
+    let word = creds::epoch_of(f.now);
+    turso.exec(&format!(
+        "insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values({BLOCK}, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 0);
+         insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at, version) values(1, {BLOCK}, 0, 'n1', '{node_sign}', '{node_box}', '127.0.0.1:1', 'http://127.0.0.1:9000', 0, 0);
+         insert into block_keys(block_id, node_id, sealed_key) values({BLOCK}, 1, '{sealed_key}');
+         insert into block_secrets(block_id, epoch, sealed, not_before, not_after) values({BLOCK}, {word}, '{sealed_secret}', {}, {});
+         insert into buckets(name, block_id, quota_bytes, created_at) values('d-x', {BLOCK}, 1099511627776, 0), ('d-y', {BLOCK}, 1099511627776, 0);",
+        f.block_key.public_b64(),
+        f.now - 3600,
+        f.now + 30 * 86_400,
+    ));
+    turso
+}
+
+/// A node whose control plane is the real [`Control`] polling `turso` every `poll`, as
+/// `s3d::run` makes it (the cache's age bound is production's, [`CONTROL_CACHE_MAX_AGE`]).
+fn polled_node(f: &Fx, turso: &FakeTurso, poll: Duration) -> Arc<TestNode> {
+    let client = crate::util::http::control_client(turso.url(), None);
+    let control = Control::new(
+        1,
+        Some(client),
+        None,
+        BoxKey(f.seed.box_secret()),
+        poll,
+        azlin_proto::cadence::CONTROL_CACHE_MAX_AGE.to_i64(),
+    );
+    Arc::new(TestNode {
+        control: Arc::new(control),
+        seq: AtomicU64::new(0),
+        draining: AtomicBool::new(false),
+    })
+}
+
+/// A revocation of member `member` of drive `d_x`, as the token server writes it when a device is
+/// removed, with the stamp `not_before` (credentials issued at or before it are cut off).
+fn removal_row(member: &str, not_before: i64, created_at: i64) -> String {
+    format!(
+        "insert into revocations(drive, member, not_before, created_at) values('d_x', '{member}', {not_before}, {created_at})"
+    )
+}
+
+/// What `method` of `path` with `c` is told (a write carries a body of five bytes).
+async fn told(front: &super::Front, c: &Credentials, method: &str, path: &str) -> Answer {
+    let body: &[u8] = if method == "GET" { b"" } else { b"hello" };
+    send(front, request(c, method, path, body)).await
+}
+
+/// E3, T18: a device removed from a drive is refused by every node at its next poll of the control
+/// database. The removal commits a revocation row in Turso; the node's own loop (`Control::start`:
+/// a poll, then a sleep of the poll interval, for ever) reads the row with the next poll and the
+/// device's credential - good for 12 h, and until then judged by the node alone - is refused as
+/// revoked (403 `credentials_revoked`), its sibling's goes on. Production's interval is 30 s
+/// (`cadence::POLL`); the loop runs here on a short one (1.5 s, long enough that a loaded machine
+/// does not bunch two polls before the test looks) so the test needs no 30 s, and what it bounds is
+/// the number of polls, not seconds: at most two start after the commit's moment (the one in flight
+/// may have read before it) - "one poll" of delay plus the poll's own duration, which is what a
+/// removal costs the owner: at most 30 s plus a poll.
+#[tokio::test]
+async fn auth_a_removed_device_is_refused_within_one_poll() {
+    let f = fx();
+    let turso = seeded(&f);
+    assert_eq!(
+        crate::s3d::poll_interval(None),
+        Duration::from_secs(30),
+        "the interval a node polls Turso by, without node.toml's [dev] poll_interval_secs"
+    );
+    let poll = Duration::from_millis(1500);
+    let n = polled_node(&f, &turso, poll);
+    n.control.start().await;
+    assert!(
+        n.control.is_loaded(),
+        "the first poll loaded the block: {:?}",
+        n.control.last_error.read().map(|e| e.clone())
+    );
+    let (front, seen) = hooked(&n);
+    let phone = mint(&f, &principal(&f, Perms::Rw, None, Some("m_phone")));
+    let laptop = mint(&f, &principal(&f, Perms::Rw, None, Some("m_laptop")));
+    let a = told(&front, &phone, "GET", "/d-x/a.txt").await;
+    assert_eq!(a.status, 200, "before the removal: {a:?}");
+    // the removal commits in Turso while the node is between two polls
+    let polls_before = turso.ran("select revocations.*");
+    turso.exec(&removal_row("m_phone", f.now, f.now));
+    let committed = std::time::Instant::now();
+    let refused = loop {
+        let a = told(&front, &phone, "GET", "/d-x/a.txt").await;
+        if a.status != 200 {
+            break a;
+        }
+        assert!(
+            committed.elapsed() < Duration::from_secs(20),
+            "the removed device is still served 20 s after the removal: {a:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        said(&refused),
+        (403, "InvalidAccessKeyId", Some("credentials_revoked")),
+        "{refused:?}"
+    );
+    let polls = turso.ran("select revocations.*") - polls_before;
+    assert!(
+        polls <= 2,
+        "{polls} polls started between the removal's commit and the refusal: one may have been in flight, the next must see it"
+    );
+    // its sibling is not the removed member
+    let a = told(&front, &laptop, "GET", "/d-x/a.txt").await;
+    assert_eq!(a.status, 200, "{a:?}");
+    assert!(seen.stored(), "{:?}", seen.all());
+}
+
+/// E3, T19: the documented worst case, pinned. A node cut off from Turso serves from its cache: a
+/// removal made meanwhile reaches it only at its first good poll, so a credential minted before the
+/// removal is accepted - reads AND writes - until its own end, 12 h after it was issued
+/// (`creds::TEMP_LIFETIME_SECS`), and while the cache is under a day old (`CONTROL_CACHE_MAX_AGE`);
+/// then it is refused as expired. Past a day without a poll every write is refused (503 whoever
+/// asks) and reads go on. When the poll recovers the removal applies at once. The clocks are the
+/// credential's issue time and the cache's age (`Control::extra_age`, the node's own
+/// `control_age_secs` fault): the checks read `now() - stamp`, so a 13-hour timeline is the stamps
+/// moved, to the minute.
+#[tokio::test]
+async fn auth_a_node_cut_off_from_turso_accepts_a_revoked_credential_only_until_its_expiry() {
+    let f = fx();
+    let turso = seeded(&f);
+    let life = creds::TEMP_LIFETIME_SECS.to_i64();
+    let day = azlin_proto::cadence::CONTROL_CACHE_MAX_AGE.to_i64();
+    assert_eq!(life, 12 * 3600, "a temporary credential lives 12 h");
+    assert_eq!(day, 24 * 3600, "a node writes from a cache up to a day old");
+    let n = polled_node(&f, &turso, crate::s3d::poll_interval(None));
+    n.control.poll_once().await.expect("the first poll");
+    assert!(n.control.is_loaded());
+    // Turso is out of reach; the phone is removed there three hours ago
+    turso.answer(false);
+    turso.exec(&removal_row("m_phone", f.now - 3 * 3600, f.now - 3 * 3600));
+    assert!(
+        n.control.poll_once().await.is_err(),
+        "the poll cannot reach Turso"
+    );
+    let (front, seen) = hooked(&n);
+    let phone = |issued_ago: i64| {
+        let mut p = principal(&f, Perms::Rw, None, Some("m_phone"));
+        p.issued_at = f.now - issued_ago;
+        p.expires_at = p.issued_at + life;
+        mint(&f, &p)
+    };
+    // T0 + 12 h 59 min: the last poll was 12 h 59 min ago, the credential was minted 11 h 59 min
+    // ago (T0 + 1 h) and has a minute left
+    n.control.extra_age.store(life + 59 * 60, Ordering::Relaxed);
+    let c = phone(life - 60);
+    let a = told(&front, &c, "GET", "/d-x/a.txt").await;
+    assert_eq!(
+        a.status, 200,
+        "a removed device reads from a stale cache: {a:?}"
+    );
+    let a = told(&front, &c, "PUT", "/d-x/a.txt").await;
+    assert_eq!(
+        a.status, 200,
+        "and writes while the cache is under a day: {a:?}"
+    );
+    assert!(seen.stored(), "{:?}", seen.all());
+    // T0 + 13 h: the same credential's 12 h are over
+    let gone = phone(life + 60);
+    let a = told(&front, &gone, "GET", "/d-x/a.txt").await;
+    assert_eq!(
+        said(&a),
+        (403, "ExpiredToken", Some("session_expired")),
+        "{a:?}"
+    );
+    // a day and a minute without a poll: every write is refused, reads go on
+    n.control.extra_age.store(day + 60, Ordering::Relaxed);
+    let laptop = mint(&f, &principal(&f, Perms::Rw, None, Some("m_laptop")));
+    let a = told(&front, &laptop, "PUT", "/d-x/b.txt").await;
+    assert_eq!(a.status, 503, "{a:?}");
+    assert!(a.body.contains("control cache too old"), "{a:?}");
+    let a = told(&front, &c, "GET", "/d-x/a.txt").await;
+    assert_eq!(a.status, 200, "reads go on from the cache: {a:?}");
+    // Turso answers again: the first good poll applies the removal
+    turso.answer(true);
+    n.control.extra_age.store(0, Ordering::Relaxed);
+    n.control.poll_once().await.expect("the first good poll");
+    let a = told(&front, &c, "GET", "/d-x/a.txt").await;
+    assert_eq!(
+        said(&a),
+        (403, "InvalidAccessKeyId", Some("credentials_revoked")),
+        "{a:?}"
+    );
+    let a = told(&front, &laptop, "PUT", "/d-x/b.txt").await;
+    assert_eq!(a.status, 200, "writes again: {a:?}");
 }

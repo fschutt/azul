@@ -1974,7 +1974,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     let max_age = cfg
         .dev
         .cache_max_age_secs
-        .unwrap_or(azlin_proto::units::Secs::hours(24))
+        .unwrap_or(azlin_proto::cadence::CONTROL_CACHE_MAX_AGE)
         .to_i64();
     // the token-master trust: node.toml's anchors, else the pinned file on the first disk
     let anchors = trust_anchors(&cfg.master_keys);
