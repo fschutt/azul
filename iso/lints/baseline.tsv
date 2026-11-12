@@ -4,7 +4,6 @@
 # site and run `python3 scripts/lints.py --write-baseline` (ARCH30-3 drives every row to zero).
 # host: darwin
 crate	entry	all	prod
-azlin-proto	azlin_proto::units::UnixSecs::on	4	3
 azlin-proto	std::path::Path::exists	3	0
 azlin-proto	std::path::Path::is_dir	6	0
 azlin-proto	std::path::Path::is_file	9	0
