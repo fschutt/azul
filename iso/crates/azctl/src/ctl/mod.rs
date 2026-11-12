@@ -7017,9 +7017,15 @@ async fn run(
                     live_guard(&cfg, &e, yes).await?;
                     // with --wait, the devices of every restored bucket take its older index as
                     // this restore (V3)
+                    // under the lease its row names, taken by the admission before this arm ran
                     if wait {
-                        let r =
-                            offsite::restore_announced(&ops, &node, azinit::util::now()).await?;
+                        let r = offsite::restore_announced_under(
+                            &ops,
+                            &node,
+                            azinit::util::now(),
+                            admitted.held()?,
+                        )
+                        .await?;
                         // a failed restore, or one with objects not written back, is a finding
                         let whole = r.restore.passes().is_ok();
                         out::emit(&r, |r| {
@@ -7031,7 +7037,7 @@ async fn run(
                         })?;
                         return Ok(finding(whole));
                     }
-                    let st = offsite::restore(&ops, &node, false).await?;
+                    let st = offsite::restore_under(&ops, &node, false, admitted.held()?).await?;
                     out::emit(&st, |st| format!("restore {}\n", offsite::restore_text(st)))?;
                 }
                 OffsiteCmd::Announce {

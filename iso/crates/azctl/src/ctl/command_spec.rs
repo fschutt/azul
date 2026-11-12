@@ -974,6 +974,8 @@ fn lease_target(
         // the node's name as the run derives it (`--name`, else the virtual server's, else
         // `n<server>`): one lease for `node provision` and `node move` of the same node
         "node move" => Some(arg("node")?),
+        // one restore of a server at a time (X-AR1-7); the lease lasts as long as the command waits
+        "offsite restore" => Some(super::offsite::restore_lease_target(&arg("node")?)),
         // one rollout at a time for the environment, and none beside a token-master rotation
         // (`Operation::refuse_beside_excluded`); `rollback` takes the lease over after its
         // confirmation, through `admit_inside` ([`LeaseMode::TakesOverAfterConfirm`])

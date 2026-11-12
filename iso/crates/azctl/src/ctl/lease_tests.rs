@@ -335,6 +335,11 @@ pub(super) struct Leased {
 
 pub(super) const LEASED: &[Leased] = &[
     Leased {
+        row: "offsite restore",
+        argv: &["offsite", "restore", "--node", "n1"],
+        lease: "restore:server:n1",
+    },
+    Leased {
         row: "rollout start",
         argv: &["rollout", "start", "v2", "--yes"],
         lease: "rollout",
@@ -951,4 +956,43 @@ fn c5b_a_rollback_takes_the_lease_over_after_its_confirmation_and_not_before() {
     let plan = w.run(&["rollback", "v1", "--dry-run"]);
     assert_eq!(plan.code, 0, "{}", plan.said());
     assert_eq!(w.holder("rollout"), "ctl:rollout:l_2", "{}", plan.said());
+}
+
+// ---- offsite restore -----------------------------------------------------------------------------
+
+/// `offsite restore --node n1` and its `--wait` through `crate::run`: the lease
+/// `restore:server:n1` (one restore of a server at a time) stands while the command works - the arm
+/// read the node's row under it - it is given back when the run FAILED (this database has no node
+/// n1), and a second run while another holds it is refused naming the holder and the end, before the
+/// arm read the node. The hand `Operation::begin` of `offsite::restore` is gone from the arm's path:
+/// the arm calls `restore_under` and `restore_announced_under` with the admission's run (the
+/// announcement of a `--wait` run is made under the lease too). Red on the old code: with no lease
+/// taken by the admission the first assertion on the lease fails.
+#[test]
+fn c5b_an_offsite_restore_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    for argv in [
+        &["offsite", "restore", "--node", "n1"][..],
+        &["offsite", "restore", "--node", "n1", "--wait"][..],
+    ] {
+        let ran = w.run(argv);
+        assert_eq!(ran.code, 1, "{argv:?}: {}", ran.said());
+        assert!(
+            ran.did_work("from nodes"),
+            "{argv:?}: the arm never read the node: {}",
+            ran.said()
+        );
+        assert!(
+            ran.worked_under("restore:server:n1"),
+            "{argv:?}: the arm read the database without its lease: {}",
+            ran.said()
+        );
+        assert!(
+            w.leases().is_empty(),
+            "{argv:?}: the failed run kept its lease: {}",
+            ran.said()
+        );
+        w.assert_refused(argv, "restore:server:n1", &["from nodes"]);
+        w.release("restore:server:n1");
+    }
 }

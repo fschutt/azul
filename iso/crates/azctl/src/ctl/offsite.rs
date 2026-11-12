@@ -10,9 +10,10 @@ use azlin_proto::node_toml::OffsiteToml;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::command_spec;
 use super::config::CtlConfig;
 use super::keychain::Read;
-use super::operation::{OpKind, Operation};
+use super::operation::Operation;
 use super::ops::Ops;
 use super::secrets;
 
@@ -343,16 +344,29 @@ pub async fn repair(ops: &Ops, node: &str, bucket: &str, key: &str) -> anyhow::R
     Ok(serde_json::from_str(&text)?)
 }
 
+/// What `offsite restore` leases: the server it restores (`server:<node>`), so two restores of one
+/// server never run at once. The one derivation: the command's admission keys the lease on it as
+/// the run does.
+#[must_use]
+pub fn restore_lease_target(node: &str) -> String {
+    format!("server:{node}")
+}
+
 /// `offsite restore --node N [--wait]`: the node writes every live object of the copy through
 /// its normal write path; with `wait`, until it ended: the restore's last state, done or failed
 /// (without `wait`, the state just after it started).
-pub async fn restore(ops: &Ops, node: &str, wait: bool) -> anyhow::Result<RestoreState> {
+///
+/// One restore of a server at a time (X-AR1-7); the lease lasts as long as the command waits. It is
+/// the lease of the row `offsite restore`, which the command line's run holds from its admission
+/// (`op`); the drill's restore of a server takes it through [`restore_announced`].
+pub async fn restore_under(
+    ops: &Ops,
+    node: &str,
+    wait: bool,
+    op: &Operation,
+) -> anyhow::Result<RestoreState> {
     let n = ops.ctl.node_by_name(node).await?;
-    // one restore of a server at a time (X-AR1-7); the lease lasts as long as this command waits
-    let op = Operation::begin(&ops.ctl, OpKind::Restore, &format!("server:{node}")).await?;
-    let done = restore_held(ops, &n, node, wait, &op).await;
-    op.end().await;
-    done
+    restore_held(ops, &n, node, wait, op).await
 }
 
 async fn restore_held(
@@ -519,7 +533,25 @@ pub fn buckets_to_announce(
 /// objects failed is announced too: the files it did write are older than the devices' index;
 /// one that failed on its way announces every bucket of the block ([`buckets_to_announce`]).
 pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Result<Restored> {
-    let restore = restore(ops, node, true).await?;
+    command_spec::within(
+        &ops.ctl,
+        "offsite restore",
+        &restore_lease_target(node),
+        false,
+        |admitted| async move { restore_announced_under(ops, node, now, admitted.held()?).await },
+    )
+    .await
+}
+
+/// [`restore_announced`] under the lease of the run that calls it: the announcement is part of the
+/// command, so it is made under the lease too.
+pub async fn restore_announced_under(
+    ops: &Ops,
+    node: &str,
+    now: i64,
+    op: &Operation,
+) -> anyhow::Result<Restored> {
+    let restore = restore_under(ops, node, true, op).await?;
     let block = match &restore {
         RestoreState::Failed { .. } => block_buckets(ops, node).await?,
         _ => Vec::new(),
