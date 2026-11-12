@@ -1763,7 +1763,14 @@ async fn b6_5_a_late_forget_does_not_void_the_good_copy_that_replaced_the_bad_on
         .await
         .expect("the good copy is still live");
     assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
-    // aimed at the live needle it voids it
+    // aimed at the live needle it voids it - when that needle really is bad on the disk: the
+    // writer reads it again from the device first, and a whole one is not voided
+    // (X-DELTA-NODE2-1, the test below)
+    let (path, offset, len) = store.locate(1, &key).await.unwrap();
+    flip_byte(
+        &path,
+        offset + azlin_proto::needle::shard_payload_at(len) + 3,
+    );
     assert!(store
         .forget_at(1, &key, Some(good.blake3), (good.volume, good.offset))
         .await
@@ -1772,6 +1779,240 @@ async fn b6_5_a_late_forget_does_not_void_the_good_copy_that_replaced_the_bad_on
         store.get(Some(1), &key, None).await,
         Err(GetError::Missing)
     ));
+}
+
+/// Flips one byte of the file at `path`: the disk holds bad bytes there from now on.
+fn flip_byte(path: &Path, at: u64) {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let mut b = [0u8; 1];
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.read_exact(&mut b).unwrap();
+    b[0] ^= 0x40;
+    f.seek(SeekFrom::Start(at)).unwrap();
+    f.write_all(&b).unwrap();
+    f.sync_all().unwrap();
+}
+
+/// The bytes of a shard's payload in its volume file, from the needle's offset and the payload's
+/// length: what a planted fault covers ([`flaky`]).
+fn payload_span(offset: u64, len: u32) -> (u64, u64) {
+    let from = offset + azlin_proto::needle::shard_payload_at(len);
+    (from, from + u64::from(len))
+}
+
+/// Whether the needle at `offset` of the volume file `path` is void.
+fn void_at(path: &Path, offset: u64) -> bool {
+    volume::header_at(path, offset)
+        .unwrap()
+        .is_some_and(|h| h.is_void())
+}
+
+/// X-DELTA-NODE2-1: a bad shard is voided - for good: a rebuild skips void needles - on the word of
+/// its caller, and the caller's word was ONE read of the needle through the page cache: the deep
+/// scrub's pass over a volume, the compaction's read, the recovery scan. A flaky cable, controller
+/// or RAM fails reads and flips bits for a while with the bytes on the disk whole, and every shard
+/// read in those minutes was voided, on every disk behind it. A forget that names the place (a
+/// caller's finding of bad bytes there) reads the needle again from the device, in the writer, the
+/// one place that voids: a whole needle is not voided (the answer is false, the shard stays live
+/// and readable), and one that cannot be read the second time is kept as well (an error that says
+/// so). RED by the fix reverted: `forget` voided whatever its caller named, and answered true.
+#[tokio::test]
+async fn x_delta_node2_1_a_forget_aimed_at_a_needle_that_reads_whole_from_the_device_voids_nothing()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(140);
+    let key = skey(c, 0);
+    put(&store, 1, c, 0, 5_000).await;
+    let row = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+    let (path, offset, _) = store.locate(1, &key).await.unwrap();
+    // the caller's read of the needle failed its check; the bytes on the disk are whole
+    let forgot = store
+        .forget_at(1, &key, Some(row.blake3), (row.volume, row.offset))
+        .await
+        .unwrap();
+    assert!(
+        !forgot,
+        "a needle that reads whole from the device was voided on one failed read"
+    );
+    assert!(!void_at(&path, offset), "its header carries the void flag");
+    let (_, got) = store.get(Some(1), &key, None).await.unwrap();
+    assert_eq!(
+        &got[..],
+        &payload(&c, 0, 5_000)[..],
+        "the shard still reads"
+    );
+}
+
+/// X-DELTA-NODE2-1, the second look cannot be made: the device fails the writer's own read of the
+/// needle. That is no word about the shard: it is kept, the answer is an error that says so, and
+/// the take-out cap is not spent. RED by the fix reverted: the shard was voided and the answer true.
+#[tokio::test]
+async fn x_delta_node2_1_a_forget_whose_second_look_cannot_read_the_needle_keeps_the_shard() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(141);
+    let key = skey(c, 0);
+    put(&store, 1, c, 0, 5_000).await;
+    let row = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+    let (path, offset, len) = store.locate(1, &key).await.unwrap();
+    let (from, to) = payload_span(offset, len);
+    let planted = flaky::plant(&path, from, to, flaky::Hit::Eio, None);
+    let forgot = store
+        .forget_at(1, &key, Some(row.blake3), (row.volume, row.offset))
+        .await;
+    let why = forgot.expect_err("a shard the disk would not read twice was voided");
+    assert!(why.to_string().contains("the shard is kept"), "{why}");
+    assert_eq!(
+        planted.fired(),
+        1,
+        "the writer's second look did not read it"
+    );
+    drop(planted);
+    assert!(!void_at(&path, offset));
+    let (_, got) = store.get(Some(1), &key, None).await.unwrap();
+    assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
+}
+
+/// X-DELTA-NODE2-1, the control at the same size: a needle that reads bad from the device too IS
+/// voided, as before - the second look does not make the take-out toothless.
+#[tokio::test]
+async fn x_delta_node2_1_a_forget_aimed_at_a_needle_that_is_bad_on_the_disk_voids_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(142);
+    let key = skey(c, 0);
+    put(&store, 1, c, 0, 5_000).await;
+    let row = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+    let (path, offset, len) = store.locate(1, &key).await.unwrap();
+    flip_byte(&path, payload_span(offset, len).0 + 11);
+    assert!(store
+        .forget_at(1, &key, Some(row.blake3), (row.volume, row.offset))
+        .await
+        .unwrap());
+    assert!(void_at(&path, offset));
+    assert!(matches!(
+        store.get(Some(1), &key, None).await,
+        Err(GetError::Missing)
+    ));
+}
+
+/// X-DELTA-NODE2-1, the recovery scan: when the index is lost (the SSD died) it is rebuilt from the
+/// volumes, and the two newest are verified; a needle that fails its check was voided there and
+/// then, on the first read. The first read of a whole needle fails with EIO, or comes back with one
+/// bit flipped: the shard is indexed live and not void. A needle the device cannot hand over on
+/// the second look either is kept as well. A needle that is bad on the second read too is voided
+/// (the control). RED by the fix reverted: every one of them was voided and the shard was missing.
+#[tokio::test]
+async fn x_delta_node2_1_a_rebuild_that_reads_a_needle_wrong_once_indexes_it_and_voids_nothing() {
+    // (what the first read does, for how many reads, whether the shard must survive)
+    let cases: [(flaky::Hit, Option<u32>, bool); 4] = [
+        (flaky::Hit::Eio, Some(1), true),
+        (flaky::Hit::Flip, Some(1), true),
+        (flaky::Hit::Eio, None, true),
+        (flaky::Hit::Flip, None, false),
+    ];
+    for (hit, times, survives) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+            .unwrap()
+        };
+        let (c, near) = (chunk(143), chunk(144));
+        let (path, offset, from, to) = {
+            let store = open_ssd();
+            put(&store, 1, near, 0, 9_000).await;
+            put(&store, 1, c, 0, 9_000).await;
+            let (path, offset, len) = store.locate(1, &skey(c, 0)).await.unwrap();
+            let (from, to) = payload_span(offset, len);
+            (path, offset, from, to)
+        };
+        lose_ssd(ssd.path());
+        let planted = flaky::plant(&path, from, to, hit, times);
+        let store = open_ssd();
+        assert_eq!(
+            store.stats()[0].opened,
+            Opened::Rebuilt,
+            "{hit:?}, {times:?}"
+        );
+        assert!(
+            planted.fired() >= 1,
+            "{hit:?}, {times:?}: the fault did not fire"
+        );
+        drop(planted);
+        let neighbour = store.get(Some(1), &skey(near, 0), None).await.unwrap();
+        assert_eq!(&neighbour.1[..], &payload(&near, 0, 9_000)[..]);
+        let live = store.has(Some(1), &skey(c, 0)).await.unwrap().is_some();
+        assert_eq!(
+            live, survives,
+            "{hit:?}, {times:?}: the rebuild's first read decided the shard"
+        );
+        assert_eq!(void_at(&path, offset), !survives, "{hit:?}, {times:?}");
+    }
+}
+
+/// X-DELTA-NODE2-1, the recovery scan's walk: it stops at the first place without an intact header,
+/// and an intact header found past that place means a needle in the middle is broken: the volume
+/// takes no more appends and the needles after the break are not indexed (their shards read as
+/// missing until the groups rebuild them). One header read that came back wrong - here the first
+/// read of the middle needle's header, as a flaky cable does - cut the volume short like that. The
+/// walk reads a place without an intact header once more from the device before it stops. The
+/// control: a header that is bad on the device too still ends the walk there, as it always did.
+/// RED by the fix reverted: the needles of the middle and after it are not indexed.
+#[tokio::test]
+async fn x_delta_node2_1_a_header_read_wrong_once_in_a_rebuild_does_not_cut_the_volume_short() {
+    for (times, whole) in [(Some(1), true), (None, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+            .unwrap()
+        };
+        let (first, middle, last) = (chunk(150), chunk(151), chunk(152));
+        let (path, offset) = {
+            let store = open_ssd();
+            for c in [first, middle, last] {
+                put(&store, 1, c, 0, 9_000).await;
+            }
+            let (path, offset, _) = store.locate(1, &skey(middle, 0)).await.unwrap();
+            (path, offset)
+        };
+        lose_ssd(ssd.path());
+        let planted = flaky::plant(
+            &path,
+            offset,
+            offset + azlin_proto::needle::SHARD_HEADER_LEN as u64,
+            flaky::Hit::Flip,
+            times,
+        );
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt, "{times:?}");
+        assert!(planted.fired() >= 1, "{times:?}: the fault did not fire");
+        drop(planted);
+        for (c, indexed) in [(first, true), (middle, whole), (last, whole)] {
+            let has = store.has(Some(1), &skey(c, 0)).await.unwrap().is_some();
+            assert_eq!(
+                has, indexed,
+                "{times:?}: a shard of the volume after the header read"
+            );
+        }
+    }
 }
 
 /// REVIEW28 B6-10: `lookup` got a 5 s deadline (R32), the other readers of a disk's index - the

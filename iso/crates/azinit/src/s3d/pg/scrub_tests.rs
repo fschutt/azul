@@ -5,6 +5,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use super::*;
 use crate::s3d::pg::tests::{chunk, put_on, read, skey, write, Stage0};
+use crate::s3d::store::shard::flaky;
 use azlin_proto::needle::shard_payload_at;
 use azlin_proto::shard::Held;
 
@@ -92,6 +93,162 @@ async fn a_deep_scrub_finds_a_flipped_bit_and_the_shard_is_rebuilt() {
         .unwrap();
     assert_eq!(line.deep_scrub_at, Some(NOW));
     assert_eq!(line.findings, 1);
+}
+
+/// Steps the scrub of `disk` until its round ends: the findings, the needles whose first read
+/// failed and whose second was whole, the ones the device did not hand over twice, and the shards
+/// forgotten, over every step.
+async fn round_totals(s: &Stage0, disk: u32, now: i64) -> (Vec<Finding>, u64, u64, u64) {
+    let (mut found, mut transient, mut unread, mut forgotten) = (Vec::new(), 0, 0, 0);
+    for _ in 0..64 {
+        let st = step(
+            &s.store,
+            &s.engine.scrub,
+            s.engine.budgets.clone(),
+            disk,
+            now,
+        )
+        .await
+        .unwrap();
+        found.extend(st.findings);
+        transient += st.transient;
+        unread += st.unread;
+        forgotten += st.forgotten;
+        if st.volume.is_none() {
+            return (found, transient, unread, forgotten);
+        }
+    }
+    panic!("the round did not end");
+}
+
+/// X-DELTA-NODE2-1: the deep scrub hashed each needle ONCE through the page cache, and every failed
+/// hash or EIO was a finding the step voided at once, for good (a rebuild skips void needles). A
+/// disk behind a cable, HBA or RAM that fails reads or flips bits for a few minutes lost the shards
+/// it read in them, 128 a window on every disk behind it. The first read of one needle's payload
+/// fails with EIO, or comes back with one bit flipped, while the bytes on the disk are whole: it is
+/// read again from the device (the scrub's own second look, and the writer's before it voids), no
+/// finding is made, the shard stays live, readable and not void. RED by the fix reverted: one
+/// finding, the shard taken out and absent.
+#[tokio::test]
+async fn x_delta_node2_1_a_deep_scrub_whose_first_read_of_a_needle_fails_takes_nothing_out() {
+    for hit in [flaky::Hit::Eio, flaky::Hit::Flip] {
+        let s = Stage0::with_volume(64 * 1024);
+        let c = chunk(1);
+        write(&s, &c, &[]).await;
+        let disk = s.placement(c.pg).disks[2];
+        fill(&s, disk, 40).await;
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+        let from = offset + shard_payload_at(len);
+        let planted = flaky::plant(&path, from, from + u64::from(len), hit, Some(1));
+        let (found, transient, unread, forgotten) = round_totals(&s, disk, NOW).await;
+        assert_eq!(planted.fired(), 1, "{hit:?}: the fault did not fire");
+        assert!(
+            found.is_empty(),
+            "{hit:?}: one failed read is a finding: {found:?}"
+        );
+        assert_eq!(
+            (transient, unread, forgotten),
+            (1, 0, 0),
+            "{hit:?}: the doubt is counted, nothing is taken out"
+        );
+        let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+        assert!(
+            matches!(held[0], Held::Live { .. }),
+            "{hit:?}: {:?}",
+            held[0]
+        );
+        assert!(
+            !header_at(&path, offset).unwrap().unwrap().is_void(),
+            "{hit:?}: the needle was marked void"
+        );
+        assert_eq!(
+            read(&s, disk, &c, 2).await.as_deref(),
+            Some(&c.shards[2][..]),
+            "{hit:?}"
+        );
+    }
+}
+
+/// X-DELTA-NODE2-1, the disk will not hand the needle over at all (an EIO that stays): that is no
+/// word about the shard. No finding, the shard is kept and live and the step counts it as unread,
+/// which feeds the disk's health (its drain advice) instead of voiding anything. The control at the
+/// same size: bytes that come back wrong on every read ARE bad on the disk - one finding, the
+/// shard taken out, as before.
+#[tokio::test]
+async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_is_kept_and_one_that_reads_bad_twice_is_taken_out(
+) {
+    for (hit, bad) in [(flaky::Hit::Eio, false), (flaky::Hit::Flip, true)] {
+        let s = Stage0::with_volume(64 * 1024);
+        let c = chunk(1);
+        write(&s, &c, &[]).await;
+        let disk = s.placement(c.pg).disks[2];
+        fill(&s, disk, 40).await;
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+        let from = offset + shard_payload_at(len);
+        let planted = flaky::plant(&path, from, from + u64::from(len), hit, None);
+        let (found, transient, unread, forgotten) = round_totals(&s, disk, NOW).await;
+        assert!(planted.fired() >= 1, "{hit:?}: the fault did not fire");
+        drop(planted);
+        let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+        if bad {
+            assert_eq!(found.len(), 1, "{hit:?}: {found:?}");
+            assert_eq!((transient, unread, forgotten), (0, 0, 1), "{hit:?}");
+            assert_eq!(held[0], Held::Absent, "{hit:?}: taken out to be rebuilt");
+            assert!(header_at(&path, offset).unwrap().unwrap().is_void());
+        } else {
+            assert!(found.is_empty(), "{hit:?}: {found:?}");
+            assert_eq!((transient, unread, forgotten), (0, 1, 0), "{hit:?}");
+            assert!(
+                matches!(held[0], Held::Live { .. }),
+                "{hit:?}: {:?}",
+                held[0]
+            );
+            assert!(!header_at(&path, offset).unwrap().unwrap().is_void());
+        }
+    }
+}
+
+/// X-DELTA-NODE2-1, the light scrub: a header the scan reads wrong, and the cheap look at it in the
+/// second phase reads wrong again, made a finding the step voided (or, with the header unreadable
+/// there too, an index row dropped). The needle is read again from the device before it is a
+/// finding: here the first three reads of the header flip a bit (the scan's, its own second look and
+/// the cheap look) and the fourth, the scrub's second look, is whole. RED by the fix reverted: one
+/// finding and the shard taken out.
+#[tokio::test]
+async fn x_delta_node2_1_a_light_scrub_whose_header_reads_fail_three_times_takes_nothing_out() {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(2);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[1];
+    fill(&s, disk, 40).await;
+    let (deep, found) = round(&s, disk, NOW).await;
+    assert!(
+        deep && found.is_empty(),
+        "the first, deep round finds nothing"
+    );
+    let (path, offset, _) = s.store.locate(disk, &skey(&c, 1)).await.unwrap();
+    let planted = flaky::plant(
+        &path,
+        offset,
+        offset + SHARD_HEADER_LEN as u64,
+        flaky::Hit::Flip,
+        Some(3),
+    );
+    let (found, transient, unread, forgotten) = round_totals(&s, disk, NOW + 60).await;
+    assert!(
+        planted.fired() >= 2,
+        "the fault did not fire: {}",
+        planted.fired()
+    );
+    assert!(
+        found.is_empty(),
+        "a header read wrong is a finding: {found:?}"
+    );
+    assert_eq!((unread, forgotten), (0, 0));
+    assert!(transient >= 1, "the doubt was not counted: {transient}");
+    let held = s.store.peek(disk, vec![skey(&c, 1)]).await.unwrap();
+    assert!(matches!(held[0], Held::Live { .. }), "{:?}", held[0]);
+    assert!(!header_at(&path, offset).unwrap().unwrap().is_void());
 }
 
 /// A shard written a moment ago sits in the volume that still takes writes; the deep scrub reads

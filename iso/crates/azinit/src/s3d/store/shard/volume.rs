@@ -21,6 +21,7 @@ use azlin_proto::needle::{
     shard_needle_size, shard_payload_at, shard_table_len, ShardHeader, ALIGN, BLOCK,
     BLOCK_HASH_LEN, FLAG_VOID, MAX_SHARD_LEN, SHARD_HEADER_LEN,
 };
+use azlin_proto::shard::ShardKey;
 
 use crate::s3d::store::faults::{write_all_at, Faults};
 use crate::s3d::store::volume::{fdatasync, open_with};
@@ -308,7 +309,7 @@ pub fn scan(
     let mut head = [0u8; HEAD_MAX];
     let mut block = vec![0u8; BLOCK as usize];
     let mut at = from;
-    while let Some((header, table)) = read_head(&f, at, file_len, &mut head)? {
+    while let Some((header, table)) = read_head_twice(path, &f, at, file_len, &mut head)? {
         let Some(next) = at
             .checked_add(shard_needle_size(header.len))
             .filter(|n| *n <= file_len)
@@ -335,8 +336,28 @@ pub fn scan(
     Ok(out)
 }
 
+/// [`read_head`], and when no intact header is there a second look from the device before the walk
+/// ends: a place without one is the end of the needles, or a read that came back wrong, and a walk
+/// that stops on a flake leaves every needle after it unindexed (a recovery scan closes the volume
+/// at the break) or unreached (the compaction's and the light scrub's walks). Costs one more small
+/// read where a walk ends (X-DELTA-NODE2-1).
+fn read_head_twice(
+    path: &Path,
+    f: &File,
+    offset: u64,
+    file_len: u64,
+    buf: &mut [u8; HEAD_MAX],
+) -> io::Result<Option<(ShardHeader, Vec<u8>)>> {
+    if let Some(found) = read_head(path, f, offset, file_len, buf)? {
+        return Ok(Some(found));
+    }
+    advise(f, offset, HEAD_MAX as u64, Hint::DontNeed);
+    read_head(path, f, offset, file_len, buf)
+}
+
 /// The header and block table of the needle at `at`, if an intact one is there.
 fn read_head(
+    path: &Path,
     f: &File,
     at: u64,
     file_len: u64,
@@ -351,7 +372,7 @@ fn read_head(
     let Some(dst) = buf.get_mut(..n) else {
         return Ok(None);
     };
-    read_at(f, dst, at)?;
+    read_checked(path, f, dst, at)?;
     let Some(header) = ShardHeader::decode(dst) else {
         return Ok(None);
     };
@@ -363,8 +384,80 @@ fn read_head(
     Ok(Some((header, table.to_vec())))
 }
 
-/// Whether the payload of the needle at `at` matches its BLAKE3 and every block hash. A read
-/// error counts as a mismatch: the shard is unreadable, so it is as good as missing.
+/// Why a needle read from a volume is not taken as a whole shard (X-DELTA-NODE2-1). The two are
+/// told apart because only the first says anything about the shard: a flaky cable, controller or
+/// RAM fails reads and flips bits for a while, and a shard voided on such a read is gone for good.
+#[derive(Debug)]
+pub enum Flaw {
+    /// The bytes came and are wrong: the header, the block table or the payload does not match
+    /// what it says. Read from the device, this is the only word that a shard is bad on the disk.
+    Bytes(&'static str),
+    /// The disk did not hand the bytes over (an I/O error, a file that would not open). That says
+    /// nothing about the shard, which is kept.
+    Io(io::Error),
+}
+
+/// `pread` of the bytes a verdict on a shard rests on: a scan's payload, the compaction's needle, a
+/// second look ([`look_again`]). That is [`read_at`]; under test a fault planted for the volume's
+/// file meets the read first (`flaky`: the first read of a needle that fails or flips a bit).
+pub fn read_checked(
+    #[cfg_attr(not(test), allow(unused_variables))] path: &Path,
+    f: &File,
+    buf: &mut [u8],
+    offset: u64,
+) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(e) = super::flaky::before(path, offset, buf.len()) {
+        return Err(e);
+    }
+    read_at(f, buf, offset)?;
+    #[cfg(test)]
+    super::flaky::after(path, offset, buf);
+    Ok(())
+}
+
+/// What the payload of the needle at `offset` is: none when it matches its BLAKE3 and every block hash,
+/// else the flaw. A read that fails is [`Flaw::Io`]: it is not a mismatch.
+fn payload_flaw(
+    path: &Path,
+    f: &File,
+    offset: u64,
+    header: &ShardHeader,
+    table: &[u8],
+    block: &mut [u8],
+) -> Option<Flaw> {
+    if header.is_tombstone() {
+        return None;
+    }
+    let mut whole = blake3::Hasher::new();
+    let mut entries = table.chunks(BLOCK_HASH_LEN);
+    let mut pos = offset.saturating_add(shard_payload_at(header.len));
+    let mut left = u64::from(header.len);
+    while left > 0 {
+        // at most one 64 KiB block, so the cast keeps every bit
+        let n = left.min(u64::from(BLOCK)) as usize;
+        let Some(dst) = block.get_mut(..n) else {
+            return Some(Flaw::Io(io::Error::other("a block buffer too small")));
+        };
+        if let Err(e) = read_checked(path, f, dst, pos) {
+            log::warn!(target: "azlin::disk", "{}: the shard at {offset} cannot be read: {e}", path.display());
+            return Some(Flaw::Io(e));
+        }
+        whole.update(dst);
+        let hash = blake3::hash(dst);
+        if entries.next() != hash.as_bytes().get(..BLOCK_HASH_LEN) {
+            return Some(Flaw::Bytes("a block does not match its hash"));
+        }
+        pos = pos.saturating_add(n as u64);
+        left = left.saturating_sub(n as u64);
+    }
+    (whole.finalize().as_bytes() != &header.blake3)
+        .then_some(Flaw::Bytes("the payload does not match its BLAKE3"))
+}
+
+/// Whether the payload of the needle at `at` matches its BLAKE3 and every block hash, on this one
+/// read: the scan's first look. A read error counts as "not intact" here, which is a doubt and no
+/// verdict: whoever acts on it takes [`look_again`] first.
 fn payload_intact(
     path: &Path,
     f: &File,
@@ -373,32 +466,84 @@ fn payload_intact(
     table: &[u8],
     block: &mut [u8],
 ) -> bool {
-    if header.is_tombstone() {
-        return true;
+    payload_flaw(path, f, at, header, table, block).is_none()
+}
+
+/// A second look at the needle at `offset` of the volume at `path` (its payload `len` bytes), read from
+/// the device: the needle's range is dropped from the page cache first, as the read path's second
+/// read does ([`Hint::DontNeed`], B6-6). The header, the block table and the payload are checked
+/// against each other and the header returned when they agree. This is the ONE place a read that
+/// failed a check is judged again before anything irreversible is done on it (a void, a dropped
+/// row, a deleted volume): [`Flaw::Bytes`] is the disk's word, [`Flaw::Io`] is nobody's.
+pub fn look_again(path: &Path, offset: u64, len: u32) -> Result<ShardHeader, Flaw> {
+    let f = open_read(path).map_err(Flaw::Io)?;
+    let file_len = f.metadata().map_err(Flaw::Io)?.len();
+    advise(&f, offset, shard_needle_size(len), Hint::DontNeed);
+    let mut head = [0u8; HEAD_MAX];
+    let (header, table) = match read_head(path, &f, offset, file_len, &mut head) {
+        Err(e) => return Err(Flaw::Io(e)),
+        Ok(None) => return Err(Flaw::Bytes("no intact header there")),
+        Ok(Some(found)) => found,
+    };
+    if header.len != len {
+        return Err(Flaw::Bytes("the header names another length"));
     }
-    let mut whole = blake3::Hasher::new();
-    let mut entries = table.chunks(BLOCK_HASH_LEN);
-    let mut pos = at.saturating_add(shard_payload_at(header.len));
-    let mut left = u64::from(header.len);
-    while left > 0 {
-        // at most one 64 KiB block, so the cast keeps every bit
-        let n = left.min(u64::from(BLOCK)) as usize;
-        let Some(dst) = block.get_mut(..n) else {
-            return false;
-        };
-        if let Err(e) = read_at(f, dst, pos) {
-            log::warn!(target: "azlin::disk", "{}: the shard at {at} cannot be read: {e}", path.display());
-            return false;
-        }
-        whole.update(dst);
-        let hash = blake3::hash(dst);
-        if entries.next() != hash.as_bytes().get(..BLOCK_HASH_LEN) {
-            return false;
-        }
-        pos = pos.saturating_add(n as u64);
-        left = left.saturating_sub(n as u64);
+    let mut block = vec![0u8; BLOCK as usize];
+    match payload_flaw(path, &f, offset, &header, &table, &mut block) {
+        None => Ok(header),
+        Some(flaw) => Err(flaw),
     }
-    whole.finalize().as_bytes() == &header.blake3
+}
+
+/// What a second look made of the shard a row says lies at a place.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// The needle read from the device is whole and is that shard: the read that failed was a
+    /// flake, nothing is bad.
+    Whole,
+    /// The device handed the bytes over and they are not that shard's whole needle: bad.
+    Bad,
+    /// The device did not hand them over (why, in words): unknown, and a shard of unknown state is
+    /// kept.
+    Unread(String),
+}
+
+/// [`look_again`] at the place a row names, for the shard `key` of `len` payload bytes and hash
+/// `blake3`: whole only when the needle there is that very shard.
+pub fn settle_row(
+    path: &Path,
+    offset: u64,
+    key: &ShardKey,
+    len: u32,
+    blake3: &[u8; 32],
+) -> Settled {
+    match look_again(path, offset, len) {
+        Ok(h) if names(&h, key, len, blake3) => Settled::Whole,
+        Ok(_) | Err(Flaw::Bytes(_)) => Settled::Bad,
+        Err(Flaw::Io(e)) => Settled::Unread(e.to_string()),
+    }
+}
+
+/// Whether the live needle `h` is the shard `key` of `len` bytes and hash `blake3`.
+pub fn names(h: &ShardHeader, key: &ShardKey, len: u32, blake3: &[u8; 32]) -> bool {
+    h.pg == key.pg
+        && h.chunk == key.chunk
+        && h.pos == key.pos
+        && h.len == len
+        && &h.blake3 == blake3
+        && !h.is_void()
+        && !h.is_tombstone()
+}
+
+/// The second look at a needle a scan found not intact: [`look_again`], and the header the device
+/// gives now must be the one the scan found.
+pub fn second_look(path: &Path, found: &Found) -> Result<(), Flaw> {
+    let h = look_again(path, found.offset, found.header.len)?;
+    if h == found.header {
+        Ok(())
+    } else {
+        Err(Flaw::Bytes("the header is not the one the scan read"))
+    }
 }
 
 /// Whether an intact header starts on a 4 KiB boundary within [`PROBE`] bytes after `end`.
@@ -428,7 +573,7 @@ pub fn header_at(path: &Path, offset: u64) -> io::Result<Option<ShardHeader>> {
     let f = open_read(path)?;
     let file_len = f.metadata()?.len();
     let mut head = [0u8; HEAD_MAX];
-    Ok(read_head(&f, offset, file_len, &mut head)?.map(|(h, _)| h))
+    Ok(read_head(path, &f, offset, file_len, &mut head)?.map(|(h, _)| h))
 }
 
 /// Marks the needle at `offset` of the volume at `path` void ([`FLAG_VOID`]): its header is

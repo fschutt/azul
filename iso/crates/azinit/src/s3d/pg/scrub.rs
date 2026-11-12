@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use super::budget::Budgets;
 use crate::s3d::store::shard::index::{Index, IndexConfig};
-use crate::s3d::store::shard::volume::{header_at, scan, volume_path};
+use crate::s3d::store::shard::volume::{header_at, scan, settle_row, volume_path, Settled};
 use crate::s3d::store::shard::ShardStore;
 
 /// Where a disk keeps its scrub's place, in its shard directory.
@@ -103,6 +103,21 @@ pub struct Step {
     pub findings: Vec<Finding>,
     /// Bad shards forgotten (out of their group's digest, so they get rebuilt).
     pub forgotten: u64,
+    /// Needles whose first read failed its check and whose second, from the device, was whole: no
+    /// finding, nothing taken out (a flaky cable, controller or RAM; X-DELTA-NODE2-1).
+    pub transient: u64,
+    /// Needles the device did not hand over on the second look (an I/O error): no finding either,
+    /// the shard is kept; they count toward the disk's health like a bad needle.
+    pub unread: u64,
+}
+
+/// The needles of one volume whose first read failed and that the second look did not call bad.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Doubts {
+    /// The second look, from the device, was whole.
+    pub transient: u64,
+    /// The second look could not read the needle.
+    pub unread: u64,
 }
 
 /// The scrubs' state of this server's disks, cached from their files.
@@ -201,11 +216,12 @@ pub fn light_volume(
     disk: DiskId,
     volume: u32,
     budgets: &Budgets,
-) -> io::Result<(u64, Vec<Finding>)> {
+) -> io::Result<(u64, Vec<Finding>, Doubts)> {
     let ix = Index::open_reader(index_path, icfg)?;
     let path = volume_path(shard_dir, volume);
     let mut matched = 0u64;
     let mut findings = Vec::new();
+    let mut doubts = Doubts::default();
     let end = scan(&path, 0, u64::MAX, |found| {
         let h = &found.header;
         budgets.disk_blocking(
@@ -226,13 +242,25 @@ pub fn light_volume(
                 if e.len == h.len && e.blake3 == h.blake3 {
                     matched = matched.saturating_add(shard_needle_size(e.len));
                 } else if findings.len() < MAX_FINDINGS {
-                    findings.push(Finding {
-                        key,
-                        blake3: e.blake3,
-                        volume,
-                        offset: found.offset,
-                        what: "its header names another length or hash than its index row",
-                    });
+                    // one read of the header: the needle is read again from the device before it
+                    // is a finding (X-DELTA-NODE2-1)
+                    match settle_row(&path, found.offset, &key, e.len, &e.blake3) {
+                        Settled::Bad => findings.push(Finding {
+                            key,
+                            blake3: e.blake3,
+                            volume,
+                            offset: found.offset,
+                            what: "its header names another length or hash than its index row",
+                        }),
+                        Settled::Whole => {
+                            doubts.transient = doubts.transient.saturating_add(1);
+                            matched = matched.saturating_add(shard_needle_size(e.len));
+                        }
+                        Settled::Unread(_) => {
+                            doubts.unread = doubts.unread.saturating_add(1);
+                            matched = matched.saturating_add(shard_needle_size(e.len));
+                        }
+                    }
                 }
             }
         }
@@ -256,18 +284,24 @@ pub fn light_volume(
                     && !h.is_void()
             });
             if !ok && !findings.iter().any(|f: &Finding| f.key == e.key) {
-                findings.push(Finding {
-                    key: e.key,
-                    blake3: e.blake3,
-                    volume,
-                    offset: e.offset,
-                    what: "its index row points at a place without its header",
-                });
+                // the cheap look at the header failed once: the needle is read again from the
+                // device before it is a finding (X-DELTA-NODE2-1)
+                match settle_row(&path, e.offset, &e.key, e.len, &e.blake3) {
+                    Settled::Bad => findings.push(Finding {
+                        key: e.key,
+                        blake3: e.blake3,
+                        volume,
+                        offset: e.offset,
+                        what: "its index row points at a place without its header",
+                    }),
+                    Settled::Whole => doubts.transient = doubts.transient.saturating_add(1),
+                    Settled::Unread(_) => doubts.unread = doubts.unread.saturating_add(1),
+                }
             }
             findings.len() < MAX_FINDINGS
         })?;
     }
-    Ok((end.needles, findings))
+    Ok((end.needles, findings, doubts))
 }
 
 /// The deep check of one volume: every needle's bytes against its hashes, up to `limit` (the
@@ -280,10 +314,11 @@ pub fn deep_volume(
     volume: u32,
     limit: u64,
     budgets: &Budgets,
-) -> io::Result<(u64, Vec<Finding>)> {
+) -> io::Result<(u64, Vec<Finding>, Doubts)> {
     let ix = Index::open_reader(index_path, icfg)?;
     let path = volume_path(shard_dir, volume);
     let mut findings = Vec::new();
+    let mut doubts = Doubts::default();
     let end = scan(&path, 0, 0, |found| {
         let h = &found.header;
         if found.offset >= limit {
@@ -304,18 +339,25 @@ pub fn deep_volume(
         };
         if let Some(e) = ix.live(&key)? {
             if e.volume == volume && e.offset == found.offset && findings.len() < MAX_FINDINGS {
-                findings.push(Finding {
-                    key,
-                    blake3: e.blake3,
-                    volume,
-                    offset: found.offset,
-                    what: "its bytes do not match their hash",
-                });
+                // the scan's read is one read, and a finding is acted on at once (the shard is
+                // voided, for good): the needle is read again from the device first
+                // (X-DELTA-NODE2-1)
+                match settle_row(&path, found.offset, &key, e.len, &e.blake3) {
+                    Settled::Bad => findings.push(Finding {
+                        key,
+                        blake3: e.blake3,
+                        volume,
+                        offset: found.offset,
+                        what: "its bytes do not match their hash",
+                    }),
+                    Settled::Whole => doubts.transient = doubts.transient.saturating_add(1),
+                    Settled::Unread(_) => doubts.unread = doubts.unread.saturating_add(1),
+                }
             }
         }
         Ok(())
     })?;
-    Ok((end.needles, findings))
+    Ok((end.needles, findings, doubts))
 }
 
 /// One scrub step on this server's `disk`: the next volume of the deep run when one is due (or
@@ -403,7 +445,7 @@ pub async fn step(
         ..store.config().index
     };
     let (dir, ix, b) = (shard_dir.clone(), index_path.clone(), budgets.clone());
-    let (needles, findings) = tokio::task::spawn_blocking(move || {
+    let (needles, findings, doubts) = tokio::task::spawn_blocking(move || {
         if deep {
             deep_volume(&dir, &ix, icfg, disk, volume, bytes, &b)
         } else {
@@ -413,6 +455,8 @@ pub async fn step(
     .await
     .map_err(io::Error::other)??;
     out.needles = needles;
+    out.transient = doubts.transient;
+    out.unread = doubts.unread;
     for f in &findings {
         // at the place the scan found it bad: a shard rebuilt at a new place meanwhile is the good
         // copy and stays (REVIEW28 B6-5)
@@ -433,6 +477,15 @@ pub async fn step(
                 f.key.pg
             ),
         }
+    }
+    if doubts != Doubts::default() {
+        crate::event!(
+            log::Level::Warn,
+            "scrub",
+            "disk {disk} v{volume:08x}: {} needles failed a first read and passed a second from the device (nothing taken out), {} could not be read twice (kept; they count toward the disk's health): look at the disk's cable and controller",
+            doubts.transient,
+            doubts.unread
+        );
     }
     if let Some(f) = findings.first() {
         crate::event!(

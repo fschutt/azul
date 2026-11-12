@@ -13,6 +13,9 @@
 //! [`ShardConfig::queue_bytes`], the read queue a fixed number of waiting reads and one buffer per
 //! reader thread, the index a fixed page cache.
 
+#[cfg(test)]
+#[path = "flaky_tests.rs"]
+pub(crate) mod flaky;
 pub mod index;
 pub mod reader;
 pub mod recover;
@@ -1332,7 +1335,9 @@ impl ShardStore {
     /// as the scrub's finding and the read that failed know them. Only the needle there
     /// is voided. A late forget used to find a live row under the same key and hash and void it,
     /// though it was the good copy a rebuild had written meanwhile (REVIEW28 B6-5); it finds the
-    /// row has moved now and answers false.
+    /// row has moved now and answers false. The caller's read is one read: the writer reads the
+    /// needle again from the device before it voids it, answers false when that read is whole
+    /// and an error (the shard is kept) when it cannot be made (X-DELTA-NODE2-1).
     pub async fn forget_at(
         &self,
         disk: u32,

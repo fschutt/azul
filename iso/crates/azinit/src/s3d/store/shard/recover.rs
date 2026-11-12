@@ -24,7 +24,7 @@ use std::io;
 use std::path::Path;
 
 use super::index::{Change, Index};
-use super::volume::{scan, void_needle, volume_numbers, volume_path, Volume};
+use super::volume::{scan, second_look, void_needle, volume_numbers, volume_path, Flaw, Volume};
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::volume::open_with;
 
@@ -141,16 +141,43 @@ pub fn recover(
         let mut changes = vec![Change::Volume(n)];
         let mut voided = 0u64;
         let end = scan(&path, from, verify_from, |found| {
+            let mut found = found;
             if !found.intact && !found.header.is_void() {
-                void_needle(faults, label, &path, found.offset, &found.header)?;
-                voided += 1;
-                crate::event!(
-                    log::Level::Warn,
-                    "shard_void",
-                    "{label}: v{n:08x}@{}: a torn or broken shard ({} bytes); marked void",
-                    found.offset,
-                    found.header.len
-                );
+                // the scan's read is one read: a needle is voided - for good - only when the same
+                // needle read again from the device fails the check too. One that is whole is
+                // indexed as it is, and one the device cannot hand over is kept as well: it is
+                // indexed live, as the needles before `verify_from` are, and the read path judges
+                // it (X-DELTA-NODE2-1)
+                match second_look(&path, &found) {
+                    Ok(()) => {
+                        found.intact = true;
+                        log::warn!(
+                            target: "azlin::disk",
+                            "{label}: v{n:08x}@{}: the scan's read failed its check and the same needle read again from the device is whole: indexed",
+                            found.offset
+                        );
+                    }
+                    Err(Flaw::Io(e)) => {
+                        found.intact = true;
+                        crate::event!(
+                            log::Level::Error,
+                            "shard_disk",
+                            "{label}: v{n:08x}@{}: the shard could not be read twice ({e}); it is kept and indexed, and reads of it fail until the disk answers",
+                            found.offset
+                        );
+                    }
+                    Err(Flaw::Bytes(_)) => {
+                        void_needle(faults, label, &path, found.offset, &found.header)?;
+                        voided += 1;
+                        crate::event!(
+                            log::Level::Warn,
+                            "shard_void",
+                            "{label}: v{n:08x}@{}: a torn or broken shard ({} bytes); marked void",
+                            found.offset,
+                            found.header.len
+                        );
+                    }
+                }
             }
             changes.push(Change::Needle { volume: n, found });
             if changes.len() >= APPLY_BATCH {

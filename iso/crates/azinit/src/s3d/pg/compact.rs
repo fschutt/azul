@@ -41,7 +41,7 @@ use super::overlay::MAINTENANCE_SECS;
 use super::{my_server, PgEngine};
 use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
 use crate::s3d::store::shard::volume::{
-    open_read, read_at, scan, volume_numbers, volume_path, Volume,
+    advise, names, open_read, read_checked, scan, volume_numbers, volume_path, Flaw, Hint, Volume,
 };
 use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore, INDEX_COPY};
 use crate::s3d::Node;
@@ -406,14 +406,17 @@ fn settle(w: &Work, ix: &mut Index, f: &mut JobFile) -> io::Result<()> {
     save(&w.shard_dir, f)
 }
 
-/// The live shards of `volume`: every needle whose header the index has as the live copy.
-/// Rows the scan cannot reach (a broken header in between) come back separately as bad.
+/// The live shards of `volume`: every needle whose header the index has as the live copy. Rows the
+/// scan cannot reach (it stops at a header that does not decode: a broken one, or one read wrong
+/// this once) come back separately in `unreached`: they are not bad on that read, the compaction
+/// reads each of them whole like every other row, and only a needle that fails its checks from the
+/// device too is bad (X-DELTA-NODE2-1).
 fn live_items(
     ix: &Index,
     shard_dir: &Path,
     volume: u32,
     items: &mut Vec<Item>,
-    bad: &mut Vec<(ShardKey, [u8; 32])>,
+    unreached: &mut Vec<Item>,
 ) -> io::Result<()> {
     let path = volume_path(shard_dir, volume);
     let mut found = BTreeSet::new();
@@ -443,34 +446,48 @@ fn live_items(
     })?;
     ix.for_live_in_volume(volume, |e| {
         if !found.contains(&e.offset) {
-            bad.push((e.key, e.blake3));
+            unreached.push(Item {
+                key: e.key,
+                blake3: e.blake3,
+                len: e.len,
+                volume,
+                offset: e.offset,
+            });
         }
         true
     })
 }
 
-/// Reads one needle and checks it: its header, its block table and its payload's hashes.
+/// One needle read and checked: its header, its block table and its payload.
+type Needle = (ShardHeader, Vec<u8>, Vec<u8>);
+
+/// Reads one needle and checks it: its header, its block table and its payload's hashes, and that
+/// it is the shard the row says. `fresh` drops its range from the page cache first, so the bytes
+/// come from the device (the second look). A read that fails is [`Flaw::Io`]; bytes that do not
+/// check are [`Flaw::Bytes`]: only those are the shard's fault.
 fn read_needle(
     files: &mut HashMap<u32, File>,
     shard_dir: &Path,
     it: &Item,
-) -> io::Result<Option<(ShardHeader, Vec<u8>, Vec<u8>)>> {
-    if let std::collections::hash_map::Entry::Vacant(e) = files.entry(it.volume) {
-        let f = open_read(&volume_path(shard_dir, it.volume))?;
-        e.insert(f);
-    }
-    let Some(f) = files.get(&it.volume) else {
-        return Ok(None);
+    fresh: bool,
+) -> Result<Needle, Flaw> {
+    let path = volume_path(shard_dir, it.volume);
+    let f = match files.entry(it.volume) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(e) => {
+            e.insert(open_read(&path).map_err(Flaw::Io)?)
+        }
     };
-    let size = usize::try_from(shard_needle_size(it.len)).map_err(io::Error::other)?;
-    let mut buf = vec![0u8; size];
-    if let Err(e) = read_at(f, &mut buf, it.offset) {
+    let size = shard_needle_size(it.len);
+    let mut buf = vec![0u8; usize::try_from(size).map_err(|e| Flaw::Io(io::Error::other(e)))?];
+    if fresh {
+        advise(f, it.offset, size, Hint::DontNeed);
+    }
+    read_checked(&path, f, &mut buf, it.offset).map_err(|e| {
         log::warn!(target: "azlin::compaction", "v{:08x}@{}: {e}", it.volume, it.offset);
-        return Ok(None);
-    }
-    let Some(h) = ShardHeader::decode(&buf) else {
-        return Ok(None);
-    };
+        Flaw::Io(e)
+    })?;
+    let h = ShardHeader::decode(&buf).ok_or(Flaw::Bytes("the header does not decode"))?;
     let table_end = SHARD_HEADER_LEN.saturating_add(shard_table_len(h.len) as usize);
     let payload_at = shard_payload_at(h.len) as usize;
     let payload_end = payload_at.saturating_add(h.len as usize);
@@ -478,16 +495,30 @@ fn read_needle(
         buf.get(SHARD_HEADER_LEN..table_end),
         buf.get(payload_at..payload_end),
     ) else {
-        return Ok(None);
+        return Err(Flaw::Bytes("the needle is shorter than its header says"));
     };
-    let intact = h.len == it.len
-        && h.blake3 == it.blake3
-        && blake3::hash(payload).as_bytes() == &h.blake3
-        && block_hashes(payload) == table;
-    if !intact {
-        return Ok(None);
+    if !names(&h, &it.key, it.len, &it.blake3) {
+        return Err(Flaw::Bytes("the needle is not the shard the row names"));
     }
-    Ok(Some((h, table.to_vec(), payload.to_vec())))
+    if blake3::hash(payload).as_bytes() != &h.blake3 || block_hashes(payload) != table {
+        return Err(Flaw::Bytes("the payload does not match its hashes"));
+    }
+    Ok((h, table.to_vec(), payload.to_vec()))
+}
+
+/// Gives up the window being rewritten: its half-written new volumes go and its place is forgotten,
+/// so the old volumes stay exactly as they were and nothing of them is deleted. `cur` (the new
+/// volume still open) is dropped first.
+fn abandon_window(w: &Work, f: &mut JobFile, cur: Option<Volume>) -> Result<(), String> {
+    drop(cur);
+    let fresh: Vec<u32> = f
+        .window
+        .as_ref()
+        .map(|x| x.fresh.clone())
+        .unwrap_or_default();
+    remove_volumes(&w.shard_dir, fresh).map_err(|e| e.to_string())?;
+    f.window = None;
+    save(&w.shard_dir, f).map_err(|e| e.to_string())
 }
 
 /// The job's blocking part: window after window until every volume up to `stop_at` is
@@ -544,6 +575,8 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
             continue;
         }
         let mut items: Vec<Item> = Vec::new();
+        let mut unreached: Vec<Item> = Vec::new();
+        // the shards whose needles failed their checks on the device too: taken out to be rebuilt
         let mut bad: Vec<(ShardKey, [u8; 32])> = Vec::new();
         let (mut lo, mut hi, mut bytes) = (first.id, first.id, 0u64);
         for v in &old {
@@ -552,13 +585,14 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
             {
                 break;
             }
-            live_items(&ix, &w.shard_dir, v.id, &mut items, &mut bad).map_err(|e| e.to_string())?;
+            live_items(&ix, &w.shard_dir, v.id, &mut items, &mut unreached)
+                .map_err(|e| e.to_string())?;
             bytes = bytes.saturating_add(v.live);
             lo = lo.min(v.id);
             hi = v.id;
         }
-        // live rows whose needles the scans could not reach are as good as missing
-        f.bad = f.bad.saturating_add(bad.len() as u64);
+        // rows the scans could not reach are read whole like the others, below
+        items.append(&mut unreached);
         f.window = Some(Window {
             lo,
             hi,
@@ -576,22 +610,51 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         let mut moved_bytes = 0u64;
         for it in &items {
             if w.job.abort.load(Ordering::Relaxed) {
-                drop(cur);
-                let fresh: Vec<u32> = f
-                    .window
-                    .as_ref()
-                    .map(|x| x.fresh.clone())
-                    .unwrap_or_default();
-                remove_volumes(&w.shard_dir, fresh).map_err(|e| e.to_string())?;
-                f.window = None;
-                save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+                abandon_window(w, f, cur.take())?;
                 return Ok(Status::Aborted);
             }
-            let read = read_needle(&mut files, &w.shard_dir, it).map_err(|e| e.to_string())?;
-            let Some((h, table, payload)) = read else {
-                bad.push((it.key, it.blake3));
-                f.bad = f.bad.saturating_add(1);
-                continue;
+            // One read is not the disk's word: a shard that fails its read - an error, a wrong
+            // byte - is read again from the device. Only bytes that fail their checks there too
+            // are bad (taken out, the old file deleted with them, and rebuilt from the others);
+            // a disk that cannot hand a needle over stops the window with every old volume as it
+            // was, and the error names the file (X-DELTA-NODE2-1).
+            let (h, table, payload) = match read_needle(&mut files, &w.shard_dir, it, false) {
+                Ok(n) => n,
+                Err(first) => match read_needle(&mut files, &w.shard_dir, it, true) {
+                    Ok(n) => {
+                        log::warn!(
+                            target: "azlin::compaction",
+                            "{}@{}: the first read failed ({first:?}); the second, from the device, is whole",
+                            volume_path(&w.shard_dir, it.volume).display(),
+                            it.offset
+                        );
+                        n
+                    }
+                    Err(Flaw::Bytes(why)) => {
+                        crate::event!(
+                            log::Level::Warn,
+                            "compaction",
+                            "disk {}: {}@{}: a shard of group {} fails its checks on two reads ({why}): taken out to be rebuilt",
+                            w.disk,
+                            volume_path(&w.shard_dir, it.volume).display(),
+                            it.offset,
+                            it.key.pg
+                        );
+                        bad.push((it.key, it.blake3));
+                        f.bad = f.bad.saturating_add(1);
+                        continue;
+                    }
+                    Err(Flaw::Io(e)) => {
+                        let why = format!(
+                            "{}: the shard of group {} at offset {} cannot be read ({e}): the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
+                            volume_path(&w.shard_dir, it.volume).display(),
+                            it.key.pg,
+                            it.offset
+                        );
+                        abandon_window(w, f, cur.take())?;
+                        return Err(why);
+                    }
+                },
             };
             if !cur.as_ref().is_some_and(|v| v.fits(h.len)) {
                 if let Some(v) = cur.take() {

@@ -1535,8 +1535,10 @@ pub async fn scrub_loop(node: Arc<Node>) {
         for (disk, r) in futures::future::join_all(steps).await {
             match r {
                 Ok(s) => {
-                    // bad needles count toward the disk's health (its drain advice)
-                    if !s.findings.is_empty() {
+                    // bad needles count toward the disk's health (its drain advice), and so do the
+                    // ones the disk would not hand over twice: kept, but a disk that cannot be
+                    // read is not left alone for ever (X-DELTA-NODE2-1)
+                    if !s.findings.is_empty() || s.unread > 0 {
                         let label = svc
                             .store
                             .stats()
@@ -1544,7 +1546,9 @@ pub async fn scrub_loop(node: Arc<Node>) {
                             .find(|d| d.disk == disk)
                             .map(|d| d.label);
                         if let Some(label) = label {
-                            let n = u64::try_from(s.findings.len()).unwrap_or(u64::MAX);
+                            let n = u64::try_from(s.findings.len())
+                                .unwrap_or(u64::MAX)
+                                .saturating_add(s.unread);
                             node.disklife.note_scrub_bad(&label, n);
                         }
                     }

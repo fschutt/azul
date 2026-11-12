@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::s3d::pg::tests::{chunk, chunks, read, skey, write, Chunk, Stage0};
+use crate::s3d::store::shard::flaky;
 
 const NOW: i64 = 4_000_000_000;
 
@@ -565,7 +566,7 @@ async fn a_restart_after_a_window_relocated_settles_it_and_every_shard_reads() {
         next += 1;
         let mut live_bytes = 0u64;
         for it in &items {
-            let (h, table, payload) = read_needle(&mut files, &dir, it).unwrap().unwrap();
+            let (h, table, payload) = read_needle(&mut files, &dir, it, false).unwrap();
             let offset = v.append(&h, &table, &payload).unwrap();
             moved.push(Moved {
                 key: it.key,
@@ -899,4 +900,234 @@ fn b6_7_a_damaged_job_file_blocks_its_own_disk_and_no_other() {
         None,
         "nothing else is over the threshold"
     );
+}
+
+/// A live shard of `live` on `disk` whose needle lies in a sealed volume (the compaction's window):
+/// its chunk's index in `live`, its position, its volume file, its offset and its payload length.
+async fn a_live_shard_in_a_sealed_volume(
+    s: &Stage0,
+    live: &[Chunk],
+    disk: DiskId,
+) -> (usize, u8, PathBuf, u64, u32) {
+    let sealed: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|v| v.sealed)
+        .map(|v| v.id)
+        .collect();
+    for (i, c) in live.iter().enumerate() {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            if p.disks[pos as usize] != disk {
+                continue;
+            }
+            let (path, offset, len) = s.store.locate(disk, &skey(c, pos)).await.unwrap();
+            if sealed.contains(&volume_of(&path)) {
+                return (i, pos, path, offset, len);
+            }
+        }
+    }
+    panic!("no live shard of disk {disk} in a sealed volume");
+}
+
+/// Every live shard of `disk` reads its bytes.
+async fn every_live_shard_reads(s: &Stage0, live: &[Chunk], disk: DiskId, what: &str) {
+    for c in live {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            if p.disks[pos as usize] == disk {
+                assert_eq!(
+                    read(s, disk, c, pos).await.as_deref(),
+                    Some(&c.shards[pos as usize][..]),
+                    "{what}: shard {pos} of a chunk of group {} is gone",
+                    c.pg
+                );
+            }
+        }
+    }
+}
+
+/// X-DELTA-NODE2-1: the compaction read each live needle ONCE, through the page cache, and a read
+/// that failed (an EIO, one flipped bit) counted the shard bad: its row was dropped in the window's
+/// index commit and its old volume was deleted with it. A disk behind a flaky cable lost the shards
+/// it read in those minutes, irreversibly. The first read of one needle fails, or comes back with a
+/// bit flipped, while the bytes on the disk are whole: it is read again from the device, and moved
+/// like every other shard. RED by the fix reverted: the shard counted bad, dropped and gone.
+#[tokio::test]
+async fn x_delta_node2_1_a_needle_the_compaction_reads_wrong_once_is_moved_not_taken_out() {
+    for hit in [flaky::Hit::Eio, flaky::Hit::Flip] {
+        let s = Stage0::with_volume(64 * 1024);
+        let live = half_deleted(&s).await;
+        let disk = busiest(&s).await;
+        let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+        let size = usize::try_from(shard_needle_size(len)).unwrap();
+        // the compaction reads a needle whole, from its first byte, in one read
+        let planted = flaky::plant_sized(&path, offset, offset + 1, size, hit, Some(1));
+        let r = s.pass(NOW).await;
+        assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+        s.engine
+            .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+            .unwrap();
+        let end = wait_end(&s, disk).await;
+        assert_eq!(end.status, "done", "{hit:?}");
+        assert_eq!(planted.fired(), 1, "{hit:?}: the fault did not fire");
+        let (dir, _) = s.store.paths(disk).unwrap();
+        let file = load(&dir).unwrap().unwrap();
+        assert_eq!(
+            file.bad, 0,
+            "{hit:?}: a shard read wrong once was counted bad"
+        );
+        every_live_shard_reads(&s, &live, disk, &format!("{hit:?}")).await;
+    }
+}
+
+/// X-DELTA-NODE2-1, the disk will not hand a needle over at all (an EIO that stays on both reads):
+/// that says nothing about the shard, and a window that cannot read it must not delete the volume it
+/// lies in. The job fails naming the volume file, every old volume is on the disk as it was (the
+/// window's half-written new ones are gone), and every live shard still reads. RED by the fix
+/// reverted: the shard counted bad, the job done and the old volume deleted with the shard in it.
+#[tokio::test]
+async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_stops_the_window_and_deletes_nothing()
+{
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let size = usize::try_from(shard_needle_size(len)).unwrap();
+    let planted = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Eio, None);
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert!(
+        end.status.starts_with("failed"),
+        "the window went on past a needle the disk would not read: {end:?}"
+    );
+    let file = format!("v{:08x}.dat", volume_of(&path));
+    assert!(
+        end.status.contains(&file),
+        "the error names no file: {end:?}"
+    );
+    assert!(
+        planted.fired() >= 2,
+        "read once more from the device: {}",
+        planted.fired()
+    );
+    drop(planted);
+    let after: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(
+        after, before,
+        "an old volume went, or a half-written one stayed"
+    );
+    assert!(volume_path(&s.store.paths(disk).unwrap().0, volume_of(&path)).exists());
+    assert!(s.store.has_disk(disk), "back in service as it was");
+    every_live_shard_reads(&s, &live, disk, "after the failed window").await;
+}
+
+/// X-DELTA-NODE2-1, the control at the same size: a needle whose bytes come back wrong on both
+/// reads IS bad on the disk - counted, taken out to be rebuilt, the job done - as before.
+#[tokio::test]
+async fn x_delta_node2_1_a_needle_that_reads_bad_twice_is_still_counted_bad_and_taken_out() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let size = usize::try_from(shard_needle_size(len)).unwrap();
+    let planted = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Flip, None);
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done");
+    assert!(planted.fired() >= 1, "the fault did not fire");
+    drop(planted);
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(load(&dir).unwrap().unwrap().bad, 1);
+    assert_eq!(
+        read(&s, disk, &live[i], pos).await,
+        None,
+        "a shard bad on the device twice was moved"
+    );
+}
+
+/// X-DELTA-NODE2-1, the window's own scan: it walks a volume's headers to list the live shards and
+/// stopped at the first header that did not decode; every live row after it was "not reached" and
+/// counted bad - dropped, and the old file deleted with them. One header read wrong - here twice,
+/// the walk's own second look included - cut a whole volume's worth of shards out. Those rows are
+/// read whole like every other, and only a needle that fails on the device is bad: here none is.
+/// RED by the fix reverted: every live shard of that volume after the header gone.
+#[tokio::test]
+async fn x_delta_node2_1_a_header_the_windows_scan_reads_wrong_does_not_condemn_the_rest_of_the_volume(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let sealed: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|v| v.sealed)
+        .map(|v| v.id)
+        .collect();
+    // the live shard with the lowest offset of the first sealed volume that holds two or more
+    let mut by_volume: std::collections::BTreeMap<u32, Vec<(u64, PathBuf)>> = Default::default();
+    for c in &live {
+        let p = s.placement(c.pg);
+        for pos in 0..6u8 {
+            if p.disks[pos as usize] != disk {
+                continue;
+            }
+            let (path, offset, _) = s.store.locate(disk, &skey(c, pos)).await.unwrap();
+            let v = volume_of(&path);
+            if sealed.contains(&v) {
+                by_volume.entry(v).or_default().push((offset, path));
+            }
+        }
+    }
+    let (v, mut shards) = by_volume
+        .into_iter()
+        .find(|(_, shards)| shards.len() >= 2)
+        .expect("a sealed volume with two live shards");
+    shards.sort();
+    let (offset, path) = shards[0].clone();
+    let planted = flaky::plant(&path, offset, offset + 1, flaky::Hit::Flip, Some(2));
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done", "volume {v}");
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        load(&dir).unwrap().unwrap().bad,
+        0,
+        "rows the walk did not reach were counted bad"
+    );
+    every_live_shard_reads(&s, &live, disk, "after the window").await;
+    assert!(planted.fired() >= 1, "the walk's header read did not fail");
 }

@@ -28,7 +28,9 @@ use tokio::sync::{oneshot, OwnedSemaphorePermit};
 
 use super::index::{Applied, Change, Entry, Index};
 use super::recover::recover;
-use super::volume::{header_at, sync_file, void_needle_unsynced, volume_path, Found, Volume};
+use super::volume::{
+    header_at, settle_row, sync_file, void_needle_unsynced, volume_path, Found, Settled, Volume,
+};
 use super::PutError;
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::writer::{COMMIT_BYTES, COMMIT_WINDOW};
@@ -58,7 +60,9 @@ pub(super) enum Job {
         moved: bool,
         /// The place its caller found it bad at, (volume, offset): only the needle there is
         /// voided. A shard taken out and written again meanwhile is the good copy, at a new place
-        /// (REVIEW28 B6-5). None: whichever row is live under the key.
+        /// (REVIEW28 B6-5). A caller that names a place says a read of the bytes there failed its
+        /// check, and the writer reads the needle once more from the device before it voids it
+        /// (X-DELTA-NODE2-1). None: whichever row is live under the key, taken out as asked.
         at: Option<(u32, u64)>,
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
@@ -780,12 +784,38 @@ fn forget(
     if needle.is_some_and(|place| place != (e.volume, e.offset)) {
         return Ok(None);
     }
+    let path = volume_path(&st.dir, e.volume);
+    // A caller that names the place says a read of the bytes there failed a check. One read is not
+    // the disk's word: a flaky cable, controller or RAM fails reads and flips bits for a while,
+    // and a void is irreversible (a rebuild skips void needles). This is the one place that voids
+    // a bad shard, so the needle is read once more HERE, from the device, whatever the caller
+    // did: only a read that fails the check again voids it, and a read that cannot be made keeps
+    // the shard and says so (X-DELTA-NODE2-1). A caller that names no place says the shard fits
+    // its chunk badly (the group's check): its own bytes are fine and it is replaced as asked.
+    if needle.is_some() && !moved {
+        match settle_row(&path, e.offset, key, e.len, &e.blake3) {
+            Settled::Whole => {
+                log::warn!(
+                    target: "azlin::shard_corrupt",
+                    "{}: v{:08x}@{}: a read of the shard failed its check, and the same needle read again from the device is whole: nothing is taken out",
+                    st.label, e.volume, e.offset
+                );
+                return Ok(None);
+            }
+            Settled::Bad => {}
+            Settled::Unread(why) => {
+                return Err(io::Error::other(format!(
+                    "{}: v{:08x}@{}: a read of the shard failed its check and the needle could not be read again ({why}): the shard is kept",
+                    st.label, e.volume, e.offset
+                )));
+            }
+        }
+    }
     // a bad shard voided is gone for good: only so many a window (a copy moved home is the
     // drain's normal work and counts for nothing)
     if !moved {
         take_out_allowed(st)?;
     }
-    let path = volume_path(&st.dir, e.volume);
     if let Some(h) = header_at(&path, e.offset)? {
         if h.pg == key.pg && h.chunk == key.chunk && h.pos == key.pos && !h.is_void() {
             void_needle_unsynced(&st.faults, &st.label, &path, e.offset, &h)?;
