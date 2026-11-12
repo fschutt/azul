@@ -592,7 +592,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         Service::new(db, config)
             .with_prices(prices)
             .with_renewer(renewal)
-            .with_providers(payment, Some(provider_http)),
+            .with_providers(payment, Some(provider_http))
+            // read again after a member's removal commits, to date the row that needs no lead
+            // (EDGE2-3)
+            .with_clock(Box::new(azinit::util::now)),
     );
     service
         .ensure_schema()

@@ -1160,6 +1160,84 @@ fn x_delta_edge_1_a_refresh_that_rotated_before_the_removal_committed_gets_no_su
     );
 }
 
+/// X-DELTA-EDGE2-3 (the old code: the removal's one row led its request's START by the lead, an
+/// assumption that a removal commits within a few seconds of its start): the removal began at `T`, the
+/// control database is slow (its several calls take 15 s), the doomed device's refresh began at
+/// `T + 12` - after the first row's `not_before` `T + 10` - and its rotation committed before the
+/// removal's commit. Its credentials, issued at `T + 12`, were covered by no row. After the commit the
+/// removal writes ONE more signed row for the same drive and member, dated by the clock then (`T +
+/// 15`): every refresh that committed before the removal's commit began before that second, so its
+/// credentials are covered whatever the duration. The removal that took more than half the lead says so
+/// as an error event; one that took no time writes no second row; a host that gives no clock knows
+/// no later second and writes none (the first row stands). The assertion is what a node asks
+/// (`creds::is_revoked`). RED on the code with one row: `issued_at` T + 12 against `not_before` T + 10.
+#[test]
+fn x_delta_edge2_3_a_refresh_after_the_lead_that_committed_before_a_slow_removal_is_covered() {
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    // the clock the removal reads after its commit: fifteen seconds on
+    let svc = svc.with_clock(Box::new(|| T + 15));
+    let refreshed = handled(&svc, refresh_as_doomed(), T + 12);
+    assert_eq!(refreshed.status, 200, "{}", body_of(&refreshed));
+    let minted = principal_of(&body_of(&refreshed)["credentials"], T + 12);
+    assert_eq!(minted.issued_at, T + 12, "minted at its request's second");
+    let removed = handled(&svc, removal(), T);
+    assert_eq!(removed.status, 200, "{}", body_of(&removed));
+    let rows = revocation_rows(&db);
+    assert_eq!(
+        rows.len(),
+        2,
+        "the removal's row and the one after its commit: {rows:?}"
+    );
+    assert!(
+        !creds::is_revoked(&minted, &rows[..1]),
+        "the control: the first row's lead (to T + 10) does not reach T + 12: {rows:?}"
+    );
+    assert!(
+        creds::is_revoked(&minted, &rows),
+        "a node accepts for 12 h the credentials of a refresh that began at {} after the lead: the rows are {rows:?}",
+        minted.issued_at
+    );
+    assert!(
+        rows.iter().all(|r| r.member.as_deref() == Some("m_doomed")),
+        "both rows are the doomed member's alone: {rows:?}"
+    );
+    // said: the removal took 15 s from its start to its commit, more than half the lead
+    let said = db.column(
+        "select message from node_events where node_id = 0 and level = 'error' and kind = 'token_tick'",
+    );
+    assert!(
+        said.iter()
+            .flatten()
+            .any(|m| m.contains("took 15 s") && m.contains("revocation lead")),
+        "{said:?}"
+    );
+    // a removal that took no time writes no second row, and says nothing
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let svc = svc.with_clock(Box::new(|| T));
+    handled(&svc, removal(), T);
+    assert_eq!(revocation_rows(&db).len(), 1, "one row");
+    assert_eq!(db.count("from node_events where kind = 'token_tick'"), 0);
+    // and a host that gives no clock: the first row stands alone
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    handled(&svc, removal(), T);
+    assert_eq!(revocation_rows(&db).len(), 1, "the first row stands");
+    // a clock that stepped back dates nothing earlier than the request's own second: no second row,
+    // and no event
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let svc = svc.with_clock(Box::new(|| T - 30));
+    handled(&svc, removal(), T);
+    assert_eq!(revocation_rows(&db).len(), 1, "the first row stands");
+    assert_eq!(db.count("from node_events where kind = 'token_tick'"), 0);
+    // the second row is not written when its write fails: logged, the first row stands
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let svc = svc.with_clock(Box::new(|| T + 15));
+    db.fail_nth("insert into revocations", 2);
+    let removed = handled(&svc, removal(), T);
+    assert_eq!(removed.status, 200, "{}", body_of(&removed));
+    db.assert_spent();
+    assert_eq!(revocation_rows(&db).len(), 1, "the first row stands");
+}
+
 /// X-DELTA-EDGE-1, the other orders. (1) The removal commits BETWEEN the refresh's checks and its
 /// rotation: the rotation's compare-and-swap (`revoked_at is null`) changes no row, nothing is
 /// spent (`spent: false`, the device keeps its token), and the answer holds neither the

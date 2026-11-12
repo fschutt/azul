@@ -2002,7 +2002,58 @@ pub async fn remove_member<H: HttpPost>(
         }
     }
     removal_follow_up(svc, id, target, now).await?;
+    revoke_after_commit(svc, id, target, UnixSecs::new(now)).await;
     Ok(Response::json(200, body))
+}
+
+/// The second revocation of a removed member, stamped with the clock AFTER the removal's commit
+/// (EDGE2-3). The first row leads the request's START by the lead ([`creds::REVOCATION_LEAD_SECS`]),
+/// which is an assumption about request timing: a refresh of the removed device that began more than
+/// the lead after the removal began and committed before it (a control database under load: the
+/// removal makes several calls) minted credentials issued after that row's `not_before`, covered by
+/// none. A refresh that committed before this removal's commit began before the second now, so a row
+/// dated now covers its credentials whatever the removal's duration. A failed write is logged and the
+/// first row stands; a removal that took more than half the lead from its start to its commit is said
+/// as an error event: the lead is closer to its limit than anyone measured.
+async fn revoke_after_commit<H: HttpPost>(
+    svc: &Service<H>,
+    drive: &str,
+    member: &str,
+    started: UnixSecs<WorkerClock>,
+) {
+    let after = svc.clock_after(started);
+    let took = after.get() - started.get();
+    if took > creds::REVOCATION_LEAD_SECS.to_i64() / 2 {
+        let what = format!(
+            "a member removal took {took} s from its start to its commit: the revocation lead ({} s) is close to what a request takes",
+            creds::REVOCATION_LEAD_SECS.to_i64()
+        );
+        svc.record(
+            &[crate::Problem::new(crate::EVENT_TICK, what)],
+            started.get(),
+        )
+        .await;
+    }
+    // the same second again is the same row: nothing to add
+    if took <= 0 {
+        return;
+    }
+    let master = match svc.current_master().await {
+        Ok(m) => m,
+        Err(e) => {
+            crate::log_err(&format!(
+                "remove member: no master for the second row: {}",
+                crate::error_code(&e)
+            ));
+            return;
+        }
+    };
+    let row = revocation(&master, drive, Some(member.to_string()), after);
+    if let Err(e) = svc.db.execute(&row.sql, row.args).await {
+        crate::log_err(&format!(
+            "remove member: the second revocation was not written (the first stands): {e}"
+        ));
+    }
 }
 
 /// What a removal writes after its transaction, harmless when done again: the member's

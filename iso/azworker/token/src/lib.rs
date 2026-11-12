@@ -612,7 +612,10 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
             .with_prices(prices)
             .with_renewer(renewer(env, dev_server))
             .with_providers(payment, Some(Box::new(WorkerFetch)))
-            .with_limiter(Some(Box::new(limits(env)))),
+            .with_limiter(Some(Box::new(limits(env))))
+            // read again after a member's removal commits, to date the row that needs no lead
+            // (EDGE2-3)
+            .with_clock(Box::new(now)),
     );
     SERVICE.with(|s| *s.borrow_mut() = Some(svc.clone()));
     Ok(svc)

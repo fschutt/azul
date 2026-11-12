@@ -872,6 +872,10 @@ pub struct Service<H: HttpPost> {
     /// The rate limit across isolates (the Worker's bindings, [`limits`]); none: each server's
     /// own memory only.
     pub limiter: Option<Box<dyn limits::Limiter>>,
+    /// The host's clock, read AFTER a commit where the request's own second is too old to date a row
+    /// (a member's removal: `drives::remove_member`, EDGE2-3); none: the request's own second, and
+    /// no second row.
+    pub clock: Option<Box<dyn Fn() -> i64 + Send + Sync>>,
 }
 
 /// What only the scheduler holds: the hosts' periodic loops (the native server's 5-second loop,
@@ -917,7 +921,26 @@ impl<H: HttpPost> Service<H> {
             providers: providers::Providers::default(),
             provider_http: None,
             limiter: None,
+            clock: None,
         }
+    }
+
+    /// The host's clock ([`Service::clock_after`]): the Worker's, the native server's.
+    pub fn with_clock(mut self, clock: Box<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
+    /// The second it is now, read after a commit, for a row a request writes once it is done: the
+    /// host's clock if it gave one ([`Service::with_clock`]), never before `started` (the request's
+    /// own second: a clock that stepped back dates nothing earlier); a host with no clock knows no
+    /// later second, and the answer is `started` itself.
+    pub fn clock_after(
+        &self,
+        started: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    ) -> azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock> {
+        let secs = self.clock.as_ref().map_or(started.get(), |f| f());
+        azlin_proto::units::UnixSecs::new(secs.max(started.get()))
     }
 
     /// The rate limit across isolates ([`limits::Limiter`]).
