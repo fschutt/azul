@@ -801,9 +801,9 @@ struct Probe {
 }
 
 /// Whether an intact header starts on a 4 KiB boundary within [`PROBE`] bytes after `end`, and the
-/// first block of that range the disk would not hand over. A block that fails to read is skipped
-/// - it says nothing about the needles, so it is no error of the walk - and recorded: the volume
-/// whose tail cannot be read is not appended to, as for an intact header found there.
+/// first block of that range the disk would not hand over. A block that fails to read is skipped (it
+/// says nothing about the needles, so it is no error of the walk) and recorded: the volume whose tail
+/// cannot be read is not appended to, as for an intact header found there.
 fn header_after(path: &Path, f: &File, end: u64, file_len: u64, block: &mut [u8]) -> Probe {
     let stop = end.saturating_add(PROBE).min(file_len);
     let mut probe = Probe::default();
