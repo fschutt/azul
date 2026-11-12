@@ -749,7 +749,7 @@ pub struct ShardStore {
     opening: Mutex<BTreeSet<u32>>,
     /// Disks whose open FAILED (at the start, in a late open or in an attach) and that are not open
     /// now, with why: a map disk the store was given and does not serve. Not [`ShardStore::known`]
-    /// - the node's look for map disks goes on opening them - but away for the delete queues'
+    /// (the node's look for map disks goes on opening them) but away for the delete queues'
     /// sweeps ([`ShardStore::not_serving`], X-DELTA-NODE-DATA-8).
     unopened: Mutex<BTreeMap<u32, String>>,
     /// Notified when a read took out a shard it found bad: the PG engine's run waits on it, so
