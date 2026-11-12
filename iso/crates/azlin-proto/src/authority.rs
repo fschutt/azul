@@ -270,14 +270,17 @@ pub const UNSIGNED_ACTED_ON: &[Allow] = &[
         basis: Basis::Open("B2-6"),
         why: "the node unseals the bytes of a freeze and takes them as the cutoff of an owner's index commits, though nobody judges the row: the leader signs its rows (nodesig::frozen_insert) and the poll reads the signature, but the install is still to keep only nodesig::judge_frozen's verified rows - the signer's key comes from the cluster's signed nodes rows, which the snapshot holds for the node's own block only - and the leader is to delete and rewrite a refused row (X-AR2-A9; B30-N-NODE, B30-N-STATUS)",
     },
-    // X-AR2-A4 is closed: the leader decides whether a signed restore request ran from its own
-    // replica (restore_status::leader_next, repair.rs restore_rows), so a node's word in `status`
-    // cancels nothing. What is left is the token server's count below.
+    // X-AR2-A4 is closed for the word, X-DELTA-NODE5-1 for an edit of a signed column: the leader
+    // decides whether a signed restore request ran from its own replica (restore_status::leader_next,
+    // repair.rs restore_rows), so a node's word in `status` cancels nothing; the token server's poll
+    // re-verifies the row (rowsig::restore_signed) and answers `refused`, never the stored word,
+    // for one whose signed columns or `sig` were edited, and the leader tells the operator once per
+    // request. What is left is the executor's unsigned report and the token server's count below.
     Allow {
         table: "restore_requests",
         used: None,
         basis: Basis::Open("X-AR2-A3"),
-        why: "the token server counts a drive's queued and running restores toward its cap of three (drives.rs RESTORES_QUEUED_SQL, restore_status::WAITING_COUNT_SQL) from the status word, which any node token can write: a node can add such rows, or put a finished one back to queued, and hold a drive's restores refused (429) until the leader works them off - a denial, never a lost or cancelled restore, for the leader decides what ran from its replica; the count is to read only the rows the token server signed, or the grant to narrow to read and update (C04_RUN)",
+        why: "a node token holds all four verbs on this table (Turso grants per table and verb, never per column, and narrowing to read and update would leave the update): it can delete or replace a restore row, add rows of its own, put a finished one back to queued, and edit a signed column or the sig together with a word. The leader runs only a row whose signature checks and decides what ran from its own replica, so a node's word cancels nothing; for an edited row the token server's poll answers refused ('the request was altered: run the restore again'), never the stored word, and the leader tells the operator once per request (a restore event): never silently done. Still open: the executor's report (status, done_at, objects, error) is an unsigned report any node token can write - it is to be a node-signed row the poll shows (RF19, B30-T-SCHEMA) - and the token server counts a drive's queued and running restores toward its cap of three (drives.rs RESTORES_QUEUED_SQL, restore_status::WAITING_COUNT_SQL) from the status word of any row: a node can add such rows, or put a finished one back to queued, and hold a drive's restores refused (429) until the leader works them off, a denial (the count is to read only the rows the token server signed)",
     },
 ];
 
@@ -862,7 +865,8 @@ pub const TABLES: &[Table] = &[
     // the request (id, bucket, prefix, as_of, requested_at) is signed; status, done_at, objects and
     // error are a report any node token can write (the matrix grants per table). The leader acts on
     // none of them (restore_status::leader_next); only the token server's cap counts `status`
-    // (UNSIGNED_ACTED_ON), and it displays done_at, objects and error to the drive's members.
+    // (UNSIGNED_ACTED_ON), and it displays done_at, objects and error to the drive's members, for a
+    // row whose five signed columns still verify (rowsig::restore_signed) and as `refused` otherwise.
     row(
         "restore_requests",
         GRANTS_RESTORE_REQUESTS,

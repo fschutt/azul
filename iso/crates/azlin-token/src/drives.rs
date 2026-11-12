@@ -3308,9 +3308,36 @@ pub async fn restore_status<H: HttpPost>(
     let row = r
         .first()
         .ok_or_else(|| Response::error(404, "not_found", "unknown restore request"))?;
+    // The report is a node's to write (Turso grants per table, never per column): a node token that
+    // edits a signed column of the request, or its `sig`, together with `done` made the leader run
+    // nothing and this poll say it did (X-DELTA-NODE5-1). The row is read only while it still
+    // verifies under a generation this server holds - any held one, a retired generation too: this
+    // answers what the row is, the leader alone decides what may run - and otherwise the poll says
+    // `refused`, the word the drive already reads as an end with a reason, never the stored one.
+    let (status, objects, error, done_at) = if rowsig::restore_signed(&svc.config().masters(), &row)
+    {
+        (
+            row.str("status"),
+            row.opt_i64("objects"),
+            row.opt_str("error"),
+            row.opt_i64("done_at").map(azlin_proto::time::rfc3339),
+        )
+    } else {
+        crate::log_err(&format!(
+            "restore {rid}: its row verifies under no token-master generation this server holds (a signed column or the signature was edited, or another writer made it): the poll says refused"
+        ));
+        (
+            azlin_proto::restore_status::RestoreStatus::Refused
+                .as_str()
+                .to_string(),
+            None,
+            Some(azlin_proto::restore_status::ALTERED.to_string()),
+            None,
+        )
+    };
     Ok(Response::json(
         200,
-        json!({"request_id": rid, "status": row.str("status"), "objects": row.opt_i64("objects"), "error": row.opt_str("error"), "done_at": row.opt_i64("done_at").map(azlin_proto::time::rfc3339)}),
+        json!({"request_id": rid, "status": status, "objects": objects, "error": error, "done_at": done_at}),
     ))
 }
 

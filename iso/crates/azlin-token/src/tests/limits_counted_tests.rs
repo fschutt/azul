@@ -56,6 +56,145 @@ fn t1_4_restores_sent_at_once_never_pass_their_limit() {
     assert_eq!(db.count("from restore_requests"), 3);
 }
 
+// ---- the poll of a restore request: what a node token can edit (X-DELTA-NODE5-1) ---------------
+
+/// The request `id` of `d-x` as the token server queues it: signed over its five columns by the
+/// service's master, made a minute before [`T`].
+fn signed_restore(db: &Sqlite, id: &str) {
+    db.stmt(&rowsig::restore_insert(
+        &master(),
+        id,
+        "d-x",
+        "docs/",
+        T - 3600,
+        T - 60,
+    ));
+}
+
+/// `GET /v1/drives/d_x/restore/{id}` as the drive's owner asks it.
+fn poll(svc: &Service<Sqlite>, id: &str) -> Response {
+    ask(
+        svc,
+        call("GET", &format!("/v1/drives/d_x/restore/{id}"), ""),
+        T,
+    )
+}
+
+/// What a node token can do to a signed, queued request: its own SQL, since it holds all four verbs
+/// on the table. Each edits a signed column (id, bucket, prefix, as_of, requested_at) or the
+/// signature, and all but the signature alone write the word `done` beside it, so the customer's
+/// poll would read that the restore ran when the leader found a row it does not run.
+const TAMPERS: [(&str, &str); 5] = [
+    (
+        "as_of and the word",
+        "update restore_requests set as_of = as_of + 1, status = 'done' where id = 'r_1'",
+    ),
+    (
+        "the signature only",
+        "update restore_requests set sig = 'AAAA' where id = 'r_1'",
+    ),
+    (
+        "the prefix and the word",
+        "update restore_requests set prefix = 'other/', status = 'done' where id = 'r_1'",
+    ),
+    (
+        "requested_at and the word",
+        "update restore_requests set requested_at = requested_at + 1, status = 'done' where id = 'r_1'",
+    ),
+    (
+        "the signature of the other request",
+        "update restore_requests set status = 'done', sig = (select sig from restore_requests where id = 'r_2') where id = 'r_1'",
+    ),
+];
+
+/// X-DELTA-NODE5-1: the poll re-verifies the row before it answers. A request whose signed column
+/// (or signature) a node token edited, with the word `done` beside it, answers `refused` and the
+/// sentence that says to run it again - never `done`, never the objects or the time a node wrote.
+/// The control is the request nobody edited, which answers what its row says. On the old code the
+/// poll answered the stored word: `done`.
+#[test]
+fn x_delta_node5_1_the_poll_refuses_a_request_whose_signed_columns_were_edited() {
+    for (what, tamper) in TAMPERS {
+        let (svc, db) = paid_drive();
+        signed_restore(&db, "r_1");
+        signed_restore(&db, "r_2");
+        db.exec(tamper);
+        // a node's report beside the edit, as the leader's FINISH_SQL writes it
+        db.stmt(&azlin_proto::hrana::Stmt::new(
+            azlin_proto::restore_status::FINISH_SQL,
+            azlin_proto::args!["done", T - 5, 7i64, Option::<String>::None, "r_1"],
+        ));
+        let r = poll(&svc, "r_1");
+        let body = body_of(&r);
+        assert_eq!(r.status, 200, "{what}: {body}");
+        assert_eq!(
+            body["status"], "refused",
+            "{what}: an edited request never reads done: {body}"
+        );
+        assert_eq!(
+            body["error"],
+            azlin_proto::restore_status::ALTERED,
+            "{what}: {body}"
+        );
+        assert!(
+            body["objects"].is_null() && body["done_at"].is_null(),
+            "{what}: no object count or time of a row nobody verified: {body}"
+        );
+        // the control: the request beside it, nobody edited it
+        let ok = body_of(&poll(&svc, "r_2"));
+        assert_eq!(ok["status"], "queued", "{what}: {ok}");
+        assert!(ok["error"].is_null(), "{what}: {ok}");
+    }
+}
+
+/// The request the leader finished (its `FINISH_SQL`, which writes status, done_at, objects and
+/// error: none of them signed) answers what the leader reported, with its objects and the time:
+/// the poll refuses an edit, not a report. A failed one answers its error.
+#[test]
+fn x_delta_node5_1_the_poll_answers_the_report_of_a_request_the_leader_finished() {
+    let (svc, db) = paid_drive();
+    signed_restore(&db, "r_1");
+    signed_restore(&db, "r_2");
+    let finish = |id: &str, status: &str, objects: Option<i64>, error: Option<&str>| {
+        db.stmt(&azlin_proto::hrana::Stmt::new(
+            azlin_proto::restore_status::FINISH_SQL,
+            azlin_proto::args![status, T - 5, objects, error.map(String::from), id],
+        ));
+    };
+    finish("r_1", "done", Some(7), None);
+    finish("r_2", "failed", None, Some("Error(\"x\")"));
+    let done = body_of(&poll(&svc, "r_1"));
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(done["objects"], 7, "{done}");
+    assert_eq!(
+        done["done_at"],
+        json!(azlin_proto::time::rfc3339(T - 5)),
+        "{done}"
+    );
+    assert!(done["error"].is_null(), "{done}");
+    let failed = body_of(&poll(&svc, "r_2"));
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["error"], "Error(\"x\")", "{failed}");
+}
+
+/// A request a node token deleted, or moved to another bucket, is unknown to the poll (404): never
+/// `done`. A row that is not this drive's is not read at all.
+#[test]
+fn x_delta_node5_1_a_deleted_or_moved_request_is_unknown_to_the_poll() {
+    let (svc, db) = paid_drive();
+    signed_restore(&db, "r_1");
+    signed_restore(&db, "r_2");
+    signed_restore(&db, "r_3");
+    db.exec("delete from restore_requests where id = 'r_1'");
+    db.exec("update restore_requests set bucket = 'd-other', status = 'done' where id = 'r_2'");
+    for id in ["r_1", "r_2", "never_made"] {
+        let r = poll(&svc, id);
+        assert_eq!(r.status, 404, "{id}: {}", body_of(&r));
+        assert_eq!(body_of(&r)["error"], "not_found", "{id}");
+    }
+    assert_eq!(body_of(&poll(&svc, "r_3"))["status"], "queued");
+}
+
 // ---- shares ------------------------------------------------------------------------------------
 
 /// A live share of `d_x` already given.

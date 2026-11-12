@@ -15,6 +15,14 @@
 //! ([`RestoreRan`]); a page proposed again answers with its first answer and applies nothing twice
 //! (K2-4). [`leader_next`] is that decision, one function and a truth table, for every word a
 //! writer may leave in the column, the unknown ones too.
+//!
+//! A node token can also edit a SIGNED column of a queued row (or its `sig`) together with a word.
+//! The leader then finds a row that does not verify and runs nothing for it, and the customer's
+//! poll must not read the word either: the token server re-verifies the row before it answers
+//! ([`ALTERED`], `rowsig::restore_signed`) and the leader says so once per request
+//! (`repair::RestoreMemory`). What the executor reports (status, objects, error, done_at) is
+//! still an unsigned report in a row any node token may write: its cure, the report in a
+//! node-signed row, is RF19's and B30-T-SCHEMA's (X-DELTA-NODE5-1).
 
 /// A status word the leader or the token server writes. Anything else in the column is somebody's
 /// garbage and reads as no word ([`RestoreStatus::parse`]).
@@ -73,6 +81,15 @@ impl RestoreStatus {
         !self.waiting()
     }
 }
+
+/// What the token server's poll of a restore request answers (as the `error` of a `refused`
+/// request, the shape the drive already reads) when the row does not verify under any token-master
+/// generation the server holds: a signed column (id, bucket, prefix, as_of, requested_at) or the
+/// `sig` was edited after the request was queued, or the row was written by someone else. Never
+/// the stored word: a row whose signed columns were edited must not read `done`
+/// (X-DELTA-NODE5-1). Also said when the generation that signed it is no longer held (a row finished
+/// before two rotations): the poll cannot tell the two apart, and asking again is the safe answer.
+pub const ALTERED: &str = "the request was altered: run the restore again";
 
 /// The leader's refusal of a queued request (not signed, or older than the answers' memory): only
 /// a row that still says `queued` takes it, so a refusal never overwrites an end.

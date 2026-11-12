@@ -188,7 +188,9 @@ pub fn link_block_msg(l: &LinkBlock) -> Vec<u8> {
 
 /// A `restore_requests` row (what the leader applies). Its status, done_at, objects and error are
 /// a report any node token can write and no signature covers: the leader decides from its replica
-/// ([`crate::restore_status::leader_next`], REVIEW28 X-AR2-A4).
+/// ([`crate::restore_status::leader_next`], REVIEW28 X-AR2-A4), and the token server's poll
+/// answers the stored report only for a row whose five signed columns still verify
+/// ([`restore_signed`], X-DELTA-NODE5-1).
 pub fn restore_msg(id: &str, bucket: &str, prefix: &str, as_of: i64, requested_at: i64) -> Vec<u8> {
     Msg::new("restore_requests")
         .text(id)
@@ -197,6 +199,30 @@ pub fn restore_msg(id: &str, bucket: &str, prefix: &str, as_of: i64, requested_a
         .int(as_of)
         .int(requested_at)
         .bytes()
+}
+
+/// [`restore_msg`] of a `restore_requests` row as a reader holds it: the one place the five signed
+/// columns are picked out of a row, for the leader's check, the re-signing of a rotation and the
+/// token server's poll and cap. A column that does not read (a node token may store text in an
+/// integer column) reads as its default, so the message differs from the signed one and the row
+/// does not verify.
+pub fn restore_row_msg(r: &Row) -> Vec<u8> {
+    restore_msg(
+        &r.str("id"),
+        &r.str("bucket"),
+        &r.str("prefix"),
+        r.i64("as_of"),
+        r.i64("requested_at"),
+    )
+}
+
+/// Whether a `restore_requests` row carries the signature of one of `masters` over its five signed
+/// columns: the token server asks it of a row it is about to report or to count. A row a node
+/// token edited in a signed column, or in `sig`, or inserted without one, is not signed (the
+/// columns the leader reports in, status, done_at, objects and error, are not covered: editing
+/// those keeps the row signed).
+pub fn restore_signed(masters: &[MasterKey], r: &Row) -> bool {
+    signed_by_any(masters, &restore_row_msg(r), r.opt_str("sig").as_deref())
 }
 
 /// A `tls_certs` row at `version` (RCONTROL17 RC25): the block, the SHA-256 of the chain and of
@@ -1526,16 +1552,14 @@ pub async fn resign_all<H: HttpPost>(
     match db.query(sql, vec![]).await {
         Ok(rows) => {
             for r in rows.iter() {
-                let (id, bucket, prefix) = (r.str("id"), r.str("bucket"), r.str("prefix"));
-                let (as_of, at) = (r.i64("as_of"), r.i64("requested_at"));
-                let msg = restore_msg(&id, &bucket, &prefix, as_of, at);
+                let msg = restore_row_msg(&r);
                 if !take(&msg, r.opt_str("sig")) {
                     out.left += 1;
                     continue;
                 }
                 let sig = master.sign_row(&msg);
                 let update = "update restore_requests set sig = ? where id = ?";
-                stmts.push(Stmt::new(update, args![sig, id]));
+                stmts.push(Stmt::new(update, args![sig, r.str("id")]));
                 out.restores += 1;
             }
         }
@@ -2483,6 +2507,111 @@ mod tests {
     use crate::master::{evaluate, GenerationRow, MasterKey, Pin, DEFAULT_OVERLAP_SECS};
 
     const T0: i64 = 1_791_255_600;
+
+    /// X-DELTA-NODE5-1: a `restore_requests` row verifies while its five signed columns and its
+    /// signature are what the token server wrote, and only then. The report columns the leader
+    /// writes (status, done_at, objects, error) are not covered, so editing them keeps the row
+    /// signed - which is why the poll shows them only for a row that still verifies and why the
+    /// leader decides what ran from its own replica. One derivation reads the five columns of a
+    /// row for the leader, the rotation and the token server.
+    #[test]
+    fn x_delta_node5_1_a_restore_row_verifies_over_its_five_columns_and_nothing_else() {
+        use crate::hrana::{Row, Stmt, Value};
+        let master = MasterKey::new(0, [7; 32]);
+        let other = MasterKey::new(1, [8; 32]);
+        let cols: Vec<String> = [
+            "id",
+            "bucket",
+            "prefix",
+            "as_of",
+            "requested_at",
+            "status",
+            "done_at",
+            "objects",
+            "error",
+            "sig",
+        ]
+        .map(String::from)
+        .to_vec();
+        let queued: Stmt = restore_insert(&master, "r_1", "d-x", "docs/", 100, 200);
+        let sig = queued.args.last().cloned().expect("the signature");
+        let row_of = |edit: &dyn Fn(&mut Vec<Value>)| {
+            let mut values = vec![
+                Value::Text("r_1".into()),
+                Value::Text("d-x".into()),
+                Value::Text("docs/".into()),
+                Value::Integer(100),
+                Value::Integer(200),
+                Value::Text("queued".into()),
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                sig.clone(),
+            ];
+            edit(&mut values);
+            values
+        };
+        let verifies = |masters: &[MasterKey], values: &[Value]| {
+            restore_signed(
+                masters,
+                &Row {
+                    cols: &cols,
+                    values,
+                },
+            )
+        };
+        // the one derivation of the message from a row is the signed message
+        let whole = row_of(&|_| {});
+        assert_eq!(
+            restore_row_msg(&Row {
+                cols: &cols,
+                values: &whole
+            }),
+            restore_msg("r_1", "d-x", "docs/", 100, 200),
+            "the five columns, as the server signed them"
+        );
+        let held = [master.clone()];
+        assert!(
+            verifies(&held, &row_of(&|_| {})),
+            "the row as the server wrote it"
+        );
+        // a generation the server holds beside the one that signed: still signed
+        assert!(verifies(&[other.clone(), master.clone()], &row_of(&|_| {})));
+        // not signed under another generation only
+        assert!(!verifies(&[other], &row_of(&|_| {})));
+        // the report columns are a node's to write and no signature covers them
+        for (col, value) in [
+            (5, Value::Text("done".into())),
+            (6, Value::Integer(250)),
+            (7, Value::Integer(9)),
+            (8, Value::Text("boom".into())),
+        ] {
+            assert!(
+                verifies(&held, &row_of(&|v| v[col] = value.clone())),
+                "an edit of column {col} keeps the row signed"
+            );
+        }
+        // every signed column, and the signature, breaks it
+        for (col, value) in [
+            (0, Value::Text("r_2".into())),
+            (1, Value::Text("d-y".into())),
+            (2, Value::Text("other/".into())),
+            (3, Value::Integer(101)),
+            (4, Value::Integer(201)),
+            (9, Value::Text("AAAA".into())),
+            (9, Value::Null),
+        ] {
+            assert!(
+                !verifies(&held, &row_of(&|v| v[col] = value.clone())),
+                "an edit of column {col} to {value:?} must not verify"
+            );
+        }
+        // a number stored as text in an integer column reads as no number: not the signed one
+        assert!(!verifies(
+            &held,
+            &row_of(&|v| v[3] = Value::Text("one hundred".into()))
+        ));
+    }
 
     /// DURABLE27 round 2: a node's memory of signed rows in two copies (a state home it left and
     /// the newer one) merges without dropping either copy's revocations, revoked keys or link
