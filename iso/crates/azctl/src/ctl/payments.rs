@@ -8,8 +8,8 @@ use azlin_proto::hrana::{HranaError, Row, Stmt};
 use azlin_proto::outcome::{Outcome, Undoable};
 use azlin_tax::money::{totals, Money};
 use azlin_token::payments::{
-    answered_sql, restore_approval, restore_ref, Approval, Restored, ACCEPTED, REVERSALS,
-    STOP_MANDATE,
+    answered_sql, restore_approval, restore_ref, stopping_sql, Approval, Restored, ACCEPTED,
+    REVERSALS, STOP_MANDATE,
 };
 use azlin_token::providers::{Checkout, Http, Provider, Providers};
 use azul_pay_methods::currency::{decimal_text, parse_decimal, CurrencyConverter};
@@ -426,10 +426,15 @@ async fn mandate_of(ctl: &Ctl, reference: &str) -> anyhow::Result<MandateRow> {
         args![reference],
     )
     .await?;
+    // the stops that STAND: one on a reversal a correction answered went with it, as the token
+    // server's refusals read it (`stopping_sql`, MONEY5-7)
     let stops = count(
         ctl,
-        "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.action = ?",
-        args![reference, STOP_MANDATE],
+        &format!(
+            "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and {}",
+            stopping_sql("pe")
+        ),
+        args![reference],
     )
     .await?;
     Ok(MandateRow {
@@ -630,8 +635,9 @@ pub async fn stop_mandate(ctl: &Ctl, id: i64, yes: bool, dry_run: bool) -> anyho
 /// failed refund or a won dispute uses too): the books' correction (a `paid` event of the same
 /// amount naming the reversal, booked by the next tax run as a sale after the reversal's entry),
 /// the reversal marked handled, and the checkout approved again once no other reversal of it
-/// stands. A stopped mandate stays stopped. The command row is a `money` one: live asks and writes
-/// its audit row first.
+/// stands. The stop a restored reversal carries goes with it - the mandate runs again unless a stop
+/// that stands sits on another reversal, which the plan says (MONEY5-7). The command row is a `money`
+/// one: live asks and writes its audit row first.
 pub async fn restore(
     ctl: &Ctl,
     id: i64,
@@ -689,7 +695,7 @@ pub async fn restore(
     }
     match &approval {
         Some(Approval::Yes) => a.steps.push(format!(
-            "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again. An app that already got NotPaid for it looks again within a week (a grant that ended by NotPaid is asked once a week for 90 days after its end, and a Signed answer revives it); an app whose grant ended longer than 90 days ago does not ask again",
+            "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again. An app that already got NotPaid for it looks again within a week (a grant that ended by NotPaid is asked once a week for 90 days after its end, and a Signed answer revives it); an app whose grant ended longer than 90 days ago does not ask again. An app that has not claimed the drive yet keeps asking once a day, from the day it first saw the payment taken back, until the hand-over's life has passed: 30 days, cash and claim-code pickups 120",
             e.checkout_id
         )),
         Some(Approval::NeverApproved) => a.warnings.push(format!(
@@ -729,11 +735,37 @@ pub async fn restore(
             e.checkout_id
         )),
     }
+    // a stop goes with the reversal it sits on (MONEY5-7): the mandate runs again unless a stop that
+    // stands sits on another reversal - the token server's own reading (`stopping_sql`)
     if let Some(m) = doc.mandate.as_ref().filter(|m| m.stopped) {
-        a.warnings.push(format!(
-            "mandate {} stays stopped: restore does not undo a stop (`payments stop-mandate` is its own record)",
-            m.reference
-        ));
+        let others = ctl
+            .client
+            .query(
+                &format!(
+                    "select pe.id from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.id != ? and {} order by pe.id",
+                    stopping_sql("pe")
+                ),
+                args![m.reference.clone(), id],
+            )
+            .await?;
+        let carriers: Vec<String> = others.iter().map(|r| format!("#{}", r.i64("id"))).collect();
+        if carriers.is_empty() {
+            a.steps.push(format!(
+                "mandate {} runs again: its stop sat on this reversal, which did not stand - the token server issues period tokens for it and approves its payments again. An app that already got `mandate_stopped` for a checkout of it has ended that grant (a stopped mandate is a final refusal for the client: it does not ask again)",
+                m.reference
+            ));
+        } else {
+            let (these, verb) = if carriers.len() == 1 {
+                ("that reversal", "stands")
+            } else {
+                ("those reversals", "stand")
+            };
+            a.warnings.push(format!(
+                "mandate {} stays stopped: its stop sits on {}, which {verb}; a stop goes with the reversal it sits on (restore {these} too if it did not stand either)",
+                m.reference,
+                carriers.join(", ")
+            ));
+        }
     }
     a.details = json!({
         "id": id,

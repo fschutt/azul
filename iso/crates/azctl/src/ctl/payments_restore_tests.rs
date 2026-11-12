@@ -356,6 +356,122 @@ fn x_delta_money3_4_a_mandate_counts_only_the_reversals_that_stand() {
     });
 }
 
+/// MONEY5-7 (the old code: azctl read a mandate as stopped by the bare action word, and the plan of a
+/// restore said "mandate stays stopped: restore does not undo a stop" for every restore): a mandate's
+/// stop sits on a reversal and goes with it when a correction answers that reversal. The stop of the
+/// repeat (event 3) is lifted by restoring event 3 - the plan says the mandate runs again, `payments
+/// show`'s mandate reads not stopped - and not by restoring event 2, a reversal it does not sit on:
+/// that plan names the event the stop sits on and the mandate stays stopped.
+#[test]
+fn x_delta_money5_7_a_restore_lifts_the_stop_of_its_own_reversal_and_the_plan_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
+        seed_card(
+            &ctl,
+            "ck_m",
+            "approved",
+            Some(DAY),
+            &[
+                (1, "paid", 5999),
+                (2, "chargeback", 5999),
+                (3, "refund", 599),
+            ],
+        )
+        .await;
+        ctl.client
+            .execute(
+                "update checkouts set mandate_ref = 'md_1' where id = 'ck_m'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        // the repeat: the webhook stopped the mandate on the second reversal
+        ctl.client
+            .execute(
+                "update payment_events set action = ? where id = 3",
+                args![STOP_MANDATE],
+            )
+            .await
+            .unwrap();
+        assert!(
+            mandate_of(&ctl, "md_1").await.unwrap().stopped,
+            "setup: the mandate is stopped"
+        );
+        // restoring the first reversal: the stop sits on #3, which stands
+        let plan = restore(&ctl, 2, None, true, true).await.unwrap();
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("stays stopped") && w.contains("#3")),
+            "{:?}",
+            plan.warnings
+        );
+        restore(&ctl, 2, None, true, false).await.unwrap();
+        assert!(
+            mandate_of(&ctl, "md_1").await.unwrap().stopped,
+            "the stop sits on #3, which was not restored"
+        );
+        // restoring the reversal the stop sits on: the plan says it runs again, and it does
+        let plan = restore(&ctl, 3, None, true, true).await.unwrap();
+        assert!(
+            plan.steps.iter().any(|s| s.contains("runs again")),
+            "{:?}",
+            plan.steps
+        );
+        assert!(
+            !plan.warnings.iter().any(|w| w.contains("stays stopped")),
+            "{:?}",
+            plan.warnings
+        );
+        restore(&ctl, 3, None, true, false).await.unwrap();
+        let m = mandate_of(&ctl, "md_1").await.unwrap();
+        assert!(
+            !m.stopped,
+            "the reversal did not stand and its stop went with it: {m:?}"
+        );
+        // the word stays on the restored reversal as the record of what it was: the bare reading of
+        // it - what `mandate_of` counted before - would still say stopped (the negative control)
+        let bare = count(
+            &ctl,
+            "select count(*) as n from payment_events where action = ?",
+            args![STOP_MANDATE],
+        )
+        .await
+        .unwrap();
+        assert_eq!(bare, 1, "the stop word is kept on the row");
+        // and the operator can stop it again: the sale event is free to carry the stop
+        let stop = stop_mandate(&ctl, 3, true, true).await.unwrap();
+        assert!(stop.dry_run, "{stop:?}");
+    });
+}
+
+/// MONEY5-1, the operator's half: the plan of a restore that approves a checkout again says how long an
+/// app keeps asking for it - the one that already got NotPaid (once a week for 90 days) and the one that
+/// has not claimed the drive yet (once a day, from the day it first saw the payment taken back, until
+/// the hand-over's life has passed: 30 days, cash and claim-code pickups 120) - the client's own pacing,
+/// pinned in the words the operator reads.
+#[test]
+fn x_delta_money5_1_the_restore_plan_says_how_long_an_app_keeps_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seed_wrongly_reversed(&ctl, "sepa_return").await;
+        let plan = restore(&ctl, 2, None, true, true).await.unwrap();
+        let step = plan
+            .steps
+            .iter()
+            .find(|s| s.contains("approved again"))
+            .expect("the approval's step");
+        for words in [
+            "once a week for 90 days",
+            "has not claimed the drive yet keeps asking once a day, from the day it first saw the payment taken back, until the hand-over's life has passed: 30 days, cash and claim-code pickups 120",
+        ] {
+            assert!(step.contains(words), "{step}");
+        }
+    });
+}
+
 /// MONEY3-6, through the command: `payments restore` dates the correction by the control database's
 /// clock (`Dated::Database`), read in the transaction - the operator's computer is not the books'
 /// clock. (The test's two clocks agree, so this asserts the wiring; the token server's own test
