@@ -244,6 +244,118 @@ fn x_delta_money3_4_the_restore_plan_says_what_the_server_will_do() {
     });
 }
 
+/// MONEY3-9: `payments list --kind declined` names why each `declined` event is there - a short
+/// payment, a debit whose failure could not be read back (the tick's event points here), an attempt the
+/// provider declined. The old text line carried the state and never the reason, so the list the event
+/// pointed to could not tell them apart.
+#[test]
+fn x_delta_money3_9_the_declined_list_names_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        seed_card(&ctl, "ck_d", "approved", Some(DAY), &[(1, "paid", 5999)]).await;
+        // the sale is recent: the list reads the last days only
+        ctl.client
+            .execute(
+                "update payment_events set at = ? where id = 1",
+                args![azlin_proto::time::day_start(now())],
+            )
+            .await
+            .unwrap();
+        let unread = format!(
+            "{}authentication required (authentication_required)",
+            azlin_token::providers::routes::UNREAD_DEBIT_FAILURE
+        );
+        for (id, reason) in [
+            (2i64, unread.as_str()),
+            (
+                3,
+                "the provider charged 599, the checkout asks 5999 (minor units of EUR)",
+            ),
+        ] {
+            ctl.client
+                .execute(
+                    "insert into payment_events(id, at, checkout_id, kind, amount_cents, reason) values(?, ?, 'ck_d', 'declined', 0, ?)",
+                    args![id, azlin_proto::time::day_start(now()), reason],
+                )
+                .await
+                .unwrap();
+        }
+        let doc = list_doc(
+            &ctl,
+            false,
+            Some("declined"),
+            azlin_proto::units::Days::new(30),
+        )
+        .await
+        .unwrap();
+        assert_eq!(doc.events.len(), 2, "{doc:?}");
+        let text = list_text(&doc);
+        assert!(
+            text.contains("could not be read back from the provider"),
+            "the unread debit failure is not named: {text}"
+        );
+        assert!(
+            text.contains("the provider charged 599"),
+            "the short payment is not named: {text}"
+        );
+        // a payment event of another kind carries no reason on its line
+        let all = list_doc(&ctl, true, None, azlin_proto::units::Days::new(30))
+            .await
+            .unwrap();
+        let line = list_text(&all)
+            .lines()
+            .find(|l| l.contains(" paid "))
+            .map(str::to_string)
+            .expect("the paid event");
+        assert!(!line.contains(" - "), "{line}");
+    });
+}
+
+/// MONEY3-4 (a fifth reader): azctl's count of a mandate's reversals - the number `payments
+/// stop-mandate` warns by - counted a reversal a correction answered, which the token server's own count
+/// of earlier reversals (the repeat that stops a mandate) leaves out.
+#[test]
+fn x_delta_money3_4_a_mandate_counts_only_the_reversals_that_stand() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        seed_card(
+            &ctl,
+            "ck_m",
+            "approved",
+            Some(DAY),
+            &[
+                (1, "paid", 5999),
+                (2, "chargeback", 5999),
+                (3, "refund", 599),
+            ],
+        )
+        .await;
+        ctl.client
+            .execute(
+                "update checkouts set mandate_ref = 'md_1' where id = 'ck_m'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(mandate_of(&ctl, "md_1").await.unwrap().reversals, 2);
+        // the chargeback did not stand: its correction is booked
+        ctl.client
+            .execute(
+                "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values(?, 'ck_m', 'paid', 5999, ?, ?)",
+                args![DAY, restore_ref(2), azlin_token::payments::RESTORED_RETURN],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            mandate_of(&ctl, "md_1").await.unwrap().reversals,
+            1,
+            "a restored chargeback counted as a reversal of the mandate"
+        );
+    });
+}
+
 /// MONEY2-7 (the old code: `payments settle` checked a typed amount against the reference rate and
 /// `import-settlement` wrote every row's euros unchecked): a report whose `amount_gross` is far from
 /// what the event was charged is refused row by row - listed with its reason, never written - and

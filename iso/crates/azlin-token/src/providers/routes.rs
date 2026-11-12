@@ -1434,6 +1434,7 @@ pub(crate) async fn apply<H: HttpPost>(
                     None,
                     now,
                     note,
+                    "",
                 )
                 .await?;
                 return Ok("open");
@@ -1459,7 +1460,7 @@ pub(crate) async fn apply<H: HttpPost>(
             // then the payer paid with another in the same session; a debit that was submitted
             // again - is no return: it reversed the paying customer's checkout for good, and the
             // months not yet issued were refused. What it is, is the attempt's record.
-            if let Some(why) = failure_keeps_money(
+            if let Some(keeps) = failure_keeps_money(
                 svc,
                 p,
                 &c,
@@ -1468,9 +1469,14 @@ pub(crate) async fn apply<H: HttpPost>(
             )
             .await?
             {
+                let why = keeps.why();
                 log_err(&format!(
                     "{provider}: a failed payment of an approved checkout reverses nothing: {why}"
                 ));
+                // a debit whose failure could not be read back is kept the same way - nothing is
+                // booked, the books never carry a return nobody saw - but it is SAID (MONEY3-9): the
+                // row names it for `payments list --kind declined`, and the tick's events count them
+                let unread = matches!(keeps, Keeps::Unread(_));
                 keep_decline(
                     svc,
                     &c,
@@ -1480,8 +1486,12 @@ pub(crate) async fn apply<H: HttpPost>(
                     None,
                     now,
                     note,
+                    if unread { UNREAD_DEBIT_FAILURE } else { "" },
                 )
                 .await?;
+                if unread {
+                    say_unread_debits(svc, provider, why, now).await;
+                }
                 return Ok("failure kept");
             }
             reverse(
@@ -1513,6 +1523,7 @@ pub(crate) async fn apply<H: HttpPost>(
                 Some(closed),
                 now,
                 note,
+                "",
             )
             .await?;
             Ok("declined")
@@ -1607,7 +1618,8 @@ pub(crate) fn short_payment(c: &Stored, o: &Outcome, debit: bool) -> Option<Stri
 /// provider's code and sentence (the poll and AzCtl say it) and a `declined` payment event, once
 /// per attempt (`attempt`: the provider's event about it; Stripe keeps one PaymentIntent across a
 /// session's retries, so the payment's id would hide the second attempt); `then` changes the
-/// checkout in the same transaction (closing it).
+/// checkout in the same transaction (closing it). `prefix` starts the payment event's reason (the
+/// checkout's own decline words, which the poll says, stay the provider's).
 async fn keep_decline<H: HttpPost>(
     svc: &Service<H>,
     c: &Stored,
@@ -1617,14 +1629,15 @@ async fn keep_decline<H: HttpPost>(
     then: Option<Stmt>,
     now: i64,
     note: &Stmt,
+    prefix: &str,
 ) -> Result<(), Response> {
     if recorded(svc, DECLINE_SEEN, args![c.id.clone(), attempt]).await? {
         return Ok(());
     }
     let word = super::Decline::of(code).name();
     let said = match text {
-        Some(t) => format!("{word} ({code}): {t}"),
-        None => format!("{word} ({code})"),
+        Some(t) => format!("{prefix}{word} ({code}): {t}"),
+        None => format!("{prefix}{word} ({code})"),
     };
     let day = azlin_proto::time::day_start(now);
     let mut stmts = vec![
@@ -1651,6 +1664,72 @@ fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
     method.is_some_and(|m| m.family == azul_pay_methods::Family::BankDebit)
 }
 
+/// Why a failure event of an approved checkout does not take its money back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keeps {
+    /// Only a direct debit comes back by a failure event.
+    NotADebit,
+    /// The provider's own read of the payment says it did not fail: the event is an earlier
+    /// attempt's.
+    ReadsAsPaid,
+    /// A debit's failure that could not be read back: no payment named, no provider to ask, or a
+    /// read that fails for good (a restricted key without the read, a payment the provider does not
+    /// know). Nothing is booked - fail closed, as before - and it is said (MONEY3-9).
+    Unread(&'static str),
+}
+
+impl Keeps {
+    /// The words for the log and the operator.
+    fn why(&self) -> &'static str {
+        match self {
+            Keeps::NotADebit => "only a debit comes back by a failure event",
+            Keeps::ReadsAsPaid => "the provider's own read of the payment says it did not fail: the event is an earlier attempt's",
+            Keeps::Unread(why) => why,
+        }
+    }
+}
+
+/// How the reason of a `declined` event starts when the failed debit could not be read back
+/// ([`Keeps::Unread`]): the one literal [`say_unread_debits`] counts them by and `azctl payments list
+/// --kind declined` shows them under (MONEY3-9).
+pub const UNREAD_DEBIT_FAILURE: &str = "a failed debit could not be read back from the provider: ";
+
+/// Says that failed debits could not be read back, with how many there are (the last
+/// [`UNREAD_DEBITS_DAYS`] days), as an event of the tick for the watcher: no return was booked for any
+/// of them, so each payer keeps the drive and the months not yet issued, and the Worker keeps no log.
+/// A failed write is logged; the decision itself is not changed.
+async fn say_unread_debits<H: HttpPost>(svc: &Service<H>, provider: &str, why: &str, now: i64) {
+    let since = azlin_proto::time::day_start(now) - UNREAD_DEBITS_DAYS.secs().to_i64();
+    let sql = "select count(*) as n from payment_events where kind = 'declined' and substr(reason, 1, ?) = ? and at >= ?";
+    let n = match svc
+        .db
+        .query(
+            sql,
+            args![
+                UNREAD_DEBIT_FAILURE.chars().count() as i64,
+                UNREAD_DEBIT_FAILURE,
+                since
+            ],
+        )
+        .await
+    {
+        Ok(rows) => rows.first().map(|r| r.i64("n")),
+        Err(e) => {
+            log_err(&format!("unread debit failures not counted: {e}"));
+            None
+        }
+    };
+    let count = n.map_or_else(|| "some".to_string(), |n| n.to_string());
+    let what = format!(
+        "{count} failed debit(s) could not be read back from {provider} ({why}): no return was booked, so each payer keeps the drive and the months not yet issued - `azctl payments list --all --kind declined` names them; the restricted key's read of payments (PRICES.md 13.4) is the usual cause"
+    );
+    svc.record(&[crate::Problem::new(crate::EVENT_TICK, what)], now)
+        .await;
+}
+
+/// How far back [`say_unread_debits`] counts the failed debits it could not read back.
+const UNREAD_DEBITS_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
+
 /// Why a failure event of the APPROVED checkout `c` does not take its money back (MONEY2-1), or
 /// `None` when it does: only a direct debit comes back by a bank's return, and only while the
 /// provider's own read of the failed payment (`payment`, the event's key; its answer is the event,
@@ -1659,21 +1738,21 @@ fn pays_by_debit<H: HttpPost>(svc: &Service<H>, c: &Stored) -> bool {
 /// PaymentIntent for a session's retries); a debit read as succeeded or processing is the same
 /// attempt's repeat. A read that may work later fails the event (the provider sends it again); one
 /// that never will, and an event that names no payment, keep the money as it is - the books never
-/// carry a return nobody saw - and the record says so for the operator.
+/// carry a return nobody saw - and the record says so for the operator ([`Keeps::Unread`]).
 async fn failure_keeps_money<H: HttpPost>(
     svc: &Service<H>,
     p: &Provider,
     c: &Stored,
     payment: Option<&str>,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-) -> Result<Option<&'static str>, Response> {
+) -> Result<Option<Keeps>, Response> {
     if !pays_by_debit(svc, c) {
-        return Ok(Some("only a debit comes back by a failure event"));
+        return Ok(Some(Keeps::NotADebit));
     }
     let (Some(payment), Some(http)) = (payment, svc.provider_http.as_deref()) else {
-        return Ok(Some(
+        return Ok(Some(Keeps::Unread(
             "the failed payment cannot be read back from the provider",
-        ));
+        )));
     };
     match p.adapter.fetch(http, &p.keys, payment, now.get()).await {
         Ok(read) => {
@@ -1684,8 +1763,7 @@ async fn failure_keeps_money<H: HttpPost>(
                     ..
                 })
             );
-            Ok(on_its_way
-                .then_some("the provider's own read of the payment says it did not fail: the event is an earlier attempt's"))
+            Ok(on_its_way.then_some(Keeps::ReadsAsPaid))
         }
         Err(e) if e.retryable() => Err(unavailable(p, "a failed payment was not read back", &e)),
         Err(e) => {
@@ -1693,9 +1771,9 @@ async fn failure_keeps_money<H: HttpPost>(
                 "{}: a failed payment was not read back: {e}",
                 p.keys.id
             ));
-            Ok(Some(
+            Ok(Some(Keeps::Unread(
                 "the failed payment could not be read back from the provider",
-            ))
+            )))
         }
     }
 }

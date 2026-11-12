@@ -415,9 +415,14 @@ async fn mandate_of(ctl: &Ctl, reference: &str) -> anyhow::Result<MandateRow> {
         args![reference],
     )
     .await?;
+    // the reversals that STAND: one a correction answers did not happen, and the token server's own
+    // count of earlier reversals (the repeat that stops a mandate) leaves it out too (MONEY3-4)
     let reversals = count(
         ctl,
-        "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and pe.kind in ('sepa_return', 'chargeback', 'refund')",
+        &format!(
+            "select count(*) as n from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and {}",
+            azlin_token::payments::standing_sql("pe")
+        ),
         args![reference],
     )
     .await?;
@@ -998,7 +1003,7 @@ pub fn list_text(doc: &ListDoc) -> String {
             e.action.clone().unwrap_or_else(|| "-".into())
         };
         out.push_str(&format!(
-            "#{:<5} {} {:<11} {:>10} {:<6} {:<5} checkout {} mandate {}: {state}\n",
+            "#{:<5} {} {:<11} {:>10} {:<6} {:<5} checkout {} mandate {}: {state}{}\n",
             e.id,
             when(e.at),
             e.kind,
@@ -1007,9 +1012,33 @@ pub fn list_text(doc: &ListDoc) -> String {
             e.vat_country.clone().unwrap_or_else(|| "-".into()),
             e.checkout_id,
             e.mandate_ref.clone().unwrap_or_else(|| "-".into()),
+            declined_why(e),
         ));
     }
     out
+}
+
+/// What a `declined` event says of itself after its state: its reason, cut (a short payment, a debit
+/// whose failure could not be read back, an attempt the provider declined) - the words the tick's
+/// events point the operator to `payments list --kind declined` for (MONEY3-9). Nothing for any other
+/// event.
+fn declined_why(e: &EventRow) -> String {
+    const SHOWN: usize = 160;
+    match (
+        e.kind.as_str(),
+        e.reason.as_deref().filter(|r| !r.is_empty()),
+    ) {
+        ("declined", Some(reason)) => {
+            let cut: String = reason.chars().take(SHOWN).collect();
+            let more = if reason.chars().count() > SHOWN {
+                "..."
+            } else {
+                ""
+            };
+            format!(" - {cut}{more}")
+        }
+        _ => String::new(),
+    }
 }
 
 pub fn show_text(doc: &ShowDoc) -> String {

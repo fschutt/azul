@@ -6687,3 +6687,88 @@ fn x_delta_money3_8_a_short_payment_whose_page_was_not_written_is_paged_by_the_n
     ready(svc.tick(T0 + 1800, &crate::SchedulerToken::scheduler()));
     assert_eq!(paged(), 1, "paged again");
 }
+
+// ---- MONEY3-9: a failed debit nobody could read back is said ----------------------------------------------
+
+/// MONEY3-9 (the old code: a failure of an approved SEPA checkout whose PaymentIntent the provider's read
+/// could not answer for good - the restricted key lost the read, or the provider answered 403/404 -
+/// took the keep arm: a `declined` row and a log line nobody keeps, no page, no return, the payer whose
+/// bank returned the debit kept the drive and the months): the keep stays - the books never carry a
+/// return nobody saw - but each such failure is a tick event naming how many there are, and its
+/// `declined` row names it for `azctl payments list --kind declined`. The control: a read that answers
+/// "succeeded" is an earlier attempt's repeat, kept without a word. Entered through the webhook route.
+#[test]
+fn x_delta_money3_9_a_failed_debit_that_cannot_be_read_back_is_kept_and_said() {
+    let said = |db: &crate::sqlite_db::Sqlite| {
+        db.count("from node_events where node_id = 0 and level = 'error' and kind = 'token_tick' and message like '%could not be read back%'")
+    };
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "sepa_debit", "approved", false);
+    let svc = sqlite_server_on(&db, vec![("payment_intents/pi_w1", 403, json!({}))]);
+    let r = ready(svc.handle(
+        stripe_event("evt_f1", "payment_intent.payment_failed", pi_failed()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "unchanged: fail closed"
+    );
+    assert_eq!(reversals_of(&db), Vec::<Option<String>>::new());
+    assert_eq!(
+        said(&db),
+        1,
+        "a failed debit nobody could read was only logged"
+    );
+    assert_eq!(
+        db.column("select message from node_events where node_id = 0 and kind = 'token_tick'")[0]
+            .as_deref()
+            .map(|m| m.contains("1 failed debit(s)")),
+        Some(true),
+        "the count is named"
+    );
+    assert_eq!(
+        db.count(&format!(
+            "from payment_events where kind = 'declined' and reason like '{}%'",
+            crate::providers::routes::UNREAD_DEBIT_FAILURE
+        )),
+        1,
+        "the row that names it"
+    );
+    // a second failure of the same payment under another event: counted, said again with the count
+    let r = ready(svc.handle(
+        stripe_event("evt_f2", "payment_intent.payment_failed", pi_failed()),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(said(&db), 2);
+    assert_eq!(
+        db.column("select message from node_events where node_id = 0 and kind = 'token_tick' order by id desc limit 1")
+            [0]
+        .as_deref()
+        .map(|m| m.contains("2 failed debit(s)")),
+        Some(true)
+    );
+    // the control: the read answers "succeeded", the failure is an earlier attempt's: kept, not said
+    let db = crate::sqlite_db::Sqlite::new();
+    checkout_at(&db, "stripe", "sepa_debit", "approved", false);
+    let svc = sqlite_server_on(&db, pi_state("succeeded"));
+    ready(svc.handle(
+        stripe_event("evt_f1", "payment_intent.payment_failed", pi_failed()),
+        T0,
+    ));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    assert_eq!(
+        said(&db),
+        0,
+        "a failure the provider says did not happen is no page"
+    );
+    // a card's failure after the approval is no debit's: kept, not said either
+    let (svc, db) = approved_card();
+    ready(svc.handle(
+        stripe_event("evt_cf", "payment_intent.payment_failed", pi_failed()),
+        T0 + 60,
+    ));
+    assert_eq!(said(&db), 0);
+}
