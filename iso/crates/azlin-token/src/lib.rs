@@ -1125,10 +1125,11 @@ impl<H: HttpPost> Service<H> {
             .await;
     }
 
-    /// [`Service::record`], then `noted`: the statements that note the states the problems page as
-    /// paged ([`payments::Page::noted`]), run only when the events are written. A page whose write
-    /// failed leaves its rows unnoted and the next tick pages it again; a note that failed after
-    /// the page was written pages once more, never none (MONEY3-8). Whether the events are written.
+    /// [`Service::record`], with `noted`: the statements that note the states the problems page as
+    /// paged ([`payments::Page::noted`]). The events and the notes go in ONE transaction: a page whose
+    /// write failed leaves its rows unnoted and the next tick pages it again, and a note never goes
+    /// in without its page (MONEY3-8). Without notes the events are independent statements, as
+    /// before. Whether the events are written.
     pub async fn record_noted(
         &self,
         problems: &[Problem],
@@ -1138,7 +1139,7 @@ impl<H: HttpPost> Service<H> {
         if problems.is_empty() {
             return true;
         }
-        let stmts: Vec<azlin_proto::hrana::Stmt> = problems
+        let mut stmts: Vec<azlin_proto::hrana::Stmt> = problems
             .iter()
             .map(|p| {
                 log_err(&p.message);
@@ -1146,20 +1147,18 @@ impl<H: HttpPost> Service<H> {
                 azlin_proto::stmts::node_event(0, now.get(), "error", p.kind, &message, 1)
             })
             .collect();
-        if let Err(e) = self.db.execute_many(&stmts).await {
+        let written = if noted.is_empty() {
+            self.db.execute_many(&stmts).await.map(|_| ())
+        } else {
+            stmts.extend(noted.iter().cloned());
+            self.db.transaction(&stmts).await.map(|_| ())
+        };
+        if let Err(e) = written {
             log_err(&format!(
                 "events: {} problem(s) not recorded: {e}",
                 problems.len()
             ));
             return false;
-        }
-        if !noted.is_empty() {
-            if let Err(e) = self.db.execute_many(noted).await {
-                log_err(&format!(
-                    "events: {} page(s) written but not noted (they are paged again): {e}",
-                    noted.len()
-                ));
-            }
         }
         true
     }
