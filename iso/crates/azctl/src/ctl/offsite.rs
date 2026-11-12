@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use azlin_proto::admin_doc::{OffsiteAudit, OffsiteStatus, RestoreReport, RestoreState};
 use azlin_proto::node_toml::OffsiteToml;
+use azlin_proto::units::{OperatorClock, UnixSecs};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -538,7 +539,9 @@ pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Resul
         "offsite restore",
         &restore_lease_target(node),
         false,
-        |admitted| async move { restore_announced_under(ops, node, now, admitted.held()?).await },
+        |admitted| async move {
+            restore_announced_under(ops, node, UnixSecs::new(now), admitted.held()?).await
+        },
     )
     .await
 }
@@ -548,7 +551,7 @@ pub async fn restore_announced(ops: &Ops, node: &str, now: i64) -> anyhow::Resul
 pub async fn restore_announced_under(
     ops: &Ops,
     node: &str,
-    now: i64,
+    now: UnixSecs<OperatorClock>,
     op: &Operation,
 ) -> anyhow::Result<Restored> {
     let restore = restore_under(ops, node, true, op).await?;
@@ -557,7 +560,13 @@ pub async fn restore_announced_under(
         _ => Vec::new(),
     };
     let buckets = buckets_to_announce(&restore, &block);
-    let announced = announce(&ops.ctl, &buckets, azlin_proto::announce::KIND_OFFSITE, now).await?;
+    let announced = announce(
+        &ops.ctl,
+        &buckets,
+        azlin_proto::announce::KIND_OFFSITE,
+        now.get(),
+    )
+    .await?;
     Ok(Restored { restore, announced })
 }
 

@@ -7021,7 +7021,7 @@ async fn run(
                         let r = offsite::restore_announced_under(
                             &ops,
                             &node,
-                            azinit::util::now(),
+                            azlin_proto::units::UnixSecs::new(azinit::util::now()),
                             admitted.held()?,
                         )
                         .await?;
