@@ -302,13 +302,30 @@ const ALLOWS: &[Allow] = &[
 /// `prices.rs:1422`), so each one is counted where it stands, with its tables.
 const DYNAMIC: &str = "a write to a table named at run time";
 
+/// Whether the string literal that `from` starts in (to the next `"`, as [`upserts`] reads one) is
+/// a statement that writes rows: ` values(` or ` select ` after the table. The verb itself may be
+/// a variable there - `format!("{verb} into {}({}) values({marks})", ..)` is the disaster
+/// restore's write of every table, `insert or ignore` for the audit trail and `insert or replace`
+/// for the rest - so no `insert ` stands before `into`; a literal that only says `into {}` in
+/// prose (`boot {planned} into {}'s rescue system`) carries neither (X-DELTA-TESTFIX-1).
+fn carries_rows(from: &str) -> bool {
+    let end = from.find('"').unwrap_or(from.len());
+    let literal = &from[..end];
+    literal.contains(" values(") || literal.contains(" select ")
+}
+
 /// The lines of `text` with a [`DYNAMIC`] write, as [`normalized`] reads it: `into {` after
-/// `insert` or `replace`, and `update {..} set`.
+/// `insert` or `replace`, `into {` in a literal that also holds ` values(` or ` select ` (the
+/// verb is a variable: [`carries_rows`]), and `update {..} set`.
 fn dynamic_writes(text: &str) -> Vec<usize> {
     let (read, lines) = normalized(text);
     let mut at: Vec<usize> = read
         .match_indices("into {")
-        .filter(|(i, _)| read[..*i].ends_with("insert ") || read[..*i].ends_with("replace "))
+        .filter(|(i, _)| {
+            read[..*i].ends_with("insert ")
+                || read[..*i].ends_with("replace ")
+                || carries_rows(&read[*i..])
+        })
         .map(|(i, _)| lines[i])
         .chain(
             read.match_indices("update {")
@@ -331,6 +348,11 @@ fn dynamic_needle() -> Needle {
         "    let sql = format!(\"INSERT INTO {t} (a) VALUES (?)\");",
         "    let sql = format!(\"insert or replace into {}(a) values(?)\", t);",
         "    let sql = format!(\"update {table} set a = 1\");",
+        // the verb is a variable (X-DELTA-TESTFIX-1: the disaster restore's `{verb} into {}`)
+        "    let sql = format!(\"{verb} into {}(a) values(?)\", t);",
+        "    let sql = format!(\"{verb} INTO {} (a) VALUES (?)\", t);",
+        "    let sql = format!(\"{verb} into {} select * from {}\", t, from);",
+        "    let sql = format!(\"{verb} into {}(a) \\\n            values(?)\", t);",
     ]
     .iter()
     .map(|l| l.to_string())
@@ -340,6 +362,9 @@ fn dynamic_needle() -> Needle {
         "    a.steps.push(format!(\"update {u}\"));",
         "    let s = format!(\"boot {planned} into {}'s rescue system\", n);",
         "    let sql = \"insert into prices(id) values(?)\";",
+        // `into {` and ` values(` in two literals: the second is not the first's statement
+        "    let s = format!(\"{n} rows put into {}\", t); let q = \" values(?)\";",
+        "    let s = format!(\"{n} rows went into {} and into {}\", a, b);",
     ]
     .iter()
     .map(|l| l.to_string())
@@ -355,12 +380,18 @@ const DYNAMIC_ALLOWS: &[Allow] = &[
         1,
         "one of the module's two sealed-secret tables, a constant",
     ),
+    // two sites, one reason each (X-DELTA-TESTFIX-1: the count was lowered to 1 to fit a scanner
+    // that could not see the second)
     Allow::exactly(
         "iso/crates/azctl/src/ctl/backup.rs",
         DYNAMIC,
-        1,
-        "a restore drill's or an operator's restore: every table of the export, into a database \
-         being rebuilt",
+        2,
+        "(1) load_sqlite: a restore drill's load of an export into a scratch SQLite connection \
+         it was handed - no control database; (2) restore_into_with: the disaster restore writes \
+         EVERY table of the export - the money and the token tables too - `insert or replace` \
+         (`insert or ignore` for the append-only audit table) into the LIVE control database, \
+         outside rowsig's helpers by design, behind the empty-target check (or --force), the \
+         restore lease and a checkpoint before every page",
     ),
     Allow::exactly(
         "iso/crates/azctl/src/ctl/control.rs",
@@ -502,6 +533,62 @@ fn rf5_gate_finds_the_forms_a_paren_needle_missed() {
             );
         }
     }
+}
+
+/// X-DELTA-TESTFIX-1: the disaster restore (backup.rs `restore_into_with`) writes EVERY table of an
+/// export - the money and the token tables too - into the live control database with a verb that
+/// is a variable, `{verb} into {}(..) values(..)`. The gate's allowance for the file was lowered
+/// from 2 to 1 to fit a scanner that could not see it, and the gate was blind to the one writer it
+/// should watch most closely (and to any new `{x} into {table}` writer). The scanner sees it, the
+/// real file holds both of its sites, and prose that says `into {}` stays clean.
+#[test]
+fn x_delta_testfix_1_the_gate_sees_a_write_whose_verb_is_a_variable() {
+    // the restore's statement as the code writes it (over lines), and the drill's beside it
+    let src = "fn restore() {\n    let sql = format!(\n        \"{verb} into {}({}) values({marks})\",\n        quote_ident(&t.name),\n    );\n}\nfn load() {\n    let sql = format!(\"insert into {}({}) values({marks})\", a, b);\n}\n";
+    assert_eq!(dynamic_writes(&gate::code(src)), vec![3, 8]);
+    // a select, in capitals, and a continuation inside the literal
+    for sql in [
+        "{verb} into {} select * from {}",
+        "{verb} INTO {} (a) VALUES (?)",
+        "{verb} into {}(a) \\\n            values(?)",
+    ] {
+        let src = format!("fn w() {{\n    let q = format!(\"{sql}\", t);\n}}\n");
+        assert_eq!(
+            dynamic_writes(&gate::code(&src)),
+            vec![2],
+            "not found: {sql:?}"
+        );
+    }
+    // prose that says `into {}` is no write, and neither is a literal whose rows are another's
+    for prose in [
+        "let s = format!(\"boot {planned} into {}'s rescue system\", n);",
+        "let s = format!(\"{n} rows put into {}\", t); let q = \" values(?)\";",
+        "let s = format!(\"{n} rows went into {} and into {}\", a, b);",
+    ] {
+        let src = format!("fn w() {{\n    {prose}\n}}\n");
+        assert!(
+            dynamic_writes(&gate::code(&src)).is_empty(),
+            "found in {prose:?}"
+        );
+    }
+    // the real file holds both sites: the drill's load into a scratch connection, and the restore
+    let path = gate::repo().join("iso/crates/azctl/src/ctl/backup.rs");
+    let source =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let found = dynamic_writes(&gate::code(&source));
+    let texts: Vec<&str> = found
+        .iter()
+        .map(|n| source.lines().nth(n - 1).unwrap_or("").trim())
+        .collect();
+    assert_eq!(
+        texts.len(),
+        2,
+        "backup.rs holds two dynamic writes: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("{verb} into {}")),
+        "the disaster restore's `{{verb}} into {{}}` is one of them: {texts:?}"
+    );
 }
 
 // ---- RF23 gate G1 (ARCH28-AR1-2): execute_many is a counted list of independent statements -----
