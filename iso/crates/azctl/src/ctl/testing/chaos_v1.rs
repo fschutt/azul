@@ -4058,10 +4058,10 @@ async fn turso_restore(r: &Run<'_>, suite: &mut Suite) {
 async fn room_for(
     r: &Run<'_>,
     c: &azlin_proto::s3req::S3Client,
-    size: usize,
+    size: ByteSize,
 ) -> Result<bool, String> {
     let t = &r.cx.target;
-    let key = format!("probe-{size}");
+    let key = format!("probe-{}", size.get());
     let created = send(&t.http, c.create_multipart((t.now)(), &key, ""))
         .await
         .map_err(|e| format!("{e:#}"))?;
@@ -4070,26 +4070,26 @@ async fn room_for(
         .to_string();
     let part = send(
         &t.http,
-        c.upload_part(
-            (t.now)(),
-            &key,
-            &id,
-            1,
-            pattern(&key, ByteSize::of_len(size)),
-        ),
+        c.upload_part((t.now)(), &key, &id, 1, pattern(&key, size)),
     )
     .await
     .map_err(|e| format!("{e:#}"))?;
     let fits = match (part.0, super::header(&part.1, "x-azlin-error")) {
         (200, _) => true,
         (status, Some("quota_exceeded")) if status >= 400 => false,
-        (status, code) => return Err(format!("a part of {size} B: {status} {code:?}")),
+        (status, code) => {
+            return Err(format!("a part of {} B: {status} {code:?}", size.get()));
+        }
     };
     let aborted = send(&t.http, c.abort_multipart((t.now)(), &key, &id))
         .await
         .map_err(|e| format!("{e:#}"))?;
     if aborted.0 != 204 && aborted.0 != 200 {
-        return Err(format!("aborting the probe of {size} B: {}", aborted.0));
+        return Err(format!(
+            "aborting the probe of {} B: {}",
+            size.get(),
+            aborted.0
+        ));
     }
     Ok(fits)
 }
@@ -4099,21 +4099,25 @@ async fn room_for(
 async fn room_is(
     r: &Run<'_>,
     c: &azlin_proto::s3req::S3Client,
-    size: usize,
+    size: ByteSize,
 ) -> Result<azlin_proto::outcome::Evidence, String> {
+    let one_more = size.saturating_add(ByteSize::new(1));
     if !room_for(r, c, size).await? {
-        return Err(format!("no room for {size} B: less is free than expected"));
+        return Err(format!(
+            "no room for {} B: less is free than expected",
+            size.get()
+        ));
     }
-    if room_for(r, c, size + 1).await? {
+    if room_for(r, c, one_more).await? {
         return Err(format!(
             "room for {} B: more is free than expected",
-            size + 1
+            one_more.get()
         ));
     }
     azlin_proto::outcome::Evidence::looked(
         2,
         "probes of the bucket's room",
-        format!("room for {size} B and not one byte more"),
+        format!("room for {} B and not one byte more", size.get()),
     )
 }
 
@@ -4121,9 +4125,9 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
     // the quota the abandoned upload's session reserves against, in a bucket of its own: its room
     // is read before the upload, after the crash and after the GC (X-DELTA-EDGE-8: the scenario
     // claimed "the quota they reserved is free again" and no step read it)
-    const QUOTA: usize = 12 * 1024 * 1024;
-    const ABANDONED: usize = 9 * 1024 * 1024;
-    let c = match quota_bucket(r, QUOTA as i64).await {
+    const QUOTA: ByteSize = ByteSize::mib(12);
+    const ABANDONED: ByteSize = ByteSize::mib(9);
+    let c = match quota_bucket(r, QUOTA.to_i64()).await {
         Ok(c) => c,
         Err(e) => {
             suite.add("a bucket with a 12 MiB quota", Instant::now(), Err(e));
@@ -4158,7 +4162,7 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
                 .await?;
                 let key = format!("chaos-store/{}/abandoned", r.sc.name);
                 // the PUT never gets an answer: the node dies first
-                let _ = put_on(r, &c, &key, ABANDONED).await;
+                let _ = put_on(r, &c, &key, ABANDONED.to_usize()).await;
                 wait_dead(&r.node, Duration::from_secs(30)).await?;
                 crash_logged(&log, logged, "before_commit")
             },
@@ -4194,7 +4198,7 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
     suite
         .run(
             "the abandoned session still holds its bytes: the room is the quota less them",
-            || room_is(r, &c, QUOTA - ABANDONED),
+            || room_is(r, &c, QUOTA.saturating_sub(ABANDONED)),
         )
         .await;
     suite
@@ -8057,26 +8061,53 @@ async fn delete_row(r: &Run<'_>, cluster: &str, epoch: u64) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
+/// How far a node's clock is from this machine's, and which way (X-DELTA-EDGE T23).
+#[derive(Debug, Clone, Copy)]
+enum Skew {
+    /// This machine's own clock.
+    Right,
+    Ahead(azlin_proto::units::Secs),
+    Behind(azlin_proto::units::Secs),
+}
+
+impl Skew {
+    /// The `clock_offset` the node's fault takes for it.
+    fn to_offset(self) -> i64 {
+        match self {
+            Skew::Right => 0,
+            Skew::Ahead(by) => by.to_i64(),
+            Skew::Behind(by) => by.to_i64().saturating_neg(),
+        }
+    }
+}
+
+/// A year: the wrong clocks of the `*-wrong-clock` scenarios.
+const YEAR: azlin_proto::units::Secs = azlin_proto::units::Secs::new(365 * 86_400);
+
 /// The clocks the `*-wrong-clock` scenarios set the nodes to, in turn: a year ahead, a year
-/// behind (X-DELTA-EDGE T23).
-const WRONG_CLOCKS: [(&str, i64); 2] = [
-    ("a year ahead", 365 * 86_400),
-    ("a year behind", -365 * 86_400),
+/// behind.
+const WRONG_CLOCKS: [(&str, Skew); 2] = [
+    ("a year ahead", Skew::Ahead(YEAR)),
+    ("a year behind", Skew::Behind(YEAR)),
 ];
 
-/// Sets every node's clock `secs` from this machine's, and checks that each reports it.
-async fn set_node_clocks(r: &Run<'_>, secs: i64) -> Result<azlin_proto::outcome::Evidence, String> {
+/// Sets every node's clock `by` from this machine's, and checks that each reports it.
+async fn set_node_clocks(r: &Run<'_>, by: Skew) -> Result<azlin_proto::outcome::Evidence, String> {
+    let offset = by.to_offset();
     for n in &r.dev().nodes {
-        dh::set_fault(n, json!({"clock_offset": secs})).await?;
+        dh::set_fault(n, json!({"clock_offset": offset})).await?;
         let off = dh::node_status(n).await?.clock_offset;
-        if off != secs {
-            return Err(format!("{}: asked {secs}, the node reports {off}", n.name));
+        if off != offset {
+            return Err(format!(
+                "{}: asked {offset}, the node reports {off}",
+                n.name
+            ));
         }
     }
     azlin_proto::outcome::Evidence::looked(
         r.dev().nodes.len(),
         "nodes",
-        format!("{secs:+} s, as every node reports"),
+        format!("{offset:+} s, as every node reports"),
     )
 }
 
@@ -8295,10 +8326,10 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
                     azlin_proto::outcome::Evidence::looked(r.dev().nodes.len(), "nodes", held)
                 })
                 .await;
-            for (what, secs) in WRONG_CLOCKS {
+            for (what, by) in WRONG_CLOCKS {
                 suite
                     .run(&format!("the nodes' clocks are {what}"), || {
-                        set_node_clocks(r, secs)
+                        set_node_clocks(r, by)
                     })
                     .await;
                 suite
@@ -8324,7 +8355,7 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
                     .await;
                 suite
                     .run("the clocks are this machine's again", || {
-                        set_node_clocks(r, 0)
+                        set_node_clocks(r, Skew::Right)
                     })
                     .await;
                 suite
@@ -8355,10 +8386,10 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
                     return;
                 }
             };
-            for (what, secs) in WRONG_CLOCKS {
+            for (what, by) in WRONG_CLOCKS {
                 suite
                     .run(&format!("the nodes' clocks are {what}"), || {
-                        set_node_clocks(r, secs)
+                        set_node_clocks(r, by)
                     })
                     .await;
                 suite
@@ -8380,7 +8411,7 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
                     .await;
                 suite
                     .run("the clocks are this machine's again", || {
-                        set_node_clocks(r, 0)
+                        set_node_clocks(r, Skew::Right)
                     })
                     .await;
                 suite
