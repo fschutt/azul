@@ -386,6 +386,19 @@ pub fn copy_passes(status: &OffsiteStatus) -> (bool, String) {
             format!("{n} version(s) are set aside: the copy lacks them{since}"),
         );
     }
+    // a restore takes the copy's deletions from its newest snapshot and stops without one
+    // (REVIEW28 X-DELTA-NODE-DATA-4): the copier takes the first at the round that copies the first
+    // version, so the step waits for it here instead of the restore failing a step later
+    if error.is_none()
+        && status.copied_objects.is_some_and(|n| n > 0)
+        && status.snapshot_index.is_none()
+    {
+        return (
+            false,
+            "the copy holds objects and no snapshot yet: its copier takes one at its next round, and a restore needs it to tell what was deleted; try again in a minute"
+                .to_string(),
+        );
+    }
     match (lag, error) {
         (_, Some(e)) => (false, format!("the copy reports an error: {e}")),
         (Some(l), None) if l < 60 => (true, format!("the copy is {l} seconds behind")),

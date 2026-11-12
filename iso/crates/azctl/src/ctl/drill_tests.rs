@@ -101,6 +101,36 @@ fn the_copy_passes_under_a_minute_behind_and_without_an_error() {
     );
 }
 
+/// REVIEW28 X-DELTA-NODE-DATA-4: a restore of a copy that holds objects and no snapshot stops (it
+/// cannot tell what was deleted), and the copier takes the first snapshot at the round that copies
+/// the first version. The drill's copy step waits for it: a copy with objects and no snapshot yet
+/// does not pass, whatever its lag; with the snapshot it does; a copy that holds nothing yet is the
+/// old rule's.
+#[test]
+fn x_delta_node_data_4_the_drill_waits_for_the_snapshot_a_restore_needs() {
+    let copy = |objects: Option<u64>, snapshot: Option<u64>| OffsiteStatus {
+        lag_secs: azlin_proto::units::Secs::from_i64(3),
+        copied_objects: objects,
+        snapshot_index: snapshot,
+        ..Default::default()
+    };
+    let (ok, why) = copy_passes(&copy(Some(3), None));
+    assert!(!ok, "a lag of 3 s and no snapshot passed");
+    assert!(
+        why.contains("no snapshot yet") && why.contains("try again in a minute"),
+        "{why}"
+    );
+    assert!(copy_passes(&copy(Some(3), Some(40))).0);
+    assert!(
+        copy_passes(&copy(Some(0), None)).0,
+        "nothing copied: the old rule"
+    );
+    assert!(
+        copy_passes(&copy(None, None)).0,
+        "a node that does not say: the old rule"
+    );
+}
+
 /// REVIEW28 B4-3: a copy that is not behind and reports no error but lacks versions the copier set
 /// aside (a target that refuses big files) is not a copy that passes the drill.
 #[test]
