@@ -1427,6 +1427,23 @@ async fn x_delta_ops_cmd_7_an_export_of_a_schema_this_build_cannot_use_is_refuse
     }
     let unread = export_refusal(&broken).expect("a row that does not read");
     assert!(unread.contains("does not read"), "{unread}");
+    // the epoch cell is there and is no number: a row that does not read, and not "epoch 0" (which
+    // an unread cell defaulted to, and which is only what a table WITHOUT the column means)
+    let mut garbled = export_at(EPOCH, VERSION);
+    if let Some(cell) = garbled
+        .tables
+        .iter_mut()
+        .find(|t| t.name == "schema_meta")
+        .and_then(|t| t.rows.first_mut())
+        .and_then(|r| r.get_mut(1))
+    {
+        *cell = serde_json::json!({ "type": "text", "value": "x" });
+    }
+    let unread = export_refusal(&garbled).expect("an epoch cell that does not read");
+    assert!(
+        unread.contains("does not read") && unread.contains("integer epoch"),
+        "{unread}"
+    );
     // through the restore the CLI and AzCtl both run: the database is left as it was
     let db = turso_in(&dir.path().join("new"));
     let e = restore_into(&db, &export_at(EPOCH, VERSION + 1), false)

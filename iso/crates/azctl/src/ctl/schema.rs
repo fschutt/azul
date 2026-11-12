@@ -133,14 +133,24 @@ pub fn export_refusal(ex: &Export) -> Option<String> {
             _ => None,
         }
     };
-    let Some(version) = int("version") else {
-        return Some(
-            "the export's schema_meta row does not read (no integer version): nothing was written; take another export"
-                .to_string(),
-        );
+    let unread = |what: &str| {
+        Some(format!(
+            "the export's schema_meta row does not read (no integer {what}): nothing was written; take another export"
+        ))
     };
-    // policy: epoch 0's schema_meta had no epoch column, and `found` reads such a row as epoch 0
-    let epoch = int("epoch").unwrap_or(0);
+    let Some(version) = int("version") else {
+        return unread("version");
+    };
+    // policy: epoch 0's schema_meta had no epoch column, and `found` reads such a row as epoch 0;
+    // a column that is there and does not read is a row that does not read, never a 0
+    let epoch = if table.cols.iter().any(|c| c == "epoch") {
+        let Some(epoch) = int("epoch") else {
+            return unread("epoch");
+        };
+        epoch
+    } else {
+        0
+    };
     match verdict(Found::At { epoch, version }, (EPOCH, VERSION)) {
         Verdict::Newer { epoch, version } => Some(format!(
             "the export was made by a newer AzCtl/azctl (schema version {version}, epoch {epoch}; this one knows version {VERSION}, epoch {EPOCH}): update AzCtl/azctl first; nothing was written"
