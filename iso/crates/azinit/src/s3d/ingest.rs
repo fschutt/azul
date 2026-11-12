@@ -27,7 +27,7 @@
     )
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -454,9 +454,9 @@ async fn write_chunk_once<T: Shards>(
     let chunk = ChunkRef::placed(id, len, chunk_hash, view.epoch());
     let (pg, placement) = view.placement(&id).map_err(|e| (e, None))?;
     let dead = Arc::new(Mutex::new(view.skip.clone()));
-    // the substitutes the positions took: the one place a position that goes around a dead disk
-    // looks before it chooses ([`put_position`])
-    let claimed = Arc::new(Mutex::new(BTreeSet::new()));
+    // the substitutes the positions took, by position: the one place a position that goes around
+    // a dead disk looks before it chooses, and where what it took stays ([`choose_substitute`])
+    let claimed: Arc<Mutex<BTreeMap<u8, DiskId>>> = Arc::new(Mutex::new(BTreeMap::new()));
     // the newest map epoch a peer named when it refused a shard for this view's older one
     let newer = Arc::new(AtomicU64::new(0));
     let mut tasks = FuturesUnordered::new();
@@ -547,12 +547,17 @@ async fn next_position(
 /// position fails at once, not counting the disk dead (the chunk is written again under the new
 /// map when it is not saved).
 ///
-/// A substitute is chosen under the chunk's `claimed` lock, with the substitutes the other
-/// positions took left out. The positions run at once and each computes its substitute from the
+/// A substitute is chosen under the chunk's `claimed` lock, and what the other positions took
+/// stands where it was taken. The positions run at once and each computes its substitute from the
 /// disks dead when it fails; two that failed in the other order than their numbers each chose the
 /// first free disk of their own order and, when that was the same disk, put two shards of the chunk
 /// on it, of which the commit counts one ("the disk holds another position"): a write that had room
 /// on another disk lost a receipt, and a refused one left a shard the garbage collection had to find.
+/// The disks the others took are not left to the dead set either - a disk nobody may take that no
+/// limit counts: the positions that went around a skipped datacenter or two dead disks then ended on
+/// one server (the metadata group checks datacenters only) or over-filled a datacenter, a chunk
+/// refused that could be saved. They are the others' occupants, counted by the server and datacenter
+/// limits like a live home (X-DELTA-TESTFIX-2).
 #[allow(clippy::too_many_arguments)]
 async fn put_position<T: Shards>(
     t: Arc<T>,
@@ -561,7 +566,7 @@ async fn put_position<T: Shards>(
     mut req: PutShard,
     payload: Bytes,
     dead: Arc<Mutex<OutSet>>,
-    claimed: Arc<Mutex<BTreeSet<u32>>>,
+    claimed: Arc<Mutex<BTreeMap<u8, DiskId>>>,
     newer: Arc<AtomicU64>,
 ) -> PosResult {
     let pos = req.key.pos;
@@ -630,26 +635,38 @@ async fn put_position<T: Shards>(
 }
 
 /// The disk position `pos` goes to now that its own is dead, and the claim of it: the placement's
-/// substitute under the disks dead now AND the disks the other positions claimed, the choice and the
-/// claim under one lock so that two positions that fail at once never choose one disk.
+/// substitute under the disks dead now, with the disks the other positions claimed standing where
+/// they were taken ([`Placer::substitutes_given`]: no one else's, and counted by the server and
+/// datacenter limits), the choice and the claim under one lock so that two positions that fail at
+/// once never choose one disk. The position's own earlier claim (the disk it has found dead since)
+/// is replaced, or dropped when no disk is left.
 fn choose_substitute(
     placer: &Placer,
     pg: u32,
     placement: &Placement,
     dead: &Mutex<OutSet>,
-    claimed: &Mutex<BTreeSet<u32>>,
+    claimed: &Mutex<BTreeMap<u8, DiskId>>,
     pos: u8,
 ) -> Option<u32> {
     let mut taken = claimed.lock().unwrap_or_else(|p| p.into_inner());
-    let mut out = dead.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    out.disks.extend(taken.iter().copied());
+    let out = dead.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let others: Vec<(u8, DiskId)> = taken
+        .iter()
+        .filter(|(at, _)| **at != pos)
+        .map(|(at, disk)| (*at, *disk))
+        .collect();
     let chosen = placer
-        .substitutes(pg, placement, &out)
+        .substitutes_given(pg, placement, &out, &others)
         .get(usize::from(pos))
         .copied()
         .flatten();
-    if let Some(disk) = chosen {
-        taken.insert(disk);
+    match chosen {
+        Some(disk) => {
+            taken.insert(pos, disk);
+        }
+        None => {
+            taken.remove(&pos);
+        }
     }
     chosen
 }

@@ -547,9 +547,12 @@ fn x_delta_testfix_2_a_disk_a_position_took_counts_against_its_server_and_its_da
         }
     }
     let [old, new] = &broken;
+    let of_kind = |list: &Vec<String>, kind: &str| list.iter().filter(|m| m.contains(kind)).count();
     eprintln!(
-        "old accounting broke {} cases, the given one {}",
+        "old accounting broke {} cases ({} with a datacenter skipped, {} with disks dead), the given one {}",
         old.len(),
+        of_kind(old, "skipped datacenter"),
+        of_kind(old, "dead disks"),
         new.len()
     );
     assert!(

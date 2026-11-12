@@ -564,20 +564,424 @@ async fn b3_ts9_two_positions_that_go_around_their_dead_homes_never_choose_one_d
     );
     // the same two failures with the claim: the first to fail takes the disk, the other finds it gone
     let dead = Mutex::new(dead_for(&[later]));
-    let claimed = Mutex::new(BTreeSet::new());
-    let first = choose_substitute(placer, pg, &placement, &dead, &claimed, later);
+    let claimed = Mutex::new(BTreeMap::new());
+    let first = choose_substitute(placer, pg, &placement, &dead, &claimed, later)
+        .expect("the first to fail found a disk");
     *dead.lock().unwrap() = dead_for(&[later, earlier]);
-    let second = choose_substitute(placer, pg, &placement, &dead, &claimed, earlier);
-    assert!(first.is_some(), "the first to fail found a disk");
-    assert_ne!(first, second, "two positions chose disk {first:?}");
-    assert!(
-        claimed
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|d| Some(*d) == first || Some(*d) == second),
-        "only the disks chosen are claimed"
+    // `assert_ne!(Some(d), None)` passed when the second found NO disk (X-DELTA-TESTFIX-6)
+    let second = choose_substitute(placer, pg, &placement, &dead, &claimed, earlier)
+        .expect("the second to fail found a disk too: no disk left is no answer here");
+    assert_ne!(first, second, "two positions chose disk {first}");
+    assert_eq!(
+        *claimed.lock().unwrap(),
+        BTreeMap::from([(later, first), (earlier, second)]),
+        "each position holds the disk it chose, and nothing else is claimed"
     );
+    // stage 0 is one server with a limit of six: no limit binds here, so this test cannot see a
+    // choice that breaks one - the tests below run the same choices under a rule with limits
+}
+
+// ---- X-DELTA-TESTFIX-2, -6: positions that go around a skipped datacenter or dead disks, under limits ----
+
+/// The signing key of server `server` of [`three_dcs`].
+fn server_key(server: u32) -> SigningKey {
+    SigningKey::from_bytes(&[server as u8; 32])
+}
+
+/// Three datacenters of three servers of three disks under `Rule::THREE_DCS` (two shards of a chunk
+/// per datacenter, one per server, servers not used whole), ids from 1 in that order, each server
+/// signing with [`server_key`]. The stage-0 map above is one server with a limit of six: no limit
+/// binds there, so two positions that go around their homes cannot break one.
+fn three_dcs() -> ClusterMap {
+    let mut m = ClusterMap::first("test", Rule::THREE_DCS, 0);
+    m.epoch = 1;
+    let (mut server, mut disk) = (0u32, 0u32);
+    for dc in 1..=3u32 {
+        m.dcs.push(Dc {
+            id: dc,
+            name: format!("dc{dc}"),
+            metro: String::new(),
+        });
+        for _ in 0..3 {
+            server += 1;
+            m.servers.push(Server {
+                id: server,
+                dc,
+                name: format!("s{server}"),
+                sign_pubkey: azlin_proto::b64(server_key(server).verifying_key().as_bytes()),
+                cluster_addr: format!("127.0.0.{server}:1"),
+                public_url: String::new(),
+            });
+            for _ in 0..3 {
+                disk += 1;
+                m.disks.push(Disk {
+                    id: disk,
+                    server,
+                    tag: format!("t{disk}"),
+                    capacity_gb: 16_000,
+                    state: DiskState::In,
+                    weight_milli: 1000,
+                });
+            }
+        }
+    }
+    m.meta_voters = vec![1];
+    m
+}
+
+/// The shard RPCs of [`three_dcs`]: every server answers a put with the receipt it signs, except
+/// the disks of `fail`, which answer with an error after the time they name - so the order in which
+/// the positions of a chunk find their homes dead is the test's, on paused time. `failed` lists the
+/// positions whose put failed, in order.
+struct Cluster {
+    fail: BTreeMap<u32, Duration>,
+    failed: Mutex<Vec<u8>>,
+}
+
+impl Shards for Cluster {
+    async fn put(
+        &self,
+        server: ServerId,
+        req: PutShard,
+        payload: Bytes,
+    ) -> Result<PutReply, String> {
+        if let Some(after) = self.fail.get(&req.disk) {
+            tokio::time::sleep(*after).await;
+            self.failed.lock().unwrap().push(req.key.pos);
+            return Err(format!("disk {} does not answer", req.disk));
+        }
+        let len = u32::try_from(payload.len()).map_err(|e| e.to_string())?;
+        Ok(PutReply::Stored(
+            Receipt {
+                epoch: req.epoch,
+                bucket: req.bucket,
+                chunk: req.key.chunk,
+                pos: req.key.pos,
+                disk: req.disk,
+                len,
+                blake3: req.blake3,
+                sig: [0; 64],
+            }
+            .signed(&server_key(server)),
+        ))
+    }
+
+    async fn get(&self, _: ServerId, _: GetShard) -> Result<(GetReply, Bytes), String> {
+        Err("this cluster is only written".into())
+    }
+}
+
+/// The length of the chunks these tests write, and how many of them they sweep.
+const CHUNK_LEN: usize = 4000;
+const CHUNKS: u32 = 64;
+
+/// The promise the disks a chunk's six positions ended on break, if one: every position has a
+/// disk, no disk is used twice or is dead (`gone` is what is dead at the end), no server and no
+/// datacenter holds more shards than the loosening the joint placement of `gone` needs allows
+/// (`Placer::substituted` and the rule's limits for it), and the metadata group accepts the receipts
+/// the disks' servers sign (`AckCheck::commit`: one per position, none missing).
+fn broken_promise(
+    view: &Placed,
+    id: [u8; 16],
+    gone: &OutSet,
+    finals: &[Option<u32>],
+) -> Option<String> {
+    let placer = view.check.placer();
+    let Some(disks) = finals.iter().copied().collect::<Option<Vec<u32>>>() else {
+        return Some(format!("a position found no disk: {finals:?}"));
+    };
+    let distinct: BTreeSet<u32> = disks.iter().copied().collect();
+    if distinct.len() != disks.len() {
+        return Some(format!("two positions on one disk: {disks:?}"));
+    }
+    let (mut per_server, mut per_dc) = (BTreeMap::<u32, u8>::new(), BTreeMap::<u32, u8>::new());
+    for d in &disks {
+        let (server, dc) = placer.location(*d).unwrap();
+        *per_server.entry(server).or_default() += 1;
+        *per_dc.entry(dc).or_default() += 1;
+        if gone.disks.contains(d) || gone.servers.contains(&server) || gone.dcs.contains(&dc) {
+            return Some(format!("disk {d} is dead: {disks:?}"));
+        }
+    }
+    let (pg, placement) = view.placement(&id).unwrap();
+    let (dc_limit, server_limit) =
+        Rule::THREE_DCS.limits(placer.substituted(pg, &placement, gone).1);
+    if let Some((server, n)) = per_server.iter().find(|(_, n)| **n > server_limit) {
+        return Some(format!(
+            "{n} shards on server {server}, at most {server_limit}: {disks:?}"
+        ));
+    }
+    if let Some((dc, n)) = per_dc.iter().find(|(_, n)| **n > dc_limit) {
+        return Some(format!(
+            "{n} shards in datacenter {dc}, at most {dc_limit}: {disks:?}"
+        ));
+    }
+    let chunk = ChunkRef::placed(id, CHUNK_LEN as u32, [7; 32], view.epoch());
+    let receipts: Vec<Receipt> = disks
+        .iter()
+        .enumerate()
+        .map(|(pos, d)| {
+            Receipt {
+                epoch: view.epoch(),
+                bucket: bucket_id(BUCKET),
+                chunk: id,
+                pos: pos as u8,
+                disk: *d,
+                len: azlin_proto::shard::shard_len(CHUNK_LEN, DATA_SHARDS) as u32,
+                blake3: [pos as u8; 32],
+                sig: [0; 64],
+            }
+            .signed(&server_key(view.server_of(*d).unwrap()))
+        })
+        .collect();
+    match view.check.commit(bucket_id(BUCKET), &[chunk], &receipts) {
+        Ok(missing) if missing.is_empty() => None,
+        Ok(missing) => Some(format!("positions without a valid receipt: {missing:?}")),
+        Err(e) => Some(format!("the metadata group refuses the commit: {e}")),
+    }
+}
+
+/// The writer's accounting before X-DELTA-TESTFIX-2, kept as the control of the sweep below: the
+/// disks the other positions took joined the dead set, where no limit counts them.
+fn choose_substitute_by_the_dead_set(
+    placer: &Placer,
+    pg: u32,
+    placement: &Placement,
+    dead: &Mutex<OutSet>,
+    claimed: &Mutex<BTreeMap<u8, DiskId>>,
+    pos: u8,
+) -> Option<u32> {
+    let mut taken = claimed.lock().unwrap();
+    let mut out = dead.lock().unwrap().clone();
+    out.disks
+        .extend(taken.iter().filter(|(at, _)| **at != pos).map(|(_, d)| *d));
+    let chosen = placer
+        .substitutes(pg, placement, &out)
+        .get(usize::from(pos))
+        .copied()
+        .flatten();
+    match chosen {
+        Some(disk) => {
+            taken.insert(pos, disk);
+        }
+        None => {
+            taken.remove(&pos);
+        }
+    }
+    chosen
+}
+
+/// X-DELTA-TESTFIX-2, -6: `choose_substitute` hands what the other positions took to the placer as
+/// occupants. The positions with a home in the datacenter of position 0's home go around it - (a) the
+/// datacenter is skipped from the start, (b) their disks die one after the other - in both orders of
+/// failure, over a sweep of chunks, under limits that bind (the stage-0 map has none). After the
+/// last choice every position has a disk, none is dead or twice used, no server or datacenter holds
+/// more than the joint placement allows, and the metadata group accepts the receipts. The control is
+/// the old accounting (the claimed disks as dead disks): it breaks that somewhere in the same sweep,
+/// or the sweep is about nothing.
+#[test]
+fn x_delta_testfix_2_positions_that_go_around_a_skipped_datacenter_or_dead_disks_break_no_limit() {
+    let map = three_dcs();
+    let plain = Placed::new(map.clone(), &OutSet::default());
+    let placer = plain.check.placer();
+    type Choose = fn(
+        &Placer,
+        u32,
+        &Placement,
+        &Mutex<OutSet>,
+        &Mutex<BTreeMap<u8, DiskId>>,
+        u8,
+    ) -> Option<u32>;
+    let chooses: [Choose; 2] = [choose_substitute_by_the_dead_set, choose_substitute];
+    let mut broken: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+    for (which, choose) in chooses.into_iter().enumerate() {
+        for i in 0..CHUNKS {
+            let id = chunk_id(&NONCE, 0, i);
+            let (pg, placement) = plain.placement(&id).unwrap();
+            let home = |pos: u8| placement.disks[usize::from(pos)];
+            let dc_of = |d: u32| placer.location(d).unwrap().1;
+            let going: Vec<u8> = (0..SHARDS as u8)
+                .filter(|pos| dc_of(home(*pos)) == dc_of(home(0)))
+                .collect();
+            assert_eq!(going.len(), 2, "two homes in a datacenter");
+            for skipped in [true, false] {
+                let mut gone = OutSet::default();
+                if skipped {
+                    gone.dcs.insert(dc_of(home(0)));
+                } else {
+                    gone.disks.extend(going.iter().map(|pos| home(*pos)));
+                }
+                // the metadata group's check of the writer: a writer that goes around a skipped
+                // datacenter is judged by a check that knows the skip (its datacenter limit is the
+                // loosening the substitutes needed); disks that died while it wrote are no skip
+                let view = if skipped {
+                    Placed::with_skip(map.clone(), &OutSet::default(), gone.clone())
+                } else {
+                    Placed::new(map.clone(), &OutSet::default())
+                };
+                for order in [
+                    going.clone(),
+                    going.iter().rev().copied().collect::<Vec<u8>>(),
+                ] {
+                    let dead = Mutex::new(if skipped {
+                        gone.clone()
+                    } else {
+                        OutSet::default()
+                    });
+                    let claimed = Mutex::new(BTreeMap::new());
+                    for &pos in &order {
+                        if !skipped {
+                            dead.lock().unwrap().disks.insert(home(pos));
+                        }
+                        choose(placer, pg, &placement, &dead, &claimed, pos);
+                    }
+                    let taken = claimed.lock().unwrap().clone();
+                    let finals: Vec<Option<u32>> = (0..SHARDS as u8)
+                        .map(|pos| {
+                            if going.contains(&pos) {
+                                taken.get(&pos).copied()
+                            } else {
+                                Some(home(pos))
+                            }
+                        })
+                        .collect();
+                    if let Some(why) = broken_promise(&view, id, &gone, &finals) {
+                        let kind = if skipped {
+                            "skipped datacenter"
+                        } else {
+                            "dead disks"
+                        };
+                        broken[which].push(format!(
+                            "chunk {i}, {kind}, position {} fails first: {why}",
+                            order[0]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let [old, new] = &broken;
+    eprintln!(
+        "the old accounting broke {} of {} cases, choose_substitute {}",
+        old.len(),
+        CHUNKS * 4,
+        new.len()
+    );
+    assert!(
+        new.is_empty(),
+        "choose_substitute broke a limit in {} cases, the first: {:?}",
+        new.len(),
+        new.first()
+    );
+    assert!(
+        !old.is_empty(),
+        "the old accounting broke nothing in this sweep: it is about nothing"
+    );
+}
+
+/// X-DELTA-TESTFIX-2, through `write_chunk` (the writer's own entry): two homes of one datacenter
+/// die while the chunk is written, one after the other, in both orders (their failure times are
+/// the test's, on paused time). The chunk is saved with a receipt for each position on distinct
+/// disks, no limit is broken and the metadata group accepts the commit.
+#[tokio::test(start_paused = true)]
+async fn x_delta_testfix_2_a_chunk_that_loses_two_homes_of_a_datacenter_breaks_no_limit_in_either_order(
+) {
+    let view = Arc::new(Placed::new(three_dcs(), &OutSet::default()));
+    let placer = view.check.placer();
+    for i in 0..CHUNKS {
+        let id = chunk_id(&NONCE, 0, i);
+        let (_, placement) = view.placement(&id).unwrap();
+        let home = |pos: u8| placement.disks[usize::from(pos)];
+        let dc_of = |d: u32| placer.location(d).unwrap().1;
+        let going: Vec<u8> = (0..SHARDS as u8)
+            .filter(|pos| dc_of(home(*pos)) == dc_of(home(0)))
+            .collect();
+        assert_eq!(going.len(), 2, "two homes in a datacenter");
+        let mut gone = OutSet::default();
+        gone.disks.extend(going.iter().map(|pos| home(*pos)));
+        for (first, second) in [(going[0], going[1]), (going[1], going[0])] {
+            let t = Arc::new(Cluster {
+                fail: BTreeMap::from([
+                    (home(first), Duration::from_millis(1)),
+                    (home(second), Duration::from_millis(5)),
+                ]),
+                failed: Mutex::new(Vec::new()),
+            });
+            let (chunk, receipts) = write_chunk(
+                &t,
+                &view,
+                bucket_id(BUCKET),
+                id,
+                Bytes::from(body(CHUNK_LEN)),
+            )
+            .await
+            .expect("a chunk that can be saved was saved");
+            assert_eq!(
+                t.failed.lock().unwrap().first(),
+                Some(&first),
+                "chunk {i}: the position that was to fail first did"
+            );
+            let missing = view
+                .check
+                .commit(bucket_id(BUCKET), &[chunk], &receipts)
+                .unwrap_or_else(|e| panic!("chunk {i}, position {first} fails first: {e}"));
+            assert!(missing.is_empty(), "chunk {i}: {missing:?}");
+            let mut finals = vec![None; SHARDS];
+            for r in &receipts {
+                finals[usize::from(r.pos)] = Some(r.disk);
+            }
+            assert_eq!(
+                broken_promise(&view, id, &gone, &finals),
+                None,
+                "chunk {i}, position {first} fails first"
+            );
+        }
+    }
+}
+
+/// X-DELTA-TESTFIX-2, through `write_chunk`: the datacenter of position 0's home is skipped (the
+/// overlay's skip set, as a datacenter that is down past its five minutes), so the positions with a
+/// home in it choose their substitutes at once. Every chunk is saved with a receipt for each
+/// position, no limit is broken and the commit of the writer that goes around it is accepted.
+#[tokio::test(start_paused = true)]
+async fn x_delta_testfix_2_a_chunk_written_around_a_skipped_datacenter_breaks_no_limit() {
+    let map = three_dcs();
+    let plain = Placed::new(map.clone(), &OutSet::default());
+    for i in 0..CHUNKS {
+        let id = chunk_id(&NONCE, 0, i);
+        let (_, placement) = plain.placement(&id).unwrap();
+        let (_, dc) = plain.check.placer().location(placement.disks[0]).unwrap();
+        let mut skip = OutSet::default();
+        skip.dcs.insert(dc);
+        let view = Arc::new(Placed::with_skip(
+            map.clone(),
+            &OutSet::default(),
+            skip.clone(),
+        ));
+        let t = Arc::new(Cluster {
+            fail: BTreeMap::new(),
+            failed: Mutex::new(Vec::new()),
+        });
+        let (chunk, receipts) = write_chunk(
+            &t,
+            &view,
+            bucket_id(BUCKET),
+            id,
+            Bytes::from(body(CHUNK_LEN)),
+        )
+        .await
+        .expect("a chunk that can be saved was saved");
+        let missing = view
+            .check
+            .commit(bucket_id(BUCKET), &[chunk], &receipts)
+            .unwrap_or_else(|e| panic!("chunk {i}: {e}"));
+        assert!(missing.is_empty(), "chunk {i}: {missing:?}");
+        let mut finals = vec![None; SHARDS];
+        for r in &receipts {
+            finals[usize::from(r.pos)] = Some(r.disk);
+        }
+        assert_eq!(broken_promise(&view, id, &skip, &finals), None, "chunk {i}");
+    }
 }
 
 /// A disk that drains (the disk monitor advised it, or the map says so) still holds its shards
