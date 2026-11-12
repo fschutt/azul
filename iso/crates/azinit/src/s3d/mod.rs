@@ -2130,11 +2130,15 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         tokio::time::sleep(Duration::from_secs(delay.get())).await;
     }
     status::start_step("starting Raft");
+    // the placement-group engine exists before Raft starts: the snapshots this node sends as leader pay
+    // its link budget (X-EDGE-B-1)
+    let pg_engine = Arc::new(pg::PgEngine::new(Some(home.dir())));
     let raft = RaftNode::start(
         node_id,
         RaftNode::config(a.fast_raft),
         raft::network::Factory {
             client: cluster_client.clone(),
+            sends: raft::network::SnapshotSends::new(pg_engine.budgets.clone()),
         },
         log.clone(),
         sm.clone(),
@@ -2163,7 +2167,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         now(),
         persist_target(&a.node_toml),
     );
-    let pg_engine = Arc::new(pg::PgEngine::new(Some(home.dir())));
     let health_files = health::HealthFiles::detect();
     let burnin_cfg = burnin::config_for(health_files.process_mode());
     let burnins = burnin::BurnIns::new(

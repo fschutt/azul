@@ -33,7 +33,12 @@ async fn start(id: u64, dir: &Path) -> Arc<RaftNode> {
     RaftNode::start(
         id,
         RaftNode::config(true),
-        network::Factory { client },
+        network::Factory {
+            client,
+            sends: network::SnapshotSends::new(Arc::new(
+                crate::s3d::pg::budget::Budgets::unlimited(),
+            )),
+        },
         log,
         sm,
     )
