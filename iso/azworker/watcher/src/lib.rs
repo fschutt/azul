@@ -427,9 +427,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .map(azlin_proto::units::Secs::new)
         .unwrap_or(azlin_proto::paging::HEARTBEAT_DOWN_SECS);
     // the page lists a server that is still joining; no verdict of it counts one (X-AR6-f69c344c-4)
-    let health = watcher::status_health(&db, now())
-        .await
-        .map_err(|e| worker::Error::RustError(e.to_string()))?;
+    let health = watcher::status_health(
+        &db,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(now()),
+    )
+    .await
+    .map_err(|e| worker::Error::RustError(e.to_string()))?;
     let status = watcher::status_json(&health, now(), down_secs);
     let h = Headers::new();
     h.set("content-type", "application/json")?;

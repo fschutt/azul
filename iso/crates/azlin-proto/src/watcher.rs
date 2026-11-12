@@ -1024,8 +1024,9 @@ pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHe
 /// server.
 pub async fn status_health<H: HttpPost>(
     db: &Client<H>,
-    now: i64,
+    now: crate::units::UnixSecs<crate::units::WorkerClock>,
 ) -> Result<Vec<BlockHealth>, HranaError> {
+    let now = now.get();
     let t = read_health_tables(db, now, &mut Vec::new()).await?;
     Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS, None).status_health())
 }

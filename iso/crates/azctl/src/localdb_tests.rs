@@ -1470,7 +1470,12 @@ async fn x_ar6_f69c344c_4_a_joining_server_is_on_the_published_status_page_and_i
     );
     assert!(out.problems.is_empty(), "{:?}", out.problems);
     // the Worker's `/status.json` route reads the same through `status_health` and `status_json`
-    let health = azlin_proto::watcher::status_health(&c, NOW).await.unwrap();
+    let health = azlin_proto::watcher::status_health(
+        &c,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(NOW),
+    )
+    .await
+    .unwrap();
     let page = azlin_proto::watcher::status_json(&health, NOW, azlin_proto::units::Secs::new(120));
     let listed = page["blocks"][0]["nodes"].as_array().expect("nodes");
     assert_eq!(listed.len(), 3, "{page}");
