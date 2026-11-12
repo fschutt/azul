@@ -737,7 +737,8 @@ async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, Hran
 /// order, the same chain); the tick finds nothing left to book, and an event is booked once
 /// whoever posts it (`tax_journal_event` is unique, the `seq` gapless: two runs at once make the
 /// loser fail on the key). A failure is logged and never the approval's: the tick posts it later,
-/// and the approval stands.
+/// and the approval stands. The approval calls it only for a sale whose country can no longer move
+/// (`payments::posts_with_approval`, MONEY3-3): the entry is fixed by the evidence at its posting.
 pub async fn post_booked<H: HttpPost>(
     db: &Client<H>,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,

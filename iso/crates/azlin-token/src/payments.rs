@@ -1132,8 +1132,9 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         match svc.db.commit(&stmts).await {
             Ok(_) => {
                 // the sale this approval wrote reaches the journal now, so the receipt of the
-                // very next poll names it (MONEY2-3)
-                if book {
+                // very next poll names it (MONEY2-3) - when nothing more is to be learned about
+                // its country (MONEY3-3); else the tick posts it
+                if book && posts_with_approval(svc, &row, id).await {
                     crate::tax::post_booked(&svc.db, azlin_proto::units::UnixSecs::new(now)).await;
                 }
                 return Ok(());
@@ -1178,6 +1179,48 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     }
     // three picks in a row were taken before the commit: the provider sends the event again
     Err(Response::error(503, "try_again", "try the request again"))
+}
+
+/// Whether the approval posts the sale it booked to the tax journal in its own request (MONEY2-3: the
+/// receipt of the app's very next poll names it) or leaves it to the tick (MONEY3-3). The journal is
+/// append-only: an entry's country is fixed by the evidence at its posting. A card's or a debit's
+/// evidence has a third item, the instrument's country, which the events that approve
+/// (`checkout.session.completed`, `payment_intent.succeeded`) do not carry and `charge.succeeded`
+/// brings a moment later, in no guaranteed order; posted before it, a buyer whose declared country and
+/// ip disagree and whose card agrees with one of them was booked on the fallback ("needs review") -
+/// another country, VAT rate and receipt than all the evidence gives. So the sale is posted at once
+/// only when there is nothing to wait for: cash by post, a voucher or a bank transfer (no instrument),
+/// or an instrument already on record. Every other payment is posted by the tick, minutes later, when
+/// the events of the payment have arrived; the app's receipt wait asks again. A read that fails is no
+/// answer either way: the tick posts it.
+async fn posts_with_approval<H: HttpPost>(
+    svc: &Service<H>,
+    row: &azlin_proto::hrana::Row<'_>,
+    id: &str,
+) -> bool {
+    if row.str("method") == cash::METHOD {
+        return true;
+    }
+    let family = row
+        .opt_str("provider_method")
+        .and_then(|m| svc.providers.registry.method(&m).map(|m| m.family));
+    if matches!(
+        family,
+        Some(azul_pay_methods::Family::Voucher | azul_pay_methods::Family::BankTransfer)
+    ) {
+        return true;
+    }
+    let sql =
+        "select 1 as seen from tax_evidence where checkout_id = ? and item = 'instrument' limit 1";
+    match svc.db.query(sql, args![id]).await {
+        Ok(rows) => !rows.is_empty(),
+        Err(e) => {
+            log_err(&format!(
+                "approve: the instrument evidence was not read; the tick posts the sale: {e}"
+            ));
+            false
+        }
+    }
 }
 
 /// A renewal paid after another renewal of its price lock was approved (MONEY2-6): it is closed

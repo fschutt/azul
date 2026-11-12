@@ -5524,14 +5524,16 @@ fn x_delta_money2_2_a_paid_cash_buyer_s_signup_is_kept_past_the_card_payer_s_thi
 /// "no sale was booked". Entered through the webhook route and the poll route: the first poll
 /// after the approval, before any tick, names the amount, the VAT rate and the country; the tick
 /// that runs after finds the sale booked and books nothing twice - the journal holds the one entry
-/// and the receipt is the same.
+/// and the receipt is the same. This holds where nothing more is to be learned about the country:
+/// the card's own country is on record already (its `charge.succeeded` came first); the order where
+/// the instrument arrives after the approval is MONEY3-3's, below.
 #[test]
 fn x_delta_money2_3_the_first_poll_after_an_approval_names_the_sale_before_any_tick() {
     let (svc, db) = sqlite_server();
     checkout_row(&db, "pending", false);
     pool_slot(&db);
     db.exec(&format!(
-        "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {})",
+        "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {0}), ('ck_routes', 'instrument', 'DE', {0})",
         T0.div_euclid(86_400)
     ));
     let r = ready(svc.handle(
@@ -6913,4 +6915,74 @@ fn x_delta_money3_7_the_batch_walks_past_checkouts_it_cannot_read() {
         20,
         "{third:?}"
     );
+}
+
+// ---- MONEY3-3: the sale is posted with the approval only when its country can no longer move -------------
+
+/// MONEY3-3 (the old code: `post_booked` ran right after every approval, so a card payment approved by
+/// `checkout.session.completed` was posted before `charge.succeeded` - which alone carries the card's
+/// country - and the append-only journal kept `evidence = declared,ip,-` for good): a buyer who declared
+/// Germany, browses from France and pays with a French card is booked in France, with France's rate
+/// and receipt, not on the fallback country of the two items that disagree. The approving event comes
+/// first, the app's first poll finds no receipt yet (the app waits for it), the card's event follows,
+/// and the tick posts the entry from all the evidence. Entered through the webhook route, the poll and
+/// the tick.
+#[test]
+fn x_delta_money3_3_a_card_approved_before_its_instrument_event_is_booked_in_the_instruments_country(
+) {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "pending", false);
+    pool_slot(&db);
+    let day = T0.div_euclid(86_400);
+    db.exec(&format!(
+        "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {day}), ('ck_routes', 'ip', 'FR', {day})"
+    ));
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let first = body_of(&ready(
+        svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 3),
+    ));
+    assert_eq!(first["status"], "approved", "{first}");
+    assert!(
+        first["receipt"].is_null(),
+        "the sale was posted before the card's own event could say its country: {first}"
+    );
+    assert_eq!(db.count("from tax_journal"), 0, "nothing posted yet");
+    // the card's own event: its country is France
+    let charge = json!({"id": "ch_1", "object": "charge", "amount": 5999, "currency": "eur",
+                        "payment_intent": "pi_w1",
+                        "payment_method_details": {"type": "card",
+                            "card": {"brand": "visa", "country": "FR", "last4": "4242"}}});
+    let r = ready(svc.handle(
+        stripe_event("evt_charge", "charge.succeeded", charge),
+        T0 + 2,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    // the tick posts the sale from all the evidence
+    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        db.column("select country from tax_journal order by seq"),
+        [Some("FR".to_string())],
+        "the sale was booked on the evidence of the approving event alone"
+    );
+    let after = body_of(&ready(
+        svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 301),
+    ));
+    assert_eq!(after["receipt"]["country"], "FR", "{after}");
+}
+
+/// MONEY3-3, the other end: where no instrument can come - cash by post - the approval still posts
+/// its sale at once (the first poll names it, as MONEY2-3 has it).
+#[test]
+fn x_delta_money3_3_a_cash_approval_still_posts_its_sale_at_once() {
+    let (svc, db) = approved_at_t0("cash");
+    assert_eq!(db.count("from tax_journal"), 1, "posted by the approval");
+    let first = body_of(&ready(
+        svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 3),
+    ));
+    assert!(first["receipt"].is_object(), "{first}");
 }

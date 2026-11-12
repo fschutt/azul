@@ -3739,8 +3739,14 @@ lines):
   (§9.2; the fake provider derives it from the test IBAN).
 - `tick`: posts every `paid` and reversal event not yet in the journal (gapless `seq`, the chain), so the
   books are at most a tick behind (GoBD's "zeitgerecht"). An approval posts right after its own sale
-  (`tax::post_booked`, the same posting, MONEY2-3): the app polls every three seconds and records its
-  paid record from the answer of the first poll that says `approved`, long before the next 5-minute tick.
+  (`tax::post_booked`, the same posting, MONEY2-3) when the sale's country can no longer move - cash by
+  post, a voucher or a bank transfer (no instrument), or a payment whose `instrument` evidence is on
+  record: the app polls every three seconds and records its paid record from the answer of the first poll
+  that says `approved`, long before the next 5-minute tick. Any other payment is posted by the tick
+  (MONEY3-3): the event that approves a card payment does not carry the card's country, `charge.succeeded`
+  does, in no guaranteed order, and an entry posted before it is fixed for good (the journal is
+  append-only) on the evidence of the declared country and the ip alone. Its first poll has no receipt
+  and the app asks again.
 - `GET /v1/checkout/{id}` of an approved checkout returns the receipt's fields (§23) from the journal;
   `receipt` is absent only for a sale not booked yet - one in another currency whose euros the provider
   has not told, or one whose posting failed (the tick posts it) - and the app asks again.
