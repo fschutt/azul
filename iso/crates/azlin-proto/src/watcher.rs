@@ -1018,6 +1018,18 @@ pub async fn health<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Vec<BlockHe
     Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS, None).health())
 }
 
+/// The block health view of the PUBLISHED status page (the Worker's `/status.json`): [`health`] with the servers that
+/// are still joining listed (`joining: true`, [`alerts::Facts::status_health`]), so that a `server add` does not
+/// vanish from the page for the hour (X-AR6-f69c344c-4). `azctl status` keeps [`health`]: its verdicts count no joining
+/// server.
+pub async fn status_health<H: HttpPost>(
+    db: &Client<H>,
+    now: i64,
+) -> Result<Vec<BlockHealth>, HranaError> {
+    let t = read_health_tables(db, now, &mut Vec::new()).await?;
+    Ok(facts_from(&t, now, HEARTBEAT_DOWN_SECS, None).status_health())
+}
+
 /// `status.json` for the status page: per block, can it serve and is it degraded; per node, up or down.
 pub fn status_json(health: &[BlockHealth], now: i64, down_secs: crate::units::Secs) -> Value {
     let blocks: Vec<Value> = health

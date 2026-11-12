@@ -2281,7 +2281,7 @@ fn x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_
         ..Default::default()
     };
     assert_eq!(
-        reconcile(&[unknown.clone()], &[], NOW),
+        reconcile(std::slice::from_ref(&unknown), &[], NOW),
         vec![],
         "no rule of this build wants it, and none can say its condition is gone"
     );
@@ -2291,7 +2291,10 @@ fn x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_
         "a page from before the alerts closes beside it"
     );
     // a day later, still open: no age closes it
-    assert_eq!(reconcile(&[unknown.clone()], &[], NOW + 30 * DAY), vec![]);
+    assert_eq!(
+        reconcile(std::slice::from_ref(&unknown), &[], NOW + 30 * DAY),
+        vec![]
+    );
     // no text exists for its class: nothing is sent for it, opening or all-clear
     assert!(due_notices(&[unknown], &[], NOW, None).notices.is_empty());
 }
@@ -2608,7 +2611,7 @@ fn x_ar3_nd2_an_unknown_repair_count_never_pages_repair_stuck_and_keeps_the_mark
         };
         let mut g = healthy(2, 1);
         g.nodes[2].missing_pieces = unknown;
-        let after = advance_marks(&mut g, &[mark.clone()]);
+        let after = advance_marks(&mut g, std::slice::from_ref(&mark));
         assert!(
             after.contains(&mark),
             "{unknown:?}: the mark was dropped: {after:?}"

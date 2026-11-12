@@ -2226,7 +2226,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         out.push(alert(Class::NodeDown));
     }
     let ignored =
-        (silent && !block_down && !explained && !claims.is_empty()).then(|| IgnoredBoot {
+        (silent && !block_down && !explained && !claims.is_empty()).then_some(IgnoredBoot {
             node: n.id,
             shapes: claims,
         });
