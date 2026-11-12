@@ -1627,9 +1627,12 @@ async fn x_delta_edge_7_a_body_of_unknown_length_holds_all_it_may_grow_to_while_
 #[tokio::test]
 async fn x_delta_edge_7_an_unknown_length_needs_room_for_the_most_and_an_empty_body_needs_none() {
     let max = ByteSize::new(16 << 20);
-    assert_eq!(session_reserve(Some(10 << 20), max), 10 << 20);
-    assert_eq!(session_reserve(None, max), 16 << 20);
-    assert_eq!(session_reserve(Some(0), max), 0);
+    assert_eq!(
+        session_reserve(Some(10 << 20), max),
+        ByteSize::new(10 << 20)
+    );
+    assert_eq!(session_reserve(None, max), ByteSize::new(16 << 20));
+    assert_eq!(session_reserve(Some(0), max), ByteSize::ZERO);
     let rig = Rig::new();
     let tight = QuotaCheck::Enforce(StoredBytes(8 << 20));
     let refused = rig.write(None, tight, max, breaking_off(5 << 20)).await;
@@ -1666,4 +1669,89 @@ async fn x_delta_edge_7_an_unknown_length_needs_room_for_the_most_and_an_empty_b
         .await;
     assert!(taken.is_ok(), "{taken:?}");
     assert_eq!(empty.meta.reserved(), 0);
+}
+
+/// X-DELTA-EDGE T28 (E13, obligation P9 of notes/EDGE-CASES-PLANNED.md): PENDING, never run, until
+/// the Bloom sweep of the plan (planning/architecture.md S26: the weekly sweep for the shards a
+/// server missed) exists - it is that sweep's acceptance test. A writer killed with 4 of its 6
+/// shards on the disks, its session never aborted: after the session's expiry plus seven days and
+/// the sweep, the 4 shards are dropped and the quota reservation is released; a straggler that
+/// lands after the garbage collection's pass is dropped by the next sweep; no live shard is
+/// touched. The setup below runs today (it is the state a killed writer leaves); the body stops at
+/// the sweep, which has no code to call.
+#[ignore = "P9: the Bloom sweep of planning/architecture.md S26 does not exist yet; this is its acceptance test"]
+#[tokio::test]
+async fn t28_a_writer_killed_with_four_of_six_shards_leaves_nothing_after_expiry_and_the_sweep() {
+    use azlin_proto::ingest::chunk_id;
+    use azlin_proto::shard::{PutShard, ShardKey};
+    let rig = Rig::new();
+    let (session, nonce, size) = ([6u8; 16], [5u8; 32], 4u64 << 20);
+    // a live object the sweep must leave alone
+    let live = rig
+        .write(
+            Some(1 << 20),
+            ROOMY,
+            ByteSize::new(1 << 20),
+            futures::stream::iter(vec![Ok::<Bytes, NodeError>(Bytes::from(body(1 << 20)))]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(live.size, ByteSize::new(1 << 20), "setup: the live write");
+    let live_shards = rig.live_shards().await;
+    assert_eq!(live_shards, 6, "setup: the live write's shards");
+    // the killed writer's session, opened as the node opens one, and 4 of its chunk's shards
+    let open = session_open(
+        BUCKET,
+        None,
+        Some(size),
+        ByteSize::new(size),
+        ROOMY,
+        session,
+        nonce,
+    );
+    assert_eq!(rig.meta.propose(open).unwrap(), RaftResponse::Ok);
+    let id = chunk_id(&nonce, 0, 0);
+    let home = rig.stage.view.check.placer().place(pg_of(&id)).unwrap();
+    let bytes = body(1 << 20);
+    for pos in 0..4u8 {
+        let req = PutShard {
+            from: 1,
+            disk: home.disks[usize::from(pos)],
+            key: ShardKey {
+                pg: pg_of(&id),
+                chunk: id,
+                pos,
+            },
+            bucket: 1,
+            epoch: 1,
+            k: 4,
+            m: 2,
+            blake3: *blake3::hash(&bytes).as_bytes(),
+            chunk_len: 4 << 20,
+            chunk_blake3: [7; 32],
+        };
+        rig.stage
+            .shards
+            .store
+            .put(&req, Bytes::from(bytes.clone()))
+            .await
+            .unwrap();
+    }
+    assert_eq!(rig.live_shards().await, live_shards + 4, "setup: 4 of 6");
+    assert_eq!(
+        rig.meta.reserved(),
+        size,
+        "setup: the session holds its bytes"
+    );
+    // the session expires, a week passes, the sweep runs: it has no code yet
+    #[allow(unreachable_code)]
+    {
+        unimplemented!("the Bloom sweep of planning/architecture.md S26 (obligation P9)");
+        assert_eq!(
+            rig.live_shards().await,
+            live_shards,
+            "the 4 shards are dropped"
+        );
+        assert_eq!(rig.meta.reserved(), 0, "the reservation is released");
+    }
 }

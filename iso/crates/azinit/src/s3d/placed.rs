@@ -826,8 +826,8 @@ pub fn session_chunk_limit(declared: u64, max_size: ByteSize) -> u32 {
 /// what the quota holds and what the garbage collection must find are one bound (X-DELTA-EDGE-7:
 /// such a body held 0 while its ids were sized for `max_size`). A known empty body (`Some(0)`)
 /// holds nothing.
-pub fn session_reserve(declared: Option<u64>, max_size: ByteSize) -> u64 {
-    declared.unwrap_or(max_size.get())
+pub fn session_reserve(declared: Option<u64>, max_size: ByteSize) -> ByteSize {
+    declared.map_or(max_size, ByteSize::new)
 }
 
 /// The SessionOpen a placed write proposes ([`write_body`]): [`session_reserve`] bytes held
@@ -847,7 +847,7 @@ pub fn session_open(
         bucket: bucket.to_string(),
         session,
         nonce,
-        reserved: session_reserve(declared, max_size),
+        reserved: session_reserve(declared, max_size).get(),
         chunk_limit: session_chunk_limit(declared.unwrap_or(0), max_size),
         ttl_secs: SESSION_SECS.to_i64(),
         at: 0,
