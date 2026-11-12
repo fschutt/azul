@@ -319,7 +319,7 @@ pub const REVOCATION_LEAD_SECS: Secs = Secs::new(10);
 /// member): its `not_before` leads the request by [`REVOCATION_LEAD_SECS`], its `created_at` is the
 /// request's own second (nodes poll the rows by it). The one constructor of the row: every
 /// writer of a revocation (the token server's removals, reuses, lockdowns, hand-overs, bans and
-/// share cuts) makes it here.
+/// share cuts, and the operator's `azctl revoke` and incident cuts) makes it here.
 pub fn revocation_at<C: Clock>(
     drive: &str,
     member: Option<&str>,

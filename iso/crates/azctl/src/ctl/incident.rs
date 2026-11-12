@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::args;
-use azlin_proto::control::Revocation;
 use azlin_proto::hrana::{Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::outcome::MayHaveApplied;
@@ -801,18 +800,14 @@ async fn plan_cut(
     bucket: Option<&str>,
     at: UnixSecs<OperatorClock>,
 ) -> anyhow::Result<Cut> {
-    let at = at.get();
     let mut tx = Tx::new();
-    // the revocation the nodes poll, signed
+    // the revocation the nodes poll, signed; its `not_before` leads the cut by the lead a refresh
+    // that began meanwhile and rotated first needs (X-DELTA-EDGE-1)
     tx.push(rowsig::revocation_insert(
         master,
-        &Revocation {
-            drive: drive.to_string(),
-            member: member.map(String::from),
-            not_before: at,
-            created_at: at,
-        },
+        &azlin_proto::creds::revocation_at(drive, member, at),
     ));
+    let at = at.get();
     // the whole drive: its bucket's long-lived keys too, as a lockdown revokes them (n24), and
     // the check that none is left unrevoked when the transaction commits
     let keys = match bucket {
@@ -1290,6 +1285,12 @@ mod revoke_tests {
             assert!(
                 rowsig::signed_by_any(&[master()], &msg, sig.as_deref()),
                 "signed: {sig:?}"
+            );
+            // X-DELTA-EDGE-1: the operator's cut leads its request as the token server's rows do
+            assert_eq!(
+                signed.not_before - signed.created_at,
+                azlin_proto::creds::REVOCATION_LEAD_SECS.to_i64(),
+                "{signed:?}"
             );
             assert_eq!(count(&ctl, LIVE_KEYS).await, 2, "the drive's keys stay");
             // the whole drive, planned: nothing more written

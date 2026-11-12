@@ -1815,14 +1815,10 @@ impl Ctl {
     }
 
     pub async fn revoke(&self, drive: &str, member: Option<&str>) -> anyhow::Result<()> {
-        let t = now();
         let master = self.token_master()?;
-        let r = Revocation {
-            drive: drive.to_string(),
-            member: member.map(String::from),
-            not_before: t,
-            created_at: t,
-        };
+        // leading the cut, as every writer of the row does (X-DELTA-EDGE-1)
+        let at = azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now());
+        let r = creds::revocation_at(drive, member, at);
         let insert = rowsig::revocation_insert(&master, &r);
         self.client.execute(&insert.sql, insert.args).await?;
         Ok(())
