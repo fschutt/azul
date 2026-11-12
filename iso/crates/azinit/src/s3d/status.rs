@@ -2361,6 +2361,28 @@ const SIGNAL_PG_HEALTH: &str = "pg_health";
 /// the third in a row is a fact (an event, once per spell).
 const SIGNAL_TOLD_AFTER: u32 = 3;
 
+/// The beats in a row after which the failing signal `name` is told, failing as `failure`
+/// ([`SIGNAL_TOLD_AFTER`] for every signal but one case). A rider - the disk health, the block stats,
+/// the quota rows - is sent once an hour at most (a cadence of its own): the beats between are beats
+/// that did not send it, which end its spell ([`SignalHealth::retain_sent`]), so its spell never
+/// reached a third beat and a refusal the database JUDGED (a column the schema lacks, a table the
+/// token may not write: the same rows would be refused again) was never told, and `block_stats` and
+/// `quota_usage` rows silently never landed (X-DELTA-NODE2-8). A rider the database judged is told
+/// at its first refusal; one that did not get there (busy, no answer) is a blip as before.
+fn told_after(name: &str, failure: Failure) -> u32 {
+    let rider = [
+        DiskHealthRow::TABLE,
+        BlockStatsRow::TABLE,
+        QUOTA_USAGE_TABLE,
+    ]
+    .contains(&name);
+    if rider && Went::of_failure(failure) == Went::Judged {
+        1
+    } else {
+        SIGNAL_TOLD_AFTER
+    }
+}
+
 /// A secondary statement that is failing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Spell {
@@ -2462,7 +2484,7 @@ impl SignalHealth {
         spell.beats = spell.beats.saturating_add(1);
         spell.failure = why.failure;
         spell.schema_gap = why.schema_gap;
-        if spell.beats < SIGNAL_TOLD_AFTER || spell.told {
+        if spell.beats < told_after(name, spell.failure) || spell.told {
             return None;
         }
         spell.told = true;
@@ -2476,9 +2498,13 @@ impl SignalHealth {
         } else {
             format!("; the first error: {}", spell.cause)
         };
+        let beats = if spell.beats == 1 {
+            "1 beat".to_string()
+        } else {
+            format!("{} beats", spell.beats)
+        };
         Some(format!(
-            "the heartbeat's `{name}` statement failed {} beats in a row (the database's answer: {}{cause}){hint}",
-            spell.beats,
+            "the heartbeat's `{name}` statement failed {beats} in a row (the database's answer: {}{cause}){hint}",
             spell.failure.name()
         ))
     }
@@ -6140,6 +6166,64 @@ mod tests {
         h.retain_sent(&[SIGNAL_CONDITIONS]);
         let names: Vec<String> = h.failing().into_iter().map(|f| f.name).collect();
         assert_eq!(names, ["conditions"]);
+    }
+
+    /// X-DELTA-NODE2-8: a rider the control database refuses was never told. A rider goes out once an
+    /// hour; the spell counted beats in a row, the beats between were beats that did not send it
+    /// (`retain_sent` ends the spell of a signal a beat did not send), so the spell never reached
+    /// three, no `heartbeat_signal` event fired, and the disk-health, block-stats and quota rows
+    /// silently never landed. A refusal the database JUDGED is told at the rider's first (the same rows
+    /// would be refused again, and the spell ends at the next beat anyway); a rider that did not get
+    /// there is a blip and keeps its three beats; the secondary statements of every beat keep theirs.
+    /// RED by the fix reverted: the first refusal of a rider is not told.
+    #[test]
+    fn x_delta_node2_8_a_rider_the_database_judged_is_told_at_its_first_refusal() {
+        let mut h = SignalHealth::new();
+        let gap = || {
+            Err(failed(
+                Failure::Rejected,
+                true,
+                "no such column: received_at",
+            ))
+        };
+        for rider in [
+            DiskHealthRow::TABLE,
+            BlockStatsRow::TABLE,
+            QUOTA_USAGE_TABLE,
+        ] {
+            let told = h
+                .record(rider, gap())
+                .unwrap_or_else(|| panic!("{rider}: a refused rider was not told"));
+            let want = [
+                format!("`{rider}`"),
+                "1 beat in a row".to_string(),
+                "rejected".to_string(),
+                "azctl schema apply".to_string(),
+            ];
+            for words in &want {
+                assert!(told.contains(words.as_str()), "{words}: {told}");
+            }
+            assert_eq!(h.record(rider, gap()), None, "once per spell");
+        }
+        // the beats between two hours end the spell; the next hour's refusal is a spell of its own
+        h.retain_sent(&[]);
+        assert!(h.failing().is_empty());
+        assert!(
+            h.record(DiskHealthRow::TABLE, gap()).is_some(),
+            "the next hour's refusal is told again"
+        );
+        // a rider that did not get there is a blip, and a secondary statement keeps its three beats
+        h.retain_sent(&[]);
+        let busy = || Err(failed(Failure::Busy, false, ""));
+        assert_eq!(h.record(DiskHealthRow::TABLE, busy()), None);
+        assert_eq!(h.record(DiskHealthRow::TABLE, busy()), None);
+        assert!(
+            h.record(DiskHealthRow::TABLE, busy()).is_some(),
+            "the third"
+        );
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap()), None);
+        assert_eq!(h.record(SIGNAL_CONDITIONS, gap()), None);
+        assert!(h.record(SIGNAL_CONDITIONS, gap()).is_some());
     }
 
     /// A secondary statement that failed.
