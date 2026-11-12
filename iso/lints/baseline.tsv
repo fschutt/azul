@@ -8,3 +8,5 @@ azlin-proto	azlin_proto::units::UnixSecs::on	4	3
 azlin-proto	std::path::Path::exists	3	0
 azlin-proto	std::path::Path::is_dir	6	0
 azlin-proto	std::path::Path::is_file	9	0
+azlin-token	std::path::Path::exists	3	1
+azlin-token	std::path::Path::is_dir	2	0
