@@ -6865,13 +6865,16 @@ async fn run(
                     no_wait,
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
-                    let a = release::rollout(
+                    // under the lease its row names, taken by the admission before this arm ran
+                    // (a plan holds none)
+                    let a = release::rollout_held(
                         &ctl,
                         &version,
                         block.as_deref(),
                         dry_run,
                         yes,
                         (!no_wait).then_some((wait_secs, soak_secs)),
+                        admitted.op(),
                     )
                     .await?;
                     out::emit(&a, |a| {

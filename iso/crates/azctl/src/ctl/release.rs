@@ -14,9 +14,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::build::iso_dir;
+use super::command_spec;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
-use super::operation::{OpKind, Operation};
+use super::operation::{require, Operation};
 use super::out::{self, Action};
 use super::target::{Target, TargetKind, Targets};
 
@@ -785,8 +786,11 @@ pub async fn rollback(
         "cancelled"
     );
     // a rollback does not wait for a rollout it is the way out of: it takes the lease over, and
-    // the rollout stops at its next proof (ARCH28 RF22, X-AR1-7)
-    let op = Operation::begin_preempting(ctl, OpKind::Rollout, "").await?;
+    // the rollout stops at its next proof (ARCH28 RF22, X-AR1-7). The row's lease, taken here and
+    // not by the admission: the take-over stops the rollout, so it comes after the question above
+    // (`LeaseMode::TakesOverAfterConfirm`)
+    let inner = command_spec::admit_inside(ctl, "rollback", "").await?;
+    let op = inner.held()?;
     let done: anyhow::Result<Action> = async {
         if let (true, Some(permission)) = (ordered, permission) {
             for n in &targets {
@@ -835,7 +839,7 @@ pub async fn rollback(
         Ok(a)
     }
     .await;
-    op.end().await;
+    inner.end().await;
     done
 }
 
@@ -998,6 +1002,24 @@ pub async fn rollout(
     yes: bool,
     wait: Option<(u64, u64)>,
 ) -> anyhow::Result<Action> {
+    command_spec::within(ctl, "rollout start", "", dry_run, |admitted| async move {
+        rollout_held(ctl, version, block, dry_run, yes, wait, admitted.op()).await
+    })
+    .await
+}
+
+/// [`rollout`] under the lease of the run that calls it (`op`: none for a plan): `rollout start`
+/// takes the lease of its row by its admission, before its arm runs, so one rollout runs at a time
+/// and none beside a token-master rotation (ARCH28 RF22, X-AR1-6, X-AR1-7).
+pub async fn rollout_held(
+    ctl: &Ctl,
+    version: &str,
+    block: Option<&str>,
+    dry_run: bool,
+    yes: bool,
+    wait: Option<(u64, u64)>,
+    op: Option<&Operation>,
+) -> anyhow::Result<Action> {
     if halted(ctl).await? {
         return Err(out::err(
             out::REFUSED,
@@ -1072,9 +1094,9 @@ pub async fn rollout(
     );
     // one rollout at a time, and none beside a token-master rotation: the signing below puts the
     // keychain's generation on every row, and a rotation that retires one meanwhile would leave
-    // rows signed by the generation it retires (ARCH28 RF22, X-AR1-6, X-AR1-7)
-    let op = Operation::begin(ctl, OpKind::Rollout, "").await?;
-    let done: anyhow::Result<Action> = async {
+    // rows signed by the generation it retires (ARCH28 RF22, X-AR1-6, X-AR1-7): the row's lease
+    let op = require(op)?;
+    async {
         // AZLINSEC17: every row the nodes act on is signed by the keychain's generation before a
         // node runs a release that refuses unsigned rows (fix 5); every upgraded node is anchored (fix 6)
         let master = ctl.token_master()?;
@@ -1244,9 +1266,7 @@ pub async fn rollout(
         a.finish(json!({ "set": set, "complete": true }));
         Ok(a)
     }
-    .await;
-    op.end().await;
-    done
+    .await
 }
 
 /// Takes the release off the node's row after a rollout stopped at it, only while the row still

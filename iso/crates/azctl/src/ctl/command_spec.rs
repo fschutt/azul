@@ -64,6 +64,21 @@ pub enum Flight {
     Target(&'static str),
 }
 
+/// When and how a run takes the lease its row names ([`CommandSpec::lease`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseMode {
+    /// By the admission, before the arm runs; refused while another run holds it, naming the holder
+    /// and when it ends.
+    Admission,
+    /// By the arm, after the arm confirmed, taking the lease over from the run that holds it
+    /// ([`Operation::begin_preempting`]): a `rollback` is the way out of a rollout that goes wrong
+    /// and does not wait for it, and the rollout it takes the lease from stops at its next proof, so
+    /// the take-over must not come before the question the rollback asks ("roll N nodes back at
+    /// once?"): a rollback that was declined would have stopped the rollout for nothing. The arm
+    /// takes it through its row ([`admit_inside`]), never through a kind written at the call.
+    TakesOverAfterConfirm,
+}
+
 /// One command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -78,6 +93,8 @@ pub struct CommandSpec {
     /// ([`admit`]), before its arm runs, and handed to the arm in [`Admitted::op`]; a plan holds
     /// none. What the lease is keyed by (the node, the bucket, the block) is [`lease_target`].
     pub lease: Option<&'static str>,
+    /// When and how the lease is taken; [`LeaseMode::Admission`] unless the row says otherwise.
+    pub lease_mode: LeaseMode,
 }
 
 impl CommandSpec {
@@ -89,6 +106,7 @@ impl CommandSpec {
             doc: DocKind::Plain,
             flight,
             lease: None,
+            lease_mode: LeaseMode::Admission,
         }
     }
 
@@ -109,6 +127,14 @@ impl CommandSpec {
     const fn lease(self, name: &'static str) -> CommandSpec {
         CommandSpec {
             lease: Some(name),
+            ..self
+        }
+    }
+
+    /// Its lease is taken over by the arm after its confirmation ([`LeaseMode::TakesOverAfterConfirm`]).
+    const fn takes_over(self) -> CommandSpec {
+        CommandSpec {
+            lease_mode: LeaseMode::TakesOverAfterConfirm,
             ..self
         }
     }
@@ -510,7 +536,11 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("rollout halt").on(ROLLOUT).plan(),
     change("rollout resume").on(ROLLOUT).plan(),
     read("rollout status"),
-    change("rollback").on(ROLLOUT).plan().lease("rollout"),
+    change("rollback")
+        .on(ROLLOUT)
+        .plan()
+        .lease("rollout")
+        .takes_over(),
     read("incident drive"),
     read("incident list"),
     change("link block").on(LINK).plan(),
@@ -784,8 +814,12 @@ pub(super) async fn admit_inside(
         ));
     };
     let kind = kind_of(spec, lease)?;
+    let op = match spec.lease_mode {
+        LeaseMode::Admission => Operation::begin(ctl, kind, target).await?,
+        LeaseMode::TakesOverAfterConfirm => Operation::begin_preempting(ctl, kind, target).await?,
+    };
     Ok(Admitted {
-        op: Some(Arc::new(Operation::begin(ctl, kind, target).await?)),
+        op: Some(Arc::new(op)),
     })
 }
 
@@ -940,6 +974,10 @@ fn lease_target(
         // the node's name as the run derives it (`--name`, else the virtual server's, else
         // `n<server>`): one lease for `node provision` and `node move` of the same node
         "node move" => Some(arg("node")?),
+        // one rollout at a time for the environment, and none beside a token-master rotation
+        // (`Operation::refuse_beside_excluded`); `rollback` takes the lease over after its
+        // confirmation, through `admit_inside` ([`LeaseMode::TakesOverAfterConfirm`])
+        "rollout start" => Some(String::new()),
         // one rotation of the token master at a time, and none beside a rollout; `node-admin` (a
         // node's admin token) and every other name hold no such lease
         "secrets rotate" => (arg("name")? == "token-master").then(String::new),

@@ -250,6 +250,20 @@ impl World {
         });
     }
 
+    /// Who holds the lease `name`.
+    fn holder(&self, name: &str) -> String {
+        self.rt.block_on(async {
+            self.ctl()
+                .client
+                .query("select holder from leases where name = ?", args![name])
+                .await
+                .unwrap()
+                .first()
+                .map(|r| r.str("holder"))
+                .unwrap()
+        })
+    }
+
     /// When the lease `name` ends, by the database's clock.
     fn until(&self, name: &str) -> i64 {
         self.rt.block_on(async {
@@ -320,6 +334,11 @@ pub(super) struct Leased {
 }
 
 pub(super) const LEASED: &[Leased] = &[
+    Leased {
+        row: "rollout start",
+        argv: &["rollout", "start", "v2", "--yes"],
+        lease: "rollout",
+    },
     Leased {
         row: "secrets rotate",
         argv: &["secrets", "rotate", "token-master", "--yes"],
@@ -837,4 +856,99 @@ fn c5b_a_token_master_rotation_works_under_its_lease_and_a_second_run_is_refused
     assert!(admission.result.as_ref().expect("admitted").op().is_none());
     assert!(w.leases().is_empty());
     w.end(admission);
+}
+
+// ---- rollout start and rollback --------------------------------------------------------------------
+
+/// `rollout start v2 --yes` through `crate::run`: the lease `rollout` (one rollout at a time for the
+/// environment, and none beside a token-master rotation) stands while the command works - the arm
+/// read the halt flag under it - it is given back when the run FAILED (no token master here, after
+/// the plan), and a second run while another holds it is refused naming the holder and the end,
+/// before the arm read the halt flag. Its plan holds none. The hand `Operation::begin` of
+/// `release::rollout` is gone from the arm's path: the arm calls `rollout_held` with the admission's
+/// run, so the generations and the plan are read under the lease and not before it. Red on the old
+/// code: with no lease taken by the admission the first assertion on the lease fails.
+#[test]
+fn c5b_a_rollout_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    let argv = ["rollout", "start", "v2", "--yes"];
+    let ran = w.run(&argv);
+    assert_eq!(ran.code, 1, "{}", ran.said());
+    assert!(
+        ran.did_work("from node_config"),
+        "the arm never read the halt flag: {}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("rollout"),
+        "the arm read the database without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the failed run kept its lease: {}",
+        ran.said()
+    );
+    w.assert_refused(&argv, "rollout", &["from node_config"]);
+    w.release("rollout");
+    let plan = w.run(&["rollout", "start", "v2", "--dry-run"]);
+    assert!(
+        !plan
+            .glimpses
+            .iter()
+            .any(|g| g.leases.iter().any(|l| l == "rollout")),
+        "a plan held the lease: {}",
+        plan.said()
+    );
+}
+
+/// `rollback v1` takes the lease of the rollout it is the way out of OVER, and only after it was
+/// confirmed: a rollback that is declined (nothing answers its question here, and `--yes` did not)
+/// leaves the rollout's lease with the rollout, where an admission that took it over first would
+/// have stopped the rollout for nothing. With `--yes` it takes the lease (over, when a rollout holds
+/// it), works under it (the audit row of the rollback is written while it stands), and gives it
+/// back. Red on the pre-confirmation design this test fixes: a take-over by the admission makes the
+/// first assertion fail, the rival's lease is gone before the question.
+#[test]
+fn c5b_a_rollback_takes_the_lease_over_after_its_confirmation_and_not_before() {
+    let w = World::new(BUCKET);
+    w.hold("rollout", "ctl:rollout:l_1");
+    // declined: the question is not answered, and the rollout keeps its lease
+    let declined = w.run(&["rollback", "v1"]);
+    assert_ne!(declined.code, 0, "{}", declined.said());
+    assert_eq!(
+        w.holder("rollout"),
+        "ctl:rollout:l_1",
+        "a declined rollback took the rollout's lease over: {}",
+        declined.said()
+    );
+    // confirmed, no rollout running: it takes the lease, works under it, and gives it back
+    w.release("rollout");
+    let ran = w.run(&["rollback", "v1", "--yes"]);
+    assert_eq!(ran.code, 0, "{}", ran.said());
+    assert!(
+        ran.worked_under("rollout"),
+        "the rollback wrote without the lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the rollback kept the lease: {}",
+        ran.said()
+    );
+    // confirmed, a rollout running: it takes the lease OVER (the rollout's row is the rollback's,
+    // and gone with it) instead of waiting for the rollout it is the way out of
+    w.hold("rollout", "ctl:rollout:l_1");
+    let over = w.run(&["rollback", "v1", "--yes"]);
+    assert_eq!(over.code, 0, "{}", over.said());
+    assert!(
+        w.leases().is_empty(),
+        "the rollout's lease was not taken over: {}",
+        over.said()
+    );
+    // a plan holds none, and takes nothing over
+    w.hold("rollout", "ctl:rollout:l_2");
+    let plan = w.run(&["rollback", "v1", "--dry-run"]);
+    assert_eq!(plan.code, 0, "{}", plan.said());
+    assert_eq!(w.holder("rollout"), "ctl:rollout:l_2", "{}", plan.said());
 }
