@@ -2268,10 +2268,12 @@ async fn x_delta_node3_1_an_unlisting_survives_a_restart_and_a_crash_after_the_r
 
 /// X-DELTA-NODE3-1, the rule for an index rebuilt from the volumes after a shard was unlisted and
 /// written again: a rebuild decides each needle by the index alone and verifies the payloads of the two
-/// newest volumes, so (1) a needle N that reads again (the cable came back) is listed again - first in
-/// the volume, it is the live row, and the fresh needle M is a duplicate, counted dead: one live row,
-/// never two; (2) a needle N the disk still will not read (every look fails) is not indexed, M is. Either
-/// way the shard has exactly one row and it reads.
+/// newest volumes, so (1) a needle N that reads again (the cable came back) is listed first, and the
+/// fresh needle M, the same shard with the same bytes, is a duplicate that reads whole: the later needle
+/// takes the row (X-DELTA-NODE5-4; it was the first one, which a rebuild that does not read the old volume
+/// cannot know to be the one the disk will not hand over), N counts dead: one live row, never two;
+/// (2) a needle N the disk still will not read (every look fails) is not indexed, M is. Either way the
+/// shard has exactly one row, it is M's, and it reads.
 #[tokio::test]
 async fn x_delta_node3_1_an_index_rebuilt_after_an_unlisting_lists_each_shard_once() {
     for stuck in [false, true] {
@@ -2313,11 +2315,12 @@ async fn x_delta_node3_1_an_index_rebuilt_after_an_unlisting_lists_each_shard_on
             "stuck {stuck}: the shard has no row"
         );
         let (path2, offset2, _) = store.locate(1, &k).await.unwrap();
-        // N (listed again, first in the volume) or M (N is not indexed: the disk will not read it)
-        assert_eq!(
-            (path2 == path && offset2 == offset),
-            !stuck,
-            "stuck {stuck}: the row points at {offset2}, N is at {offset}"
+        // M, the fresh needle, either way: N is not indexed (the disk will not read it) or it was listed
+        // first and M, which reads whole, took the row over
+        assert_ne!(
+            (path2, offset2),
+            (path, offset),
+            "stuck {stuck}: the row points at N, the needle that was unlisted (at {offset})"
         );
         let v = store.volumes(1).await.unwrap();
         assert_eq!(
@@ -2328,6 +2331,153 @@ async fn x_delta_node3_1_an_index_rebuilt_after_an_unlisting_lists_each_shard_on
         let (_, got) = store.get(Some(1), &k, None).await.unwrap();
         assert_eq!(&got[..], &payload(&c, 0, 5_000)[..], "stuck {stuck}");
     }
+}
+
+/// The two needles of one shard on disk 1 after it was UNLISTED (its row dropped, its needle N left where it
+/// is) and written again (M, a fresh needle in the volume that takes appends): `rolled_before` other
+/// shards are written between N and the unlisting and `rolled_after` after M, so that N's volume - and M's -
+/// is older than the two newest, which a rebuild verifies; `copy` takes the disk's index copy before the
+/// unlisting. Volumes are 256 KiB: 70 shards of 9,000 bytes roll three of them. The places of N and M.
+async fn a_shard_unlisted_and_written_again(
+    store: &ShardStore,
+    c: [u8; 16],
+    rolled_before: u32,
+    rolled_after: u32,
+    copy: bool,
+) -> ((PathBuf, u64, u32), (PathBuf, u64)) {
+    let k = skey(c, 0);
+    put(store, 1, c, 0, 5_000).await;
+    for i in 0..rolled_before {
+        put(store, 1, chunk(900 + i), 0, 9_000).await;
+    }
+    if copy {
+        store.copy_index(1).await.unwrap();
+    }
+    let row = store.disk(1).unwrap().lookup(&k).await.unwrap().unwrap();
+    let (path, offset, len) = store.locate(1, &k).await.unwrap();
+    assert!(store
+        .unlist_at(1, &k, row.blake3, (row.volume, row.offset))
+        .await
+        .unwrap());
+    put(store, 1, c, 0, 5_000).await;
+    let (path_m, offset_m, _) = store.locate(1, &k).await.unwrap();
+    assert_ne!(
+        (path_m.clone(), offset_m),
+        (path.clone(), offset),
+        "the rebuild's needle"
+    );
+    for i in 0..rolled_after {
+        put(store, 1, chunk(1_000 + i), 0, 9_000).await;
+    }
+    ((path, offset, len), (path_m, offset_m))
+}
+
+/// X-DELTA-NODE5-4: an index rebuilt from the volumes, or restored from a copy that predates the
+/// unlisting, listed the OLD needle of an unlisted shard and counted the fresh one dead, whenever the old
+/// one is not in the two newest volumes (a rebuild reads only those): the acknowledged, readable copy was
+/// no row and the next compaction deleted it with its volume, while the row pointed at the needle the disk
+/// would not hand over. The needle that comes second and reads whole from the device now takes the row
+/// (the later needle wins on equal hash), and the index comes out as the one it replaces: its dump is the
+/// live index's, byte for byte - the old needle counts dead once, the fresh one live once. (a) the whole
+/// index lost, both needles in old volumes; (b) the same with the fresh one in the newest volumes; (c) the
+/// index restored from a copy taken before the unlisting, the disk's catch-up finds the fresh needle past
+/// the copy's end. RED by the fix reverted: the row is at N, which a planted EIO makes unreadable, and the
+/// dump differs.
+#[tokio::test]
+async fn x_delta_node5_4_an_index_rebuilt_or_restored_after_an_unlisting_points_the_row_at_the_readable_needle(
+) {
+    // (rolled before the unlisting, rolled after the rebuild's put, index copy taken, opened from)
+    for (before, after, copy, from) in [
+        (70u32, 70u32, false, Opened::Rebuilt),
+        (70, 0, false, Opened::Rebuilt),
+        (70, 70, true, Opened::FromCopy),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+            .unwrap()
+        };
+        let c = chunk(190);
+        let k = skey(c, 0);
+        let ((path_n, offset_n, len), (path_m, offset_m), live_dump) = {
+            let store = open_ssd();
+            let (n, m) = a_shard_unlisted_and_written_again(&store, c, before, after, copy).await;
+            let dump = store.index_dump(1).await.unwrap();
+            (n, m, dump)
+        };
+        let what = format!("rolled {before}+{after}, copy {copy}");
+        // the old needle's payload does not read: its volume is not among the two newest, so a rebuild
+        // does not look at it, and nothing else does until a window of a compaction reads it
+        let (from_n, to_n) = payload_span(offset_n, len);
+        let planted = flaky::plant(&path_n, from_n, to_n, flaky::Hit::Eio, None);
+        lose_ssd(ssd.path());
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, from, "{what}");
+        let (path2, offset2, _) = store.locate(1, &k).await.unwrap();
+        assert_eq!(
+            (path2.clone(), offset2),
+            (path_m.clone(), offset_m),
+            "{what}: the row points at N (at {offset_n}), which the disk will not read, not at the fresh needle"
+        );
+        assert_eq!(
+            String::from_utf8(store.index_dump(1).await.unwrap()).unwrap(),
+            String::from_utf8(live_dump).unwrap(),
+            "{what}: the index is not the one it replaces"
+        );
+        drop(planted);
+        let (_, got) = store.get(Some(1), &k, None).await.unwrap();
+        assert_eq!(&got[..], &payload(&c, 0, 5_000)[..], "{what}");
+    }
+}
+
+/// X-DELTA-NODE5-4, the other side: the needle that comes second takes the row only when it READS. Here
+/// the fresh needle is the one the disk will not hand over (a planted EIO under its payload) and the old
+/// one is whole: a rebuild lists the old one first - its volume is not among the two newest - and the
+/// fresh one meets the row as a duplicate, does not read, and leaves the row at the old needle: nothing is
+/// lost, nothing is moved onto a needle that does not read, and the fresh one counts dead.
+#[tokio::test]
+async fn x_delta_node5_4_a_duplicate_that_does_not_read_leaves_the_row_at_the_first_needle() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let open_ssd = || {
+        ShardStore::open(
+            on_ssd(dir.path(), ssd.path()),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+        )
+        .unwrap()
+    };
+    let c = chunk(191);
+    let k = skey(c, 0);
+    let ((path_n, offset_n, _), (path_m, offset_m)) = {
+        let store = open_ssd();
+        a_shard_unlisted_and_written_again(&store, c, 70, 70, false).await
+    };
+    let (from_m, to_m) = payload_span(offset_m, 5_000);
+    let planted = flaky::plant(&path_m, from_m, to_m, flaky::Hit::Eio, None);
+    lose_ssd(ssd.path());
+    let store = open_ssd();
+    assert_eq!(store.stats()[0].opened, Opened::Rebuilt);
+    assert!(
+        planted.fired() >= 1,
+        "the fault did not fire: the duplicate was not looked at"
+    );
+    drop(planted);
+    let (path2, offset2, _) = store.locate(1, &k).await.unwrap();
+    assert_eq!(
+        (path2, offset2),
+        (path_n, offset_n),
+        "the row moved onto a needle the disk will not hand over (M is at {offset_m})"
+    );
+    let (_, got) = store.get(Some(1), &k, None).await.unwrap();
+    assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
 }
 
 /// X-DELTA-NODE2-1, the recovery scan's walk: it stops at the first place without an intact header,

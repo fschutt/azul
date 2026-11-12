@@ -2119,3 +2119,116 @@ async fn x_delta_node5_3_a_window_with_more_shards_failing_their_checks_than_the
         }
     }
 }
+
+/// X-DELTA-NODE5-4, the compaction after an index was rebuilt over an unlisted shard. The shard S was
+/// unlisted (the disk would not hand its needle N over; the row dropped, N left in its volume) and
+/// written again (the fresh needle M, in the volume that takes appends); then the disk's index was lost
+/// and rebuilt from the volumes - N's volume is not among the two newest, so the rebuild does not read it.
+/// The row pointed at N and counted M dead: the window then read N, could not read it, and unlisted the
+/// shard a second time, while the readable copy M stayed dead in a volume the next window drops. The row
+/// is M's now (the later needle that reads takes it): the window does not read N at all - it is dead
+/// bytes in a volume that goes - nothing is taken out, and S still reads. The index is restored from a copy
+/// that predates the unlisting in the second case. The window is the one the job runs (`compact` on a
+/// detached disk). RED by the fix reverted: `bad` is 1, the shard is absent.
+#[tokio::test]
+async fn x_delta_node5_4_the_next_compaction_keeps_the_fresh_needle_of_a_shard_whose_index_was_rebuilt_over_its_unlisting(
+) {
+    for copy in [false, true] {
+        let s = Stage0::with_volume(64 * 1024);
+        let disk: DiskId = 1;
+        let c = chunk(30_000);
+        let k = skey(&c, 0);
+        let blake3 = *blake3::hash(&c.shards[0]).as_bytes();
+        // S first on the disk, then enough strays to seal a few volumes (about fifteen needles each)
+        put_on(&s, &c, 0, disk, &c.shards[0]).await;
+        for i in 0..60u32 {
+            let x = chunk(30_001 + i);
+            put_on(&s, &x, 0, disk, &x.shards[0]).await;
+        }
+        if copy {
+            s.store.copy_index(disk).await.unwrap();
+        }
+        let (path_n, offset_n, len) = s.store.locate(disk, &k).await.unwrap();
+        assert!(
+            s.store
+                .unlist_at(disk, &k, blake3, (volume_of(&path_n), offset_n))
+                .await
+                .unwrap(),
+            "copy {copy}: the unlisting found no row"
+        );
+        put_on(&s, &c, 0, disk, &c.shards[0]).await;
+        let (path_m, offset_m, _) = s.store.locate(disk, &k).await.unwrap();
+        assert_ne!((path_m.clone(), offset_m), (path_n.clone(), offset_n));
+        // the old needle cannot be read: its payload (a look at it) and every whole-needle read of it
+        let (from, size) = (
+            offset_n + shard_payload_at(len),
+            usize::try_from(shard_needle_size(len)).unwrap(),
+        );
+        let payload = flaky::plant(&path_n, from, from + u64::from(len), flaky::Hit::Eio, None);
+        let whole =
+            flaky::plant_sized(&path_n, offset_n, offset_n + 1, size, flaky::Hit::Eio, None);
+        // the disk's index lost: its files gone, the disk opened again
+        let spec = s.store.spec(disk).unwrap();
+        let (dir, index_path) = s.store.paths(disk).unwrap();
+        drop(s.store.detach(disk));
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", index_path.display()));
+        }
+        s.store.attach(&spec).unwrap();
+        let opened = s
+            .store
+            .stats()
+            .into_iter()
+            .find(|d| d.disk == disk)
+            .unwrap()
+            .opened;
+        assert_eq!(
+            opened,
+            if copy {
+                crate::s3d::store::shard::Opened::FromCopy
+            } else {
+                crate::s3d::store::shard::Opened::Rebuilt
+            },
+            "copy {copy}"
+        );
+        let (path2, offset2, _) = s.store.locate(disk, &k).await.unwrap();
+        assert_eq!(
+            (path2, offset2),
+            (path_m.clone(), offset_m),
+            "copy {copy}: the row points at the old needle N, which the disk will not read"
+        );
+        // the window the job runs
+        let (dir_now, index_now) = s.store.paths(disk).unwrap();
+        assert_eq!(dir_now, dir);
+        let cfg = s.store.config();
+        let before = volume_numbers(&dir).unwrap();
+        drop(s.store.detach(disk));
+        let w = Work {
+            disk,
+            shard_dir: dir.clone(),
+            index_path: index_now,
+            cfg,
+            job: job(false),
+        };
+        let mut f = file(*before.last().unwrap(), None);
+        let outcome = compact(&w, &mut f);
+        drop((payload, whole));
+        s.store.attach(&spec).unwrap();
+        assert_eq!(outcome, Ok(Status::Done), "copy {copy}");
+        assert_eq!(
+            f.bad, 0,
+            "copy {copy}: the window took the shard out: it read the old needle, which is not the row's"
+        );
+        let held = s.store.peek(disk, vec![k]).await.unwrap();
+        assert!(
+            matches!(held[0], Held::Live { .. }),
+            "copy {copy}: {:?}",
+            held[0]
+        );
+        assert_eq!(
+            read(&s, disk, &c, 0).await.as_deref(),
+            Some(&c.shards[0][..]),
+            "copy {copy}: the shard does not read after the window"
+        );
+    }
+}

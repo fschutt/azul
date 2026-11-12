@@ -110,6 +110,15 @@ pub enum Change {
     Needle { volume: u32, found: Found },
     /// A volume takes no more appends.
     Seal(u32),
+    /// A needle of `volume` that duplicated a live row - the same shard, the same bytes - and that the
+    /// caller has read whole from the device: the row moves to it, and the needle it was at counts dead.
+    /// A rebuild applies the needles of the volumes in order, so the first needle of a shard is its
+    /// row; when the shard was UNLISTED (its old needle unreadable) and written again, the old needle
+    /// comes first and is not read - a rebuild verifies only the two newest volumes - so the row would
+    /// point at the needle the disk will not hand over while the fresh one is counted dead. The later
+    /// needle that reads takes the row (X-DELTA-NODE5-4). It is made only by a scan that read the needle,
+    /// and does nothing when the row is not live, has other bytes, or is at this very needle.
+    Newer { volume: u32, found: Found },
     /// A live shard whose bytes were found bad (a scrub, a check): its row goes, so it reads as
     /// absent and the repair rebuilds it. It is not a deletion: a deleted shard leaves a dead
     /// row, which the repair never brings back. The needle was marked void first, so a rebuild
@@ -286,6 +295,7 @@ impl Index {
                 Change::Needle { volume, found } => {
                     out.push(apply_needle(&tx, *volume, found).map_err(db)?)
                 }
+                Change::Newer { volume, found } => newer_needle(&tx, *volume, found).map_err(db)?,
                 Change::Forget {
                     key,
                     blake3,
@@ -741,6 +751,58 @@ fn change_digest(c: &Connection, pg: u32, chunk: &[u8; 16], add: bool) -> rusqli
             params![pg, signed(d.shards), d.digest],
         )?;
     }
+    Ok(())
+}
+
+/// [`Change::Newer`]: the live row of the shard `f` is the needle of, with the same bytes, moves to `f`
+/// (its row takes the header's fields as a needle stored at `f` would have given them) and the needle
+/// it was at counts dead: `f` was counted dead when it met the row as a duplicate, and is live now.
+fn newer_needle(c: &Connection, volume: u32, f: &Found) -> rusqlite::Result<()> {
+    let h = &f.header;
+    let held: Option<([u8; 32], bool, u32, u64, u32)> = c
+        .query_row(
+            "select blake3, dead, volume, offset, len from shards where pg = ?1 and chunk = ?2 and pos = ?3",
+            params![h.pg, h.chunk, h.pos],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get(2)?,
+                    unsigned(r.get(3)?),
+                    r.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((hash, false, at, offset, len)) = held else {
+        return Ok(());
+    };
+    if hash != h.blake3 || len != h.len || (at == volume && offset == f.offset) {
+        return Ok(());
+    }
+    let (old, size) = (
+        signed(shard_needle_size(len)),
+        signed(shard_needle_size(h.len)),
+    );
+    count(c, at, old.saturating_neg(), old)?;
+    count(c, volume, size, size.saturating_neg())?;
+    c.execute(
+        "update shards set bucket = ?4, volume = ?5, offset = ?6, k = ?7, m = ?8, blocks = ?9, \
+         epoch = ?10, written_at = ?11 where pg = ?1 and chunk = ?2 and pos = ?3",
+        params![
+            h.pg,
+            h.chunk,
+            h.pos,
+            signed(h.bucket),
+            volume,
+            signed(f.offset),
+            h.k,
+            h.m,
+            f.table,
+            signed(h.epoch),
+            h.written_at
+        ],
+    )?;
     Ok(())
 }
 

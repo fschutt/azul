@@ -26,7 +26,7 @@ use std::path::Path;
 
 use azlin_proto::shard::ShardKey;
 
-use super::index::{Change, Index};
+use super::index::{Applied, Change, Index};
 use super::volume::{
     scan, second_look, settle_unread, void_needle, volume_numbers, volume_path, Doubt, Flaw, Found,
     Patience, Repeated, Volume,
@@ -208,7 +208,7 @@ pub fn recover(
             }
             changes.push(Change::Needle { volume: n, found });
             if changes.len() >= APPLY_BATCH {
-                index.apply(&changes)?;
+                apply_settled(index, &changes, &path, n, label)?;
                 changes.clear();
             }
             Ok(())
@@ -300,7 +300,7 @@ pub fn recover(
         if end.closed() || Some(n) != newest {
             changes.push(Change::Seal(n));
         }
-        index.apply(&changes)?;
+        apply_settled(index, &changes, &path, n, label)?;
         if Some(n) == newest && !end.closed() {
             out.append = Some((n, end.end));
         }
@@ -311,6 +311,57 @@ pub fn recover(
         }
     }
     Ok(out)
+}
+
+/// Applies `changes` - needles of volume `n` at `path` - and settles the needles the index took as a
+/// duplicate of a live row (the same shard with the same bytes at another place): the first needle of a
+/// shard is its row, and in a rebuild that is the OLD needle of a shard that was unlisted and written
+/// again, which a rebuild does not read unless its volume is one of the two newest - so the row would
+/// point at a needle the disk may not hand over while the fresh one, the readable copy, counts dead and
+/// goes with its volume at the next compaction. A duplicate that reads whole from the device now takes
+/// the row ([`Change::Newer`]: the later needle wins on equal hash); one that does not read leaves the row
+/// where it is, and nothing is lost either way. Reads a needle only when one met a row, which a clean
+/// index never has (X-DELTA-NODE5-4).
+fn apply_settled(
+    index: &mut Index,
+    changes: &[Change],
+    path: &Path,
+    n: u32,
+    label: &str,
+) -> io::Result<()> {
+    let applied = index.apply(changes)?;
+    let mut later: Vec<Change> = Vec::new();
+    let needles = changes.iter().filter_map(|c| match c {
+        Change::Needle { found, .. } => Some(found),
+        _ => None,
+    });
+    for (found, what) in needles.zip(applied) {
+        if what != Applied::Duplicate {
+            continue;
+        }
+        match second_look(path, found) {
+            Ok(()) => {
+                log::info!(
+                    target: "azlin::disk",
+                    "{label}: v{n:08x}@{}: the shard of this needle has a row at another place: the row moves to this needle, which reads whole",
+                    found.offset
+                );
+                later.push(Change::Newer {
+                    volume: n,
+                    found: found.clone(),
+                });
+            }
+            Err(why) => log::info!(
+                target: "azlin::disk",
+                "{label}: v{n:08x}@{}: the shard of this needle has a row at another place, and this needle does not read whole ({why:?}): the row stays",
+                found.offset
+            ),
+        }
+    }
+    if later.is_empty() {
+        return Ok(());
+    }
+    index.apply(&later).map(|_| ())
 }
 
 /// Whether the volume at `path` still reaches `bytes`, where the index says its needles end. A

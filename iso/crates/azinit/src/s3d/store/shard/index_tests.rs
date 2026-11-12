@@ -171,6 +171,107 @@ fn a_repeat_keeps_the_first_needle_and_other_bytes_are_a_conflict() {
     assert_eq!((v.live, v.dead), (4096, 8192));
 }
 
+/// X-DELTA-NODE5-4: [`Change::Newer`] - made only by a scan that read the needle whole - moves the row of a
+/// shard to a needle that duplicated it: the row takes the needle's place and header fields, the needle
+/// the row was at counts dead and the new one live (it was counted dead when it met the row as a
+/// duplicate), the group's digest does not move. It does nothing when the row is not live, holds other
+/// bytes, or is at this very needle - so a second application is a no-op - and the other changes keep
+/// their rules (a repeat keeps the first needle: the test above).
+#[test]
+fn x_delta_node5_4_a_newer_needle_takes_over_the_row_of_the_same_shard_and_swaps_dead_and_live_bytes(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut ix, _) = Index::open(&dir.path().join("index.db"), cfg()).unwrap();
+    let a = header(1, 0, 7, b"same");
+    let later = ShardHeader {
+        epoch: 12,
+        bucket: 6,
+        written_at: 1_770_000_000,
+        ..a.clone()
+    };
+    let size = shard_needle_size(4);
+    let Change::Needle { found, .. } = needle(1, 4096, later.clone(), true) else {
+        unreachable!()
+    };
+    let applied = ix
+        .apply(&[
+            Change::Volume(1),
+            Change::Volume(2),
+            needle(1, 0, a.clone(), true),
+            needle(2, 0, later.clone(), true),
+        ])
+        .unwrap();
+    assert_eq!(applied, vec![Applied::Stored, Applied::Duplicate]);
+    let digest = ix.digest(7).unwrap();
+    let vols = |ix: &Index| -> Vec<(u32, u64, u64)> {
+        ix.volumes()
+            .unwrap()
+            .iter()
+            .map(|v| (v.id, v.live, v.dead))
+            .collect()
+    };
+    assert_eq!(vols(&ix), vec![(1, size, 0), (2, 0, size)]);
+    // the later needle took the row
+    let found2 = Found {
+        offset: 0,
+        ..found.clone()
+    };
+    ix.apply(&[Change::Newer {
+        volume: 2,
+        found: found2.clone(),
+    }])
+    .unwrap();
+    let e = ix.live(&key(1, 0, 7)).unwrap().unwrap();
+    assert_eq!((e.volume, e.offset), (2, 0), "the row moved");
+    assert_eq!(
+        (e.epoch, e.bucket, e.written_at),
+        (12, 6, 1_770_000_000),
+        "with the fields of the needle it is at now"
+    );
+    assert_eq!(
+        vols(&ix),
+        vec![(1, 0, size), (2, size, 0)],
+        "dead and live swapped"
+    );
+    assert_eq!(
+        ix.digest(7).unwrap(),
+        digest,
+        "the same shard: the digest does not move"
+    );
+    // a second application is a no-op: the row is at this needle
+    ix.apply(&[Change::Newer {
+        volume: 2,
+        found: found2,
+    }])
+    .unwrap();
+    assert_eq!(vols(&ix), vec![(1, 0, size), (2, size, 0)]);
+    // other bytes: nothing moves
+    let other = header(1, 0, 7, b"other bytes");
+    let Change::Needle { found: wrong, .. } = needle(1, 8192, other, true) else {
+        unreachable!()
+    };
+    ix.apply(&[Change::Newer {
+        volume: 1,
+        found: wrong,
+    }])
+    .unwrap();
+    let e = ix.live(&key(1, 0, 7)).unwrap().unwrap();
+    assert_eq!((e.volume, e.offset), (2, 0));
+    // a dead row is not brought back, and a shard with no row gets none
+    ix.apply(&[needle(2, 4096, tomb(&a), true)]).unwrap();
+    assert!(ix.live(&key(1, 0, 7)).unwrap().is_none());
+    ix.apply(&[Change::Newer {
+        volume: 1,
+        found: Found { offset: 0, ..found },
+    }])
+    .unwrap();
+    assert!(
+        ix.live(&key(1, 0, 7)).unwrap().is_none(),
+        "a killed shard stays killed"
+    );
+    assert_eq!(ix.digest(7).unwrap(), PgDigest::default());
+}
+
 #[test]
 fn a_shard_put_again_after_its_tombstone_lives_again() {
     let dir = tempfile::tempdir().unwrap();
