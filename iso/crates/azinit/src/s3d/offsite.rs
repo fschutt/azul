@@ -9,7 +9,9 @@
 //! the normal read path and uploads it with a small JSON sidecar (bucket, key, version, headers).
 //! A version leaves the copy only when the server's own retention purged it, so the copy outlives
 //! a mistaken or malicious delete for as long as the retention keeps it. The newest verified Raft
-//! snapshot goes along every hour. The cursor is written into the copy itself, so a new leader, or
+//! snapshot goes along when the node has a new one, and the copier asks the node for one when the
+//! copy's is a day old (a restore takes its deletions from it: [`snapshot_due`]). The cursor is
+//! written into the copy itself, so a new leader, or
 //! a server restored from the copy, goes on from there. The lag (the age of the oldest version not
 //! copied yet) is in `/admin/status`; above an hour it is an `offsite_lag` event the watcher
 //! pages on.
@@ -71,8 +73,20 @@ use crate::util::now;
 pub const LAG_ALERT: Secs = Secs::hours(1);
 /// Versions and purges one round handles.
 const BATCH: usize = 64;
-/// Snapshots the copy keeps (48 hours of hourly ones).
+/// Snapshots the copy keeps: the newest 48 (a month and a half of the daily refresh, two days of
+/// the node's own cadence on a busy cluster).
 const KEEP_SNAPSHOTS: usize = 48;
+/// The newest snapshot of the copy is at most this old while the node applies entries: the copier
+/// asks the node to cut one when it is older and entries were applied since (REVIEW28
+/// X-DELTA-NODE-DATA-4). A restore takes the deletions of the copy's objects from it alone (a
+/// delete after an object was copied is in no sidecar), and the node's own cadence, one snapshot
+/// per 50,000 log entries (raft/mod.rs `snapshot_policy`), is weeks at a quiet cluster's traffic.
+/// A day, not an hour: a snapshot is as large as meta.db and written to the metadata SSD, and what
+/// a day of deletions costs a disaster is files that come back (the report says it can).
+pub const SNAPSHOT_EVERY: Secs = Secs::hours(24);
+/// How long the copier waits before it asks the node for a snapshot again: the node builds one in
+/// its own time.
+pub const SNAPSHOT_ASK_EVERY: Secs = Secs::mins(15);
 /// The copier's cursor in the copy.
 const CURSOR: &str = "cursor.json";
 /// The copier's state on this server, in the metadata group's directory.
@@ -1336,6 +1350,14 @@ pub struct CopyState {
     pub purge_seq: i64,
     /// The snapshot copied last.
     pub snapshot_index: Option<u64>,
+    /// When that snapshot went up (this server's clock at the round): the evidence a restore takes
+    /// its deletions from is as old as this ([`snapshot_due`], REVIEW28 X-DELTA-NODE-DATA-4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_at: Option<UnixSecs>,
+    /// When the copier last asked the node to cut a snapshot ([`Source::snapshot_now`]): a node
+    /// builds one in its own time, so the next ask waits [`SNAPSHOT_ASK_EVERY`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_asked_at: Option<UnixSecs>,
     /// Totals since the copy began.
     pub copied_objects: u64,
     pub copied_bytes: ByteSize,
@@ -1601,6 +1623,18 @@ pub trait Source: Send + Sync {
     fn snapshot_index(&self) -> impl std::future::Future<Output = Option<u64>> + Send {
         async { self.snapshot().await.and_then(|s| s.index) }
     }
+    /// The log index this node has applied; none where it cannot say (no core running). The copier
+    /// asks for a snapshot only when entries were applied after the copy's newest one.
+    fn applied_index(&self) -> impl std::future::Future<Output = Option<u64>> + Send {
+        async { None }
+    }
+    /// Has the node cut a snapshot of its metadata now (REVIEW28 X-DELTA-NODE-DATA-4: the copier's
+    /// own trigger, beside the node's cadence of one per 50,000 log entries). It is cut in the
+    /// node's time: [`Source::snapshot_index`] shows it once it is there. A source that cannot
+    /// cut one (a test's stand-in) says Ok and changes nothing.
+    fn snapshot_now(&self) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        async { Ok(()) }
+    }
     /// The live bytes the node holds: the audit's pass budget follows it
     /// ([`audit::pass_budget`]); 0 (the floor) where the source cannot say.
     fn stored_bytes(&self) -> impl std::future::Future<Output = ByteSize> + Send {
@@ -1683,6 +1717,14 @@ impl Source for Node {
 
     async fn snapshot_index(&self) -> Option<u64> {
         self.sm.snapshot_index()
+    }
+
+    async fn applied_index(&self) -> Option<u64> {
+        self.raft.metrics().last_applied.map(|l| l.index)
+    }
+
+    async fn snapshot_now(&self) -> Result<(), String> {
+        self.raft.trigger_snapshot().await
     }
 
     async fn stored_bytes(&self) -> ByteSize {
@@ -1954,11 +1996,26 @@ pub async fn round_within<S: Source + ?Sized>(
         st.purge_seq = p.seq;
         done.purged += 1;
     }
-    let index = src.snapshot_index().await;
+    let mut index = src.snapshot_index().await;
+    // the evidence a restore takes its deletions from (REVIEW28 X-DELTA-NODE-DATA-4): a copy that
+    // holds objects has a snapshot, and while the node applies entries one no older than
+    // SNAPSHOT_EVERY. The node's own cadence is not that; the copier asks, and uploads what the
+    // node cut in this round or an earlier one
+    if !cut && snapshot_due(st, src.applied_index().await, UnixSecs::new(now)) {
+        st.snapshot_asked_at = Some(UnixSecs::new(now));
+        match src.snapshot_now().await {
+            Ok(()) => index = src.snapshot_index().await,
+            // the copy goes on without it, and the restore says what it lacks; asked again later
+            Err(e) => {
+                log::warn!(target: "azlin::offsite", "the node could not cut a snapshot for the copy: {e}")
+            }
+        }
+    }
     if !cut && index.is_some() && index != st.snapshot_index {
         if let Some(s) = src.snapshot().await {
             upload_snapshot(dav, &s, now).await?;
             st.snapshot_index = s.index;
+            st.snapshot_at = Some(UnixSecs::new(now));
         }
     }
     let pending = src.versions_after(&st.cursor, 1).await?;
@@ -1983,6 +2040,37 @@ pub async fn round_within<S: Source + ?Sized>(
     }
     *st = ok;
     Ok(done)
+}
+
+/// Whether the copier asks the node for a snapshot now (REVIEW28 X-DELTA-NODE-DATA-4), from what
+/// the copy's state knows and the node's applied index (`None`: the node cannot say, which reads as
+/// "entries were applied"):
+///
+/// | the copy                                     | asked within 15 min | the node                      | ask |
+/// |----------------------------------------------|---------------------|-------------------------------|-----|
+/// | holds no version                             | any                 | any                           | no  |
+/// | holds versions, no snapshot yet              | no                  | any                           | yes |
+/// | newest snapshot up 24 h ago or longer        | no                  | applied entries after it, or unknown | yes |
+/// | newest snapshot up 24 h ago or longer        | no                  | applied nothing after it      | no  |
+/// | newest snapshot up less than 24 h ago        | any                 | any                           | no  |
+/// | any                                          | yes                 | any                           | no  |
+pub fn snapshot_due(st: &CopyState, applied: Option<u64>, now: UnixSecs) -> bool {
+    if st.cursor.version == 0 {
+        return false;
+    }
+    let asked_lately = st
+        .snapshot_asked_at
+        .is_some_and(|t| now.get().saturating_sub(t.get()) < SNAPSHOT_ASK_EVERY.to_i64());
+    if asked_lately {
+        return false;
+    }
+    let Some(newest) = st.snapshot_index else {
+        return true;
+    };
+    let old = st
+        .snapshot_at
+        .is_none_or(|t| now.get().saturating_sub(t.get()) >= SNAPSHOT_EVERY.to_i64());
+    old && applied.is_none_or(|a| a > newest)
 }
 
 /// Uploads a verified snapshot with its hash and keeps the newest [`KEEP_SNAPSHOTS`].
@@ -3757,38 +3845,110 @@ pub(crate) struct RestoreOptions {
     pub accept_unverified_deletions: bool,
 }
 
+impl RestoreOptions {
+    /// The option as the verdict takes it.
+    fn accept(self) -> Accept {
+        if self.accept_unverified_deletions {
+            Accept::DeletionsMayComeBack
+        } else {
+            Accept::No
+        }
+    }
+}
+
 /// The node_config knob that sets [`RestoreOptions::accept_unverified_deletions`]
 /// (`azctl node-config offsite_accept_unverified_deletions true`, then the restore again).
 pub const ACCEPT_UNVERIFIED_KEY: &str = "offsite_accept_unverified_deletions";
 
 /// How much older than the copy's last round the snapshot a restore takes its deletions from may
-/// be before the report says so: the copier uploads a snapshot every time the server has a new
-/// one, an hour apart or so.
-pub const SNAPSHOT_STALE: Secs = Secs::hours(6);
+/// be before the report says so: twice [`SNAPSHOT_EVERY`], the cadence the copier keeps the
+/// copy's snapshot at while the node applies entries (REVIEW28 X-DELTA-NODE-DATA-4: the limit was
+/// six hours, from the belief that the node cuts one hourly; it cuts one per 50,000 log entries).
+pub const SNAPSHOT_STALE: Secs = Secs::hours(48);
+const _: () = assert!(
+    SNAPSHOT_STALE.get() >= 2 * SNAPSHOT_EVERY.get(),
+    "a copy whose snapshot is refreshed daily must not read as stale between two refreshes"
+);
 
-/// What one group's snapshot means for the restore (REVIEW28 B4-2): an error when the restore
-/// would bring back everything deleted since each object was copied and the operator did not
-/// accept that; a note for the report when the deletions it takes are doubtful; nothing when the
-/// snapshot is the copy's own, recent and whole. `has_objects`: the group holds objects (an empty
-/// young copy is silent).
-fn judge_snapshot(
+/// Whether the operator accepts a restore of a group whose deletions no snapshot can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Accept {
+    /// A group with objects and no snapshot that checks stops the restore.
+    No,
+    /// Restore it all the same: every deletion since each object was copied comes back, and the
+    /// report says so (node_config [`ACCEPT_UNVERIFIED_KEY`]).
+    DeletionsMayComeBack,
+}
+
+/// What a group's evidence means for its restore (REVIEW28 B4-2, X-DELTA-NODE-DATA-4): the verdict
+/// of [`restore_verdict`], whole, not whole or unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// The group holds no object, or its snapshot is no older than the copy's last round by more
+    /// than [`SNAPSHOT_STALE`]: the deletions are as well known as a copy can tell them.
+    Whole,
+    /// The restore goes on and its report is not whole: the line says why (the deletions it takes
+    /// are doubtful, or it takes none).
+    NotWhole(String),
+    /// The restore stops: what was deleted cannot be known now. The look at the snapshots failed
+    /// (the target did not answer, a body broke off, a disk or a key of ours), or the copy holds
+    /// objects and no snapshot that checks and the operator did not accept that.
+    Unknown(String),
+}
+
+/// The one judgement of a group's deletions, over what the restore gathered (REVIEW28 B4-2,
+/// X-DELTA-NODE-DATA-4; ARCH29 C8 judge 5). `look`: what looking at the group's snapshots came to
+/// ([`pick_snapshot`]; `Failed` when a fetch failed after its retries, a body broke off, a disk of
+/// ours or a key was wrong: a failed read is no damaged snapshot and no absent one). `copy`: what
+/// the copy says of its own last round (None: its cursor does not read as one). `has_objects`: the
+/// group lists objects.
+///
+/// | the group            | the look                                      | the copy / accept                   | verdict |
+/// |----------------------|-----------------------------------------------|-------------------------------------|---------|
+/// | any                  | failed                                        | any                                 | Unknown |
+/// | holds no object      | any but failed                                | any                                 | Whole   |
+/// | holds objects        | no snapshot checks (none listed, none named, torn, damaged) | accept No             | Unknown |
+/// | holds objects        | no snapshot checks                            | accept DeletionsMayComeBack         | NotWhole |
+/// | holds objects        | a snapshot checks, taken within [`SNAPSHOT_STALE`] of the copy's last round, or no time to compare | any | Whole |
+/// | holds objects        | a snapshot checks, older than that            | any                                 | NotWhole |
+///
+/// A young copy that holds objects and no snapshot used to be silent (it was "none listed and none
+/// ever named"): every deletion since each object was copied came back with a whole report. The
+/// copier takes the first snapshot at its next round now ([`snapshot_due`]), so that copy is
+/// short-lived and the restore says so. What a snapshot records as deleted stays deleted whatever
+/// its age (a deletion is never undone); its age only decides whether the report may call the
+/// restore whole.
+pub(crate) fn restore_verdict(
     group: &str,
-    pick: &SnapshotPick,
+    look: &Read<SnapshotPick>,
     copy: Option<&CopyState>,
     has_objects: bool,
-    accept_unverified: bool,
-) -> Result<Option<String>, String> {
+    accept: Accept,
+) -> Verdict {
+    // no look at all reads as a copy with no snapshot
+    let nothing = SnapshotPick::default();
+    let pick = match look {
+        // before the objects are looked at: a group that lists none may have lost its directory,
+        // which only its snapshot can say (REVIEW28 B4-4), and the snapshot did not read
+        Read::Failed(why) => {
+            return Verdict::Unknown(format!(
+                "group {group}: {why}: nothing is known of what was deleted since the objects were copied; the copy may be fine, run the restore again when the target answers"
+            ))
+        }
+        Read::Found(pick) => pick,
+        Read::Absent => &nothing,
+    };
     if !has_objects {
-        return Ok(None);
+        return Verdict::Whole;
     }
     match pick.index {
         None => {
-            // no snapshot was ever taken of a young copy; one the copy says it took is missing
+            // a snapshot the copy says it took is missing; a young copy has none yet (its copier
+            // takes the first at its next round); or none that was listed checks
             let named = copy.and_then(|c| c.snapshot_index);
-            if pick.listed == 0 && named.is_none() {
-                return Ok(None);
-            }
-            let why = if pick.listed == 0 {
+            let why = if pick.listed == 0 && named.is_none() {
+                "the copy holds objects and no snapshot of it yet: its copier takes one at its next round, try again in a minute".to_string()
+            } else if pick.listed == 0 {
                 format!(
                     "the copy's cursor names snapshot {} and none is listed",
                     named.unwrap_or_default()
@@ -3798,14 +3958,13 @@ fn judge_snapshot(
             } else {
                 pick.passed_over.join("; ")
             };
-            if accept_unverified {
-                Ok(Some(format!(
+            match accept {
+                Accept::DeletionsMayComeBack => Verdict::NotWhole(format!(
                     "{group}: no snapshot checks ({why}): every deletion since an object was copied comes back"
-                )))
-            } else {
-                Err(format!(
+                )),
+                Accept::No => Verdict::Unknown(format!(
                     "group {group}: no snapshot of the copy checks ({why}): the restore would bring back everything deleted since each object was copied; to accept that, set node_config {ACCEPT_UNVERIFIED_KEY} to true and run the restore again"
-                ))
+                )),
             }
         }
         Some(index) => {
@@ -3814,12 +3973,13 @@ fn judge_snapshot(
                 .zip(pick.taken_at.map(UnixSecs::get))
                 .map(|(round, taken)| round.saturating_sub(taken))
                 .filter(|late| *late > SNAPSHOT_STALE.to_i64());
-            Ok(late.map(|late| {
-                format!(
+            match late {
+                Some(late) => Verdict::NotWhole(format!(
                     "{group}: deletions are taken from snapshot {index}, {} h older than the copy's last round",
                     late / 3600
-                )
-            }))
+                )),
+                None => Verdict::Whole,
+            }
         }
     }
 }
@@ -3880,22 +4040,33 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         } else {
             g.dir.as_str()
         };
-        let pick = pick_snapshot(&dav, &local)
-            .await
-            .map_err(|e| format!("group {group}: {e}"))?;
+        // what the look at the group's snapshots came to: a fetch that failed is a failed read,
+        // never a damaged snapshot passed over for an older one (REVIEW28 B4-2)
+        let look = Read::total(pick_snapshot(&dav, &local).await);
         let listed = dav.list("objects/").await.map_err(dav_err)?;
         // what the copy says of its own last round and snapshot: a snapshot the copy names and
         // does not list, or one far behind its last round, is not a snapshot to trust
         let copy = load_remote_state(&dav).await?;
-        passed_over.extend(pick.passed_over.iter().map(|w| format!("{group}: {w}")));
-        let note = judge_snapshot(
+        let verdict = restore_verdict(
             group,
-            &pick,
+            &look,
             copy.as_ref(),
             !listed.is_empty(),
-            options.accept_unverified_deletions,
-        )?;
-        unverified.extend(note);
+            options.accept(),
+        );
+        if let Verdict::Unknown(why) = verdict {
+            return Err(why);
+        }
+        let pick = match look {
+            Read::Found(pick) => pick,
+            Read::Absent => SnapshotPick::default(),
+            // the verdict said Unknown for it above
+            Read::Failed(why) => return Err(format!("group {group}: {why}")),
+        };
+        passed_over.extend(pick.passed_over.iter().map(|w| format!("{group}: {w}")));
+        if let Verdict::NotWhole(note) = verdict {
+            unverified.push(note);
+        }
         let snapshot = pick.index.map(|index| (index, local));
         // the snapshot's live objects are compared with the copy (REVIEW28 B4-4), unless the
         // snapshot is so much older than the copy's last round that a key deleted and purged

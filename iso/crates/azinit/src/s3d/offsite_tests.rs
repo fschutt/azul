@@ -43,6 +43,8 @@ struct Dav {
     /// A GET of this path is answered with this status (a target that fails now and then) while
     /// the count lasts: path -> (status, answers left; `u32::MAX` for good).
     fail_get: BTreeMap<String, (u16, u32)>,
+    /// A GET of this path waits this many milliseconds first (a target that is slow for one file).
+    slow_get: BTreeMap<String, u64>,
     /// A PUT of a body larger than this is answered 413 (a provider's file-size cap).
     max_put: Option<usize>,
     /// Paths the PROPFIND of their directory lists although the GET answers 404 (a listing ahead
@@ -100,7 +102,15 @@ async fn serve(dav: Shared, req: Request<Incoming>) -> Result<Response<Full<Byte
         }
     }
     let body = Bytes::from(got);
-    let delay = dav.lock().unwrap().delay_ms;
+    let delay = {
+        let d = dav.lock().unwrap();
+        d.delay_ms
+            + if method == "GET" {
+                d.slow_get.get(&path).copied().unwrap_or(0)
+            } else {
+                0
+            }
+    };
     if delay > 0 {
         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
     }
@@ -413,6 +423,11 @@ struct Mem {
     /// What [`Source::purge_policy`] answers: how long a purge stays in the copy, and a hold.
     /// None leave the copy at once, the rule of every test that is not about the grace.
     purge_policy: Mutex<(Secs, bool)>,
+    /// Where [`Source::snapshot_now`] cuts snapshots to (a directory that lives as long as the test
+    /// does); none: this source cannot, as a `Source` that does not say.
+    cut_dir: Mutex<Option<tempfile::TempDir>>,
+    /// The snapshots [`Source::snapshot_now`] cut.
+    cuts: Mutex<u32>,
 }
 
 impl Mem {
@@ -431,7 +446,16 @@ impl Mem {
             aborts: Mutex::new(0),
             in_parts: Mutex::new(Vec::new()),
             purge_policy: Mutex::new((Secs::ZERO, false)),
+            cut_dir: Mutex::new(None),
+            cuts: Mutex::new(0),
         }
+    }
+
+    /// This source cuts a snapshot when the copier asks for one (a node does: REVIEW28
+    /// X-DELTA-NODE-DATA-4).
+    fn cutting(self) -> Mem {
+        *self.cut_dir.lock().unwrap() = Some(tempfile::tempdir().unwrap());
+        self
     }
 
     /// A client's write and delete of `key` (bucket "b") at `at`: the key has a deleted version.
@@ -530,6 +554,32 @@ impl Source for Mem {
 
     async fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
         self.snapshot.lock().unwrap().clone()
+    }
+
+    async fn applied_index(&self) -> Option<u64> {
+        Some(*self.index.lock().unwrap())
+    }
+
+    async fn snapshot_now(&self) -> Result<(), String> {
+        let dir = self.cut_dir.lock().unwrap();
+        let Some(dir) = dir.as_ref() else {
+            return Ok(());
+        };
+        let mut cuts = self.cuts.lock().unwrap();
+        *cuts += 1;
+        let path = dir.path().join(format!("cut-{}.db", *cuts));
+        self.db
+            .lock()
+            .unwrap()
+            .vacuum_into(&path)
+            .map_err(|e| e.to_string())?;
+        let blake3 = crate::s3d::meta::sm::file_blake3(&path).map_err(|e| e.to_string())?;
+        *self.snapshot.lock().unwrap() = Some(crate::s3d::meta::sm::VerifiedSnapshot {
+            path,
+            index: Some(*self.index.lock().unwrap()),
+            blake3,
+        });
+        Ok(())
     }
 
     async fn group_id(&self) -> Read<String> {
@@ -1661,14 +1711,17 @@ async fn b4_2_a_torn_newest_snapshot_is_passed_over_and_the_report_names_it() {
     assert!(left.is_empty(), "downloads left on the disk: {left:?}");
 }
 
-/// What a snapshot means for the restore, from what the copy says of itself.
+/// What a snapshot means for the restore, from what the copy says of itself (REVIEW28 B4-2, as
+/// `judge_snapshot` read it; [`restore_verdict`] is its one judge now).
 #[test]
 fn b4_2_a_snapshot_far_behind_the_copy_s_last_round_is_a_note_and_a_missing_one_a_refusal() {
-    let pick = |index: Option<u64>, listed: usize, taken_at: Option<i64>| SnapshotPick {
-        index,
-        listed,
-        passed_over: vec![],
-        taken_at: taken_at.map(UnixSecs::new),
+    let found = |index: Option<u64>, listed: usize, taken_at: Option<i64>| {
+        Read::Found(SnapshotPick {
+            index,
+            listed,
+            passed_over: vec![],
+            taken_at: taken_at.map(UnixSecs::new),
+        })
     };
     let copy = |updated_at: i64, snapshot_index: Option<u64>| CopyState {
         updated_at,
@@ -1677,74 +1730,460 @@ fn b4_2_a_snapshot_far_behind_the_copy_s_last_round_is_a_note_and_a_missing_one_
     };
     let hour = 3_600;
     // a snapshot of the last hours: nothing to say
-    let fresh = judge_snapshot(
+    let fresh = restore_verdict(
         "g",
-        &pick(Some(5), 3, Some(1_000)),
+        &found(Some(5), 3, Some(1_000)),
         Some(&copy(1_000 + 2 * hour, Some(5))),
         true,
-        false,
+        Accept::No,
     );
-    assert_eq!(fresh, Ok(None));
-    // seven hours behind the copy's last round: a note for the report
-    let late = judge_snapshot(
+    assert_eq!(fresh, Verdict::Whole);
+    // a day and a half behind the copy's last round is what a daily refresh leaves: nothing
+    assert_eq!(
+        restore_verdict(
+            "g",
+            &found(Some(5), 3, Some(1_000)),
+            Some(&copy(1_000 + 47 * hour, Some(5))),
+            true,
+            Accept::No,
+        ),
+        Verdict::Whole
+    );
+    // two days and an hour behind: a note for the report
+    let Verdict::NotWhole(late) = restore_verdict(
         "g",
-        &pick(Some(5), 3, Some(1_000)),
-        Some(&copy(1_000 + 7 * hour, Some(5))),
+        &found(Some(5), 3, Some(1_000)),
+        Some(&copy(1_000 + 49 * hour, Some(5))),
         true,
-        false,
-    )
-    .unwrap()
-    .expect("a note");
+        Accept::No,
+    ) else {
+        panic!("a snapshot two days behind is not whole");
+    };
     assert!(
-        late.contains("snapshot 5") && late.contains("7 h older"),
+        late.contains("snapshot 5") && late.contains("49 h older"),
         "{late}"
     );
     // no time in its .json (one from an older release): no judgement
     assert_eq!(
-        judge_snapshot(
+        restore_verdict(
             "g",
-            &pick(Some(5), 1, None),
+            &found(Some(5), 1, None),
             Some(&copy(1_000_000, Some(5))),
             true,
-            false
+            Accept::No
         ),
-        Ok(None)
-    );
-    // none listed and none ever named: a young copy
-    assert_eq!(
-        judge_snapshot(
-            "g",
-            &pick(None, 0, None),
-            Some(&copy(10, None)),
-            true,
-            false
-        ),
-        Ok(None)
+        Verdict::Whole
     );
     // none listed although the cursor names one: refused, or noted when accepted
-    let missing = judge_snapshot(
+    let Verdict::Unknown(missing) = restore_verdict(
         "g",
-        &pick(None, 0, None),
+        &found(None, 0, None),
         Some(&copy(10, Some(9))),
         true,
-        false,
-    )
-    .expect_err("the copy names a snapshot it does not list");
+        Accept::No,
+    ) else {
+        panic!("the copy names a snapshot it does not list");
+    };
     assert!(missing.contains("names snapshot 9"), "{missing}");
-    let accepted = judge_snapshot(
+    let Verdict::NotWhole(accepted) = restore_verdict(
         "g",
-        &pick(None, 0, None),
+        &found(None, 0, None),
         Some(&copy(10, Some(9))),
         true,
-        true,
-    )
-    .unwrap()
-    .expect("a note");
+        Accept::DeletionsMayComeBack,
+    ) else {
+        panic!("accepted, the restore goes on and says so");
+    };
     assert!(accepted.contains("every deletion since an object was copied comes back"));
     // a group without objects has nothing to restore
     assert_eq!(
-        judge_snapshot("g", &pick(None, 4, None), None, false, false),
-        Ok(None)
+        restore_verdict("g", &found(None, 4, None), None, false, Accept::No),
+        Verdict::Whole
+    );
+}
+
+/// REVIEW28 X-DELTA-NODE-DATA-4 and B4-2: the verdict of a group's deletions over every cell of its
+/// table. A copy that holds objects and no snapshot at all was silent ("a young copy"): every
+/// deletion since each object was copied came back and the report was whole; it is a stop now,
+/// unless the operator accepts it. A look that failed is unknown, never damage and never absence.
+#[test]
+fn x_delta_node_data_4_the_verdict_has_a_cell_for_no_snapshot_and_for_an_unread_one() {
+    let copy = CopyState {
+        updated_at: 10,
+        ..CopyState::default()
+    };
+    let none = || {
+        Read::Found(SnapshotPick {
+            index: None,
+            listed: 0,
+            passed_over: vec![],
+            taken_at: None,
+        })
+    };
+    // the young copy with objects and no snapshot: unknown (the old code: Whole, silent)
+    let Verdict::Unknown(young) = restore_verdict("g", &none(), Some(&copy), true, Accept::No)
+    else {
+        panic!("a copy with objects and no snapshot reads as whole");
+    };
+    assert!(
+        young.contains("no snapshot of the copy checks")
+            && young.contains("no snapshot of it yet")
+            && young.contains(ACCEPT_UNVERIFIED_KEY),
+        "{young}"
+    );
+    // the same, accepted: not whole, and it says what comes back
+    let Verdict::NotWhole(note) = restore_verdict(
+        "g",
+        &none(),
+        Some(&copy),
+        true,
+        Accept::DeletionsMayComeBack,
+    ) else {
+        panic!("accepted, the restore goes on");
+    };
+    assert!(note.contains("every deletion since an object was copied comes back"));
+    // the same copy with no objects: nothing to doubt
+    assert_eq!(
+        restore_verdict("g", &none(), Some(&copy), false, Accept::No),
+        Verdict::Whole
+    );
+    // every snapshot listed is torn or damaged: no snapshot checks, and the lines name them
+    let damaged = Read::Found(SnapshotPick {
+        index: None,
+        listed: 2,
+        passed_over: vec![
+            "snap-2.db: its bytes give BLAKE3 a, its .json says b".into(),
+            "snap-1.db: no .json beside it".into(),
+        ],
+        taken_at: None,
+    });
+    let Verdict::Unknown(why) = restore_verdict("g", &damaged, Some(&copy), true, Accept::No)
+    else {
+        panic!("damaged snapshots are no evidence");
+    };
+    assert!(
+        why.contains("BLAKE3") && why.contains("no .json"),
+        "a damaged snapshot is named, not failed: {why}"
+    );
+    // a look that failed (a 503 after its retries, a timeout, a body cut off): unknown whatever
+    // the operator accepted, and the sentence names what to do
+    for accept in [Accept::No, Accept::DeletionsMayComeBack] {
+        let failed = Read::Failed(
+            "snapshot meta/snap-00000000000000000007.db: GET meta/snap-7.db: status 503".into(),
+        );
+        let Verdict::Unknown(why) = restore_verdict("g", &failed, Some(&copy), true, accept) else {
+            panic!("a failed look is unknown");
+        };
+        assert!(
+            why.contains("503") && why.contains("snap-") && why.contains("run the restore again"),
+            "{why}"
+        );
+    }
+    // a failed look is unknown for a group that lists no object too: it may have lost its
+    // directory, which only the snapshot says (B4-4)
+    assert!(matches!(
+        restore_verdict("g", &Read::Failed("x".into()), None, false, Accept::No),
+        Verdict::Unknown(_)
+    ));
+}
+
+// ---- REVIEW28 X-DELTA-NODE-DATA-4: the copier takes the snapshot a restore's deletions come from ---------
+
+/// `snapshot_due`, cell by cell: nothing is asked while the copy holds no version, the first
+/// snapshot is asked for at once, a daily refresh needs entries applied since, and the node is
+/// not asked again within a quarter of an hour.
+#[test]
+fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and_every_day() {
+    let now = 1_000_000i64;
+    let at = |ago: i64| Some(UnixSecs::new(now - ago));
+    let copy =
+        |version: u64, snapshot: Option<u64>, up_ago: Option<i64>, asked_ago: Option<i64>| {
+            CopyState {
+                cursor: VersionCursor {
+                    version,
+                    ..VersionCursor::default()
+                },
+                snapshot_index: snapshot,
+                snapshot_at: up_ago.and_then(at),
+                snapshot_asked_at: asked_ago.and_then(at),
+                ..CopyState::default()
+            }
+        };
+    let due = |st: &CopyState, applied: Option<u64>| snapshot_due(st, applied, UnixSecs::new(now));
+    let day = SNAPSHOT_EVERY.to_i64();
+    // no version copied: nothing to judge, nothing asked
+    assert!(!due(&copy(0, None, None, None), Some(50)));
+    // versions and no snapshot: asked, unless it was asked a moment ago
+    assert!(due(&copy(5, None, None, None), Some(5)));
+    assert!(!due(&copy(5, None, None, Some(300)), Some(5)));
+    assert!(due(
+        &copy(5, None, None, Some(SNAPSHOT_ASK_EVERY.to_i64() + 1)),
+        Some(5)
+    ));
+    // a snapshot up less than a day ago: not asked however much was applied since
+    assert!(!due(&copy(50, Some(10), Some(3_600), None), Some(9_999)));
+    assert!(!due(&copy(50, Some(10), Some(day - 1), None), Some(9_999)));
+    // a day old: asked when entries were applied after it, or the node cannot say
+    assert!(due(&copy(50, Some(10), Some(day), None), Some(11)));
+    assert!(due(&copy(50, Some(10), Some(day), None), None));
+    assert!(
+        !due(&copy(50, Some(10), Some(day), None), Some(10)),
+        "nothing applied since"
+    );
+    // ... and not twice in a quarter of an hour
+    assert!(!due(&copy(50, Some(10), Some(day), Some(60)), Some(11)));
+    // a copy from a release that did not record the time: as old as it can be
+    assert!(due(&copy(50, Some(10), None, None), Some(11)));
+}
+
+/// REVIEW28 X-DELTA-NODE-DATA-4: the copier asked the node for nothing, so the copy's only snapshot
+/// came with the node's own cadence, one per 50,000 log entries: weeks at a quiet cluster's traffic.
+/// Through `round`: the first round that copies a version asks for a snapshot and uploads it; a later
+/// one within the day does not ask; one after a day with entries applied since asks again; one
+/// after two days with nothing applied does not.
+#[tokio::test]
+async fn x_delta_node_data_4_a_round_takes_the_copys_snapshot_and_refreshes_it_daily() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new().cutting();
+    src.put("a", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    let day = SNAPSHOT_EVERY.to_i64();
+    round(&src, &c, &mut st, 1_000).await.unwrap();
+    assert_eq!(
+        *src.cuts.lock().unwrap(),
+        1,
+        "the first round asked the node for a snapshot"
+    );
+    let first = st
+        .snapshot_index
+        .expect("the snapshot went up in the same round");
+    assert_eq!(st.snapshot_at, Some(UnixSecs::new(1_000)));
+    let listed = c.list("meta/").await.unwrap();
+    assert!(
+        listed.iter().any(|n| n == &format!("snap-{first:020}.db")),
+        "{listed:?}"
+    );
+    // an hour later, more written: no new ask, the day is not over
+    src.put("b", &payload("b", 2_000), 4_000);
+    round(&src, &c, &mut st, 1_000 + 3_600).await.unwrap();
+    assert_eq!(*src.cuts.lock().unwrap(), 1);
+    assert_eq!(st.snapshot_index, Some(first));
+    // a day and an hour later: entries were applied since, so it asks again and uploads
+    round(&src, &c, &mut st, 1_000 + day + 3_600).await.unwrap();
+    assert_eq!(*src.cuts.lock().unwrap(), 2);
+    let second = st.snapshot_index.expect("the refresh went up");
+    assert!(second > first, "{second} > {first}");
+    assert_eq!(st.snapshot_at, Some(UnixSecs::new(1_000 + day + 3_600)));
+    // two days on with nothing applied since: nothing to refresh
+    round(&src, &c, &mut st, 1_000 + 3 * day).await.unwrap();
+    assert_eq!(*src.cuts.lock().unwrap(), 2);
+    assert_eq!(st.snapshot_index, Some(second));
+}
+
+/// A node that cannot cut a snapshot now (the ask fails) does not stop the round: the copy goes on,
+/// the ask is remembered so the node is not asked every five seconds, and the restore says what the
+/// copy lacks.
+#[tokio::test]
+async fn x_delta_node_data_4_a_snapshot_the_node_cannot_cut_does_not_stop_the_round() {
+    struct Refusing(Mem);
+    impl Source for Refusing {
+        async fn versions_after(
+            &self,
+            after: &VersionCursor,
+            limit: usize,
+        ) -> Result<Vec<VersionRow>, String> {
+            self.0.versions_after(after, limit).await
+        }
+        async fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+            self.0.version(row).await
+        }
+        async fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+            self.0.purges_after(seq, limit).await
+        }
+        async fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
+            None
+        }
+        async fn snapshot_now(&self) -> Result<(), String> {
+            Err("no core running".into())
+        }
+        fn read(&self, meta: &ObjectMeta) -> BodyStream {
+            self.0.read(meta)
+        }
+    }
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Refusing(Mem::new());
+    src.0.put("a", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    let done = round(&src, &c, &mut st, 1_000)
+        .await
+        .expect("a node that cannot cut a snapshot does not fail the round");
+    assert_eq!(done.objects, 1);
+    assert_eq!(st.snapshot_index, None);
+    assert_eq!(st.snapshot_asked_at, Some(UnixSecs::new(1_000)));
+}
+
+/// REVIEW28 X-DELTA-NODE-DATA-4 end to end: a copy that holds objects and no snapshot (a copier
+/// that cannot have one taken) stops the restore, which was silent and whole before; the operator may
+/// accept it, and the report then says every deletion since the copy came back. A copy whose copier
+/// took the snapshot restores whole with the deletion made after the first snapshot kept.
+#[tokio::test]
+async fn x_delta_node_data_4_a_restore_of_a_young_copy_stops_without_its_snapshot_and_is_whole_with_it(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    // 1. a copy with objects and no snapshot: the old code restored it, whole, deletions and all
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    let a = payload("a", 3_000);
+    src.put("a", &a, 100);
+    src.put("d", &payload("d", 2_000), 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    assert_eq!(st.snapshot_index, None, "setup: this source cannot cut one");
+    let dst = Mem::new();
+    let e = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .expect_err("a copy with objects and no snapshot restored, and reported whole");
+    assert!(
+        e.contains("no snapshot of the copy checks")
+            && e.contains("no snapshot of it yet")
+            && e.contains(ACCEPT_UNVERIFIED_KEY),
+        "{e}"
+    );
+    assert_eq!(stored(&dst, "a"), None, "nothing was written");
+    // accepted: it goes on, and the report is not whole
+    let report = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions {
+            accept_unverified_deletions: true,
+        },
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.unverified.len(), 1, "{report:?}");
+    assert!(report.passes().is_err());
+    // 2. a copy whose copier took the snapshot: the delete after it is in the refreshed one
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new().cutting();
+    src.put("a", &a, 100);
+    src.put("d", &payload("d", 2_000), 101);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    src.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "d".into(),
+        at: 300,
+        if_match: None,
+    });
+    round(&src, &c, &mut st, 200 + SNAPSHOT_EVERY.to_i64() + 60)
+        .await
+        .unwrap();
+    assert_eq!(*src.cuts.lock().unwrap(), 2);
+    let fresh = Mem::new();
+    let report = restore_with(
+        &fresh,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(stored(&fresh, "a"), Some(a));
+    assert_eq!(
+        stored(&fresh, "d"),
+        None,
+        "the delete is in the refreshed snapshot"
+    );
+    assert!(report.passes().is_ok(), "{report:?}");
+    assert!(report.unverified.is_empty(), "{report:?}");
+}
+
+// ---- REVIEW28 B4-2: a failed read is not a damaged snapshot ---------------------------------------
+
+/// The provider answers a snapshot's `.json` so late that the client gives up, every time: the
+/// restore is not done. It stops, names the snapshot, says to run it again, and writes nothing
+/// (a timeout is a failed read; the code before a782d830 passed over the snapshot as if it were
+/// torn and took the older one's deletions, reporting whole). Through `restore_with`, the function
+/// `restore` and `start_restore` run; the state `start_restore` sets on this error is Failed.
+#[tokio::test]
+async fn b4_2_a_snapshot_fetch_that_times_out_ends_the_restore_not_done_naming_the_object() {
+    let (url, dav) = dav_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_src, c, (_, newest), _) = copy_with_two_snapshots(&url, dir.path()).await;
+    let c = c.with_limits_div(1000);
+    dav.lock().unwrap().slow_get.insert(
+        format!("/copy/{}", sidecar_path(&snapshot_path(newest))),
+        600,
+    );
+    let dst = Mem::new();
+    let e = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .expect_err("the restore went on without a snapshot it could not fetch");
+    assert!(
+        e.contains(&snapshot_path(newest)) && e.contains("run the restore again"),
+        "the object and what to do: {e}"
+    );
+    assert_eq!(stored(&dst, "d"), None, "the deleted key came back");
+    assert_eq!(stored(&dst, "a"), None, "nothing was written");
+}
+
+/// A snapshot whose bytes do not give the BLAKE3 its `.json` names is damaged, which is another
+/// verdict than a failed fetch: it is passed over for the older one, the report names it, and the
+/// restore ends (it is not an error). Both ways round the same snapshot: failed stops, damaged is
+/// named.
+#[tokio::test]
+async fn b4_2_a_snapshot_whose_bytes_do_not_match_its_hash_is_damaged_and_named_not_failed() {
+    let (url, dav) = dav_server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_src, c, (_, newest), a) = copy_with_two_snapshots(&url, dir.path()).await;
+    {
+        let mut d = dav.lock().unwrap();
+        let file = d
+            .files
+            .get_mut(&format!("/copy/{}", snapshot_path(newest)))
+            .expect("the newest snapshot");
+        let last = file.len() - 1;
+        file[last] ^= 0xff;
+    }
+    let dst = Mem::new();
+    let report = restore_with(
+        &dst,
+        &c,
+        None,
+        RestoreOptions::default(),
+        dir.path(),
+        &|_| {},
+    )
+    .await
+    .expect("a damaged snapshot is passed over, not a failed restore");
+    assert_eq!(stored(&dst, "a"), Some(a));
+    assert_eq!(report.passed_over.len(), 1, "{report:?}");
+    assert!(
+        report.passed_over[0].contains("its bytes give BLAKE3"),
+        "{report:?}"
     );
 }
 
@@ -3256,7 +3695,8 @@ fn r15_a_second_restore_post_while_one_runs_is_refused() {
 async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
     let (url, _dav) = dav_server().await;
     let c = client(&url);
-    let lost = group_src(None, 500);
+    // each group's copier takes the snapshot its restore reads the deletions from
+    let lost = group_src(None, 500).cutting();
     let (old_a, b) = (payload("old a", 2_000), payload("b", 3_000));
     lost.put("a", &old_a, 100);
     lost.put("b", &b, 101);
@@ -3265,7 +3705,7 @@ async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
         .unwrap()
         .expect("the lost group");
     round(&lost, &g.dav, &mut g.state, 200).await.unwrap();
-    let new = group_src(Some("1f2e3d4c5b6a7980"), 0);
+    let new = group_src(Some("1f2e3d4c5b6a7980"), 0).cutting();
     let (new_a, cc) = (payload("new a", 4_000), payload("c", 1_000));
     new.put("a", &new_a, 300);
     new.put("c", &cc, 301);
@@ -3318,7 +3758,7 @@ async fn restore_runs_over_two_groups_and_the_newer_generation_wins() {
 async fn a_delete_between_download_and_commit_keeps_the_key_deleted() {
     let (url, _dav) = dav_server().await;
     let c = client(&url);
-    let src = Mem::new();
+    let src = Mem::new().cutting();
     src.put("k", &payload("k", 2_000), 100);
     let mut st = CopyState::default();
     round(&src, &c, &mut st, 200).await.unwrap();
@@ -4302,7 +4742,7 @@ async fn restore_fresh(c: &DavClient, dir: &std::path::Path) -> (Mem, RestoreRep
 async fn b4_4_a_sidecar_the_copy_lists_and_answers_404_for_is_a_shortfall() {
     let (url, dav) = dav_server().await;
     let c = client(&url);
-    let src = Mem::new();
+    let src = Mem::new().cutting();
     src.put("a.txt", &payload("a", 3_000), 100);
     let mut st = CopyState::default();
     round(&src, &c, &mut st, 200).await.unwrap();

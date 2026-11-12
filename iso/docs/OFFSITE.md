@@ -146,7 +146,7 @@ The server(s) node_config `turso_export_nodes` names export the control database
 |---|---|
 | object versions | every version the server keeps: a version leaves the copy only once the server's own retention purged it, so the copy outlives a mistaken or malicious delete as long as the retention does |
 | purged versions | 14 days more: the copier deletes a version from the copy 14 days after the server purged it (node_config `offsite_purge_grace_secs`, at most 20 days, 0 is at once), so a purge nobody meant (a retention setting, a ban lifted too late, a stale control state) can still be stopped. The data the server erased therefore leaves the copy up to 14 days later than it left the server; say so wherever the erasure is promised |
-| metadata snapshots | the newest 48 (hourly) |
+| metadata snapshots | the newest 48 (the copier takes one a day while the node applies entries, besides those the node cuts on its own) |
 | Turso exports (`backups/`, and the schedule's folder) | `envs.<env>.backup_keep_days` days, 30 by default; the newest always stays, and another environment's exports and other files are never touched |
 
 A purge that was not meant: stop the copy's deletions first, then look (`azctl offsite status`
@@ -191,6 +191,19 @@ offsite status` says when the whole copy was last read back. A version over 256 
 four of its chunks, one without chunk hashes is counted as not read; versions waiting for their
 purge (deleted or overwritten) are checked by name only. A copy bigger than the bandwidth allows
 needs a longer coverage window.
+
+What a restore takes the deletions from is the copy's newest snapshot of the group's metadata:
+a version deleted after it was copied is in no sidecar. The node cuts a snapshot on its own once per
+50,000 log entries (weeks at a quiet cluster's traffic), so the copier asks for one: at the round
+that copies the first version, and again once the copy's newest is a day old and entries were applied
+since. A restore of a group that holds objects and no snapshot that checks stops, saying so, unless
+node_config `offsite_accept_unverified_deletions` is true (then every deletion since each object was
+copied comes back and the report says so); a snapshot that could not be fetched (the target did not
+answer, a body broke off) stops it too, and nothing is passed over: run it again. A snapshot whose
+bytes do not match its hash is damaged, which is another word: it is passed over for the older one
+and named in the report. What a snapshot records as deleted stays deleted; its age only decides
+whether the report may call the restore whole (more than 48 hours older than the copy's last round:
+it may not).
 
 A restore ends with a report that is whole only when it lacks nothing it could know about. Besides
 the objects written, kept and failed it lists, by kind and group of the copy and with the first few
