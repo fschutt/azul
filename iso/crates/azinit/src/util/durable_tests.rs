@@ -582,7 +582,7 @@ const REGISTRY_OWNERS: [&str; 14] = [
     "s3d/gc.rs",
     "s3d/leader_jobs.rs",
     "s3d/state.rs",
-    // the hand-over memory (`Handovers`: handovers.json)
+    // the hand-over memory (`Handovers`: handovers.json; its two other removes: X-DELTA-TESTFIX-11)
     "s3d/upgrade.rs",
 ];
 const NOT_REGISTRY_REMOVES: [(&str, usize, &str); 3] = [
@@ -601,7 +601,8 @@ const NOT_REGISTRY_REMOVES: [(&str, usize, &str); 3] = [
         "s3d/upgrade.rs",
         2,
         "the files of the hand-over folder (/run/azlin/next, a tmpfs nothing of which outlives a boot): \
-         the downgrade permission a hand-over leaves out, and init's refusal taken away once read",
+         the downgrade permission a hand-over leaves out, and init's refusal taken away once read \
+         (X-DELTA-TESTFIX-11)",
     ),
 ];
 
