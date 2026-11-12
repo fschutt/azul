@@ -112,6 +112,7 @@ impl RaftNetwork<TypeConfig> for Network {
             // a new send, or one that starts over: the place an earlier attempt held goes first, so a
             // send that was cut off never waits for itself, and then it waits for its turn
             self.place = None;
+            // policy: the places are never closed; were they, the send goes without one - uncapped, as it was
             self.place = self.sends.places.clone().acquire_owned().await.ok();
         }
         // a chunk pays the link's background budget before it goes
