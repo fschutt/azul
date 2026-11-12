@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use super::command_spec;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
-use super::operation::{self, OpKind, Operation};
+use super::operation::{self, Operation};
 use super::ops::Ops;
 use super::out::{self, Action};
 use super::target::{self, Claim, Intent, Target, TargetKind, Targets};
@@ -428,17 +428,29 @@ pub async fn drain(
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
-    let ctl = &ops.ctl;
-    site_by_name(ctl, name).await?;
-    let plan_only = dry_run || !(do_move || finish);
-    let op = Operation::begin_unless_plan(ctl, OpKind::SiteDrain, name, plan_only).await?;
-    let done = drain_held(ops, name, do_move, finish, plan_only, yes, op.as_ref()).await;
-    operation::end(op).await;
-    done
+    let plan_only = drain_is_plan(do_move, finish, dry_run);
+    command_spec::within(
+        &ops.ctl,
+        "site drain",
+        name,
+        plan_only,
+        |admitted| async move {
+            drain_held(ops, name, do_move, finish, plan_only, yes, admitted.op()).await
+        },
+    )
+    .await
 }
 
-/// [`drain`] under its lease (`op`: none for the plan).
-async fn drain_held(
+/// Whether a `site drain` only plans: `--dry-run`, or neither `--move` nor `--finish`. The run's own
+/// rule, which the command's admission asks too: a plan holds no lease.
+#[must_use]
+pub fn drain_is_plan(do_move: bool, finish: bool, dry_run: bool) -> bool {
+    dry_run || !(do_move || finish)
+}
+
+/// [`drain`] under the lease of the run that calls it (`op`: none for the plan): `site drain` takes
+/// it by its admission, before its arm runs.
+pub async fn drain_held(
     ops: &Ops,
     name: &str,
     do_move: bool,
@@ -448,6 +460,7 @@ async fn drain_held(
     op: Option<&Operation>,
 ) -> anyhow::Result<Action> {
     let ctl = &ops.ctl;
+    site_by_name(ctl, name).await?;
     if !plan_only {
         set_draining(ctl, name, true).await?;
     }

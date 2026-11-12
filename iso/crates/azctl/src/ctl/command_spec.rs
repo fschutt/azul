@@ -922,6 +922,7 @@ fn lease_target(
     }
     let leaf = matches.map(leaf_of);
     let opt = |id: &str| leaf.and_then(|l| l.try_get_one::<String>(id).ok().flatten().cloned());
+    let flag = |id: &str| leaf.is_some_and(|l| matches!(l.try_get_one::<bool>(id), Ok(Some(true))));
     let arg = |id: &str| -> anyhow::Result<String> {
         opt(id).ok_or_else(|| {
             out::err(
@@ -944,6 +945,15 @@ fn lease_target(
         // the node's name as the run derives it (`--name`, else the virtual server's, else
         // `n<server>`): one lease for `node provision` and `node move` of the same node
         "node move" => Some(arg("node")?),
+        // a drain that only plans (`--dry-run`, or neither `--move` nor `--finish`) changes nothing
+        // and holds nothing: the run's own rule, so the arm and the lease cannot disagree about it
+        "site drain" => {
+            if super::sites::drain_is_plan(flag("do_move"), flag("finish"), flag("dry_run")) {
+                None
+            } else {
+                Some(arg("name")?)
+            }
+        }
         // one replace per old node: two operators never remove, re-key and provision into one slot
         "node replace" => Some(arg("old")?),
         "node provision" => Some(super::fleet::provision_node(

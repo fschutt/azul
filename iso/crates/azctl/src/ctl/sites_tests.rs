@@ -5,6 +5,7 @@ use azlin_proto::node_toml::{Dev, Ports};
 use azlin_proto::units::{ByteSize, Days, Secs};
 
 use super::*;
+use crate::ctl::operation::OpKind;
 
 /// `f` with an `Ops` over the stand-in database: two blocks of one node each, `b1` at site
 /// `dc-a` and `b2` at site `dc-b`, both sites in `sites` and neither draining. `bucket` puts a

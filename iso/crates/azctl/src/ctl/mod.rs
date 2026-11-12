@@ -7590,8 +7590,18 @@ async fn run(
                     finish,
                     dry_run,
                 } => {
-                    // the command table asks in live before this arm runs (a plan asks nothing)
-                    let a = sites::drain(&ops, &name, do_move, finish, dry_run, yes).await?;
+                    // the command table asks in live before this arm runs (a plan asks nothing), and
+                    // takes the lease its row names (a plan holds none)
+                    let a = sites::drain_held(
+                        &ops,
+                        &name,
+                        do_move,
+                        finish,
+                        sites::drain_is_plan(do_move, finish, dry_run),
+                        yes,
+                        admitted.op(),
+                    )
+                    .await?;
                     out::emit(&a, |a| {
                         action_text(a, |a| {
                             format!(

@@ -313,6 +313,11 @@ pub(super) struct Leased {
 
 pub(super) const LEASED: &[Leased] = &[
     Leased {
+        row: "site drain",
+        argv: &["site", "drain", "dc-a", "--move"],
+        lease: "site-drain:dc-a",
+    },
+    Leased {
         row: "node replace",
         argv: &["node", "replace", "n1", "7"],
         lease: "node-replace:n1",
@@ -698,4 +703,56 @@ fn c5b_a_node_replace_works_under_its_lease_and_a_second_run_is_refused() {
         "a plan held the lease: {}",
         plan.said()
     );
+}
+
+// ---- site drain ----------------------------------------------------------------------------------
+
+/// `site drain dc-a --move` through `crate::run`: the lease `site-drain:dc-a` stands while the command
+/// works - the arm read the site's row under it - it is given back when the run FAILED (this
+/// database has no site dc-a), and a second run while another holds it is refused naming the holder
+/// and the end, before the arm read the site. A drain that only plans - `--dry-run`, or neither
+/// `--move` nor `--finish`, which the run itself treats as a plan - holds none: the rule is one
+/// function (`sites::drain_is_plan`) that the arm and the lease both ask. The hand
+/// `begin_unless_plan` of `sites::drain` is gone from the arm's path: the arm calls `drain_held` with
+/// the admission's run (the bucket moves of a drain still take their own leases through the row
+/// `bucket move`). Red on the old code: with no lease taken by the admission the first assertion on
+/// the lease fails.
+#[test]
+fn c5b_a_site_drain_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    let argv = ["site", "drain", "dc-a", "--move"];
+    let ran = w.run(&argv);
+    assert_eq!(ran.code, 1, "{}", ran.said());
+    assert!(
+        ran.did_work("from sites"),
+        "the arm never read the site: {}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("site-drain:dc-a"),
+        "the arm read the database without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the failed run kept its lease: {}",
+        ran.said()
+    );
+    w.assert_refused(&argv, "site-drain:dc-a", &["from sites"]);
+    w.release("site-drain:dc-a");
+    for plan_argv in [
+        &["site", "drain", "dc-a"][..],
+        &["site", "drain", "dc-a", "--move", "--dry-run"][..],
+        &["site", "drain", "dc-a", "--finish", "--dry-run"][..],
+    ] {
+        let plan = w.run(plan_argv);
+        assert!(
+            !plan
+                .glimpses
+                .iter()
+                .any(|g| g.leases.iter().any(|l| l == "site-drain:dc-a")),
+            "{plan_argv:?}: a plan held the lease: {}",
+            plan.said()
+        );
+    }
 }
