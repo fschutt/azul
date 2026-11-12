@@ -12,6 +12,7 @@ use azlin_proto::control::{Block, Bucket, Node, Site};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::command_spec;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
 use super::operation::{self, OpKind, Operation};
@@ -1028,7 +1029,9 @@ pub struct MoveOpts {
 ///
 /// A run holds the node's lease (`node-provision:<node>`, shared with `node provision`) from its
 /// first read to its end, and goes on from one step to the next only while it is its own
-/// (X-AR1-7); a plan holds none.
+/// (X-AR1-7); a plan holds none. The command line's run takes it by its admission and calls
+/// [`node_move_held`]; this is the run of a caller that is no arm, which takes the lease of the row
+/// `node move` by [`command_spec::within`].
 pub async fn node_move(
     cfg: &CtlConfig,
     env: &str,
@@ -1036,15 +1039,15 @@ pub async fn node_move(
     api: &providers::Api,
     o: MoveOpts,
 ) -> anyhow::Result<Action> {
-    let op =
-        Operation::begin_unless_plan(&ops.ctl, OpKind::NodeProvision, &o.node, o.dry_run).await?;
-    let done = node_move_held(cfg, env, ops, api, o, op.as_ref()).await;
-    operation::end(op).await;
-    done
+    let (node, plan) = (o.node.clone(), o.dry_run);
+    command_spec::within(&ops.ctl, "node move", &node, plan, |admitted| async move {
+        node_move_held(cfg, env, ops, api, o, admitted.op()).await
+    })
+    .await
 }
 
-/// [`node_move`] under its lease (`op`: none for a plan).
-async fn node_move_held(
+/// [`node_move`] under the lease of the run that calls it (`op`: none for a plan).
+pub async fn node_move_held(
     cfg: &CtlConfig,
     env: &str,
     ops: &Ops,

@@ -4735,7 +4735,8 @@ async fn run(
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
                     let ops = ops_for(&cfg, &e).await?;
-                    let a = sites::node_move(
+                    // under the lease its row names, taken by the admission before this arm ran
+                    let a = sites::node_move_held(
                         &cfg,
                         &e,
                         &ops,
@@ -4762,6 +4763,7 @@ async fn run(
                             dry_run,
                             yes,
                         },
+                        admitted.op(),
                     )
                     .await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;

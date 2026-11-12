@@ -943,6 +943,7 @@ fn lease_target(
         "block rekey" => Some(arg("block")?),
         // the node's name as the run derives it (`--name`, else the virtual server's, else
         // `n<server>`): one lease for `node provision` and `node move` of the same node
+        "node move" => Some(arg("node")?),
         "node provision" => Some(super::fleet::provision_node(
             opt("name").as_deref(),
             opt("create").is_some(),
