@@ -360,7 +360,7 @@ fn c6_8_a_plan_and_a_refused_reject_write_nothing() {
 
 // ---- cash activate, through the token server's webhook (REVIEW28 C6-TS4) -----------------------
 
-use super::super::stub_http::{Reply, StubServer};
+use super::super::stub_http::{closed_port, Reply, StubServer};
 
 /// `activate` posts ONE `paid` event of the checkout to the token server's provider webhook,
 /// signed with the webhook secret, and only when the code checks out and the money arrived; the
@@ -853,11 +853,9 @@ fn x_delta_money3_2_a_failed_post_says_whether_the_refund_may_be_booked() {
             let _ = stream.read(&mut buf);
         }
     });
-    // an address nothing listens on
-    let closed = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
+    // an address nothing listens on (not a port a listener just let go of: a program another test
+    // starts meanwhile inherits that socket and the port keeps listening in it, X-C5B-1)
+    let closed = format!("http://127.0.0.1:{}", closed_port());
     let state = dir.path().to_path_buf();
     dev_state_posting_to(dir.path(), &server.base);
     let base = server.base.clone();

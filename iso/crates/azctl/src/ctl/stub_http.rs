@@ -6,6 +6,18 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
+/// A port nobody listens on, for a test that needs a connection REFUSED at once: port 1. Never a
+/// port a listener of the test process let go of (`bind` on port 0, take the number, drop it): on
+/// macOS a socket made while another thread starts a program is inherited by that program (the
+/// close-on-exec flag is set after `socket()`), so the "freed" port keeps listening in the child
+/// until it ends, takes connections and resets them when it lets go (X-C5B-1: the test of a stop
+/// during a wait, and the refund to a closed address, failed in some runs). Port 1 is below the
+/// ephemeral range: no `bind` on port 0 holds it, and nothing a child inherited either. (The tests
+/// that write `127.0.0.1:1` out say the same.)
+pub(crate) fn closed_port() -> u16 {
+    1
+}
+
 /// A request the server took.
 #[derive(Debug, Clone)]
 pub(crate) struct Seen {

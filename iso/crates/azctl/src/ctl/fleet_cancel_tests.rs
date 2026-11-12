@@ -3,10 +3,13 @@
 //! the disks, and `wait_port` asks at each try. The driver drops a command's future at its next
 //! await; these are the places a change in the middle of an external step is not dropped at.
 
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc;
 
 use super::*;
+use crate::ctl::stub_http::closed_port;
 use crate::ctl::target;
 
 /// A run whose cancel flag is already set, entered for the test.
@@ -24,30 +27,94 @@ fn rescue_boot() -> BootDisk {
     }
 }
 
+/// How long a test waits for a connection that is on its way: the bound of a FAILURE, never a pace
+/// (the wait ends the moment the kernel hands the connection over).
+const CONNECTION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A listener on a free local port that says over a channel who connected, in the order the kernel
+/// handed the connections over. The tests of the waits asked a non-blocking `accept()` right after
+/// the client's `connect()` had returned, and took a connection that was not there yet for none:
+/// on macOS the last step of a loopback handshake runs on a thread of the kernel's own, so the
+/// client is connected a moment before the listener has the connection (X-C5B-1: the test of the
+/// wait failed on `listener.accept().is_ok()` in about one run of 400, alone). This one blocks in
+/// `accept()` on a thread of its own, and the test waits for what it took: an event, not a poll.
+struct Listening {
+    port: u16,
+    taken: mpsc::Receiver<SocketAddr>,
+}
+
+impl Listening {
+    /// Listens on a free local port and takes `n` connections (then the thread ends and the port
+    /// closes; a test that ends early leaves it blocked in `accept` until the process ends).
+    fn take(n: usize) -> Listening {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (said, taken) = mpsc::channel();
+        std::thread::spawn(move || {
+            for _ in 0..n {
+                match listener.accept() {
+                    Ok((_stream, peer)) if said.send(peer).is_ok() => {}
+                    _ => return,
+                }
+            }
+        });
+        Listening { port, taken }
+    }
+
+    /// The next connection taken: the client's address. Waits for the event.
+    fn next(&self, what: &str) -> SocketAddr {
+        match self.taken.recv_timeout(CONNECTION_WAIT) {
+            Ok(peer) => peer,
+            Err(e) => panic!("{what}: no connection came within {CONNECTION_WAIT:?} ({e})"),
+        }
+    }
+
+    /// That nothing connected before this call, said by the test's own knock: what a run opened
+    /// before it returned was connected when it returned (`connect` is synchronous) and sits ahead
+    /// of the knock in the queue, so the first connection taken is the knock's exactly when the run
+    /// opened none. Absence cannot be waited for; this makes the listener say it. Returns the knock,
+    /// which the test keeps open while it goes on (its port stays taken).
+    fn nothing_came_first(&self, why: &str) -> TcpStream {
+        let knock = TcpStream::connect(("127.0.0.1", self.port)).expect("the test's own knock");
+        let own = knock.local_addr().expect("the knock's address");
+        let first = self.next("the test's own knock");
+        assert_eq!(
+            first, own,
+            "{why}: the first connection taken was {first}, not the test's own knock ({own})"
+        );
+        knock
+    }
+}
+
 /// The wait for a rescue system opened a connection first and asked later, so a run cancelled before
 /// the wait still knocked on the server (and, on an open port, went on to copy and format). A
 /// listener on a local port stands for the server: a cancelled run gives up without connecting.
 #[test]
 fn rf31_a_cancelled_run_waits_for_no_port_and_opens_no_connection() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let server = Listening::take(2);
     {
         let (_run, _entered) = cancelled_run();
-        let e = wait_port("127.0.0.1", port, "SSH", Secs::new(60)).expect_err("a cancelled run");
+        let e =
+            wait_port("127.0.0.1", server.port, "SSH", Secs::new(60)).expect_err("a cancelled run");
         assert!(format!("{e:#}").contains("cancelled"), "{e:#}");
     }
-    assert!(
-        matches!(
-            listener.accept(),
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-        ),
-        "a connection was opened for a run that was told to stop"
-    );
+    let _knock =
+        server.nothing_came_first("a connection was opened for a run that was told to stop");
     // a run that goes on connects at once
     let (_run, _entered) = crate::ctx::begin(crate::Io::new(std::io::sink(), std::io::sink()));
-    wait_port("127.0.0.1", port, "SSH", Secs::new(60)).expect("an open port");
-    assert!(listener.accept().is_ok(), "the connection of the wait");
+    wait_port("127.0.0.1", server.port, "SSH", Secs::new(60)).expect("an open port");
+    server.next("the connection of the wait");
+}
+
+/// X-C5B-1, the negative control of the check above: a run that opens its connection BEFORE it asks
+/// (the old order of `wait_port`: connect, then look at the flag) is seen. The check is the same
+/// call; its first connection is the run's, not the knock's.
+#[test]
+#[should_panic(expected = "the first connection taken was")]
+fn x_c5b_1_a_connection_opened_before_the_ask_fails_the_no_connection_check() {
+    let server = Listening::take(2);
+    let _opened_first = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    server.nothing_came_first("a connection was opened for a run that was told to stop");
 }
 
 /// `flash` of a cancelled run gives up before anything: no tool is looked for, nothing is waited
@@ -141,12 +208,6 @@ fn rf31_flash_asks_before_the_wait_each_copy_and_the_script_in_that_order() {
 
 // ---- X-DELTA-STRUCT-KIT-4: a stop that comes while a wait sleeps is the typed stop -----------------------
 
-/// A port nobody listens on: every try is refused at once.
-fn closed_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
-}
-
 /// X-DELTA-STRUCT-KIT-4: `wait_port` ended a stop that came while it slept between two tries with
 /// a sentence (`bail!("cancelled while waiting for ...")`), so a `node provision` that was stopped
 /// there ended as a failed run, and every caller that asks `was_cancelled` said it was none. It is
@@ -167,6 +228,49 @@ fn x_delta_struct_kit_4_a_stop_during_the_wait_for_a_port_is_the_typed_stop() {
     assert!(format!("{e:#}").contains("waiting for SSH"), "{e:#}");
 }
 
+// ---- X-C5B-1: the port the tests call closed -------------------------------------------------------------
+
+/// A test that needs a connection REFUSED took a port a listener of the process had just let go of
+/// (`bind` on port 0, take the number, drop it), and the port was not closed: on macOS a socket made
+/// while another thread starts a program is inherited by that program (the close-on-exec flag is set
+/// after `socket()`), so the freed port kept listening in the child until it ended, took the
+/// connection (`connect` returned `Ok`, so `wait_port` returned for a port nobody serves: `a stopped
+/// run: ()` in about one run of thirty of this file's tests together) and reset it when it let go
+/// ("Connection reset by peer"). A port below the ephemeral range is held by nothing a test makes.
+/// Programs are started the whole time here, as the other tests of the crate do while these run;
+/// every try at the closed port is refused.
+#[test]
+fn x_c5b_1_the_port_the_tests_call_closed_refuses_while_programs_are_started() {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let starter = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::process::Command::new("true")
+                    .output()
+                    .expect("the program `true` starts");
+            }
+        })
+    };
+    // the helper is asked at every try, as a test asks it: a helper that makes a port at each call
+    // (the freed port it was) is caught by the program started meanwhile
+    let not_refused: Vec<String> = (0..300)
+        .filter_map(|i| {
+            let addr = SocketAddr::from(([127, 0, 0, 1], closed_port()));
+            match TcpStream::connect(addr) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => None,
+                other => Some(format!("try {i}, {addr}: {other:?}")),
+            }
+        })
+        .collect();
+    stop.store(true, Ordering::Relaxed);
+    starter.join().expect("the thread that starts programs");
+    assert!(
+        not_refused.is_empty(),
+        "a connection to the closed port was not refused (something listens on it, or a closed port is not one): {not_refused:?}"
+    );
+}
+
 // ---- X-DELTA-STRUCT-KIT-5: the waits look at the flag --------------------------------------------------
 
 /// The wait for a node's health (ten minutes at most) looked at no flag: a run stopped before it
@@ -177,11 +281,9 @@ fn x_delta_struct_kit_4_a_stop_during_the_wait_for_a_port_is_the_typed_stop() {
 #[tokio::test]
 async fn x_delta_struct_kit_5_a_stopped_run_waits_for_no_health_and_opens_no_connection() {
     azinit::util::install_crypto_provider();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let server = Listening::take(1);
     let (_run, _entered) = cancelled_run();
-    let url = format!("http://127.0.0.1:{port}/health");
+    let url = format!("http://127.0.0.1:{}/health", server.port);
     let e = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         wait_health_at(&url, None, 600),
@@ -190,13 +292,7 @@ async fn x_delta_struct_kit_5_a_stopped_run_waits_for_no_health_and_opens_no_con
     .expect("a stopped run waited for the node's health")
     .expect_err("a stopped run");
     assert!(crate::ctx::was_cancelled(&e), "{e:#}");
-    assert!(
-        matches!(
-            listener.accept(),
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
-        ),
-        "a connection was opened for a run that was told to stop"
-    );
+    server.nothing_came_first("a connection was opened for a run that was told to stop");
 }
 
 /// The wait for the destination to take the incoming bucket (two minutes) and the wait for every
