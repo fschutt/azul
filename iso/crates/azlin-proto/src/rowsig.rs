@@ -186,7 +186,9 @@ pub fn link_block_msg(l: &LinkBlock) -> Vec<u8> {
         .bytes()
 }
 
-/// A `restore_requests` row (what the leader applies; its status is the leader's own).
+/// A `restore_requests` row (what the leader applies). Its status, done_at, objects and error are
+/// a report any node token can write and no signature covers: the leader decides from its replica
+/// ([`crate::restore_status::leader_next`], REVIEW28 X-AR2-A4).
 pub fn restore_msg(id: &str, bucket: &str, prefix: &str, as_of: i64, requested_at: i64) -> Vec<u8> {
     Msg::new("restore_requests")
         .text(id)

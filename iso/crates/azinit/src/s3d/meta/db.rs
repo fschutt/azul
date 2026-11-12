@@ -27,6 +27,7 @@ use azlin_proto::outcome::Read;
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::pg_of;
 use azlin_proto::raft::*;
+use azlin_proto::restore_status::RestoreRan;
 use azlin_proto::rpc::UploadMeta;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
@@ -1784,6 +1785,55 @@ impl MetaDb {
                 |r| r.get::<_, Option<i64>>(0),
             )
             .optional()?)
+    }
+
+    /// How far THIS replica got with restore request `id` (REVIEW28 X-AR2-A4): the answers kept
+    /// under the request ids of its pages, read from the first page on
+    /// ([`crate::s3d::repair::restore_page_id`], K2-4), at most `pages_max` pages. The status of
+    /// the request's row in the control database is a report any node token can write; this is
+    /// what the leader decides from. A page answer that is no restored page ends the request as
+    /// failed, as the leader's own loop ends it. Reads only the `requests` table.
+    pub fn restore_ran(&self, id: &str, pages_max: u32) -> Read<RestoreRan> {
+        Read::total(self.walk_restore_answers(id, pages_max))
+    }
+
+    fn walk_restore_answers(&self, id: &str, pages_max: u32) -> Result<RestoreRan> {
+        let mut after: Option<String> = None;
+        let mut objects = 0u64;
+        for _ in 0..pages_max {
+            let rid = request_id_of(&crate::s3d::repair::restore_page_id(id, after.as_deref()));
+            let answer: Option<Vec<u8>> = self
+                .conn
+                .query_row(
+                    "select answer from requests where id=?1",
+                    params![&rid[..]],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(answer) = answer else {
+                return Ok(if after.is_none() {
+                    RestoreRan::Not
+                } else {
+                    RestoreRan::Partly
+                });
+            };
+            match dec::<RaftResponse>(&answer)? {
+                RaftResponse::RestoredPage { objects: n, next } => {
+                    objects = objects.saturating_add(n);
+                    match next {
+                        Some(k) => after = Some(k),
+                        None => return Ok(RestoreRan::Whole { objects }),
+                    }
+                }
+                other => {
+                    return Ok(RestoreRan::Failed {
+                        why: format!("{other:?}"),
+                    })
+                }
+            }
+        }
+        // more pages than the cap: not known to be whole, so the leader goes on with the request
+        Ok(RestoreRan::Partly)
     }
 
     /// The buckets that hold a live object (the current version of a key): what a snapshot of the

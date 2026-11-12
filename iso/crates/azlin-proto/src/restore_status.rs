@@ -1,0 +1,248 @@
+//! The status words of a restore request, and what may be decided from them (REVIEW28 X-AR2-A4).
+//!
+//! `restore_requests` is the queue of the drives' point-in-time restores (D38): the token server
+//! queues a row, signed by a token-master generation over its request (`rowsig::restore_msg`: id,
+//! bucket, prefix, as_of, requested_at), and the leader of the bucket's block works it. The row's
+//! `status`, `done_at`, `objects` and `error` are a REPORT the leader writes. Turso grants a node's
+//! token its verbs per table and never per column ([`crate::authority`]), so any node token can put
+//! any word into `status`, and the signature does not cover it: a node that wrote `done` over a
+//! signed, queued request made the leader, which worked only the rows that said `queued`, skip it
+//! for good, and the customer's restore was cancelled without a word.
+//!
+//! So nothing that acts is decided from the word. Whether a request RAN is the leader's own replica:
+//! every page of a restore is proposed under a request id derived from the request's id
+//! (`repair::restore_page_id`), and the state machine keeps the answer of each page under it
+//! ([`RestoreRan`]); a page proposed again answers with its first answer and applies nothing twice
+//! (K2-4). [`leader_next`] is that decision, one function and a truth table, for every word a
+//! writer may leave in the column, the unknown ones too.
+
+/// A status word the leader or the token server writes. Anything else in the column is somebody's
+/// garbage and reads as no word ([`RestoreStatus::parse`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RestoreStatus {
+    /// Queued by the token server (the column's default).
+    Queued,
+    /// A leader works it (no leader writes this today; the token server counts it as waiting).
+    Running,
+    /// Every page applied.
+    Done,
+    /// A page answered with something that is no restored page.
+    Failed,
+    /// The leader refused it: not signed, or past the answers' memory.
+    Refused,
+}
+
+impl RestoreStatus {
+    /// Every word, in the order of the lifecycle.
+    pub const ALL: [RestoreStatus; 5] = [
+        RestoreStatus::Queued,
+        RestoreStatus::Running,
+        RestoreStatus::Done,
+        RestoreStatus::Failed,
+        RestoreStatus::Refused,
+    ];
+
+    /// The word as the column holds it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            RestoreStatus::Queued => "queued",
+            RestoreStatus::Running => "running",
+            RestoreStatus::Done => "done",
+            RestoreStatus::Failed => "failed",
+            RestoreStatus::Refused => "refused",
+        }
+    }
+
+    /// The word `word` is; none for any other text.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<RestoreStatus> {
+        RestoreStatus::ALL.into_iter().find(|s| s.as_str() == word)
+    }
+
+    /// Whether the request still waits for the leader (it counts toward a drive's cap of restores
+    /// at once).
+    #[must_use]
+    pub const fn waiting(self) -> bool {
+        matches!(self, RestoreStatus::Queued | RestoreStatus::Running)
+    }
+
+    /// Whether the request has ended (the token server drops such rows once they are old).
+    #[must_use]
+    pub const fn finished(self) -> bool {
+        !self.waiting()
+    }
+}
+
+/// The leader's refusal of a queued request (not signed, or older than the answers' memory): only
+/// a row that still says `queued` takes it, so a refusal never overwrites an end.
+pub const REFUSE_SQL: &str =
+    "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
+
+/// The leader's word of how a request ended: status, when, how many objects, and why not.
+pub const FINISH_SQL: &str =
+    "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
+
+/// How far the leader's own replica got with a request: the answers kept under the request ids of
+/// its pages, read from the first page on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreRan {
+    /// The replica holds no answer of the first page: the request never applied here.
+    Not,
+    /// It holds the first page's answer and not the whole chain: a leader stopped half way.
+    Partly,
+    /// Every page applied; the objects they restored.
+    Whole { objects: u64 },
+    /// A page answered with something that is no restored page, said as the leader says it.
+    Failed { why: String },
+}
+
+/// What the leader writes into the row once the replica says how the request stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusWrite {
+    pub status: RestoreStatus,
+    pub objects: Option<i64>,
+    pub error: Option<String>,
+}
+
+/// What the leader does with a request whose signature and age it checked already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreNext {
+    /// Propose its pages under their request ids; the pages that applied answer again and nothing
+    /// applies twice.
+    Run,
+    /// The replica applied it and the row does not say so: write what the replica says. Nothing is
+    /// proposed.
+    Report(StatusWrite),
+    /// The replica applied it and the row says so: nothing to do.
+    Leave,
+}
+
+/// The leader's whole decision about a signed request in its window, `word` being what the row's
+/// `status` holds NOW: a node's word, a leftover of a crashed leader, the leader's own, or garbage.
+/// The word never cancels: a request the replica did not apply (wholly) runs, whatever the word.
+///
+/// | the replica      | the word        | the leader                                            |
+/// |------------------|-----------------|-------------------------------------------------------|
+/// | never applied    | any             | runs it                                               |
+/// | applied in part  | any             | runs it (the pages applied answer again)              |
+/// | applied whole    | `done`          | leaves it                                             |
+/// | applied whole    | any other       | writes `done` and the object count, proposes nothing  |
+/// | a page failed    | `failed`        | leaves it                                             |
+/// | a page failed    | any other       | writes `failed` and why, proposes nothing             |
+#[must_use]
+pub fn leader_next(word: &str, ran: &RestoreRan) -> RestoreNext {
+    match ran {
+        RestoreRan::Not | RestoreRan::Partly => RestoreNext::Run,
+        RestoreRan::Whole { objects } => {
+            if word == RestoreStatus::Done.as_str() {
+                RestoreNext::Leave
+            } else {
+                RestoreNext::Report(StatusWrite {
+                    status: RestoreStatus::Done,
+                    // a count past i64 is saturated: the column is a report
+                    objects: Some(i64::try_from(*objects).unwrap_or(i64::MAX)),
+                    error: None,
+                })
+            }
+        }
+        RestoreRan::Failed { why } => {
+            if word == RestoreStatus::Failed.as_str() {
+                RestoreNext::Leave
+            } else {
+                RestoreNext::Report(StatusWrite {
+                    status: RestoreStatus::Failed,
+                    objects: None,
+                    error: Some(why.clone()),
+                })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every word a writer may leave in the column, and two that are no word.
+    fn words() -> Vec<&'static str> {
+        let mut w: Vec<&'static str> = RestoreStatus::ALL.iter().map(|s| s.as_str()).collect();
+        w.extend(["", "DONE", "cancelled"]);
+        w
+    }
+
+    /// X-AR2-A4: the truth table, cell by cell. A request the replica did not apply wholly runs,
+    /// whatever its row says; one it applied is never run again, and its row is told what the
+    /// replica says.
+    #[test]
+    fn x_ar2_a4_leader_next_is_the_replicas_and_never_the_words() {
+        for word in words() {
+            assert_eq!(
+                leader_next(word, &RestoreRan::Not),
+                RestoreNext::Run,
+                "a request nothing applied, row says {word:?}"
+            );
+            assert_eq!(
+                leader_next(word, &RestoreRan::Partly),
+                RestoreNext::Run,
+                "a request half applied, row says {word:?}"
+            );
+            let whole = leader_next(word, &RestoreRan::Whole { objects: 7 });
+            if word == "done" {
+                assert_eq!(whole, RestoreNext::Leave);
+            } else {
+                assert_eq!(
+                    whole,
+                    RestoreNext::Report(StatusWrite {
+                        status: RestoreStatus::Done,
+                        objects: Some(7),
+                        error: None
+                    }),
+                    "a request applied whole, row says {word:?}"
+                );
+            }
+            let failed = leader_next(
+                word,
+                &RestoreRan::Failed {
+                    why: "Error(\"x\")".into(),
+                },
+            );
+            if word == "failed" {
+                assert_eq!(failed, RestoreNext::Leave);
+            } else {
+                assert_eq!(
+                    failed,
+                    RestoreNext::Report(StatusWrite {
+                        status: RestoreStatus::Failed,
+                        objects: None,
+                        error: Some("Error(\"x\")".into())
+                    }),
+                    "a request whose page failed, row says {word:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_words_parse_back_and_only_queued_and_running_wait() {
+        for s in RestoreStatus::ALL {
+            assert_eq!(RestoreStatus::parse(s.as_str()), Some(s));
+            assert_eq!(s.finished(), !s.waiting());
+        }
+        assert_eq!(RestoreStatus::parse("Done"), None);
+        let waiting: Vec<_> = RestoreStatus::ALL
+            .into_iter()
+            .filter(|s| s.waiting())
+            .map(RestoreStatus::as_str)
+            .collect();
+        assert_eq!(waiting, ["queued", "running"]);
+    }
+
+    /// The two statements the leader writes with carry the words of the vocabulary and no other.
+    #[test]
+    fn the_leaders_statements_name_the_vocabulary() {
+        assert!(REFUSE_SQL.contains(&format!("'{}'", RestoreStatus::Refused.as_str())));
+        assert!(REFUSE_SQL.contains(&format!("status = '{}'", RestoreStatus::Queued.as_str())));
+        assert!(FINISH_SQL.starts_with("update restore_requests set status = ?"));
+    }
+}

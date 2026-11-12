@@ -207,7 +207,8 @@ fn an_advisory_table_decides_nothing_but_alerts_and_displays_without_a_named_fin
 
 /// (4) The writer gate: a node holds a verb that changes a table only where its rows are its own
 /// reports (an unsigned advisory table or a node-signed one), and `restore_requests`, whose status
-/// the leader's loop works (X-AR2-A3, X-AR2-A4: narrowed to read and update by step 2). Every other
+/// is the leader's report any node token can write (X-AR2-A3: narrowed to read and update by step 2;
+/// the leader decides from its replica, X-AR2-A4). Every other
 /// table (the signed rows, the token server's and the operator's) is closed to a node's token.
 /// Since the hand lists equal the matrix (2) and the pin `rf12_pin_node_token_tables` keeps them
 /// equal to the node's SQL, a statement of the node on any other table is refused by a failing test.

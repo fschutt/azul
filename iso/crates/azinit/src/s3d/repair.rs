@@ -26,6 +26,9 @@ use azlin_proto::outcome::Read;
 use azlin_proto::raft::{
     Locator, RaftRequest, RaftResponse, CANCELLED_BUCKET_SECS, DELETE_FLAG_SECS, UPLOAD_EXPIRY_SECS,
 };
+use azlin_proto::restore_status::{
+    leader_next, RestoreNext, RestoreRan, RestoreStatus, FINISH_SQL, REFUSE_SQL,
+};
 use futures::StreamExt;
 
 use super::{datapath, Node, NodeError};
@@ -1094,7 +1097,60 @@ pub fn queued_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
     )
 }
 
-pub async fn restore_requests(node: &Node) {
+/// How far back a sweep looks for a signed request whose row no longer says `queued` (REVIEW28
+/// X-AR2-A4): the status is a report any node token can write, so a request a node put to `done`
+/// before the leader ran it is found here and run. An hour covers a leaderless stretch (an
+/// election, an upgrade's restart); the answers of a request's pages are kept for days, so a
+/// request this young that this replica never applied was never applied by this group.
+pub const RESTORE_SWEEP_WINDOW: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(1);
+/// The most rows one sweep reads, newest first.
+pub const RESTORE_SWEEP_ROWS: u32 = 200;
+/// Rounds of [`retention_loop`] (3 s each) between two sweeps: about a minute. A leader that has
+/// just taken over sweeps at once.
+pub const RESTORE_SWEEP_EVERY: u32 = 20;
+
+/// Whether round number `round` of the leader's loop sweeps (the first one, then every
+/// [`RESTORE_SWEEP_EVERY`]).
+pub fn sweeps(round: u32) -> bool {
+    round.is_multiple_of(RESTORE_SWEEP_EVERY)
+}
+
+/// The requests of the blocks the leader holds whose row does NOT say `queued` and that were made
+/// since `since` (unix seconds), newest first, [`RESTORE_SWEEP_ROWS`] at most (the index
+/// `restore_requests_window`): what a sweep asks the replica about, because the word may be a
+/// node's (REVIEW28 X-AR2-A4).
+pub fn swept_restores_stmt(blocks: &[i64], since: UnixSecs) -> azlin_proto::hrana::Stmt {
+    let marks = vec!["?"; blocks.len()].join(", ");
+    let mut args = vec![azlin_proto::hrana::Value::Integer(since.get())];
+    args.extend(
+        blocks
+            .iter()
+            .map(|b| azlin_proto::hrana::Value::Integer(*b)),
+    );
+    azlin_proto::hrana::Stmt::new(
+        format!(
+            "select r.* from restore_requests r join buckets b on b.name = r.bucket \
+             where r.status <> 'queued' and r.requested_at >= ? and b.block_id in ({marks}) \
+             order by r.requested_at desc limit {RESTORE_SWEEP_ROWS}"
+        ),
+        args,
+    )
+}
+
+/// The statements one round reads its requests with: the queue every round, and, on a sweep, the
+/// rows made since `sweep_since` whatever their word says.
+pub fn restore_selects(
+    blocks: &[i64],
+    sweep_since: Option<UnixSecs>,
+) -> Vec<azlin_proto::hrana::Stmt> {
+    let mut out = vec![queued_restores_stmt(blocks)];
+    out.extend(sweep_since.map(|since| swept_restores_stmt(blocks, since)));
+    out
+}
+
+/// One round over the leader's requests: the queued ones, and on a `sweep` the signed ones whose
+/// row says anything else (a node's word, REVIEW28 X-AR2-A4).
+pub async fn restore_requests(node: &Node, sweep: bool) {
     let Some(client) = node.control.client() else {
         return;
     };
@@ -1109,16 +1165,30 @@ pub async fn restore_requests(node: &Node) {
     if buckets.is_empty() || blocks.is_empty() {
         return;
     }
-    let stmt = queued_restores_stmt(&blocks);
-    let answer = client.query(&stmt.sql, stmt.args).await;
-    let rows = match queued_restores(answer) {
-        Ok(Some(r)) => r,
-        Ok(None) => return,
-        // said, and tried again on the next round: never "nothing queued" without a word
-        Err(e) => {
-            log::warn!(target: "azlin::restore", "{e}; tried again on the next round");
-            return;
+    let t = now();
+    let since = sweep.then(|| UnixSecs::new(t.saturating_sub(RESTORE_SWEEP_WINDOW.to_i64())));
+    let mut rows: Option<azlin_proto::hrana::Rows> = None;
+    for (n, stmt) in restore_selects(&blocks, since).into_iter().enumerate() {
+        let answer = client.query(&stmt.sql, stmt.args).await;
+        match queued_restores(answer) {
+            Ok(Some(r)) => match rows.as_mut() {
+                Some(all) => all.rows.extend(r.rows),
+                None => rows = Some(r),
+            },
+            Ok(None) => return,
+            // said, and tried again on the next round: never "nothing queued" without a word
+            Err(e) if n == 0 => {
+                log::warn!(target: "azlin::restore", "{e}; tried again on the next round");
+                return;
+            }
+            // the sweep is a second look: the queue is still worked, the sweep tried again
+            Err(e) => {
+                log::warn!(target: "azlin::restore", "the sweep of restore requests: {e}; tried again in a minute");
+            }
         }
+    }
+    let Some(rows) = rows else {
+        return;
     };
     // Until every node reads protocol 6 a restore waits, queued.
     let speaks = node.raft.speaks(azlin_proto::raft::PROPOSED_PROTOCOL).await;
@@ -1127,7 +1197,7 @@ pub async fn restore_requests(node: &Node) {
         trust: &st.trust,
         overlap: st.overlap,
         speaks,
-        t: now(),
+        t,
         page_keys: RESTORE_PAGE_KEYS,
     };
     restore_rows(
@@ -1135,6 +1205,7 @@ pub async fn restore_requests(node: &Node) {
         &round,
         |page, rid| node.propose_with_id(page, rid),
         |sql, values, id| async move { set_restore_status(client, sql, values, &id).await },
+        |id| node.sm.read(move |db| db.restore_ran(&id, PAGES_MAX)),
     )
     .await;
 }
@@ -1151,21 +1222,29 @@ pub struct RestoreRound<'a> {
     pub page_keys: u32,
 }
 
-/// The leader's loop over queued restore requests (`restore_requests` reads them and runs this;
+/// The leader's loop over restore requests (`restore_requests` reads them and runs this;
 /// TESTREVIEW27 repair.rs:1364: it ran in no test): a row the token server did not sign is
-/// refused with its status written; a request of this block is proposed in pages, each under the
-/// request id of the request and the page's start; its status is written once it ended, never
-/// when a proposal failed (it stays queued and is proposed again under the same ids).
-pub async fn restore_rows<P, F, S, G>(
+/// refused with its status written (a queued one: the word of any other is a report nobody
+/// acts on); a signed request of this block is decided by what `applied`, the leader's own
+/// replica, says of it, never by the word its row carries now (REVIEW28 X-AR2-A4:
+/// [`azlin_proto::restore_status::leader_next`]): one the replica did not apply wholly is proposed
+/// in pages, each under the request id of the request and the page's start; one it applied is not
+/// proposed again and its row is told what the replica says; its status is written once it ended,
+/// never when a proposal failed (the request is proposed again under the same ids). A replica
+/// that cannot be read is no answer: the request waits for the next round.
+pub async fn restore_rows<P, F, S, G, A, AF>(
     rows: &azlin_proto::hrana::Rows,
     round: &RestoreRound<'_>,
     mut propose: P,
     mut set_status: S,
+    mut applied: A,
 ) where
     P: FnMut(RaftRequest, [u8; 16]) -> F,
     F: std::future::Future<Output = Result<RaftResponse, NodeError>>,
     S: FnMut(&'static str, Vec<azlin_proto::hrana::Value>, String) -> G,
     G: std::future::Future<Output = ()>,
+    A: FnMut(String) -> AF,
+    AF: std::future::Future<Output = Read<RestoreRan>>,
 {
     let t = round.t;
     for r in rows.iter() {
@@ -1174,6 +1253,10 @@ pub async fn restore_rows<P, F, S, G>(
             continue;
         }
         let id = r.str("id");
+        // what the row says now: a report, a node may have written it. It selects which rows are
+        // worth a refusal below and is told to `leader_next`; it never cancels a request
+        let word = r.str("status");
+        let queued = word == RestoreStatus::Queued.as_str();
         // Only a request the token server signed counts. Otherwise a Turso writer could tombstone
         // any prefix of any bucket of this block.
         let (prefix, as_of, at) = (r.str("prefix"), r.i64("as_of"), r.i64("requested_at"));
@@ -1183,10 +1266,18 @@ pub async fn restore_rows<P, F, S, G>(
             .trust
             .check_row(&msg, sig.as_deref(), t, round.overlap)
         {
-            let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
-            let error = format!("refused: {why}");
-            set_status(sql, azlin_proto::args![error, id.clone()], id.clone()).await;
-            log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
+            // a row that says anything but `queued` and is no signed request is nobody's order and
+            // gets no write: its word is somebody's report, and the refusal takes `queued` only
+            if queued {
+                let error = format!("refused: {why}");
+                set_status(
+                    REFUSE_SQL,
+                    azlin_proto::args![error, id.clone()],
+                    id.clone(),
+                )
+                .await;
+                log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
+            }
             continue;
         }
         // a request applies once only while the node still holds the answers of its pages (K2-4):
@@ -1194,15 +1285,45 @@ pub async fn restore_rows<P, F, S, G>(
         // prefix back again once they are gone (B3-1). Before the protocol check: a request that
         // waits for protocol 6 expires too.
         if t.saturating_sub(at) > RESTORE_MAX_AGE.to_i64() {
-            let sql = "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
-            let error = format!(
-                "refused: requested {} days ago, past the {} days a request can be told from its repeat; it may have been applied (look at the drive), ask again if not",
-                t.saturating_sub(at) / 86_400,
-                RESTORE_MAX_AGE.get() / 86_400
-            );
-            set_status(sql, azlin_proto::args![error, id.clone()], id.clone()).await;
-            log::warn!(target: "azlin::restore", "restore {id}: refused (older than {} days)", RESTORE_MAX_AGE.get() / 86_400);
+            if queued {
+                let error = format!(
+                    "refused: requested {} days ago, past the {} days a request can be told from its repeat; it may have been applied (look at the drive), ask again if not",
+                    t.saturating_sub(at) / 86_400,
+                    RESTORE_MAX_AGE.get() / 86_400
+                );
+                set_status(
+                    REFUSE_SQL,
+                    azlin_proto::args![error, id.clone()],
+                    id.clone(),
+                )
+                .await;
+                log::warn!(target: "azlin::restore", "restore {id}: refused (older than {} days)", RESTORE_MAX_AGE.get() / 86_400);
+            }
             continue;
+        }
+        // whether this replica applied it: the answers kept under its pages' request ids, never
+        // the word of the row (REVIEW28 X-AR2-A4). A read that failed is not "never applied": the
+        // request waits for the next round, and nothing is proposed or written for it
+        let ran = match applied(id.clone()).await {
+            Read::Found(ran) => ran,
+            Read::Absent => RestoreRan::Not,
+            Read::Failed(e) => {
+                log::warn!(target: "azlin::restore", "restore {id}: this replica's answers do not read ({e}); tried again on the next round");
+                continue;
+            }
+        };
+        match leader_next(&word, &ran) {
+            RestoreNext::Leave => continue,
+            // applied, and the row does not say so (a leader that stopped before its write, or a
+            // word a node put there): the row is told, nothing is proposed again
+            RestoreNext::Report(w) => {
+                let values =
+                    azlin_proto::args![w.status.as_str(), t, w.objects, w.error, id.clone()];
+                set_status(FINISH_SQL, values, id.clone()).await;
+                log::warn!(target: "azlin::restore", "restore {id}: the row said {word:?}, this replica applied it ({}): the row says {} now", w.status.as_str(), w.status.as_str());
+                continue;
+            }
+            RestoreNext::Run => {}
         }
         // one restore request applies once, whichever leader proposes it and however often
         // (its status write failing, a new leader reading it queued): its request id is the
@@ -1210,6 +1331,14 @@ pub async fn restore_rows<P, F, S, G>(
         if !round.speaks {
             log::info!(target: "azlin::restore", "restore {id}: waits until every node of the group runs a release that reads protocol {}", azlin_proto::raft::PROPOSED_PROTOCOL);
             continue;
+        }
+        if !queued {
+            // a node's word over a request nothing applied: it is worked all the same
+            crate::event!(
+                log::Level::Warn,
+                "restore",
+                "restore {id}: its row says {word:?} but this group never applied it; a status is a report and no order, so it runs now"
+            );
         }
         // in pages of keys (K7-2), each under the request id of the request and the page's start,
         // which every leader derives alike: a page proposed again gets its first answer, with
@@ -1257,9 +1386,8 @@ pub async fn restore_rows<P, F, S, G>(
             Ok(objects) => ("done", Some(objects as i64), None),
             Err(why) => ("failed", None, Some(why)),
         };
-        let sql = "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
         let values = azlin_proto::args![status, t, objects, error, id.clone()];
-        set_status(sql, values, id.clone()).await;
+        set_status(FINISH_SQL, values, id.clone()).await;
         log::warn!(target: "azlin::restore", "restore {id}: {status} {}", objects.map(|o| format!("{o} objects")).unwrap_or_default());
     }
 }
@@ -1276,10 +1404,16 @@ pub async fn retention_loop(node: Arc<Node>) {
     );
     let restore_every = Duration::from_secs(3);
     let mut last_retention = Instant::now();
+    // the round the next sweep of restore requests is on; the first round sweeps (a leader that
+    // has just taken over looks at once, REVIEW28 X-AR2-A4)
+    let mut rounds = 0u32;
     loop {
         tokio::time::sleep(restore_every).await;
         if node.raft.is_leader().await {
-            restore_requests(&node).await;
+            restore_requests(&node, sweeps(rounds)).await;
+            rounds = rounds.wrapping_add(1);
+        } else {
+            rounds = 0;
         }
         if last_retention.elapsed() < interval {
             continue;
@@ -1391,6 +1525,17 @@ pub(crate) fn smart_of(read: Read<azlin_proto::disklife::health::DiskHealth>) ->
 mod tests {
     use super::*;
 
+    /// `req` as the leader logs it: under its request id, which the state machine keeps the answer
+    /// under (K2-4), so a replica can say what ran ([`MetaDb::restore_ran`]).
+    fn proposed(id: [u8; 16], req: RaftRequest) -> RaftRequest {
+        RaftRequest::Proposed {
+            id,
+            from: 0,
+            at: 0,
+            inner: Box::new(req),
+        }
+    }
+
     /// REVIEW28 B5-5: HeadBucket signed the drive's usage from the answering node's own meta.db with
     /// a fresh timestamp even when that node was behind, and the token server takes the statement
     /// for a downgrade. It signs only when the node is within the slack of what its leader
@@ -1488,13 +1633,22 @@ mod tests {
                 Value::Text("p/".into()),
                 Value::Integer(t - 20),
                 Value::Integer(t - 5),
+                Value::Text("queued".into()),
                 sig.map(Value::Text).unwrap_or(Value::Null),
             ]
         };
         let rows = Rows {
-            cols: ["id", "bucket", "prefix", "as_of", "requested_at", "sig"]
-                .map(String::from)
-                .to_vec(),
+            cols: [
+                "id",
+                "bucket",
+                "prefix",
+                "as_of",
+                "requested_at",
+                "status",
+                "sig",
+            ]
+            .map(String::from)
+            .to_vec(),
             rows: vec![
                 row("forged", "b", None),
                 row("tampered", "b", Some(sig("tampered", "other-bucket"))),
@@ -1519,12 +1673,13 @@ mod tests {
             &round,
             |req, rid| {
                 ids.borrow_mut().push(rid);
-                std::future::ready(Ok(apply(req)))
+                std::future::ready(Ok(apply(proposed(rid, req))))
             },
             |sql, values, id| {
                 statuses.borrow_mut().push((id, sql, values));
                 std::future::ready(())
             },
+            |id| std::future::ready(db.borrow().restore_ran(&id, PAGES_MAX)),
         )
         .await;
         let statuses = statuses.into_inner();
@@ -1573,6 +1728,7 @@ mod tests {
                 statuses.borrow_mut().push((id, sql, values));
                 std::future::ready(())
             },
+            |id| std::future::ready(db.borrow().restore_ran(&id, PAGES_MAX)),
         )
         .await;
         assert!(statuses.borrow().is_empty(), "{:?}", statuses.borrow());
@@ -1932,13 +2088,22 @@ mod tests {
                 Value::Text("p/".into()),
                 Value::Integer(requested_at - 10),
                 Value::Integer(requested_at),
+                Value::Text("queued".into()),
                 Value::Text(sig),
             ]
         };
         let rows = Rows {
-            cols: ["id", "bucket", "prefix", "as_of", "requested_at", "sig"]
-                .map(String::from)
-                .to_vec(),
+            cols: [
+                "id",
+                "bucket",
+                "prefix",
+                "as_of",
+                "requested_at",
+                "status",
+                "sig",
+            ]
+            .map(String::from)
+            .to_vec(),
             rows: vec![
                 row("old", t - max - 1),
                 row("young", t - max + 3600),
@@ -1975,6 +2140,8 @@ mod tests {
                         statuses.borrow_mut().push((id, sql, values));
                         std::future::ready(())
                     },
+                    // nothing applied any of them
+                    |_| std::future::ready(Read::Absent),
                 )
                 .await;
                 (ids.into_inner(), statuses.into_inner())
@@ -2197,5 +2364,583 @@ mod tests {
             ["real", "sibling-real"],
             "oldest first, held buckets only: {ids:?}"
         );
+    }
+
+    // ---- REVIEW28 X-AR2-A4: a node's word over a signed restore request ----------------------------
+
+    /// A replica with the keys `p/a`, `p/b`, `p/c` and `q/x`, each written and deleted, the trust of
+    /// one token-master generation and the leader's loop over them: the pages go in as the leader
+    /// logs them ([`proposed`]), so the replica keeps the answers it decides from.
+    struct RestoreBed {
+        db: std::cell::RefCell<crate::s3d::meta::db::MetaDb>,
+        index: std::cell::Cell<u64>,
+        master: azlin_proto::master::MasterKey,
+        trust: azlin_proto::master::Trust,
+        t: i64,
+    }
+
+    /// What one run of the loop proposed (the request ids of its pages) and wrote.
+    struct RestoreRun {
+        ids: Vec<[u8; 16]>,
+        writes: Vec<(String, &'static str, Vec<azlin_proto::hrana::Value>)>,
+    }
+
+    impl RestoreBed {
+        fn new() -> RestoreBed {
+            use crate::s3d::meta::db::MetaDb;
+            use azlin_proto::master::{evaluate, GenerationRow, MasterKey, Pin};
+            use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
+            let t = 1_800_000_000i64;
+            let master = MasterKey::new(0, [7; 32]);
+            let trust = evaluate(
+                &[Pin::parse_anchor(&master.anchor()).unwrap()],
+                &[],
+                &[GenerationRow::root(&master, t - 3600)],
+            );
+            let bed = RestoreBed {
+                db: std::cell::RefCell::new(MetaDb::open_memory().unwrap()),
+                index: std::cell::Cell::new(0),
+                master,
+                trust,
+                t,
+            };
+            for k in ["p/a", "p/b", "p/c", "q/x"] {
+                bed.apply(RaftRequest::Put {
+                    bucket: "b".into(),
+                    key: k.into(),
+                    meta: ObjectMeta {
+                        size: azlin_proto::units::ByteSize::new(10),
+                        etag: "e".into(),
+                        created_at: 1,
+                        ..Default::default()
+                    },
+                    if_match: None,
+                    if_none_match_any: false,
+                    quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+                });
+                bed.apply(RaftRequest::Delete {
+                    bucket: "b".into(),
+                    key: k.into(),
+                    at: t - 10,
+                    if_match: None,
+                });
+            }
+            bed
+        }
+
+        fn apply(&self, req: RaftRequest) -> RaftResponse {
+            use crate::s3d::meta::db::MetaDb;
+            self.index.set(self.index.get() + 1);
+            let mut db = self.db.borrow_mut();
+            let tx = db.conn.transaction().unwrap();
+            let r = MetaDb::apply(&tx, self.index.get(), &req).unwrap();
+            tx.commit().unwrap();
+            r
+        }
+
+        /// Keys of `key` that are live.
+        fn live(&self, key: &str) -> i64 {
+            self.db
+                .borrow()
+                .conn
+                .query_row(
+                    "select count(*) from objects where bucket='b' and key=?1 and deleted_at is null",
+                    [key],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        }
+
+        /// The columns of a `select r.*` of `restore_requests` the loop reads.
+        fn cols() -> Vec<String> {
+            [
+                "id",
+                "bucket",
+                "prefix",
+                "as_of",
+                "requested_at",
+                "status",
+                "sig",
+            ]
+            .map(String::from)
+            .to_vec()
+        }
+
+        /// The row `restore_insert` writes for request `id` made `ago` seconds before now, with the
+        /// word `status` in its report column.
+        fn row(&self, id: &str, ago: i64, status: &str) -> Vec<azlin_proto::hrana::Value> {
+            use azlin_proto::hrana::Value;
+            let at = self.t - ago;
+            let sig = self.master.sign_row(&azlin_proto::rowsig::restore_msg(
+                id,
+                "b",
+                "p/",
+                at - 15,
+                at,
+            ));
+            vec![
+                Value::Text(id.into()),
+                Value::Text("b".into()),
+                Value::Text("p/".into()),
+                Value::Integer(at - 15),
+                Value::Integer(at),
+                Value::Text(status.into()),
+                Value::Text(sig),
+            ]
+        }
+
+        fn rows(&self, rows: Vec<Vec<azlin_proto::hrana::Value>>) -> azlin_proto::hrana::Rows {
+            azlin_proto::hrana::Rows {
+                cols: RestoreBed::cols(),
+                rows,
+                ..Default::default()
+            }
+        }
+
+        /// One run of the loop over `rows`; the leader's proposals fail after `fail_after` of
+        /// them (a leader that stopped half way), the replica is read as it is (`unread`: it
+        /// cannot be).
+        async fn run(
+            &self,
+            rows: &azlin_proto::hrana::Rows,
+            fail_after: Option<usize>,
+            unread: bool,
+        ) -> RestoreRun {
+            use std::cell::RefCell;
+            let buckets = vec!["b".to_string()];
+            let round = RestoreRound {
+                buckets: &buckets,
+                trust: &self.trust,
+                overlap: 0,
+                speaks: true,
+                t: self.t,
+                page_keys: 2,
+            };
+            let ids = RefCell::new(Vec::new());
+            let writes = RefCell::new(Vec::new());
+            restore_rows(
+                rows,
+                &round,
+                |req, rid| {
+                    let proposals = ids.borrow().len();
+                    if fail_after.is_some_and(|n| proposals >= n) {
+                        return std::future::ready(Err(NodeError::Unavailable("no leader".into())));
+                    }
+                    ids.borrow_mut().push(rid);
+                    std::future::ready(Ok(self.apply(proposed(rid, req))))
+                },
+                |sql, values, id| {
+                    writes.borrow_mut().push((id, sql, values));
+                    std::future::ready(())
+                },
+                |id| {
+                    std::future::ready(if unread {
+                        Read::Failed("every reader connection of meta.db stayed busy".into())
+                    } else {
+                        self.db.borrow().restore_ran(&id, PAGES_MAX)
+                    })
+                },
+            )
+            .await;
+            RestoreRun {
+                ids: ids.into_inner(),
+                writes: writes.into_inner(),
+            }
+        }
+
+        fn first_page(id: &str) -> [u8; 16] {
+            azlin_proto::raft::request_id_of(&restore_page_id(id, None))
+        }
+    }
+
+    /// A `select r.*` of `stmt` over a control database `db` as the node reads it.
+    fn control_rows(
+        db: &rusqlite::Connection,
+        stmt: &azlin_proto::hrana::Stmt,
+    ) -> azlin_proto::hrana::Rows {
+        use azlin_proto::hrana::Value;
+        let params: Vec<rusqlite::types::Value> = stmt
+            .args
+            .iter()
+            .map(|v| match v {
+                Value::Integer(i) => rusqlite::types::Value::Integer(*i),
+                other => panic!("an argument of {other:?}"),
+            })
+            .collect();
+        let mut q = db.prepare(&stmt.sql).unwrap();
+        let cols: Vec<String> = q.column_names().iter().map(|c| c.to_string()).collect();
+        let rows = q
+            .query_map(rusqlite::params_from_iter(params), |r| {
+                (0..cols.len())
+                    .map(|i| {
+                        Ok(match r.get_ref(i)? {
+                            rusqlite::types::ValueRef::Integer(n) => Value::Integer(n),
+                            rusqlite::types::ValueRef::Text(t) => {
+                                Value::Text(String::from_utf8_lossy(t).into_owned())
+                            }
+                            _ => Value::Null,
+                        })
+                    })
+                    .collect::<rusqlite::Result<Vec<Value>>>()
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        azlin_proto::hrana::Rows {
+            cols,
+            rows,
+            ..Default::default()
+        }
+    }
+
+    /// A control database holding the bucket `b` (block 1) and the signed requests `rows` as
+    /// `restore_insert` writes them, each then given the word a node may write.
+    fn control_with(bed: &RestoreBed, requests: &[(&str, i64, &str)]) -> rusqlite::Connection {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../../../schema/control.sql"))
+            .unwrap();
+        db.execute(
+            "insert into blocks(id, name, endpoint, box_pubkey, created_at) values (1, 'b1', 'http://x', 'k', 0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "insert into buckets(name, block_id, quota_bytes, created_at) values ('b', 1, 100, 0)",
+            [],
+        )
+        .unwrap();
+        for (id, ago, word) in requests {
+            let insert = azlin_proto::rowsig::restore_insert(
+                &bed.master,
+                id,
+                "b",
+                "p/",
+                bed.t - ago - 15,
+                bed.t - ago,
+            );
+            let params: Vec<rusqlite::types::Value> = insert
+                .args
+                .iter()
+                .map(|v| match v {
+                    azlin_proto::hrana::Value::Integer(i) => rusqlite::types::Value::Integer(*i),
+                    azlin_proto::hrana::Value::Text(t) => rusqlite::types::Value::Text(t.clone()),
+                    other => panic!("an argument of {other:?}"),
+                })
+                .collect();
+            db.execute(&insert.sql, rusqlite::params_from_iter(params))
+                .unwrap();
+            // what a node token may do to the report column of the row
+            db.execute(
+                "update restore_requests set status = ?1 where id = ?2",
+                rusqlite::params![word, id],
+            )
+            .unwrap();
+        }
+        db
+    }
+
+    /// REVIEW28 X-AR2-A4: a node token set a signed, queued request to `done`; the leader read only
+    /// the rows that said `queued`, so the customer's restore never ran and nothing said so. The
+    /// round's own statements (`restore_selects`) over a control database where a node did exactly
+    /// that: the queue alone finds nothing (the old selection), the sweep finds the request, and
+    /// the loop restores the prefix and writes what the replica says. Mutant by hand:
+    /// `restore_selects` returning the queue alone turns the last two assertions red.
+    #[tokio::test]
+    async fn x_ar2_a4_a_signed_request_a_node_token_set_to_done_is_restored_all_the_same() {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[("r_cancelled", 5, "done")]);
+        let since = bed.t - RESTORE_SWEEP_WINDOW.to_i64();
+        let queue = control_rows(&control, &queued_restores_stmt(&[1]));
+        assert!(
+            queue.rows.is_empty(),
+            "setup: the queue the old loop worked is empty: {queue:?}"
+        );
+        let mut rows = azlin_proto::hrana::Rows::default();
+        for stmt in restore_selects(&[1], Some(UnixSecs::new(since))) {
+            let got = control_rows(&control, &stmt);
+            rows.cols = got.cols;
+            rows.rows.extend(got.rows);
+        }
+        assert_eq!(rows.rows.len(), 1, "the sweep reads the request: {rows:?}");
+        let run = bed.run(&rows, None, false).await;
+        assert_eq!(
+            run.ids.first(),
+            Some(&RestoreBed::first_page("r_cancelled")),
+            "the cancelled request was proposed"
+        );
+        for k in ["p/a", "p/b", "p/c"] {
+            assert_eq!(bed.live(k), 1, "{k} restored");
+        }
+        assert_eq!(bed.live("q/x"), 0, "outside the prefix");
+        let done: Vec<_> = run.writes.iter().filter(|w| w.0 == "r_cancelled").collect();
+        assert_eq!(done.len(), 1, "{:?}", run.writes);
+        assert_eq!(done[0].2[0], azlin_proto::hrana::Value::Text("done".into()));
+        assert_eq!(done[0].2[2], azlin_proto::hrana::Value::Integer(3));
+    }
+
+    /// The truth table of `leader_next` through the loop, every word a node may leave: a request
+    /// the replica never applied is restored whatever the row says; one it applied is not proposed
+    /// again, and its row is told `done` with the count (nothing is written when the row says it).
+    #[tokio::test]
+    async fn x_ar2_a4_the_replica_and_never_the_word_decides_whether_a_request_runs() {
+        use azlin_proto::hrana::Value;
+        for word in [
+            "queued",
+            "running",
+            "done",
+            "failed",
+            "refused",
+            "cancelled",
+            "",
+        ] {
+            let bed = RestoreBed::new();
+            let rows = bed.rows(vec![bed.row("r1", 5, word)]);
+            let first = bed.run(&rows, None, false).await;
+            assert_eq!(
+                first.ids.len(),
+                2,
+                "a request nothing applied, row says {word:?}: {:?}",
+                first.writes
+            );
+            for k in ["p/a", "p/b", "p/c"] {
+                assert_eq!(bed.live(k), 1, "{word:?}: {k} restored");
+            }
+            // applied now: never again, and the row is told what the replica says
+            let again = bed.run(&rows, None, false).await;
+            assert!(
+                again.ids.is_empty(),
+                "{word:?}: proposed again: {again:?}",
+                again = again.ids
+            );
+            if word == "done" {
+                assert!(again.writes.is_empty(), "{word:?}: {:?}", again.writes);
+            } else {
+                assert_eq!(again.writes.len(), 1, "{word:?}: {:?}", again.writes);
+                assert_eq!(again.writes[0].2[0], Value::Text("done".into()));
+                assert_eq!(
+                    again.writes[0].2[2],
+                    Value::Integer(3),
+                    "the count the replica kept"
+                );
+            }
+        }
+    }
+
+    /// A leader that stopped half way leaves the first page applied and no status: a node's `done`
+    /// over it does not cancel the rest, and the pages applied answer again.
+    #[tokio::test]
+    async fn x_ar2_a4_a_request_applied_in_part_is_finished_whatever_a_node_wrote() {
+        let bed = RestoreBed::new();
+        let queued = bed.rows(vec![bed.row("r1", 5, "queued")]);
+        let stopped = bed.run(&queued, Some(1), false).await;
+        assert_eq!(
+            stopped.ids.len(),
+            1,
+            "the leader stopped after the first page"
+        );
+        assert!(
+            stopped.writes.is_empty(),
+            "no status while a proposal failed"
+        );
+        assert_eq!(bed.live("p/c"), 0, "setup: the last key is not back yet");
+        let ran = bed.db.borrow().restore_ran("r1", PAGES_MAX);
+        assert_eq!(ran, Read::Found(RestoreRan::Partly));
+        // a node's word over the half-applied request
+        let cancelled = bed.rows(vec![bed.row("r1", 5, "done")]);
+        let finished = bed.run(&cancelled, None, false).await;
+        assert_eq!(
+            finished.ids.len(),
+            2,
+            "the pages applied answer again, the rest applies"
+        );
+        for k in ["p/a", "p/b", "p/c"] {
+            assert_eq!(bed.live(k), 1, "{k} restored");
+        }
+        let ran = bed.db.borrow().restore_ran("r1", PAGES_MAX);
+        assert_eq!(ran, Read::Found(RestoreRan::Whole { objects: 3 }));
+    }
+
+    /// The replica that cannot be read is no answer: nothing is proposed and nothing is written, for
+    /// a queued request and for a node's word alike (K5: unknown is not "never applied").
+    #[tokio::test]
+    async fn x_ar2_a4_a_replica_that_cannot_be_read_runs_and_reports_nothing() {
+        let bed = RestoreBed::new();
+        let rows = bed.rows(vec![bed.row("r1", 5, "queued"), bed.row("r2", 5, "done")]);
+        let run = bed.run(&rows, None, true).await;
+        assert!(run.ids.is_empty(), "{:?}", run.ids);
+        assert!(run.writes.is_empty(), "{:?}", run.writes);
+        assert_eq!(bed.live("p/a"), 0);
+    }
+
+    /// A row nobody signed that says anything but `queued` is no request: no run, and no write (a
+    /// refusal takes `queued` rows only, so a node cannot make the leader write at will); one that
+    /// says `queued` is refused as before. A row past the answers' memory is refused only while it
+    /// says `queued`.
+    #[tokio::test]
+    async fn x_ar2_a4_a_forged_or_old_row_with_a_node_word_is_left_alone() {
+        use azlin_proto::hrana::Value;
+        let bed = RestoreBed::new();
+        let mut forged = bed.row("forged", 5, "done");
+        forged[6] = Value::Null;
+        let mut forged_queued = bed.row("forged_queued", 5, "queued");
+        forged_queued[6] = Value::Null;
+        let old = RESTORE_MAX_AGE.to_i64() + 10;
+        let rows = bed.rows(vec![
+            forged,
+            forged_queued,
+            bed.row("old_done", old, "done"),
+            bed.row("old_queued", old, "queued"),
+        ]);
+        let run = bed.run(&rows, None, false).await;
+        assert!(run.ids.is_empty(), "{:?}", run.ids);
+        let written: Vec<&str> = run.writes.iter().map(|w| w.0.as_str()).collect();
+        assert_eq!(written, ["forged_queued", "old_queued"], "{:?}", run.writes);
+        assert!(run
+            .writes
+            .iter()
+            .all(|w| w.1 == azlin_proto::restore_status::REFUSE_SQL));
+    }
+
+    /// The sweep's statement: the signed rows of the leader's blocks that do not say `queued`,
+    /// made inside the window, newest first and no more than the cap; never another block's, never
+    /// the queue's own rows, never an old one.
+    #[test]
+    fn x_ar2_a4_the_sweep_reads_the_window_of_the_blocks_it_holds_and_not_the_queue() {
+        let bed = RestoreBed::new();
+        let control = control_with(
+            &bed,
+            &[
+                ("done_new", 60, "done"),
+                ("refused_newer", 30, "refused"),
+                ("queued_new", 20, "queued"),
+                ("done_old", RESTORE_SWEEP_WINDOW.to_i64() + 60, "done"),
+            ],
+        );
+        control
+            .execute(
+                "insert into blocks(id, name, endpoint, box_pubkey, created_at) values (9, 'b9', 'http://y', 'k', 0)",
+                [],
+            )
+            .unwrap();
+        control
+            .execute(
+                "insert into buckets(name, block_id, quota_bytes, created_at) values ('other', 9, 100, 0)",
+                [],
+            )
+            .unwrap();
+        control
+            .execute(
+                "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values ('elsewhere', 'other', '', 0, ?1, 'done')",
+                [bed.t - 10],
+            )
+            .unwrap();
+        let since = bed.t - RESTORE_SWEEP_WINDOW.to_i64();
+        let ids = |stmt: azlin_proto::hrana::Stmt| -> Vec<String> {
+            control_rows(&control, &stmt)
+                .iter()
+                .map(|r| r.str("id"))
+                .collect()
+        };
+        assert_eq!(
+            ids(swept_restores_stmt(&[1], UnixSecs::new(since))),
+            ["refused_newer", "done_new"],
+            "newest first, inside the window, this block's"
+        );
+        assert_eq!(ids(queued_restores_stmt(&[1])), ["queued_new"]);
+        // the cap
+        for i in 0..250 {
+            control
+                .execute(
+                    "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values (?1, 'b', '', 0, ?2, 'done')",
+                    rusqlite::params![format!("many{i}"), bed.t - 100 - i],
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            ids(swept_restores_stmt(&[1], UnixSecs::new(since))).len(),
+            RESTORE_SWEEP_ROWS as usize
+        );
+        // a round without a sweep reads the queue alone
+        assert_eq!(restore_selects(&[1], None).len(), 1);
+        assert_eq!(restore_selects(&[1], Some(UnixSecs::new(since))).len(), 2);
+    }
+
+    /// `restore_ran` over a replica, cell by cell: nothing, the first page, the whole chain, and a
+    /// page whose answer is no restored page.
+    #[test]
+    fn x_ar2_a4_the_replica_says_how_far_a_request_got() {
+        let bed = RestoreBed::new();
+        let ran = |id: &str| bed.db.borrow().restore_ran(id, PAGES_MAX);
+        assert_eq!(ran("r1"), Read::Found(RestoreRan::Not));
+        let page = |after: Option<&str>, id: &str| {
+            let rid = azlin_proto::raft::request_id_of(&restore_page_id(id, after));
+            bed.apply(proposed(
+                rid,
+                RaftRequest::RestorePage {
+                    bucket: "b".into(),
+                    prefix: "p/".into(),
+                    as_of: bed.t - 20,
+                    at: bed.t,
+                    after: after.map(String::from),
+                    limit: 2,
+                },
+            ))
+        };
+        let first = page(None, "r1");
+        assert!(
+            matches!(first, RaftResponse::RestoredPage { next: Some(_), .. }),
+            "{first:?}"
+        );
+        assert_eq!(ran("r1"), Read::Found(RestoreRan::Partly));
+        page(Some("p/b"), "r1");
+        assert_eq!(ran("r1"), Read::Found(RestoreRan::Whole { objects: 3 }));
+        // a page that did not restore: the entry applied as another one's (its id taken)
+        let rid = azlin_proto::raft::request_id_of(&restore_page_id("r2", None));
+        let taken = bed.apply(proposed(
+            rid,
+            RaftRequest::RestorePage {
+                bucket: "b".into(),
+                prefix: "q/".into(),
+                as_of: bed.t - 20,
+                at: bed.t,
+                after: None,
+                limit: 2,
+            },
+        ));
+        assert!(matches!(taken, RaftResponse::RestoredPage { .. }));
+        let other = bed.apply(proposed(
+            rid,
+            RaftRequest::RestorePage {
+                bucket: "b".into(),
+                prefix: "p/".into(),
+                as_of: bed.t - 20,
+                at: bed.t,
+                after: None,
+                limit: 2,
+            },
+        ));
+        assert!(matches!(other, RaftResponse::Error(_)), "{other:?}");
+        // the stored answer is the first one: the request ran, as the first entry said
+        assert!(
+            matches!(ran("r2"), Read::Found(RestoreRan::Whole { .. })),
+            "{:?}",
+            ran("r2")
+        );
+        // a cap of pages shorter than the chain reads as not known to be whole
+        assert_eq!(
+            bed.db.borrow().restore_ran("r1", 1),
+            Read::Found(RestoreRan::Partly)
+        );
+    }
+
+    /// The sweep runs on the first round of a leader and then every [`RESTORE_SWEEP_EVERY`].
+    #[test]
+    fn x_ar2_a4_the_sweep_is_the_first_round_and_every_twentieth() {
+        assert!(sweeps(0));
+        assert!((1..RESTORE_SWEEP_EVERY).all(|r| !sweeps(r)));
+        assert!(sweeps(RESTORE_SWEEP_EVERY));
+        assert!(!sweeps(RESTORE_SWEEP_EVERY + 1));
+        // the window is shorter than the answers' memory, a day before it ends
+        assert!(RESTORE_SWEEP_WINDOW.get() < RESTORE_MAX_AGE.get());
     }
 }

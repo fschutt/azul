@@ -74,6 +74,7 @@ pub mod profile;
 pub mod raft;
 pub mod receipt;
 pub mod release;
+pub mod restore_status;
 pub mod retry;
 pub mod rowsig;
 pub mod rpc;
