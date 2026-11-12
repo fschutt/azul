@@ -61,6 +61,7 @@ pub mod inputs;
 pub mod keychain;
 pub mod localrun;
 pub mod locate;
+pub mod look;
 pub mod map;
 pub mod mapedit;
 pub mod net;
@@ -108,6 +109,8 @@ pub mod voucher;
 // the cloud services deployed through Cloudflare's API (go-live); the local stack's are `devworkers`
 pub mod workers;
 
+#[cfg(test)]
+mod arch30_3_tests;
 #[cfg(test)]
 mod disklife_tests;
 #[cfg(test)]

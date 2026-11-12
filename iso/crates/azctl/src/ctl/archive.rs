@@ -1228,7 +1228,9 @@ pub async fn export(
         })?;
     let t = now();
     let root = to.join(archive_dir_name(drive, t));
-    if root.exists() {
+    // an entry of any kind, a link or a path that cannot be looked at included: "never written over" is
+    // not decided on a stat that failed (ARCH30-3)
+    if super::look::entry(&root)? {
         let why = format!(
             "{} exists: an archive is never written over",
             root.display()

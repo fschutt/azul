@@ -500,8 +500,9 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         (None, true) => "a dev release key with its shares B and C",
         (None, false) => "the current production release key with its shares B and C",
     };
-    // a dev key that exists is replaced; nothing is destroyed otherwise
-    let replaced = o.dev && state.join(DEV_SEALED).exists();
+    // a dev key that exists is replaced; nothing is destroyed otherwise. A stat that fails is no "none": the
+    // plan would not say that a key is replaced, and the write below replaces it (ARCH30-3)
+    let replaced = o.dev && super::look::entry(&state.join(DEV_SEALED))?;
     let mut a = Action::destroying(
         "release key new",
         o.dry_run,
@@ -636,8 +637,10 @@ fn print_share_c(c: &str) {
 /// The next key on the offline machine: a whole seed sealed under `pass` into `path` (never
 /// split, never online). Its key id and public half.
 pub fn offline_export(path: &Path, pass: &str, cost: Cost) -> anyhow::Result<(String, String)> {
+    // a link is an entry too, and so is a path that cannot be looked at: the export is the next release
+    // key's only copy, and the write below would replace what is there (ARCH30-3)
     anyhow::ensure!(
-        !path.exists(),
+        !super::look::entry(path)?,
         "{} exists: an export is never written over",
         path.display()
     );

@@ -245,3 +245,29 @@ fn x_ar4_22_no_remove_dir_all_outside_the_state_folders_proof() {
     }
     .run();
 }
+
+/// ARCH30-3: the marker is the proof a later wipe rests on, made only where no entry is. A dangling link at the
+/// marker's name is an entry, and `fs::write` through it makes a file somewhere else. (RED: `exists()` said "no
+/// marker" for the link and the file at its target was made.)
+#[test]
+fn x_arch30_3_the_state_marker_is_not_written_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    // a file only azctl writes proves the folder is the stack's, so `make` reaches the marker
+    std::fs::write(state.join("dev.json"), b"{}").unwrap();
+    let target = state.join("stray-target");
+    let marker = state.join(MARKER);
+    std::os::unix::fs::symlink(&target, &marker).unwrap();
+    StateDir(state.clone())
+        .make()
+        .expect("the folder is the stack's");
+    assert!(
+        !target.try_exists().unwrap(),
+        "the marker was written through the link"
+    );
+    assert!(std::fs::symlink_metadata(&marker)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}

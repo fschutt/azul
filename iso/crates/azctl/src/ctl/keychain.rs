@@ -1230,10 +1230,12 @@ mod file {
 
     fn load() -> Result<(Vec<u8>, BTreeMap<String, String>), String> {
         let p = super::file_path();
-        if !p.exists() {
+        // a new keychain only where the file system says there is none: this file is the only copy of
+        // every secret, and a stat that fails read as "none" made the next `set` write a file of one
+        // secret over it (ARCH30-3)
+        let Some(raw) = crate::ctl::look::read_if_there(&p).map_err(|e| format!("{e:#}"))? else {
             return Ok((azlin_proto::random_vec(16), BTreeMap::new()));
-        }
-        let raw = std::fs::read(&p).map_err(|e| e.to_string())?;
+        };
         if raw.len() < 16 + 24 {
             return Err("keychain file is corrupt".into());
         }

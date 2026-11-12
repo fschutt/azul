@@ -179,10 +179,12 @@ pub fn config_path() -> PathBuf {
 /// The settings file, or the defaults when there is none.
 pub fn load_config() -> anyhow::Result<FinanceConfig> {
     let p = config_path();
-    if !p.exists() {
+    // the defaults only for a file that is not there: a stat that fails would put a document of the books
+    // on the default settings and call it done (ARCH30-3)
+    let Some(text) = super::look::read_to_string_if_there(&p)? else {
         return Ok(FinanceConfig::default());
-    }
-    Ok(toml::from_str(&std::fs::read_to_string(&p)?)?)
+    };
+    Ok(toml::from_str(&text)?)
 }
 
 // ---- what the documents show -----------------------------------------------------------------

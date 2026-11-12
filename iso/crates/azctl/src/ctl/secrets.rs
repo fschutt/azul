@@ -21,6 +21,7 @@ use super::command_spec;
 use super::config::{self, config_dir, CtlConfig};
 use super::git;
 use super::keychain;
+use super::look;
 use super::operation::{require, Operation};
 use super::out::{self, Action};
 use super::target::{Target, TargetKind, Targets};
@@ -165,16 +166,18 @@ pub fn repo_with(cfg: &CtlConfig, pull: Pull) -> anyhow::Result<PathBuf> {
     if let Some(dir) = crate::ctx::var_os(REPO_ENV) {
         let dir = PathBuf::from(dir);
         anyhow::ensure!(
-            dir.is_dir(),
+            look::dir(&dir)?,
             "{REPO_ENV}: {} is no directory",
             dir.display()
         );
         return Ok(dir);
     }
     let dir = clone_dir(cfg);
-    if !dir.join(".git").exists() {
+    // a clone that cannot be looked at is neither made nor used in place: a store is cloned over
+    // none, and a configured path is used in place only when the clone is not there
+    if !look::present(&dir.join(".git"))? {
         match cfg.secrets.repo.as_deref() {
-            Some(remote) if !Path::new(remote).is_dir() || Path::new(remote).join("HEAD").exists() => {
+            Some(remote) if !remote_is_a_folder(remote) || look::present(&Path::new(remote).join("HEAD"))? => {
                 std::fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
                 git::clone(remote, &dir).map_err(|e| {
                     anyhow::anyhow!("{e:#} (offline? `azctl secrets init --local` creates a repo without a remote)")
@@ -203,6 +206,14 @@ pub fn repo_with(cfg: &CtlConfig, pull: Pull) -> anyhow::Result<PathBuf> {
         }
     }
     Ok(dir)
+}
+
+/// Whether the configured remote names a folder of this machine (a work tree, a bare repository, a
+/// USB stick) and not a URL. A remote is a URL or a path, and a URL is no path: a stat that fails
+/// (a name too long for the file system, a NUL) is "not a folder", and the remote is then cloned,
+/// which fails loudly when it was a folder. What a folder holds is asked three-way where it decides.
+fn remote_is_a_folder(remote: &str) -> bool {
+    azinit::util::present::dir(Path::new(remote)).unwrap_or(false)
 }
 
 /// Whether `path` (relative to the store, `/`-separated) is one of the files the store keeps:
@@ -453,12 +464,14 @@ pub fn lay_out(repo: &Path, pubkey: &str) -> anyhow::Result<()> {
     if !existing.lines().any(|l| l.trim() == pubkey) {
         replace(&rec, format!("{existing}{pubkey}\n").as_bytes())?;
     }
-    if !repo.join("README.md").exists() {
+    if !look::entry(&repo.join("README.md"))? {
         replace(&repo.join("README.md"), b"# azlin secrets\n\nage-encrypted YAML per environment (`trial/`, `live/`), edited with `azctl secrets edit`.\nRecipients: `.age-recipients`. Files: cloudflare.yaml, token-server.yaml, watcher.yaml, discord.yaml, release.yaml, and provider-<name>.yaml per provider (`azctl providers add`).\n")?;
     }
     for (sub, name, template) in TEMPLATES {
         let p = repo.join(sub).join(format!("{name}.age"));
-        if !p.exists() {
+        // a file that cannot be looked at is not "not made yet": the template would replace the
+        // secrets it holds (ARCH30-3)
+        if !look::entry(&p)? {
             replace(&p, &encrypt(repo, template.as_bytes())?)?;
         }
     }
@@ -687,10 +700,11 @@ fn put(
         .rsplit_once('.')
         .ok_or_else(|| anyhow::anyhow!("secret paths look like trial/cloudflare.token"))?;
     let p = file_path(&repo, &format!("{file}.yaml"));
-    let plain = if p.exists() {
-        String::from_utf8_lossy(&decrypt(&std::fs::read(&p)?)?).to_string()
-    } else {
-        String::new()
+    // none only for a file the file system says is not there: a stat that fails would be "no secrets
+    // yet", and the file would be written again with this one key (ARCH30-3)
+    let plain = match look::read_if_there(&p)? {
+        Some(raw) => String::from_utf8_lossy(&decrypt(&raw)?).to_string(),
+        None => String::new(),
     };
     let Some(value) = decide(yaml_get(&plain, key).as_deref())? else {
         return Ok(false);
@@ -732,10 +746,9 @@ pub fn fill(
     let mut changed = false;
     for (file, keys) in files {
         let p = file_path(&repo, &format!("{env}/{file}.yaml"));
-        let before = if p.exists() {
-            String::from_utf8_lossy(&decrypt(&std::fs::read(&p)?)?).to_string()
-        } else {
-            String::new()
+        let before = match look::read_if_there(&p)? {
+            Some(raw) => String::from_utf8_lossy(&decrypt(&raw)?).to_string(),
+            None => String::new(),
         };
         let mut text = before.clone();
         for (key, value) in keys {
@@ -769,10 +782,9 @@ pub fn edit(cfg: &CtlConfig, file: &str) -> anyhow::Result<()> {
     }
     let repo = repo(cfg, true)?;
     let p = file_path(&repo, file);
-    let plain = if p.exists() {
-        decrypt(&std::fs::read(&p)?)?
-    } else {
-        Vec::new()
+    let plain = match look::read_if_there(&p)? {
+        Some(raw) => decrypt(&raw)?,
+        None => Vec::new(),
     };
     let tmp = tempfile::Builder::new()
         .prefix(".azlin-secret-")

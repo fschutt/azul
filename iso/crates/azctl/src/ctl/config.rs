@@ -238,13 +238,14 @@ pub struct BuildConfig {
 impl CtlConfig {
     pub fn load() -> anyhow::Result<CtlConfig> {
         let p = config_path();
-        if !p.exists() {
+        // the defaults only for a file the file system says is not there: a stat that fails would be "no
+        // settings", and the next `config set` would save the defaults over the operator's (ARCH30-3)
+        let Some(s) = super::look::read_to_string_if_there(&p)? else {
             return Ok(CtlConfig {
                 env: default_env(),
                 ..Default::default()
             });
-        }
-        let s = std::fs::read_to_string(&p)?;
+        };
         Ok(toml::from_str(&s)?)
     }
 

@@ -90,7 +90,8 @@ impl StateDir {
         }
         std::fs::create_dir_all(&self.0)?;
         let marker = self.0.join(MARKER);
-        if !marker.exists() {
+        // the marker is the proof that this folder may be wiped later: made only where none is
+        if !super::look::entry(&marker)? {
             std::fs::write(
                 marker,
                 b"the local environment of azctl keeps its state here\n",

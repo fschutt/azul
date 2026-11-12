@@ -419,13 +419,30 @@ fn secret_text(flag: &str, v: &str, text: Text) -> anyhow::Result<String> {
     let given = v.chars().count();
     match read_secret_file(v) {
         Ok(s) => Ok(s.trim().to_string()),
-        Err(e) if std::path::Path::new(v).exists() => {
+        // a name that may be a file stops the server whether it reads or not: a stat that fails (EIO,
+        // EACCES, ELOOP) is not "names no file", and the path string would then be the secret (ARCH30-3)
+        Err(e) if names_a_file(v) => {
             anyhow::bail!("{flag}: the file the value ({given} characters) names cannot be read: {e}")
         }
         Err(_) if text == Text::Opaque && path_shaped(v) => anyhow::bail!(
             "{flag}: the value ({given} characters) looks like a path and names no file: give a file as file:PATH, or a value that does not look like a path"
         ),
         Err(_) => Ok(v.trim().to_string()),
+    }
+}
+
+/// Whether the value names something of the file system: there, or not to be told (EIO, EACCES, ELOOP:
+/// a name that may be a file is treated as one). NotFound and the errors of a value that cannot be a
+/// path at all - below a file (ENOTDIR), longer than a file name may be (a 4096-bit key on one line),
+/// holding a NUL - name nothing: such a value is the secret itself.
+fn names_a_file(v: &str) -> bool {
+    use std::io::ErrorKind::{InvalidFilename, InvalidInput, NotADirectory, NotFound};
+    match std::fs::metadata(v) {
+        Ok(_) => true,
+        Err(e) => !matches!(
+            e.kind(),
+            NotFound | NotADirectory | InvalidFilename | InvalidInput
+        ),
     }
 }
 
@@ -702,9 +719,16 @@ pub fn ensure_keys_file(
     tiers: &[String],
     year: i64,
 ) -> anyhow::Result<(std::collections::BTreeMap<String, String>, Vec<String>)> {
-    let mut keys: std::collections::BTreeMap<String, String> = match file {
-        Some(f) if f.exists() => serde_json::from_slice(&std::fs::read(f)?)?,
-        _ => Default::default(),
+    // new keys only for a keys file the file system says is not there: this file holds the issuer keys
+    // of every year, and a stat that failed would make fresh ones and write them over it (ARCH30-3,
+    // X-ARCH30-2's twin in the token server's binary)
+    let existing = match file {
+        Some(f) => crate::ctl::look::read_if_there(f)?,
+        None => None,
+    };
+    let mut keys: std::collections::BTreeMap<String, String> = match existing {
+        Some(bytes) => serde_json::from_slice(&bytes)?,
+        None => Default::default(),
     };
     let mut new = Vec::new();
     for tier in tiers {
@@ -1467,6 +1491,63 @@ mod tests {
         assert!(
             doc.contains("/2031") && doc.contains("\"new\":true"),
             "{doc}"
+        );
+    }
+
+    /// ARCH30-3, X-ARCH30-2's twin in the token server's binary: `azctl token keys --file F` read a keys file
+    /// whose stat fails as "no keys yet", made fresh issuer keys and wrote them over it: the keys of every
+    /// year gone. Now the command stops before it makes a key. (RED: it made the keys and replaced the link.)
+    #[test]
+    fn x_arch30_3_the_issuer_keys_file_is_not_replaced_when_its_stat_fails() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let f = dir.path().join("keys.json");
+        std::os::unix::fs::symlink("keys.json", &f).expect("a link to itself");
+        let args: Vec<String> = [
+            "--file",
+            f.to_str().expect("utf-8"),
+            "--year",
+            "2031",
+            "--tiers",
+            "100GB",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let e = keys(&args).expect_err("a stat that fails is no 'no keys yet'");
+        assert!(format!("{e:#}").contains("keys.json"), "{e:#}");
+        assert!(
+            std::fs::symlink_metadata(&f)
+                .expect("the entry")
+                .file_type()
+                .is_symlink(),
+            "the keys file was replaced"
+        );
+    }
+
+    /// ARCH30-3: "a name that exists but cannot be read stops the server": a value that names a path whose stat
+    /// fails is that name, not the secret (the path string was the value for a `Strict` text). A value that
+    /// cannot be a path - a key of 400 characters is one file name too long - is still the value itself.
+    #[test]
+    fn x_arch30_3_a_value_that_names_a_path_that_cannot_be_looked_at_is_not_the_secret() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let l = dir.path().join("secret-token");
+        std::os::unix::fs::symlink("secret-token", &l).expect("a link to itself");
+        let v = l.to_str().expect("utf-8");
+        for text in [Text::Opaque, Text::Strict] {
+            let e = secret_text("--control-token", v, text)
+                .expect_err("a path that cannot be looked at is no secret value");
+            let said = format!("{e:#}");
+            assert!(said.contains("cannot be read"), "{said}");
+            assert!(!said.contains(v), "the value is never printed: {said}");
+        }
+        let long = "A".repeat(400);
+        assert_eq!(
+            secret_text("--cash-key", &long, Text::Strict).expect("a long key"),
+            long
+        );
+        assert_eq!(
+            secret_text("--cash-key", &long, Text::Opaque).expect("a long key"),
+            long
         );
     }
 }
