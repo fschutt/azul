@@ -2312,6 +2312,85 @@ mod tests {
             "every member answered with a core and none has a log: a new block"
         );
     }
+
+    /// E11 (A2 of the audit of the owner's edge cases) through the real log: two writers read the
+    /// same version and both put with the ETag of it, at once. Both proposals enter one Raft log (a
+    /// group of three orders them the same way, by its leader), the apply transaction compares the
+    /// ETag itself, and exactly one is Written; the other is PreconditionFailed - never both,
+    /// never a silent overwrite. Which one wins is the log's order; the object and the bucket's
+    /// usage hold the winner's bytes only.
+    #[tokio::test]
+    async fn two_concurrent_conditional_puts_enter_one_log_and_exactly_one_wins() {
+        // the peers' client is a reqwest client: it needs the process's crypto provider, which the
+        // node's `main` installs and a test installs for itself
+        crate::util::install_crypto_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let log = LogStore::open(&dir.path().join("raft.db")).unwrap();
+        let sm =
+            StateMachine::open(&dir.path().join("meta.db"), &dir.path().join("snapshots")).unwrap();
+        let node = RaftNode::start(1, RaftNode::config(true), test_net(), log, sm.clone())
+            .await
+            .unwrap();
+        node.initialize(BTreeMap::from([(1, BasicNode::new("127.0.0.1:1"))]))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !node.is_leader().await {
+            assert!(tokio::time::Instant::now() < deadline, "no leader");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // the version both writers read: etag "e"
+        let seeded = node.propose_to_log(put("k", 10)).await;
+        assert!(
+            matches!(seeded, Ok(RaftResponse::Written { .. })),
+            "{seeded:?}"
+        );
+        let swap = |etag: &str, size: u64| RaftRequest::Put {
+            bucket: "b".into(),
+            key: "k".into(),
+            meta: azlin_proto::raft::ObjectMeta {
+                size: azlin_proto::units::ByteSize::new(size),
+                etag: etag.into(),
+                ..Default::default()
+            },
+            if_match: Some("e".into()),
+            if_none_match_any: false,
+            quota: azlin_proto::raft::QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(u64::MAX)),
+        };
+        let (a, b) = tokio::join!(
+            node.propose_to_log(swap("ea", 11)),
+            node.propose_to_log(swap("eb", 22))
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        let (a_won, b_won) = (
+            matches!(a, RaftResponse::Written { .. }),
+            matches!(b, RaftResponse::Written { .. }),
+        );
+        assert!(a_won ^ b_won, "exactly one wins: {a:?} and {b:?}");
+        let loser = if a_won { &b } else { &a };
+        assert_eq!(
+            *loser,
+            RaftResponse::PreconditionFailed,
+            "the other finds the winner's ETag"
+        );
+        let (etag, size) = if a_won { ("ea", 11) } else { ("eb", 22) };
+        {
+            let db = sm.lock();
+            assert_eq!(
+                db.object("b", "k", false)
+                    .unwrap()
+                    .map(|m| (m.etag, m.size.get())),
+                Some((etag.to_string(), size)),
+                "the winner's bytes only"
+            );
+            assert_eq!(
+                db.usage("b").required("usage").unwrap(),
+                (size, 1),
+                "the bucket counts the winner's object once"
+            );
+        }
+        node.shutdown().await;
+    }
 }
 
 #[cfg(test)]

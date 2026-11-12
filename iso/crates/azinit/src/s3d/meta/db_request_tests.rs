@@ -719,3 +719,181 @@ fn k12_1_a_session_is_committed_only_by_its_opener() {
     let own = apply(&mut db, 3, &proposed(3, 3, 12, commit(5)));
     assert!(matches!(own, RaftResponse::Written { .. }), "{own:?}");
 }
+
+/// A `Put` of `key` as `etag` (`size` bytes) stamped `at`, made only while the object's ETag is
+/// `if_match`.
+fn put_if(key: &str, etag: &str, size: u64, at: i64, if_match: &str) -> RaftRequest {
+    RaftRequest::Put {
+        bucket: B.into(),
+        key: key.into(),
+        meta: ObjectMeta {
+            size: azlin_proto::units::ByteSize::new(size),
+            etag: etag.into(),
+            created_at: at,
+            ..Default::default()
+        },
+        if_match: Some(if_match.into()),
+        if_none_match_any: false,
+        quota: ROOMY,
+    }
+}
+
+/// The object `key` as the tables hold it: its ETag and size, how many versions it has, and what
+/// the bucket's usage counts (bytes, objects).
+fn held(db: &MetaDb, key: &str) -> (Option<(String, u64)>, usize, (u64, u64)) {
+    (
+        db.object(B, key, false)
+            .unwrap()
+            .map(|m| (m.etag, m.size.get())),
+        db.versions(B, key).unwrap().len(),
+        db.usage(B).required("usage").unwrap(),
+    )
+}
+
+/// E10a (A1, the audit of the owner's edge cases): an older but valid entry applied again - a
+/// proposal sent twice, an entry re-proposed after a leader change - is refused by the object's
+/// ETag, which the apply transaction compares itself; no clock takes part. The swap e1 -> e2 is
+/// applied once; the same swap applied again as a plain entry, and under its request id after the
+/// leader's memory of the id is gone, stamped by a leader whose clock is far in the past, honest, a
+/// year ahead, and at the end of time (`leader_stamp`: its own clock, but no earlier than the
+/// group's time while that is at most ten minutes ahead), answers PreconditionFailed every time and
+/// leaves the object, its versions and the bucket's usage as they were. Inside the memory's window
+/// the same id answers its first answer (K2-3) and writes nothing.
+#[test]
+fn a_replayed_conditional_put_is_refused_whatever_the_clock_says() {
+    const T0: i64 = 1_800_000_000;
+    const YEAR: i64 = 365 * 86_400;
+    let swap = |at: i64| put_if("k", "e2", 12, at, "e1");
+    let swapped = || {
+        let mut db = MetaDb::open_memory().unwrap();
+        apply(&mut db, 1, &put("k", "e1", T0 - 10));
+        let first = apply(&mut db, 2, &proposed(7, 2, T0, swap(T0)));
+        (db, first)
+    };
+    let (mut db, first) = swapped();
+    assert!(
+        matches!(first, RaftResponse::Written { version: 2, .. }),
+        "{first:?}"
+    );
+    let settled = held(&db, "k");
+    assert_eq!(
+        settled,
+        (Some(("e2".to_string(), 12)), 2, (12, 1)),
+        "the swap landed once: e2 current, e1's version kept, one object of 12 bytes"
+    );
+    // inside the id's window the same entry answers as the first time and writes nothing
+    let again = apply(&mut db, 3, &proposed(7, 2, T0 + 5, swap(T0 + 5)));
+    assert_eq!(again, first, "K2-3: the first answer");
+    assert_eq!(held(&db, "k"), settled);
+    // the stamps of leaders whose clocks are decades behind, right, a year ahead and absurd
+    let floor = T0 + 5;
+    let stamps = [
+        azlin_proto::raft::leader_stamp(0, floor),
+        azlin_proto::raft::leader_stamp(floor - 10, floor),
+        azlin_proto::raft::leader_stamp(floor + YEAR, floor),
+        azlin_proto::raft::leader_stamp(i64::MAX, floor),
+    ];
+    assert_eq!(
+        stamps,
+        [0, floor, floor + YEAR, i64::MAX],
+        "a clock within ten minutes behind the group's time stamps the group's, a clock further off stamps its own"
+    );
+    // a plain entry: nothing remembers it, the ETag alone refuses it
+    for (n, at) in stamps.into_iter().enumerate() {
+        let plain = apply(&mut db, 4 + n as u64, &swap(at));
+        assert_eq!(
+            plain,
+            RaftResponse::PreconditionFailed,
+            "plain, stamped {at}: {plain:?}"
+        );
+        assert_eq!(
+            held(&db, "k"),
+            settled,
+            "plain, stamped {at}: the tables moved"
+        );
+    }
+    // under its id once the leader's memory of the id is over: a later entry forgets it
+    let later = T0 + REQUEST_TTL_SECS.to_i64() + 10;
+    for at in stamps {
+        let (mut db, first) = swapped();
+        apply(&mut db, 3, &proposed(9, 2, later, put("z", "z", later)));
+        let remembered: i64 = db
+            .conn
+            .query_row(
+                "select count(*) from requests where id = ?1",
+                [&[7u8; 16][..]],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            remembered, 0,
+            "id 7 is forgotten: its replay is a new request"
+        );
+        let before = held(&db, "k");
+        assert_eq!(
+            (&before.0, before.1),
+            (&settled.0, settled.1),
+            "the swap's object and versions stand; the bucket's usage also counts z"
+        );
+        let replay = apply(&mut db, 4, &proposed(7, 2, at, swap(at)));
+        assert_ne!(replay, first, "stamped {at}: the first answer is gone");
+        assert_eq!(
+            replay,
+            RaftResponse::PreconditionFailed,
+            "id 7 again, stamped {at}: {replay:?}"
+        );
+        assert_eq!(held(&db, "k"), before, "id 7 again, stamped {at}");
+    }
+}
+
+/// E11 (A2, unit level): two writers read the same version and both put with `if_match` of its
+/// ETag. Both proposals enter one Raft log; the apply transaction compares the ETag itself, so the
+/// first applied wins (version = its log index) and the second finds the winner's ETag and gets
+/// PreconditionFailed - never both, never a silent overwrite, and the loser's body, size and ETag
+/// are nowhere. Two replicas that apply the same log end alike, and swapping the two entries in
+/// the log swaps the winner on both: the winner is the log's, not the node's or the clock's.
+#[test]
+fn two_conditional_puts_for_one_etag_exactly_one_wins() {
+    let (a, b) = (("ea", 11u64), ("eb", 22u64));
+    for (first, second) in [(a, b), (b, a)] {
+        let log = [
+            put("k", "e1", 10),
+            put_if("k", first.0, first.1, 20, "e1"),
+            put_if("k", second.0, second.1, 20, "e1"),
+        ];
+        let mut ends = Vec::new();
+        for replica in 0..2 {
+            let mut db = MetaDb::open_memory().unwrap();
+            let answers: Vec<RaftResponse> = log
+                .iter()
+                .zip(1u64..)
+                .map(|(entry, index)| apply(&mut db, index, entry))
+                .collect();
+            let written = answers
+                .iter()
+                .filter(|r| matches!(r, RaftResponse::Written { .. }))
+                .count();
+            assert_eq!(
+                written, 2,
+                "replica {replica}: the seed and exactly one swap: {answers:?}"
+            );
+            assert!(
+                matches!(&answers[1], RaftResponse::Written { version: 2, etag, .. } if etag == first.0),
+                "replica {replica}: the first applied wins at its log index: {answers:?}"
+            );
+            assert_eq!(
+                answers[2],
+                RaftResponse::PreconditionFailed,
+                "replica {replica}: the second finds the winner's ETag"
+            );
+            let end = held(&db, "k");
+            assert_eq!(
+                end,
+                (Some((first.0.to_string(), first.1)), 2, (first.1, 1)),
+                "replica {replica}: the winner's body only: its ETag and size current, e1's version kept, the usage the winner's"
+            );
+            ends.push(end);
+        }
+        assert_eq!(ends[0], ends[1], "two replicas of one log end alike");
+    }
+}
