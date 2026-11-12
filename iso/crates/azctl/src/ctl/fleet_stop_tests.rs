@@ -387,6 +387,114 @@ fn x_delta_struct_kit_1_a_stop_ends_a_sweep_at_its_next_batch_and_it_stays_pendi
     });
 }
 
+/// X-DELTA-NODE2-5: `end_sweep` said that the freeze knob stayed and swallowed the failure ("the sweep
+/// is done", "nothing worse"), so a sweep whose knob delete failed (a blip of the control database)
+/// answered done: `bucket move --finish` went on and purged the old copy under a pending sweep, and the
+/// next `bucket sweep` read the emptied old copy and deleted the live destination's mover copies. The
+/// sweep, through `sweep_until_done`, is NOT done while its knob stands: the error says so and the
+/// knob stays. A control database that refuses the delete is a trigger here. RED by the fix
+/// reverted: the sweep answered `Ok`.
+#[test]
+fn x_delta_node2_5_a_sweep_whose_freeze_knob_cannot_be_deleted_is_not_done() {
+    with_db(|ctl| async move {
+        let (url, s3) = stand_in().await;
+        // nothing to carry or delete: the pass is done at once
+        let _ = &s3;
+        let (blocks, op) = two_blocks_and_a_lease(&ctl).await;
+        let knob = azlin_proto::control::bucket_freeze_key("d-x");
+        let value = azlin_proto::control::bucket_freeze_value(blocks[0], 1_000);
+        ctl.node_config_set(&knob, &value).await.unwrap();
+        ctl.client
+            .execute(
+                "create trigger refuse_freeze_delete before delete on node_config \
+                 when old.key like 'bucket_move_freeze:%' \
+                 begin select raise(abort, 'the control database refused'); end",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let src = S3Client::with_static_keys(&url, "src", "ak", "sk");
+        let dst = S3Client::with_static_keys(&url, "dst", "ak", "sk");
+        let e = sweep_until_done(
+            &ctl,
+            &client(),
+            &src,
+            &dst,
+            1_000,
+            &mark(),
+            blocks,
+            &knob,
+            &op,
+        )
+        .await
+        .expect_err("a sweep whose knob stayed was called done");
+        let text = format!("{e:#}");
+        assert!(
+            text.contains(&knob) && text.contains("stays pending"),
+            "the error names the knob and says the sweep is pending: {text}"
+        );
+        let held = ctl
+            .client
+            .query(
+                "select value from node_config where key = ?",
+                args![knob.clone()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(held.len(), 1, "the knob stands: the sweep is pending");
+        assert_eq!(
+            held.first().map(|r| r.str("value")),
+            Some(value),
+            "and it is the value this sweep read"
+        );
+    });
+}
+
+/// X-DELTA-NODE2-5, the second guard: the old copy's deletion rests on the freeze knob being gone
+/// (`old_copy_checks`, proved by the lease before the purge and before each batch). A knob that
+/// stands means the sweep, which reads the old copy, is pending. Through `Operation::own`, as
+/// `finish_purging` and the move's `--finish` prove it: refused while the knob stands, with the
+/// reason; proved once it is gone. RED by the fix reverted: the proof was given with the knob
+/// standing.
+#[test]
+fn x_delta_node2_5_the_old_copy_is_not_deleted_while_the_freeze_knob_stands() {
+    with_db(|ctl| async move {
+        let (blocks, op) = two_blocks_and_a_lease(&ctl).await;
+        let freeze = azlin_proto::control::bucket_freeze_key("d-x");
+        let knob = "bucket_move:d-x".to_string();
+        let raw = azlin_proto::control::bucket_move_value(blocks[0], 1_000, blocks[1]);
+        ctl.node_config_set(&knob, &raw).await.unwrap();
+        ctl.node_config_set(
+            &freeze,
+            &azlin_proto::control::bucket_freeze_value(blocks[0], 1_000),
+        )
+        .await
+        .unwrap();
+        let refused = op
+            .own(&ctl, old_copy_checks("d-x", blocks[0], &knob, &raw))
+            .await
+            .err()
+            .expect("the old copy was proved deletable under a pending sweep");
+        assert!(
+            format!("{refused}").contains("freeze knob is still there"),
+            "{refused}"
+        );
+        ctl.client
+            .execute(
+                "delete from node_config where key = ?",
+                args![freeze.clone()],
+            )
+            .await
+            .unwrap();
+        assert!(
+            op.own(&ctl, old_copy_checks("d-x", blocks[0], &knob, &raw))
+                .await
+                .is_ok(),
+            "the sweep is done and nothing else stands in the way"
+        );
+    });
+}
+
 /// X-DELTA-STRUCT-KIT-14: the knob test called `end_sweep`, so a sweep that went back to deleting
 /// its knob by the key passed it. Through `sweep_until_done`: a sweep that is done deletes the knob
 /// it read (block 1, frozen at 1000) and leaves the knob of a newer move of the bucket (block 3, at

@@ -108,10 +108,10 @@ fn x_delta_ops_cmd_1_a_done_sweep_deletes_its_own_freeze_knob_and_not_a_newer_mo
             .await
             .unwrap();
         // the old sweep (block 1, frozen at 1000) finishes: the newer move's knob stays
-        end_sweep(&ctl, &knob, 1, 1000).await;
+        end_sweep(&ctl, &knob, 1, 1000).await.unwrap();
         assert_eq!(held().await.as_deref(), Some(newer.as_str()));
         // the newer move's own sweep finishes: its knob goes
-        end_sweep(&ctl, &knob, 3, 2000).await;
+        end_sweep(&ctl, &knob, 3, 2000).await.unwrap();
         assert_eq!(held().await, None);
     });
 }

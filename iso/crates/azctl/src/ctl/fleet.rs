@@ -3887,7 +3887,10 @@ fn ensure_old_copy_may_go(
 }
 
 /// What an old copy's deletion rests on, read in the proof before each step: the row names a
-/// block other than the one the copy is on, and the move's knob is still the text this run read.
+/// block other than the one the copy is on, the move's knob is still the text this run read, and the
+/// move's freeze knob is gone: while it stands the move's sweep is pending, and the sweep READS the
+/// old copy - an old copy purged under a pending sweep reads as empty, and the sweep deletes the
+/// live destination's objects of the mover (X-DELTA-NODE2-5).
 fn old_copy_checks(bucket: &str, old_block_id: i64, knob: &str, raw: &str) -> Vec<(Check, String)> {
     vec![
         (
@@ -3903,6 +3906,14 @@ fn old_copy_checks(bucket: &str, old_block_id: i64, knob: &str, raw: &str) -> Ve
                 args![knob, raw],
             ),
             "the move's knob is not the one this run read".to_string(),
+        ),
+        (
+            Check::Absent(
+                "select 1 from node_config where key = ?".into(),
+                args![azlin_proto::control::bucket_freeze_key(bucket)],
+            ),
+            "the move's freeze knob is still there: its sweep is pending, and the sweep reads the old copy"
+                .to_string(),
         ),
     ]
 }
@@ -4098,7 +4109,9 @@ async fn sweep_until_done(
         .await
         {
             Ok(p) => {
-                end_sweep(ctl, freeze_knob, blocks[0], freeze_at).await;
+                // a knob that stays is a sweep that is not done: the old copy must not go
+                // (X-DELTA-NODE2-5)
+                end_sweep(ctl, freeze_knob, blocks[0], freeze_at).await?;
                 return Ok(p);
             }
             // a Stop, or a lease another run took meanwhile, ends the sweep now: the next try
@@ -4118,14 +4131,43 @@ async fn sweep_until_done(
 /// The sweep is done: its freeze knob goes - only while the knob is still the value this sweep read
 /// (`source`, `freeze_at`), by compare-and-delete. A newer move of the bucket has written its own
 /// value under the same key, and that one stays (X-DELTA-OPS-CMD-1: the sweep deleted the knob by
-/// its key). A knob that cannot be deleted stays and runs the (done) sweep once more next time,
-/// nothing worse.
-async fn end_sweep(ctl: &Ctl, freeze_knob: &str, source: i64, freeze_at: i64) {
+/// its key).
+///
+/// # Errors
+/// The delete failed, or the knob this sweep read is still there after it: the sweep is NOT done. A
+/// knob that stays is what says a sweep is pending, and the old copy is what that sweep reads: the
+/// failure used to be said and swallowed ("nothing worse"), the caller went on, and `bucket move
+/// --finish` purged the old copy under a pending sweep, which the next `bucket sweep` then read as
+/// empty and deleted the live destination's mover copies by (X-DELTA-NODE2-5).
+async fn end_sweep(
+    ctl: &Ctl,
+    freeze_knob: &str,
+    source: i64,
+    freeze_at: i64,
+) -> anyhow::Result<()> {
     let end = "delete from node_config where key = ? and value = ?";
     let mine = azlin_proto::control::bucket_freeze_value(source, freeze_at);
-    if let Err(e) = ctl.client.execute(end, args![freeze_knob, mine]).await {
-        say!("  the knob {freeze_knob} stays ({e}): the sweep is done");
-    }
+    ctl.client
+        .execute(end, args![freeze_knob, mine.clone()])
+        .await
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "the sweep is done but its freeze knob {freeze_knob} could not be deleted ({e}): the sweep stays pending and the old copy stays"
+            )
+        })?;
+    let left = ctl
+        .rows(
+            "select value from node_config where key = ?",
+            args![freeze_knob],
+        )
+        .await?;
+    anyhow::ensure!(
+        left.first()
+            .and_then(|r| r.get("value"))
+            .is_none_or(|v| *v != mine),
+        "the sweep is done but its freeze knob {freeze_knob} is still there after its delete: the sweep stays pending and the old copy stays"
+    );
+    Ok(())
 }
 
 /// `bucket sweep <bucket>`: the pending sweep of a switched move ([`run_pending_sweep`]) under the
