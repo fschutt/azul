@@ -363,7 +363,7 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             args![now - kept::EXPIRED_KEYS_SECS.to_i64()],
         ),
         Stmt::new(
-            "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?",
+            azlin_proto::restore_status::DROP_FINISHED_SQL,
             args![now - kept::RESTORES_SECS.to_i64()],
         ),
         // checkouts that moved no money (RC9): their evidence, attempts and objects while the

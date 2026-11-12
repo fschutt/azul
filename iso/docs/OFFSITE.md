@@ -180,7 +180,8 @@ Three places say so:
 
 - `azctl offsite status` prints `set aside: N version(s) (bytes) not in the copy, the oldest for H h,
   R refused by the target`; `azctl check` has an amber row `offsite-set-aside` on one server, and the
-  restore drill's copy step does not pass while any is set aside.
+  restore drill's copy step does not pass while any is set aside, nor while the copy holds
+  objects and no snapshot yet (a restore needs it).
 - Once the oldest has waited 6 hours (node_config `offsite_unreadable_alert_secs`, 0 is off) the
   copier writes an `offsite_unreadable` event, at most once an hour, with the counts, the bytes, the
   first reason and the first version's number (never a key or a bucket); the watcher pages it as

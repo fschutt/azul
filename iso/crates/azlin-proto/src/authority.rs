@@ -277,7 +277,7 @@ pub const UNSIGNED_ACTED_ON: &[Allow] = &[
         table: "restore_requests",
         used: None,
         basis: Basis::Open("X-AR2-A3"),
-        why: "the token server counts a drive's queued and running restores toward its cap of three (drives.rs RESTORES_QUEUED_SQL) from the status word, which any node token can write: a node can add such rows, or put a finished one back to queued, and hold a drive's restores refused (429) until the leader works them off - a denial, never a lost or cancelled restore, for the leader decides what ran from its replica; the count is to read only the rows the token server signed, or the grant to narrow to read and update (C04_RUN)",
+        why: "the token server counts a drive's queued and running restores toward its cap of three (drives.rs RESTORES_QUEUED_SQL, restore_status::WAITING_COUNT_SQL) from the status word, which any node token can write: a node can add such rows, or put a finished one back to queued, and hold a drive's restores refused (429) until the leader works them off - a denial, never a lost or cancelled restore, for the leader decides what ran from its replica; the count is to read only the rows the token server signed, or the grant to narrow to read and update (C04_RUN)",
     },
 ];
 

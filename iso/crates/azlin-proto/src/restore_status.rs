@@ -83,6 +83,17 @@ pub const REFUSE_SQL: &str =
 pub const FINISH_SQL: &str =
     "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
 
+/// How many restores of a bucket wait (queued or running): the token server counts them before it
+/// queues another. The words are [`RestoreStatus::waiting`]'s, held to them by a test.
+pub const WAITING_COUNT_SQL: &str = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
+
+/// The same count as a guard of the queueing transaction, after the new request is in it.
+pub const WAITING_LIMIT_SQL: &str = "select 1 where (select count(*) from restore_requests where bucket = ? and status in ('queued', 'running')) <= ?";
+
+/// The token server's drop of the requests that ended ([`RestoreStatus::finished`]) once they are
+/// old. The words are held to the enum's by a test.
+pub const DROP_FINISHED_SQL: &str = "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?";
+
 /// How far the leader's own replica got with a request: the answers kept under the request ids of
 /// its pages, read from the first page on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,5 +255,30 @@ mod tests {
         assert!(REFUSE_SQL.contains(&format!("'{}'", RestoreStatus::Refused.as_str())));
         assert!(REFUSE_SQL.contains(&format!("status = '{}'", RestoreStatus::Queued.as_str())));
         assert!(FINISH_SQL.starts_with("update restore_requests set status = ?"));
+    }
+
+    /// The token server's three statements (the cap's count and its guard, the drop of ended
+    /// requests) carry exactly the words of the enum: the waiting ones in the first two, the
+    /// finished ones in the third - the token server and the node read one vocabulary.
+    #[test]
+    fn the_token_servers_statements_name_the_words_the_enum_says() {
+        let words_of = |sql: &str| -> Vec<String> {
+            let open = "status in (";
+            let at = sql.find(open).expect("a status list") + open.len();
+            let list = &sql[at..at + sql[at..].find(')').expect("its end")];
+            list.split(',')
+                .map(|w| w.trim().trim_matches('\'').to_string())
+                .collect()
+        };
+        let named = |keep: fn(&RestoreStatus) -> bool| -> Vec<String> {
+            RestoreStatus::ALL
+                .iter()
+                .filter(|s| keep(s))
+                .map(|s| s.as_str().to_string())
+                .collect()
+        };
+        assert_eq!(words_of(WAITING_COUNT_SQL), named(|s| s.waiting()));
+        assert_eq!(words_of(WAITING_LIMIT_SQL), named(|s| s.waiting()));
+        assert_eq!(words_of(DROP_FINISHED_SQL), named(|s| s.finished()));
     }
 }

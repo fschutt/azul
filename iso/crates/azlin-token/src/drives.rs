@@ -3184,11 +3184,11 @@ async fn end_notice<H: HttpPost>(
 pub const RESTORE_PREFIX_MAX: usize = 1024;
 /// How many restores of one drive may be queued or running at once (RCONTROL17 RC17).
 pub const RESTORES_AT_ONCE: i64 = 3;
-/// The restores of a bucket queued or running now.
-const RESTORES_QUEUED_SQL: &str = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
+/// The restores of a bucket queued or running now (the words are `azlin_proto::restore_status`'s).
+const RESTORES_QUEUED_SQL: &str = azlin_proto::restore_status::WAITING_COUNT_SQL;
 /// The same count as a guard of the queueing transaction, after the new restore is in it:
 /// at most [`RESTORES_AT_ONCE`] with the one just queued.
-const RESTORES_LIMIT_SQL: &str = "select 1 where (select count(*) from restore_requests where bucket = ? and status in ('queued', 'running')) <= ?";
+const RESTORES_LIMIT_SQL: &str = azlin_proto::restore_status::WAITING_LIMIT_SQL;
 
 /// `POST /v1/drives/{id}/restore {prefix|key, as_of}` (D38): queued for the block's leader, which applies
 /// it through Raft; `GET .../restore/{req}` polls the result.
