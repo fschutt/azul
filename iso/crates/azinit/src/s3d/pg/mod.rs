@@ -1542,9 +1542,11 @@ pub async fn scrub_loop(node: Arc<Node>) {
             match r {
                 Ok(s) => {
                     // bad needles count toward the disk's health (its drain advice), and so do the
-                    // ones the disk would not hand over twice: kept, but a disk that cannot be
-                    // read is not left alone for ever (X-DELTA-NODE2-1)
-                    if !s.findings.is_empty() || s.unread > 0 {
+                    // ones the disk would not hand over in any look - unlisted now, and rebuilt - so
+                    // that a disk that cannot be read is not left alone for ever (X-DELTA-NODE2-1,
+                    // X-DELTA-NODE3-1: `Step::bad_needles` is the one count)
+                    let bad = s.bad_needles();
+                    if bad > 0 {
                         let label = svc
                             .store
                             .stats()
@@ -1552,13 +1554,10 @@ pub async fn scrub_loop(node: Arc<Node>) {
                             .find(|d| d.disk == disk)
                             .map(|d| d.label);
                         if let Some(label) = label {
-                            let n = u64::try_from(s.findings.len())
-                                .unwrap_or(u64::MAX)
-                                .saturating_add(s.unread);
-                            node.disklife.note_scrub_bad(&label, n);
+                            node.disklife.note_scrub_bad(&label, bad);
                         }
                     }
-                    if s.forgotten > 0 {
+                    if s.forgotten > 0 || s.unlisted > 0 {
                         node.pg.repair_now(None);
                     }
                 }

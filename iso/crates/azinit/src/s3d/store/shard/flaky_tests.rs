@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What a planted fault does to a read it meets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +129,30 @@ fn take(path: &Path, offset: u64, len: usize, hit: Hit) -> bool {
         return true;
     }
     false
+}
+
+/// The pauses [`super::volume::settle_unread`] asked for, by the shard directory it judged needles
+/// in (X-DELTA-NODE3-1). Under test the policy does not sleep between its looks: it notes the gap
+/// here, and a test reads the gaps the production policy kept ([`pauses`]).
+static PAUSES: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
+
+/// A pause of `gap` between two looks at needles of the volumes in `dir`: noted, not made.
+pub fn slept(dir: &Path, gap: Duration) {
+    PAUSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push((dir.to_path_buf(), gap));
+}
+
+/// The gaps the policy kept between its looks at needles of the volumes in `dir`, in order.
+pub fn pauses(dir: &Path) -> Vec<Duration> {
+    PAUSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|(d, _)| d == dir)
+        .map(|(_, gap)| *gap)
+        .collect()
 }
 
 /// The error a planted EIO gives a read of `len` bytes at `offset`, before it is made.

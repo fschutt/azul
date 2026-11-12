@@ -23,8 +23,13 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
+use azlin_proto::shard::ShardKey;
+
 use super::index::{Change, Index};
-use super::volume::{scan, second_look, void_needle, volume_numbers, volume_path, Flaw, Volume};
+use super::volume::{
+    scan, second_look, settle_unread, void_needle, volume_numbers, volume_path, Doubt, Flaw, Found,
+    Patience, Repeated, Volume,
+};
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::volume::open_with;
 
@@ -43,6 +48,9 @@ pub struct Recovered {
     pub needles: u64,
     /// Torn needles the scans marked void.
     pub voided: u64,
+    /// Needles the disk would not hand over in all the looks of [`settle_unread`]: not indexed, and
+    /// nothing marked on the disk - their header and bytes stay (X-DELTA-NODE3-1).
+    pub unreadable: u64,
     /// Volumes that take no more appends because a needle in their middle is broken.
     pub dirty: Vec<u32>,
     /// Bytes past the newest volume's last whole needle were cleared: a crash tore its tail.
@@ -56,7 +64,10 @@ pub struct Recovered {
 /// the index first and scans every volume. `clear_tail` clears what lies after the newest
 /// volume's end (when the disk opens; not while its writer runs). `capacity` is the configured
 /// volume size; `label` names the disk in the log and its faults, through which each scanned
-/// volume is synced.
+/// volume is synced. `patience` says whether a needle the disk will not hand over may be judged by
+/// looking at it again later ([`Patience::Waits`]: when the disk opens) or must be judged on the
+/// spot ([`Patience::Never`]: the writer's own thread catching the index up).
+#[allow(clippy::too_many_arguments)]
 pub fn recover(
     index: &mut Index,
     dir: &Path,
@@ -65,6 +76,7 @@ pub fn recover(
     capacity: u64,
     label: &str,
     faults: &Faults,
+    patience: Patience,
 ) -> io::Result<Recovered> {
     if rebuild {
         index.clear()?;
@@ -140,14 +152,18 @@ pub fn recover(
         drop(file);
         let mut changes = vec![Change::Volume(n)];
         let mut voided = 0u64;
+        // the needles the device would not hand over on the second look: their changes wait for the
+        // verdict of `settle_unread`, which comes once for the volume, not once for each
+        let mut doubts: Vec<Doubt> = Vec::new();
+        let mut waiting: Vec<Found> = Vec::new();
         let end = scan(&path, from, verify_from, |found| {
             let mut found = found;
             if !found.intact && !found.header.is_void() {
                 // the scan's read is one read: a needle is voided - for good - only when the same
                 // needle read again from the device fails the check too. One that is whole is
-                // indexed as it is, and one the device cannot hand over is kept as well: it is
-                // indexed live, as the needles before `verify_from` are, and the read path judges
-                // it (X-DELTA-NODE2-1)
+                // indexed as it is. One the device cannot hand over is no verdict yet: a flaky
+                // cable fails it now and not in half a minute, a bad sector fails it always
+                // (X-DELTA-NODE3-1, below)
                 match second_look(&path, &found) {
                     Ok(()) => {
                         found.intact = true;
@@ -158,13 +174,21 @@ pub fn recover(
                         );
                     }
                     Err(Flaw::Io(e)) => {
-                        found.intact = true;
-                        crate::event!(
-                            log::Level::Error,
-                            "shard_disk",
-                            "{label}: v{n:08x}@{}: the shard could not be read twice ({e}); it is kept and indexed, and reads of it fail until the disk answers",
-                            found.offset
-                        );
+                        let h = &found.header;
+                        doubts.push(Doubt {
+                            key: ShardKey {
+                                pg: h.pg,
+                                chunk: h.chunk,
+                                pos: h.pos,
+                            },
+                            volume: n,
+                            offset: found.offset,
+                            len: h.len,
+                            blake3: h.blake3,
+                            why: e.to_string(),
+                        });
+                        waiting.push(found);
+                        return Ok(());
                     }
                     Err(Flaw::Bytes(_)) => {
                         void_needle(faults, label, &path, found.offset, &found.header)?;
@@ -186,8 +210,50 @@ pub fn recover(
             }
             Ok(())
         })?;
+        // the verdicts on the needles the device would not hand over: whole after all (indexed), or
+        // not: left out of the index, so a tail needle that was never receipted is no copy of
+        // anything and the retry of its put writes a fresh one, and its header and bytes stay
+        // (nothing is voided: a disk that answers again loses nothing by it)
+        let verdicts = settle_unread(dir, &doubts, patience);
+        let mut unreadable = 0u64;
+        for (mut found, verdict) in waiting.into_iter().zip(verdicts) {
+            match verdict {
+                Repeated::Whole => {
+                    found.intact = true;
+                    log::warn!(
+                        target: "azlin::disk",
+                        "{label}: v{n:08x}@{}: the scan's read failed, the second look could not be made and a later one, from the device, is whole: indexed",
+                        found.offset
+                    );
+                }
+                // bytes that came back wrong after the disk would not hand the needle over: one
+                // read of a disk that is not itself, and a void is for good. No verdict of its own,
+                // so the needle is left out of the index like an unreadable one, nothing marked
+                Repeated::Bad => {
+                    unreadable += 1;
+                    crate::event!(
+                        log::Level::Error,
+                        "shard_disk",
+                        "{label}: v{n:08x}@{}: the shard could not be read twice and then came back with wrong bytes; it is not indexed and its header and bytes stay: its group rebuilds it from the others",
+                        found.offset
+                    );
+                }
+                Repeated::Unreadable(why) => {
+                    unreadable += 1;
+                    crate::event!(
+                        log::Level::Error,
+                        "shard_disk",
+                        "{label}: v{n:08x}@{}: the shard could not be read in {} looks ({why}); it is not indexed and its header and bytes stay: its group rebuilds it from the others",
+                        found.offset,
+                        super::volume::UNREAD_LOOKS
+                    );
+                }
+            }
+            changes.push(Change::Needle { volume: n, found });
+        }
         out.needles = out.needles.saturating_add(end.needles);
         out.voided = out.voided.saturating_add(voided);
+        out.unreadable = out.unreadable.saturating_add(unreadable);
         if end.dirty {
             out.dirty.push(n);
             crate::event!(

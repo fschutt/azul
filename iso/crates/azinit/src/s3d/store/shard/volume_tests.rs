@@ -1,4 +1,5 @@
 use super::*;
+use crate::s3d::store::shard::flaky;
 use azlin_proto::needle::{
     block_hashes, shard_needle_size, shard_payload_at, ShardHeader, FLAG_TOMBSTONE,
 };
@@ -269,4 +270,142 @@ fn a_broken_needle_marked_void_keeps_the_walk_going_and_holds_no_shard() {
     assert_eq!(found[1].header.len, 20_000, "it keeps its length");
     assert_eq!(found[2].offset, oc);
     assert_eq!(end.end, v.end);
+}
+
+/// A volume with one shard of `len` bytes in it (the first needle, at offset 0) and the doubt a
+/// failed second look makes of it: what the policy [`settle_unread`] judges.
+fn doubted(len: usize) -> (tempfile::TempDir, PathBuf, Doubt, u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Volume::create(dir.path(), 1, 1 << 20, false).unwrap();
+    let payload = data(len, 5);
+    let offset = put(&mut v, 1, &payload);
+    v.sync().unwrap();
+    let h = header(1, 0, &payload);
+    let doubt = Doubt {
+        key: ShardKey {
+            pg: h.pg,
+            chunk: h.chunk,
+            pos: h.pos,
+        },
+        volume: 1,
+        offset,
+        len: len as u32,
+        blake3: h.blake3,
+        why: "the look that made it a doubt".into(),
+    };
+    let from = offset + shard_payload_at(len as u32);
+    let path = volume_path(dir.path(), 1);
+    (dir, path, doubt, from)
+}
+
+/// X-DELTA-NODE3-1: the ONE policy that turns "the disk will not read this needle" into a verdict. A
+/// doubt has had one look from the device (the one that made it a doubt); the policy makes
+/// [`UNREAD_LOOKS`] - 1 more, [`UNREAD_GAP`] (30 s) apart: a shard no look could read is
+/// `Unreadable` (with the words of the LAST look), one any look read whole is `Whole` (and no later
+/// look is made), one that came back with other bytes is `Bad`. One pause serves the whole batch,
+/// whatever its size; and a caller that must not wait ([`Patience::Never`]: the disk's writer thread)
+/// makes no look and no pause at all and judges on the look it has.
+#[test]
+fn x_delta_node3_1_the_policy_looks_three_times_half_a_minute_apart_and_the_writers_never_waits() {
+    assert_eq!(UNREAD_LOOKS, 3);
+    assert_eq!(UNREAD_GAP, Duration::from_secs(30));
+    // stuck: every look fails
+    let (dir, path, d, from) = doubted(5_000);
+    let planted = flaky::plant(&path, from, from + 5_000, flaky::Hit::Eio, None);
+    let v = settle_unread(dir.path(), std::slice::from_ref(&d), Patience::Waits);
+    assert!(
+        matches!(&v[..], [Repeated::Unreadable(why)] if why != &d.why),
+        "{v:?}"
+    );
+    assert_eq!(planted.fired(), 2, "two more looks after the first");
+    assert_eq!(flaky::pauses(dir.path()), vec![UNREAD_GAP, UNREAD_GAP]);
+    drop(planted);
+    // whole at the first look of the policy: one pause, no more looks
+    let (dir, _, d, _) = doubted(5_000);
+    assert_eq!(
+        settle_unread(dir.path(), &[d], Patience::Waits),
+        vec![Repeated::Whole]
+    );
+    assert_eq!(flaky::pauses(dir.path()), vec![UNREAD_GAP]);
+    // fails once more, then whole: a flaky cable answered
+    let (dir, path, d, from) = doubted(5_000);
+    let planted = flaky::plant(&path, from, from + 5_000, flaky::Hit::Eio, Some(1));
+    assert_eq!(
+        settle_unread(dir.path(), &[d], Patience::Waits),
+        vec![Repeated::Whole]
+    );
+    assert_eq!(planted.fired(), 1);
+    assert_eq!(flaky::pauses(dir.path()), vec![UNREAD_GAP, UNREAD_GAP]);
+    drop(planted);
+    // other bytes at a later look: bad on the device
+    let (dir, path, d, from) = doubted(5_000);
+    let planted = flaky::plant(&path, from, from + 5_000, flaky::Hit::Flip, None);
+    assert_eq!(
+        settle_unread(dir.path(), &[d], Patience::Waits),
+        vec![Repeated::Bad]
+    );
+    assert_eq!(flaky::pauses(dir.path()), vec![UNREAD_GAP]);
+    drop(planted);
+    // the writer's thread: no look, no pause, the verdict of the look it has
+    let (dir, path, d, from) = doubted(5_000);
+    let planted = flaky::plant(&path, from, from + 5_000, flaky::Hit::Eio, None);
+    assert_eq!(
+        settle_unread(dir.path(), std::slice::from_ref(&d), Patience::Never),
+        vec![Repeated::Unreadable(d.why)]
+    );
+    assert_eq!(planted.fired(), 0, "a look was made on the writer's thread");
+    assert!(flaky::pauses(dir.path()).is_empty());
+    drop(planted);
+    // nothing to judge: nothing to wait for
+    let (dir, _, _, _) = doubted(5_000);
+    assert!(settle_unread(dir.path(), &[], Patience::Waits).is_empty());
+    assert!(flaky::pauses(dir.path()).is_empty());
+}
+
+/// X-DELTA-NODE3-1: the pause is one per batch. Two needles of one volume, one stuck and one that a
+/// flaky cable answers at the next look, are judged together - two pauses in all, not four - and the
+/// verdicts come in the order of the doubts.
+#[test]
+fn x_delta_node3_1_a_batch_of_doubts_shares_its_pauses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Volume::create(dir.path(), 1, 1 << 20, false).unwrap();
+    let (pa, pb) = (data(5_000, 5), data(6_000, 6));
+    let (a, b) = (put(&mut v, 1, &pa), put(&mut v, 2, &pb));
+    v.sync().unwrap();
+    let doubt = |chunk: u8, payload: &[u8], offset: u64| {
+        let h = header(chunk, 0, payload);
+        Doubt {
+            key: ShardKey {
+                pg: h.pg,
+                chunk: h.chunk,
+                pos: h.pos,
+            },
+            volume: 1,
+            offset,
+            len: payload.len() as u32,
+            blake3: h.blake3,
+            why: "first".into(),
+        }
+    };
+    let path = volume_path(dir.path(), 1);
+    let (fa, fb) = (shard_payload_at(5_000), shard_payload_at(6_000));
+    // `a` never reads, `b` fails once more and then reads
+    let stuck = flaky::plant(&path, a + fa, a + fa + 5_000, flaky::Hit::Eio, None);
+    let once = flaky::plant(&path, b + fb, b + fb + 6_000, flaky::Hit::Eio, Some(1));
+    let verdicts = settle_unread(
+        dir.path(),
+        &[doubt(1, &pa, a), doubt(2, &pb, b)],
+        Patience::Waits,
+    );
+    assert!(
+        matches!(&verdicts[..], [Repeated::Unreadable(_), Repeated::Whole]),
+        "{verdicts:?}"
+    );
+    assert_eq!(stuck.fired(), 2);
+    assert_eq!(once.fired(), 1);
+    assert_eq!(
+        flaky::pauses(dir.path()),
+        vec![UNREAD_GAP, UNREAD_GAP],
+        "a pause for each needle"
+    );
 }

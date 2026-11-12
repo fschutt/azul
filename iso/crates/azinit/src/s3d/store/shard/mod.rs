@@ -198,8 +198,11 @@ pub enum GetError {
     /// Not now: retry, or read another position.
     #[error("busy: {0}")]
     Busy(String),
-    /// The disk could not read it: an I/O error (a bad sector, a failing disk). The copy stays;
-    /// whether it is ever readable again is the disk monitor's to judge.
+    /// The disk could not read it: an I/O error (a bad sector, a failing disk). One failed read
+    /// says nothing about the shard, so the copy stays and the read answers this. A shard that no
+    /// look of a scrub could read (three from the device, half a minute apart) is unlisted by the
+    /// scrub ([`ShardStore::unlist_at`]) and rebuilt from the other five; a read never waits for that
+    /// (X-DELTA-NODE3-1).
     #[error("unreadable: {0}")]
     Unreadable(String),
     /// The request does not fit the shard (a range past its end).
@@ -305,6 +308,8 @@ impl ShardDisk {
                 opened = Opened::FromCopy;
             }
         }
+        // the open may wait to judge a needle the disk will not hand over: it is not the writer's
+        // thread, and the disk serves nothing until it is open (X-DELTA-NODE3-1)
         let found = recover::recover(
             &mut ix,
             &shard_dir,
@@ -313,6 +318,7 @@ impl ShardDisk {
             cfg.volume_bytes,
             &label,
             &faults,
+            volume::Patience::Waits,
         )?;
         if rebuild {
             log::info!(target: "azlin::shard_index", "{label}: index rebuilt from {} needles ({} marked void)", found.needles, found.voided);
@@ -1396,6 +1402,56 @@ impl ShardStore {
         moved: bool,
         needle: Option<(u32, u64)>,
     ) -> io::Result<bool> {
+        let key = *key;
+        self.ask_writer(disk, move |permit, reply| Job::Forget {
+            key,
+            blake3,
+            moved,
+            at: needle,
+            permit,
+            reply,
+        })
+        .await
+    }
+
+    /// The shard under `key` on disk `disk`, whose needle lies at `needle` (volume, offset) with hash
+    /// `blake3`, could not be read in all the looks of [`volume::settle_unread`] (X-DELTA-NODE3-1):
+    /// its row is dropped, so it reads as absent, its group's digest drops it and the repair rebuilds
+    /// the position at its home from the other five; the PG engine is woken for it
+    /// ([`ShardStore::damaged`]). The needle is NOT voided - its header and its bytes stay, so a disk
+    /// that answers again loses nothing by it. True when the row was dropped; false when no such row
+    /// was live (it moved, or was deleted, meanwhile); an error of kind `QuotaExceeded` when the
+    /// disk's cap on shards taken out is used up (the caller's next round finds the shard again).
+    pub async fn unlist_at(
+        &self,
+        disk: u32,
+        key: &ShardKey,
+        blake3: [u8; 32],
+        needle: (u32, u64),
+    ) -> io::Result<bool> {
+        let key = *key;
+        let unlisted = self
+            .ask_writer(disk, move |permit, reply| Job::Unlist {
+                key,
+                blake3,
+                at: needle,
+                permit,
+                reply,
+            })
+            .await?;
+        if unlisted {
+            self.damaged.notify_one();
+        }
+        Ok(unlisted)
+    }
+
+    /// Hands the job `make` builds (given the budget it holds and where its answer goes) to disk
+    /// `disk`'s writer thread and waits for its answer: the one way a take-out of a shard reaches it.
+    async fn ask_writer(
+        &self,
+        disk: u32,
+        make: impl FnOnce(tokio::sync::OwnedSemaphorePermit, oneshot::Sender<io::Result<bool>>) -> Job,
+    ) -> io::Result<bool> {
         let d = self
             .disk(disk)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
@@ -1404,15 +1460,7 @@ impl ShardStore {
             .await
             .map_err(io::Error::other)?;
         let (reply, answer) = oneshot::channel();
-        d.send(Job::Forget {
-            key: *key,
-            blake3,
-            moved,
-            at: needle,
-            permit,
-            reply,
-        })
-        .map_err(io::Error::other)?;
+        d.send(make(permit, reply)).map_err(io::Error::other)?;
         answer
             .await
             .map_err(|_| io::Error::other("the disk's writer stopped"))?
@@ -1990,6 +2038,7 @@ mod pg_tests;
 fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
     if found.needles == 0
         && found.voided == 0
+        && found.unreadable == 0
         && found.dirty.is_empty()
         && !found.torn_tail
         && found.forgotten == 0
@@ -2002,7 +2051,7 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
         "the index caught up with the volumes after an unclean stop"
     };
     Some(format!(
-        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}{}",
+        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}{}{}",
         found.needles,
         found.voided,
         found.dirty.len(),
@@ -2016,6 +2065,15 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
                 ", {} shards the index named were gone from their volumes (forgotten; the \
                  placement groups rebuild them)",
                 found.forgotten
+            )
+        } else {
+            String::new()
+        },
+        if found.unreadable > 0 {
+            format!(
+                ", {} needles the disk would not hand over left out of the index (their bytes \
+                 stay; the placement groups rebuild them)",
+                found.unreadable
             )
         } else {
             String::new()

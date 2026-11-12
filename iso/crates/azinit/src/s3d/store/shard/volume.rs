@@ -16,6 +16,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use azlin_proto::needle::{
     shard_needle_size, shard_payload_at, shard_table_len, ShardHeader, ALIGN, BLOCK,
@@ -538,7 +539,8 @@ pub enum Settled {
     /// The device handed the bytes over and they are not that shard's whole needle: bad.
     Bad,
     /// The device did not hand them over (why, in words): unknown, and a shard of unknown state is
-    /// kept.
+    /// kept by whoever looked ONCE. A caller that can wait goes on with [`settle_unread`]: an error
+    /// that stays through its looks is not kept for ever but unlisted (X-DELTA-NODE3-1).
     Unread(String),
 }
 
@@ -556,6 +558,103 @@ pub fn settle_row(
         Ok(_) | Err(Flaw::Bytes(_)) => Settled::Bad,
         Err(Flaw::Io(e)) => Settled::Unread(e.to_string()),
     }
+}
+
+/// How many looks from the device a needle the disk will not hand over gets before its shard is
+/// unlisted (X-DELTA-NODE3-1): the one [`settle_row`] already made, and [`UNREAD_LOOKS`] - 1 more,
+/// [`UNREAD_GAP`] apart.
+pub const UNREAD_LOOKS: u32 = 3;
+/// The pause between two of those looks: a flaky cable, controller or RAM answers again within
+/// seconds, a bad sector does not answer at all.
+pub const UNREAD_GAP: Duration = Duration::from_secs(30);
+
+/// A needle whose look from the device ([`settle_row`]) failed with an I/O error: the shard a row
+/// (or a scan's header) says lies there, until [`settle_unread`] has made up its mind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doubt {
+    /// The shard.
+    pub key: ShardKey,
+    /// The volume its needle is in.
+    pub volume: u32,
+    /// Where its needle starts in the volume.
+    pub offset: u64,
+    /// Its payload's length.
+    pub len: u32,
+    /// Its payload's hash.
+    pub blake3: [u8; 32],
+    /// Why the last look failed, in words.
+    pub why: String,
+}
+
+/// What the looks of [`settle_unread`] made of a [`Doubt`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Repeated {
+    /// A later look read the needle whole: the reads that failed were a flake, nothing is wrong.
+    Whole,
+    /// A later look got bytes and they are not that shard: bad on the disk, which is the writer's
+    /// verdict to make as ever ([`super::writer`]'s `forget` reads it again before it voids).
+    Bad,
+    /// Every look failed with an I/O error (the last one's words): the disk will not hand the shard
+    /// over. It is no copy of its chunk, and it is not bad either: the caller UNLISTS it (its row
+    /// goes, so the repair rebuilds the position) and leaves the needle's header and bytes alone.
+    Unreadable(String),
+}
+
+/// How long a caller may spend judging needles the disk will not hand over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Patience {
+    /// The disk's writer thread (the index's catch-up with the volumes): the puts of the disk wait
+    /// behind it, so it never waits. A needle the disk would not hand over on a second look is
+    /// judged on that look.
+    Never,
+    /// The scrub's blocking step, the compaction's thread and the disk's open: the policy's looks,
+    /// [`UNREAD_GAP`] apart.
+    Waits,
+}
+
+/// The ONE policy that turns "the disk will not read this needle" into a verdict (X-DELTA-NODE3-1).
+/// An I/O error is nobody's word about a shard, and a flaky cable fails every read for a while: a
+/// shard voided on it is gone for good. But a latent sector error stays for the life of the disk, and
+/// a shard "kept" for ever is rebuilt by nobody: the chunk stays at 5 of 6 while the metadata says 6.
+/// So each doubt gets [`UNREAD_LOOKS`] looks from the device in all (the one that made it a doubt and
+/// the ones here), [`UNREAD_GAP`] apart - one pause for the whole batch, whatever its size - and a
+/// shard that no look could read is [`Repeated::Unreadable`]; one that any look read whole is
+/// [`Repeated::Whole`]. Only callers that can wait take it ([`Patience::Waits`]; the writer's thread
+/// never does). `dir` is the disk's shard directory; the verdicts come in the order of `doubts`.
+pub fn settle_unread(dir: &Path, doubts: &[Doubt], patience: Patience) -> Vec<Repeated> {
+    // each doubt, the words of its last failed look, and its verdict once a look made one
+    let mut state: Vec<(&Doubt, String, Option<Repeated>)> =
+        doubts.iter().map(|d| (d, d.why.clone(), None)).collect();
+    if patience == Patience::Waits {
+        for _ in 1..UNREAD_LOOKS {
+            if state.iter().all(|(_, _, verdict)| verdict.is_some()) {
+                break;
+            }
+            pause(dir, UNREAD_GAP);
+            for (d, why, verdict) in state.iter_mut().filter(|(_, _, v)| v.is_none()) {
+                let path = volume_path(dir, d.volume);
+                match settle_row(&path, d.offset, &d.key, d.len, &d.blake3) {
+                    Settled::Whole => *verdict = Some(Repeated::Whole),
+                    Settled::Bad => *verdict = Some(Repeated::Bad),
+                    Settled::Unread(w) => *why = w,
+                }
+            }
+        }
+    }
+    state
+        .into_iter()
+        .map(|(_, why, verdict)| verdict.unwrap_or(Repeated::Unreadable(why)))
+        .collect()
+}
+
+/// The wait between two looks of [`settle_unread`]: a sleep, which its callers can afford (they are
+/// blocking threads of their own). Under test it is noted ([`super::flaky::slept`]) and not made, so
+/// a test sees the gap the policy keeps without waiting for it.
+fn pause(#[cfg_attr(not(test), allow(unused_variables))] dir: &Path, gap: Duration) {
+    #[cfg(test)]
+    super::flaky::slept(dir, gap);
+    #[cfg(not(test))]
+    std::thread::sleep(gap);
 }
 
 /// Whether the live needle `h` is the shard `key` of `len` bytes and hash `blake3`.

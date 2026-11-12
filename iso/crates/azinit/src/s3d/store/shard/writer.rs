@@ -29,7 +29,8 @@ use tokio::sync::{oneshot, OwnedSemaphorePermit};
 use super::index::{Applied, Change, Entry, Index};
 use super::recover::recover;
 use super::volume::{
-    header_at, settle_row, sync_file, void_needle_unsynced, volume_path, Found, Settled, Volume,
+    header_at, settle_row, sync_file, void_needle_unsynced, volume_path, Found, Patience, Settled,
+    Volume,
 };
 use super::PutError;
 use crate::s3d::store::faults::Faults;
@@ -67,6 +68,20 @@ pub(super) enum Job {
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
+    /// The live shard under `key` with this hash, whose needle lies at `at` (volume, offset), could
+    /// not be read in all the looks of [`super::volume::settle_unread`] (X-DELTA-NODE3-1): its row is
+    /// dropped, so it reads as absent and the repair rebuilds the position. The needle is NOT voided:
+    /// its header and its bytes stay as they are, a disk that answers again may still hold the shard,
+    /// and nothing here is irreversible. The caller's looks were the evidence; the writer reads
+    /// nothing (a disk that will not read must not hold the only thread that writes to it). The
+    /// answer is true when the row was dropped.
+    Unlist {
+        key: ShardKey,
+        blake3: [u8; 32],
+        at: (u32, u64),
+        permit: OwnedSemaphorePermit,
+        reply: oneshot::Sender<io::Result<bool>>,
+    },
     /// Volume `volume` is gone from the disk while the index still names it: its rows go, so its
     /// shards read as missing and get rebuilt. The answer is how many live shards were there.
     ForgetVolume {
@@ -87,7 +102,8 @@ impl Job {
         match self {
             Job::Put { header, .. } => needle(header.len),
             Job::Delete { .. } | Job::Forget { .. } => needle(0),
-            Job::ForgetVolume { .. } => 0,
+            // the index drops a row, and nothing is written to a volume
+            Job::Unlist { .. } | Job::ForgetVolume { .. } => 0,
         }
     }
 }
@@ -259,6 +275,8 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
         return;
     }
     if st.behind {
+        // this thread never waits (the disk's puts wait behind it): a needle the disk will not
+        // hand over is judged on its second look, and left out of the index (X-DELTA-NODE3-1)
         let caught_up = recover(
             &mut st.index,
             &st.dir,
@@ -267,6 +285,7 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
             st.capacity,
             &st.label,
             &st.faults,
+            Patience::Never,
         );
         match caught_up {
             Ok(_) => st.behind = false,
@@ -293,6 +312,8 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
     // the needles this batch voided (forgotten shards): each volume is synced once, before the
     // index drops their rows with the batch's changes
     let mut voided: Vec<Voided> = Vec::new();
+    // the shards this batch unlisted: said once the index has dropped their rows
+    let mut unlisted: Vec<Unlisted> = Vec::new();
     for job in batch {
         if let Some(why) = &failure {
             refuse(job, why);
@@ -386,6 +407,23 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
                     killed.insert(key);
                 }
                 answers.push(Answer::Delete(reply, r.map(|c| c.is_some()), permit));
+            }
+            Job::Unlist {
+                key,
+                blake3,
+                at,
+                permit,
+                reply,
+            } => {
+                // like a forget for the index (the row goes with the batch's changes), but nothing is
+                // written to a volume: no sync of one waits for it
+                let r = unlist(st, &live, &killed, &key, blake3, at);
+                if let Ok(Some(u)) = &r {
+                    changes.push(u.change());
+                    unlisted.push(u.clone());
+                    killed.insert(key);
+                }
+                answers.push(Answer::Delete(reply, r.map(|u| u.is_some()), permit));
             }
             Job::ForgetVolume {
                 volume,
@@ -498,7 +536,12 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
     }
     if !changes.is_empty() {
         match st.index.apply(&changes) {
-            Ok(applied) => check_applied(st, &changes, &applied),
+            Ok(applied) => {
+                check_applied(st, &changes, &applied);
+                for u in &unlisted {
+                    u.report(&st.label);
+                }
+            }
             Err(e) => {
                 // the shards are synced, so the answers stand; the index catches up next batch
                 crate::event!(
@@ -554,6 +597,47 @@ impl Voided {
             key.pg,
             self.volume,
             self.offset
+        );
+    }
+}
+
+/// A shard a batch unlisted ([`Job::Unlist`]): the row that went, and what to say about it once the
+/// index has dropped it.
+#[derive(Debug, Clone)]
+struct Unlisted {
+    key: ShardKey,
+    blake3: [u8; 32],
+    volume: u32,
+    offset: u64,
+    len: u32,
+}
+
+impl Unlisted {
+    /// The index's change that drops the row: a forget's, for the index is the same either way; only
+    /// the needle differs (a forget voids it, an unlisting leaves it).
+    fn change(&self) -> Change {
+        Change::Forget {
+            key: self.key,
+            blake3: self.blake3,
+            volume: self.volume,
+            offset: self.offset,
+            len: self.len,
+        }
+    }
+
+    fn report(&self, label: &str) {
+        let key = &self.key;
+        crate::event!(
+            log::Level::Warn,
+            "shard_disk",
+            "{label}: shard {} of chunk {} in group {} (v{:08x}@{}) could not be read in {} looks, {} s apart: its row is dropped so it is rebuilt from the others; the needle and its bytes stay as they are",
+            key.pos,
+            azlin_proto::hex(&key.chunk),
+            key.pg,
+            self.volume,
+            self.offset,
+            super::volume::UNREAD_LOOKS,
+            super::volume::UNREAD_GAP.as_secs()
         );
     }
 }
@@ -727,7 +811,9 @@ fn refuse(job: Job, why: &str) {
         Job::Put { reply, permit, .. } => {
             Answer::Put(reply, Err(PutError::Busy(why.into())), permit).send()
         }
-        Job::Delete { reply, permit, .. } | Job::Forget { reply, permit, .. } => {
+        Job::Delete { reply, permit, .. }
+        | Job::Forget { reply, permit, .. }
+        | Job::Unlist { reply, permit, .. } => {
             Answer::Delete(reply, Err(io::Error::other(why.to_string())), permit).send()
         }
         Job::ForgetVolume { reply, permit, .. } => {
@@ -845,6 +931,41 @@ fn forget(
     }))
 }
 
+/// Drops the row of the live shard under `key` that lies at `at` with hash `blake3`, for a caller
+/// whose looks all failed with I/O errors (X-DELTA-NODE3-1); none when no such row is live. The
+/// needle is left exactly as it is: nothing is voided, nothing is read (the caller read it three
+/// times already, and this is the disk's only writer thread), and nothing is synced. A shard this
+/// batch put or deleted is left alone (the caller saw an older state), and so is one that lives
+/// elsewhere now (a rebuild wrote it again meanwhile: that is the good copy, REVIEW28 B6-5). The
+/// row is a shard taken out like a void is: it counts against [`TAKE_OUT_CAP`], so a cable that
+/// stays out for minutes cannot unlist a whole disk.
+fn unlist(
+    st: &mut WriterState,
+    live: &HashMap<ShardKey, Entry>,
+    killed: &HashSet<ShardKey>,
+    key: &ShardKey,
+    blake3: [u8; 32],
+    at: (u32, u64),
+) -> io::Result<Option<Unlisted>> {
+    if live.contains_key(key) || killed.contains(key) {
+        return Ok(None);
+    }
+    let Some(e) = st.index.live(key)? else {
+        return Ok(None);
+    };
+    if e.blake3 != blake3 || (e.volume, e.offset) != at {
+        return Ok(None);
+    }
+    take_out_allowed(st)?;
+    Ok(Some(Unlisted {
+        key: *key,
+        blake3: e.blake3,
+        volume: e.volume,
+        offset: e.offset,
+        len: e.len,
+    }))
+}
+
 /// Counts one bad-shard take-out against [`TAKE_OUT_CAP`]: an error (kind `QuotaExceeded`, so a
 /// caller can tell it) once the window is full, and one event for the window.
 fn take_out_allowed(st: &mut WriterState) -> io::Result<()> {
@@ -886,11 +1007,12 @@ fn take_out_allowed(st: &mut WriterState) -> io::Result<()> {
 mod tests {
     use std::path::Path;
 
-    use azlin_proto::needle::block_hashes;
+    use azlin_proto::needle::{block_hashes, shard_payload_at};
     use tokio::sync::Semaphore;
 
     use super::*;
     use crate::s3d::store::faults::{CreateFault, DiskError, DiskFault, PowerCut, TornWrite};
+    use crate::s3d::store::shard::flaky;
     use crate::s3d::store::shard::index::IndexConfig;
     use crate::s3d::store::shard::tests::{chunk, pg_of};
     use crate::s3d::store::shard::volume::{scan, volume_numbers};
@@ -1107,6 +1229,165 @@ mod tests {
                 "a moved copy stayed"
             );
         }
+    }
+
+    /// X-DELTA-NODE3-1: an unlisting is a shard the writer takes out of the index, and it counts
+    /// against the same cap as a void ([`TAKE_OUT_CAP`]): a cable that stays out for minutes fails every
+    /// look of a scrub step, and without the cap the step would unlist the whole volume's shards. The
+    /// first `max` jobs drop their rows, the rest answer `QuotaExceeded` and their rows stay listed;
+    /// and no needle is voided either way (an unlisting leaves the header and the bytes alone), nor is
+    /// anything synced for it. A job aimed at a shard this batch put is left alone. RED by the cap
+    /// left out of `unlist`: all max + 5 rows go.
+    #[test]
+    fn x_delta_node3_1_an_unlisting_is_a_take_out_the_cap_counts_and_it_voids_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let cap = TAKE_OUT_CAP.max as usize;
+        let n = cap + 5;
+        let budget = Arc::new(Semaphore::new(2 * n + 8));
+        let faults = Arc::new(Faults::default());
+        let status = Arc::new(DiskStatus::default());
+        let payload_of = |id: u32| vec![(id % 251) as u8; 100];
+        let key_of = |id: u32| {
+            let c = chunk(id);
+            ShardKey {
+                pg: pg_of(&c),
+                chunk: c,
+                pos: 0,
+            }
+        };
+        let ids: Vec<u32> = (0..n as u32).map(|i| 60_000 + i).collect();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2 * n);
+        let mut puts = Vec::new();
+        for id in &ids {
+            let (job, answer) = put_job(*id, 100, &budget);
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            puts.push(answer);
+        }
+        drop(tx);
+        run(state(&shard_dir, faults.clone(), status.clone()), rx);
+        for mut a in puts {
+            assert!(
+                matches!(a.try_recv(), Ok(Ok(_))),
+                "setup: a shard was stored"
+            );
+        }
+        let (index, _) = Index::open(&shard_dir.join("index.db"), IndexConfig::default()).unwrap();
+        let rows: Vec<Entry> = ids
+            .iter()
+            .map(|id| index.live(&key_of(*id)).unwrap().unwrap())
+            .collect();
+        drop(index);
+        let (tx, rx) = std::sync::mpsc::sync_channel(2 * n);
+        let mut asks = Vec::new();
+        for (id, row) in ids.iter().zip(&rows) {
+            let (reply, answer) = oneshot::channel();
+            let job = Job::Unlist {
+                key: key_of(*id),
+                blake3: *blake3::hash(&payload_of(*id)).as_bytes(),
+                at: (row.volume, row.offset),
+                permit: budget.clone().try_acquire_owned().unwrap(),
+                reply,
+            };
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            asks.push((*id, answer));
+        }
+        drop(tx);
+        run(state(&shard_dir, faults.clone(), status), rx);
+        let mut dropped = 0;
+        for (id, mut answer) in asks {
+            match answer.try_recv() {
+                Ok(Ok(true)) => dropped += 1,
+                Ok(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::QuotaExceeded, "shard {id}: {e}"),
+                other => panic!("shard {id}: {other:?}"),
+            }
+        }
+        assert_eq!(dropped, cap, "the cap on shards the writer takes out");
+        let (index, _) = Index::open(&shard_dir.join("index.db"), IndexConfig::default()).unwrap();
+        for (i, (id, row)) in ids.iter().zip(&rows).enumerate() {
+            assert_eq!(
+                index.live(&key_of(*id)).unwrap().is_some(),
+                i >= cap,
+                "shard {i} of the unlistings"
+            );
+            let head = header_at(&volume_path(&shard_dir, row.volume), row.offset)
+                .unwrap()
+                .unwrap();
+            assert!(!head.is_void(), "shard {i}: an unlisting voided its needle");
+        }
+        assert_eq!(
+            faults.status().unsynced_files,
+            0,
+            "an unlisting writes nothing that waits for a sync"
+        );
+    }
+
+    /// X-DELTA-NODE3-1: the writer's own thread catches the index up with the volumes when a batch's
+    /// index commit failed (the sixteen receipts of the test above stand), and it NEVER waits: the disk's
+    /// puts queue behind it. A receipted needle the disk will not read is judged on its second look and
+    /// left out of the index - no 30 s pause, nothing voided, the other fifteen indexed - so its group
+    /// rebuilds it. RED by the old arm (a needle the second look could not read indexed live): the
+    /// first needle is indexed.
+    #[test]
+    fn x_delta_node3_1_the_writers_catch_up_never_waits_and_leaves_an_unreadable_needle_out_of_the_index(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let faults = Arc::new(Faults::default());
+        let status = Arc::new(DiskStatus::default());
+        let budget = Arc::new(Semaphore::new(18));
+        let mut st = state(&shard_dir, faults, status.clone());
+        let index_path = shard_dir.join("index.db");
+        let reader = Index::open_reader(&index_path, IndexConfig::default()).unwrap();
+        let side = crate::util::sqlite::open(&index_path).unwrap();
+        side.execute_batch(
+            "create trigger refuse_rows before insert on shards \
+             begin select raise(abort, 'the index takes no rows (test)'); end;",
+        )
+        .unwrap();
+        let (jobs, answers): (Vec<Job>, Vec<_>) = (0..16u32)
+            .map(|n| put_job(23_000 + n, 1000, &budget))
+            .unzip();
+        commit(&mut st, jobs);
+        for (n, mut a) in answers.into_iter().enumerate() {
+            assert!(matches!(a.try_recv(), Ok(Ok(_))), "put {n} of the batch");
+        }
+        assert!(
+            st.behind,
+            "the failed index commit leaves the writer behind"
+        );
+        // the first needle of the first volume: the disk will not read its payload from now on
+        let path = volume_path(&shard_dir, 1);
+        let from = shard_payload_at(1000);
+        let planted = flaky::plant(&path, from, from + 1000, flaky::Hit::Eio, None);
+        side.execute_batch("drop trigger refuse_rows").unwrap();
+        let (job, mut next) = put_job(23_100, 1000, &budget);
+        commit(&mut st, vec![job]);
+        assert!(
+            matches!(next.try_recv(), Ok(Ok(_))),
+            "the put after the catch-up"
+        );
+        assert!(!st.behind, "the catch-up worked");
+        assert!(planted.fired() >= 2, "the scan's read and its second look");
+        assert!(
+            flaky::pauses(&shard_dir).is_empty(),
+            "the writer's thread waited between looks: {:?}",
+            flaky::pauses(&shard_dir)
+        );
+        assert!(
+            reader.live(&key_of(23_000)).unwrap().is_none(),
+            "a needle the disk will not read was indexed live"
+        );
+        for n in 1..16u32 {
+            assert!(
+                reader.live(&key_of(23_000 + n)).unwrap().is_some(),
+                "shard {n}: the catch-up left it out"
+            );
+        }
+        assert!(
+            !header_at(&path, 0).unwrap().unwrap().is_void(),
+            "the needle was voided on reads that never came"
+        );
     }
 
     /// REVIEW28 B6-2 (K13): the batch's fdatasync through the writer's own loop, in the two shapes

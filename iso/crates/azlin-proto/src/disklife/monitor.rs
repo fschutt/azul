@@ -44,7 +44,11 @@ pub struct Sample {
     /// The store's raw count the total was advanced from (it restarts at 0 with every start).
     #[serde(default)]
     pub io_errors_raw: u64,
-    /// Needles the deep scrub found bad on it, a running total.
+    /// Needles the scrubs found bad on it, and the ones the disk would not hand over in any of a
+    /// scrub's looks (a shard the scrub unlists, so its group rebuilds it): a running total in which
+    /// each counts once, when it is found (X-DELTA-NODE3-1). A latent sector error that stays is one
+    /// of them, and with this counter it is also rebuilt: one to four in a week make the disk suspect
+    /// (a lower weight in the next map), five and more drain it.
     #[serde(default)]
     pub scrub_bad: u64,
     /// The mean time of a read since the last sample, ms; None when there were no reads.
@@ -71,6 +75,8 @@ pub struct Limits {
     pub pending_week: u64,
     pub offline_uncorrectable_week: u64,
     pub io_errors_week: u64,
+    /// Growth of [`Sample::scrub_bad`] (bad or unreadable needles the scrubs found) within a week
+    /// past which a disk drains.
     pub scrub_bad_week: u64,
     /// A sample's reads are an outlier when slower than this many times the siblings' median
     /// and slower than [`Limits::latency_floor_ms`].
@@ -295,7 +301,7 @@ pub fn findings(
             0,
         ),
         (
-            "bad needles found by the scrub",
+            "bad or unreadable needles found by the scrub",
             Symptom::ScrubBad,
             |s| Some(s.scrub_bad),
             limits.scrub_bad_week,

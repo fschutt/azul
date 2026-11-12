@@ -9,9 +9,12 @@
 //!
 //! A shard found bad is forgotten (its needle marked void, its row dropped), which takes it out
 //! of its group's digest: the acting server's next survey sees the group short of a shard and
-//! rebuilds it. Every finding is an event. Both scrubs pay the disk's background budget and step
-//! one volume at a time, keeping their place in `scrub.json` in the disk's shard directory, so a
-//! restart goes on where it stopped.
+//! rebuilds it. A shard the disk will not hand over at all (an I/O error through all the looks of
+//! [`settle_unread`], half a minute apart) is UNLISTED: its row is dropped the same way, so the
+//! group rebuilds the position, and its needle is left exactly as it is (X-DELTA-NODE3-1). Every
+//! finding is an event. Both scrubs pay the disk's background budget and step one volume at a
+//! time, keeping their place in `scrub.json` in the disk's shard directory, so a restart goes on
+//! where it stopped.
 
 use std::collections::HashMap;
 use std::io;
@@ -25,8 +28,11 @@ use azlin_proto::shard::ShardKey;
 use serde::{Deserialize, Serialize};
 
 use super::budget::Budgets;
-use crate::s3d::store::shard::index::{Index, IndexConfig};
-use crate::s3d::store::shard::volume::{header_at, scan, settle_row, volume_path, Settled};
+use crate::s3d::store::shard::index::{Entry, Index, IndexConfig};
+use crate::s3d::store::shard::volume::{
+    header_at, scan, settle_row, settle_unread, volume_path, Doubt, Patience, Repeated, Settled,
+    UNREAD_LOOKS,
+};
 use crate::s3d::store::shard::ShardStore;
 
 /// Where a disk keeps its scrub's place, in its shard directory.
@@ -106,18 +112,73 @@ pub struct Step {
     /// Needles whose first read failed its check and whose second, from the device, was whole: no
     /// finding, nothing taken out (a flaky cable, controller or RAM; X-DELTA-NODE2-1).
     pub transient: u64,
-    /// Needles the device did not hand over on the second look (an I/O error): no finding either,
-    /// the shard is kept; they count toward the disk's health like a bad needle.
+    /// Shards the disk would not hand over in any of the looks (an I/O error every time, half a
+    /// minute apart): unlisted - their rows dropped, so their groups rebuild them; the needles stay
+    /// as they are (X-DELTA-NODE3-1).
+    pub unlisted: u64,
+    /// Shards the disk would not hand over that are kept for now: their unlisting was refused (the
+    /// disk's cap on shards taken out is used up) or failed; a later round looks at them again.
     pub unread: u64,
 }
 
-/// The needles of one volume whose first read failed and that the second look did not call bad.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Doubts {
-    /// The second look, from the device, was whole.
+impl Step {
+    /// What the step adds to the disk's weekly count of bad needles, the counter the monitor's drain
+    /// rule reads (`azlin_proto::disklife::monitor::Limits::scrub_bad_week`): the shards found bad,
+    /// and the shards the disk would not hand over (unlisted, or kept for now). Each counts once, when
+    /// it is found: an unlisted shard is rebuilt and is not found again; one that stays unread is
+    /// found again by every later round, as before (X-DELTA-NODE3-1).
+    pub fn bad_needles(&self) -> u64 {
+        u64::try_from(self.findings.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(self.unlisted)
+            .saturating_add(self.unread)
+    }
+}
+
+/// What the check of one volume found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Looked {
+    /// Needles looked at.
+    pub needles: u64,
+    /// Shards bad on the device: to be forgotten.
+    pub findings: Vec<Finding>,
+    /// Needles whose first read failed its check and whose later look, from the device, was whole.
     pub transient: u64,
-    /// The second look could not read the needle.
-    pub unread: u64,
+    /// Shards the disk would not hand over in all the looks of [`settle_unread`]: to be unlisted.
+    pub unreadable: Vec<Finding>,
+}
+
+impl Looked {
+    /// Settles the needles the disk would not hand over on their first look from the device
+    /// (`doubts`, each with what the finding would say) by the one policy, all together (one pause for
+    /// the volume's whole batch): whole after all is a transient, bad on the device is a finding
+    /// (while there is room for one), and unreadable in every look is a shard to unlist.
+    fn settle(&mut self, shard_dir: &Path, doubts: Vec<(Doubt, &'static str)>) {
+        let (doubted, what): (Vec<Doubt>, Vec<&'static str>) = doubts.into_iter().unzip();
+        let verdicts = settle_unread(shard_dir, &doubted, Patience::Waits);
+        for ((d, what), verdict) in doubted.into_iter().zip(what).zip(verdicts) {
+            let finding = |what: &'static str| Finding {
+                key: d.key,
+                blake3: d.blake3,
+                volume: d.volume,
+                offset: d.offset,
+                what,
+            };
+            match verdict {
+                Repeated::Whole => self.transient = self.transient.saturating_add(1),
+                Repeated::Bad if self.findings.len() < MAX_FINDINGS => {
+                    self.findings.push(finding(what));
+                }
+                Repeated::Bad => {}
+                Repeated::Unreadable(_) if self.unreadable.len() < MAX_FINDINGS => {
+                    self.unreadable.push(finding(
+                        "the disk would not hand its needle over in any look",
+                    ));
+                }
+                Repeated::Unreadable(_) => {}
+            }
+        }
+    }
 }
 
 /// The scrubs' state of this server's disks, cached from their files.
@@ -207,8 +268,20 @@ impl ScrubState {
     }
 }
 
-/// The light check of one sealed volume: each header against the index, then every live row of
-/// the volume against an intact header, when the bytes do not add up.
+/// A needle the device would not hand over on a look from it: what [`Looked::settle`] judges.
+fn doubt(key: ShardKey, volume: u32, offset: u64, e: &Entry, why: String) -> Doubt {
+    Doubt {
+        key,
+        volume,
+        offset,
+        len: e.len,
+        blake3: e.blake3,
+        why,
+    }
+}
+
+/// The light check of one sealed volume: each header against the index, then every live row of the
+/// volume against an intact header, when the bytes do not add up.
 pub fn light_volume(
     shard_dir: &Path,
     index_path: &Path,
@@ -216,12 +289,14 @@ pub fn light_volume(
     disk: DiskId,
     volume: u32,
     budgets: &Budgets,
-) -> io::Result<(u64, Vec<Finding>, Doubts)> {
+) -> io::Result<Looked> {
     let ix = Index::open_reader(index_path, icfg)?;
     let path = volume_path(shard_dir, volume);
     let mut matched = 0u64;
-    let mut findings = Vec::new();
-    let mut doubts = Doubts::default();
+    let mut looked = Looked::default();
+    // the needles the device would not hand over on the look from it, with what a finding would say:
+    // judged together once the volume is walked
+    let mut doubts: Vec<(Doubt, &'static str)> = Vec::new();
     let end = scan(&path, 0, u64::MAX, |found| {
         let h = &found.header;
         budgets.disk_blocking(
@@ -241,11 +316,11 @@ pub fn light_volume(
             if e.volume == volume && e.offset == found.offset {
                 if e.len == h.len && e.blake3 == h.blake3 {
                     matched = matched.saturating_add(shard_needle_size(e.len));
-                } else if findings.len() < MAX_FINDINGS {
+                } else if looked.findings.len() < MAX_FINDINGS && doubts.len() < MAX_FINDINGS {
                     // one read of the header: the needle is read again from the device before it
                     // is a finding (X-DELTA-NODE2-1)
                     match settle_row(&path, found.offset, &key, e.len, &e.blake3) {
-                        Settled::Bad => findings.push(Finding {
+                        Settled::Bad => looked.findings.push(Finding {
                             key,
                             blake3: e.blake3,
                             volume,
@@ -253,11 +328,14 @@ pub fn light_volume(
                             what: "its header names another length or hash than its index row",
                         }),
                         Settled::Whole => {
-                            doubts.transient = doubts.transient.saturating_add(1);
+                            looked.transient = looked.transient.saturating_add(1);
                             matched = matched.saturating_add(shard_needle_size(e.len));
                         }
-                        Settled::Unread(_) => {
-                            doubts.unread = doubts.unread.saturating_add(1);
+                        Settled::Unread(why) => {
+                            doubts.push((
+                                doubt(key, volume, found.offset, &e, why),
+                                "its header names another length or hash than its index row",
+                            ));
                             matched = matched.saturating_add(shard_needle_size(e.len));
                         }
                     }
@@ -283,25 +361,33 @@ pub fn light_volume(
                     && h.blake3 == e.blake3
                     && !h.is_void()
             });
-            if !ok && !findings.iter().any(|f: &Finding| f.key == e.key) {
+            if !ok
+                && !looked.findings.iter().any(|f: &Finding| f.key == e.key)
+                && !doubts.iter().any(|(d, _)| d.key == e.key)
+            {
                 // the cheap look at the header failed once: the needle is read again from the
                 // device before it is a finding (X-DELTA-NODE2-1)
                 match settle_row(&path, e.offset, &e.key, e.len, &e.blake3) {
-                    Settled::Bad => findings.push(Finding {
+                    Settled::Bad => looked.findings.push(Finding {
                         key: e.key,
                         blake3: e.blake3,
                         volume,
                         offset: e.offset,
                         what: "its index row points at a place without its header",
                     }),
-                    Settled::Whole => doubts.transient = doubts.transient.saturating_add(1),
-                    Settled::Unread(_) => doubts.unread = doubts.unread.saturating_add(1),
+                    Settled::Whole => looked.transient = looked.transient.saturating_add(1),
+                    Settled::Unread(why) => doubts.push((
+                        doubt(e.key, volume, e.offset, e, why),
+                        "its index row points at a place without its header",
+                    )),
                 }
             }
-            findings.len() < MAX_FINDINGS
+            looked.findings.len() < MAX_FINDINGS && doubts.len() < MAX_FINDINGS
         })?;
     }
-    Ok((end.needles, findings, doubts))
+    looked.needles = end.needles;
+    looked.settle(shard_dir, doubts);
+    Ok(looked)
 }
 
 /// The deep check of one volume: every needle's bytes against its hashes, up to `limit` (the
@@ -314,11 +400,11 @@ pub fn deep_volume(
     volume: u32,
     limit: u64,
     budgets: &Budgets,
-) -> io::Result<(u64, Vec<Finding>, Doubts)> {
+) -> io::Result<Looked> {
     let ix = Index::open_reader(index_path, icfg)?;
     let path = volume_path(shard_dir, volume);
-    let mut findings = Vec::new();
-    let mut doubts = Doubts::default();
+    let mut looked = Looked::default();
+    let mut doubts: Vec<(Doubt, &'static str)> = Vec::new();
     let end = scan(&path, 0, 0, |found| {
         let h = &found.header;
         if found.offset >= limit {
@@ -338,26 +424,37 @@ pub fn deep_volume(
             pos: h.pos,
         };
         if let Some(e) = ix.live(&key)? {
-            if e.volume == volume && e.offset == found.offset && findings.len() < MAX_FINDINGS {
+            if e.volume == volume
+                && e.offset == found.offset
+                && looked.findings.len() < MAX_FINDINGS
+                && doubts.len() < MAX_FINDINGS
+            {
                 // the scan's read is one read, and a finding is acted on at once (the shard is
                 // voided, for good): the needle is read again from the device first
                 // (X-DELTA-NODE2-1)
                 match settle_row(&path, found.offset, &key, e.len, &e.blake3) {
-                    Settled::Bad => findings.push(Finding {
+                    Settled::Bad => looked.findings.push(Finding {
                         key,
                         blake3: e.blake3,
                         volume,
                         offset: found.offset,
                         what: "its bytes do not match their hash",
                     }),
-                    Settled::Whole => doubts.transient = doubts.transient.saturating_add(1),
-                    Settled::Unread(_) => doubts.unread = doubts.unread.saturating_add(1),
+                    Settled::Whole => looked.transient = looked.transient.saturating_add(1),
+                    // not kept for ever: looked at again, half a minute later, by the one policy
+                    // (X-DELTA-NODE3-1)
+                    Settled::Unread(why) => doubts.push((
+                        doubt(key, volume, found.offset, &e, why),
+                        "its bytes do not match their hash",
+                    )),
                 }
             }
         }
         Ok(())
     })?;
-    Ok((end.needles, findings, doubts))
+    looked.needles = end.needles;
+    looked.settle(shard_dir, doubts);
+    Ok(looked)
 }
 
 /// One scrub step on this server's `disk`: the next volume of the deep run when one is due (or
@@ -445,7 +542,9 @@ pub async fn step(
         ..store.config().index
     };
     let (dir, ix, b) = (shard_dir.clone(), index_path.clone(), budgets.clone());
-    let (needles, findings, doubts) = tokio::task::spawn_blocking(move || {
+    // the looks of the policy wait half a minute between them: on a blocking thread, never on the
+    // runtime's
+    let looked = tokio::task::spawn_blocking(move || {
         if deep {
             deep_volume(&dir, &ix, icfg, disk, volume, bytes, &b)
         } else {
@@ -454,9 +553,14 @@ pub async fn step(
     })
     .await
     .map_err(io::Error::other)??;
+    let Looked {
+        needles,
+        findings,
+        transient,
+        unreadable,
+    } = looked;
     out.needles = needles;
-    out.transient = doubts.transient;
-    out.unread = doubts.unread;
+    out.transient = transient;
     for f in &findings {
         // at the place the scan found it bad: a shard rebuilt at a new place meanwhile is the good
         // copy and stays (REVIEW28 B6-5)
@@ -478,13 +582,40 @@ pub async fn step(
             ),
         }
     }
-    if doubts != Doubts::default() {
+    // the shards the disk would not hand over in any look: unlisted, so the group rebuilds them
+    // (the needle is left as it is: nothing here is irreversible). Same cap as a void; what it
+    // refuses stays listed and is found again by a later round (X-DELTA-NODE3-1)
+    for (i, f) in unreadable.iter().enumerate() {
+        match store
+            .unlist_at(disk, &f.key, f.blake3, (f.volume, f.offset))
+            .await
+        {
+            Ok(true) => out.unlisted = out.unlisted.saturating_add(1),
+            Ok(false) => {}
+            Err(e) if e.kind() == io::ErrorKind::QuotaExceeded => {
+                out.unread = out
+                    .unread
+                    .saturating_add(u64::try_from(unreadable.len() - i).unwrap_or(u64::MAX));
+                break;
+            }
+            Err(e) => {
+                out.unread = out.unread.saturating_add(1);
+                crate::event!(
+                    log::Level::Error,
+                    "scrub",
+                    "disk {disk}: a shard of group {} the disk would not hand over could not be unlisted: {e}",
+                    f.key.pg
+                );
+            }
+        }
+    }
+    if transient > 0 || !unreadable.is_empty() {
         crate::event!(
             log::Level::Warn,
             "scrub",
-            "disk {disk} v{volume:08x}: {} needles failed a first read and passed a second from the device (nothing taken out), {} could not be read twice (kept; they count toward the disk's health): look at the disk's cable and controller",
-            doubts.transient,
-            doubts.unread
+            "disk {disk} v{volume:08x}: {transient} needles failed a first read and passed a later one from the device (nothing taken out); {} could not be read in {UNREAD_LOOKS} looks and are unlisted (their needles stay as they are, and their groups rebuild them from the others), {} more are kept for now: look at the disk's cable and controller",
+            out.unlisted,
+            out.unread
         );
     }
     if let Some(f) = findings.first() {
@@ -502,7 +633,10 @@ pub async fn step(
         );
     }
     out.findings = findings;
-    s.findings = s.findings.saturating_add(out.findings.len() as u64);
+    s.findings = s
+        .findings
+        .saturating_add(out.findings.len() as u64)
+        .saturating_add(out.unlisted);
     if deep {
         s.deep_volume = volume;
         s.deep_bytes_done = s.deep_bytes_done.saturating_add(bytes);

@@ -146,6 +146,33 @@ fn growth_past_a_limit_drains_each_of_the_five_counters() {
     }
 }
 
+/// X-DELTA-NODE3-1: the scrubs' weekly count takes the shards the disk would not hand over (a scrub
+/// unlists them and their group rebuilds them) next to the ones whose bytes failed their check: it
+/// is the counter `Step::bad_needles` feeds. One to four of them in a week make the disk suspect (a
+/// lower weight in the next map) and the reason says what is counted; five drain it. Before the
+/// shards that could not be read were kept for good, counted at every round and rebuilt by nobody.
+#[test]
+fn x_delta_node3_1_one_to_four_unreadable_needles_in_a_week_make_a_disk_suspect_and_five_drain_it()
+{
+    let limit = Limits::default().scrub_bad_week;
+    assert_eq!(limit, 4, "the limit the doc of the counter names");
+    for n in 1..=limit {
+        let mut h = week(1008);
+        h.last_mut().unwrap().scrub_bad = n;
+        let a = run(&h);
+        assert_eq!(a.level, Level::Suspect, "{n} in a week: {:?}", a.reasons);
+        assert!(
+            a.reasons.iter().any(|r| r.contains("unreadable needles")),
+            "{n}: the reason does not say what is counted: {:?}",
+            a.reasons
+        );
+        assert_eq!(a.weight_milli, 500, "{n}: a lower weight");
+    }
+    let mut h = week(1008);
+    h.last_mut().unwrap().scrub_bad = limit + 1;
+    assert_eq!(run(&h).level, Level::Drain);
+}
+
 #[test]
 fn growth_older_than_a_week_no_longer_counts() {
     // pending sectors jumped eight days ago and stayed there

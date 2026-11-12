@@ -2,10 +2,11 @@
 //! rebuilt; the scrub's place survives a restart.
 
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::time::Duration;
 
 use super::*;
 use crate::s3d::pg::tests::{chunk, put_on, read, skey, write, Stage0};
-use crate::s3d::store::shard::flaky;
+use crate::s3d::store::shard::{flaky, volume};
 use azlin_proto::needle::shard_payload_at;
 use azlin_proto::shard::Held;
 
@@ -95,11 +96,26 @@ async fn a_deep_scrub_finds_a_flipped_bit_and_the_shard_is_rebuilt() {
     assert_eq!(line.findings, 1);
 }
 
-/// Steps the scrub of `disk` until its round ends: the findings, the needles whose first read
-/// failed and whose second was whole, the ones the device did not hand over twice, and the shards
-/// forgotten, over every step.
-async fn round_totals(s: &Stage0, disk: u32, now: i64) -> (Vec<Finding>, u64, u64, u64) {
-    let (mut found, mut transient, mut unread, mut forgotten) = (Vec::new(), 0, 0, 0);
+/// What a round of steps found and did, summed over its steps.
+#[derive(Default)]
+struct Totals {
+    /// The findings.
+    found: Vec<Finding>,
+    /// The needles whose first read failed and whose second was whole.
+    transient: u64,
+    /// The shards the disk would not hand over that stayed listed.
+    unread: u64,
+    /// The shards forgotten (voided and dropped).
+    forgotten: u64,
+    /// The shards unlisted (dropped, the needle left alone).
+    unlisted: u64,
+    /// What the engine's loop adds to the disk's weekly count of bad needles.
+    bad: u64,
+}
+
+/// Steps the scrub of `disk` until its round ends and sums what its steps did.
+async fn round_totals(s: &Stage0, disk: u32, now: i64) -> Totals {
+    let mut t = Totals::default();
     for _ in 0..64 {
         let st = step(
             &s.store,
@@ -110,12 +126,15 @@ async fn round_totals(s: &Stage0, disk: u32, now: i64) -> (Vec<Finding>, u64, u6
         )
         .await
         .unwrap();
-        found.extend(st.findings);
-        transient += st.transient;
-        unread += st.unread;
-        forgotten += st.forgotten;
-        if st.volume.is_none() {
-            return (found, transient, unread, forgotten);
+        t.bad += st.bad_needles();
+        t.transient += st.transient;
+        t.unread += st.unread;
+        t.forgotten += st.forgotten;
+        t.unlisted += st.unlisted;
+        let ended = st.volume.is_none();
+        t.found.extend(st.findings);
+        if ended {
+            return t;
         }
     }
     panic!("the round did not end");
@@ -140,15 +159,22 @@ async fn x_delta_node2_1_a_deep_scrub_whose_first_read_of_a_needle_fails_takes_n
         let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
         let from = offset + shard_payload_at(len);
         let planted = flaky::plant(&path, from, from + u64::from(len), hit, Some(1));
-        let (found, transient, unread, forgotten) = round_totals(&s, disk, NOW).await;
+        let Totals {
+            found,
+            transient,
+            unread,
+            forgotten,
+            unlisted,
+            ..
+        } = round_totals(&s, disk, NOW).await;
         assert_eq!(planted.fired(), 1, "{hit:?}: the fault did not fire");
         assert!(
             found.is_empty(),
             "{hit:?}: one failed read is a finding: {found:?}"
         );
         assert_eq!(
-            (transient, unread, forgotten),
-            (1, 0, 0),
+            (transient, unread, forgotten, unlisted),
+            (1, 0, 0, 0),
             "{hit:?}: the doubt is counted, nothing is taken out"
         );
         let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
@@ -169,13 +195,15 @@ async fn x_delta_node2_1_a_deep_scrub_whose_first_read_of_a_needle_fails_takes_n
     }
 }
 
-/// X-DELTA-NODE2-1, the disk will not hand the needle over at all (an EIO that stays): that is no
-/// word about the shard. No finding, the shard is kept and live and the step counts it as unread,
-/// which feeds the disk's health (its drain advice) instead of voiding anything. The control at the
-/// same size: bytes that come back wrong on every read ARE bad on the disk - one finding, the
-/// shard taken out, as before.
+/// X-DELTA-NODE2-1, the disk will not hand the needle over at all (an EIO that stays): that says
+/// nothing about the bytes, so the needle is NEVER voided on it - header and bytes stay as they are -
+/// and (X-DELTA-NODE3-1, which corrects the first answer "kept for good": a latent sector error is
+/// the commonest disk fault, and nothing rebuilds a kept shard) the shard is unlisted once the
+/// policy's looks have all failed: no finding, its row dropped, counted as unlisted. The control at
+/// the same size: bytes that come back wrong on every read ARE bad on the disk - one finding, the
+/// shard taken out and voided, as before.
 #[tokio::test]
-async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_is_kept_and_one_that_reads_bad_twice_is_taken_out(
+async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_is_never_voided_and_one_that_reads_bad_twice_is_taken_out(
 ) {
     for (hit, bad) in [(flaky::Hit::Eio, false), (flaky::Hit::Flip, true)] {
         let s = Stage0::with_volume(64 * 1024);
@@ -186,25 +214,258 @@ async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_is_kept_and_one_th
         let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
         let from = offset + shard_payload_at(len);
         let planted = flaky::plant(&path, from, from + u64::from(len), hit, None);
-        let (found, transient, unread, forgotten) = round_totals(&s, disk, NOW).await;
+        let t = round_totals(&s, disk, NOW).await;
         assert!(planted.fired() >= 1, "{hit:?}: the fault did not fire");
         drop(planted);
         let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
         if bad {
-            assert_eq!(found.len(), 1, "{hit:?}: {found:?}");
-            assert_eq!((transient, unread, forgotten), (0, 0, 1), "{hit:?}");
+            assert_eq!(t.found.len(), 1, "{hit:?}: {:?}", t.found);
+            assert_eq!(
+                (t.transient, t.unread, t.forgotten, t.unlisted),
+                (0, 0, 1, 0),
+                "{hit:?}"
+            );
             assert_eq!(held[0], Held::Absent, "{hit:?}: taken out to be rebuilt");
             assert!(header_at(&path, offset).unwrap().unwrap().is_void());
         } else {
-            assert!(found.is_empty(), "{hit:?}: {found:?}");
-            assert_eq!((transient, unread, forgotten), (0, 1, 0), "{hit:?}");
-            assert!(
-                matches!(held[0], Held::Live { .. }),
-                "{hit:?}: {:?}",
-                held[0]
+            assert!(t.found.is_empty(), "{hit:?}: {:?}", t.found);
+            assert_eq!(
+                (t.transient, t.unread, t.forgotten, t.unlisted),
+                (0, 0, 0, 1),
+                "{hit:?}: unlisted, not voided and not kept"
             );
-            assert!(!header_at(&path, offset).unwrap().unwrap().is_void());
+            assert_eq!(held[0], Held::Absent, "{hit:?}: its row went");
+            assert!(
+                !header_at(&path, offset).unwrap().unwrap().is_void(),
+                "{hit:?}: the needle was marked void on a read that never came"
+            );
         }
+    }
+}
+
+/// X-DELTA-NODE3-1 (the corrected decision of D-NODE2 item 1): a shard the disk will not hand over in
+/// any of three looks from the device - a latent sector error, which stays for the life of the disk -
+/// was KEPT for good: no finding, its row stayed, the engine's survey listed it, `get` answered
+/// Unreadable and woke nothing, and the chunk sat at 5 of 6 while the metadata said 6. Now the step
+/// UNLISTS it: the row is dropped (the shard reads as absent and its group's digest drops it), the
+/// needle is left exactly as it is (header not void: nothing irreversible is done on a read that never
+/// came), the engine is woken, and the next pass rebuilds the position at its home from the other
+/// five - a fresh needle at a new place, the chunk back at 6. The looks are the policy's: three from
+/// the device with the production's 30 s between them, once for the volume (two pauses). The weekly
+/// count of bad needles, the disk's drain signal, takes the shard.
+/// RED by the unlisting reverted: the row stays (`Held::Live`), nothing wakes the engine and the pass
+/// rebuilds nothing.
+#[tokio::test]
+async fn x_delta_node3_1_a_shard_the_disk_will_not_hand_over_in_three_looks_is_unlisted_and_the_group_rebuilds_it(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[2];
+    fill(&s, disk, 40).await;
+    let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+    let (dir, _) = s.store.paths(disk).unwrap();
+    let from = offset + shard_payload_at(len);
+    let planted = flaky::plant(&path, from, from + u64::from(len), flaky::Hit::Eio, None);
+    let t = round_totals(&s, disk, NOW).await;
+    assert_eq!(
+        planted.fired(),
+        4,
+        "the scan's read, the first look and the policy's two more"
+    );
+    assert_eq!(
+        flaky::pauses(&dir),
+        vec![volume::UNREAD_GAP, volume::UNREAD_GAP],
+        "the policy waits between its looks, once for the volume"
+    );
+    assert_eq!(volume::UNREAD_GAP, Duration::from_secs(30));
+    let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+    assert_eq!(
+        held[0],
+        Held::Absent,
+        "a shard the disk would not hand over was kept for good"
+    );
+    assert!(
+        header_at(&path, offset)
+            .unwrap()
+            .is_some_and(|h| !h.is_void()),
+        "nothing is voided on a read that never came"
+    );
+    assert!(t.found.is_empty(), "{:?}", t.found);
+    assert_eq!(
+        (t.unlisted, t.unread, t.forgotten, t.transient),
+        (1, 0, 0, 0)
+    );
+    assert_eq!(t.bad, 1, "the weekly count takes the unlisted shard");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), s.store.damaged.notified())
+            .await
+            .is_ok(),
+        "the engine was not woken for the unlisted shard"
+    );
+    drop(planted);
+    let r = s.pass(NOW).await;
+    let (_, h) = r.healed.iter().find(|(pg, _)| *pg == c.pg).unwrap();
+    assert_eq!(h.rebuilt, 1, "the position is rebuilt at its home");
+    assert_eq!(
+        read(&s, disk, &c, 2).await.as_deref(),
+        Some(&c.shards[2][..])
+    );
+    let (path2, offset2, _) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+    assert!(
+        (path2.clone(), offset2) != (path.clone(), offset),
+        "a fresh needle, not the old one"
+    );
+    let p = s.placement(c.pg);
+    for pos in 0..6u8 {
+        assert_eq!(
+            read(&s, p.disks[usize::from(pos)], &c, pos)
+                .await
+                .as_deref(),
+            Some(&c.shards[usize::from(pos)][..]),
+            "position {pos}: the chunk is not back at 6 of 6"
+        );
+    }
+    let again = s.pass(NOW).await;
+    let rebuilt_again: u64 = again
+        .healed
+        .iter()
+        .filter(|(pg, _)| *pg == c.pg)
+        .map(|(_, h)| h.rebuilt)
+        .sum();
+    assert_eq!(rebuilt_again, 0, "nothing is left to rebuild in its group");
+    let line = s
+        .engine
+        .health()
+        .disks
+        .into_iter()
+        .find(|d| d.disk == disk)
+        .unwrap();
+    assert_eq!(line.findings, 1, "the disk's own count of what it found");
+}
+
+/// X-DELTA-NODE3-1, the same disk coming back: a shard was unlisted (the disk would not hand it over)
+/// and rebuilt at a new place; now the cable is back and the old needle reads whole. The next deep
+/// scrub meets that needle, finds the index row of the shard at the new place and leaves the old one
+/// alone: no finding, no doubt, nothing unlisted or voided, the shard still has exactly one row and one
+/// live needle, and the disk's counts do not move - it is not counted twice.
+#[tokio::test]
+async fn x_delta_node3_1_a_disk_that_answers_again_does_not_count_an_unlisted_needle_twice() {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[2];
+    fill(&s, disk, 40).await;
+    let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+    let from = offset + shard_payload_at(len);
+    let planted = flaky::plant(&path, from, from + u64::from(len), flaky::Hit::Eio, None);
+    assert_eq!(round_totals(&s, disk, NOW).await.unlisted, 1);
+    drop(planted);
+    let r = s.pass(NOW).await;
+    let rebuilt: u64 = r.healed.iter().map(|(_, h)| h.rebuilt).sum();
+    assert!(rebuilt >= 1, "the position was rebuilt");
+    let live_before = s.store.live_shards(disk).await.unwrap();
+    let counters = |vs: Vec<crate::s3d::store::shard::index::VolumeRow>| {
+        vs.iter()
+            .map(|v| (v.id, v.live, v.dead))
+            .collect::<Vec<_>>()
+    };
+    let before = counters(s.store.volumes(disk).await.unwrap());
+    // the cable is back: a deep run again
+    s.engine.scrub.request(disk, true);
+    let again = round_totals(&s, disk, NOW + 60).await;
+    assert!(again.found.is_empty(), "{:?}", again.found);
+    assert_eq!(
+        (
+            again.transient,
+            again.unread,
+            again.forgotten,
+            again.unlisted
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(s.store.live_shards(disk).await.unwrap(), live_before);
+    assert_eq!(counters(s.store.volumes(disk).await.unwrap()), before);
+    let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+    assert!(matches!(held[0], Held::Live { .. }), "{:?}", held[0]);
+    assert!(
+        header_at(&path, offset)
+            .unwrap()
+            .is_some_and(|h| !h.is_void()),
+        "the old needle was never touched"
+    );
+}
+
+/// X-DELTA-NODE3-1: the engine's scrub loop adds ONE count to a disk's weekly count of bad needles
+/// (the drain rule's `scrub_bad`): the shards found bad, the shards unlisted, and the shards the disk
+/// would not hand over that are kept for now. Each counts once, when it is found.
+#[test]
+fn x_delta_node3_1_the_weekly_count_takes_findings_unlisted_and_kept_shards_once_each() {
+    let finding = |pos: u8| Finding {
+        key: ShardKey {
+            pg: 1,
+            chunk: [pos; 16],
+            pos,
+        },
+        blake3: [pos; 32],
+        volume: 1,
+        offset: 0,
+        what: "a test",
+    };
+    let step = Step {
+        findings: vec![finding(1), finding(2)],
+        unlisted: 3,
+        unread: 4,
+        ..Step::default()
+    };
+    assert_eq!(step.bad_needles(), 9);
+    assert_eq!(Step::default().bad_needles(), 0);
+}
+
+/// X-DELTA-NODE3-1, the other side: the looks are the evidence, and a flaky cable answers again. A
+/// shard whose reads fail for the scan, the first look and the second look and read whole at the
+/// third is KEPT: nothing is unlisted, voided or counted bad, and the pause between the looks was
+/// kept for each one made. One that reads whole at the second look is kept after one pause.
+#[tokio::test]
+async fn x_delta_node3_1_a_shard_that_reads_whole_at_a_later_look_is_kept() {
+    // (reads that fail, pauses before the look that is whole)
+    for (fails, pauses) in [(2u32, 1usize), (3, 2)] {
+        let s = Stage0::with_volume(64 * 1024);
+        let c = chunk(1);
+        write(&s, &c, &[]).await;
+        let disk = s.placement(c.pg).disks[2];
+        fill(&s, disk, 40).await;
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+        let (dir, _) = s.store.paths(disk).unwrap();
+        let from = offset + shard_payload_at(len);
+        let planted = flaky::plant(
+            &path,
+            from,
+            from + u64::from(len),
+            flaky::Hit::Eio,
+            Some(fails),
+        );
+        let t = round_totals(&s, disk, NOW).await;
+        assert_eq!(planted.fired(), fails, "{fails} reads fail");
+        assert_eq!(flaky::pauses(&dir).len(), pauses, "{fails}: the pauses");
+        assert!(t.found.is_empty(), "{fails}: {:?}", t.found);
+        assert_eq!(
+            (t.transient, t.unread, t.forgotten, t.unlisted, t.bad),
+            (1, 0, 0, 0, 0),
+            "{fails}: a flake is nothing: not unlisted, not counted bad"
+        );
+        let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+        assert!(
+            matches!(held[0], Held::Live { .. }),
+            "{fails}: {:?}",
+            held[0]
+        );
+        assert!(!header_at(&path, offset).unwrap().unwrap().is_void());
+        assert_eq!(
+            read(&s, disk, &c, 2).await.as_deref(),
+            Some(&c.shards[2][..]),
+            "{fails}"
+        );
     }
 }
 
@@ -234,7 +495,13 @@ async fn x_delta_node2_1_a_light_scrub_whose_header_reads_fail_three_times_takes
         flaky::Hit::Flip,
         Some(3),
     );
-    let (found, transient, unread, forgotten) = round_totals(&s, disk, NOW + 60).await;
+    let Totals {
+        found,
+        transient,
+        unread,
+        forgotten,
+        ..
+    } = round_totals(&s, disk, NOW + 60).await;
     assert!(
         planted.fired() >= 2,
         "the fault did not fire: {}",

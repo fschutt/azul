@@ -1905,19 +1905,24 @@ async fn x_delta_node2_1_a_forget_aimed_at_a_needle_that_is_bad_on_the_disk_void
 /// X-DELTA-NODE2-1, the recovery scan: when the index is lost (the SSD died) it is rebuilt from the
 /// volumes, and the two newest are verified; a needle that fails its check was voided there and
 /// then, on the first read. The first read of a whole needle fails with EIO, or comes back with one
-/// bit flipped: the shard is indexed live and not void. A needle the device cannot hand over on
-/// the second look either is kept as well. A needle that is bad on the second read too is voided
-/// (the control). RED by the fix reverted: every one of them was voided and the shard was missing.
+/// bit flipped: the shard is indexed live and not void. A needle that is bad on the second read too is
+/// voided (the control). A needle the device will not hand over in ANY look - an EIO that stays - is
+/// never voided either (nothing is done on a read that never came), but it is no longer indexed live
+/// as the first answer of this decision had it (X-DELTA-NODE3-1: the shard was kept and nothing
+/// rebuilt it): it is left out of the index, header and bytes as they are, and its group rebuilds the
+/// position. RED by the fix reverted: every one of the voiding cases voided a shard that was whole,
+/// and the stuck EIO was indexed live.
 #[tokio::test]
 async fn x_delta_node2_1_a_rebuild_that_reads_a_needle_wrong_once_indexes_it_and_voids_nothing() {
-    // (what the first read does, for how many reads, whether the shard must survive)
-    let cases: [(flaky::Hit, Option<u32>, bool); 4] = [
-        (flaky::Hit::Eio, Some(1), true),
-        (flaky::Hit::Flip, Some(1), true),
-        (flaky::Hit::Eio, None, true),
-        (flaky::Hit::Flip, None, false),
+    // (what the first read does, for how many reads, whether the shard is indexed live, whether the
+    // needle is void)
+    let cases: [(flaky::Hit, Option<u32>, bool, bool); 4] = [
+        (flaky::Hit::Eio, Some(1), true, false),
+        (flaky::Hit::Flip, Some(1), true, false),
+        (flaky::Hit::Eio, None, false, false),
+        (flaky::Hit::Flip, None, false, true),
     ];
-    for (hit, times, survives) in cases {
+    for (hit, times, live_after, void_after) in cases {
         let dir = tempfile::tempdir().unwrap();
         let ssd = tempfile::tempdir().unwrap();
         let open_ssd = || {
@@ -1955,10 +1960,295 @@ async fn x_delta_node2_1_a_rebuild_that_reads_a_needle_wrong_once_indexes_it_and
         assert_eq!(&neighbour.1[..], &payload(&near, 0, 9_000)[..]);
         let live = store.has(Some(1), &skey(c, 0)).await.unwrap().is_some();
         assert_eq!(
-            live, survives,
+            live, live_after,
             "{hit:?}, {times:?}: the rebuild's first read decided the shard"
         );
-        assert_eq!(void_at(&path, offset), !survives, "{hit:?}, {times:?}");
+        assert_eq!(
+            void_at(&path, offset),
+            void_after,
+            "{hit:?}, {times:?}: a needle is voided only when it is bad on the device"
+        );
+    }
+}
+
+/// X-DELTA-NODE3-1, the tail of the last volume: a batch that was synced and never receipted (the
+/// power went between the fsync and the answers) leaves a needle past the index's end, and the
+/// recovery scan indexed it LIVE even when the disk would not read it (the sector the cut tore reads
+/// EIO): the client's retry of that put then hit `held` and was answered with a receipt for bytes
+/// that cannot be read - a receipt that counts toward the five that acknowledge the chunk. Now the
+/// scan does not index a needle the disk will not hand over in any look (header and bytes stay: nothing
+/// is voided), and the retried put finds nothing, writes a FRESH needle and is receipted for bytes
+/// that read. The scan's looks are the policy's, with the production's 30 s between them (it is the
+/// disk's open: it may wait). RED by the fix reverted: the shard is indexed live, the retry answered
+/// from the index at the old place.
+#[tokio::test]
+async fn x_delta_node3_1_a_tail_needle_the_disk_will_not_read_is_not_indexed_and_its_retried_put_writes_a_fresh_one(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = chunk(45);
+    {
+        let store = open(dir.path(), &[1], cfg());
+        store
+            .faults()
+            .arm_crash(CrashArm {
+                point: "after_fsync".into(),
+                after: 0,
+            })
+            .unwrap();
+        let bytes = payload(&id, 0, 5_000);
+        let r = store
+            .put(&put_req(1, id, 0, &bytes), Bytes::from(bytes))
+            .await;
+        assert!(r.is_err(), "no receipt for a batch that crashed: {r:?}");
+    }
+    let shard_dir = dir.path().join("azlin-data1").join(volume::SHARD_DIR);
+    let path = volume::volume_path(&shard_dir, 1);
+    let (from, to) = payload_span(0, 5_000);
+    let planted = flaky::plant(&path, from, to, flaky::Hit::Eio, None);
+    let store = open(dir.path(), &[1], cfg());
+    assert_eq!(
+        planted.fired(),
+        4,
+        "the scan's read, its second look and the policy's two more"
+    );
+    assert_eq!(
+        flaky::pauses(&shard_dir),
+        vec![volume::UNREAD_GAP, volume::UNREAD_GAP],
+        "the open waited between its looks"
+    );
+    assert!(
+        store.has(Some(1), &skey(id, 0)).await.unwrap().is_none(),
+        "a needle the disk will not read was indexed live"
+    );
+    assert!(
+        !void_at(&path, 0),
+        "the needle was voided on reads that never came"
+    );
+    // the client's retry: nothing is held, so the shard is written again - at a new place, and it reads
+    let again = put(&store, 1, id, 0, 5_000).await;
+    assert_eq!(
+        again.blake3,
+        *blake3::hash(&payload(&id, 0, 5_000)).as_bytes()
+    );
+    let (path2, offset2, _) = store.locate(1, &skey(id, 0)).await.unwrap();
+    assert_ne!(
+        (path2, offset2),
+        (path.clone(), 0),
+        "the receipt is for the old needle, which cannot be read"
+    );
+    drop(planted);
+    let (_, got) = store.get(Some(1), &skey(id, 0), None).await.unwrap();
+    assert_eq!(&got[..], &payload(&id, 0, 5_000)[..]);
+}
+
+/// X-DELTA-NODE3-1, the writer's half: `unlist_at` drops the row of a shard that no look could read and
+/// touches nothing else. It answers false for a row that is not at the place named (a rebuild wrote
+/// the shard again meanwhile: that is the good copy) or has other bytes; it wakes the engine only when
+/// it dropped a row; the needle's header stays intact and not void (nothing is irreversible); the
+/// volume counts the needle's bytes dead once; and the retried put (the rebuild's) writes a fresh
+/// needle at a new place and is receipted.
+#[tokio::test]
+async fn x_delta_node3_1_an_unlisted_shard_has_no_row_keeps_its_needle_and_is_written_fresh_by_the_next_put(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(170);
+    let key = skey(c, 0);
+    put(&store, 1, c, 0, 5_000).await;
+    let row = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+    let (path, offset, _) = store.locate(1, &key).await.unwrap();
+    let place = (row.volume, row.offset);
+    // another place, other bytes: no row to drop, nothing woken
+    assert!(!store
+        .unlist_at(1, &key, row.blake3, (row.volume, row.offset + 4096))
+        .await
+        .unwrap());
+    assert!(!store.unlist_at(1, &key, [9; 32], place).await.unwrap());
+    assert!(store.has(Some(1), &key).await.unwrap().is_some());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), store.damaged.notified())
+            .await
+            .is_err(),
+        "the engine was woken for a row that stayed"
+    );
+    let size = azlin_proto::needle::shard_needle_size(5_000);
+    assert!(store.unlist_at(1, &key, row.blake3, place).await.unwrap());
+    assert!(store.has(Some(1), &key).await.unwrap().is_none());
+    assert!(matches!(
+        store.get(Some(1), &key, None).await,
+        Err(GetError::Missing)
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), store.damaged.notified())
+            .await
+            .is_ok(),
+        "the engine was not woken for the shard it must rebuild"
+    );
+    let head = volume::header_at(&path, offset).unwrap().unwrap();
+    assert!(!head.is_void(), "an unlisting voided the needle");
+    assert_eq!(head.blake3, row.blake3, "the header is as it was");
+    let v = store.volumes(1).await.unwrap();
+    let v1 = v.iter().find(|v| v.id == row.volume).unwrap();
+    assert_eq!((v1.live, v1.dead), (0, size), "its bytes count dead once");
+    assert!(
+        !store.unlist_at(1, &key, row.blake3, place).await.unwrap(),
+        "a second unlisting found a row"
+    );
+    // the rebuild's put: a fresh needle at a new place, and the volume counts it live once
+    put(&store, 1, c, 0, 5_000).await;
+    let (path2, offset2, _) = store.locate(1, &key).await.unwrap();
+    assert_ne!((path2, offset2), (path, offset));
+    let (_, got) = store.get(Some(1), &key, None).await.unwrap();
+    assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
+    let v = store.volumes(1).await.unwrap();
+    let v1 = v.iter().find(|v| v.id == row.volume).unwrap();
+    assert_eq!(
+        (v1.live, v1.dead),
+        (size, size),
+        "the old needle counts dead, the fresh one live: never counted twice"
+    );
+    // aimed at the old place now, nothing: the row lives at the new one (REVIEW28 B6-5)
+    assert!(!store.unlist_at(1, &key, row.blake3, place).await.unwrap());
+    assert!(store.has(Some(1), &key).await.unwrap().is_some());
+}
+
+/// X-DELTA-NODE3-1, the crash table of an unlisting. The needle N of the shard lies in the volume that
+/// takes appends; its row was dropped (N's header and bytes stay).
+/// (A) A restart between the unlisting and the rebuild: the open's catch-up scans from where the
+/// index ends and never over N, so the shard stays unlisted - not re-listed, not counted twice - and
+/// the rebuild's put writes a fresh needle M.
+/// (B) A crash after M is synced and before its row is indexed (the batch's sync worked, the answers
+/// failed): the open's scan finds M past the index's end and indexes it - one live row for the shard,
+/// at M, and N counts dead. (The reverse order, M indexed before N's row is dropped, cannot happen: a
+/// put finds the live row of N and is answered from it, and the survey does not list the position
+/// missing.)
+#[tokio::test]
+async fn x_delta_node3_1_an_unlisting_survives_a_restart_and_a_crash_after_the_rebuilds_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = chunk(171);
+    let key = skey(c, 0);
+    let size = azlin_proto::needle::shard_needle_size(5_000);
+    let (path, offset) = {
+        let store = open(dir.path(), &[1], cfg());
+        put(&store, 1, c, 0, 5_000).await;
+        let row = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+        let (path, offset, _) = store.locate(1, &key).await.unwrap();
+        assert!(store
+            .unlist_at(1, &key, row.blake3, (row.volume, row.offset))
+            .await
+            .unwrap());
+        (path, offset)
+    };
+    // (A) the restart
+    {
+        let store = open(dir.path(), &[1], cfg());
+        assert!(
+            store.has(Some(1), &key).await.unwrap().is_none(),
+            "A: the open re-listed an unlisted needle"
+        );
+        let v = store.volumes(1).await.unwrap();
+        assert_eq!(
+            v.iter().map(|v| (v.live, v.dead)).collect::<Vec<_>>(),
+            vec![(0, size)],
+            "A: the needle is counted once, dead"
+        );
+        assert!(!void_at(&path, offset), "A: the needle is as it was");
+        // (B) the rebuild's put is synced, then the answers fail: M is on the disk, not in the index
+        store
+            .faults()
+            .arm_crash(CrashArm {
+                point: "after_fsync".into(),
+                after: 0,
+            })
+            .unwrap();
+        let bytes = payload(&c, 0, 5_000);
+        let r = store
+            .put(&put_req(1, c, 0, &bytes), Bytes::from(bytes))
+            .await;
+        assert!(r.is_err(), "no receipt for a batch that crashed: {r:?}");
+    }
+    let store = open(dir.path(), &[1], cfg());
+    assert!(
+        store.has(Some(1), &key).await.unwrap().is_some(),
+        "B: the synced needle was not indexed by the open's scan"
+    );
+    let (path2, offset2, _) = store.locate(1, &key).await.unwrap();
+    assert_ne!(
+        (path2, offset2),
+        (path, offset),
+        "B: the row points at the unlisted needle"
+    );
+    let v = store.volumes(1).await.unwrap();
+    assert_eq!(
+        v.iter().map(|v| (v.live, v.dead)).collect::<Vec<_>>(),
+        vec![(size, size)],
+        "B: one live needle, the old one dead: never counted twice"
+    );
+    let (_, got) = store.get(Some(1), &key, None).await.unwrap();
+    assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
+}
+
+/// X-DELTA-NODE3-1, the rule for an index rebuilt from the volumes after a shard was unlisted and
+/// written again: a rebuild decides each needle by the index alone and verifies the payloads of the two
+/// newest volumes, so (1) a needle N that reads again (the cable came back) is listed again - first in
+/// the volume, it is the live row, and the fresh needle M is a duplicate, counted dead: one live row,
+/// never two; (2) a needle N the disk still will not read (every look fails) is not indexed, M is. Either
+/// way the shard has exactly one row and it reads.
+#[tokio::test]
+async fn x_delta_node3_1_an_index_rebuilt_after_an_unlisting_lists_each_shard_once() {
+    for stuck in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+            .unwrap()
+        };
+        let c = chunk(172);
+        let k = skey(c, 0);
+        let size = azlin_proto::needle::shard_needle_size(5_000);
+        let (path, offset, from, to) = {
+            let store = open_ssd();
+            put(&store, 1, c, 0, 5_000).await;
+            let row = store.disk(1).unwrap().lookup(&k).await.unwrap().unwrap();
+            let (path, offset, len) = store.locate(1, &k).await.unwrap();
+            assert!(store
+                .unlist_at(1, &k, row.blake3, (row.volume, row.offset))
+                .await
+                .unwrap());
+            // the rebuild's put: a fresh needle after N
+            put(&store, 1, c, 0, 5_000).await;
+            let (from, to) = payload_span(offset, len);
+            (path, offset, from, to)
+        };
+        lose_ssd(ssd.path());
+        let planted = stuck.then(|| flaky::plant(&path, from, to, flaky::Hit::Eio, None));
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt, "stuck {stuck}");
+        drop(planted);
+        assert!(
+            store.has(Some(1), &k).await.unwrap().is_some(),
+            "stuck {stuck}: the shard has no row"
+        );
+        let (path2, offset2, _) = store.locate(1, &k).await.unwrap();
+        // N (listed again, first in the volume) or M (N is not indexed: the disk will not read it)
+        assert_eq!(
+            (path2 == path && offset2 == offset),
+            !stuck,
+            "stuck {stuck}: the row points at {offset2}, N is at {offset}"
+        );
+        let v = store.volumes(1).await.unwrap();
+        assert_eq!(
+            v.iter().map(|v| (v.live, v.dead)).collect::<Vec<_>>(),
+            vec![(size, size)],
+            "stuck {stuck}: one live needle and one dead, never two live"
+        );
+        let (_, got) = store.get(Some(1), &k, None).await.unwrap();
+        assert_eq!(&got[..], &payload(&c, 0, 5_000)[..], "stuck {stuck}");
     }
 }
 
