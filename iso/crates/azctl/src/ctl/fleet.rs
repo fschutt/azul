@@ -1306,7 +1306,10 @@ pub async fn boot_rescue(
 ///
 /// A run holds the node's lease (`node-provision:<name>`, shared with `node move`: the finish of a
 /// stopped provision is a move of the same node) from its first read to its end, so two operators
-/// never register, reset and format for one node at once (X-AR1-7); a plan holds none.
+/// never register, reset and format for one node at once (X-AR1-7); a plan holds none. The command
+/// line's run takes it by its admission and calls [`provision_held`]; this is the run of a caller
+/// that is no arm (`overflow up` provisions each node of its block): the lease of the row
+/// `node provision`, taken by [`command_spec::within`].
 pub async fn provision(
     cfg: &CtlConfig,
     env: &str,
@@ -1314,19 +1317,41 @@ pub async fn provision(
     api: &Api,
     o: ProvisionOpts,
 ) -> anyhow::Result<Action> {
-    let op =
-        Operation::begin_unless_plan(ctl, OpKind::NodeProvision, &node_name(&o), o.dry_run).await?;
+    let (node, plan) = (node_name(&o), o.dry_run);
+    command_spec::within(ctl, "node provision", &node, plan, |admitted| async move {
+        provision_held(cfg, env, ctl, api, o, admitted.op()).await
+    })
+    .await
+}
+
+/// [`provision`] under the lease of the run that calls it (`op`: none for a plan).
+pub async fn provision_held(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &Ctl,
+    api: &Api,
+    o: ProvisionOpts,
+    op: Option<&Operation>,
+) -> anyhow::Result<Action> {
     let mut p = Progress::new();
-    let r = provision_steps(cfg, env, ctl, api, o, &mut p, op.as_ref()).await;
-    operation::end(op).await;
+    let r = provision_steps(cfg, env, ctl, api, o, &mut p, op).await;
     p.check(r)
 }
 
 /// The name the node gets: `--name`, else the virtual server's name, else `n<server number>`.
 fn node_name(o: &ProvisionOpts) -> String {
-    o.name.clone().unwrap_or_else(|| match o.create {
-        Some(_) => o.server.clone(),
-        None => format!("n{}", o.server),
+    provision_node(o.name.as_deref(), o.create.is_some(), &o.server)
+}
+
+/// [`node_name`] from the three things that decide it: the one derivation, which the command's
+/// admission keys the node's lease on as the run does (`command_spec::lease_target`).
+pub(super) fn provision_node(name: Option<&str>, create: bool, server: &str) -> String {
+    name.map(str::to_string).unwrap_or_else(|| {
+        if create {
+            server.to_string()
+        } else {
+            format!("n{server}")
+        }
     })
 }
 

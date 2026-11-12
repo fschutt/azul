@@ -4675,7 +4675,8 @@ async fn run(
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let a = fleet::provision(
+                    // under the lease its row names, taken by the admission before this arm ran
+                    let a = fleet::provision_held(
                         &cfg,
                         &e,
                         &ctl,
@@ -4705,6 +4706,7 @@ async fn run(
                             yes,
                             replacing: None,
                         },
+                        admitted.op(),
                     )
                     .await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;

@@ -921,17 +921,17 @@ fn lease_target(
         return Ok(None);
     }
     let leaf = matches.map(leaf_of);
+    let opt = |id: &str| leaf.and_then(|l| l.try_get_one::<String>(id).ok().flatten().cloned());
     let arg = |id: &str| -> anyhow::Result<String> {
-        leaf.and_then(|l| l.try_get_one::<String>(id).ok().flatten().cloned())
-            .ok_or_else(|| {
-                out::err(
-                    out::FAILED,
-                    format!(
-                        "the lease of `{}` is keyed by the argument `{id}`, which this run does not have (ctl/command_spec.rs): it does not run",
-                        spec.path
-                    ),
-                )
-            })
+        opt(id).ok_or_else(|| {
+            out::err(
+                out::FAILED,
+                format!(
+                    "the lease of `{}` is keyed by the argument `{id}`, which this run does not have (ctl/command_spec.rs): it does not run",
+                    spec.path
+                ),
+            )
+        })
     };
     Ok(match spec.path {
         // a bucket's move, its `--finish` and its sweep share the lease of the bucket: a sweep beside a
@@ -941,6 +941,13 @@ fn lease_target(
         // one re-keying of a block at a time: two at once would each make a key, and the second's
         // transaction would be refused after the first's keychain write made its key the block's
         "block rekey" => Some(arg("block")?),
+        // the node's name as the run derives it (`--name`, else the virtual server's, else
+        // `n<server>`): one lease for `node provision` and `node move` of the same node
+        "node provision" => Some(super::fleet::provision_node(
+            opt("name").as_deref(),
+            opt("create").is_some(),
+            &arg("server")?,
+        )),
         // the other leased rows follow, one commit each: until a row's arm is moved here its arm
         // takes the lease itself
         _ => None,

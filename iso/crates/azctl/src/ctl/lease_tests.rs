@@ -313,6 +313,11 @@ pub(super) struct Leased {
 
 pub(super) const LEASED: &[Leased] = &[
     Leased {
+        row: "node provision",
+        argv: &["node", "provision", "7", "--block", "b1", "--slot", "0"],
+        lease: "node-provision:n7",
+    },
+    Leased {
         row: "block rekey",
         argv: &["block", "rekey", "b1"],
         lease: "block-rekey:b1",
@@ -511,6 +516,84 @@ fn c5b_a_block_rekey_works_under_its_lease_and_a_second_run_is_refused() {
             .glimpses
             .iter()
             .any(|g| g.leases.iter().any(|l| l == "block-rekey:b1")),
+        "a plan held the lease: {}",
+        plan.said()
+    );
+}
+
+// ---- node provision ------------------------------------------------------------------------------
+
+/// `node provision 7 --block b1 --slot 0` through `crate::run`: the lease `node-provision:n7` (the
+/// node's name as the run derives it: `--name`, else the virtual server's, else `n<server>`) stands
+/// while the command works - the arm read the block's row under it - it is given back when the run
+/// FAILED (no provider is configured here), and a second run while another holds it is refused
+/// naming the holder and the end, before the arm read the block. The hand `begin_unless_plan` of
+/// `fleet::provision` is gone from the arm's path: the arm calls `provision_held` with the
+/// admission's run (`overflow up` still provisions each node of its block through `provision`, which
+/// takes the same row's lease by `within`). Red on the old code: with no lease taken by the admission
+/// the first assertion on the lease fails (the arm read the block with no lease standing).
+#[test]
+fn c5b_a_node_provision_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    let argv = ["node", "provision", "7", "--block", "b1", "--slot", "0"];
+    let ran = w.run(&argv);
+    assert_eq!(ran.code, 1, "{}", ran.said());
+    assert!(
+        ran.did_work("from blocks"),
+        "the arm never read the block: {}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("node-provision:n7"),
+        "the arm read the database without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the failed run kept its lease: {}",
+        ran.said()
+    );
+    w.assert_refused(&argv, "node-provision:n7", &["from blocks"]);
+    w.release("node-provision:n7");
+    // the node's name is the one the run derives: `--name` decides it, and a virtual server's own
+    // name is the node's when `--create` is given
+    let named = w.admission(&[
+        "node",
+        "provision",
+        "7",
+        "--block",
+        "b1",
+        "--slot",
+        "0",
+        "--name",
+        "edge-a",
+    ]);
+    assert!(named.result.is_ok());
+    assert_eq!(w.leases(), ["node-provision:edge-a"]);
+    w.end(named);
+    let created = w.admission(&[
+        "node",
+        "provision",
+        "vm-1",
+        "--block",
+        "b1",
+        "--slot",
+        "0",
+        "--create",
+        "cx22",
+    ]);
+    assert!(created.result.is_ok());
+    assert_eq!(w.leases(), ["node-provision:vm-1"]);
+    w.end(created);
+    // its plan holds none
+    let mut plan_argv = argv.to_vec();
+    plan_argv.push("--dry-run");
+    let plan = w.run(&plan_argv);
+    assert!(
+        !plan
+            .glimpses
+            .iter()
+            .any(|g| g.leases.iter().any(|l| l == "node-provision:n7")),
         "a plan held the lease: {}",
         plan.said()
     );
