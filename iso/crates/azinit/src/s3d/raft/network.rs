@@ -59,10 +59,25 @@ pub struct Network {
     client: Arc<Client>,
     /// The snapshot sends' places and budget, shared with every other peer's connection.
     sends: Arc<SnapshotSends>,
-    /// The place of the snapshot being sent to this peer: taken with its first chunk, given back with
-    /// its last or when a chunk fails, and with the connection if openraft drops it.
+    /// The place of the snapshot being sent to this peer: taken with its first chunk and kept while the
+    /// send goes on - a chunk that fails is tried again by openraft at the same offset inside the same
+    /// send - and given back with its last chunk, with the last of the tries a chunk gets, when the
+    /// send starts over, and with the connection if openraft drops it.
     place: Option<tokio::sync::OwnedSemaphorePermit>,
+    /// The chunks of the send in a row that failed: when openraft stops trying the send is over and
+    /// its place goes back ([`SNAPSHOT_CHUNK_TRIES`]).
+    failed: u32,
 }
+
+/// How many chunk calls in a row may fail before openraft gives the whole send up: its
+/// `SNAPSHOT_CHUNK_MAX_RETRIES` (openraft 0.9.25, `network/snapshot_transport.rs`: `Chunked::send_snapshot`
+/// counts `consecutive_failures` of a chunk, retries the SAME offset after a short backoff, resets the count
+/// with every chunk that is answered, and returns the error at the fifth). The send is over then and its
+/// place must go back at once; the replication layer starts a new one later, from the first chunk. The
+/// crate pins openraft's version (`=0.9.25`): a new version is checked against this number. Were it
+/// wrong - the place given back too early - the chunks that follow take a place of their own and wait
+/// their turn ([`Network::install_snapshot`]), so the cap never leaks, it only costs a wait (X-DELTA-NODE5-8).
+pub const SNAPSHOT_CHUNK_TRIES: u32 = 5;
 
 impl RaftNetworkFactory<TypeConfig> for Factory {
     type Network = Network;
@@ -73,6 +88,7 @@ impl RaftNetworkFactory<TypeConfig> for Factory {
             client: self.client.clone(),
             sends: self.sends.clone(),
             place: None,
+            failed: 0,
         }
     }
 }
@@ -112,7 +128,13 @@ impl RaftNetwork<TypeConfig> for Network {
             // a new send, or one that starts over: the place an earlier attempt held goes first, so a
             // send that was cut off never waits for itself, and then it waits for its turn
             self.place = None;
+            self.failed = 0;
             // policy: the places are never closed; were they, the send goes without one - uncapped, as it was
+            self.place = self.sends.places.clone().acquire_owned().await.ok();
+        } else if self.place.is_none() {
+            // a chunk in the middle of a send that holds no place (its place went back before openraft
+            // was done with it): it waits for its turn like a send that starts, instead of going on
+            // beside the send that has the place now (X-DELTA-NODE5-8)
             self.place = self.sends.places.clone().acquire_owned().await.ok();
         }
         // a chunk pays the link's background budget before it goes
@@ -126,8 +148,24 @@ impl RaftNetwork<TypeConfig> for Network {
             .post(self.target, "/raft/snapshot", &rpc, option.hard_ttl())
             .await
             .map_err(map_err);
-        if last || sent.is_err() {
-            self.place = None;
+        match &sent {
+            // the send is whole, or openraft has given its last try to a chunk and returns the error: the
+            // place goes back. A chunk that fails with tries left is tried again by openraft at the same
+            // offset, inside this send, and the place stays with it - handing it back would let the next
+            // follower start its snapshot beside the retry, the two sends at once the cap is there to
+            // stop, in exactly the case of a busy follower or a lossy link
+            Ok(_) => {
+                self.failed = 0;
+                if last {
+                    self.place = None;
+                }
+            }
+            Err(_) => {
+                self.failed = self.failed.saturating_add(1);
+                if self.failed >= SNAPSHOT_CHUNK_TRIES {
+                    self.place = None;
+                }
+            }
         }
         sent
     }
@@ -269,14 +307,130 @@ mod tests {
         RPCOption::new(Duration::from_secs(20))
     }
 
-    /// One snapshot of three chunks to `net`: the chunks in order, the last one `done`; the first error.
-    async fn send(net: &mut Network) -> Result<(), String> {
-        for (offset, done) in [(0, false), (3, false), (6, true)] {
-            net.install_snapshot(chunk(offset, done), option())
-                .await
-                .map_err(|e| e.to_string())?;
+    /// One snapshot of `chunks` chunks of three bytes to `net`, sent the way openraft's chunk loop sends
+    /// one (`Chunked::send_snapshot`, openraft 0.9.25 `network/snapshot_transport.rs`): the chunks in
+    /// order, the last one `done`; a chunk whose call fails is tried again at the SAME offset after a
+    /// short backoff, inside the same send, and the error of the [`SNAPSHOT_CHUNK_TRIES`]th failure in a
+    /// row ends the send. The replication layer then starts a new send from the first chunk - which is what
+    /// the tests below used to do at the first failed chunk, the loop openraft does not run.
+    async fn send_chunks(net: &mut Network, chunks: u64) -> Result<(), String> {
+        let (mut offset, mut failures) = (0u64, 0u32);
+        loop {
+            let done = offset / 3 + 1 == chunks;
+            match net.install_snapshot(chunk(offset, done), option()).await {
+                Ok(_) => {
+                    failures = 0;
+                    if done {
+                        return Ok(());
+                    }
+                    offset += 3;
+                }
+                Err(e) => {
+                    failures += 1;
+                    if failures >= SNAPSHOT_CHUNK_TRIES {
+                        return Err(e.to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
         }
-        Ok(())
+    }
+
+    /// One snapshot of three chunks to `net`.
+    async fn send(net: &mut Network) -> Result<(), String> {
+        send_chunks(net, 3).await
+    }
+
+    /// What a follower that logs every chunk that comes saw: (its node, the chunk's offset), in order.
+    type Arrivals = Arc<std::sync::Mutex<Vec<(u64, u64)>>>;
+
+    /// A follower of node `node` that logs each chunk and answers 500 to the first `failing` arrivals of
+    /// the chunk at offset `at`.
+    struct Recorder {
+        node: u64,
+        log: Arrivals,
+        at: u64,
+        failing: std::sync::atomic::AtomicU32,
+    }
+
+    impl RpcHandler for Recorder {
+        fn handle(
+            &self,
+            _peer: Peer,
+            _method: String,
+            path: String,
+            _headers: http::HeaderMap,
+            body: Bytes,
+        ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
+            Box::pin(async move {
+                let Ok(req) = azlin_proto::rpc::decode::<
+                    openraft::raft::InstallSnapshotRequest<TypeConfig>,
+                >(&body) else {
+                    return (StatusCode::BAD_REQUEST, Bytes::new());
+                };
+                if path != "/raft/snapshot" {
+                    return (StatusCode::NOT_FOUND, Bytes::new());
+                }
+                self.log
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push((self.node, req.offset));
+                tokio::time::sleep(HOLD).await;
+                let fails = req.offset == self.at
+                    && self
+                        .failing
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                        .is_ok();
+                if fails {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, Bytes::new());
+                }
+                let answer = InstallSnapshotResponse { vote: req.vote };
+                (
+                    StatusCode::OK,
+                    Bytes::from(azlin_proto::rpc::encode(&answer)),
+                )
+            })
+        }
+    }
+
+    /// Serves a [`Recorder`] and answers its address.
+    async fn recorder(node: u64, log: &Arrivals, at: u64, failing: u32) -> String {
+        let listener = crate::s3d::cluster::bind("127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        tokio::spawn(serve(
+            listener,
+            None,
+            Arc::new(Recorder {
+                node,
+                log: log.clone(),
+                at,
+                failing: std::sync::atomic::AtomicU32::new(failing),
+            }),
+        ));
+        addr
+    }
+
+    /// Where in `log` the first and the last chunk of `node` came, and how many did.
+    fn span(log: &Arrivals, node: u64) -> (usize, usize, usize) {
+        let all = log.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let at: Vec<usize> = all
+            .iter()
+            .enumerate()
+            .filter(|(_, (n, _))| *n == node)
+            .map(|(i, _)| i)
+            .collect();
+        (
+            at.first().copied().unwrap_or(usize::MAX),
+            at.last().copied().unwrap_or(0),
+            at.len(),
+        )
+    }
+
+    /// The places of the snapshot sends that are free.
+    fn client_places(f: &Factory) -> usize {
+        f.sends.places.available_permits()
     }
 
     fn peers() -> (Arc<Client>, Factory) {
@@ -323,34 +477,87 @@ mod tests {
         assert_eq!(seen.open.load(Ordering::SeqCst), 0);
     }
 
-    /// X-EDGE-B-1: a send that fails gives its place back at once, and one that starts over from its first
-    /// chunk never waits for the place it held itself: follower A's second chunk fails, follower B (who
-    /// waited for A's place) is sent whole meanwhile, and A's send, started over, goes through - no
-    /// deadlock, still one send at a time. RED by the place kept on a failure: B waits for ever (the
-    /// test's timeout fires).
+    /// X-EDGE-B-1, X-DELTA-NODE5-8: a chunk that fails is tried again by openraft at the SAME offset inside
+    /// the same send (up to five failures in a row), and the send keeps its place meanwhile. The place
+    /// went back at the first failed chunk, so the follower that waited for it began its snapshot while
+    /// the first one's retry was still to come: two sends at once, the very thing the cap is for, in the
+    /// stressed case of a busy follower or a lossy link. Here follower A's FOURTH chunk fails once - a
+    /// reset, a 500 of the follower's slow handler - and is tried again, through the chunk loop of
+    /// openraft ([`send_chunks`]); follower B, who waits for the place, gets none of its chunks to the wire
+    /// before A's last chunk has been answered, and every chunk of both arrives. RED by the place given back
+    /// at the failure: B's first chunk arrives before A's retry.
     #[tokio::test]
-    async fn x_edge_b_1_a_send_that_fails_gives_its_place_back_and_a_restart_does_not_wait_for_itself(
+    async fn x_delta_node5_8_a_chunk_that_fails_is_tried_again_inside_its_send_and_the_next_follower_waits(
     ) {
-        let seen = Arc::new(Seen::default());
+        let log: Arrivals = Arc::default();
         let (client, mut factory) = peers();
-        for (node, fail) in [(2u64, true), (3, false)] {
-            let addr = follower(&seen, fail).await;
-            client.addr_override.write().unwrap().insert(node, addr);
-        }
+        // five chunks (offsets 0, 3, 6, 9, 12): the fourth, at 9, fails once for follower 2
+        let a_addr = recorder(2, &log, 9, 1).await;
+        let b_addr = recorder(3, &log, 9, 0).await;
+        client.addr_override.write().unwrap().insert(2, a_addr);
+        client.addr_override.write().unwrap().insert(3, b_addr);
+        let mut a = factory.new_client(2, &BasicNode::default()).await;
+        let mut b = factory.new_client(3, &BasicNode::default()).await;
+        let (ra, rb) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(send_chunks(&mut a, 5), send_chunks(&mut b, 5))
+        })
+        .await
+        .expect("a send waited for a place nobody gave back");
+        ra.unwrap();
+        rb.unwrap();
+        let (a_first, a_last, a_chunks) = span(&log, 2);
+        let (b_first, _, b_chunks) = span(&log, 3);
+        assert_eq!(
+            (a_chunks, b_chunks),
+            (6, 5),
+            "A's five chunks and the retry of the fourth, B's five"
+        );
+        assert!(
+            a_first < b_first,
+            "the follower that waited for the place went first"
+        );
+        assert!(
+            b_first > a_last,
+            "follower B's snapshot began (its chunk {b_first}) before A's send was whole (its last chunk {a_last}): two sends at once"
+        );
+        assert_eq!(
+            client_places(&factory),
+            SNAPSHOT_SENDS,
+            "every place is back"
+        );
+    }
+
+    /// X-EDGE-B-1, X-DELTA-NODE5-8: a send whose chunk fails every time gives its place back when openraft
+    /// gives the send up - the fifth failure in a row - and not before: follower B waits through all five
+    /// tries of A's chunk (none of its chunks comes first), is sent whole meanwhile A has given up, and A's
+    /// send, started over from its first chunk by the replication layer, goes through. No deadlock: it is
+    /// still one send at a time. RED by the place given back at the first failure: B's snapshot begins
+    /// while A is still on its tries; by the place kept for ever: B waits for ever (the test's timeout
+    /// fires).
+    #[tokio::test]
+    async fn x_delta_node5_8_a_send_that_fails_every_try_gives_its_place_back_when_openraft_gives_up_and_a_restart_does_not_wait_for_itself(
+    ) {
+        let log: Arrivals = Arc::default();
+        let (client, mut factory) = peers();
+        // follower 2 fails the chunk at 3 on its first five arrivals: one send's five tries
+        let a_addr = recorder(2, &log, 3, SNAPSHOT_CHUNK_TRIES).await;
+        let b_addr = recorder(3, &log, 3, 0).await;
+        client.addr_override.write().unwrap().insert(2, a_addr);
+        client.addr_override.write().unwrap().insert(3, b_addr);
         let mut a = factory.new_client(2, &BasicNode::default()).await;
         let mut b = factory.new_client(3, &BasicNode::default()).await;
         let (b_done, b_is_done) = tokio::sync::oneshot::channel::<()>();
         let both = async {
             let first = async {
-                let failed = send(&mut a).await;
-                assert!(failed.is_err(), "the planted failure did not happen");
-                // openraft backs off, and starts the snapshot over from the first chunk when the other
-                // follower has been sent: its place was given back at the failure, or B never gets it
+                let failed = send_chunks(&mut a, 3).await;
+                assert!(failed.is_err(), "the planted failures did not end the send");
+                // the replication layer starts the snapshot over from the first chunk, after B has been sent:
+                // the place was given back with the fifth failure, or B never gets it
                 b_is_done.await.unwrap();
-                send(&mut a).await
+                send_chunks(&mut a, 3).await
             };
             let second = async {
-                let sent = send(&mut b).await;
+                let sent = send_chunks(&mut b, 3).await;
                 b_done.send(()).unwrap();
                 sent
             };
@@ -361,12 +568,31 @@ mod tests {
             .expect("a send waited for a place nobody gave back");
         ra.unwrap();
         rb.unwrap();
-        assert_eq!(
-            seen.most.load(Ordering::SeqCst),
-            1,
-            "two sends were open at once"
+        let all = log.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        // A's first send: chunk 0, then the chunk at 3 five times; only then does B's first chunk come
+        let fifth_try = all
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| **c == (2, 3))
+            .nth(usize::try_from(SNAPSHOT_CHUNK_TRIES).unwrap() - 1)
+            .map(|(i, _)| i)
+            .expect("A's chunk was not tried five times");
+        let (b_first, _, b_chunks) = span(&log, 3);
+        assert!(
+            b_first > fifth_try,
+            "follower B's snapshot began (its chunk {b_first}) before openraft gave A's send up (its fifth try {fifth_try}): two sends at once"
         );
-        assert_eq!(seen.open.load(Ordering::SeqCst), 0);
+        assert_eq!(b_chunks, 3, "B's snapshot went whole");
+        assert_eq!(
+            all.iter().filter(|c| c.0 == 2 && c.1 == 12).count(),
+            0,
+            "no chunk beyond the three"
+        );
+        assert_eq!(
+            client_places(&factory),
+            SNAPSHOT_SENDS,
+            "every place is back"
+        );
     }
 
     /// X-EDGE-B-1: a send whose chunk call is cut off by a timeout (openraft drops the future of a call
