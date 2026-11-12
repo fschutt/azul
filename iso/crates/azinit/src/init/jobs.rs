@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::format::{Formats, Running};
 use super::sys::{Power, Refusal};
 use super::worker::{DiskWorker, Poll, Ticket};
-use crate::contract::exit::{Pending, RollbackWhy};
+use crate::contract::exit::{Bookkeeping, RollbackWhy};
 use crate::initwarn;
 
 /// What a job tells the main loop.
@@ -35,8 +35,9 @@ pub enum Reply {
     /// A pass of the disk reconcilers was made.
     Reconciled,
     /// The upgrade's bookkeeping after the boot was done: the pending release this boot runs, if
-    /// one is (the main loop watches its deadline).
-    AfterBoot(Option<Pending>),
+    /// one is (the main loop watches its deadline), nothing pending, or not known because the ESP did
+    /// not read (asked again; the node counts as pending meanwhile, X-DELTA-NODE3-5).
+    AfterBoot(Bookkeeping),
 }
 
 /// How long a job may run before the loop says so, and how often it says so again while the job

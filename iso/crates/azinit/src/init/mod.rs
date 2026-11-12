@@ -999,7 +999,12 @@ pub fn main(args: &[String]) {
                     }
                     Some(Reply::Rollback(Some(p))) => break 'main p,
                     // the release this boot runs is pending its promotion: its deadline is watched
-                    Some(Reply::AfterBoot(p)) => upgrade.bookkeeping_done(p),
+                    Some(Reply::AfterBoot(found)) => {
+                        upgrade.bookkeeping_done(found, std::time::Instant::now());
+                        // a `pending` file that did not read counts as pending for the word s3d
+                        // tells its Raft group, until a look reads it (X-DELTA-NODE3-5)
+                        status::set_pending_unknown(upgrade.unknown());
+                    }
                     // the first pass of the disk reconcilers is the boot's look at the disks
                     Some(Reply::Reconciled) if !disks_ready => {
                         disks_ready = true;
@@ -1083,7 +1088,7 @@ pub fn main(args: &[String]) {
                 if jobs.idle() {
                     if let Some(version) = upgrade::pending_handoff() {
                         jobs.handoff(version, release_keys.clone());
-                    } else if upgrade.bookkeeping_due() {
+                    } else if upgrade.bookkeeping_due(std::time::Instant::now()) {
                         // the upgrade's bookkeeping (the soak, a rollback seen), from the first
                         // pass: a release that never gets s3d started still has its deadline
                         upgrade.bookkeeping_asked(jobs.after_boot());

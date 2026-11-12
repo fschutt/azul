@@ -247,6 +247,25 @@ pub struct Pending {
     pub soak: Secs,
 }
 
+/// What the upgrade's bookkeeping ([`crate::init`]'s `after_boot`) found of the ESP's `pending` file
+/// (X-DELTA-NODE3-5). Three answers, because the third is not the second: an unreadable file is not
+/// "nothing is pending" - the answer was `None` once for the whole boot, so a release that was
+/// pending ran with no deadline, no promotion thread and, since X-DELTA-NODE2-4, no pending word to
+/// its Raft group, and the next power cut booted the old release over a log it cannot decode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Bookkeeping {
+    /// This boot's release is pending its promotion: its deadline is watched.
+    Found(Pending),
+    /// Nothing is pending: no promotion is recorded, the other slot came up (its record was cleared),
+    /// or there is no ESP to record one on.
+    Nothing,
+    /// The ESP, or its `pending` file, did not read: whether this boot's release is pending is NOT
+    /// known. It is asked again ([`BOOKKEEPING_RECHECK`]), and until it is known the node counts as
+    /// pending for the word it tells its group ([`Upgrade::unknown`]): the safe side, which keeps
+    /// entries of a newer format out of its log.
+    Unknown,
+}
+
 /// Why a release is rolled back: what set the decision off, the first input of the one table
 /// `init::upgrade::rollback_decision` decides from (ARCH29 C8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -349,6 +368,12 @@ pub fn rollback_reason(
 /// used to be final for the life of the boot.
 pub const ROLLBACK_RECHECK: Duration = Duration::from_secs(600);
 
+/// How long after the bookkeeping answered [`Bookkeeping::Unknown`] the loop asks again. Not at every
+/// pass: a pass is a few tenths of a second to five seconds, the bookkeeping comes before every other
+/// disk job in the loop (the rollback, s3d's requests for mounts and formats, the reconcilers), and an
+/// ESP that never reads would hold the one disk worker for itself for good (X-DELTA-NODE3-5).
+pub const BOOKKEEPING_RECHECK: Duration = Duration::from_secs(30);
+
 /// What the main loop keeps of the upgrade between its passes: the bookkeeping of the release this
 /// boot runs, its watch while it is pending its promotion, and when the rollback was last asked for.
 /// The loop's decisions about them are these methods, so the order they happen in is tested
@@ -362,6 +387,11 @@ pub struct Upgrade {
     bookkeeping_due: bool,
     /// The release this boot runs while it is pending its promotion (the bookkeeping found it).
     watch: Option<PendingWatch>,
+    /// The last bookkeeping could not tell whether a release is pending ([`Bookkeeping::Unknown`]):
+    /// the node counts as pending until it can, and the bookkeeping is asked again.
+    unknown: bool,
+    /// Not before: when the bookkeeping is asked again after an unknown answer.
+    bookkeeping_not_before: Option<Instant>,
     /// When the rollback job was last handed to the worker; none: never.
     rollback_asked_at: Option<Instant>,
 }
@@ -378,13 +408,16 @@ impl Upgrade {
         Upgrade {
             bookkeeping_due: true,
             watch: None,
+            unknown: false,
+            bookkeeping_not_before: None,
             rollback_asked_at: None,
         }
     }
 
-    /// Whether the bookkeeping job is still to be handed to the worker.
-    pub fn bookkeeping_due(&self) -> bool {
-        self.bookkeeping_due
+    /// Whether the bookkeeping job is to be handed to the worker at `at`: it was never taken, or its last
+    /// answer was [`Bookkeeping::Unknown`] and [`BOOKKEEPING_RECHECK`] has passed.
+    pub fn bookkeeping_due(&self, at: Instant) -> bool {
+        self.bookkeeping_due && self.bookkeeping_not_before.is_none_or(|t| at >= t)
     }
 
     /// The bookkeeping job was offered to the worker: whether it took it (a busy worker leaves it
@@ -395,12 +428,28 @@ impl Upgrade {
         }
     }
 
-    /// The bookkeeping's answer: the pending release this boot runs, whose deadline is watched from
-    /// now; none when nothing is pending.
-    pub fn bookkeeping_done(&mut self, pending: Option<Pending>) {
-        if let Some(p) = pending {
-            self.watch = Some(PendingWatch::new(&p));
+    /// The bookkeeping's answer at `at`: the pending release this boot runs, whose deadline is watched
+    /// from now; nothing pending; or not known, which leaves the bookkeeping due again after
+    /// [`BOOKKEEPING_RECHECK`] and makes the node count as pending until it is.
+    pub fn bookkeeping_done(&mut self, found: Bookkeeping, at: Instant) {
+        match found {
+            Bookkeeping::Found(p) => {
+                self.watch = Some(PendingWatch::new(&p));
+                self.unknown = false;
+            }
+            Bookkeeping::Nothing => self.unknown = false,
+            Bookkeeping::Unknown => {
+                self.unknown = true;
+                self.bookkeeping_due = true;
+                self.bookkeeping_not_before = Some(at + BOOKKEEPING_RECHECK);
+            }
         }
+    }
+
+    /// Whether the last bookkeeping could not tell if this boot's release is pending: the node tells
+    /// its group it is pending meanwhile (the status word init writes for s3d: `init::status`).
+    pub fn unknown(&self) -> bool {
+        self.unknown
     }
 
     /// Why the release is rolled back now, if it is and the loop may ask for it ([`rollback_reason`]
@@ -461,15 +510,15 @@ mod tests {
         let at = Instant::now();
         // the first pass: s3d is not started and cannot be (node = None); the worker is idle
         assert!(
-            up.bookkeeping_due(),
+            up.bookkeeping_due(at),
             "the bookkeeping waits for s3d to start: no pending release is ever read"
         );
         // a busy worker refuses it: still due at the next pass
         up.bookkeeping_asked(false);
-        assert!(up.bookkeeping_due());
+        assert!(up.bookkeeping_due(at));
         up.bookkeeping_asked(true);
-        assert!(!up.bookkeeping_due(), "asked once");
-        up.bookkeeping_done(Some(pending_v3()));
+        assert!(!up.bookkeeping_due(at), "asked once");
+        up.bookkeeping_done(Bookkeeping::Found(pending_v3()), at);
         // ten minutes in: nothing to roll back yet; no s3d means no window of failed starts
         let min = |m: u64| Secs::new(m * 60);
         assert_eq!(up.rollback_due(None, min(10), min(10), None, at), None);
@@ -481,8 +530,71 @@ mod tests {
         // nothing pending (the other slot came up, or no ESP): nothing to watch, no deadline
         let mut none = Upgrade::new();
         none.bookkeeping_asked(true);
-        none.bookkeeping_done(None);
+        none.bookkeeping_done(Bookkeeping::Nothing, at);
         assert_eq!(none.rollback_due(None, min(90), min(90), None, at), None);
+    }
+
+    /// X-DELTA-NODE3-5: `after_boot` answered "nothing pending" when the ESP's `pending` file did not
+    /// read (a FAT volume that fails one read at init's first pass) and the loop took the answer for the
+    /// whole boot: the pending release ran with no deadline (no watch), no promotion thread (it was never
+    /// promoted, the cold-boot default stayed the old release) and, since X-DELTA-NODE2-4, no pending
+    /// word, so the node told its group it speaks protocol 7 and logged entries the old release cannot
+    /// decode - and the next power cut booted that release over such a log. Now the answer has a third
+    /// word: `Unknown` leaves the bookkeeping due (asked again after [`BOOKKEEPING_RECHECK`], not at every
+    /// pass: it comes before every other disk job in the loop, and an ESP that never reads would hold the
+    /// worker for itself), and the node counts as pending for the word it tells its group until it knows.
+    /// The second look reads the file: the release is pending, its deadline is watched from then on.
+    /// RED by the fix reverted (an unreadable file answered `Nothing`): the node does not count as pending.
+    #[test]
+    fn x_delta_node3_5_an_unreadable_pending_file_is_asked_again_and_counts_as_pending() {
+        let t0 = Instant::now();
+        let min = |m: u64| Secs::new(m * 60);
+        let mut up = Upgrade::new();
+        assert!(up.bookkeeping_due(t0), "due at the first pass");
+        up.bookkeeping_asked(true);
+        up.bookkeeping_done(Bookkeeping::Unknown, t0);
+        assert!(
+            up.unknown(),
+            "an unreadable file was taken for nothing pending: the node tells its group protocol 7"
+        );
+        // not asked at every pass: the jobs behind it in the loop get the worker meanwhile
+        assert!(!up.bookkeeping_due(t0), "asked again at once");
+        assert!(!up.bookkeeping_due(t0 + BOOKKEEPING_RECHECK - Duration::from_secs(1)));
+        // asked again once the recheck has passed; a busy worker refuses and it is offered at the next pass
+        let later = t0 + BOOKKEEPING_RECHECK;
+        assert!(up.bookkeeping_due(later), "never asked again");
+        up.bookkeeping_asked(false);
+        assert!(up.bookkeeping_due(later + Duration::from_secs(1)));
+        // no deadline is armed while nothing is known: there is no release to watch
+        assert_eq!(up.rollback_due(None, min(90), min(90), None, later), None);
+        // taken, and the ESP reads again: the release is pending, the node is no longer "unknown"
+        // (init's mark of the pending release now tells the word), and its deadline is watched
+        up.bookkeeping_asked(true);
+        up.bookkeeping_done(Bookkeeping::Found(pending_v3()), later);
+        assert!(!up.unknown());
+        assert!(!up.bookkeeping_due(later + BOOKKEEPING_RECHECK), "answered");
+        assert!(matches!(
+            up.rollback_due(None, min(51), min(51), None, later),
+            Some(RollbackWhy::NeverHealthy { .. })
+        ));
+        // unknown at the first look and nothing pending at the second: counted pending until then only
+        let mut other = Upgrade::new();
+        other.bookkeeping_asked(true);
+        other.bookkeeping_done(Bookkeeping::Unknown, t0);
+        assert!(other.unknown());
+        other.bookkeeping_asked(true);
+        other.bookkeeping_done(Bookkeeping::Nothing, later);
+        assert!(!other.unknown());
+        assert!(!other.bookkeeping_due(later + BOOKKEEPING_RECHECK * 10));
+        // unknown at every look: asked every recheck, for as long as it takes - never given up
+        let mut never = Upgrade::new();
+        for i in 0..5u32 {
+            let at = t0 + BOOKKEEPING_RECHECK * i;
+            assert!(never.bookkeeping_due(at), "look {i}");
+            never.bookkeeping_asked(true);
+            never.bookkeeping_done(Bookkeeping::Unknown, at);
+            assert!(never.unknown(), "look {i}");
+        }
     }
 
     /// X-DELTA-NODE2-2, the loop's half: `rolled_back = jobs.rollback(reason)` was true as soon as
@@ -495,10 +607,10 @@ mod tests {
     #[test]
     fn x_delta_node2_2_a_rollback_that_stayed_is_asked_again_after_the_recheck() {
         let min = |m: u64| Secs::new(m * 60);
+        let t0 = Instant::now();
         let mut up = Upgrade::new();
         up.bookkeeping_asked(true);
-        up.bookkeeping_done(Some(pending_v3()));
-        let t0 = Instant::now();
+        up.bookkeeping_done(Bookkeeping::Found(pending_v3()), t0);
         assert!(
             up.rollback_due(None, min(51), min(51), None, t0).is_some(),
             "due at the deadline"

@@ -20,7 +20,7 @@ use azlin_proto::outcome::Read;
 use azlin_proto::release::HandoverFloor;
 use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 
-use crate::contract::exit::{Pending, RollbackWhy, DEFAULT_SOAK};
+use crate::contract::exit::{Bookkeeping, Pending, RollbackWhy, DEFAULT_SOAK};
 use crate::contract::files::next;
 use crate::s3d::upgrade::{cmdline_value, DOWNGRADE_FILE, KERNEL_MAX, NEXT_DIR};
 use crate::util::safe_fs;
@@ -998,18 +998,34 @@ fn remove_esp_leftovers(esp: &Path, also: &[PathBuf], rw: &EspRw) -> Vec<PathBuf
 /// did not make it: init reports the rollback and clears the pending promotion. Both show in the
 /// boot status (`upgrade`).
 ///
-/// Returns the pending release this boot runs (version and soak), for the main loop's deadline
-/// ([`crate::contract::exit::PendingWatch`]: a pending release that never serves for its soak is
-/// rolled back, X-DELTA-NODE-INIT-5); none when nothing is pending or the other slot came up.
-pub fn after_boot() -> Option<Pending> {
-    let esp = esp()?;
-    remove_esp_leftovers(&esp, &[Path::new(ESP_MOUNT).join("boot/limine")], &ESP);
-    let pending = match std::fs::read_to_string(esp.join("pending")) {
-        Ok(p) => p,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+/// Returns what it found ([`Bookkeeping`]): the pending release this boot runs (version and soak), for
+/// the main loop's deadline ([`crate::contract::exit::PendingWatch`]: a pending release that never
+/// serves for its soak is rolled back, X-DELTA-NODE-INIT-5); nothing pending (no ESP, no `pending`
+/// file, or the other slot came up); or NOT KNOWN when the ESP or its `pending` file does not read:
+/// an unreadable file is not "nothing pending" (X-DELTA-NODE3-5), the loop asks again and the node
+/// counts as pending meanwhile.
+pub fn after_boot() -> Bookkeeping {
+    let esp = Path::new(ESP_MOUNT).join("azlin");
+    match std::fs::metadata(&esp) {
+        Ok(m) if m.is_dir() => {}
+        // no ESP to record a promotion on: nothing is pending
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Bookkeeping::Nothing,
+        Ok(_) => {
+            initwarn!("upgrade: {} is no directory", esp.display());
+            return Bookkeeping::Unknown;
+        }
         Err(e) => {
-            initwarn!("upgrade: {}/pending: {e}", esp.display());
-            return None;
+            initwarn!("upgrade: {}: {e}", esp.display());
+            return Bookkeeping::Unknown;
+        }
+    }
+    remove_esp_leftovers(&esp, &[Path::new(ESP_MOUNT).join("boot/limine")], &ESP);
+    let pending = match read_pending_file(&esp) {
+        PendingFile::Text(p) => p,
+        PendingFile::Absent => return Bookkeeping::Nothing,
+        PendingFile::Unreadable(e) => {
+            initwarn!("upgrade: {}/pending: {e}; whether a release is pending is not known, and the node counts as pending until it is", esp.display());
+            return Bookkeeping::Unknown;
         }
     };
     let mut lines = pending.lines();
@@ -1029,7 +1045,7 @@ pub fn after_boot() -> Option<Pending> {
         if let Err(e) = removed {
             initwarn!("upgrade: clearing the pending promotion: {e}");
         }
-        return None;
+        return Bookkeeping::Nothing;
     }
     let soak = cmdline_value("azlin.soak")
         .and_then(|s| s.parse().ok())
@@ -1077,7 +1093,26 @@ pub fn after_boot() -> Option<Pending> {
     if let Err(e) = spawned {
         initwarn!("upgrade: no promotion thread ({e}): slot {cur} stays pending");
     }
-    Some(watched)
+    Bookkeeping::Found(watched)
+}
+
+/// What the ESP's `pending` file says (X-DELTA-NODE3-5): its text, that there is no such file, or why
+/// it could not be read. Told apart because only the second is "nothing pending".
+#[derive(Debug, PartialEq, Eq)]
+enum PendingFile {
+    Text(String),
+    Absent,
+    Unreadable(String),
+}
+
+/// Reads `pending` in the ESP directory `esp`: a missing file is [`PendingFile::Absent`], any other
+/// failure [`PendingFile::Unreadable`].
+fn read_pending_file(esp: &Path) -> PendingFile {
+    match std::fs::read_to_string(esp.join("pending")) {
+        Ok(p) => PendingFile::Text(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PendingFile::Absent,
+        Err(e) => PendingFile::Unreadable(e.to_string()),
+    }
 }
 
 /// Moves the staged image's evidence (`pending-evidence`) into the ESP once it is promoted: the
@@ -1591,10 +1626,13 @@ mod tests {
         // the deadline as the loop makes it: the watch the bookkeeping built, no s3d at all
         // (X-DELTA-NODE2-3), 3,100 s of kernel uptime
         let mut up = crate::contract::exit::Upgrade::new();
-        up.bookkeeping_done(Some(Pending {
-            version: "3.0.0".into(),
-            soak: DEFAULT_SOAK,
-        }));
+        up.bookkeeping_done(
+            Bookkeeping::Found(Pending {
+                version: "3.0.0".into(),
+                soak: DEFAULT_SOAK,
+            }),
+            std::time::Instant::now(),
+        );
         let never = up
             .rollback_due(
                 None,
@@ -1631,6 +1669,29 @@ mod tests {
             panic!("a promoted release was switched away from within a day of a rollback");
         };
         assert!(why.contains("rolled back"), "{why}");
+    }
+
+    /// X-DELTA-NODE3-5 (Linux-only, like `init/`): `after_boot` read the ESP's `pending` file with every
+    /// error but "not found" answered as "nothing pending" for the whole boot. The read is told apart now:
+    /// a file that is not there is `Absent` (nothing pending), its text is `Text`, and any other failure -
+    /// here a directory where the file should be, which reads with an error that is not "not found" - is
+    /// `Unreadable`, which `after_boot` answers as [`Bookkeeping::Unknown`]. RED by the old read (an
+    /// unreadable file answered with nothing): there is no `Unreadable` to find.
+    #[test]
+    fn x_delta_node3_5_a_pending_file_that_does_not_read_is_not_an_absent_one() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(read_pending_file(d.path()), PendingFile::Absent);
+        std::fs::write(d.path().join("pending"), "b\n3.0.0\n").unwrap();
+        assert_eq!(
+            read_pending_file(d.path()),
+            PendingFile::Text("b\n3.0.0\n".into())
+        );
+        std::fs::remove_file(d.path().join("pending")).unwrap();
+        std::fs::create_dir(d.path().join("pending")).unwrap();
+        assert!(
+            matches!(read_pending_file(d.path()), PendingFile::Unreadable(_)),
+            "a pending file that does not read was taken for none"
+        );
     }
 
     /// What a cell of the rollback truth table comes to.

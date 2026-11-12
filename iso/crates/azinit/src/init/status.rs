@@ -41,6 +41,9 @@ struct Status {
     slot: Option<String>,
     /// The upgrade state ([`set_upgrade`]). None when there was no upgrade in this boot.
     upgrade: Option<String>,
+    /// The upgrade's bookkeeping could not read whether this boot's release is pending
+    /// ([`set_pending_unknown`]): the node counts as pending until it can.
+    pending_unknown: bool,
     /// init's newest warning, scrubbed, at most 500 characters.
     last_error: Option<String>,
     /// Whether the clock was set: SNTP answered, or SNTP is off.
@@ -77,6 +80,7 @@ pub fn init(boot: &str, slot: Option<String>) {
         release: azlin_proto::version().to_string(),
         slot,
         upgrade: None,
+        pending_unknown: false,
         last_error: None,
         clock_ok: false,
     });
@@ -108,10 +112,25 @@ pub fn upgrade_is_pending(upgrade: Option<&str>) -> bool {
     )
 }
 
-/// Whether this boot's release is pending its promotion ([`upgrade_is_pending`] of the state now).
+/// Whether the node tells its Raft group it is pending: the state says this boot's release is pending
+/// its promotion ([`upgrade_is_pending`]), or the bookkeeping could not read whether it is
+/// (`unknown`, [`set_pending_unknown`]): the safe side, which keeps entries of a newer format out of a
+/// log the release before it may have to read again (X-DELTA-NODE3-5).
+pub fn is_pending(upgrade: Option<&str>, unknown: bool) -> bool {
+    unknown || upgrade_is_pending(upgrade)
+}
+
+/// Whether this boot's release is pending its promotion ([`is_pending`] of the state now).
 /// Before [`init`] has started the state there is no upgrade to be in (`set_upgrade` needs it).
 pub fn pending() -> bool {
-    read(|s| upgrade_is_pending(s.upgrade.as_deref())).unwrap_or(false)
+    read(|s| is_pending(s.upgrade.as_deref(), s.pending_unknown)).unwrap_or(false)
+}
+
+/// The upgrade's bookkeeping could not read whether this boot's release is pending
+/// ([`crate::contract::exit::Bookkeeping::Unknown`]) or now can ([`crate::contract::exit::Upgrade::unknown`]
+/// is false again): the node counts as pending until it knows.
+pub fn set_pending_unknown(unknown: bool) {
+    update(|s| s.pending_unknown = unknown);
 }
 
 /// Sets the upgrade state. `pending:<v>`: release `v` booted and waits for its promotion.
@@ -183,5 +202,22 @@ mod tests {
         assert!(!upgrade_is_pending(Some(
             &UpgradeMark::Promoted("1.0.0".into()).to_string()
         )));
+    }
+
+    /// X-DELTA-NODE3-5: the word the node tells its group counts a bookkeeping that could not read the
+    /// ESP's `pending` file as pending (the state's mark was never set: nothing was found), and the
+    /// states that are not pending stay not pending when the bookkeeping did read.
+    #[test]
+    fn x_delta_node3_5_an_unknown_bookkeeping_counts_as_pending() {
+        assert!(
+            is_pending(None, true),
+            "an unreadable pending file told protocol 7"
+        );
+        assert!(is_pending(Some("promoted:3.0.0"), true));
+        assert!(is_pending(Some("pending:3.0.0"), false));
+        assert!(!is_pending(None, false));
+        for other in ["promoted:3.0.0", "rollback:3.0.0", "handover:3.0.0", ""] {
+            assert!(!is_pending(Some(other), false), "{other:?}");
+        }
     }
 }
