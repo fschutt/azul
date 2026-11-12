@@ -747,6 +747,11 @@ pub struct ShardStore {
     /// Disks whose open still runs on a thread of its own ([`ShardStore::open_shared`]): known,
     /// so no second open of them starts, and served once their open ends.
     opening: Mutex<BTreeSet<u32>>,
+    /// Disks whose open FAILED (at the start, in a late open or in an attach) and that are not open
+    /// now, with why: a map disk the store was given and does not serve. Not [`ShardStore::known`]
+    /// - the node's look for map disks goes on opening them - but away for the delete queues'
+    /// sweeps ([`ShardStore::not_serving`], X-DELTA-NODE-DATA-8).
+    unopened: Mutex<BTreeMap<u32, String>>,
     /// Notified when a read took out a shard it found bad: the PG engine's run waits on it, so
     /// the group is rebuilt (or its chunk fetched from the off-site copy) at once instead of at
     /// the next pass.
@@ -765,6 +770,7 @@ impl ShardStore {
     ) -> io::Result<ShardStore> {
         let mut disks = BTreeMap::new();
         let mut errors = Vec::new();
+        let mut unopened = BTreeMap::new();
         let sign_pubkey = azlin_proto::b64(key.verifying_key().as_bytes());
         for spec in &specs {
             match ShardDisk::open(spec, &cfg, faults.clone()) {
@@ -783,6 +789,7 @@ impl ShardStore {
                         spec.dir.display()
                     );
                     errors.push(format!("disk {}: {e}", spec.id));
+                    unopened.insert(spec.id, e.to_string());
                 }
             }
         }
@@ -801,6 +808,7 @@ impl ShardStore {
             attaching: Mutex::new(()),
             lost: Mutex::new(BTreeMap::new()),
             opening: Mutex::new(BTreeSet::new()),
+            unopened: Mutex::new(unopened),
             damaged: tokio::sync::Notify::new(),
         })
     }
@@ -914,6 +922,10 @@ impl ShardStore {
                     .write()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(spec.id, Arc::new(d));
+                self.unopened
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&spec.id);
                 Ok(())
             }
             Err(e) => {
@@ -924,6 +936,10 @@ impl ShardStore {
                     spec.id,
                     spec.dir.display()
                 );
+                self.unopened
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(spec.id, e.to_string());
                 Err(format!("disk {}: {e}", spec.id))
             }
         }
@@ -955,15 +971,18 @@ impl ShardStore {
             .collect()
     }
 
-    /// The map ids of the disks the store knows and does not serve now: detached, being opened or
-    /// lost on a failed rejoin, of those the map still has on this server (`placed`: the disks in
-    /// or draining, [`crate::s3d::disks::placed_on`]; none while there is no map, and then every
-    /// one counts). A disk the map has taken out is not away: a replaced disk gets a new id, and
-    /// the old one stayed in `lost` for the life of the process, so every sweep of the delete
-    /// queues was a dirty one and its rows were held for the full 30 days
-    /// (X-DELTA-NODE-DATA-7). A failed open disk is not among them (its shards are out of reach
-    /// anyway). A sweep of the delete queues that ran while any was away is not a whole one
-    /// (REVIEW28 B3-3 step 2).
+    /// The map ids of the disks the store knows and does not serve now: detached, being opened,
+    /// lost on a failed rejoin, or whose open failed and has not been retried successfully, of
+    /// those the map still has on this server (`placed`: the disks in or draining,
+    /// [`crate::s3d::disks::placed_on`]; none while there is no map, and then every one counts). A
+    /// disk the map has taken out is not away: a replaced disk gets a new id, and the old one stayed
+    /// in `lost` for the life of the process, so every sweep of the delete queues was a dirty one and
+    /// its rows were held for the full 30 days (X-DELTA-NODE-DATA-7). A disk that is open and failed
+    /// is not among them (the pass over it fails and makes the sweep dirty by itself); one whose open
+    /// failed IS: it was in none of the sets, so a sweep that ran while a placed disk was not there at
+    /// all counted as a whole one, its queue rows ended 24 hours later, and the shards of everything
+    /// deleted meanwhile stayed on the disk when it came back (X-DELTA-NODE-DATA-8). A sweep of the
+    /// delete queues that ran while any was away is not a whole one (REVIEW28 B3-3 step 2).
     pub fn not_serving(&self, placed: Option<&[u32]>) -> Vec<u32> {
         let mut ids: BTreeSet<u32> = BTreeSet::new();
         ids.extend(
@@ -985,6 +1004,13 @@ impl ShardStore {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .iter()
+                .copied(),
+        );
+        ids.extend(
+            self.unopened
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .keys()
                 .copied(),
         );
         ids.into_iter()
@@ -1751,7 +1777,18 @@ impl ShardStore {
                 format!("map disk {} is still opening", spec.id),
             ));
         }
-        let d = ShardDisk::open(spec, &self.cfg, self.faults.clone())?;
+        let d = match ShardDisk::open(spec, &self.cfg, self.faults.clone()) {
+            Ok(d) => d,
+            Err(e) => {
+                // away for the sweeps of the delete queues until an attach opens it
+                // (X-DELTA-NODE-DATA-8)
+                self.unopened
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(spec.id, e.to_string());
+                return Err(e);
+            }
+        };
         // judged by its marker as when the store opened, or it would refuse every shard
         let sign_pubkey = azlin_proto::b64(self.key.verifying_key().as_bytes());
         if let Some(why) = d.check_burnin(self.cfg.burnin, &sign_pubkey) {
@@ -1767,6 +1804,10 @@ impl ShardStore {
         disks.insert(spec.id, Arc::new(d));
         drop(disks);
         self.detached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&spec.id);
+        self.unopened
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&spec.id);

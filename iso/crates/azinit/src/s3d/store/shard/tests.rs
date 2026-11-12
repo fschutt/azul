@@ -2098,6 +2098,51 @@ async fn x_delta_node_data_7_a_released_disk_the_map_no_longer_places_is_not_awa
     assert_eq!(store.not_serving(Some(&[1, 3, 4, 9])), Vec::<u32>::new());
 }
 
+/// X-DELTA-NODE-DATA-8 (the failed open): a placed disk whose open FAILED at the start - another disk's
+/// id file in its directory, a broken file system - is in none of the sets `not_serving` reads
+/// (`detached`, `lost`, `opening`), so a sweep of the delete queues that ran while it was not there was
+/// counted whole, its queue rows ended 24 hours later, and the shards of everything deleted meanwhile
+/// stayed on the disk for good when it came back. It is away now, as long as the map places it here and
+/// the store has not opened it; the node's look for map disks is not stopped by it (`known` is
+/// unchanged), and an attach that opens it ends the absence. RED by the fix reverted: the first
+/// assertion on the failed open answers none.
+#[tokio::test]
+async fn x_delta_node_data_8_a_placed_disk_whose_open_failed_is_away_until_it_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = specs(dir.path(), &[1, 2]);
+    // disk 2's directory holds the shards of another map disk: its open fails
+    let shards = volume::shard_dir(&all[1].dir);
+    std::fs::create_dir_all(&shards).unwrap();
+    std::fs::write(shards.join(DISK_ID_FILE), "7").unwrap();
+    let store = ShardStore::open(all.clone(), key(), Arc::new(Faults::default()), cfg()).unwrap();
+    assert!(
+        store.has_disk(1) && !store.has_disk(2),
+        "setup: disk 2 did not open"
+    );
+    assert_eq!(
+        store.not_serving(Some(&[1, 2])),
+        vec![2],
+        "a sweep that ran while a placed disk was not there at all was called whole"
+    );
+    assert_eq!(store.not_serving(None), vec![2]);
+    assert_eq!(
+        store.not_serving(Some(&[1])),
+        Vec::<u32>::new(),
+        "a disk the map does not place here is not away"
+    );
+    assert!(
+        !store.known(2),
+        "the look for map disks must go on opening it"
+    );
+    // the retry fails the same way: still away
+    assert!(store.attach(&all[1]).is_err());
+    assert_eq!(store.not_serving(Some(&[1, 2])), vec![2]);
+    // the disk is put right and opens: the absence ends
+    std::fs::write(shards.join(DISK_ID_FILE), "2").unwrap();
+    store.attach(&all[1]).unwrap();
+    assert!(store.not_serving(Some(&[1, 2])).is_empty());
+}
+
 /// Each disk's live shards are in the status (`disks[].shards`): the drain and growth drills
 /// and the Health page follow a drain or a backfill by them. A count is exact (deleted and
 /// taken-out shards do not count) and a failed disk keeps its last one.
