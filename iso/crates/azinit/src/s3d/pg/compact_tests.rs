@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use super::*;
-use crate::s3d::pg::tests::{chunk, chunks, read, skey, write, Chunk, Stage0};
+use crate::s3d::pg::tests::{chunk, chunks, put_on, read, skey, write, Chunk, Stage0};
 use crate::s3d::store::shard::{flaky, volume};
 use azlin_proto::shard::Held;
 
@@ -1188,6 +1188,211 @@ async fn x_delta_node3_2_a_needle_that_reads_whole_at_the_policys_look_is_moved(
     assert_eq!(flaky::pauses(&dir), vec![volume::UNREAD_GAP]);
     assert_eq!(load(&dir).unwrap().unwrap().bad, 0, "nothing was taken out");
     every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
+/// X-DELTA-INTEGRITY3-9 (b), the policy's `Bad` verdict in the window: a needle the disk fails on both
+/// of the window's reads and hands over with WRONG bytes at the policy's look is bad on the disk, and the
+/// window decides it as it decides a needle that fails its checks on two reads: counted, taken out with
+/// the old volume's rows, its group rebuilds the position from the other five. It is not moved, kept or
+/// a reason to stop. (The three callers of the policy answer this verdict each in their own way and all
+/// end alike - the position rebuilt, nothing voided on a read that came wrong once: the scrub hands it to
+/// the writer for a further look before any void, the recovery scan leaves the needle out of the index,
+/// the window deletes the old file it lies in.) RED by the arm changed to move the shard: `bad` stays 0
+/// and the shard reads; by the arm that drops it with no mark: the index commit refuses a window whose
+/// old rows are not all moved or marked and the job fails.
+#[tokio::test]
+async fn x_delta_integrity3_9_a_needle_that_fails_twice_and_then_reads_wrong_is_taken_out_with_the_bad_ones(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    // the window's two reads fail (its walk's header read passes) ...
+    let failed = flaky::plant_after(
+        &path,
+        offset,
+        offset + shard_needle_size(len),
+        flaky::Hit::Eio,
+        1,
+        Some(2),
+    );
+    // ... and the policy's look at the payload comes back with one bit flipped, once
+    let from = offset + shard_payload_at(len);
+    let flipped = flaky::plant(
+        &path,
+        from,
+        from + u64::from(len),
+        flaky::Hit::Flip,
+        Some(1),
+    );
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done", "{end:?}");
+    assert_eq!(
+        (failed.fired(), flipped.fired()),
+        (2, 1),
+        "the window's two reads failed and the policy's look read the payload wrong"
+    );
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        flaky::pauses(&dir),
+        vec![volume::UNREAD_GAP],
+        "the verdict came at the first look: one pause"
+    );
+    assert_eq!(
+        load(&dir).unwrap().unwrap().bad,
+        1,
+        "a shard that read wrong at the look was not taken out with the bad ones"
+    );
+    drop((failed, flipped));
+    let held = s.store.peek(disk, vec![skey(&live[i], pos)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent, "its row went with the old volume's");
+    assert_eq!(read(&s, disk, &live[i], pos).await, None);
+    // the group rebuilds the position at its home, and every other shard of the disk reads
+    let r = s.pass(NOW).await;
+    let rebuilt: u64 = r
+        .healed
+        .iter()
+        .filter(|(pg, _)| *pg == live[i].pg)
+        .map(|(_, h)| h.rebuilt)
+        .sum();
+    assert_eq!(rebuilt, 1, "{:?}", r.healed);
+    every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
+/// `n` strays on `disk` - position 0 of chunks of their own, written to a disk their group does not
+/// place them on, so the volumes (64 KiB, about fifteen needles each) seal as they fill - and where each
+/// one that lies in a SEALED volume is: its key, its volume file, its offset and its payload's length.
+/// [`compact`] reads a disk and its index, not a group, so a test that calls it needs no gate.
+async fn strays_in_the_sealed_volumes_of(
+    s: &Stage0,
+    disk: DiskId,
+    n: u32,
+) -> Vec<(ShardKey, PathBuf, u64, u32)> {
+    for i in 0..n {
+        let c = chunk(20_000 + i);
+        put_on(s, &c, 0, disk, &c.shards[0]).await;
+    }
+    let sealed: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|v| v.sealed)
+        .map(|v| v.id)
+        .collect();
+    let mut out = Vec::new();
+    for i in 0..n {
+        let c = chunk(20_000 + i);
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 0)).await.unwrap();
+        if sealed.contains(&volume_of(&path)) {
+            out.push((skey(&c, 0), path, offset, len));
+        }
+    }
+    out
+}
+
+/// X-NODE3-L-3, X-DELTA-INTEGRITY3-9 (a), the window's guard: a window that meets MORE unreadable needles
+/// than the take-out cap ([`volume::TAKE_OUT_MAX`]: the one number the writer's cap and this guard share)
+/// is a rotting disk or a cable that is out, and nothing is unlisted wholesale - the window is given up
+/// naming the first file, every old volume stays as it was (the half-written new ones are gone), no
+/// shard is taken out and the policy never makes a look. At the cap itself the window finishes and
+/// unlists exactly those. The test calls `compact`, the window the job runs, on a detached disk, so 129
+/// stuck needles need no gate that is whole (a group of strays has none). RED by the guard removed: the 129
+/// are unlisted, the window is done and the old volumes are gone; by `>=` for `>`: the 128 stop the window.
+#[tokio::test]
+async fn x_node3_l_3_a_window_with_more_unreadable_needles_than_the_take_out_cap_is_given_up_and_unlists_none(
+) {
+    let cap = usize::try_from(volume::TAKE_OUT_MAX).unwrap();
+    for (stuck, given_up) in [(cap, false), (cap + 1, true)] {
+        let s = Stage0::with_volume(64 * 1024);
+        let disk: DiskId = 1;
+        let needles = strays_in_the_sealed_volumes_of(&s, disk, 190).await;
+        assert!(
+            needles.len() > cap + 1,
+            "setup: {} needles in sealed volumes",
+            needles.len()
+        );
+        // the first `stuck` needles fail every read but their walk's header read
+        let planted: Vec<flaky::Planted> = needles
+            .iter()
+            .take(stuck)
+            .map(|(_, path, offset, len)| a_needle_the_disk_will_not_read(path, *offset, *len))
+            .collect();
+        let spec = s.store.spec(disk).unwrap();
+        let (dir, index_path) = s.store.paths(disk).unwrap();
+        let cfg = s.store.config();
+        let before = volume_numbers(&dir).unwrap();
+        drop(s.store.detach(disk));
+        let w = Work {
+            disk,
+            shard_dir: dir.clone(),
+            index_path,
+            cfg,
+            job: job(false),
+        };
+        let mut f = file(*before.last().unwrap(), None);
+        let outcome = compact(&w, &mut f);
+        let pauses = flaky::pauses(&dir);
+        drop(planted);
+        s.store.attach(&spec).unwrap();
+        let held = s
+            .store
+            .peek(disk, needles.iter().map(|n| n.0).collect())
+            .await
+            .unwrap();
+        let listed = held
+            .iter()
+            .filter(|h| matches!(h, Held::Live { .. }))
+            .count();
+        if given_up {
+            let why = outcome.expect_err(
+                "the window went on past more unreadable needles than the take-out cap",
+            );
+            assert!(
+                why.contains(&format!("{stuck} shards of the window")),
+                "{why}"
+            );
+            assert!(why.contains("no old volume is deleted"), "{why}");
+            assert_eq!(
+                f.bad, 0,
+                "a shard was taken out of a window that was given up"
+            );
+            assert!(
+                pauses.is_empty(),
+                "the policy made looks for a window it gave up: {pauses:?}"
+            );
+            assert_eq!(
+                volume_numbers(&dir).unwrap(),
+                before,
+                "an old volume went, or a half-written one stayed"
+            );
+            assert_eq!(listed, needles.len(), "a shard lost its row");
+            assert!(f.window.is_none(), "the window is still named");
+        } else {
+            assert_eq!(
+                outcome,
+                Ok(Status::Done),
+                "the window stopped at the cap itself"
+            );
+            assert_eq!(f.bad, u64::try_from(stuck).unwrap());
+            assert_eq!(
+                pauses,
+                vec![volume::UNREAD_GAP, volume::UNREAD_GAP],
+                "one pause for the whole window"
+            );
+            assert_eq!(
+                listed,
+                needles.len() - stuck,
+                "exactly the unreadable needles were unlisted"
+            );
+        }
+    }
 }
 
 /// One tick of the night schedule: the disk the night chooses ([`night_choice`], with the memory of

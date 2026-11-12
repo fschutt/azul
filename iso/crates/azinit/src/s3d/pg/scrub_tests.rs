@@ -469,6 +469,160 @@ async fn x_delta_node3_1_a_shard_that_reads_whole_at_a_later_look_is_kept() {
     }
 }
 
+/// X-DELTA-INTEGRITY3-9 (b), the scrub's `Bad` verdict of the policy: the scan's read and the scrub's own
+/// first look from the device fail with EIO, and the policy's look gets BYTES that are wrong. That is a
+/// finding - the scrub's word for a needle the disk handed over wrong - and the writer looks at the needle
+/// once more from the device before it voids anything (the scrub is the caller that always asks the writer;
+/// the recovery scan leaves such a needle out of the index and the compaction window takes it out with the
+/// old file it is in): (a) the cable flipped a bit at ONE look, the writer's look is whole - nothing is
+/// voided, the shard stays live and reads; (b) the bytes are wrong at the writer's look too - voided and
+/// taken out, to be rebuilt. RED by the verdict dropped (`Repeated::Bad => {}`): (b) finds nothing and
+/// voids nothing; by the finding made a void without the writer's look: (a) is voided.
+#[tokio::test]
+async fn x_delta_integrity3_9_a_needle_that_fails_twice_and_then_reads_wrong_is_a_finding_the_writer_judges_before_it_voids(
+) {
+    for stays in [false, true] {
+        let s = Stage0::with_volume(64 * 1024);
+        let c = chunk(1);
+        write(&s, &c, &[]).await;
+        let disk = s.placement(c.pg).disks[2];
+        fill(&s, disk, 40).await;
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+        let (dir, _) = s.store.paths(disk).unwrap();
+        let from = offset + shard_payload_at(len);
+        let to = from + u64::from(len);
+        // the scan's read and the scrub's first look fail ...
+        let failed = flaky::plant(&path, from, to, flaky::Hit::Eio, Some(2));
+        // ... the policy's look reads a bit wrong, and so does the writer's after it when `stays`
+        let wrong = flaky::plant(
+            &path,
+            from,
+            to,
+            flaky::Hit::Flip,
+            if stays { None } else { Some(1) },
+        );
+        let t = round_totals(&s, disk, NOW).await;
+        assert_eq!(
+            failed.fired(),
+            2,
+            "stays {stays}: the scan's read and the first look"
+        );
+        assert!(
+            wrong.fired() >= 1,
+            "stays {stays}: the policy's look read it whole"
+        );
+        drop((failed, wrong));
+        assert_eq!(
+            flaky::pauses(&dir),
+            vec![volume::UNREAD_GAP],
+            "stays {stays}: the verdict came at the first look of the policy"
+        );
+        assert_eq!(t.found.len(), 1, "stays {stays}: no finding: {:?}", t.found);
+        assert_eq!(
+            (t.transient, t.unread, t.unlisted, t.bad),
+            (0, 0, 0, 1),
+            "stays {stays}: counted once, as a bad shard"
+        );
+        let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+        if stays {
+            assert_eq!(
+                t.forgotten, 1,
+                "the writer's look found the bytes wrong too"
+            );
+            assert_eq!(held[0], Held::Absent, "taken out to be rebuilt");
+            assert!(header_at(&path, offset).unwrap().unwrap().is_void());
+        } else {
+            assert_eq!(
+                t.forgotten, 0,
+                "the writer's look was whole: nothing to take out"
+            );
+            assert!(matches!(held[0], Held::Live { .. }), "{:?}", held[0]);
+            assert!(
+                !header_at(&path, offset).unwrap().unwrap().is_void(),
+                "a needle that read whole from the device was voided on a read that came back wrong once"
+            );
+            assert_eq!(
+                read(&s, disk, &c, 2).await.as_deref(),
+                Some(&c.shards[2][..])
+            );
+        }
+    }
+}
+
+/// X-DELTA-INTEGRITY3-9 (c), the cap: the disk's writer takes at most 128 shards out in ten minutes
+/// ([`volume::TAKE_OUT_MAX`]), and an unlisting it refuses (`QuotaExceeded`) is not an error of the
+/// scrub: the shard stays listed - the next round finds it again - and counts toward the disk's weekly
+/// count as a shard the disk would not hand over and that is kept for now (`Step::unread`, never
+/// `unlisted`); the scrub raises no event of its own for the shard (the writer told the cap once; the
+/// step's summary says how many are kept). Here the cap is spent on 128 other shards of the disk, then the
+/// scrub meets two shards the disk will not hand over. RED by the arm removed: each refusal is an
+/// Error event "could not be unlisted" of the scrub (the generic arm) and the break after the first is
+/// gone.
+#[tokio::test]
+async fn x_delta_integrity3_9_a_shard_the_writer_will_not_unlist_at_its_cap_stays_listed_and_counts_as_unread(
+) {
+    let cap = usize::try_from(volume::TAKE_OUT_MAX).unwrap();
+    let s = Stage0::with_volume(64 * 1024);
+    let disk = s.placement(chunk(1).pg).disks[0];
+    fill(&s, disk, 140).await;
+    // the writer's cap spent: 128 shards taken out of the index (their needles stay)
+    for i in 0..u32::try_from(cap).unwrap() {
+        let c = chunk(10_000 + i);
+        let (path, offset, _) = s.store.locate(disk, &skey(&c, 0)).await.unwrap();
+        let place = (volume_of(&path), offset);
+        let row = *blake3::hash(&c.shards[0]).as_bytes();
+        assert!(
+            s.store
+                .unlist_at(disk, &skey(&c, 0), row, place)
+                .await
+                .unwrap(),
+            "shard {i}: the cap was not spent yet"
+        );
+    }
+    // two of the rest are shards the disk will not hand over
+    let mut stuck = Vec::new();
+    for i in [128u32, 129] {
+        let c = chunk(10_000 + i);
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 0)).await.unwrap();
+        let from = offset + shard_payload_at(len);
+        stuck.push((
+            skey(&c, 0),
+            path.clone(),
+            offset,
+            flaky::plant(&path, from, from + u64::from(len), flaky::Hit::Eio, None),
+        ));
+    }
+    crate::util::logging::tap();
+    let t = round_totals(&s, disk, NOW).await;
+    let events = crate::util::logging::tapped();
+    assert!(
+        stuck.iter().all(|(_, _, _, p)| p.fired() >= 4),
+        "the shards were looked at in every look"
+    );
+    assert!(t.found.is_empty(), "{:?}", t.found);
+    assert_eq!(
+        (t.unlisted, t.unread, t.forgotten, t.transient),
+        (0, 2, 0, 0),
+        "an unlisting the writer refused is a shard kept for now"
+    );
+    assert_eq!(t.bad, 2, "the weekly count takes both");
+    for (key, path, offset, _) in &stuck {
+        let held = s.store.peek(disk, vec![*key]).await.unwrap();
+        assert!(
+            matches!(held[0], Held::Live { .. }),
+            "{key:?}: {:?}",
+            held[0]
+        );
+        assert!(!header_at(path, *offset).unwrap().unwrap().is_void());
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.message.contains("could not be unlisted")),
+        "the scrub made an Error of a refusal the writer already told: {events:?}"
+    );
+}
+
 /// X-DELTA-NODE2-1, the light scrub: a header the scan reads wrong, and the cheap look at it in the
 /// second phase reads wrong again, made a finding the step voided (or, with the header unreadable
 /// there too, an index row dropped). The needle is read again from the device before it is a

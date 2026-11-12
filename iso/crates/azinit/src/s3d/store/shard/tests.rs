@@ -2041,6 +2041,84 @@ async fn x_delta_node3_1_a_tail_needle_the_disk_will_not_read_is_not_indexed_and
     assert_eq!(&got[..], &payload(&id, 0, 5_000)[..]);
 }
 
+/// X-DELTA-INTEGRITY3-9, the recovery scan's other two verdicts of the policy. The scan's own read of a
+/// needle and its second look both fail with EIO - the policy is asked, at the open, where it may wait -
+/// and its first look from the device decides: (a) the needle reads WHOLE ([`volume::Repeated::Whole`]):
+/// it is indexed as it is, one pause kept for the one look, nothing voided; (b) the bytes come back WRONG
+/// ([`volume::Repeated::Bad`]): one read of a disk that was not itself, and a void is for good, so the
+/// needle is left out of the index (the shard reads as missing and its group rebuilds it) and its header
+/// and bytes stay, not void - where the old scan, that treated any bad needle the same, voided it. Both
+/// through `ShardStore::open` after the SSD with the index was lost, the open that rebuilds. RED by the
+/// `Whole` arm removed: (a) is not indexed; by the `Bad` arm voiding: (b) is void.
+#[tokio::test]
+async fn x_delta_integrity3_9_a_rebuild_whose_scan_and_second_look_fail_and_whose_policy_look_is_whole_or_wrong(
+) {
+    // (what the policy's first look finds, whether the shard is indexed afterwards)
+    for (later, indexed) in [(None, true), (Some(flaky::Hit::Flip), false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+            .unwrap()
+        };
+        let (c, near) = (chunk(173), chunk(174));
+        let (path, offset, from, to) = {
+            let store = open_ssd();
+            put(&store, 1, near, 0, 9_000).await;
+            put(&store, 1, c, 0, 9_000).await;
+            let (path, offset, len) = store.locate(1, &skey(c, 0)).await.unwrap();
+            let (from, to) = payload_span(offset, len);
+            (path, offset, from, to)
+        };
+        lose_ssd(ssd.path());
+        let shard_dir = path.parent().unwrap().to_path_buf();
+        // the scan's read of the payload and the second look both fail
+        let failed = flaky::plant(&path, from, to, flaky::Hit::Eio, Some(2));
+        // the next look comes back with one bit flipped, or whole
+        let wrong = later.map(|hit| flaky::plant(&path, from, to, hit, Some(1)));
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt, "{later:?}");
+        assert_eq!(
+            failed.fired(),
+            2,
+            "{later:?}: the scan's read and its second look"
+        );
+        if let Some(wrong) = &wrong {
+            assert_eq!(wrong.fired(), 1, "{later:?}: the policy's look");
+        }
+        assert_eq!(
+            flaky::pauses(&shard_dir),
+            vec![volume::UNREAD_GAP],
+            "{later:?}: the verdict came at the first look: one pause, kept by the open"
+        );
+        drop((failed, wrong));
+        let neighbour = store.get(Some(1), &skey(near, 0), None).await.unwrap();
+        assert_eq!(&neighbour.1[..], &payload(&near, 0, 9_000)[..]);
+        assert_eq!(
+            store.has(Some(1), &skey(c, 0)).await.unwrap().is_some(),
+            indexed,
+            "{later:?}: the policy's look decided the shard"
+        );
+        assert!(
+            !void_at(&path, offset),
+            "{later:?}: a needle was voided on reads that failed or came back wrong once"
+        );
+        if !indexed {
+            // header and bytes as they were: the disk that answers again loses nothing by it
+            let head = volume::header_at(&path, offset).unwrap().unwrap();
+            assert_eq!(
+                head.blake3,
+                *blake3::hash(&payload(&c, 0, 9_000)).as_bytes()
+            );
+        }
+    }
+}
+
 /// X-DELTA-NODE3-1, the writer's half: `unlist_at` drops the row of a shard that no look could read and
 /// touches nothing else. It answers false for a row that is not at the place named (a rebuild wrote
 /// the shard again meanwhile: that is the good copy) or has other bytes; it wakes the engine only when

@@ -600,6 +600,13 @@ pub enum Repeated {
     Whole,
     /// A later look got bytes and they are not that shard: bad on the disk, which is the writer's
     /// verdict to make as ever ([`super::writer`]'s `forget` reads it again before it voids).
+    ///
+    /// Each caller answers it by what it can do, and all of them end alike - the position is rebuilt
+    /// from the other five and nothing is voided on a read that came back wrong once (one test per
+    /// caller, X-DELTA-INTEGRITY3-9): the scrub makes a finding, and the writer reads the needle once
+    /// more from the device before it voids it; the recovery scan leaves the needle out of the index,
+    /// its header and bytes as they are; the compaction window takes the shard out with the rows of
+    /// the old volume, whose file it deletes.
     Bad,
     /// Every look failed with an I/O error (the last one's words): the disk will not hand the shard
     /// over. It is no copy of its chunk, and it is not bad either: the caller UNLISTS it (its row
