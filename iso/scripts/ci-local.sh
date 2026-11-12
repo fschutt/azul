@@ -231,7 +231,7 @@ fi
 step "the compiler's sweep (scripts/lints.py: stat family, raw fs verbs, UnixSecs::on, todo!, unimplemented!)"
 if [ "$lints" = 1 ]; then
   within "$ISO" "lints.py's own tests" python3 -m unittest scripts/test_lints.py
-  lint_args=(--jobs 3)
+  lint_args=(--jobs 3 --sites)   # every site as file:line: the report of the sweep is its sites
   lint_label="lints: the counts against iso/lints/baseline.tsv"
   if [ "$selftest" = 1 ]; then
     lint_args=(--self-test)

@@ -45,6 +45,12 @@ tokio and azlin-proto), a function that calls each entry (it must fail with the 
 with `unfulfilled_lint_expectations`), through the same CLIPPY_CONF_DIR and both the counting line and the `-D` line. An entry
 of a config that has no case here fails it, so a new entry cannot be added without its planted violation.
 
+WHAT IT CANNOT SEE. Code that is not compiled by this run: `cfg(target_os = "linux")` on a Mac (azinit's init/ and the Linux-only
+volume code), `cfg(feature = ..)` code of a feature the crate's row of CRATES does not enable, doctests. A scope under an
+`#[allow(clippy::disallowed_methods)]` (the five that exist, and `ctl/testing/mod.rs`'s inner attribute over the whole harness).
+A local wrapper that returns a bool (`fn is_file(&self, p: &Path) -> bool`): it is found once, at its inner call, and its callers
+are not. `unwrap_or(false)` on `try_exists()` and `.metadata().is_ok()`: no std path says what they do with an error.
+
 Only the standard library; Python 3.11 (tomllib).
 """
 from __future__ import annotations
@@ -74,6 +80,8 @@ SWEEP_LINTS = ("clippy::todo", "clippy::unimplemented")
 UNFULFILLED = "unfulfilled_lint_expectations"
 # the lints whose #[expect] this sweep judges (an #[expect] of another lint is not its business)
 SWEEP_NAMES = {DISALLOWED, *SWEEP_LINTS}
+# the units whose code ships (a lib, a bin, a build script) when they are not a test build
+PRODUCTION_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro", "bin", "custom-build"}
 
 ALLOW_ALL = ["-A", "clippy::all"]
 COUNTING = ALLOW_ALL + ["-W", DISALLOWED, "-W", "clippy::todo", "-W", "clippy::unimplemented", "-W", UNFULFILLED]
@@ -131,6 +139,12 @@ class Findings:
     invalid: List[str] = field(default_factory=list)  # a config entry that names nothing
     broken: List[str] = field(default_factory=list)  # an error that is not one of the sweep's
     plain: List[str] = field(default_factory=list)  # the last non-JSON lines (cargo's own words)
+    # The part of `sites` that a lib, bin or build-script unit reported. At `-j 1` units run one after the other and cargo prints a
+    # unit's diagnostics before its `compiler-artifact` line (which says whether it was a test build), so the order tells the
+    # production sites from the test-only ones without a second cargo; at `-j N` units interleave and it does not.
+    prod: Dict[str, Set[Site]] = field(default_factory=dict)
+    pending: List[Tuple[str, Site]] = field(default_factory=list)  # reported since the last artifact line of this crate
+    units: int = 0  # the artifact lines of this crate the stream had
 
     def count(self, entry: str) -> int:
         return len(self.sites.get(entry, ()))
@@ -163,10 +177,18 @@ def absorb(f: Findings, line: str, manifest: str) -> None:
         if line.strip():
             f.plain = (f.plain + [line])[-40:]
         return
-    if not isinstance(m, dict) or m.get("reason") != "compiler-message":
+    if not isinstance(m, dict) or m.get("reason") not in ("compiler-message", "compiler-artifact"):
         return
     if m.get("manifest_path") is not None and os.path.realpath(m["manifest_path"]) != manifest:
         return  # a path dependency of the workspace built beside it
+    if m["reason"] == "compiler-artifact":
+        kinds = set((m.get("target") or {}).get("kind") or [])
+        if kinds & PRODUCTION_KINDS and not (m.get("profile") or {}).get("test"):
+            for entry, site in f.pending:
+                f.prod.setdefault(entry, set()).add(site)
+        f.pending.clear()
+        f.units += 1
+        return
     d = m.get("message") or {}
     level, msg = d.get("level"), d.get("message") or ""
     code = (d.get("code") or {}).get("code")
@@ -176,6 +198,7 @@ def absorb(f: Findings, line: str, manifest: str) -> None:
     entry = entry_of(code, msg)
     if entry is not None:
         f.sites.setdefault(entry, set()).add(where)
+        f.pending.append((entry, where))
     elif code == UNFULFILLED:
         lint = span_text(prim).replace("-", "_")
         (f.stale if lint in SWEEP_NAMES else f.other_stale).append((where, lint))
@@ -326,8 +349,8 @@ def toolchain_of(directory: Path) -> Optional[str]:
         if f.is_file():
             try:
                 return tomllib.loads(f.read_text(encoding="utf-8")).get("toolchain", {}).get("channel")
-            except (OSError, ValueError):
-                return None
+            except (OSError, ValueError) as e:
+                raise Broken(f"{f}: {e}")
     return None
 
 
@@ -392,15 +415,17 @@ class Result:
     crate: Crate
     seconds: float
     all: Findings
-    prod: Findings
+    prod: Dict[str, Set[Site]] = field(default_factory=dict)
     error: Optional[str] = None
+    how: str = ""  # where `prod` came from: the order of one cargo (-j 1) or a second one for the lib and bin targets
 
     def counts(self) -> Dict[str, Row]:
-        return {e: (len(s), len(self.prod.sites.get(e, ()))) for e, s in self.all.sites.items() if s}
+        return {e: (len(s), len(self.prod.get(e, ()))) for e, s in self.all.sites.items() if s}
 
 
 def sweep(c: Crate, jobs: int, azul: Path) -> Result:
-    """The two runs of one crate: every target (the counts) and the lib and bin targets (the part that ships)."""
+    """One crate: every target (the counts), and which of the sites ship (lib, bin, build script). At `-j 1` the order of one cargo's
+    output says it; otherwise a second cargo runs the lib and bin targets alone (their units are fresh: cargo replays what it said)."""
     started = time.time()
     cwd = repo_dir(c.repo, azul)
     conf = lints_dir(c.repo, azul)
@@ -409,14 +434,19 @@ def sweep(c: Crate, jobs: int, azul: Path) -> Result:
     every, rc = run_clippy(clippy_cmd(c.package, ["--all-targets"], c.features, jobs, COUNTING), cwd, env, manifest)
     if rc != 0 or every.broken:
         why = every.broken[:5] or every.plain[-8:] or [f"cargo exited with status {rc}"]
-        return Result(c, time.time() - started, every, Findings(), error="; ".join(why))
-    selection = production_selection(target_kinds(cwd, env).get(c.package, set()))
+        return Result(c, time.time() - started, every, error="; ".join(why))
+    if jobs == 1 and every.units > 0 and not every.pending:
+        return Result(c, time.time() - started, every, every.prod, how="by the order of one cargo (-j 1)")
+    kinds = target_kinds(cwd, env)
+    if c.package not in kinds:
+        raise Broken(f"cargo metadata in {cwd} knows no package {c.package!r} (scripts/lints.py CRATES)")
+    selection = production_selection(kinds[c.package])
     prod = Findings()
-    if selection:  # the units are fresh: cargo replays what it said, it does not check again
+    if selection:
         prod, rc2 = run_clippy(clippy_cmd(c.package, selection, c.features, jobs, COUNTING), cwd, env, manifest)
         if rc2 != 0 or prod.broken:
-            return Result(c, time.time() - started, every, prod, error="the lib and bin run failed: " + "; ".join(prod.broken[:3] or prod.plain[-5:]))
-    return Result(c, time.time() - started, every, prod)
+            return Result(c, time.time() - started, every, error="the lib and bin run failed: " + "; ".join(prod.broken[:3] or prod.plain[-5:]))
+    return Result(c, time.time() - started, every, prod.sites, how="by a second cargo over the lib and bin targets")
 
 
 # ---- the report -------------------------------------------------------------------------------------------------------
@@ -429,7 +459,7 @@ def show(r: Result, base: Baseline, sites: bool, init: bool = False, out=None) -
     problems: List[str] = []
     counts = r.counts()
     v = judge(c.name, counts, base)
-    print(f"\n== {c.name} ({c.repo}: cargo clippy -p {c.package} --all-targets{' --features ' + ','.join(c.features) if c.features else ''}; {r.seconds:.0f} s)", file=out)
+    print(f"\n== {c.name} ({c.repo}: cargo clippy -p {c.package} --all-targets{' --features ' + ','.join(c.features) if c.features else ''}; {r.seconds:.0f} s; lib and bin part {r.how})", file=out)
     entries = sorted(set(counts) | {e for (k, e) in base if k == c.name})
     for entry in entries:
         a, p = counts.get(entry, (0, 0))
@@ -697,22 +727,38 @@ def self_test(azul: Path, out=None) -> int:
 # ---- main -------------------------------------------------------------------------------------------------------------
 
 
-def git(*args: str) -> Optional[str]:
+def git(*args: str) -> Tuple[int, str, str]:
+    """One git question: (exit status, stdout, stderr), in the C locale so that its words can be read."""
+    env = dict(os.environ, LC_ALL="C")
     try:
-        r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
-    except OSError:
-        return None
-    return r.stdout if r.returncode == 0 else None
+        r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True, env=env)
+    except OSError as e:
+        return 127, "", str(e)
+    return r.returncode, r.stdout, r.stderr
 
 
 def committed_baseline() -> Tuple[Optional[Baseline], str]:
-    """The baseline of the newest gates-green-* tag, else of HEAD: (rows, the ref's name) or (None, why not)."""
-    tags = (git("tag", "-l", "gates-green-*") or "").split()
+    """The baseline of the newest gates-green-* tag, else of HEAD: (rows, the ref's name), or (None, why there is none to compare
+    with). "There is none" is only what git SAYS - the file is not in the tree of the ref, or this is no git work tree; a git
+    that fails to answer is a failed run, never "nothing to compare with" (a failed read is not an absent value)."""
+    rc, out, err = git("tag", "-l", "gates-green-*")
+    if rc != 0:
+        if "not a git repository (or any" in err:  # a `.git` file that names nothing says "not a git repository: <path>": a failure
+            return None, "not a git work tree: no commit to compare the baseline with"
+        raise Broken(f"git tag failed ({rc}): {err.strip()[-200:]}")
+    tags = out.split()
     ref = sorted(tags)[-1] if tags else "HEAD"
-    text = git("show", f"{ref}:{BASELINE_REL}")
-    if text is None:
+    rc, out, err = git("ls-tree", "--name-only", ref, "--", BASELINE_REL)
+    if rc != 0:
+        if "Not a valid object name" in err and ref == "HEAD":
+            return None, "a repository with no commit yet: no commit to compare the baseline with"
+        raise Broken(f"git ls-tree {ref} failed ({rc}): {err.strip()[-200:]}")
+    if not out.strip():
         return None, f"{BASELINE_REL} is new since {ref}"
-    return parse_baseline(text), ref
+    rc, out, err = git("show", f"{ref}:{BASELINE_REL}")
+    if rc != 0:
+        raise Broken(f"git show {ref}:{BASELINE_REL} failed ({rc}): {err.strip()[-200:]}")
+    return parse_baseline(out), ref
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -32,6 +32,10 @@ def diag(code, message, line=10, col=5, level="warning", file="crates/azinit/src
     )
 
 
+def artifact(kind="lib", test=False, manifest=MANIFEST):
+    return json.dumps({"reason": "compiler-artifact", "manifest_path": manifest, "target": {"kind": [kind], "name": "x"}, "profile": {"test": test}})
+
+
 def read(*lines, manifest=MANIFEST):
     f = lt.Findings()
     for ln in lines:
@@ -80,6 +84,39 @@ class Reading(unittest.TestCase):
         # the -D line makes every sweep lint an error: the self-test reads those too
         f = read(diag(lt.DISALLOWED, EXISTS, level="error"))
         self.assertEqual((f.count("std::path::Path::exists"), f.broken), (1, []))
+
+
+class Order(unittest.TestCase):
+    """At -j 1 the order of one cargo's output says which sites ship: a unit's diagnostics, then its artifact line."""
+
+    def stream(self, *lines):
+        return read(*lines)
+
+    def test_a_site_reported_by_a_lib_unit_ships_one_only_a_test_unit_reports_does_not(self):
+        f = self.stream(
+            diag(lt.DISALLOWED, EXISTS, line=1), artifact("lib", test=False),  # the lib
+            diag(lt.DISALLOWED, EXISTS, line=2), artifact("bin", test=False),  # a bin
+            diag(lt.DISALLOWED, EXISTS, line=1), diag(lt.DISALLOWED, EXISTS, line=3), artifact("lib", test=True),  # the lib's test build
+            diag(lt.DISALLOWED, EXISTS, line=4), artifact("test", test=True),  # an integration test
+            diag(lt.DISALLOWED, EXISTS, line=5), artifact("example", test=False),  # an example ships nowhere
+            diag(lt.DISALLOWED, EXISTS, line=6), artifact("custom-build", test=False),  # a build script
+        )
+        self.assertEqual(sorted(s.line for s in f.sites["std::path::Path::exists"]), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(sorted(s.line for s in f.prod["std::path::Path::exists"]), [1, 2, 6])
+        self.assertEqual((f.units, f.pending), (6, []))
+
+    def test_a_dependency_unit_in_between_does_not_end_the_crates_unit(self):
+        f = self.stream(
+            diag(lt.DISALLOWED, EXISTS, line=1),
+            artifact("lib", test=False, manifest="/work/crates/azlin-proto/Cargo.toml"),
+            artifact("lib", test=False),
+        )
+        self.assertEqual([s.line for s in f.prod["std::path::Path::exists"]], [1])
+        self.assertEqual(f.units, 1)
+
+    def test_diagnostics_with_no_artifact_after_them_are_left_pending(self):
+        f = self.stream(diag(lt.DISALLOWED, EXISTS, line=1), artifact("lib"), diag(lt.DISALLOWED, EXISTS, line=2))
+        self.assertEqual(len(f.pending), 1, "the order cannot say: the run falls back to a second cargo")
 
 
 BASE = {("azinit", "std::path::Path::exists"): (10, 6), ("azinit", "std::path::Path::is_dir"): (3, 3)}
@@ -273,7 +310,7 @@ class Wiring(unittest.TestCase):
         script = self.dir / "bin" / "cargo"
         script.parent.mkdir(exist_ok=True)
         script.write_text(
-            f"#!{sys.executable}\nimport sys\na = sys.argv[1:]\n"
+            f"#!{sys.executable}\nimport sys\na = sys.argv[1:]\nopen({str(self.dir / 'calls.log')!r}, 'a').write(' '.join(a) + '\\n')\n"
             "if a[:1] == ['metadata']:\n    print('{\"packages\":[{\"name\":\"azlin-proto\",\"targets\":[{\"kind\":[\"lib\"]}]}]}')\n    sys.exit(0)\n"
             f"for line in ({every!r} if '--all-targets' in a else {prod!r}):\n    print(line)\n"
             f"sys.exit({rc})\n",
@@ -301,6 +338,39 @@ class Wiring(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("3 (lib and bin   2)", out)
         self.assertIn("at the baseline", out)
+
+    def clippy_calls(self):
+        log = self.dir / "calls.log"
+        return [ln for ln in log.read_text().splitlines() if ln.startswith("clippy")] if log.exists() else []
+
+    def test_at_j1_one_cargo_says_which_sites_ship_and_at_j2_a_second_one_does(self):
+        stream = [self.site(1), artifact("lib", manifest=self.MANIFEST), self.site(1), self.site(2), artifact("lib", test=True, manifest=self.MANIFEST)]
+        self.cargo(stream, [self.site(1)])
+        self.baseline(2, 1)
+        rc, out = self.run_main("--jobs", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.clippy_calls()), 1, self.clippy_calls())
+        self.assertIn("by the order of one cargo (-j 1)", out)
+        self.assertIn("2 (lib and bin   1)", out)
+        (self.dir / "calls.log").unlink()
+        rc, out = self.run_main("--jobs", "2")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.clippy_calls()), 2, "the second cargo reads the lib and bin targets")
+        self.assertIn("by a second cargo", out)
+
+    def test_at_j1_a_stream_the_order_cannot_read_falls_back_to_the_second_cargo(self):
+        self.cargo([self.site(1)], [self.site(1)])  # no artifact line at all
+        self.baseline(1, 1)
+        rc, out = self.run_main("--jobs", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.clippy_calls()), 2)
+
+    def test_at_j1_a_site_after_the_last_artifact_line_is_not_read_by_the_order(self):
+        self.cargo([self.site(1), artifact("lib", manifest=self.MANIFEST), self.site(2)], [self.site(1)])
+        self.baseline(2, 1)
+        rc, out = self.run_main("--jobs", "1")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(len(self.clippy_calls()), 2, "a unit that never finished leaves its sites pending: ask a second cargo")
 
     def test_a_site_above_the_baseline_fails_and_names_every_site_of_that_entry(self):
         self.cargo([self.site(1), self.site(2), self.site(3)], [self.site(1)])
@@ -401,12 +471,74 @@ class Wiring(unittest.TestCase):
         self.assertIn("[not run] azul-storage", out.getvalue())
 
 
+class Committed(unittest.TestCase):
+    """The committed baseline the work tree's may not rise above: "none" only where git says there is none."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.saved = lt.ROOT
+        lt.ROOT = self.root
+        self.addCleanup(setattr, lt, "ROOT", self.saved)
+
+    def git(self, *args):
+        import subprocess
+
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.root), *args], check=True, capture_output=True)
+
+    def test_a_tree_that_is_no_work_tree_has_nothing_to_compare_with_and_says_so(self):
+        rows, why = lt.committed_baseline()
+        self.assertIsNone(rows)
+        self.assertIn("not a git work tree", why)
+
+    def test_a_file_that_is_not_in_the_tree_of_the_ref_is_new_and_one_that_is_there_is_read(self):
+        self.git("init", "-q", ".")
+        (self.root / "x").write_text("x")
+        self.git("add", "x")
+        self.git("commit", "-q", "-m", "x")
+        rows, why = lt.committed_baseline()
+        self.assertIsNone(rows)
+        self.assertIn("is new since HEAD", why)
+        (self.root / "iso" / "lints").mkdir(parents=True)
+        (self.root / "iso" / "lints" / "baseline.tsv").write_text(lt.render_baseline(BASE), encoding="utf-8")
+        self.git("add", "iso/lints/baseline.tsv")
+        self.git("commit", "-q", "-m", "baseline")
+        rows, ref = lt.committed_baseline()
+        self.assertEqual((rows, ref), (BASE, "HEAD"))
+        self.git("tag", "gates-green-2026-01-01")
+        (self.root / "iso" / "lints" / "baseline.tsv").write_text(lt.render_baseline({}), encoding="utf-8")
+        self.git("commit", "-q", "-a", "-m", "lowered")
+        rows, ref = lt.committed_baseline()
+        self.assertEqual((rows, ref), (BASE, "gates-green-2026-01-01"), "the newest green tag is the reference, not HEAD")
+
+    def test_a_git_that_fails_is_a_failed_run_never_nothing_to_compare_with(self):
+        (self.root / ".git").write_text(f"gitdir: {self.root / 'nowhere'}\n")  # a `.git` file that names nothing
+        with self.assertRaises(lt.Broken):
+            lt.committed_baseline()
+
+
 class Selection(unittest.TestCase):
     def test_the_production_targets_are_the_lib_and_the_bins(self):
         self.assertEqual(lt.production_selection({"lib", "bin", "test"}), ["--lib", "--bins"])
         self.assertEqual(lt.production_selection({"bin"}), ["--bins"])
         self.assertEqual(lt.production_selection({"rlib"}), ["--lib"])
         self.assertEqual(lt.production_selection({"test"}), [])
+
+    def test_a_package_cargo_metadata_does_not_know_is_an_error_not_an_empty_selection(self):
+        w = Wiring("test_a_cargo_that_fails_is_a_failed_run_never_a_clean_one")
+        w.setUp()
+        try:
+            w.cargo([], [])
+            lt._KINDS.clear()
+            # the fake cargo's metadata answers only for azlin-proto: asking for azlin-token must not read "no targets"
+            c = next(c for c in lt.CRATES if c.name == "azlin-token")
+            with self.assertRaises(lt.Broken):
+                lt.sweep(c, 1, lt.azul_dir(None))
+        finally:
+            lt._KINDS.clear()
+            w.restore()
+            w.tmp.cleanup()
 
     def test_the_crate_table_names_each_crate_once_in_a_workspace_of_its_own(self):
         self.assertEqual(len(set(lt.CRATE_NAMES)), len(lt.CRATES))
