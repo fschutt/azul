@@ -1610,14 +1610,15 @@ fn x_delta_struct_kit_1_a_stopped_import_ends_between_two_objects_in_both_loops(
                 format!("{e:#}").contains("run the import again"),
                 "{when}: {e:#}"
             );
-            let s = s3.lock().unwrap();
-            assert_eq!(
-                (s.asked("PUT /d-x/"), s.asked("GET /d-x/")),
-                held,
-                "{when}: {:?}",
-                s.log
-            );
-            drop(s);
+            {
+                let s = s3.lock().unwrap();
+                assert_eq!(
+                    (s.asked("PUT /d-x/"), s.asked("GET /d-x/")),
+                    held,
+                    "{when}: {:?}",
+                    s.log
+                );
+            }
             let status = ctl
                 .client
                 .query("select status from drives where id = 'd_x'", vec![])

@@ -470,7 +470,9 @@ fn stand_in(name: &str) -> Option<String> {
 ///
 /// This is [`get_lenient`] under its old name. No code calls it any more (X-DELTA-STRUCT-KIT-9: the
 /// nine callers moved, each with its reason, and the gate of `keychain_writers_tests.rs` fails a new
-/// one); it stays while tests call it, and goes with the last of them.
+/// one); it is compiled for the tests that call it and for nothing else (a build without them has
+/// no caller: dead code), and goes with the last of them.
+#[cfg(test)]
 pub fn get(name: &str) -> Option<String> {
     get_lenient(name)
 }
@@ -672,8 +674,9 @@ pub enum Witness {
 
 impl Seen {
     /// The value that was read (none when the key store held none) and the witness of the read,
-    /// for a step that changes what it read and writes the result back ([`Witness::write`]).
-    #[must_use]
+    /// for a step that changes what it read and writes the result back ([`Witness::write`]). No
+    /// `#[must_use]` of its own: the witness is one, and a result thrown away is flagged by it
+    /// (`clippy::double_must_use`).
     pub fn split(self) -> (Option<String>, Witness) {
         match self {
             Seen::Found(value, there) => (Some(value), Witness::Found(there)),
