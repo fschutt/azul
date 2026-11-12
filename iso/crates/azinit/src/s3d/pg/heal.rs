@@ -651,7 +651,11 @@ async fn rebuild(
                     .errors
                     .push(format!("disk {d}: shard {p} came without its header")),
             },
-            Err(ReadFail::Corrupt) => bad.push((d, p)),
+            // A shard that reads corrupt is `get()`'s to take out, and it did (two reads, then the
+            // writer's own look from the device) or the writer declined: the needle read whole from
+            // the device, a flaky cable, and nothing is voided (X-DELTA-NODE3-3). Only the shards
+            // that do not fit their chunk - decided below, from the codeword - are replaced here.
+            Err(ReadFail::Corrupt) => {}
             Err(ReadFail::Missing) => {}
             Err(ReadFail::Unavailable(e)) | Err(ReadFail::Unreadable(e)) => out.errors.push(e),
         }
@@ -670,8 +674,8 @@ async fn rebuild(
         }
     }
     let mut targets: Vec<u8> = n.missing.clone();
-    // wrong shards are replaced where they are this server's: deleted, and rebuilt when the
-    // disk is their home
+    // wrong shards - their own bytes fit their hash, the chunk's codeword says they do not - are
+    // replaced where they are this server's: deleted, and rebuilt when the disk is their home
     for (d, p) in bad {
         out.wrong = out.wrong.saturating_add(1);
         if !cx.members.is_mine(d) {

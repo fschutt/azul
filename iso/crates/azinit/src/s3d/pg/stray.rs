@@ -358,11 +358,11 @@ async fn copy_home(
         Ok(r) => r,
         Err(ReadFail::Missing) => return false,
         Err(ReadFail::Corrupt) => {
-            // a broken copy is worth nothing: it is taken out, and the group's repair rebuilds
-            // the shard at home from the others
-            if let Err(e) = members.forget_local(disk, k, None).await {
-                out.error(e);
-            }
+            // a broken copy is `get()`'s to take out: it did (two reads, then the writer's own look
+            // from the device: voided, the engine woken, the group's repair rebuilds the shard at home
+            // from the others), or the writer declined because the needle reads whole from the device
+            // - a flaky cable - and the copy stays for the next pass to push. A forget here, with no
+            // place and so no look, voided what the writer had just overruled (X-DELTA-NODE3-3)
             out.left = out.left.saturating_add(1);
             return false;
         }

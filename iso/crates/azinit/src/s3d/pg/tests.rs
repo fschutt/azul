@@ -272,6 +272,173 @@ async fn a_missing_shard_is_rebuilt_on_its_home_with_the_bytes_it_had() {
     assert!(again.tasks.is_empty(), "whole again: {:?}", again.tasks);
 }
 
+/// X-DELTA-NODE3-3: the rebuild put a shard that read corrupt into its `bad` list and voided it with
+/// no place named - so no look from the device - while `get()` had just read it twice and asked the
+/// writer, whose own read from the device is the decision: a flaky cable fails two reads and the
+/// needle on the disk is whole, the writer declines, `get` answers Corrupt, and the rebuild voided the
+/// needle and rebuilt it from four others, two deciders for one fact, the second one overruling the
+/// first. Only the shards that do not fit their chunk's codeword are replaced there now. Here the first
+/// shard the rebuild reads fails both reads of `get` (the chaos fault flips a bit in the next two reads
+/// of its disk) and reads whole from the device: nothing is voided, nothing but the missing position is
+/// rebuilt, the shard still reads. RED by the fix reverted: the shard is voided and rebuilt (2 shards
+/// rebuilt, its needle void).
+#[tokio::test]
+async fn x_delta_node3_3_a_shard_whose_reads_fail_and_whose_needle_is_whole_is_not_voided_by_the_rebuild(
+) {
+    let s = Stage0::new();
+    let c = chunk(1);
+    write(&s, &c, &[3]).await;
+    let p = s.placement(c.pg);
+    let first = p.disks[0];
+    let (path, offset, _) = s.store.locate(first, &skey(&c, 0)).await.unwrap();
+    s.store.faults().set(
+        &format!("azlin-data{first}"),
+        crate::s3d::store::DiskFault {
+            bitflip_reads: 2,
+            ..Default::default()
+        },
+    );
+    let r = s.pass(NOW).await;
+    let h = healed(&r, c.pg);
+    assert_eq!(
+        (h.rebuilt, h.wrong),
+        (1, 0),
+        "only the missing position is rebuilt: {h:?}"
+    );
+    assert!(
+        !crate::s3d::store::shard::volume::header_at(&path, offset)
+            .unwrap()
+            .is_none_or(|h| h.is_void()),
+        "the needle was voided on two reads of a flaky cable"
+    );
+    assert_eq!(
+        s.store
+            .faults()
+            .status()
+            .disks
+            .get(&format!("azlin-data{first}"))
+            .map(|d| d.flips),
+        Some(2),
+        "the fault fired on both reads"
+    );
+    assert_eq!(
+        read(&s, first, &c, 0).await.as_deref(),
+        Some(&c.shards[0][..])
+    );
+    let again = s.pass(NOW).await;
+    assert!(
+        again.healed.iter().all(|(_, h)| h.rebuilt == 0),
+        "nothing is left to rebuild: {:?}",
+        again.healed
+    );
+}
+
+/// X-DELTA-NODE3-3, the twin in the stray push: the push read a stray copy (the shard of a position
+/// whose home lacks it, on a substitute disk) with `get()`, which answered Corrupt after its two reads
+/// and the writer's own look from the device - a flaky cable: the needle on the disk is whole and the
+/// writer declined - and the push voided the copy anyway (`forget_local` with no place, so no look), the
+/// copy that was the only one of that position. Now the copy is left alone: nothing is voided, it is
+/// still live, and the next pass, whose reads work, pushes it home. RED by the fix reverted: the stray is
+/// voided by the first pass (`Held::Absent`) and rebuilt at home by the second.
+#[tokio::test]
+async fn x_delta_node3_3_a_stray_whose_reads_fail_and_whose_needle_is_whole_is_not_voided_by_the_push(
+) {
+    let s = Stage0::new();
+    let c = chunk(14);
+    write(&s, &c, &[5]).await;
+    let p = s.placement(c.pg);
+    let sub = Placer::new(&s.map).candidates(c.pg, &p, 5, 2)[1];
+    put_on(&s, &c, 5, sub, &c.shards[5]).await;
+    let (path, offset, _) = s.store.locate(sub, &skey(&c, 5)).await.unwrap();
+    s.store.faults().set(
+        &format!("azlin-data{sub}"),
+        DiskFault {
+            bitflip_reads: 2,
+            ..Default::default()
+        },
+    );
+    let r = s.pass(NOW).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!(
+        (pushed.copied, pushed.left),
+        (0, 1),
+        "read corrupt twice: not pushed this pass"
+    );
+    assert_eq!(
+        s.store
+            .faults()
+            .status()
+            .disks
+            .get(&format!("azlin-data{sub}"))
+            .map(|d| d.flips),
+        Some(2),
+        "the fault fired on both reads"
+    );
+    let held = s.store.peek(sub, vec![skey(&c, 5)]).await.unwrap();
+    assert!(
+        matches!(held[0], Held::Live { .. }),
+        "the stray was voided on two reads of a flaky cable: {:?}",
+        held[0]
+    );
+    assert!(crate::s3d::store::shard::volume::header_at(&path, offset)
+        .unwrap()
+        .is_some_and(|h| !h.is_void()));
+    // the next pass reads it fine and pushes it home
+    let r = s.pass(NOW + 30).await;
+    let (_, pushed) = r.pushed.iter().find(|(d, _)| *d == sub).unwrap();
+    assert_eq!((pushed.copied, pushed.deleted), (1, 1), "{pushed:?}");
+    assert_eq!(
+        read(&s, p.disks[5], &c, 5).await.as_deref(),
+        Some(&c.shards[5][..])
+    );
+}
+
+/// X-DELTA-NODE3-3, the control at the same size: a shard whose bytes are bad ON THE DISK is taken out by
+/// `get()` itself (its two reads fail, the writer's look from the device fails too: voided, the engine
+/// told), and the rebuild no longer takes it out a second time or rebuilds it in the same pass: the
+/// missing position is rebuilt now and the shard `get()` took out by the next pass, which the take-out
+/// woke at once.
+#[tokio::test]
+async fn x_delta_node3_3_a_shard_bad_on_the_disk_is_taken_out_by_the_read_and_rebuilt_by_the_next_pass(
+) {
+    let s = Stage0::new();
+    let c = chunk(2);
+    write(&s, &c, &[3]).await;
+    let p = s.placement(c.pg);
+    let first = p.disks[0];
+    let (path, offset, len) = s.store.locate(first, &skey(&c, 0)).await.unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(
+            offset + azlin_proto::needle::shard_payload_at(len) + 9,
+        ))
+        .unwrap();
+        f.write_all(&[0xA5; 16]).unwrap();
+    }
+    let r = s.pass(NOW).await;
+    let h = healed(&r, c.pg);
+    assert_eq!((h.rebuilt, h.wrong), (1, 0), "{h:?}");
+    assert!(
+        crate::s3d::store::shard::volume::header_at(&path, offset)
+            .unwrap()
+            .is_some_and(|h| h.is_void()),
+        "the read took out a shard that is bad on the disk"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), s.store.damaged.notified())
+            .await
+            .is_ok(),
+        "the take-out woke the engine"
+    );
+    let next = s.pass(NOW).await;
+    assert_eq!(healed(&next, c.pg).rebuilt, 1);
+    assert_eq!(
+        read(&s, first, &c, 0).await.as_deref(),
+        Some(&c.shards[0][..])
+    );
+}
+
 /// Every repair is visible in Turso: a pass that rebuilt or moved shards queues a `pg_repair`
 /// status event (`node_events`, level info), not only a log line.
 #[tokio::test]

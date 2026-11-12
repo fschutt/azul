@@ -375,3 +375,78 @@ async fn a_missing_shard_with_a_receipt_is_amber_and_a_read_one_that_differs_fro
     assert_eq!(checks[0].receipts_ok, Some(false));
     assert_eq!(checks[0].level(), Level::Red);
 }
+
+/// X-DELTA-NODE3-3, the twin in the check: a shard that read corrupt was always forgotten with no place
+/// and written again, so the writer's decision (the needle reads whole from the device: a flaky cable)
+/// was overruled here too. The check now leaves a shard that read corrupt to `get()`: when the writer
+/// kept it (live) nothing is replaced and nothing is voided; when `get()` took it out (it is bad on the
+/// disk) it is absent and the check writes it again, as before. RED by the fix reverted: the first
+/// shard is voided and rewritten (`fixed == [0]`, its needle void).
+#[tokio::test]
+async fn x_delta_node3_3_the_check_leaves_a_corrupt_read_to_get_and_writes_again_only_what_get_took_out(
+) {
+    // (a) a flaky cable: two reads fail, the needle is whole
+    let s = Stage0::new();
+    let c = chunk(3);
+    write(&s, &c, &[]).await;
+    let p = Placer::new(&s.map).place(c.pg).unwrap();
+    let (path, offset, _) = s
+        .store
+        .locate(p.disks[0], &crate::s3d::pg::tests::skey(&c, 0))
+        .await
+        .unwrap();
+    s.store.faults().set(
+        &format!("azlin-data{}", p.disks[0]),
+        crate::s3d::store::faults::DiskFault {
+            bitflip_reads: 2,
+            ..Default::default()
+        },
+    );
+    let checks = run(&s, only(c.pg), None).await;
+    assert_eq!(checks[0].shards[0].state, ShardState::Corrupt);
+    assert!(
+        checks[0].fixed.is_empty(),
+        "a shard the writer found whole was replaced: {:?}",
+        checks[0].fixed
+    );
+    assert!(
+        crate::s3d::store::shard::volume::header_at(&path, offset)
+            .unwrap()
+            .is_some_and(|h| !h.is_void()),
+        "the needle was voided on two reads of a flaky cable"
+    );
+    assert_eq!(
+        read(&s, p.disks[0], &c, 0).await.as_deref(),
+        Some(&c.shards[0][..])
+    );
+    // (b) bad on the disk: get() takes it out and the check writes it again
+    let s = Stage0::new();
+    let c = chunk(4);
+    write(&s, &c, &[]).await;
+    let p = Placer::new(&s.map).place(c.pg).unwrap();
+    let (path, offset, len) = s
+        .store
+        .locate(p.disks[0], &crate::s3d::pg::tests::skey(&c, 0))
+        .await
+        .unwrap();
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.seek(SeekFrom::Start(
+            offset + azlin_proto::needle::shard_payload_at(len) + 5,
+        ))
+        .unwrap();
+        f.write_all(&[0x5A; 8]).unwrap();
+    }
+    let checks = run(&s, only(c.pg), None).await;
+    assert_eq!(checks[0].shards[0].state, ShardState::Corrupt);
+    assert_eq!(
+        checks[0].fixed,
+        vec![0],
+        "a shard bad on the disk is written again"
+    );
+    assert_eq!(
+        read(&s, p.disks[0], &c, 0).await.as_deref(),
+        Some(&c.shards[0][..])
+    );
+}

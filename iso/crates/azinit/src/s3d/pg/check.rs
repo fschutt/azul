@@ -368,7 +368,17 @@ pub async fn check_chunk(
         let Some(bytes) = solved.shards.get(usize::from(r.pos)) else {
             continue;
         };
-        if members.forget_local(d, &key, None).await.is_err() {
+        if r.state == ShardState::Corrupt {
+            // A shard that read corrupt is `get()`'s to take out: it did - the row is gone, absent
+            // now, and the shard is written again below - or the writer found the needle whole on the
+            // device (a flaky cable) and kept it: live, nothing to replace. A forget with no place
+            // here voided what the writer had just overruled (X-DELTA-NODE3-3). The others (a wrong
+            // shard of the codeword, a mismatched or a stale one) are the group's decision.
+            match members.peek(d, vec![key]).await {
+                Ok(held) if matches!(held.first(), Some(Held::Absent)) => {}
+                _ => continue,
+            }
+        } else if members.forget_local(d, &key, None).await.is_err() {
             continue;
         }
         let req = PutShard {
