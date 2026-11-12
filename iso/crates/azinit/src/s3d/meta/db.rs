@@ -5329,16 +5329,19 @@ mod tests {
         }
         let mut db = MetaDb::open_memory().unwrap();
         // an upload id names one upload of the bucket (the table's key is (bucket, upload_id), as S3's
-        // ids are unique): three keys with several uploads each, and keys with one
+        // ids are unique): three keys with several uploads each, and keys with one. The ids do NOT
+        // ascend with the keys (b holds u1, d u2, a u3..u5, c/x u6 and u8, c/y u7): a pager that
+        // orders by upload id, or resumes after an id marker without its key, gives other pages
+        // (X-DELTA-TESTFIX-8: ids that ascended with the keys gave the same pages either way)
         let made = [
-            ("a", "u1"),
-            ("a", "u2"),
             ("a", "u3"),
-            ("b", "u4"),
-            ("c/x", "u5"),
+            ("a", "u4"),
+            ("a", "u5"),
+            ("b", "u1"),
             ("c/x", "u6"),
+            ("c/x", "u8"),
             ("c/y", "u7"),
-            ("d", "u9"),
+            ("d", "u2"),
         ];
         for (n, (key, id)) in made.iter().enumerate() {
             let create = RaftRequest::MultipartCreate {
@@ -5370,6 +5373,18 @@ mod tests {
                 .map(|(id, key, _)| Up { key, id })
                 .collect()
         };
+        // the fixture keeps what it is for (read from the table above, not from the pager): in the
+        // listing's order, (key, id), the ids fall between keys as often as they rise
+        let mut in_order = made.to_vec();
+        in_order.sort_unstable();
+        let falls = in_order
+            .windows(2)
+            .filter(|w| w[0].0 != w[1].0 && w[1].1 < w[0].1)
+            .count();
+        assert!(
+            falls >= 3,
+            "the upload ids ascend with the keys again: {in_order:?}"
+        );
         for prefix in ["", "c/"] {
             let all = whole(prefix);
             assert_eq!(all.len(), if prefix.is_empty() { made.len() } else { 3 });
