@@ -9,6 +9,9 @@ use std::sync::Mutex;
 
 /// The kernel started init.
 pub const KERNEL: &str = "kernel";
+/// init has no node.toml yet and looks for it on every disk and at the metadata service; it gives the
+/// boot up with a reboot an hour in ([`crate::contract::exit::CONFIG_WAIT_DEADLINE`], X-NODE-INIT-AWAIT-1).
+pub const CONFIG: &str = "waiting-for-node-toml";
 /// The network is configured.
 pub const NET: &str = "net";
 /// The clock is set (or SNTP is off).

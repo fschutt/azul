@@ -610,10 +610,13 @@ fn idle_for(rx: &mpsc::Receiver<Request>, delay: Duration) -> Result<(), Power> 
 }
 
 /// Waits for node.toml (REVIEW28 B7-5): the sources - the disks, and the metadata service once the
-/// network is up - are looked at again and again, for as long as it takes, by `config_source`'s
-/// reconciler at the boot's pace. A medium that enumerates late, an ESP whose mount failed once, or a
-/// second volume that holds the file no longer ends in a node that idles until an operator
-/// comes. Meanwhile init answers the power button and reaps. `Err`: a shutdown was asked for first.
+/// network is up - are looked at again and again by `config_source`'s reconciler at the boot's pace,
+/// for an hour ([`crate::contract::exit::CONFIG_WAIT_DEADLINE`]). A medium that enumerates late, an ESP
+/// whose mount failed once, or a second volume that holds the file no longer ends in a node that idles
+/// until an operator comes - and neither does one that finds nothing: it says that it waits, with its
+/// boot phase and a warning every ten minutes, and gives the boot up with a reboot an hour in
+/// (X-NODE-INIT-AWAIT-1: it waited for ever, and its boot status said "kernel"). Meanwhile init answers
+/// the power button and reaps. `Err`: a shutdown was asked for first, or the wait's end (a reboot).
 fn await_config(rx: &mpsc::Receiver<Request>) -> Result<Config, Power> {
     await_config_from(rx, config_source::RealSources, reconcile::PACE)
 }
@@ -624,9 +627,23 @@ fn await_config_from(
     sources: impl config_source::Sources,
     pace: reconcile::Pace,
 ) -> Result<Config, Power> {
+    use crate::contract::exit::{ConfigStep, ConfigWait};
     let mut source = config_source::ConfigSource::new(sources);
+    let mut waiting = ConfigWait::begin(azlin_proto::units::Secs::new(liveness::mono()));
     loop {
-        reconcile::until_settled(&mut source, &mut (), pace, |delay| idle_for(rx, delay))?;
+        reconcile::until_settled(&mut source, &mut (), pace, |delay| {
+            // the decision is `contract::exit::ConfigWait`'s (tested on the host); this acts on it
+            let step = waiting.at(azlin_proto::units::Secs::new(liveness::mono()));
+            if let Some(words) = step.words() {
+                initwarn!("{words}");
+            }
+            match step {
+                ConfigStep::Wait => {}
+                ConfigStep::Say { .. } => status::set_phase(status::CONFIG),
+                ConfigStep::GiveUp { .. } => return Err(Power::Reboot),
+            }
+            idle_for(rx, delay)
+        })?;
         if let Some(found) = source.take() {
             return Ok(config_of(found));
         }

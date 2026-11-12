@@ -482,9 +482,147 @@ impl Upgrade {
     }
 }
 
+/// How often init says - in its log and in its boot status - that it still has no node.toml
+/// (X-NODE-INIT-AWAIT-1).
+pub const CONFIG_WAIT_SAY: Secs = Secs::mins(10);
+
+/// How long init waits for node.toml before it gives the boot up with a reboot. For all of it the
+/// sources - the disks, and the metadata service once the network is up - are looked at again and
+/// again (`init::config_source`): a medium that enumerates late, an ESP whose mount failed once or a
+/// second volume that holds the file is found by the looks, and one that only a fresh boot finds is
+/// found by the reboot. A node that has no node.toml for ever reboots every hour, in plain sight
+/// (its phase, its log, its uptime), where it idled for ever with a boot status that said "kernel"
+/// and nothing that told an operator what it waited for. The number is the owner's to change.
+pub const CONFIG_WAIT_DEADLINE: Secs = Secs::hours(1);
+
+/// What init does at one tick of its wait for node.toml ([`ConfigWait::at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigStep {
+    /// Nothing new: the wait goes on.
+    Wait,
+    /// Say that it is waiting and show it - the boot status's phase, one warning in the log - with how
+    /// long it has waited.
+    Say { waited: Secs },
+    /// The deadline: the wait is over, the boot is given up with a reboot that looks again.
+    GiveUp { waited: Secs },
+}
+
+impl ConfigStep {
+    /// The words the log carries for this step; none for [`ConfigStep::Wait`].
+    pub fn words(&self) -> Option<String> {
+        match self {
+            ConfigStep::Wait => None,
+            ConfigStep::Say { waited } => Some(format!(
+                "waiting for node.toml for {} min: it is looked for on every disk and, once the network is up, at the metadata service, again and again; the boot is given up with a reboot after {} min",
+                waited.get() / 60,
+                CONFIG_WAIT_DEADLINE.get() / 60
+            )),
+            ConfigStep::GiveUp { waited } => Some(format!(
+                "no node.toml in {} min: the boot is given up and the node reboots to look again",
+                waited.get() / 60
+            )),
+        }
+    }
+}
+
+/// init's wait for node.toml, as a state: when it began and when it last said so. The decision of what
+/// to do at each tick is [`ConfigWait::at`] - said at once (the phase and the warning are there from
+/// the first pass), again every [`CONFIG_WAIT_SAY`], and over at [`CONFIG_WAIT_DEADLINE`] - so the
+/// order is tested on the host and `init::await_config_from` only acts on it (X-NODE-INIT-AWAIT-1:
+/// it waited for ever, with no state and no end).
+#[derive(Debug)]
+pub struct ConfigWait {
+    began: Secs,
+    said_at: Option<Secs>,
+}
+
+impl ConfigWait {
+    /// The wait begins at `now` (init's monotonic clock).
+    pub fn begin(now: Secs) -> ConfigWait {
+        ConfigWait {
+            began: now,
+            said_at: None,
+        }
+    }
+
+    /// What to do at `now`. A clock that is before the beginning (it is monotonic: this guards a
+    /// misuse) is no wait yet.
+    pub fn at(&mut self, now: Secs) -> ConfigStep {
+        let waited = Secs::new(now.get().saturating_sub(self.began.get()));
+        if waited >= CONFIG_WAIT_DEADLINE {
+            return ConfigStep::GiveUp { waited };
+        }
+        let due = self
+            .said_at
+            .is_none_or(|t| now.get().saturating_sub(t.get()) >= CONFIG_WAIT_SAY.get());
+        if due {
+            self.said_at = Some(now);
+            ConfigStep::Say { waited }
+        } else {
+            ConfigStep::Wait
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X-NODE-INIT-AWAIT-1: init's wait for node.toml has a visible state and an end. It says so at once
+    /// (the phase and the warning are there from the first pass, not after ten minutes of silence), again
+    /// every ten minutes - with how long it has waited - and gives the boot up with a reboot an hour in; and
+    /// it stays given up. The decision is this type's; `init::await_config_from` (Linux-only, one `match`
+    /// in the closure `until_settled` calls between two looks) acts on it. The old wait had no state and no
+    /// end: `until_settled` ticked for ever.
+    #[test]
+    fn x_node_init_await_1_the_wait_for_node_toml_says_so_and_ends_at_its_deadline() {
+        let mut w = ConfigWait::begin(Secs::new(100));
+        let secs = Secs::new;
+        // said at the first tick, quiet between
+        assert_eq!(w.at(secs(100)), ConfigStep::Say { waited: secs(0) });
+        for t in [101, 250, 699] {
+            assert_eq!(w.at(secs(t)), ConfigStep::Wait, "at {t}");
+        }
+        // again after ten minutes, and every ten minutes after that
+        assert_eq!(w.at(secs(700)), ConfigStep::Say { waited: secs(600) });
+        assert_eq!(w.at(secs(701)), ConfigStep::Wait);
+        assert_eq!(w.at(secs(1300)), ConfigStep::Say { waited: secs(1200) });
+        // a tick that comes late says it once, not once for each ten minutes it missed
+        assert_eq!(w.at(secs(2500)), ConfigStep::Say { waited: secs(2400) });
+        assert_eq!(w.at(secs(2501)), ConfigStep::Wait);
+        // the deadline: an hour after the beginning, whatever was said last
+        assert_eq!(
+            w.at(secs(100 + CONFIG_WAIT_DEADLINE.get() - 1)),
+            ConfigStep::Say { waited: secs(3599) }
+        );
+        let over = ConfigStep::GiveUp {
+            waited: CONFIG_WAIT_DEADLINE,
+        };
+        assert_eq!(w.at(secs(100 + CONFIG_WAIT_DEADLINE.get())), over);
+        assert_eq!(
+            w.at(secs(100 + CONFIG_WAIT_DEADLINE.get() + 1)),
+            ConfigStep::GiveUp {
+                waited: secs(CONFIG_WAIT_DEADLINE.get() + 1)
+            },
+            "a given-up wait stays given up and counts on"
+        );
+        assert_eq!(
+            w.at(secs(100_000)),
+            ConfigStep::GiveUp {
+                waited: secs(99_900)
+            }
+        );
+        // the words: none for a wait that goes on, the minutes for the rest
+        assert_eq!(ConfigStep::Wait.words(), None);
+        let said = ConfigStep::Say { waited: secs(600) }.words().unwrap();
+        assert!(said.contains("waiting for node.toml for 10 min"), "{said}");
+        assert!(said.contains("after 60 min"), "{said}");
+        let gave_up = over.words().unwrap();
+        assert!(gave_up.contains("no node.toml in 60 min"), "{gave_up}");
+        // a clock before the beginning is no wait yet
+        let mut early = ConfigWait::begin(Secs::new(500));
+        assert_eq!(early.at(secs(10)), ConfigStep::Say { waited: secs(0) });
+    }
 
     /// A pending release as the bookkeeping reports it: v3, ten minutes of soak.
     fn pending_v3() -> Pending {
