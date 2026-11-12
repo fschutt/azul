@@ -1669,6 +1669,68 @@ fn ar3_2_a_record_that_exists_and_cannot_be_read_stops_the_publish_before_it_kee
     });
 }
 
+/// X-DELTA-TESTFIX-5: the hole the test above only half enters. A record that exists and cannot be
+/// read is not only a directory in its place, it is a FILE the user has no right to read (mode
+/// 000; the keeping rename needs the right to the folder, not to the file). Read with `.ok()` it
+/// was "no record before": the copy was kept OVER it, the publish was refused (the epoch exists)
+/// and the refusal deleted the copy - the record of an epoch that IS published was gone. Now the
+/// publish stops before it keeps or publishes anything: the file is the same file with the same
+/// bytes, and the database's newest epoch is the one it was. (As root a mode-000 file reads, so
+/// the setup refuses to run there: the folder case above covers root.)
+#[cfg(unix)]
+#[test]
+fn x_delta_testfix_5_a_record_file_the_user_cannot_read_survives_a_refused_publish_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let key = map::map_key("trial").expect("the map key");
+        let (published, _) = map::published(&ctl, "trial", "eu1")
+            .await
+            .unwrap()
+            .expect("published");
+        // this computer's record of the published epoch, as `map apply` kept it
+        map::keep_record("trial", &published).unwrap();
+        let record = map::records_dir("trial").join(format!("eu1-{:010}.json", published.epoch));
+        let bytes = std::fs::read(&record).expect("the record was kept");
+        // ... that its user has no right to read
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(
+            std::fs::read(&record).is_err(),
+            "setup: a mode-000 file does not read (as root it does: run as a user)"
+        );
+        // a publish of that same epoch: the database would refuse it
+        let again = key.sign(&first).unwrap();
+        assert_eq!(again.epoch, published.epoch, "setup: the same epoch");
+        let e = map::publish_keeping(&ctl, "trial", &again)
+            .await
+            .expect_err("the record cannot be brought back, and the epoch exists");
+        // the record is the one that was there, untouched: nothing replaced it, nothing deleted it
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600))
+            .expect("the record of the published epoch is gone: the refused publish deleted it");
+        assert_eq!(
+            std::fs::read(&record).unwrap(),
+            bytes,
+            "the copy of the refused row replaced the record of the epoch that is published"
+        );
+        // and the refusal is the unreadable record's, before any copy was kept or any epoch sent
+        let said = format!("{e:#}");
+        assert_eq!(super::out::kind_of(&e), super::out::REFUSED, "{said}");
+        assert!(
+            said.contains("cannot be read") && said.contains("nothing was kept or published"),
+            "{said}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(map::records_dir("trial"))
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            leftovers.len(),
+            1,
+            "a copy or a temp file was left: {leftovers:?}"
+        );
+    });
+}
+
 /// A publish that works keeps its copy (the epoch it published, not an earlier stale one).
 #[test]
 fn x_delta_ops_cmd_19_a_publish_that_works_keeps_the_row_it_published() {
