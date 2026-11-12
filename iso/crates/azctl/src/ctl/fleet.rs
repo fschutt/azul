@@ -1039,6 +1039,18 @@ pub fn flash(
     Ok(unverified)
 }
 
+/// `flash` ended in a program that the run's Stop cut in the middle (the copy of the image, the
+/// provisioning script over ssh): the disks of the server may be partly written, which no record
+/// said (X-DELTA-STRUCT-KIT-5: "booted into the rescue system" was the last step listed, and the
+/// script had formatted disks). A stop at one of `flash`'s checkpoints cuts nothing and adds nothing.
+pub(crate) fn note_cut_flash(p: &mut Progress, e: &anyhow::Error, device: &str, ip: &str) {
+    if super::tools::was_ended(e) {
+        p.maybe(format!(
+            "wrote the image of the profile to {device} on {ip}: the stop ended the copy or the script while it ran, so the disks may be partly written; the server is still in the rescue system"
+        ));
+    }
+}
+
 /// How long the copy of the disk image to the rescue system may take (a few hundred megabytes;
 /// ssh ends a dead link by itself, after [`rescue_ssh_opts`]' alive checks).
 const COPY_IMAGE: super::tools::Limits =
@@ -1147,12 +1159,16 @@ pub async fn wait_health_at(
     }
     let http = builder.build()?;
     for _ in 0..secs / 5 {
+        // up to ten minutes: a Stop ends the wait at the next round, and a run that was stopped
+        // before it began opens no connection (X-DELTA-STRUCT-KIT-5)
+        crate::ctx::checkpoint()?;
         if let Ok(r) = http.get(url).send().await {
             if r.status().is_success() {
                 return Ok(());
             }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        // a Stop ends the five seconds at once; the checkpoint of the next round says so
+        crate::ctx::sleep(std::time::Duration::from_secs(5)).await;
     }
     let at = pin.map(|(_, a)| format!(" at {a}")).unwrap_or_default();
     anyhow::bail!(
@@ -2193,7 +2209,7 @@ async fn provision_steps(
     }
     operation::checkpoint(op)?;
     let boot_args = super::profiles::get(&target)?.boot_args;
-    let unverified = flash(
+    let flashed = flash(
         &claim,
         &media,
         &image.sha256,
@@ -2207,7 +2223,14 @@ async fn provision_steps(
         o.host_key.as_deref(),
         o.yes,
         false,
-    )?;
+    );
+    let unverified = match flashed {
+        Ok(u) => u,
+        Err(e) => {
+            note_cut_flash(p, &e, &boot.device, &ip);
+            return Err(e);
+        }
+    };
     if let Some(w) = unverified {
         p.next(w.clone());
         a.warnings.push(w);
@@ -2266,7 +2289,9 @@ fn wait_port(ip: &str, port: u16, what: &str, wait: Secs) -> anyhow::Result<()> 
         }
         // a cancelled run stops waiting at once, not after the minutes it would have waited
         if crate::ctx::sleep_blocking(std::time::Duration::from_secs(5)) {
-            anyhow::bail!("cancelled while waiting for {what} on {ip}");
+            // the typed stop, not a sentence that says so (X-DELTA-STRUCT-KIT-4)
+            return Err(anyhow::Error::new(crate::ctx::Cancelled)
+                .context(format!("while waiting for {what} on {ip}")));
         }
     }
     anyhow::bail!("no {what} on {ip} after {} s", wait.get())
@@ -3648,6 +3673,8 @@ fn move_client(
 async fn wait_incoming(http: &reqwest::Client, dst: &S3Client, secs: u64) -> anyhow::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
     loop {
+        // a Stop ends the wait at the next try; the move's failure arm cleans up as for any error
+        crate::ctx::checkpoint()?;
         let req = dst.list_v2(azinit::util::now(), "", None, 1, None, None);
         let st = super::testing::send(http, req)
             .await
@@ -3660,7 +3687,7 @@ async fn wait_incoming(http: &reqwest::Client, dst: &S3Client, secs: u64) -> any
             std::time::Instant::now() < deadline,
             "the destination does not take the bucket yet (answered {st}): are its nodes on a release with RC4?"
         );
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        crate::ctx::sleep(std::time::Duration::from_secs(2)).await;
     }
 }
 
@@ -3985,6 +4012,9 @@ async fn wait_move_protocol(ctl: &Ctl, blocks: &[i64], names: &str) -> anyhow::R
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_secs(MOVE_PROTOCOL_WAIT_SECS);
     loop {
+        // up to 30 minutes with the lease held: a Stop ends the wait at the next round
+        // (X-DELTA-STRUCT-KIT-5), before anything of the move is changed
+        crate::ctx::checkpoint()?;
         let why = match move_protocol_ready(ctl, blocks).await {
             Ok(()) => return Ok(()),
             Err(why) => why,
@@ -3994,7 +4024,8 @@ async fn wait_move_protocol(ctl: &Ctl, blocks: &[i64], names: &str) -> anyhow::R
             "the nodes of {names} do not all run a release that reads a move's DeleteMoved and PutIfMoved yet ({why}); upgrade them all and move again"
         );
         say!("  waiting for every node of {names} to read a move's entries (Raft protocol {}): {why}", azlin_proto::raft::MOVE_PROTOCOL);
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        // a Stop ends the 30 seconds at once; the checkpoint at the top of the round says so
+        crate::ctx::sleep(std::time::Duration::from_secs(30)).await;
     }
 }
 

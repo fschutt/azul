@@ -360,3 +360,28 @@ fn x_delta_ops_cmd_24_a_long_stderr_is_quoted_by_its_end_not_whole() {
         "git git clone: fatal: could not read from remote"
     );
 }
+
+/// X-DELTA-STRUCT-KIT-4, -5: a program the run's stop ended is the typed stop (so the run ends as a
+/// stopped one, exit `CANCELLED`) and says that it was cut in the middle ([`Ended`]); a program
+/// that ran past its limit is neither.
+#[test]
+fn x_delta_struct_kit_4_a_program_the_stop_ended_is_the_typed_stop_and_one_past_its_limit_is_not() {
+    let out = std::process::Command::new("true").output().unwrap();
+    let limits = Limits::overall(Duration::from_secs(90 * 60));
+    let e = Ran::Killed(KillWhy::Cancelled, out.clone())
+        .finished(Program::Ssh, "(the provisioning script)", limits)
+        .expect_err("ended");
+    assert!(crate::ctx::was_cancelled(&e), "{e:#}");
+    assert!(e.chain().any(|c| c.is::<Ended>()), "{e:#}");
+    assert!(
+        format!("{e:#}").contains("was stopped: the run was cancelled and was ended"),
+        "{e:#}"
+    );
+    let e = Ran::Killed(KillWhy::Overall, out)
+        .finished(Program::Ssh, "(the provisioning script)", limits)
+        .expect_err("ended");
+    assert!(
+        !crate::ctx::was_cancelled(&e) && !e.chain().any(|c| c.is::<Ended>()),
+        "{e:#}"
+    );
+}

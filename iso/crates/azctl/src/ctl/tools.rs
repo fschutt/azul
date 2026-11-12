@@ -507,15 +507,50 @@ impl Pipe {
     }
 }
 
+/// A program that was ended because the run was stopped ([`KillWhy::Cancelled`]): the error of the
+/// stop, typed - its source is [`crate::ctx::Cancelled`], so [`crate::ctx::was_cancelled`] knows it
+/// and the run ends as a stopped one (X-DELTA-STRUCT-KIT-4) - and a marker of its own: what the
+/// program was doing is cut in the middle, which a stop at a checkpoint never does
+/// (X-DELTA-STRUCT-KIT-5: `dd` over a disk, a copy of the image).
+#[derive(Debug)]
+pub struct Ended {
+    words: String,
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.words)
+    }
+}
+
+impl std::error::Error for Ended {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&crate::ctx::Cancelled)
+    }
+}
+
+/// Whether `e` is the end of a program that the stop of the run cut in the middle ([`Ended`]).
+#[must_use]
+pub fn was_ended(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Ended>())
+}
+
 impl Ran {
     /// The output of a program that ended by itself; a program that was ended is an error that
-    /// says why and what it had written.
+    /// says why and what it had written; one the run's stop ended is the stop ([`Ended`]).
     ///
     /// # Errors
     /// `Killed`: `what` ("git clone") did not end within its limits.
     pub fn finished(self, p: Program, what: &str, l: Limits) -> anyhow::Result<Output> {
         match self {
             Ran::Done(o) => Ok(o),
+            Ran::Killed(KillWhy::Cancelled, o) => Err(anyhow::Error::new(Ended {
+                words: format!(
+                    "{} {what} was stopped: the run was cancelled and was ended{}",
+                    p.name(),
+                    said(&o)
+                ),
+            })),
             Ran::Killed(why, o) => {
                 let how = match why {
                     KillWhy::Overall => format!("did not end within {}", span(l.overall)),

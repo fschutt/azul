@@ -338,9 +338,19 @@ pub async fn issue(
     let mut order = OrderState::new(directory, names);
     let mut transient = 0u32;
     loop {
+        // a Stop ends the order at its next round, and the TXT records it made go first, as at any
+        // other end of it (X-DELTA-STRUCT-KIT-5)
+        if let Err(stop) = crate::ctx::checkpoint() {
+            order.cleanup(dns).await;
+            for note in order.notes.drain(..) {
+                say!("{note}");
+            }
+            return Err(stop);
+        }
         let wait = order.next_at.saturating_sub(azinit::util::now());
-        if wait > 0 {
-            tokio::time::sleep(Duration::from_secs(wait.unsigned_abs())).await;
+        if wait > 0 && crate::ctx::sleep(Duration::from_secs(wait.unsigned_abs())).await {
+            // stopped while it waited: the checkpoint above says so, before another step
+            continue;
         }
         let stepped = order.step(&cx, azinit::util::now()).await;
         for note in order.notes.drain(..) {
@@ -355,7 +365,7 @@ pub async fn issue(
                 }
                 anyhow::bail!("{e}");
             }
-            tokio::time::sleep(opts.poll.max(Duration::from_secs(1))).await;
+            crate::ctx::sleep(opts.poll.max(Duration::from_secs(1))).await;
             continue;
         }
         transient = 0;
@@ -677,6 +687,75 @@ mod tests {
         assert!(
             !log.iter().any(|l| l.contains("http-01")),
             "DNS-01 only: {log:?}"
+        );
+    }
+
+    /// X-DELTA-STRUCT-KIT-5: an order that is told to stop ends at its next round, as the stop, and
+    /// the TXT records it made are removed first, as at any other end of it. The flag is set when
+    /// the second record is added (both names are in the zone), the old order went on to a chain.
+    #[tokio::test]
+    async fn x_delta_struct_kit_5_a_stop_ends_the_order_and_removes_its_txt_records() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct StopsWhenRecorded {
+            inner: MainZone,
+            cancel: Arc<AtomicBool>,
+            added: Mutex<usize>,
+        }
+
+        impl Dns for StopsWhenRecorded {
+            fn add_txt<'a>(
+                &'a self,
+                name: &'a str,
+                value: &'a str,
+            ) -> BoxFut<'a, Result<String, String>> {
+                let answer = self.inner.add_txt(name, value);
+                let mut n = self.added.lock().unwrap();
+                *n += 1;
+                if *n == 2 {
+                    self.cancel.store(true, Ordering::SeqCst);
+                }
+                answer
+            }
+
+            fn remove_txt<'a>(&'a self, id: &'a str) -> BoxFut<'a, Result<(), String>> {
+                self.inner.remove_txt(id)
+            }
+        }
+
+        let ca = mock(&test_ca());
+        let io = crate::Io::new(std::io::sink(), std::io::sink());
+        let dns = StopsWhenRecorded {
+            inner: MainZone {
+                ca: ca.clone(),
+                most: Mutex::new(0),
+            },
+            cancel: io.cancel.clone(),
+            added: Mutex::new(0),
+        };
+        let (_run, _entered) = crate::ctx::begin(io);
+        let account = AccountKey::generate().unwrap();
+        let e = issue(
+            ca.as_ref(),
+            &dns,
+            &account,
+            &ca.directory(),
+            &names(),
+            &quick(),
+        )
+        .await
+        .expect_err("a stopped order went on to its chain");
+        assert!(crate::ctx::was_cancelled(&e), "{e:#}");
+        assert_eq!(
+            ca.record_count(),
+            0,
+            "the TXT records of the stopped order are removed"
+        );
+        assert_eq!(*dns.inner.most.lock().unwrap(), 2, "both records were made");
+        assert!(
+            !ca.log().iter().any(|l| l.contains("finalize")),
+            "no CSR for a stopped order: {:?}",
+            ca.log()
         );
     }
 

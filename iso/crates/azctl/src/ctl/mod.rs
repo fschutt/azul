@@ -3795,7 +3795,15 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         }
         Err(e) if out::json() => {
             out::print_error(&e);
-            Ok(if out::kind_of(&e) == out::USAGE { 2 } else { 1 })
+            // a stop that reached a checkpoint prints its document (it carries what the run did,
+            // `completed` and `next`) and exits as a stopped run does (X-DELTA-STRUCT-KIT-4)
+            Ok(if crate::ctx::was_cancelled(&e) {
+                crate::ctx::CANCELLED
+            } else if out::kind_of(&e) == out::USAGE {
+                2
+            } else {
+                1
+            })
         }
         Err(e) => Err(e),
     }

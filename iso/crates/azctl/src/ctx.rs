@@ -16,8 +16,10 @@
 //!   executable with `--cli`;
 //! - cancel: [`Io::cancel`] stops a command that only reads at its next await
 //!   ([`block_on_value`]); a command that changes something is never dropped, it ends itself at
-//!   its next [`checkpoint`] with the record of what it did; the loops that wait for minutes look
-//!   at the flag between rounds ([`sleep`]);
+//!   its next [`checkpoint`] with the record of what it did, and the run's exit code is
+//!   [`CANCELLED`] all the same; the loops that wait for minutes look at the flag between rounds
+//!   ([`sleep`]); a program the command started (`ssh`, `scp`, `git`: `ctl::tools`) is still ended
+//!   when the run is stopped, so the step it ran may be cut in the middle;
 //! - the HTTP client and the `--json` state of `ctl::out` are per run.
 //!
 //! The context is a thread-local, set on the thread that calls [`crate::run`] and on every thread
@@ -36,7 +38,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// The exit code of a run that was cancelled (128 + SIGINT, as a shell reports an interrupted
-/// command). A cancelled run prints no document.
+/// command). A cancelled run of a command that only reads prints no document; one that changed
+/// something ended itself at a checkpoint and printed its error document first.
 pub const CANCELLED: i32 = 130;
 
 /// How often a cancel flag is looked at while a run waits.
@@ -94,7 +97,8 @@ pub struct Io {
     /// Set from outside to stop the run. A command that only reads stops at its next await and
     /// the run returns [`CANCELLED`]; a command that changes something goes on to its next
     /// [`checkpoint`], ends there with the record of what it did ([`Cancelled`]) and releases
-    /// what it holds (the driver, [`block_on_value`]).
+    /// what it holds (the driver, [`block_on_value`]); the run returns [`CANCELLED`] too, with
+    /// that record on stderr (as an error document under `--json`).
     pub cancel: Arc<AtomicBool>,
     /// Whether a person at a terminal answers questions. Without one, a command that would ask
     /// (a hidden passphrase, `init`'s prompts) fails with what to pass instead.
@@ -733,9 +737,14 @@ pub(crate) enum Halt {
 /// [`Effect::Read`] that is cancelled is dropped at its next await: its answer, or why there is
 /// none. Every other effect is never dropped: the command finishes the step it is in and ends
 /// itself at its next [`checkpoint`], with the error [`Cancelled`] and the record of what it did,
-/// and the caller finds the lease released and the record written (OPS-CMD-2). No signal handler
-/// is installed: the CLI stops at ctrl-c because the process does, a program that links azctl
-/// stops a run with its cancel flag.
+/// and the caller finds the lease released and the record written (OPS-CMD-2).
+///
+/// "Finishes the step it is in" is true of what the command itself does, not of a program it
+/// started: `ctl::tools::run` ends a child process (SIGTERM, then kill) as soon as the run is
+/// stopped, so an `scp` of the disk image or the provisioning script on a rescue system is cut
+/// where it is, and the command says so in the record of what it did (`Progress::maybe`,
+/// X-DELTA-STRUCT-KIT-5). No signal handler is installed: the CLI stops at ctrl-c because the
+/// process does, a program that links azctl stops a run with its cancel flag.
 pub(crate) fn block_on_value<T, F>(effect: Effect, f: F) -> Result<T, Halt>
 where
     F: std::future::Future<Output = anyhow::Result<T>>,
@@ -780,10 +789,25 @@ pub fn was_cancelled(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Cancelled>())
 }
 
-/// [`block_on_value`] of a command: its exit code, [`CANCELLED`], or 1 with its error on the
-/// run's stderr, through the scrubber's secret rules as every error azctl shows (ARCH27 RF10).
-/// The CLI's command declares its effect once it has found its row ([`declare_effect`]); until it
-/// does, and for the server roles that have no row, the run is a read.
+/// The exit code of a run that ended with the error `e`: [`CANCELLED`] when the command ended
+/// itself at a [`checkpoint`] because the run was stopped, 1 for any other error (X-DELTA-STRUCT-KIT-4:
+/// a stop that reached a checkpoint exited 1, and the window read an exit of 1 as "the command ended
+/// by itself" and wrote "the stop came too late" under a run that ended because of the stop). Usage
+/// errors, which exit 2, are the CLI's own (`ctl::main`).
+#[must_use]
+pub(crate) fn exit_of(e: &anyhow::Error) -> i32 {
+    if was_cancelled(e) {
+        CANCELLED
+    } else {
+        1
+    }
+}
+
+/// [`block_on_value`] of a command: its exit code, [`CANCELLED`], or its error on the run's stderr
+/// (1; [`CANCELLED`] when the error is the stop of a checkpoint, [`exit_of`]), through the
+/// scrubber's secret rules as every error azctl shows (ARCH27 RF10). The CLI's command declares its
+/// effect once it has found its row ([`declare_effect`]); until it does, and for the server roles
+/// that have no row, the run is a read.
 pub(crate) fn block_on<F>(f: F) -> i32
 where
     F: std::future::Future<Output = anyhow::Result<i32>>,
@@ -796,7 +820,7 @@ where
                 "error: {}",
                 azlin_proto::scrub::scrub_secrets(&format!("{e:#}"))
             ));
-            1
+            exit_of(&e)
         }
     }
 }

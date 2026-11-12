@@ -134,7 +134,9 @@ const SERVER_ROLES: [&str; 8] = [
 const RUN_STACK: usize = 8 * 1024 * 1024;
 
 /// Runs `azctl <args>` (`args` without the program name) with `io`: its exit code. A
-/// [`CANCELLED`] run printed no document. The run works on a thread of its own with
+/// [`CANCELLED`] run of a command that only reads printed no document; one that changed something
+/// and ended itself at a checkpoint printed its error document (what it had changed: `completed`,
+/// `next`) before it returned [`CANCELLED`]. The run works on a thread of its own with
 /// [`RUN_STACK`], so any thread of the caller may start it.
 pub fn run(args: Vec<String>, io: Io) -> i32 {
     // the run is handed over once its thread exists, so a thread the system refuses can still

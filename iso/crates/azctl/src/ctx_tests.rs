@@ -388,9 +388,38 @@ fn ops_cmd_2_a_run_that_declares_a_change_after_it_started_is_not_dropped_and_st
     drop(entered);
     setter.join().unwrap();
     assert!(cleaned.load(Ordering::SeqCst), "dropped at its await");
-    assert_eq!(code, 1, "an error of the command, not a dropped run");
+    // an error of the command, not a dropped run - and the stop's own exit code (X-DELTA-STRUCT-KIT-4:
+    // it exited 1, which AzCtl reads as "the command ended by itself": "the stop came too late")
+    assert_eq!(
+        code, CANCELLED,
+        "a stop that reached a checkpoint exits as a stopped run"
+    );
     assert_eq!(err.text(), "error: cancelled\n");
     assert!(out.text().is_empty());
+}
+
+/// X-DELTA-STRUCT-KIT-4: only the stop of a checkpoint exits as a stopped run; any other error of a
+/// command that changes something, a sentence that says "cancelled" included, exits 1.
+#[test]
+fn x_delta_struct_kit_4_only_the_stop_of_a_checkpoint_exits_with_the_stops_code() {
+    let (io, _out, err) = io();
+    let (_run, entered) = begin(io);
+    let stop = block_on(async {
+        declare_effect(Effect::Change);
+        Err(anyhow::Error::new(Cancelled).context("node provision"))
+    });
+    let words = block_on(async {
+        declare_effect(Effect::Change);
+        Err(anyhow::anyhow!("cancelled"))
+    });
+    drop(entered);
+    assert_eq!(stop, CANCELLED);
+    assert_eq!(words, 1, "words are no stop");
+    assert!(
+        err.text().contains("error: node provision: cancelled"),
+        "{}",
+        err.text()
+    );
 }
 
 /// The stop of a checkpoint is known by its type, with whatever context a command put around it,

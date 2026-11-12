@@ -15,8 +15,11 @@ starts the GUI itself as `AzCtl --cli <args>`.
 
 A run of the library never ends the process and never prints past its `Io`: help and usage errors
 come back as exit codes, and a run's variables, `--json` state and HTTP client are its own. A run
-stopped by its cancel flag (the GUI's Cancel) prints no document and returns 130, as an interrupted
-CLI run does. The server roles (`token`, `lb`, `proxy`, `acme-mock`, `pay-sandbox`) run only in a
+stopped by its cancel flag (the GUI's Cancel) returns 130, as an interrupted CLI run does: a command
+that only reads is dropped and prints no document; a command that changes something finishes the
+step it is in, ends itself at its next checkpoint and prints its error document (`kind` `failed`,
+the message ending in `cancelled`; `completed` and `next` say what it had changed and what finishes
+it) before it returns 130. The server roles (`token`, `lb`, `proxy`, `acme-mock`, `pay-sandbox`) run only in a
 process of their own.
 
 Contract version: **1** (the `contract` field of every document). Fields may be ADDED in version 1;

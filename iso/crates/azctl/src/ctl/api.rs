@@ -71,8 +71,10 @@ pub use azlin_proto::units::{ByteSize, Days, Secs};
 use super::command_spec::Admitted;
 use crate::ctx::{self, Effect, Halt, Io};
 
-/// The kind of a call's failure when its cancel flag stopped it (no error kind of the contract:
-/// a cancelled CLI run prints no document at all).
+/// The kind of a call's failure when its cancel flag stopped it (no error kind of the contract: a
+/// command line that was stopped while it only read prints no document, and the error document of
+/// one that ended itself at a checkpoint has the kind `failed`, what it had changed, and the exit
+/// code [`crate::CANCELLED`]).
 pub const CANCELLED_KIND: &str = "cancelled";
 
 /// Why a typed call has no answer: the fields of the error document the CLI would print

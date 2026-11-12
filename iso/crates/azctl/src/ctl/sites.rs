@@ -1611,7 +1611,7 @@ async fn move_to_server(
         o.data_disks.clone()
     };
     let _ = (cfg, env);
-    let unverified = fleet::flash(
+    let flashed = fleet::flash(
         &claim,
         &media,
         &image.sha256,
@@ -1625,7 +1625,14 @@ async fn move_to_server(
         o.host_key.as_deref(),
         o.yes,
         false,
-    )?;
+    );
+    let unverified = match flashed {
+        Ok(u) => u,
+        Err(e) => {
+            fleet::note_cut_flash(p, &e, &boot.device, &ip);
+            return Err(e);
+        }
+    };
     // said among what the move did: a later step's `next` would hide it
     if let Some(w) = unverified {
         p.did(w);

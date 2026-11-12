@@ -1,10 +1,14 @@
-//! A Stop reaches the longest steps of a bucket move (X-DELTA-STRUCT-KIT-1, -14): the copy pass asks
-//! for it at every batch, and the sweep at every try and every batch. The blocks are S3 stand-ins
-//! that answer what the mover asks (a listing, GET, PUT, DELETE, DeleteObjects) and that can set
-//! the run's cancel flag, as the window's Stop does, when the n-th request of a kind arrives.
+//! A Stop reaches the longest steps of a bucket move (X-DELTA-STRUCT-KIT-1, -4, -14): the copy pass
+//! asks for it at every batch, the sweep at every try and every batch, and a run that was stopped
+//! ends as the stop it is - the CLI's exit code is `CANCELLED`, the lease is given back and the
+//! partial copy is cleaned up to its end. The blocks are S3 stand-ins that answer what the mover
+//! asks (a listing, GET, PUT, DELETE, DeleteObjects) and that can set the run's cancel flag, as the
+//! window's Stop does, when the n-th request of a kind arrives.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -363,12 +367,14 @@ fn x_delta_struct_kit_1_a_stop_ends_a_sweep_at_its_next_batch_and_it_stays_pendi
             "it waited for a retry: {:?}",
             began.elapsed()
         );
-        let s = s3.lock().unwrap();
-        assert_eq!(
-            s.asked("DELETE /dst/"),
-            64,
-            "the batch in flight finished, no further batch was sent"
-        );
+        {
+            let s = s3.lock().unwrap();
+            assert_eq!(
+                s.asked("DELETE /dst/"),
+                64,
+                "the batch in flight finished, no further batch was sent"
+            );
+        }
         let held = ctl
             .client
             .query(
@@ -433,4 +439,160 @@ fn x_delta_struct_kit_14_a_done_sweep_through_sweep_until_done_keeps_a_newer_mov
         sweep().await.expect("nothing to sweep");
         assert_eq!(value().await, None, "its own knob goes");
     });
+}
+
+// ---- the command: `bucket move` through the run the CLI makes -----------------------------------------
+
+/// A writer the test reads back.
+#[derive(Clone, Default)]
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Sink {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// A run whose configuration, keychain and secrets live in `dir`, on the control database `url`,
+/// with the trial environment's token master and the cancel flag `cancel`.
+fn run_in(dir: &Path, url: &str, cancel: &Arc<AtomicBool>) -> (Io, Sink, Sink) {
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]);
+    let (out, err) = (Sink::default(), Sink::default());
+    let io = Io::new(out.clone(), err.clone())
+        .with_cancel(cancel.clone())
+        .with_var("AZLIN_CONFIG_DIR", dir.join("config"))
+        .with_var("AZLIN_KEYCHAIN", "file")
+        .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+        .with_var("AZLIN_DEV_STATE", dir.join("dev"))
+        .with_var("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())
+        .with_var("AZLIN_TURSO_URL", url);
+    (io, out, err)
+}
+
+/// X-DELTA-STRUCT-KIT-4 and -14, through `crate::run` with a whole production command: `azctl bucket
+/// move d-x --to b2 --yes` over two stand-in blocks, the source holding 130 objects. The Stop comes
+/// when the first object is read. The run
+/// - ends with the stop's exit code, `CANCELLED`, as a run of a change does: it printed "error:
+///   cancelled" and exited 1, and AzCtl read an exit of 1 as "the command ended by itself" and
+///   wrote "the stop came too late" under a run that ended BECAUSE of the stop;
+/// - was stopped at the next batch (no more than the batch in flight was copied), not at the end of
+///   the pass;
+/// - cleaned up after itself to the end: the partial copy on the destination is deleted (the
+///   cleanup does not ask for the flag), its knob is gone and its lease is given back;
+/// - under `--json` prints the error document (what it did before the stop, kind and message),
+///   and the same exit code.
+#[test]
+fn x_delta_struct_kit_4_a_stopped_bucket_move_exits_with_the_stop_cleans_up_and_gives_its_lease_back(
+) {
+    use azlin_proto::units::{ByteSize, Days};
+    azinit::util::install_crypto_provider();
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (url, on_b1, on_b2) = rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        let (b1, on_b1) = stand_in().await;
+        let (b2, on_b2) = stand_in().await;
+        // the database: two blocks and the bucket on the first (signed rows: the token master)
+        let never = Arc::new(AtomicBool::new(false));
+        let (setup, _, _) = run_in(dir.path(), &format!("libsql://{addr}?tls=0"), &never);
+        let (_run, _entered) = ctx::begin(setup);
+        let ctl = Ctl::with_token(&format!("libsql://{addr}?tls=0"), None, "trial");
+        ctl.apply_schema().await.unwrap();
+        let (first, _) = ctl.block_create("b1", &b1, 2, 1, "local").await.unwrap();
+        ctl.block_create("b2", &b2, 2, 1, "local").await.unwrap();
+        ctl.bucket_create("d-x", &first, ByteSize::gib(1), false, Days::new(14))
+            .await
+            .unwrap();
+        (format!("libsql://{addr}?tls=0"), on_b1, on_b2)
+    });
+    let ctl = Ctl::with_token(&url, None, "trial");
+    let rows = |sql: &'static str| {
+        rt.block_on(async { ctl.client.query(sql, vec![]).await.unwrap().len() })
+    };
+    fill(&on_b1, "d-x", 130);
+
+    for json in [false, true] {
+        let what = if json { "--json" } else { "text" };
+        let cancel = Arc::new(AtomicBool::new(false));
+        stop_at(&on_b1, "GET /d-x/k", 1, &cancel);
+        let (io, out, err) = run_in(dir.path(), &url, &cancel);
+        let mut args: Vec<String> = ["ctl", "--env", "trial", "--yes"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
+        if json {
+            args.push("--json".to_string());
+        }
+        args.extend(["bucket", "move", "d-x", "--to", "b2"].map(String::from));
+        let code = crate::run(args, io);
+        assert_eq!(
+            code,
+            crate::CANCELLED,
+            "{what}: a run that was stopped exits with the stop's code: stdout {:?} stderr {:?}",
+            out.text(),
+            err.text()
+        );
+        let said = format!("{}{}", out.text(), err.text());
+        assert!(said.contains("nothing switched"), "{what}: {said}");
+        assert!(said.contains("cancelled"), "{what}: {said}");
+        if json {
+            let doc: serde_json::Value =
+                serde_json::from_str(out.text().trim()).unwrap_or_else(|e| {
+                    panic!("{what}: one document on stdout ({e}): {:?}", out.text())
+                });
+            assert!(
+                doc["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("cancelled")),
+                "{doc}"
+            );
+        }
+        {
+            let s = on_b2.lock().unwrap();
+            assert_eq!(
+                s.holds("d-x"),
+                0,
+                "{what}: the partial copy on the destination was deleted to its end"
+            );
+            assert!(
+                s.asked("POST /d-x?delete") >= 1,
+                "{what}: the cleanup ran: {:?}",
+                s.log
+            );
+        }
+        let s = on_b1.lock().unwrap();
+        assert_eq!(s.holds("d-x"), 130, "{what}: the source is untouched");
+        assert_eq!(s.asked("DELETE"), 0, "{what}: {:?}", s.log);
+        drop(s);
+        assert_eq!(
+            rows("select 1 from leases where name = 'bucket-move:d-x'"),
+            0,
+            "{what}: the lease was given back"
+        );
+        assert_eq!(
+            rows("select 1 from node_config where key = 'bucket_move:d-x'"),
+            0,
+            "{what}: the move's knob ended with the partial copy"
+        );
+        on_b2.lock().unwrap().log.clear();
+        on_b1.lock().unwrap().log.clear();
+        on_b1.lock().unwrap().matched = 0;
+    }
 }
