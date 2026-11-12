@@ -351,7 +351,9 @@ fn read_head_twice(
     if let Some(found) = read_head(path, f, offset, file_len, buf)? {
         return Ok(Some(found));
     }
-    advise(f, offset, HEAD_MAX as u64, Hint::DontNeed);
+    // whole pages: the kernel keeps a page the range covers only in part (a header of 384 bytes
+    // drops nothing), so the range starts on the page the header lies in and takes two
+    advise(f, offset / ALIGN * ALIGN, 2 * ALIGN, Hint::DontNeed);
     read_head(path, f, offset, file_len, buf)
 }
 
