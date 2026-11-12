@@ -10,6 +10,8 @@ disagree, the code wins and this file is the one to fix.
 
 ## 0. Right now (2026-11-04, evening)
 
+**Update 2026-11-12 (16:45).** The text of this section below is the state of 2026-11-04. The round-30 fix wave has run since: lanes of reviewed fixes in both repositories, each checked by an independent read-only review, with the register `notes/audits/closeout-2026-11/ISSUES.tsv` as the one list (`python3 notes/audits/closeout-2026-11/issues_status.py --report`: 1,369 issues, 857 fixed, 420 open with no BLOCKER and 52 MAJOR, 81 waiting for the owner or a real run) and every decision taken for the owner in `notes/audits/closeout-2026-11/DECISIONS-TAKEN.md`. Green baselines were recorded at the tag `gates-green-2026-11-11`; the whole azlin-proto, azinit (dev) and azctl (dev) crates were green at the end of the lanes of 11-12 (azinit 1402, azctl 1883, azlin-proto 882 with the one expected red `rf12_pin_azul_contract`, which waits for the azul push and a re-pin), and AzDrive's tests run (775 of 775). The second architectural pass (reason witness at destroying verbs, compiler-as-sweep lints, the checkout's state table) is decided and described in `notes/audits/closeout-2026-11/arch29/ARCH29.md` section 9. What is not yet done: two clean independent review rounds in keys, money and data, the real-world runs (restore drill, power cut, soak on real hardware, a real provider in test mode), the azul push and the printpdf release, the owner's own list (`notes/USER-TODO.md`, `notes/TODO-WAITING.md`).
+
 **There is one branch.** `main` is the only branch of this repository, here and on `origin`, and no worktree is
 open. Everything the parallel lanes of waves 27 and 28 had written is on it, in three groups (`git log
 --first-parent main` shows them):
