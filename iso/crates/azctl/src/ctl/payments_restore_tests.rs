@@ -356,6 +356,45 @@ fn x_delta_money3_4_a_mandate_counts_only_the_reversals_that_stand() {
     });
 }
 
+/// MONEY3-6, through the command: `payments restore` dates the correction by the control database's
+/// clock (`Dated::Database`), read in the transaction - the operator's computer is not the books'
+/// clock. (The test's two clocks agree, so this asserts the wiring; the token server's own test
+/// carries the case of a caller whose second is weeks away.)
+#[test]
+fn x_delta_money3_6_the_restore_command_dates_the_correction_by_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        seed_wrongly_reversed(&ctl, "chargeback").await;
+        let day = || async {
+            let rows = ctl
+                .client
+                .query(
+                    "select cast(strftime('%s','now') as integer) - cast(strftime('%s','now') as integer) % 86400 as d",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            rows.first().map(|r| r.i64("d")).unwrap()
+        };
+        let before = day().await;
+        restore(&ctl, 2, None, true, false).await.unwrap();
+        let after = day().await;
+        let rows = ctl
+            .client
+            .query(
+                "select at from payment_events where kind = 'paid' and provider_ref = ?",
+                args![restore_ref(2)],
+            )
+            .await
+            .unwrap();
+        let at = rows.first().map(|r| r.i64("at")).expect("the correction");
+        assert!(
+            at == before || at == after,
+            "the correction carries day {at}, the database's is {before}"
+        );
+    });
+}
+
 /// MONEY2-7 (the old code: `payments settle` checked a typed amount against the reference rate and
 /// `import-settlement` wrote every row's euros unchecked): a report whose `amount_gross` is far from
 /// what the event was charged is refused row by row - listed with its reason, never written - and

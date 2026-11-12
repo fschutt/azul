@@ -2168,6 +2168,19 @@ pub fn restore_ref(event: i64) -> String {
     format!("{RESTORE_PREFIX}{event}")
 }
 
+/// Whose clock dates the correction [`restore_reversal`] books (its `at`, the day the journal books
+/// the sale on: a correction dated into another VAT quarter is booked there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dated {
+    /// A Worker's own request (a provider's webhook): its clock, as every other `payment_events.at`.
+    Worker(azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>),
+    /// The control database's clock, read in the same transaction: the operator's path
+    /// (`azctl payments restore`). `payment_events.at` is the Worker's stamp, never the operator's
+    /// computer's: one a day behind or ahead restored a reversal on the last day of a quarter into
+    /// the other one (MONEY3-6).
+    Database,
+}
+
 /// What [`restore_reversal`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Restored {
@@ -2280,19 +2293,28 @@ pub async fn restore_approval<H: HttpPost>(
 ///   (MONEY3-5; [`Approval::NeverApproved`]). A stopped mandate stays stopped: that is `payments
 ///   stop-mandate`'s record, not this one's.
 ///
-/// Once per reversal: a second restore finds the correction and writes nothing. `now` is the
-/// caller's own clock (the Worker's for a webhook, the operator's for `azctl payments restore`):
-/// only its day is written, as `at` of the correction.
-pub async fn restore_reversal<H: HttpPost, C: azlin_proto::units::Clock>(
+/// Once per reversal: a second restore finds the correction and writes nothing. `dated` says whose
+/// clock dates the correction - only its day is written, as `at` of the `paid` event, which the
+/// journal books the sale on ([`Dated`]).
+pub async fn restore_reversal<H: HttpPost>(
     db: &Client<H>,
     event: i64,
-    now: azlin_proto::units::UnixSecs<C>,
+    dated: Dated,
     note: Option<Stmt>,
 ) -> Result<Restored, HranaError> {
-    let day = azlin_proto::time::day_start(now.get());
+    // the day of the correction: a Worker's own, bound; the database's, read in the transaction
+    let now = azlin_proto::control::DB_NOW_SQL;
+    let (day_sql, mut booked_args) = match dated {
+        Dated::Worker(at) => (
+            "?".to_string(),
+            args![azlin_proto::time::day_start(at.get())],
+        ),
+        Dated::Database => (format!("({now} - {now} % 86400)"), Vec::new()),
+    };
+    booked_args.extend(args![RESTORED_REFUND, RESTORED_RETURN, event]);
     let booked = format!(
         "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country, provider_ref, action) \
-         select ?, r.checkout_id, 'paid', r.amount_cents, c.vat_country, '{RESTORE_PREFIX}' || r.id, case r.kind when 'refund' then ? else ? end \
+         select {day_sql}, r.checkout_id, 'paid', r.amount_cents, c.vat_country, '{RESTORE_PREFIX}' || r.id, case r.kind when 'refund' then ? else ? end \
          from payment_events r join checkouts c on c.id = r.checkout_id \
          where r.id = ? and r.kind in ('{}') \
          and not {}",
@@ -2312,10 +2334,7 @@ pub async fn restore_reversal<H: HttpPost, C: azlin_proto::units::Clock>(
     let mut tx = Tx::new();
     tx.extend(note)
         .push(Stmt::new(crate::schema_table("payment_fx"), vec![]))
-        .push(Stmt::new(
-            &booked,
-            args![day, RESTORED_REFUND, RESTORED_RETURN, event],
-        ))
+        .push(Stmt::new(&booked, booked_args))
         .check(Check::Changed(1), NOT_RESTORABLE)
         // the euros that went back, for a payment in another currency (none for a euro one: the
         // select finds no row)

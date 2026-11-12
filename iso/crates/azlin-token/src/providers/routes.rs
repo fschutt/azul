@@ -2111,9 +2111,14 @@ async fn restore_booked<H: HttpPost>(
         ));
         return Ok("nothing to restore");
     };
-    match payments::restore_reversal(&svc.db, event, now, Some(note.clone()))
-        .await
-        .map_err(db_err)?
+    match payments::restore_reversal(
+        &svc.db,
+        event,
+        payments::Dated::Worker(now),
+        Some(note.clone()),
+    )
+    .await
+    .map_err(db_err)?
     {
         payments::Restored::Booked { .. } => Ok("restored"),
         payments::Restored::Nothing => Ok("restored before"),

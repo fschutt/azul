@@ -5771,7 +5771,7 @@ fn x_delta_money2_1_a_restored_reversal_approves_the_checkout_again_and_books_it
     let done = ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 60),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(T0 + 60)),
         None,
     ));
     assert_eq!(
@@ -5813,7 +5813,7 @@ fn x_delta_money2_1_a_restored_reversal_approves_the_checkout_again_and_books_it
     let again = ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 120),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(T0 + 120)),
         None,
     ));
     assert_eq!(again.ok(), Some(crate::payments::Restored::Nothing));
@@ -5833,7 +5833,7 @@ fn x_delta_money2_1_a_restored_reversal_approves_the_checkout_again_and_books_it
     ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 60),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(T0 + 60)),
         None,
     ))
     .expect("restored");
@@ -5867,7 +5867,7 @@ fn x_delta_money2_1_a_checkout_with_two_reversals_is_approved_again_only_when_bo
     let first = ready(crate::payments::restore_reversal(
         &svc.db,
         refund_event,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 90),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(T0 + 90)),
         None,
     ));
     assert_eq!(
@@ -5879,7 +5879,7 @@ fn x_delta_money2_1_a_checkout_with_two_reversals_is_approved_again_only_when_bo
     let second = ready(crate::payments::restore_reversal(
         &svc.db,
         dispute_event,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 120),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(T0 + 120)),
         None,
     ));
     assert_eq!(
@@ -5895,7 +5895,7 @@ fn x_delta_money2_1_a_checkout_with_two_reversals_is_approved_again_only_when_bo
     let none = ready(crate::payments::restore_reversal(
         &svc.db,
         paid,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 150),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(T0 + 150)),
         None,
     ));
     assert_eq!(none.ok(), Some(crate::payments::Restored::Nothing));
@@ -6396,7 +6396,7 @@ fn x_delta_money3_2_the_correction_of_a_restored_chargeback_is_not_cash_that_can
     ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T0 + 60),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(T0 + 60)),
         None,
     ))
     .expect("restored");
@@ -6434,7 +6434,7 @@ fn restore_at(
     ready(crate::payments::restore_reversal(
         &svc.db,
         event,
-        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(at),
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(at)),
         None,
     ))
     .expect("restored")
@@ -6985,4 +6985,73 @@ fn x_delta_money3_3_a_cash_approval_still_posts_its_sale_at_once() {
         svc.handle(get("/v1/checkout/ck_routes", ""), T0 + 3),
     ));
     assert!(first["receipt"].is_object(), "{first}");
+}
+
+// ---- MONEY3-6: a correction is dated by a server clock, never by the operator's computer -----------------
+
+/// The control database's day now (its clock: `strftime('%s','now')` is what `DB_NOW_SQL` reads).
+fn database_day(db: &crate::sqlite_db::Sqlite) -> i64 {
+    db.column("select cast(strftime('%s','now') as integer) - cast(strftime('%s','now') as integer) % 86400")[0]
+        .as_deref()
+        .and_then(|d| d.parse().ok())
+        .expect("the database's day")
+}
+
+/// MONEY3-6 (the old code: `restore_reversal` took its caller's clock, and `azctl payments restore`
+/// gave it the operator's computer's: a laptop a day behind or ahead restored a reversal on the last
+/// day of a VAT quarter and the correction's `at` - the day the journal books the sale on - was the
+/// other quarter's, though `payment_events.at` is the Worker's stamp): the operator's path
+/// (`Dated::Database`) dates the correction by the control database's clock, read in the transaction;
+/// a webhook (`Dated::Worker`) still dates it by the Worker's own second.
+#[test]
+fn x_delta_money3_6_a_restore_dates_its_correction_by_the_database_or_the_worker_never_the_operator(
+) {
+    let at_of = |db: &crate::sqlite_db::Sqlite, event: i64| -> i64 {
+        db.column(&format!(
+            "select at from payment_events where kind = 'paid' and provider_ref = 'restore:{event}'"
+        ))[0]
+            .as_deref()
+            .and_then(|d| d.parse().ok())
+            .expect("the correction's day")
+    };
+    // the operator's path: the database's day, whatever the caller's clock says (T0 is weeks old)
+    let (svc, db) = approved_card();
+    ready(svc.handle(
+        stripe_event("evt_du", "charge.dispute.created", dispute()),
+        T0 + 30,
+    ));
+    let event = reversal_id(&db, "chargeback");
+    let before = database_day(&db);
+    let done = ready(crate::payments::restore_reversal(
+        &svc.db,
+        event,
+        crate::payments::Dated::Database,
+        None,
+    ))
+    .expect("restored");
+    let after = database_day(&db);
+    assert_eq!(done, crate::payments::Restored::Booked { approved: true });
+    let at = at_of(&db, event);
+    assert!(
+        at == before || at == after,
+        "the correction carries day {at}, the database's is {before}"
+    );
+    assert_ne!(
+        at,
+        azlin_proto::time::day_start(T0 + 30),
+        "dated by the caller's second"
+    );
+    // a webhook's path: the Worker's own second
+    let (svc, db) = approved_card();
+    ready(svc.handle(stripe_event("evt_re", "refund.created", refund()), T0 + 30));
+    let event = reversal_id(&db, "refund");
+    let worker = T0 + 2 * 86_400 + 5;
+    ready(crate::payments::restore_reversal(
+        &svc.db,
+        event,
+        crate::payments::Dated::Worker(azlin_proto::units::UnixSecs::new(worker)),
+        None,
+    ))
+    .expect("restored");
+    assert_eq!(at_of(&db, event), azlin_proto::time::day_start(worker));
 }

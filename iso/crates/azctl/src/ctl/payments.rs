@@ -749,8 +749,15 @@ pub async fn restore(
     }
     let question = format!("restore {} #{id} ({amount}): it did not stand?", e.kind);
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    let at = azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now());
-    let done = azlin_token::payments::restore_reversal(&ctl.client, id, at, None).await?;
+    // dated by the control database's clock, read in the transaction: this computer's is not the
+    // books' (MONEY3-6)
+    let done = azlin_token::payments::restore_reversal(
+        &ctl.client,
+        id,
+        azlin_token::payments::Dated::Database,
+        None,
+    )
+    .await?;
     let Restored::Booked { approved } = done else {
         let why = format!("payment event {id} was restored meanwhile (or is no reversal)");
         return Err(out::err(out::REFUSED, why));
