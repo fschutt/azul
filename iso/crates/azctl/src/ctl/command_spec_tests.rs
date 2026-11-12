@@ -211,16 +211,16 @@ async fn nothing_is_asked_of_a_read_a_plan_or_an_environment_that_is_not_live() 
     let cfg = CtlConfig::default();
     let change = spec("bucket delete");
     let passed = [
-        admit(&cfg, "live", change, false, true)
+        admit(&cfg, "live", change, false, true, None)
             .await
             .expect("a plan in live asks nothing"),
-        admit(&cfg, "trial", change, false, false)
+        admit(&cfg, "trial", change, false, false, None)
             .await
             .expect("the trial environment asks nothing"),
-        admit(&cfg, "live", spec("status"), false, false)
+        admit(&cfg, "live", spec("status"), false, false, None)
             .await
             .expect("a read in live asks nothing"),
-        admit(&cfg, "live", spec("config set"), false, false)
+        admit(&cfg, "live", spec("config set"), false, false, None)
             .await
             .expect("a change of this computer asks nothing"),
     ];
@@ -239,7 +239,7 @@ async fn a_live_change_whose_audit_row_cannot_be_written_is_refused_before_it_ru
         "node add",
         "site create",
     ] {
-        let e = admit(&cfg, "live", spec(command), true, false)
+        let e = admit(&cfg, "live", spec(command), true, false, None)
             .await
             .expect_err(command);
         assert!(
@@ -261,6 +261,7 @@ async fn a_live_change_without_yes_under_json_needs_confirmation() {
         spec("bucket delete"),
         false,
         false,
+        None,
     )
     .await
     .expect_err("nobody can answer");
@@ -698,7 +699,9 @@ async fn gate_of(args: &[&str], env: Option<&str>, yes: bool) -> anyhow::Result<
     let matches = crate::ctl::Cli::command()
         .try_get_matches_from(argv)
         .expect("parses");
-    admit_cli(&matches, &env.map(str::to_string), yes).await
+    admit_cli(&matches, &env.map(str::to_string), yes)
+        .await
+        .map(|_admitted| ())
 }
 
 /// X-DELTA-OPS-CMD-21: `secrets set live/token-server.control_token X` under the default

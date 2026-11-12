@@ -19,8 +19,11 @@
 //! The tests walk the clap tree both ways (`every_leaf_command_has_a_spec`), so a command added
 //! without a row, or a row left behind, fails.
 
+use std::sync::Arc;
+
 use super::config::{self, CtlConfig};
 use super::env::Env;
+use super::operation::{OpKind, Operation};
 use super::out;
 
 /// What a command does: reads, changes this computer only, changes the environment, destroys
@@ -70,7 +73,9 @@ pub struct CommandSpec {
     pub doc: DocKind,
     pub flight: Flight,
     /// The lease the command takes while it runs (the name `OpKind::lease_name` gives, without
-    /// the target): two runs of it cannot both hold it.
+    /// the target): two runs of it cannot both hold it. It is taken by the command's ADMISSION
+    /// ([`admit`]), before its arm runs, and handed to the arm in [`Admitted::op`]; a plan holds
+    /// none. What the lease is keyed by (the node, the bucket, the block) is [`lease_target`].
     pub lease: Option<&'static str>,
 }
 
@@ -594,18 +599,66 @@ pub(super) fn effect_of(action: &str, plan: bool) -> Effect {
 
 // ---- the gate ------------------------------------------------------------------------------------
 
-/// Proof that the live gate of a command was passed (RF26): only [`admit`], [`admit_cli`] and
-/// [`admit_typed`] make one, so a function that takes `&Admitted` cannot be called by code that
-/// skipped the question and the audit row.
-#[derive(Debug)]
+/// Proof that the live gate of a command was passed (RF26) and that the lease its row names is
+/// HELD (ARCH29 C5b): only [`admit`], [`admit_cli`] and [`admit_typed`] make one, so a function
+/// that takes `&Admitted` cannot be called by code that skipped the question, the audit row or the
+/// lease. The row's lease is taken here, before the arm runs, and not by the arm: `bucket sweep`
+/// named a lease for a year and its arm took none (X-DELTA-OPS-CMD-1), because nothing but the
+/// arm's own memory tied the two.
+///
+/// The arm is handed the run ([`Admitted::op`], [`Admitted::held`]) and uses it for its checkpoints
+/// and its proofs; whoever admitted the command gives the lease back with [`Admitted::end`] when
+/// the run is over, whatever it came to (done, failed, stopped at a checkpoint). The lease's drop
+/// stops its renewal as a safety net for a run that is cut short, and its time ends it.
+///
+/// No lease is held for a command whose row names none, for a plan (`--dry-run` changes nothing and
+/// holds nothing), and for a read or a change of this computer.
+#[derive(Debug, Clone)]
 #[must_use]
-pub struct Admitted(());
+pub struct Admitted {
+    op: Option<Arc<Operation>>,
+}
+
+impl Admitted {
+    /// Admitted and holding no lease.
+    const fn unleased() -> Admitted {
+        Admitted { op: None }
+    }
+
+    /// The run's lease, when it holds one.
+    #[must_use]
+    pub fn op(&self) -> Option<&Operation> {
+        self.op.as_deref()
+    }
+
+    /// The run's lease, for an arm that always holds one: an admission that took none for it (it
+    /// is a plan, or its row names no lease) is refused, never run without.
+    ///
+    /// # Errors
+    /// The admission holds no lease.
+    pub fn held(&self) -> anyhow::Result<&Operation> {
+        self.op().ok_or_else(|| {
+            out::err(
+                out::FAILED,
+                "this run holds no lease, and the command needs the one its row names in the command table (ctl/command_spec.rs): nothing was changed",
+            )
+        })
+    }
+
+    /// Gives the lease back (only this run's: one another run took over stays) and stops its
+    /// renewal. Called once, by whoever admitted the command, on every path of the run.
+    pub async fn end(self) {
+        if let Some(op) = self.op {
+            op.release().await;
+        }
+    }
+}
 
 /// A proof for a test that calls a function which takes one; the gate itself is tested in
 /// `command_spec_tests`.
 #[cfg(test)]
 pub(crate) fn admitted_for_test() -> Admitted {
-    Admitted(())
+    Admitted::unleased()
 }
 
 /// Asks "this is the LIVE environment; continue?" unless `yes` answers it (under `--json` nobody
@@ -645,57 +698,104 @@ fn was_admitted(env: &str) -> bool {
         .is_ok_and(|a| a.as_deref() == Some(env))
 }
 
+/// Where a run takes its lease: the environment whose control database holds it, and what the run
+/// works on (the node, the bucket, the block; empty for a lease of the whole environment).
+#[derive(Debug, Clone, Copy)]
+pub struct Leasing<'a> {
+    pub env: &'a str,
+    pub target: &'a str,
+}
+
 /// The gate of the command `spec` on `env`. A read, a change of this computer, a plan (`plan`:
-/// `--dry-run`, nothing is changed) and an environment that is not live pass at once; a change in
-/// live is asked (unless `yes` answers) and, for [`Live::AskAndAudit`] and [`Live::Arm`], its audit
-/// row is written first.
+/// `--dry-run`, nothing is changed) and an environment that is not live pass the question at once;
+/// a change in live is asked (unless `yes` answers) and, for [`Live::AskAndAudit`] and
+/// [`Live::Arm`], its audit row is written first. Then the lease the row names is taken
+/// (`leasing`: where and on what; none for a plan or a run the row says holds none), in every
+/// environment: it is the last thing the gate does, so nothing is held while the person is asked
+/// and a refused question holds nothing.
 ///
 /// # Errors
-/// The person said no (`cancelled`), nobody can be asked (`needs_confirmation`), or the audit
-/// trail did not take the row (`refused`: nothing was changed).
+/// The person said no (`cancelled`), nobody can be asked (`needs_confirmation`), the audit trail
+/// did not take the row (`refused`: nothing was changed), or another run holds the lease
+/// (`refused`, naming the holder and when it ends).
 pub async fn admit(
     cfg: &CtlConfig,
     env: &str,
     spec: &CommandSpec,
     yes: bool,
     plan: bool,
+    leasing: Option<Leasing<'_>>,
 ) -> anyhow::Result<Admitted> {
-    if !spec.effect.changes() || plan || !Env::of(env).is_live() {
-        return Ok(Admitted(()));
-    }
-    match spec.live {
-        Live::Never => {}
-        Live::Ask => ask_live(yes)?,
-        Live::AskAndAudit | Live::Arm => {
-            ask_live(yes)?;
-            audit_live(cfg, env, spec.path).await?;
+    if spec.effect.changes() && !plan && Env::of(env).is_live() {
+        match spec.live {
+            Live::Never => {}
+            Live::Ask => ask_live(yes)?,
+            Live::AskAndAudit | Live::Arm => {
+                ask_live(yes)?;
+                audit_live(cfg, env, spec.path).await?;
+            }
         }
+        note_admitted(env);
     }
-    note_admitted(env);
-    Ok(Admitted(()))
+    let op = match (leasing, spec.lease) {
+        (Some(at), Some(lease)) if spec.effect.changes() && !plan => {
+            let kind = kind_of(spec, lease)?;
+            let ctl = super::ctl_for(cfg, at.env).await?;
+            Some(Operation::begin(&ctl, kind, at.target).await?)
+        }
+        _ => None,
+    };
+    Ok(Admitted {
+        op: op.map(Arc::new),
+    })
+}
+
+/// The kind of run the row's lease name stands for.
+fn kind_of(spec: &CommandSpec, lease: &str) -> anyhow::Result<OpKind> {
+    OpKind::of_lease(lease).ok_or_else(|| {
+        out::err(
+            out::FAILED,
+            format!(
+                "`{}` names the lease `{lease}`, which is no kind of run (ctl/operation.rs): it does not run",
+                spec.path
+            ),
+        )
+    })
+}
+
+/// The refusal of a command (or typed action) the table has no row for.
+fn no_row(command: &str) -> anyhow::Error {
+    out::err(
+        out::REFUSED,
+        format!(
+            "`{command}` has no row in the command table (ctl/command_spec.rs): it does not run until it says what it changes"
+        ),
+    )
 }
 
 /// The gate of a typed call (`api`): the window showed the plan and the person confirmed, so
 /// nothing is asked; the audit row is written first, in live, as the command line writes it
-/// (REVIEW28 C2-1: a Deploy, a map Apply, a Restore from the window left no row).
+/// (REVIEW28 C2-1: a Deploy, a map Apply, a Restore from the window left no row), and the lease
+/// the row names is taken, on what the row keys it by ([`lease_target`]: a typed call has no
+/// arguments, so only a row keyed by the environment or by a name of its own can be called).
 ///
 /// # Errors
-/// `action` has no row in the table, or the audit trail did not take the row.
+/// `action` has no row in the table, the audit trail did not take the row, or another run holds
+/// the lease.
 pub(super) async fn admit_typed(
     cfg: &CtlConfig,
     env: &str,
     action: &str,
     plan: bool,
 ) -> anyhow::Result<Admitted> {
-    let spec = spec_of(action).ok_or_else(|| {
-        out::err(
-            out::REFUSED,
-            format!(
-                "`{action}` has no row in the command table (ctl/command_spec.rs): it does not run until it says what it changes"
-            ),
-        )
-    })?;
-    admit(cfg, env, spec, true, plan).await
+    let spec = spec_of(action).ok_or_else(|| no_row(action))?;
+    let target = if plan {
+        None
+    } else {
+        lease_target(spec, None)?
+    };
+    let leasing = target.as_deref().map(|target| Leasing { env, target });
+    admit(cfg, env, spec, true, plan, leasing).await
 }
 
 /// Whether the leaf command `matches` names was asked for its plan (`--dry-run`).
@@ -734,10 +834,65 @@ fn named_env(command: &str, matches: &clap::ArgMatches) -> Option<String> {
     path_env(value).map(str::to_string)
 }
 
+/// The leaf command's own arguments of a parse (`bucket sweep`'s, not `bucket`'s).
+fn leaf_of(matches: &clap::ArgMatches) -> &clap::ArgMatches {
+    let mut cur = matches;
+    while let Some((_, sub)) = cur.subcommand() {
+        cur = sub;
+    }
+    cur
+}
+
+/// What a run of `spec` takes its lease on: the target of the lease the row names (a node, a
+/// bucket, a block; empty for a lease of the whole environment), or `None` when this run holds
+/// none - the row names no lease, or this invocation changes nothing that the lease guards. The
+/// arguments come from the command line (`matches`); a typed call has none (`None`), and only a
+/// row keyed by the environment or by a name of its own can be called that way.
+///
+/// This is where the table's `lease` column meets the clap tree: the argument a row is keyed by is
+/// named once, here, and `every_leased_row_is_admitted_with_its_lease` parses a command line of
+/// every leased row and sees that this finds its target.
+///
+/// # Errors
+/// A leased row is keyed by an argument the command line does not have: the run is refused, not
+/// run without its lease.
+fn lease_target(
+    spec: &CommandSpec,
+    matches: Option<&clap::ArgMatches>,
+) -> anyhow::Result<Option<String>> {
+    if spec.lease.is_none() {
+        return Ok(None);
+    }
+    let leaf = matches.map(leaf_of);
+    let arg = |id: &str| -> anyhow::Result<String> {
+        leaf.and_then(|l| l.try_get_one::<String>(id).ok().flatten().cloned())
+            .ok_or_else(|| {
+                out::err(
+                    out::FAILED,
+                    format!(
+                        "the lease of `{}` is keyed by the argument `{id}`, which this run does not have (ctl/command_spec.rs): it does not run",
+                        spec.path
+                    ),
+                )
+            })
+    };
+    Ok(match spec.path {
+        // `bucket sweep` names the lease of a bucket's move: a sweep beside a `--finish` that purges
+        // the old copy it reads deleted the live destination's objects (X-DELTA-OPS-CMD-1)
+        "bucket sweep" => Some(arg("name")?),
+        // the other leased rows follow, one commit each: until a row's arm is moved here its arm
+        // takes the lease itself
+        _ => None,
+    })
+}
+
 /// The gate of the command line `matches` parsed, before its arm runs (RF26): the table decides
 /// whether live asks and writes the audit row, for every command that changes something, not for
-/// the ones whose arm remembered to. A command with no row does not run. A secret's path decides
-/// the environment of its gate ([`named_env`]): a `--env` that names another one is refused.
+/// the ones whose arm remembered to, and whether the run holds the lease its row names
+/// ([`lease_target`]; ARCH29 C5b). A command with no row does not run. A secret's path decides the
+/// environment of its gate ([`named_env`]): a `--env` that names another one is refused.
+///
+/// The caller gives the lease back ([`Admitted::end`]) when the run is over.
 ///
 /// # Errors
 /// As [`admit`]; or the command has no row; or `--env` and the secret's path name two
@@ -746,22 +901,17 @@ pub(super) async fn admit_cli(
     matches: &clap::ArgMatches,
     env: &Option<String>,
     yes: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Admitted> {
     let path = super::command_path(matches);
     let Some(spec) = spec_of(&path) else {
-        return Err(out::err(
-            out::REFUSED,
-            format!(
-                "`{path}` has no row in the command table (ctl/command_spec.rs): it does not run until it says what it changes"
-            ),
-        ));
+        return Err(no_row(&path));
     };
     // the row also tells the driver what stopping this run may do to it: only a read is dropped
     // at an await (a plan is one), a change ends itself at its next checkpoint (OPS-CMD-2)
     let plan = plan_asked(matches);
     crate::ctx::declare_effect(if plan { Effect::Read } else { spec.effect });
     if !spec.effect.changes() || spec.live == Live::Arm {
-        return Ok(());
+        return Ok(Admitted::unleased());
     }
     let cfg = CtlConfig::load()?;
     let env = match named_env(&path, matches) {
@@ -780,7 +930,15 @@ pub(super) async fn admit_cli(
         }
         None => super::env_of(&cfg, env)?,
     };
-    admit(&cfg, &env, spec, yes, plan).await.map(|_| ())
+    let target = if plan {
+        None
+    } else {
+        lease_target(spec, Some(matches))?
+    };
+    let leasing = target
+        .as_deref()
+        .map(|target| Leasing { env: &env, target });
+    admit(&cfg, &env, spec, yes, plan, leasing).await
 }
 
 /// The question of a live change whose command writes its own audit row (after the change): asked

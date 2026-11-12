@@ -116,6 +116,9 @@ mod image_schema_tests;
 mod json_tests;
 #[cfg(test)]
 mod keyrot_tests;
+// the lease a command's row names is taken by its admission, on a watched stand-in database
+#[cfg(test)]
+mod lease_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]
@@ -3775,11 +3778,17 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     }
     // a dev port base out of range, or not the running environment's, is refused before a command
     // talks to a stack on the wrong ports; then the live gate of every command that changes
-    // something, from the command table (RF26): the question and the audit row come before the
-    // arm, not from the arm that remembers them
+    // something, from the command table (RF26): the question, the audit row and the lease the
+    // row names come before the arm, not from the arm that remembers them
     let ran = match dev::check_port_base() {
         Ok(()) => match command_spec::admit_cli(&matches, &cli.env, cli.yes).await {
-            Ok(()) => run(cli.cmd, cli.env, cli.yes).await,
+            Ok(admitted) => {
+                let ran = run(cli.cmd, cli.env, cli.yes, &admitted).await;
+                // the lease the command's row names, given back whatever the run came to: done,
+                // failed, or stopped at a checkpoint (ARCH29 C5b: the arm never ends it)
+                admitted.end().await;
+                ran
+            }
             Err(e) => Err(e),
         },
         Err(e) => Err(e),
@@ -4286,7 +4295,15 @@ pub(crate) async fn node_add_written(
     Ok(node)
 }
 
-async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
+/// The arm of `cmd`. `admitted` is the command's admission: the lease its row names is held in it
+/// for the whole run (`admitted.op()`, `admitted.held()`) and given back by the caller, not by the
+/// arm ([`command_spec::admit_cli`]).
+async fn run(
+    cmd: Cmd,
+    env: Option<String>,
+    yes: bool,
+    admitted: &command_spec::Admitted,
+) -> anyhow::Result<i32> {
     let cfg = CtlConfig::load()?;
     if let Some(m) = keychain::backend_refusal() {
         return Err(out::err(out::USAGE, m));
@@ -5031,8 +5048,9 @@ async fn run(cmd: Cmd, env: Option<String>, yes: bool) -> anyhow::Result<i32> {
                     out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 BucketCmd::Sweep { name } => {
-                    // under the lease the command table names for it (X-DELTA-OPS-CMD-1)
-                    let swept = fleet::bucket_sweep(&ctl, &name).await?;
+                    // under the lease its row names, taken by the admission before this arm ran
+                    // (X-DELTA-OPS-CMD-1: the arm took none, and the row said it did)
+                    let swept = fleet::run_pending_sweep(&ctl, &name, admitted.held()?).await?;
                     let summary = if swept {
                         format!("the sweep of {name}'s move is done")
                     } else {

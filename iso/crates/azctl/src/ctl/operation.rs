@@ -10,7 +10,10 @@
 //!
 //! - [`OpKind`] names the kinds of run, and with a target the lease (`node-provision:n7`); the
 //!   command table's `lease` column ([`super::command_spec`]) names the same kinds.
-//! - [`Operation::begin`] takes the lease and renews it in the background.
+//! - [`Operation::begin`] takes the lease and renews it in the background. A command's lease is
+//!   taken by its ADMISSION, before its arm runs ([`super::command_spec::Admitted`], ARCH29 C5b):
+//!   the arm is handed the run (`Admitted::op`) and the one who admitted it gives the lease back
+//!   when the run is over, whatever the run came to.
 //!   [`Operation::still`] is the cheap question a loop asks between its steps: the renewal has not
 //!   seen the lease taken, and the run was not stalled for longer than the lease lasts, by the
 //!   wall clock (a stall is time the monotonic clock may not count).
@@ -45,11 +48,15 @@ macro_rules! op_kinds {
         }
 
         impl OpKind {
-            /// Every kind, in the order of the enum. The cut matrices, the leases of the command
-            /// table and the begin sites are keyed by it
-            /// (`rf5_gate_tests::every_kind_of_run_has_a_cut_row`): a new kind reaches them here.
+            /// Every kind, in the order of the enum: the one list [`OpKind::of_lease`] (the
+            /// admission that takes a row's lease by its name) and the tests' `ALL` both read.
+            const EVERY: [OpKind; [$(OpKind::$kind),*].len()] = [$(OpKind::$kind),*];
+
+            /// Every kind, in the order of the enum. The cut matrices and the leases of the command
+            /// table are keyed by it (`rf5_gate_tests::every_kind_of_run_has_a_cut_row`): a new kind
+            /// reaches them here.
             #[cfg(test)]
-            pub const ALL: [OpKind; [$(OpKind::$kind),*].len()] = [$(OpKind::$kind),*];
+            pub const ALL: [OpKind; [$(OpKind::$kind),*].len()] = OpKind::EVERY;
         }
     };
 }
@@ -138,6 +145,14 @@ impl OpKind {
         } else {
             format!("{}:{target}", self.lease_name())
         }
+    }
+
+    /// The kind whose lease is called `name` (`bucket-move`): how the `lease` column of the command
+    /// table ([`super::command_spec::CommandSpec::lease`]) reaches the kind that holds it. `None`
+    /// for a name that is no kind: the table names a lease nothing can take.
+    #[must_use]
+    pub fn of_lease(name: &str) -> Option<OpKind> {
+        OpKind::EVERY.into_iter().find(|k| k.lease_name() == name)
     }
 }
 
@@ -434,6 +449,13 @@ impl Operation {
     /// Gives the lease up (only this run's: one another run took over stays) and stops renewing
     /// it. A lease that cannot be given back ends by itself.
     pub async fn end(self) {
+        self.release().await;
+    }
+
+    /// [`Operation::end`] of a run that is held by reference: the admission hands its lease to the
+    /// arm as `&Operation` and gives it back itself, once, when the run is over
+    /// ([`super::command_spec::Admitted::end`]).
+    pub(super) async fn release(&self) {
         self.renewal.abort();
         if let Err(e) = self.lease.release(&self.db).await {
             say!(

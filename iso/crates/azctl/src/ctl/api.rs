@@ -175,7 +175,8 @@ where
 /// live (a change is asked, and its audit row is written first and no row means no change, M13, as
 /// the command line does) and for the lease; `dry_run` is a plan, which reads and writes nothing.
 /// The window showed the plan and the person confirmed, so no question is asked. `f` gets the
-/// proof that the gate was passed ([`Admitted`]). An action with no row does not run.
+/// proof that the gate was passed and the lease the row names is held ([`Admitted`]), and the call
+/// gives the lease back when `f` is done, whatever it came to. An action with no row does not run.
 pub(super) fn call<T, F>(
     io: Io,
     env: Option<&str>,
@@ -192,7 +193,10 @@ where
         super::command_spec::effect_of(action, dry_run),
         move |cfg, env| async move {
             let admitted = super::command_spec::admit_typed(&cfg, &env, action, dry_run).await?;
-            f(cfg, env, admitted).await
+            let done = f(cfg, env, admitted.clone()).await;
+            // the lease the row names is given back whatever the call came to
+            admitted.end().await;
+            done
         },
     )
 }

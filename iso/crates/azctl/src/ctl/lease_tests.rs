@@ -1,0 +1,341 @@
+//! The lease of a command's row is taken by the command's ADMISSION, before its arm runs, and given
+//! back when the run is over, on every path (ARCH29 C5b; X-DELTA-OPS-CMD-1).
+//!
+//! The row `destructive("bucket sweep").lease("bucket-move")` named a lease for a year and its arm
+//! took none: nothing tied the table's name to the arm's code, and the pair test that existed
+//! compared the table's names with the kinds of run. Now the admission ([`admit_cli`], the typed
+//! `call`) takes it and hands the arm the run ([`Admitted::op`]); the tests here enter through the
+//! functions production calls - `crate::run` for the command line, `admit_cli` for the admission
+//! alone - against a stand-in control database that is WATCHED: each request it serves is
+//! recorded with the lease rows that stood when it arrived, so "the command worked under its lease"
+//! is read off the database and not off the code.
+
+use std::sync::{Arc, Mutex};
+
+use azlin_proto::args;
+use clap::CommandFactory;
+
+use super::command_spec::{admit_cli, Admitted};
+use super::control::Ctl;
+use super::test_io::Captured;
+use crate::ctx::Io;
+
+/// What the control database held when a request reached it.
+struct Glimpse {
+    /// The request's body: its statements, as the client sent them.
+    sql: String,
+    /// The lease rows that stood when it arrived.
+    leases: Vec<String>,
+}
+
+/// The names of the lease rows of `db` now, asked through a request of its own (the stand-in's
+/// only door); none when it has no such table yet.
+fn leases_of(db: &crate::localdb::Standin) -> Vec<String> {
+    let body = br#"{"baton":null,"requests":[{"type":"execute","stmt":{"sql":"select name from leases order by name"}},{"type":"close"}]}"#;
+    let reply = db.handle("POST", "/v2/pipeline", None, body);
+    let answer: serde_json::Value = serde_json::from_slice(&reply.body).unwrap_or_default();
+    answer["results"][0]["response"]["result"]["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r[0]["value"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// One command's run: how it ended, what it said, and what the database held at each request it
+/// made.
+struct Ran {
+    code: i32,
+    out: String,
+    err: String,
+    glimpses: Vec<Glimpse>,
+}
+
+impl Ran {
+    /// Whether some request of the run that is no lease statement reached the database while the
+    /// lease `name` stood: the command worked under it.
+    fn worked_under(&self, name: &str) -> bool {
+        self.glimpses
+            .iter()
+            .any(|g| !g.sql.contains("leases") && g.leases.iter().any(|l| l == name))
+    }
+
+    /// Whether the run read or wrote anything but its own lease and the schema's version.
+    fn did_work(&self, what: &str) -> bool {
+        self.glimpses.iter().any(|g| g.sql.contains(what))
+    }
+
+    fn said(&self) -> String {
+        format!(
+            "exit {}, stdout {:?}, stderr {:?}, {} requests",
+            self.code,
+            self.out,
+            self.err,
+            self.glimpses.len()
+        )
+    }
+}
+
+/// An admission and the run it was made in: what [`World::admission`] gives back, to be ended
+/// with [`World::end`].
+struct Admission {
+    result: anyhow::Result<Admitted>,
+    // the run's context stays this thread's until the admission is ended
+    _run: Arc<crate::ctx::Run>,
+    _entered: crate::ctx::Entered,
+}
+
+/// A stand-in control database with the schema applied, served for the commands of a test, and
+/// watched: every pipeline request is recorded with the lease rows that stood when it arrived.
+struct World {
+    rt: tokio::runtime::Runtime,
+    url: String,
+    dir: tempfile::TempDir,
+    seen: Arc<Mutex<Vec<Glimpse>>>,
+}
+
+impl World {
+    /// The database with the schema and `rows` (plain statements: this setup holds no token master
+    /// to seal a block's key or sign a bucket with).
+    fn new(rows: &[&str]) -> World {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let seen: Arc<Mutex<Vec<Glimpse>>> = Arc::default();
+        let url = rt.block_on({
+            let seen = seen.clone();
+            async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+                let handler = Arc::new(
+                    move |method: &str, path: &str, auth: Option<&str>, body: &[u8]| {
+                        if method == "POST" && path.starts_with("/v2/pipeline") {
+                            seen.lock().unwrap().push(Glimpse {
+                                sql: String::from_utf8_lossy(body).into_owned(),
+                                leases: leases_of(&db),
+                            });
+                        }
+                        db.handle(method, path, auth, body)
+                    },
+                );
+                tokio::spawn(crate::localdb::serve_with(listener, handler));
+                format!("libsql://{addr}?tls=0")
+            }
+        });
+        let world = World {
+            rt,
+            url,
+            dir: tempfile::tempdir().unwrap(),
+            seen,
+        };
+        world.rt.block_on(async {
+            let ctl = world.ctl();
+            ctl.apply_schema().await.unwrap();
+            for sql in rows {
+                ctl.client.execute(sql, vec![]).await.unwrap();
+            }
+        });
+        world
+    }
+
+    fn ctl(&self) -> Ctl {
+        Ctl::with_token(&self.url, None, "trial")
+    }
+
+    /// A run whose configuration and keychain live in this world's folder and whose control
+    /// database is the stand-in.
+    fn io(&self) -> (Io, Captured, Captured) {
+        let (out, err) = (Captured::default(), Captured::default());
+        let io = Io::new(out.clone(), err.clone())
+            .with_var("AZLIN_CONFIG_DIR", self.dir.path().join("config"))
+            .with_var("AZLIN_KEYCHAIN", "file")
+            .with_var("AZLIN_KEYCHAIN_PASSPHRASE", "a passphrase of the test")
+            .with_var("AZLIN_DEV_STATE", self.dir.path().join("dev"))
+            .with_var("AZLIN_TURSO_URL", self.url.clone());
+        (io, out, err)
+    }
+
+    /// `azctl --env trial <args>` through `crate::run`, the function the command line and AzCtl
+    /// call: its exit code, what it said, and what the database held at each of its requests.
+    fn run(&self, args: &[&str]) -> Ran {
+        let (io, out, err) = self.io();
+        let mut argv: Vec<String> = ["ctl", "--env", "trial"].map(String::from).into();
+        argv.extend(args.iter().map(|a| a.to_string()));
+        self.seen.lock().unwrap().clear();
+        let code = crate::run(argv, io);
+        let glimpses = std::mem::take(&mut *self.seen.lock().unwrap());
+        Ran {
+            code,
+            out: out.text(),
+            err: err.text(),
+            glimpses,
+        }
+    }
+
+    /// The admission of `azctl --env trial <args>` ([`admit_cli`]) and nothing else: no arm runs.
+    fn admission(&self, args: &[&str]) -> Admission {
+        let (io, _out, _err) = self.io();
+        let (run, entered) = crate::ctx::begin(io);
+        let mut argv = vec!["azctl", "--env", "trial"];
+        argv.extend(args);
+        let matches = crate::ctl::Cli::command()
+            .try_get_matches_from(argv)
+            .expect("parses");
+        let result = self
+            .rt
+            .block_on(admit_cli(&matches, &Some("trial".to_string()), true));
+        Admission {
+            result,
+            _run: run,
+            _entered: entered,
+        }
+    }
+
+    /// The run is over: its lease goes back, as `main` and the typed `call` give it back.
+    fn end(&self, admission: Admission) {
+        if let Ok(admitted) = admission.result {
+            self.rt.block_on(admitted.end());
+        }
+    }
+
+    /// The names of the lease rows now.
+    fn leases(&self) -> Vec<String> {
+        self.rt.block_on(async {
+            self.ctl()
+                .client
+                .query("select name from leases order by name", vec![])
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| r.str("name"))
+                .collect()
+        })
+    }
+
+    /// Another run holds the lease `name` (for 15 minutes): what a run that is still going leaves
+    /// in the database.
+    fn hold(&self, name: &str, holder: &str) {
+        self.rt.block_on(async {
+            let taken = azlin_proto::lease::take(&self.ctl().client, name, holder, 900)
+                .await
+                .unwrap();
+            assert!(
+                matches!(taken, azlin_proto::lease::Taken::Ours(_)),
+                "{taken:?}"
+            );
+        });
+    }
+
+    /// When the lease `name` ends, by the database's clock.
+    fn until(&self, name: &str) -> i64 {
+        self.rt.block_on(async {
+            self.ctl()
+                .client
+                .query("select until from leases where name = ?", args![name])
+                .await
+                .unwrap()
+                .first()
+                .map(|r| r.i64("until"))
+                .unwrap()
+        })
+    }
+
+    /// The refusal of a second run of a command whose lease `name` another run holds: it names the
+    /// lease, the holder and the end, and the run made no request that reads or writes `work` (the
+    /// arm did not start beside a lease its run did not hold).
+    fn assert_refused(&self, args: &[&str], name: &str, work: &[&str]) {
+        let holder = "ctl:rival:l_1";
+        self.hold(name, holder);
+        let until = self.until(name);
+        let again = self.run(args);
+        assert_eq!(again.code, 1, "{}", again.said());
+        let want = format!(
+            "{name} is held by another run ({holder}) until {}",
+            azlin_proto::time::rfc3339(until)
+        );
+        assert!(
+            again.err.contains(&want),
+            "the refusal names the lease, the holder and the end ({want}): {}",
+            again.said()
+        );
+        for what in work {
+            assert!(
+                !again.did_work(what),
+                "the arm ran beside a lease its run did not hold (`{what}`): {}",
+                again.said()
+            );
+        }
+        // the other run's lease stands, and the refused run left none of its own
+        assert_eq!(self.leases(), [name], "{}", again.said());
+    }
+}
+
+/// The rows a bucket needs: its block, and the bucket itself.
+const BUCKET: &[&str] = &[
+    "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1.test', 'a key', 1)",
+    "insert into buckets(name, block_id, quota_bytes, created_at) values('d-x', 1, 1073741824, 1)",
+];
+
+// ---- bucket sweep (X-DELTA-OPS-CMD-1) -------------------------------------------------------------
+
+/// X-DELTA-OPS-CMD-1, the admission: `bucket sweep d-x` holds `bucket-move:d-x` as soon as it is
+/// ADMITTED - before any arm of `run()` exists to take it - and the one who admitted it gives it
+/// back. The row named the lease and the arm took none; then the arm took it by hand (the point fix
+/// b8fb57275); now nothing but the table decides, so a new arm cannot forget it. Red on the old
+/// code: `admit_cli` answered `()` and took no lease, so the lease row is not there after it.
+#[test]
+fn x_delta_ops_cmd_1_the_sweeps_lease_is_taken_by_its_admission_before_any_arm_runs() {
+    let w = World::new(BUCKET);
+    let admission = w.admission(&["bucket", "sweep", "d-x"]);
+    let admitted = admission.result.as_ref().expect("admitted");
+    assert_eq!(
+        w.leases(),
+        ["bucket-move:d-x"],
+        "nothing of the command has run, and its lease stands"
+    );
+    assert!(admitted.op().is_some(), "the arm is handed the run");
+    assert!(admitted.held().is_ok());
+    w.end(admission);
+    assert!(
+        w.leases().is_empty(),
+        "the lease goes back when the run is over"
+    );
+}
+
+/// X-DELTA-OPS-CMD-1, the production entry point: `azctl bucket sweep d-x` through `crate::run`
+/// against a watched control database. While the command works the lease row stands (a request of
+/// the run that is no lease statement saw it), it is gone when the run ended, and a second run
+/// while another holds it is refused naming the lease, the holder and the end - before the arm read
+/// a bucket. Red when the row's lease is not taken: the arm asks the admission for the run
+/// (`Admitted::held`) and finds none, so the run exits 1 and the first assertion fails.
+#[test]
+fn x_delta_ops_cmd_1_a_bucket_sweep_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    let ran = w.run(&["bucket", "sweep", "d-x"]);
+    assert_eq!(ran.code, 0, "{}", ran.said());
+    assert!(
+        ran.out.contains("no move whose sweep is pending"),
+        "{}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("bucket-move:d-x"),
+        "the sweep read the database without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the lease is given back: {}",
+        ran.said()
+    );
+    w.assert_refused(
+        &["bucket", "sweep", "d-x"],
+        "bucket-move:d-x",
+        &["from buckets"],
+    );
+}

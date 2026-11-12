@@ -4170,25 +4170,15 @@ async fn end_sweep(
     Ok(())
 }
 
-/// `bucket sweep <bucket>`: the pending sweep of a switched move ([`run_pending_sweep`]) under the
-/// lease the command table names for it, `bucket-move:<bucket>` - the lease a move and its
-/// `--finish` hold. The arm took none, so a sweep that was paging the old copy while a second
-/// operator's `--finish` purged it read the emptied old copy and deleted the live destination's
-/// objects (X-DELTA-OPS-CMD-1). A second run is refused while the lease is held, with who holds it
-/// and until when. `false` when no sweep is pending.
-///
-/// # Errors
-/// The lease is held by another run; the sweep stays pending.
-pub async fn bucket_sweep(ctl: &Ctl, bucket: &str) -> anyhow::Result<bool> {
-    let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;
-    let swept = run_pending_sweep(ctl, bucket, &op).await;
-    op.end().await;
-    swept
-}
-
 /// Runs the sweep of a switched move of `bucket` that is not done ([`sweep_pending`]), under the
 /// lease `op` of the run that calls it: `false` when there is none, `true` once it is done; an
 /// error while it stays pending.
+///
+/// `bucket sweep <bucket>` runs it under the lease its row names, `bucket-move:<bucket>`, which its
+/// admission took before the arm ran - the lease a move and its `--finish` hold. The arm took none
+/// once, so a sweep that was paging the old copy while a second operator's `--finish` purged it
+/// read the emptied old copy and deleted the live destination's objects (X-DELTA-OPS-CMD-1). A
+/// second run is refused while the lease is held, with who holds it and until when.
 pub async fn run_pending_sweep(ctl: &Ctl, bucket: &str, op: &Operation) -> anyhow::Result<bool> {
     let freeze_knob = azlin_proto::control::bucket_freeze_key(bucket);
     let freeze = ctl
