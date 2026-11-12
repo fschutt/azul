@@ -234,6 +234,10 @@ fn k8_5_a_span_between_two_times_is_none_when_the_earlier_one_is_later() {
         None,
         "overflow is none"
     );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-ARCH30-1: the test of the conversion itself"
+    )]
     let n: UnixSecs<NodeClock> = UnixSecs::<AnyClock>::new(5).on();
     assert_eq!(n.get(), 5);
 }

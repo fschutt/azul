@@ -7,4 +7,8 @@ disallowed-methods = [
     { path = "reqwest::Response::text", reason = "reads any length: azinit::util::http::text_capped (K7)", allow-invalid = true },
     { path = "reqwest::Response::json", reason = "reads any length: azinit::util::http::json_capped (K7)", allow-invalid = true },
     { path = "tokio::sync::mpsc::unbounded_channel", reason = "an unbounded queue: mpsc::channel with a bound (K7)", allow-invalid = true },
+    # ARCH30-8, the clock half: a time is stamped on the clock that read it. `UnixSecs::on` re-stamps it on the caller's word
+    # (EDGE2-1, MONEY3-6). Its uses that stand carry #[expect(clippy::disallowed_methods, reason = "X-ARCH30-1: ..")], which is why
+    # THIS entry lives in the file `cargo clippy` reads: an #[expect] that nothing fulfils is an error under -D warnings.
+    { path = "azlin_proto::units::UnixSecs::on", reason = "re-stamps a time with another clock on the caller's word (EDGE2-1, MONEY3-6): stamp a time on the clock that read it, with a typed constructor at its source (the decoded column, the heartbeat); a use that stands carries #[expect(clippy::disallowed_methods, reason = \"X-ARCH30-1\")]", allow-invalid = true },
 ]

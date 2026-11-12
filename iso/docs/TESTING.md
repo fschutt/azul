@@ -367,10 +367,11 @@ sees it) and `-A clippy::all`, so the old findings of other lints do not matter.
 stale `#[expect(clippy::disallowed_methods, reason = "<register id>")]` and a baseline raised above the committed one fail
 (the counts are one platform's: another platform's run is "not run"). `--lints --self-test` plants every entry in a scratch
 crate: a call must fail with the lint named, the same call under `#[expect]` must pass, an `#[expect]` with nothing under it
-must fail with `unfulfilled_lint_expectations`, and an entry with no case fails the self-test. `todo_gate`, `lint_gate` and
-`durable_gate` stay until ARCH30-3 has put an `#[expect]` at every old site and the entries move into the real
-`clippy.toml`. Its last lines say what ran and what did not (a missing tool is "not run", never "ok"): paste them into the
-commit message. Two more gates keep the tree
+must fail with `unfulfilled_lint_expectations`, and an entry with no case fails the self-test. `UnixSecs::on` is also in
+`iso/clippy.toml`, the clippy every lane runs, with an `#[expect(.., reason = "X-ARCH30-1")]` at each of its uses: a new
+one is a build error. `todo_gate`, `lint_gate` and `durable_gate` stay until ARCH30-3 has put an `#[expect]` at every old
+site and the entries move into the real `clippy.toml`. Its last lines say what ran and what did not (a missing tool is
+"not run", never "ok"): paste them into the commit message. Two more gates keep the tree
 honest. Every `#[ignore]` is a row of `scripts/ignored-tests.tsv` with what runs it and why
 (`g10_every_ignored_test_has_a_row`); a commit that moves a golden, a pin or a fixture carries a
 `Pin-Change: <why nothing else moved>` trailer (`g7_no_commit_moved_a_pin_without_a_reason`).

@@ -771,6 +771,10 @@ impl Heard {
         match self.received_at {
             Some(_) => self.age(),
             None => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "X-ARCH30-1: a node of a release before received_at stamps reported_at on its own clock, read on the database's by design (SNTP; time-sync pages a clock that is off)"
+                )]
                 let reported = self.reported_at?.on::<DbClock>();
                 self.db_now.since(reported).or_else(|| {
                     (reported.distance(self.db_now)
@@ -1173,6 +1177,10 @@ pub fn parse_archive_knob(v: &str) -> Option<ArchiveKnob> {
 /// operator's and the node's clocks are two clocks; the 48-hour window and the hour of tolerance
 /// are what makes the comparison honest. The error says what to do.
 pub fn archive_knob_current(knob: &ArchiveKnob, now: UnixSecs<NodeClock>) -> Result<(), String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-ARCH30-1 (B4-16): the knob's stamps are the operator's, judged on the node's clock inside a 48-hour window with an hour of tolerance"
+    )]
     let (verified, until) = (
         knob.verified.on::<NodeClock>(),
         knob.valid_until.on::<NodeClock>(),

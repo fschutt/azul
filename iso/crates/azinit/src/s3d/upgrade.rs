@@ -255,6 +255,10 @@ pub fn placed_gate(
             held.join(", ")
         ));
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-ARCH30-1: settled_under still takes an unnamed-clock time (PgHealth::at is a raw stamp of the node's own clock): type it and this goes"
+    )]
     if !alone && !settled_under(Some(h), map_epoch, now.on(), SETTLED_FRESH) {
         return Err("the placement-group engine has not settled under the current map".into());
     }

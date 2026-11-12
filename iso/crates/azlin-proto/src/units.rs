@@ -718,6 +718,18 @@ impl<C: Clock> UnixSecs<C> {
     }
     /// The same instant, its clock named by the caller who knows it. Only for a value read where
     /// the clock is certain (a column only one clock writes).
+    ///
+    /// DISALLOWED (ARCH30-8): re-stamping a time with another clock on the caller's word is how a time
+    /// entered with the wrong clock (EDGE2-1: azctl's cut stamped from the operator's clock while the
+    /// registry says the Worker's; MONEY3-6). `iso/clippy.toml` lists `azlin_proto::units::UnixSecs::on`, so
+    /// a new call is a `clippy::disallowed_methods` error in every `cargo clippy -D warnings` run; the uses
+    /// that stand carry `#[expect(clippy::disallowed_methods, reason = "X-ARCH30-1: ..")]` (a stale one is
+    /// an error too, `unfulfilled_lint_expectations`). Stamp a time on the clock that read it instead: a
+    /// typed constructor at its source (`UnixSecs::<DbClock>::new` of the decoded column, the heartbeat's
+    /// own stamp). No `compile_fail` doctest can show it: rustdoc runs rustc, not clippy, so the call
+    /// compiles. The proof is the planted case of `ci-local.sh --lints --self-test` (a
+    /// `UnixSecs::<WorkerClock>::new(x).on::<OperatorClock>()` fails with the lint named, passes under
+    /// `#[expect]`, and a stale `#[expect]` fails), run against the real `iso/clippy.toml`.
     #[must_use]
     pub const fn on<D: Clock>(self) -> UnixSecs<D> {
         UnixSecs::new(self.secs)
