@@ -40,7 +40,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/devsim.rs", 12),
     ("azctl/src/ctl/disklife.rs", 2),
     ("azctl/src/ctl/drill.rs", 12),
-    ("azctl/src/ctl/drives.rs", 3), // X-TESTFIX-REST-5: +1 `grace_end(confirmed_at)`
+    ("azctl/src/ctl/drives.rs", 2),
     ("azctl/src/ctl/finance.rs", 3),
     ("azctl/src/ctl/fleet.rs", 4),
     ("azctl/src/ctl/golive.rs", 3),
@@ -179,7 +179,10 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 /// or renamed four away (trial.rs `daily_item`, raft's `Room.bytes`, overflow.rs `DrillRow.bytes`,
 /// verify.rs `AuditRow.size`, a count that was named a size) and lowered archive.rs by 3 and pool.rs
 /// by 1, which the lanes had converted without lowering the count.
-const LEFT: usize = 911;
+///
+/// 911 to 910 on 2026-11-12 (X-TESTFIX-REST-5): azctl's `grace_end(confirmed_at)` takes a
+/// `UnixSecs<OperatorClock>`.
+const LEFT: usize = 910;
 
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count
 /// is 0 (ARCH27 RF8 acceptance).

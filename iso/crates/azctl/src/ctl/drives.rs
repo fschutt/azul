@@ -12,6 +12,7 @@ use azlin_proto::creds::Perms;
 use azlin_proto::hrana::Row;
 use azlin_proto::s3req::{parse_list_v2, xml_all, S3Client};
 use azlin_proto::share::{self, ShareLink};
+use azlin_proto::units::{OperatorClock, UnixSecs};
 use azlin_token::ban as tban;
 use serde::Serialize;
 use serde_json::json;
@@ -305,11 +306,13 @@ pub fn share_blocks(
     }
 }
 
-/// The end of a grace of `hours` that the operator confirmed at `confirmed_at`: the customer has
-/// the hours the app promised from the moment the ban is written, not from when the plan was
-/// shown (REVIEW28 C6-9).
-pub fn grace_end(confirmed_at: i64, hours: i64) -> i64 {
-    confirmed_at.saturating_add(hours.saturating_mul(3600))
+/// The end of a grace of `hours` that the operator confirmed at `confirmed_at` (this computer's
+/// clock): the customer has the hours the app promised from the moment the ban is written, not from
+/// when the plan was shown (REVIEW28 C6-9).
+pub fn grace_end(confirmed_at: UnixSecs<OperatorClock>, hours: i64) -> i64 {
+    confirmed_at
+        .get()
+        .saturating_add(hours.saturating_mul(3600))
 }
 
 /// `blocks` split in the part that goes into the ban's own transaction (at most `tx_max`) and
@@ -405,7 +408,7 @@ pub(crate) async fn ban_with(
         return Err(out::err(out::REFUSED, why));
     }
     // the end the plan shows; the one written counts from the confirmation
-    let until = grace_end(clock(), hours);
+    let until = grace_end(UnixSecs::new(clock()), hours);
     // the share manifests, listed before the ban cuts every credential (this one too)
     let listed = match given {
         Some(listed) => listed,
@@ -490,7 +493,7 @@ pub(crate) async fn ban_with(
     let master = ctl.token_master()?;
     let by = operator();
     let t = clock();
-    let until = grace_end(t, hours);
+    let until = grace_end(UnixSecs::new(t), hours);
     // the share manifests' link blocks go in the ban's own transaction (ARCH27 K3-2): no ban
     // without them, and none of them without the ban
     let blocked = format!("{}{reason}", tban::LINK_BLOCK_PREFIX);

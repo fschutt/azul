@@ -110,13 +110,20 @@ fn c6_9_a_failed_listing_refuses_the_ban() {
 /// when the plan was shown.
 #[test]
 fn c6_9_the_grace_is_counted_from_the_confirmation() {
-    assert_eq!(grace_end(1_000_000, 48), 1_000_000 + 48 * 3600);
     assert_eq!(
-        grace_end(1_000_000, 0),
+        grace_end(UnixSecs::new(1_000_000), 48),
+        1_000_000 + 48 * 3600
+    );
+    assert_eq!(
+        grace_end(UnixSecs::new(1_000_000), 0),
         1_000_000,
         "0 hours: it locks at once"
     );
-    assert_eq!(grace_end(i64::MAX - 5, 720), i64::MAX, "no overflow");
+    assert_eq!(
+        grace_end(UnixSecs::new(i64::MAX - 5), 720),
+        i64::MAX,
+        "no overflow"
+    );
 }
 
 /// REVIEW28 C6-9, through `ban` itself: a drive whose share manifests cannot be listed is not
