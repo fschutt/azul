@@ -574,10 +574,11 @@ pub enum Rollback {
     SwitchTo(String),
 }
 
-/// A rollback is not repeated within this long (no ping-pong between two bad slots). s3d does
-/// not hand over to a release it already handed over to for as long (`s3d::upgrade::HANDOVER_QUIET`,
-/// REVIEW28 B2-2): one period, one owner, so the old release cannot start the bad one again
-/// before init may roll it back once more.
+/// A rollback that makes the other slot the default is not repeated within this long (no ping-pong
+/// between two bad slots). s3d does not hand over to a release it already handed over to for as long
+/// (`s3d::upgrade::HANDOVER_QUIET`, REVIEW28 B2-2): one period, one owner, so the old release
+/// cannot start the bad one again before init may roll it back once more. A pending release's
+/// reboot into the old default changes no default and is not held by it (X-DELTA-NODE2-2).
 pub const ROLLBACK_QUIET_SECS: azlin_proto::units::Secs = crate::s3d::upgrade::HANDOVER_QUIET;
 
 /// A promoted release is switched away from automatically only this long after its promotion. A
@@ -630,7 +631,12 @@ pub struct SlotFacts<'a> {
 /// | crashes, hangs  | `Reboot` | switch        | switch within the window           |
 /// | never healthy   | `Reboot` | `Stay`        | `Stay`; so when `pending` is unread |
 ///
-/// Before any of it a rollback within [`ROLLBACK_QUIET_SECS`] of the last one stays (no ping-pong).
+/// A pending release falls back by a reboot whatever the last rollback was: the cold-boot default is
+/// still the old slot, nothing flips, so nothing can ping-pong - and the release that fails now is
+/// a different one from the release the last rollback threw out (X-DELTA-NODE2-2: the quiet period
+/// held a second, different release that failed within a day of the first on the slot for good). Every cell
+/// that makes the other slot the default first checks that no rollback was made within
+/// [`ROLLBACK_QUIET_SECS`] (no ping-pong between two bad slots).
 /// A switch needs a kernel in the other slot, a promotion recorded within [`ROLLBACK_WINDOW_SECS`]
 /// (age 0 for a half promoted slot), a release recorded in the other slot, and that release not
 /// below the signed floor (K5: a floor that does not read, or a version that does not compare,
@@ -670,6 +676,10 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
             return Rollback::Stay(why);
         }
     }
+    // a pending release reboots into the old default, which changes no default: no quiet period
+    if pending_here && !half_promoted {
+        return Rollback::Reboot;
+    }
     if let Some(age) = f
         .last_rollback_age
         .filter(|a| *a < ROLLBACK_QUIET_SECS.get())
@@ -678,9 +688,6 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
             "rolled back {age} s ago already: staying on slot {cur} (no ping-pong between two bad \
              slots)"
         ));
-    }
-    if pending_here && !half_promoted {
-        return Rollback::Reboot;
     }
     // a half promoted slot was made the default during this boot: promoted as of just now
     let promoted_age = if half_promoted {
@@ -1460,12 +1467,14 @@ mod tests {
             panic!("a deadline switched a promoted release away");
         };
         assert!(said.contains("nothing is pending"), "{said}");
-        // a rollback within the day stays on the slot, as for a crash loop: no ping-pong
+        // a rollback within the day does not hold a pending release: it falls back by a reboot into
+        // the old default, which changes no default, and it is not the release the last rollback
+        // threw out (X-DELTA-NODE2-2; it used to stay on the slot for good)
         let again = SlotFacts {
             last_rollback_age: Some(3600),
             ..pending
         };
-        assert!(matches!(rollback_decision(&again), Rollback::Stay(_)));
+        assert_eq!(rollback_decision(&again), Rollback::Reboot);
     }
 
     /// X-DELTA-NODE-INIT-10: since 73183c5c the promotion flips the menu FIRST and clears `pending`
@@ -1544,6 +1553,84 @@ mod tests {
             ..facts
         };
         assert!(matches!(rollback_decision(&alone), Rollback::Stay(_)));
+    }
+
+    /// X-DELTA-NODE2-2: the quiet period of a rollback was keyed on the age of the last record alone,
+    /// before the state of the slot. Release v2 crash-loops on node A and is rolled back at 10:50; the
+    /// fix, v3, is handed over at 12:05, is pending, and crash-loops, hangs or never serves: the
+    /// decision answered `Stay("rolled back 4500 s ago already")` for every cause, and the main loop
+    /// took the answer for the rest of the boot (the next test), so the node stayed on v3, s3d down,
+    /// until someone reset it (the cold-boot default is the old release). A pending release falls
+    /// back by a reboot into the old default, which flips nothing and cannot ping-pong. Through the
+    /// marks the way `crash_loop_rollback` reads them from the ESP and the menu (the real files, a
+    /// rollback record of 75 minutes ago), for every cause; the control at the same age is every
+    /// state that makes the other slot the default, which stays in its quiet period.
+    #[test]
+    fn x_delta_node2_2_a_pending_release_that_fails_within_a_day_of_a_rollback_is_rolled_back() {
+        let d = tempfile::tempdir().unwrap();
+        let now = crate::util::now();
+        let conf = d.path().join("limine.conf");
+        std::fs::write(&conf, include_str!("../../../../image/limine.conf")).unwrap();
+        // v3 is pending on slot b; slot a holds v1 (above the signed floor) and a kernel
+        std::fs::write(d.path().join("pending"), "b\n3.0.0\n").unwrap();
+        std::fs::create_dir(d.path().join("slot-a")).unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_KERNEL), b"kernel").unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_VERSION), b"1.2.0\n").unwrap();
+        // v2 was rolled back 4,500 s ago
+        std::fs::write(
+            d.path().join(ROLLBACK_FILE),
+            format!("{} b a\n", now - 4500),
+        )
+        .unwrap();
+        let reads = SlotReads::read(d.path(), &conf, "b", UnixSecs::new(now));
+        let age = reads.last_rollback_age.map(Secs::get);
+        assert!(
+            age.is_some_and(|a| (4500..4510).contains(&a)),
+            "the record's age: {age:?}"
+        );
+        // the deadline as the loop makes it: the watch the bookkeeping built, no s3d at all
+        // (X-DELTA-NODE2-3), 3,100 s of kernel uptime
+        let mut up = crate::contract::exit::Upgrade::new();
+        up.bookkeeping_done(Some(Pending {
+            version: "3.0.0".into(),
+            soak: DEFAULT_SOAK,
+        }));
+        let never = up
+            .rollback_due(
+                None,
+                Secs::new(3100),
+                Secs::new(3100),
+                None,
+                std::time::Instant::now(),
+            )
+            .expect("the pending release's deadline");
+        assert!(
+            matches!(never, RollbackWhy::NeverHealthy { .. }),
+            "{never:?}"
+        );
+        for why in [RollbackWhy::Crashes(5), RollbackWhy::Hangs(3), never] {
+            let facts = reads.facts("b", why);
+            assert_eq!(facts.pending, Read::Found("b"));
+            assert_eq!(
+                rollback_decision(&facts),
+                Rollback::Reboot,
+                "{why:?}: a pending release that failed 75 minutes after a rollback was left on the slot"
+            );
+        }
+        // the quiet period still holds the cells that make the other slot the default: this slot
+        // promoted (the pending mark gone) and crash-looping within a day of the rollback stays
+        std::fs::remove_file(d.path().join("pending")).unwrap();
+        std::fs::write(
+            d.path().join(PROMOTED_FILE),
+            format!("{} b 3.0.0\n", now - 600),
+        )
+        .unwrap();
+        let reads = SlotReads::read(d.path(), &conf, "b", UnixSecs::new(now));
+        let Rollback::Stay(why) = rollback_decision(&reads.facts("b", RollbackWhy::Crashes(5)))
+        else {
+            panic!("a promoted release was switched away from within a day of a rollback");
+        };
+        assert!(why.contains("rolled back"), "{why}");
     }
 
     /// What a cell of the rollback truth table comes to.
@@ -1651,9 +1738,12 @@ mod tests {
                 "{why:?}, pending {pending:?}, the menu boots {menu:?}"
             );
         }
-        // the rules after the state: the quiet period holds for every state and every cause, and a
-        // slot without a kernel beside it leaves only a pending release something to do (its
-        // cold-boot default is the other slot already)
+        // the rules after the state: the quiet period holds for every state that makes the other
+        // slot the default and for every cause - a PENDING release is no such state: its reboot
+        // into the old default flips nothing, so a rollback a minute ago does not hold it
+        // (X-DELTA-NODE2-2: a different release that failed within a day of a rollback was never
+        // rolled back) - and a slot without a kernel beside it leaves only a pending release
+        // something to do (its cold-boot default is the other slot already)
         for why in [crashes, hangs, never] {
             for (pending, menu, state) in [
                 ("b", Some("a"), "pending"),
@@ -1672,7 +1762,11 @@ mod tests {
                 };
                 assert_eq!(
                     done(&rollback_decision(&quiet)),
-                    Do::Stay,
+                    if state == "pending" {
+                        Do::Reboot
+                    } else {
+                        Do::Stay
+                    },
                     "{why:?}, {state}, rolled back a minute ago"
                 );
                 let alone = SlotFacts {
@@ -1780,9 +1874,11 @@ mod tests {
             }
         }
         // the rules after the state, for every cause: a rollback a minute ago stays whatever the
-        // state; a slot promoted past the window, a release below the signed floor, or a floor that
-        // does not read stay too - for the states that switch (a pending slot reboots into the old
-        // default whatever the other slot holds)
+        // state that would make the other slot the default (a switch, a stay); a pending slot is
+        // none of those - it reboots into the old default whatever the last rollback was
+        // (X-DELTA-NODE2-2). A slot promoted past the window, a release below the signed floor, or
+        // a floor that does not read stay too - for the states that switch (a pending slot
+        // reboots into the old default whatever the other slot holds)
         for (cause, why) in causes {
             for (state, pending_mark, menu) in states {
                 let base = SlotFacts {
@@ -1795,12 +1891,13 @@ mod tests {
                     last_rollback_age: Some(60),
                     ..base.clone()
                 };
+                let base_does = done(&rollback_decision(&base));
                 assert_eq!(
                     done(&rollback_decision(&quiet)),
-                    S,
+                    if base_does == R { R } else { S },
                     "{cause} x {state}: a minute after a rollback"
                 );
-                let switches = done(&rollback_decision(&base)) == W;
+                let switches = base_does == W;
                 for (what, f) in [
                     (
                         "promoted past the window",
@@ -1924,8 +2021,9 @@ mod tests {
             ..facts()
         };
         assert!(matches!(rollback_decision(&f), Rollback::Stay(_)));
+        // a promoted slot that crash-loops within a day of a rollback stays: the switch would make
+        // the other slot the default again (no ping-pong between two bad slots)
         let f = SlotFacts {
-            pending: Read::Found("b"),
             last_rollback_age: Some(3600),
             ..facts()
         };
@@ -1933,6 +2031,14 @@ mod tests {
             panic!("a second rollback within a day");
         };
         assert!(why.contains("rolled back"), "{why}");
+        // a pending release is another matter (X-DELTA-NODE2-2): its reboot into the old default
+        // flips nothing and it is not the release the last rollback threw out
+        let pending = SlotFacts {
+            pending: Read::Found("b"),
+            last_rollback_age: Some(3600),
+            ..facts()
+        };
+        assert_eq!(rollback_decision(&pending), Rollback::Reboot);
     }
 
     /// M04: a crash, hang or OOM loop someone can provoke made the other slot the default at any

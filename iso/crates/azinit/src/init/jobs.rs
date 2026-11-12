@@ -190,8 +190,9 @@ impl Jobs {
         })
     }
 
-    /// The upgrade's bookkeeping after s3d started: the other slot's `pending` promotion or the
-    /// rollback it shows, the leftovers of the last hand-over ([`super::upgrade::after_boot`]).
+    /// The upgrade's bookkeeping, asked for at the loop's first pass
+    /// ([`crate::contract::exit::Upgrade`]): the other slot's `pending` promotion or the rollback it
+    /// shows, the leftovers of the last hand-over ([`super::upgrade::after_boot`]).
     pub fn after_boot(&mut self) -> bool {
         self.submit("the upgrade's bookkeeping", move || {
             Reply::AfterBoot(super::upgrade::after_boot())

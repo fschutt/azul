@@ -12,6 +12,8 @@
 //! [`pending_deadline`] of the hand-over is rolled back whatever it exits with, or whether it
 //! exits at all (X-DELTA-NODE-INIT-5).
 
+use std::time::{Duration, Instant};
+
 use azlin_proto::units::Secs;
 
 /// A fault of the release: a start step that hangs for ever (`s3d::StartWatch`) ends the process
@@ -338,9 +340,203 @@ pub fn rollback_reason(
         .or_else(|| pending.and_then(|w| w.overdue(boot_age, healthy_for)))
 }
 
+/// How long after a rollback was asked for the loop asks again: a rollback that answers "stay"
+/// (nothing to roll back to, a quiet period after the last one, no record of the promotion) is not
+/// the end of the matter - the quiet period passes, a node that crash-loops for a day is still
+/// crash-looping - and a job that never answered must not hold the rollback off for ever either. The
+/// facts are read from the ESP again each time, so a mark that changed is seen; the cost is a few
+/// small reads on the worker and one line in the log. X-DELTA-NODE2-2: the answer of the first ask
+/// used to be final for the life of the boot.
+pub const ROLLBACK_RECHECK: Duration = Duration::from_secs(600);
+
+/// What the main loop keeps of the upgrade between its passes: the bookkeeping of the release this
+/// boot runs, its watch while it is pending its promotion, and when the rollback was last asked for.
+/// The loop's decisions about them are these methods, so the order they happen in is tested
+/// (X-DELTA-NODE2-3, X-DELTA-NODE2-2).
+#[derive(Debug)]
+pub struct Upgrade {
+    /// The upgrade's bookkeeping (`init::upgrade::after_boot`) was not taken by the worker yet.
+    /// It is due from the loop's first pass, whatever s3d is doing: a pending release that never gets
+    /// s3d started (a node.toml its parser refuses, a gate that does not open) still needs its
+    /// deadline, and the deadline is built from what the bookkeeping reads (X-DELTA-NODE2-3).
+    bookkeeping_due: bool,
+    /// The release this boot runs while it is pending its promotion (the bookkeeping found it).
+    watch: Option<PendingWatch>,
+    /// When the rollback job was last handed to the worker; none: never.
+    rollback_asked_at: Option<Instant>,
+}
+
+impl Default for Upgrade {
+    fn default() -> Upgrade {
+        Upgrade::new()
+    }
+}
+
+impl Upgrade {
+    /// The state at the loop's first pass: the bookkeeping is due, nothing is watched.
+    pub fn new() -> Upgrade {
+        Upgrade {
+            bookkeeping_due: true,
+            watch: None,
+            rollback_asked_at: None,
+        }
+    }
+
+    /// Whether the bookkeeping job is still to be handed to the worker.
+    pub fn bookkeeping_due(&self) -> bool {
+        self.bookkeeping_due
+    }
+
+    /// The bookkeeping job was offered to the worker: whether it took it (a busy worker leaves it
+    /// due for the next pass).
+    pub fn bookkeeping_asked(&mut self, taken: bool) {
+        if taken {
+            self.bookkeeping_due = false;
+        }
+    }
+
+    /// The bookkeeping's answer: the pending release this boot runs, whose deadline is watched from
+    /// now; none when nothing is pending.
+    pub fn bookkeeping_done(&mut self, pending: Option<Pending>) {
+        if let Some(p) = pending {
+            self.watch = Some(PendingWatch::new(&p));
+        }
+    }
+
+    /// Why the release is rolled back now, if it is and the loop may ask for it ([`rollback_reason`]
+    /// at every pass: the watch learns that the release served its soak whether or not anyone asks).
+    /// After an ask the loop waits [`ROLLBACK_RECHECK`] before it asks again, whatever the job
+    /// answered. `crashes` is s3d's window of failed starts (none while s3d never started), `now` init's
+    /// monotonic seconds, `boot_age` the kernel's time since it started, `healthy_for` how long s3d
+    /// has answered 200 without a break, `at` the loop's clock.
+    pub fn rollback_due(
+        &mut self,
+        crashes: Option<&CrashWindow>,
+        now: Secs,
+        boot_age: Secs,
+        healthy_for: Option<Secs>,
+        at: Instant,
+    ) -> Option<RollbackWhy> {
+        let why = rollback_reason(crashes, self.watch.as_mut(), now, boot_age, healthy_for)?;
+        let waits = self
+            .rollback_asked_at
+            .is_some_and(|t| at.saturating_duration_since(t) < ROLLBACK_RECHECK);
+        (!waits).then_some(why)
+    }
+
+    /// The rollback job was offered to the worker at `at`: whether it took it. A refused offer is
+    /// made again at the next pass.
+    pub fn rollback_asked(&mut self, taken: bool, at: Instant) {
+        if taken {
+            self.rollback_asked_at = Some(at);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pending release as the bookkeeping reports it: v3, ten minutes of soak.
+    fn pending_v3() -> Pending {
+        Pending {
+            version: "3.0.0".into(),
+            soak: Secs::new(600),
+        }
+    }
+
+    /// X-DELTA-NODE2-3: the pending release's deadline is built from what the upgrade's bookkeeping
+    /// reads, and the loop asked for the bookkeeping only after it had started s3d. A release whose
+    /// node.toml its parser refuses (the old release took it) never gets s3d started: no bookkeeping,
+    /// no watch, no deadline, and the cold-boot default - the old release - is never rebooted into:
+    /// one node of three dark until an operator resets it, the whole service on a one-node cluster.
+    /// The loop's decisions, in the order its passes make them, with no s3d (no window of failed
+    /// starts, no gate that opened): the bookkeeping is due at the FIRST pass, it reads the pending
+    /// release, the 50-minute deadline passes and the rollback is due (init's decision for a pending
+    /// slot, a reboot into the old default, is `init::upgrade`'s, tested there). RED by the fix
+    /// reverted (the bookkeeping due only after s3d started): the first assertion fails.
+    #[test]
+    fn x_delta_node2_3_a_pending_release_whose_s3d_never_starts_is_rolled_back_at_its_deadline() {
+        let mut up = Upgrade::new();
+        let at = Instant::now();
+        // the first pass: s3d is not started and cannot be (node = None); the worker is idle
+        assert!(
+            up.bookkeeping_due(),
+            "the bookkeeping waits for s3d to start: no pending release is ever read"
+        );
+        // a busy worker refuses it: still due at the next pass
+        up.bookkeeping_asked(false);
+        assert!(up.bookkeeping_due());
+        up.bookkeeping_asked(true);
+        assert!(!up.bookkeeping_due(), "asked once");
+        up.bookkeeping_done(Some(pending_v3()));
+        // ten minutes in: nothing to roll back yet; no s3d means no window of failed starts
+        let min = |m: u64| Secs::new(m * 60);
+        assert_eq!(up.rollback_due(None, min(10), min(10), None, at), None);
+        // fifty minutes and a second, s3d never served: the deadline
+        let why = up
+            .rollback_due(None, min(51), min(51), None, at)
+            .expect("the pending release's deadline did not fire without s3d");
+        assert!(matches!(why, RollbackWhy::NeverHealthy { .. }), "{why:?}");
+        // nothing pending (the other slot came up, or no ESP): nothing to watch, no deadline
+        let mut none = Upgrade::new();
+        none.bookkeeping_asked(true);
+        none.bookkeeping_done(None);
+        assert_eq!(none.rollback_due(None, min(90), min(90), None, at), None);
+    }
+
+    /// X-DELTA-NODE2-2, the loop's half: `rolled_back = jobs.rollback(reason)` was true as soon as
+    /// the job was ACCEPTED, so an answer of "stay" (a quiet period after the last rollback, no
+    /// promotion record, nothing in the other slot) was final: the deadline and every later crash
+    /// loop of the boot were never looked at again. The rollback is asked again after
+    /// [`ROLLBACK_RECHECK`], whatever the job answered; a refused offer (the worker was busy) is made
+    /// again at the next pass; and a job that never answers does not hold the rollback off for ever.
+    /// RED by the fix reverted (the first offer a latch for the boot): the second ask never comes.
+    #[test]
+    fn x_delta_node2_2_a_rollback_that_stayed_is_asked_again_after_the_recheck() {
+        let min = |m: u64| Secs::new(m * 60);
+        let mut up = Upgrade::new();
+        up.bookkeeping_asked(true);
+        up.bookkeeping_done(Some(pending_v3()));
+        let t0 = Instant::now();
+        assert!(
+            up.rollback_due(None, min(51), min(51), None, t0).is_some(),
+            "due at the deadline"
+        );
+        // the worker is busy: the offer is refused, and the next pass offers it again
+        up.rollback_asked(false, t0);
+        assert!(up.rollback_due(None, min(51), min(51), None, t0).is_some());
+        // taken: the job answers "stay" some seconds later (the loop records nothing of it)
+        up.rollback_asked(true, t0);
+        let soon = t0 + Duration::from_secs(60);
+        assert_eq!(
+            up.rollback_due(None, min(52), min(52), None, soon),
+            None,
+            "asked again at every pass: a job on the worker and a log line four times a second"
+        );
+        let later = t0 + ROLLBACK_RECHECK;
+        assert!(
+            up.rollback_due(None, min(61), min(61), None, later)
+                .is_some(),
+            "a rollback that stayed is final for the boot"
+        );
+        // the same for the other cause: s3d's crash loop (five failed starts)
+        let mut crashes = CrashWindow::default();
+        for t in 0..5 {
+            crashes.record_exit(Secs::new(100 + t), Some(EX_FAILED));
+        }
+        let mut loops = Upgrade::new();
+        let why = loops.rollback_due(Some(&crashes), Secs::new(110), Secs::new(110), None, t0);
+        assert_eq!(why, Some(RollbackWhy::Crashes(5)));
+        loops.rollback_asked(true, t0);
+        assert_eq!(
+            loops.rollback_due(Some(&crashes), Secs::new(111), Secs::new(111), None, soon),
+            None
+        );
+        assert!(loops
+            .rollback_due(Some(&crashes), Secs::new(112), Secs::new(112), None, later)
+            .is_some());
+    }
 
     #[test]
     fn five_failed_starts_within_ten_minutes_are_a_crash_loop() {

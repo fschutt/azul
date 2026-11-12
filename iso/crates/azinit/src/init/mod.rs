@@ -76,7 +76,6 @@ use self::jobs::{Jobs, Reply};
 use self::power::Request;
 use self::sys::Power;
 use self::worker::worker;
-use crate::contract::exit::{rollback_reason, PendingWatch};
 use crate::{initlog, initwarn};
 
 /// init's runtime directory on tmpfs. It stays root's; s3d gets its own subdirectories
@@ -917,7 +916,6 @@ pub fn main(args: &[String]) {
     // retries the firewall and answers the power button while s3d waits for the clock or the
     // firewall, instead of the boot standing still for them (REVIEW28 X-AR4-30, B7-8)
     let mut s3d: Option<supervisor::Supervisor> = None;
-    let mut after_boot_pending = false;
     let mut gate_said = reconcile::Once::default();
     if node.is_none() {
         initlog!("ready: s3d not started (no node.toml that parses)");
@@ -933,9 +931,10 @@ pub fn main(args: &[String]) {
     // on a disk is a job of the disk worker (`jobs`), one at a time: the loop starts it and looks
     // for its answer at the next pass, so a disk that hangs stalls the disk work and nothing else.
     let mut allow_read: Option<std::time::Instant> = None;
-    let mut rolled_back = false;
-    // the release this boot runs, while it is pending its promotion (the bookkeeping job found it)
-    let mut pending: Option<PendingWatch> = None;
+    // the upgrade's bookkeeping (due at the first pass, whatever s3d is doing), the release this boot
+    // runs while it is pending its promotion (what the bookkeeping found), and when the rollback was
+    // last asked for (X-DELTA-NODE2-2, X-DELTA-NODE2-3)
+    let mut upgrade = crate::contract::exit::Upgrade::new();
     let mut jobs = Jobs::new(worker());
     let power = 'main: loop {
         watchdog::alive();
@@ -1000,19 +999,21 @@ pub fn main(args: &[String]) {
                     }
                     Some(Reply::Rollback(Some(p))) => break 'main p,
                     // the release this boot runs is pending its promotion: its deadline is watched
-                    Some(Reply::AfterBoot(Some(p))) => pending = Some(PendingWatch::new(&p)),
+                    Some(Reply::AfterBoot(p)) => upgrade.bookkeeping_done(p),
                     // the first pass of the disk reconcilers is the boot's look at the disks
                     Some(Reply::Reconciled) if !disks_ready => {
                         disks_ready = true;
                         disks_are_ready();
                     }
+                    // a rollback that stays is asked for again after
+                    // `contract::exit::ROLLBACK_RECHECK` (counted from the ask: `upgrade` holds
+                    // when it was made)
                     Some(
                         Reply::Rollback(None)
                         | Reply::Changes
                         | Reply::Requests
                         | Reply::Formatted
-                        | Reply::Reconciled
-                        | Reply::AfterBoot(None),
+                        | Reply::Reconciled,
                     )
                     | None => {}
                 }
@@ -1053,7 +1054,6 @@ pub fn main(args: &[String]) {
                                 initwarn!("{note}");
                             }
                             s3d = Some(start_s3d(n, &data_dirs, &tx, &hold_wd));
-                            after_boot_pending = true;
                             initlog!("ready: {} data dir(s), s3d supervised", data_dirs.len());
                         }
                     }
@@ -1071,29 +1071,30 @@ pub fn main(args: &[String]) {
                 // minutes, or three that hung in three hours (a hung start takes 20 minutes to end);
                 // so does a pending release that has not served for its soak by its deadline,
                 // whatever s3d exits with - or does not exit (X-DELTA-NODE-INIT-5)
-                let rollback_due = rollback_reason(
+                let rollback_due = upgrade.rollback_due(
                     s3d.as_ref().map(|s| &s.crashes),
-                    pending.as_mut(),
                     azlin_proto::units::Secs::new(liveness::mono()),
                     azlin_proto::units::Secs::new(sys::boottime_us() / 1_000_000),
                     health::healthy_for().map(azlin_proto::units::Secs::from_duration),
+                    std::time::Instant::now(),
                 );
                 // the next job, when the worker is free: a release s3d handed over first, then
                 // what s3d asked for, the end of a format, and the rollback
                 if jobs.idle() {
                     if let Some(version) = upgrade::pending_handoff() {
                         jobs.handoff(version, release_keys.clone());
-                    } else if after_boot_pending {
-                        // the upgrade's bookkeeping after s3d started (the soak, a rollback seen)
-                        after_boot_pending = !jobs.after_boot();
+                    } else if upgrade.bookkeeping_due() {
+                        // the upgrade's bookkeeping (the soak, a rollback seen), from the first
+                        // pass: a release that never gets s3d started still has its deadline
+                        upgrade.bookkeeping_asked(jobs.after_boot());
                     } else if config::changes_pending() {
                         jobs.changes(cfg.source);
                     } else if disks::requests_waiting() {
                         jobs.requests(supervisor::S3D_UID, formats.clone());
                     } else if jobs.formats_waiting() {
                         jobs.format_done(supervisor::S3D_UID);
-                    } else if let (false, Some(reason)) = (rolled_back, rollback_due) {
-                        rolled_back = jobs.rollback(reason);
+                    } else if let Some(reason) = rollback_due {
+                        upgrade.rollback_asked(jobs.rollback(reason), std::time::Instant::now());
                     } else if disk_recs.due(now) {
                         // the disks again: a metadata SSD or a data disk that enumerated late, a
                         // log ring that fell back to tmpfs (REVIEW28 B7-6, B7-14)
