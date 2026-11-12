@@ -356,8 +356,21 @@ script's tables, with its reason.
 
 CI is started by hand, so the gate before a commit is `scripts/ci-local.sh`: rustfmt on the changed files,
 clippy `-D warnings --all-targets` per changed crate (CI's line), the Linux build of the node
-(`cargo zigbuild`), the Workers' wasm check, the fuzz crate and the lint. Its last lines say what ran and what did
-not (a missing tool is "not run", never "ok"): paste them into the commit message. Two more gates keep the tree
+(`cargo zigbuild`), the Workers' wasm check, the fuzz crate and the lint. `--lints` adds the compiler's sweep
+(`scripts/lints.py`, ARCH30-2): one clippy per crate that holds data paths (iso: azlin-proto, azlin-token, azinit,
+azctl; the azul checkout beside it: azul-storage, azcloud-kit, AzDrive, azul-bridge, AzMail, azul-mail-core) with a
+SEPARATE config that only `CLIPPY_CONF_DIR` reads (`iso/lints/clippy.toml`, `azul/lints/clippy.toml`: no `-D warnings` run
+sees it) and `-A clippy::all`, so the old findings of other lints do not matter. It counts `Path::exists` / `is_file` /
+`is_dir` / `is_symlink` (a failed stat reads as false), the raw `fs::rename` / `copy` / `write` / `File::create` and
+`.create(true)` opens that `durable_gate` needles for, `UnixSecs::on` (a time re-stamped with another clock), `todo!` and
+`unimplemented!` per crate against `iso/lints/baseline.tsv`, a table of counts that only falls: a count above its row, a
+stale `#[expect(clippy::disallowed_methods, reason = "<register id>")]` and a baseline raised above the committed one fail
+(the counts are one platform's: another platform's run is "not run"). `--lints --self-test` plants every entry in a scratch
+crate: a call must fail with the lint named, the same call under `#[expect]` must pass, an `#[expect]` with nothing under it
+must fail with `unfulfilled_lint_expectations`, and an entry with no case fails the self-test. `todo_gate`, `lint_gate` and
+`durable_gate` stay until ARCH30-3 has put an `#[expect]` at every old site and the entries move into the real
+`clippy.toml`. Its last lines say what ran and what did not (a missing tool is "not run", never "ok"): paste them into the
+commit message. Two more gates keep the tree
 honest. Every `#[ignore]` is a row of `scripts/ignored-tests.tsv` with what runs it and why
 (`g10_every_ignored_test_has_a_row`); a commit that moves a golden, a pin or a fixture carries a
 `Pin-Change: <why nothing else moved>` trailer (`g7_no_commit_moved_a_pin_without_a_reason`).
