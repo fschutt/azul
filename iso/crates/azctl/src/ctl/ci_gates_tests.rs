@@ -1653,6 +1653,50 @@ fn g7_an_exempt_commit_is_excused_and_no_other_is() {
     }
 }
 
+/// X-DELTA-TESTFIX-9 (ARCH29 C3): an exception is a reason AND a register id. Every row of this
+/// file's two exemption tables (the ALL lists the rf12 scan cannot check, the commits that moved a
+/// pin before the rule was read) names one, so a new exemption with no id fails here and not in a
+/// review; the check itself (a word of the reason that matches the register's id grammar, the
+/// annotation kit's) is held against ids it must take and words that only look like one.
+#[test]
+fn x_delta_testfix_9_every_exemption_of_the_ci_gates_names_its_register_id() {
+    use azlin_proto::pins::gate::kit::annotation::id_is_valid;
+    let names_an_id = |reason: &str| {
+        reason
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .any(id_is_valid)
+    };
+    for (file, ty, why) in ALL_UNCHECKED {
+        assert!(
+            names_an_id(why),
+            "ALL_UNCHECKED {file} {ty}: the reason names no register id: {why:?}"
+        );
+    }
+    for (commit, why) in PIN_CHANGE_EXEMPT {
+        assert!(
+            names_an_id(why),
+            "PIN_CHANGE_EXEMPT {commit}: the reason names no register id: {why:?}"
+        );
+    }
+    for with in [
+        "a bit set, no enum (X-DELTA-TESTFIX-10)",
+        "REVIEW28 C2-5, the pager",
+        "closed by X-DELTA-AZDRIVE-MONEY-12, the re-pin",
+    ] {
+        assert!(names_an_id(with), "{with:?} names an id");
+    }
+    for without in [
+        "a list of names",
+        "REVIEW28 alone",
+        "complete by construction (a macro writes it)",
+        "Verb::ALL = READ | ADD | UPDATE | DELETE",
+        "the re-pin of 32dd4011b",
+        "the sha-256 of the CSR",
+    ] {
+        assert!(!names_an_id(without), "{without:?} names no id");
+    }
+}
+
 /// G7: since PIN_CHANGE_FROM no commit of this checkout moved a pin, golden or fixture without a
 /// `Pin-Change:` trailer ([`PIN_CHANGE_EXEMPT`] excepted), nor changed the schema's pinned hash
 /// (`SCHEMA_SHA256`) without one. (In a shallow clone the log is what the clone has; where there is
