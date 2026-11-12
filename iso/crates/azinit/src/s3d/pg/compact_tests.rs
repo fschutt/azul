@@ -1685,14 +1685,19 @@ async fn x_delta_node2_1_a_needle_that_reads_bad_twice_is_still_counted_bad_and_
     );
 }
 
-/// X-DELTA-NODE3-2 (found on the way): the window's index commit marked a shard that read bad on both
-/// reads `dead` - the mark of a DELETED shard - where the doc of `relocate` says it "counts as missing,
-/// so the repair rebuilds it". A home that holds a deleted shard is left alone by the heal
-/// (`Held::Dead`: "a shard that was deleted there must not come back"), so the position was never
-/// rebuilt: the chunk stayed at 5 of 6 for good. The row is dropped now, as the scrub's forget drops
-/// it: the next pass finds the position missing and rebuilds it at its home.
+/// A characterization, not the RED of a fix (X-DELTA-INTEGRITY3-14: the first doc of this test narrated a
+/// defect and a fix the diff of cbbe0aaf1 does not contain - its message says "NOT a defect", and
+/// `index.rs` changed one doc line there). What the window does with a shard it counts bad - one whose
+/// bytes failed their checks on two reads - is what `relocate` and `forget_volumes` did before and do
+/// now: the window's index commit marks the row dead and moves the group's digest, the old volume's
+/// file is deleted and its rows are forgotten, so the position reads as ABSENT (`Held::Absent`) and the
+/// next pass rebuilds it at its home. It must not read as a DELETED shard (`Held::Dead`: the heal leaves
+/// a home that holds a deleted shard alone, "a shard that was deleted there must not come back", and the
+/// chunk would stay at 5 of 6 for good). The test passes on the code before cbbe0aaf1 too; it pins the
+/// property the compaction's "taken out to be rebuilt" rests on.
 #[tokio::test]
-async fn x_delta_node3_2_a_shard_the_window_counted_bad_is_rebuilt_by_the_next_pass() {
+async fn x_delta_integrity3_14_a_shard_the_window_counted_bad_reads_as_absent_and_is_rebuilt_by_the_next_pass(
+) {
     let s = Stage0::with_volume(64 * 1024);
     let live = half_deleted(&s).await;
     let disk = busiest(&s).await;
@@ -1714,7 +1719,7 @@ async fn x_delta_node3_2_a_shard_the_window_counted_bad_is_rebuilt_by_the_next_p
     assert_eq!(
         held[0],
         Held::Absent,
-        "marked as a deleted shard: the repair leaves it alone"
+        "the position must read as absent - a deleted shard (`Held::Dead`) is left alone by the repair"
     );
     let r = s.pass(NOW).await;
     let rebuilt: u64 = r
