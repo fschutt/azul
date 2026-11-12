@@ -92,8 +92,9 @@ impl Pushed {
 }
 
 /// The homes that refused a shard of this pass for good (full, not a candidate): the strays
-/// for them stay where they are, unread, until the next pass.
-type Refusing = Mutex<BTreeSet<DiskId>>;
+/// for them stay where they are, unread, until the next pass. The rebuild of [`super::heal`]
+/// keeps the same set for its own writes.
+pub(super) type Refusing = Mutex<BTreeSet<DiskId>>;
 
 /// The groups `disk` holds shards of where it is not a home of the group at all: every shard
 /// it holds of them is a stray. A disk that is a home of a group can also hold another

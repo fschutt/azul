@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use super::*;
 use crate::s3d::ec::{self, Layout};
-use crate::s3d::store::faults::Faults;
+use crate::s3d::store::faults::{DiskFault, Faults};
 use crate::s3d::store::shard::index::IndexConfig;
 use crate::s3d::store::shard::reader::ReadConfig;
-use crate::s3d::store::shard::{BurnInGate, DiskSpec, ShardConfig, ShardStore};
+use crate::s3d::store::shard::{BurnInGate, DiskSpec, PutError, ShardConfig, ShardStore};
 use azlin_proto::pghealth::DiskSpeed;
 use azlin_proto::placement::map::{Dc, Disk, DiskState, Rule, Server};
 use azlin_proto::placement::{pg_of, Placement, Placer, PG_COUNT};
@@ -178,6 +178,17 @@ pub(crate) fn skey(c: &Chunk, pos: u8) -> ShardKey {
 
 /// Writes shard `pos` of `c` (or `bytes` instead of it) to `disk`.
 pub(crate) async fn put_on(s: &Stage0, c: &Chunk, pos: u8, disk: u32, bytes: &[u8]) {
+    try_put_on(s, c, pos, disk, bytes).await.unwrap();
+}
+
+/// [`put_on`], answering what the disk answered: a full disk's `Full`.
+pub(crate) async fn try_put_on(
+    s: &Stage0,
+    c: &Chunk,
+    pos: u8,
+    disk: u32,
+    bytes: &[u8],
+) -> Result<azlin_proto::receipt::Receipt, PutError> {
     let req = PutShard {
         from: 1,
         disk,
@@ -190,10 +201,7 @@ pub(crate) async fn put_on(s: &Stage0, c: &Chunk, pos: u8, disk: u32, bytes: &[u
         chunk_len: CHUNK as u32,
         chunk_blake3: *blake3::hash(&c.data).as_bytes(),
     };
-    s.store
-        .put(&req, Bytes::copy_from_slice(bytes))
-        .await
-        .unwrap();
+    s.store.put(&req, Bytes::copy_from_slice(bytes)).await
 }
 
 /// Writes `c` to its homes, leaving out the positions in `skip`.
@@ -1879,4 +1887,171 @@ fn k1_rf6_the_engine_and_the_writers_merge_the_groups_liveness_by_one_rule() {
         .engine
         .own_liveness(&s.map, me, &s.store, azlin_proto::units::UnixSecs::new(NOW))
         .contains(&flag));
+}
+
+/// X-DELTA-EDGE T32 (E14), the decision pinned: a disk with no room for a new volume is UP in the
+/// overlay. It answers every read and holds its shards, which are copies of their groups; Down
+/// would put its positions into `away`, count the disk out after ten minutes and rebuild all it
+/// holds on other disks, which fill in turn, for a disk that reads perfectly. That it takes no new
+/// shard is the writers' walk to the next candidate and the repair's wait (the tests below). The
+/// control: a disk that failed is down at once with I/O errors, through the same entries.
+#[tokio::test]
+async fn a_full_disk_is_up_in_the_overlay_and_a_failed_one_is_down_at_once() {
+    let s = Stage0::new();
+    let c = chunk(1);
+    s.store.faults().set(
+        "azlin-data3",
+        DiskFault {
+            enospc: true,
+            ..Default::default()
+        },
+    );
+    let met = try_put_on(&s, &c, 0, 3, &c.shards[0]).await;
+    assert!(matches!(met, Err(PutError::Full)), "{met:?}");
+    let disk3 = s.store.stats().into_iter().find(|d| d.disk == 3).unwrap();
+    assert!(
+        disk3.full && !disk3.failed,
+        "the disk met the full file system (full {}, failed {})",
+        disk3.full,
+        disk3.failed
+    );
+    let state = |s: &Stage0| {
+        let own = s
+            .engine
+            .own_liveness(&s.map, 1, &s.store, UnixSecs::new(NOW));
+        own.into_iter()
+            .find(|(sub, _)| *sub == Subject::Disk(3))
+            .map(|(_, l)| l)
+    };
+    assert_eq!(
+        state(&s),
+        Some(Liveness::Up),
+        "a full disk is up: it still serves what it holds"
+    );
+    assert!(s.store.fail_disk(3, "a test"));
+    assert!(
+        matches!(
+            state(&s),
+            Some(Liveness::Down {
+                io_errors: true,
+                ..
+            })
+        ),
+        "a failed disk is down at once: {:?}",
+        state(&s)
+    );
+}
+
+/// X-DELTA-EDGE T32 (E14, NODE2 1.4): a position whose home is full (up, writable, no room) was
+/// rebuilt chunk after chunk: each chunk's rebuild read four shards, decoded, and met Full at the
+/// put - for as long as the home stayed full, 50 % of the disks' time for the same error seven
+/// times. Now the first refusal marks the home for the pass: the chunks after it are not read,
+/// they wait (`waiting`, `refused`, one line naming the disk), the group is not settled, and once
+/// there is room the next pass rebuilds all of them. RED on the old code: the full home meets
+/// seven puts, not one.
+#[tokio::test]
+async fn a_repair_into_a_full_home_reads_four_shards_once_then_waits_visibly_and_finishes_when_there_is_room(
+) {
+    let s = Stage0::new();
+    let first = chunk(1);
+    // seven chunks of one group, each lacking position 2, whose home is about to be full
+    let mut chunks = vec![chunk(1)];
+    chunks.extend((2..8).map(|n| sibling(&first, n)));
+    for c in &chunks {
+        write(&s, c, &[2]).await;
+    }
+    let home = s.placement(first.pg).disks[2];
+    let label = format!("azlin-data{home}");
+    s.store.faults().set(
+        &label,
+        DiskFault {
+            enospc: true,
+            ..Default::default()
+        },
+    );
+    let r = s.pass(NOW).await;
+    let h = healed(&r, first.pg);
+    assert_eq!(h.rebuilt, 0, "a full home takes nothing: {h:?}");
+    assert_eq!(
+        s.store.faults().failed_ios(&label).1,
+        1,
+        "one put met the full home; the six chunks after it waited, unread: {h:?}"
+    );
+    assert_eq!(
+        (h.waiting, h.refused),
+        (6, 6),
+        "six chunks wait for room: {h:?}"
+    );
+    assert!(
+        h.errors
+            .iter()
+            .any(|e| e.contains(&format!("disk {home}")) && e.contains("full")),
+        "the first refusal is said as it was: {:?}",
+        h.errors
+    );
+    assert!(
+        h.errors
+            .iter()
+            .any(|e| e.contains("wait for room") && e.contains(&home.to_string())),
+        "and the wait is said once for the group, naming the disk: {:?}",
+        h.errors
+    );
+    assert!(!h.in_place(), "the group is not settled while they wait");
+    // the room is back: the next pass rebuilds all seven
+    s.store.faults().set(&label, DiskFault::default());
+    let r = s.pass(NOW).await;
+    let h = healed(&r, first.pg);
+    assert_eq!((h.rebuilt, h.refused), (7, 0), "{h:?}");
+    for c in &chunks {
+        assert_eq!(
+            read(&s, home, c, 2).await.as_deref(),
+            Some(c.shards[2].as_slice()),
+            "the shard waited for room and was rebuilt with its bytes"
+        );
+    }
+}
+
+/// X-DELTA-EDGE T32: a refusing home holds back only its own positions. A chunk that lacks one
+/// on the full home and one on a healthy home gets the healthy one rebuilt - the first chunk
+/// meets the refusal at its put, the others skip that position without reading for it.
+#[tokio::test]
+async fn a_chunk_missing_a_position_on_a_full_home_and_one_on_a_healthy_home_rebuilds_the_healthy_one(
+) {
+    let s = Stage0::new();
+    let first = chunk(1);
+    let chunks = [chunk(1), sibling(&first, 2), sibling(&first, 3)];
+    for c in &chunks {
+        // four shards stay: enough to decode both
+        write(&s, c, &[2, 4]).await;
+    }
+    let p = s.placement(first.pg);
+    let (full_home, healthy_home) = (p.disks[2], p.disks[4]);
+    let label = format!("azlin-data{full_home}");
+    s.store.faults().set(
+        &label,
+        DiskFault {
+            enospc: true,
+            ..Default::default()
+        },
+    );
+    let r = s.pass(NOW).await;
+    let h = healed(&r, first.pg);
+    assert_eq!(
+        (h.rebuilt, h.refused),
+        (3, 2),
+        "position 4 of every chunk is rebuilt; position 2 waits in the two chunks after the first: {h:?}"
+    );
+    assert_eq!(
+        s.store.faults().failed_ios(&label).1,
+        1,
+        "the full home met one put: {h:?}"
+    );
+    for c in &chunks {
+        assert_eq!(
+            read(&s, healthy_home, c, 4).await.as_deref(),
+            Some(c.shards[4].as_slice()),
+            "position 4 is back on its healthy home"
+        );
+        assert_eq!(read(&s, full_home, c, 2).await, None, "position 2 waits");
+    }
 }

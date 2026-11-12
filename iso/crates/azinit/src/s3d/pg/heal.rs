@@ -29,6 +29,7 @@ use super::budget::Budgets;
 use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::View;
+use super::stray::Refusing;
 use crate::s3d::ec::{self, Layout};
 
 /// A chunk whose newest shard is younger than this is left to its writer: a writer stays at each
@@ -92,6 +93,10 @@ pub struct Healed {
     pub orphans: u64,
     /// Of `waiting`, the shards whose writer is still sending them.
     pub young: u64,
+    /// Of `waiting`, the shards whose home refused a shard earlier in this pass (full, not a
+    /// candidate, not open): not read and not rebuilt until the home takes shards again or the
+    /// map moves it (X-DELTA-EDGE T32).
+    pub refused: u64,
     /// The first [`super::ERRORS_SHOWN`] problems met; the rest are counted in `errors_more`, so
     /// a group of millions of chunks against a home that refuses keeps no string per chunk.
     pub errors: Vec<String>,
@@ -145,6 +150,11 @@ pub struct Ctx<'a> {
     /// The metadata's chunk lists: a chunk short of 4 shards that none of them holds is an
     /// orphan, not a loss. None (tests of the engine alone): every such chunk counts lost.
     pub catalog: Option<&'a dyn Catalog>,
+    /// The homes that refused a shard of this pass (full, not a candidate, not open). A rebuild
+    /// whose every missing position is homed there waits without reading a shard: four reads and
+    /// a decode for a put that fails again burn the disks' background time for nothing, chunk
+    /// after chunk, for as long as the home stays full (NODE2 1.4, X-DELTA-EDGE T32).
+    pub refusing: &'a Refusing,
 }
 
 /// One holder's listing, a page at a time.
@@ -295,6 +305,24 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     if !batch.is_empty() {
         run_batch(cx, pg, &homes, batch, &mut out).await;
     }
+    if out.refused > 0 {
+        let refusing = cx
+            .refusing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let disks: Vec<String> = homes
+            .iter()
+            .flatten()
+            .filter(|d| refusing.contains(d))
+            .map(|d| d.to_string())
+            .collect();
+        out.error(format!(
+            "group {pg}: {} shards wait for room: disk {} refuses new shards",
+            out.refused,
+            disks.join(", ")
+        ));
+    }
     out.listed = !stopped && !cx.stop.load(Ordering::Relaxed);
     out
 }
@@ -418,6 +446,29 @@ async fn run_batch(
             .retain(|p| !matches!(at_home(*p), Some(Held::Live { .. })));
         if n.missing.is_empty() {
             continue;
+        }
+        // a home that refused a shard earlier in this pass refuses this one too: the chunk waits
+        // for room, counted and said, and its other positions go on
+        let refusing = cx
+            .refusing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if !refusing.is_empty() {
+            let before = n.missing.len();
+            n.missing.retain(|p| {
+                !homes
+                    .get(usize::from(*p))
+                    .copied()
+                    .flatten()
+                    .is_some_and(|h| refusing.contains(&h))
+            });
+            let held_back = before.saturating_sub(n.missing.len()) as u64;
+            out.waiting = out.waiting.saturating_add(held_back);
+            out.refused = out.refused.saturating_add(held_back);
+            if n.missing.is_empty() {
+                continue;
+            }
         }
         // about to WRITE: the metadata is asked now, for every chunk this pass rebuilds and not
         // only for a short one. A delete of a shard the disk does not hold leaves no mark, so a
@@ -669,12 +720,21 @@ async fn rebuild(
         } else {
             cx.budgets.link(len).await;
         }
-        match cx.members.put(req, Bytes::copy_from_slice(bytes)).await {
+        match cx.members.put_to(req, Bytes::copy_from_slice(bytes)).await {
             Ok(_) => {
                 out.written = out.written.saturating_add(1);
                 out.bytes = out.bytes.saturating_add(len.get());
             }
-            Err(e) => out.errors.push(e),
+            Err(f) => {
+                // the home takes no shard now: the chunks after this one leave it alone, unread
+                if f.refuses {
+                    cx.refusing
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(home);
+                }
+                out.errors.push(f.why);
+            }
         }
     }
     Ok(out)

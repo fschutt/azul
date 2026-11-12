@@ -133,6 +133,15 @@ impl LocalOverlay {
             }
             let io_errors = failed.contains(&d.id);
             let open = store.has_disk(d.id);
+            // A disk with no room for a new volume (`DiskStats::full`) is UP, on purpose (X-DELTA-EDGE
+            // T32): it answers every read and holds its shards, which are copies of their groups.
+            // Down would put its positions into `away`, count the disk out after ten minutes and
+            // rebuild everything it holds on other disks, which fill in turn, for a disk that
+            // reads perfectly. That it takes no new shard is the writers' walk to the next
+            // candidate and the repair's wait ([`super::heal`]: a refusing home is left alone for
+            // the pass), neither of which needs the overlay; a state of its own in the group's
+            // table would be a new variant of a committed enum, which is the architecture
+            // session's to decide.
             if open && !io_errors {
                 down.remove(&d.id);
                 out.push((Subject::Disk(d.id), Liveness::Up));

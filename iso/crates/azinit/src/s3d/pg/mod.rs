@@ -64,7 +64,7 @@ use self::members::Members;
 pub use self::overlay::ClusterView;
 use self::overlay::LocalOverlay;
 use self::plan::{survey, GroupState, View};
-use self::stray::{push_strays, Pushed};
+use self::stray::{push_strays, Pushed, Refusing};
 use super::store::shard::ShardStore;
 use super::Node;
 use crate::util::durable::{Durable, DurableFile, Volatile};
@@ -718,6 +718,8 @@ impl PgEngine {
         let unreadable = self.unreadable();
         let unrecoverable = self.unrecoverable();
         let catalog = self.catalog();
+        // counting only: nothing is written, so no home ever refuses here
+        let refusing = Refusing::default();
         let cx = Ctx {
             members,
             view,
@@ -728,6 +730,7 @@ impl PgEngine {
             unreadable: &unreadable,
             unrecoverable: &unrecoverable,
             catalog: catalog.as_deref(),
+            refusing: &refusing,
         };
         let cx = &cx;
         let short: Vec<u32> = groups
@@ -846,6 +849,8 @@ impl PgEngine {
             let unreadable = self.unreadable();
             let unrecoverable = self.unrecoverable();
             let catalog = self.catalog();
+            // the homes that refuse a shard in this pass, for every group of it
+            let refusing = Refusing::default();
             let cx = Ctx {
                 members,
                 view: &view,
@@ -856,6 +861,7 @@ impl PgEngine {
                 unreadable: &unreadable,
                 unrecoverable: &unrecoverable,
                 catalog: catalog.as_deref(),
+                refusing: &refusing,
             };
             let cx = &cx;
             // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
