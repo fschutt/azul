@@ -473,8 +473,7 @@ fn x_delta_node2_5_the_old_copy_is_not_deleted_while_the_freeze_knob_stands() {
         let refused = op
             .own(&ctl, old_copy_checks("d-x", blocks[0], &knob, &raw))
             .await
-            .err()
-            .expect("the old copy was proved deletable under a pending sweep");
+            .expect_err("the old copy was proved deletable under a pending sweep");
         assert!(
             format!("{refused}").contains("freeze knob is still there"),
             "{refused}"
