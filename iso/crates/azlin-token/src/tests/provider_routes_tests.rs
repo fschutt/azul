@@ -7055,3 +7055,49 @@ fn x_delta_money3_6_a_restore_dates_its_correction_by_the_database_or_the_worker
     .expect("restored");
     assert_eq!(at_of(&db, event), azlin_proto::time::day_start(worker));
 }
+
+// ---- INTEGRITY3-7: the two-day backstop pages a journal that fails every tick on a unique key ----------------
+
+/// INTEGRITY3-7: since `13ef8d9d2` a tick that meets the row or the `seq` another run booked (UNIQUE) is
+/// no stopped journal and raises no page of its own - right for the approval's own race - and no test
+/// pinned that the other net still holds when the UNIQUE failure never goes away: a gap or a
+/// duplicate in the journal's `seq` or hash chain makes EVERY tick's insert fail the same way, the
+/// event is never booked, and the only thing that says so is the two-day backstop (`unbooked_old`). A
+/// payment three days old that no tick can book, three ticks each met by a row at the `seq` it takes
+/// (another writer's, committed just before the insert): none says "could not post", every one says
+/// the event is older than two days and not in the journal, and the event is still unbooked.
+#[test]
+fn x_delta_integrity3_7_a_journal_that_fails_every_tick_on_a_unique_key_is_paged_by_the_backstop() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "approved", false);
+    db.exec(&format!(
+        "insert into payment_events(id, at, checkout_id, kind, amount_cents, vat_country) values(1, {}, 'ck_routes', 'paid', 5999, 'DE')",
+        azlin_proto::time::day_start(T0 - 3 * 86_400)
+    ));
+    // another writer's row at the `seq` the tick takes: a UNIQUE failure of its insert, every tick
+    let blocker = |seq: i64| {
+        format!(
+            "insert into tax_journal(seq, day, kind, checkout_id, event_id, country, scheme, rate_permille, gross_cents, net_cents, vat_cents, month, quarter, evidence, rule, conflict, service, prev_hash, hash, booked_day) values({seq}, 20000, 'sale', 'ck_other', null, 'DE', 'domestic', 190, 100, 84, 16, '2026-10', '2026-Q4', 'DE,-,-', 'declared_only', 0, 'x', 'genesis', 'blocker-{seq}', 20000)"
+        )
+    };
+    for round in 0..3 {
+        db.interleave("insert into tax_journal(", &blocker(round + 1));
+        let problems = ready(crate::tax::tick(&svc.db, T0 + 300 * (round + 1)));
+        db.assert_spent();
+        assert!(
+            !problems.iter().any(|p| p.contains("could not post")),
+            "round {round}: a UNIQUE failure is no stopped journal: {problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("older than two days and not in the tax journal")),
+            "round {round}: the backstop did not page the event no tick can book: {problems:?}"
+        );
+    }
+    assert_eq!(
+        db.count("from tax_journal where event_id = 1"),
+        0,
+        "the event stayed unbooked"
+    );
+}
