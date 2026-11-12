@@ -183,8 +183,9 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    server holds it>"}` and nothing is signed or counted: blind again for that key and ask again.
    **Monthly instalments (decision 6, 2026-10-22).** A prepay's months are issued one a month: the
    k-th (from 0) from `approved_at + k * 30 days` on (`azlin_contract::INSTALMENT_SECS`), so a
-   refund or a chargeback (the checkout becomes `reversed`: `409 not_paid` from then on) stops the
-   months not issued yet. Every answer names where the checkout stands:
+   refund or a chargeback (the checkout becomes `reversed`: `409 not_paid` from then on, until a
+   restore approves it again) stops the months not issued yet. Every answer names where the
+   checkout stands:
    ```json
    {"tier": "100GB", "key_id": "100GB/2026", "public_key_pem": "...", "blind_signatures": ["..."],
     "schedule": {"months": 12, "issued": 2, "next_issue_at": "2026-12-05T08:00:00Z"}}
@@ -197,8 +198,19 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    due), from whichever device looks first: the grant (checkout id, issue key, months) and the
    open issue requests are kept in the drive's vault (an object encrypted with the drive key that
    every device holding the key reads), not only on the computer that paid. The refusals are
-   `azlin_contract::IssueRefusal`; `is_final()` tells the ones asking again never helps
-   (`not_paid`, `issue_key_wrong`, `already_issued`, `mandate_stopped`, `no_such_checkout`).
+   `azlin_contract::IssueRefusal`; `is_final()` tells the ones that end the grant - nothing is
+   issued meanwhile (`not_paid`, `mandate_stopped`, `issue_key_wrong`, `already_issued`,
+   `no_such_checkout`). `is_revivable()` names the two of those that the token server's restore
+   takes back: `not_paid` (a payment taken back that was wrong: a refund that failed at the
+   provider, a dispute the merchant won, an operator's `payments restore`) and `mandate_stopped`
+   (the stop a repeat reversal puts on a payer's mandate: a stop that sits on a reversal a
+   correction answered is no stop, so the same restore lifts it). **A client that gets either one
+   asks again**: it ends the grant in its vault with that kind and keeps the issue key, asks once a
+   week for 90 days, and clears the end the day the checkout answers as a paid one does (a signed
+   month, `not_due`, `key_changed`) - an app asks again within a week of a restore, whichever of the
+   two it was told. After the 90 days, and for the other three words at once, the end is final: the
+   key is wrong, the checkout is gone, or every month is issued. A client written from this text
+   must not end a grant for good on `not_paid` or `mandate_stopped`.
    **The same request again gets the same answer**: the server keeps each answer (the blind
    signatures, which name no token) for as long as its tokens can be redeemed (3 years) by checkout
    and a hash of `key_id` and the blinded list in order; a client whose answer was lost sends the
