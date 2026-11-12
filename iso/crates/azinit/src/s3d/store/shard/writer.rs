@@ -161,6 +161,18 @@ pub(super) const TAKE_OUT_CAP: Cap = Cap {
     max: TAKE_OUT_MAX,
 };
 
+/// The most second looks at a needle (a whole-needle read from the device, up to 1 MiB) the writer
+/// makes within a window: four for each take-out the window allows. A look that ends whole or
+/// unread spends no token of [`TAKE_OUT_CAP`], so without a bound of its own a disk that fails reads
+/// at some rate - under read load, every shard that fails twice in `get` queues a forget - makes the
+/// disk's only writer thread read whole needles for ever, with the puts of the disk behind them
+/// (X-DELTA-NODE3-6). Past it a forget is refused (kind `QuotaExceeded`) with the shard kept, and the
+/// callers that meet it find the shard again later.
+pub(super) const LOOK_CAP: Cap = Cap {
+    per: TAKE_OUT_CAP.per,
+    max: 4 * TAKE_OUT_MAX,
+};
+
 /// What the writer thread owns.
 pub(super) struct WriterState {
     /// The disk's label, for its faults and its log lines.
@@ -186,6 +198,8 @@ pub(super) struct WriterState {
     pub behind: bool,
     /// When the shards voided as bad were voided ([`TAKE_OUT_CAP`]).
     pub taken_out: CapWindow,
+    /// When the second looks at needles were made ([`LOOK_CAP`]).
+    pub looked: CapWindow,
     /// When this writer started: the clock of [`WriterState::taken_out`], monotonic.
     pub up: Instant,
     /// The event for a capped window has been raised.
@@ -887,6 +901,10 @@ fn forget(
     // the shard and says so (X-DELTA-NODE2-1). A caller that names no place says the shard fits
     // its chunk badly (the group's check): its own bytes are fine and it is replaced as asked.
     if needle.is_some() && !moved {
+        // the caps first: this look reads a whole needle in the disk's only writer thread, so it is
+        // not made when the window's take-outs are used up (it could not end in a void) or its looks
+        // are (X-DELTA-NODE3-6); the take-out is spent below, after the look confirmed it
+        look_allowed(st)?;
         match settle_row(&path, e.offset, key, e.len, &e.blake3) {
             Settled::Whole => {
                 log::warn!(
@@ -966,10 +984,41 @@ fn unlist(
     }))
 }
 
+/// Whether the second look at a needle may be made now (X-DELTA-NODE3-6), checked BEFORE the read:
+/// the take-out window must have room - a peek, nothing is spent: a look that finds the needle bad
+/// ends in a void, and a window whose tokens are used up cannot void, so it does not look (the same
+/// refusal as [`take_out_allowed`], told once) - and the looks have their own cap ([`LOOK_CAP`]),
+/// which the looks that end whole or unread, spending no take-out, are counted in.
+fn look_allowed(st: &mut WriterState) -> io::Result<()> {
+    let now = Millis::from_duration(st.up.elapsed());
+    if st.taken_out.used(TAKE_OUT_CAP, now) >= TAKE_OUT_CAP.max {
+        // full: `attempt` counts nothing then, and refuses as a spend would
+        return take_out_allowed_at(st, now);
+    }
+    match st.looked.attempt(LOOK_CAP, now) {
+        Attempt::Go => Ok(()),
+        Attempt::Capped { retry_after } => Err(io::Error::new(
+            io::ErrorKind::QuotaExceeded,
+            format!(
+                "{}: {} second looks at shards that failed a read in {} s: no more for {} s, the shard is kept",
+                st.label,
+                LOOK_CAP.max,
+                LOOK_CAP.per.get(),
+                retry_after.get()
+            ),
+        )),
+    }
+}
+
 /// Counts one bad-shard take-out against [`TAKE_OUT_CAP`]: an error (kind `QuotaExceeded`, so a
 /// caller can tell it) once the window is full, and one event for the window.
 fn take_out_allowed(st: &mut WriterState) -> io::Result<()> {
     let now = Millis::from_duration(st.up.elapsed());
+    take_out_allowed_at(st, now)
+}
+
+/// [`take_out_allowed`] at `now` (the clock of [`WriterState::up`]).
+fn take_out_allowed_at(st: &mut WriterState, now: Millis) -> io::Result<()> {
     match st.taken_out.attempt(TAKE_OUT_CAP, now) {
         Attempt::Go => {
             st.cap_told = false;
@@ -1038,6 +1087,7 @@ mod tests {
             status,
             behind: false,
             taken_out: CapWindow::new(),
+            looked: CapWindow::new(),
             up: Instant::now(),
             cap_told: false,
         }
@@ -1387,6 +1437,198 @@ mod tests {
         assert!(
             !header_at(&path, 0).unwrap().unwrap().is_void(),
             "the needle was voided on reads that never came"
+        );
+    }
+
+    /// A forget aimed at the needle of `key` at `place`, holding one unit of `budget`, and where its
+    /// answer comes.
+    fn forget_job(
+        key: ShardKey,
+        blake3: [u8; 32],
+        place: (u32, u64),
+        budget: &Arc<Semaphore>,
+    ) -> (Job, oneshot::Receiver<io::Result<bool>>) {
+        let (reply, answer) = oneshot::channel();
+        let job = Job::Forget {
+            key,
+            blake3: Some(blake3),
+            moved: false,
+            at: Some(place),
+            permit: budget.clone().try_acquire_owned().unwrap(),
+            reply,
+        };
+        (job, answer)
+    }
+
+    /// Writes `n` shards of 100 bytes (ids from `first`) through the writer, and the rows the index has
+    /// for them afterwards.
+    fn written(shard_dir: &Path, first: u32, n: usize) -> (Vec<u32>, Vec<Entry>) {
+        let budget = Arc::new(Semaphore::new(2 * n + 8));
+        let ids: Vec<u32> = (0..n as u32).map(|i| first + i).collect();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2 * n);
+        let mut puts = Vec::new();
+        for id in &ids {
+            let (job, answer) = put_job(*id, 100, &budget);
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            puts.push(answer);
+        }
+        drop(tx);
+        run(
+            state(
+                shard_dir,
+                Arc::new(Faults::default()),
+                Arc::new(DiskStatus::default()),
+            ),
+            rx,
+        );
+        for mut a in puts {
+            assert!(
+                matches!(a.try_recv(), Ok(Ok(_))),
+                "setup: a shard was stored"
+            );
+        }
+        let (index, _) = Index::open(&shard_dir.join("index.db"), IndexConfig::default()).unwrap();
+        let rows = ids
+            .iter()
+            .map(|id| index.live(&key_of(*id)).unwrap().unwrap())
+            .collect();
+        (ids, rows)
+    }
+
+    /// X-DELTA-NODE3-6: `forget` read the needle again from the device (a whole-needle read, up to
+    /// 1 MiB) in the disk's only writer thread, and asked the take-out cap only AFTER the read: once the
+    /// window's tokens were used up every further forget (and under read load, every shard that fails
+    /// twice in `get` queues one) still cost the thread a whole-needle read before it was refused, with
+    /// the puts of the disk waiting behind it. The cap is peeked first now: here max + 2 shards, every
+    /// read of the volume comes back wrong (a flipped byte), all aimed in one writer's life: the first
+    /// max are voided, the last two are refused and NOT read - the fault fired for the look and for the
+    /// void's own header read of each voided needle (2 x max), and not for the two that were refused.
+    /// RED by the fix reverted (the cap asked after the look): 2 x max + 2.
+    #[test]
+    fn x_delta_node3_6_once_the_take_out_cap_is_used_up_no_further_look_is_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let cap = TAKE_OUT_CAP.max as usize;
+        let n = cap + 2;
+        let (ids, rows) = written(&shard_dir, 80_000, n);
+        let payload_of = |id: u32| vec![(id % 251) as u8; 100];
+        let planted = flaky::plant(
+            &volume_path(&shard_dir, 1),
+            0,
+            u64::MAX,
+            flaky::Hit::Flip,
+            None,
+        );
+        let budget = Arc::new(Semaphore::new(2 * n + 8));
+        let (tx, rx) = std::sync::mpsc::sync_channel(2 * n);
+        let mut asks = Vec::new();
+        for (id, row) in ids.iter().zip(&rows) {
+            let (job, answer) = forget_job(
+                key_of(*id),
+                *blake3::hash(&payload_of(*id)).as_bytes(),
+                (row.volume, row.offset),
+                &budget,
+            );
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            asks.push((*id, answer));
+        }
+        drop(tx);
+        run(
+            state(
+                &shard_dir,
+                Arc::new(Faults::default()),
+                Arc::new(DiskStatus::default()),
+            ),
+            rx,
+        );
+        let mut voided = 0;
+        for (id, mut answer) in asks {
+            match answer.try_recv() {
+                Ok(Ok(true)) => voided += 1,
+                Ok(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::QuotaExceeded, "shard {id}: {e}"),
+                other => panic!("shard {id}: {other:?}"),
+            }
+        }
+        assert_eq!(voided, cap, "the cap on bad-shard take-outs");
+        assert_eq!(
+            planted.fired() as usize,
+            2 * cap,
+            "a look was made for a forget the cap refused"
+        );
+    }
+
+    /// X-DELTA-NODE3-6, the looks' own bound: the looks that end whole or unread spend no token of the
+    /// take-out cap, so a disk that fails reads at some rate made the thread read whole needles for
+    /// ever. [`LOOK_CAP`] looks a window: here the same whole shard is forgotten that many times (each a
+    /// look that ends whole: nothing is voided, `false`), and the next forget - aimed at a needle whose
+    /// reads come back wrong, which would be voided - is refused without a look: `QuotaExceeded`, the
+    /// fault never fired, the needle not void. RED by the bound left out: that needle is voided.
+    #[test]
+    fn x_delta_node3_6_the_looks_have_a_cap_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let looks = LOOK_CAP.max as usize;
+        let (ids, rows) = written(&shard_dir, 90_000, 2);
+        let payload_of = |id: u32| vec![(id % 251) as u8; 100];
+        let (whole, doomed) = (0, 1);
+        let planted = flaky::plant(
+            &volume_path(&shard_dir, rows[doomed].volume),
+            rows[doomed].offset,
+            rows[doomed].offset + shard_needle_size(100),
+            flaky::Hit::Flip,
+            None,
+        );
+        let budget = Arc::new(Semaphore::new(looks + 16));
+        let (tx, rx) = std::sync::mpsc::sync_channel(looks + 8);
+        let mut asks = Vec::new();
+        for _ in 0..looks {
+            let (job, answer) = forget_job(
+                key_of(ids[whole]),
+                *blake3::hash(&payload_of(ids[whole])).as_bytes(),
+                (rows[whole].volume, rows[whole].offset),
+                &budget,
+            );
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            asks.push(answer);
+        }
+        let (job, mut last) = forget_job(
+            key_of(ids[doomed]),
+            *blake3::hash(&payload_of(ids[doomed])).as_bytes(),
+            (rows[doomed].volume, rows[doomed].offset),
+            &budget,
+        );
+        assert!(tx.send(job).is_ok(), "the queue closed");
+        drop(tx);
+        run(
+            state(
+                &shard_dir,
+                Arc::new(Faults::default()),
+                Arc::new(DiskStatus::default()),
+            ),
+            rx,
+        );
+        for (i, mut a) in asks.into_iter().enumerate() {
+            assert!(
+                matches!(a.try_recv(), Ok(Ok(false))),
+                "look {i}: a whole needle"
+            );
+        }
+        match last.try_recv() {
+            Ok(Err(e)) => assert_eq!(e.kind(), io::ErrorKind::QuotaExceeded, "{e}"),
+            other => panic!("a forget past the looks' cap: {other:?}"),
+        }
+        assert_eq!(planted.fired(), 0, "a look was made past the looks' cap");
+        // the fault flips every read of the needle's bytes, the header read below included
+        drop(planted);
+        assert!(
+            !header_at(
+                &volume_path(&shard_dir, rows[doomed].volume),
+                rows[doomed].offset
+            )
+            .unwrap()
+            .unwrap()
+            .is_void(),
+            "the needle was voided on a look past the cap"
         );
     }
 

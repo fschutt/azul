@@ -361,6 +361,7 @@ impl ShardDisk {
             status: status.clone(),
             behind: false,
             taken_out: azlin_proto::retry::CapWindow::new(),
+            looked: azlin_proto::retry::CapWindow::new(),
             up: Instant::now(),
             cap_told: false,
         };
