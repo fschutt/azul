@@ -123,6 +123,10 @@ pub struct Step {
     /// Shards the disk would not hand over that are kept for now: their unlisting was refused (the
     /// disk's cap on shards taken out is used up) or failed; a later round looks at them again.
     pub unread: u64,
+    /// Shards the step could not look at because this server was short of file descriptors or memory:
+    /// kept, asked again by a later round, and counted nowhere - they say nothing about the disk
+    /// (X-DELTA-NODE5-9), so they are not in [`Step::bad_needles`].
+    pub short: u64,
 }
 
 impl Step {
@@ -133,6 +137,7 @@ impl Step {
         self.transient = self.transient.saturating_add(more.transient);
         self.unlisted = self.unlisted.saturating_add(more.unlisted);
         self.unread = self.unread.saturating_add(more.unread);
+        self.short = self.short.saturating_add(more.short);
     }
 
     /// What the step adds to the disk's weekly count of bad needles, the counter the monitor's drain
@@ -159,6 +164,9 @@ pub struct Looked {
     pub transient: u64,
     /// Shards the disk would not hand over in all the looks of [`settle_unread`]: to be unlisted.
     pub unreadable: Vec<Finding>,
+    /// Shards a look could not be made at because the server was short of file descriptors or memory:
+    /// kept, nothing is decided on them (X-DELTA-NODE5-9).
+    pub short: u64,
 }
 
 impl Looked {
@@ -189,6 +197,8 @@ impl Looked {
                     ));
                 }
                 Repeated::Unreadable(_) => {}
+                // the server ran short: no look of the disk's, nothing decided, nothing counted
+                Repeated::Shortage(_) => self.short = self.short.saturating_add(1),
             }
         }
     }
@@ -376,6 +386,12 @@ pub fn light_volume(
                             ));
                             matched = matched.saturating_add(shard_needle_size(e.len));
                         }
+                        // the server ran short: no look was made and nothing is decided - the shard is
+                        // kept and a later round asks again (X-DELTA-NODE5-9)
+                        Settled::Short(_) => {
+                            looked.short = looked.short.saturating_add(1);
+                            matched = matched.saturating_add(shard_needle_size(e.len));
+                        }
                     }
                 }
             }
@@ -418,6 +434,7 @@ pub fn light_volume(
                         doubt(e.key, volume, e.offset, e, why),
                         "its index row points at a place without its header",
                     )),
+                    Settled::Short(_) => looked.short = looked.short.saturating_add(1),
                 }
             }
             looked.findings.len() < MAX_FINDINGS && doubts.len() < MAX_FINDINGS
@@ -485,6 +502,7 @@ pub fn deep_volume(
                         doubt(key, volume, found.offset, &e, why),
                         "its bytes do not match their hash",
                     )),
+                    Settled::Short(_) => looked.short = looked.short.saturating_add(1),
                 }
             }
         }
@@ -518,6 +536,7 @@ pub fn deep_volume(
                     Settled::Unread(why) => {
                         doubts.push((doubt(e.key, volume, e.offset, e, why), WALK_STOPPED));
                     }
+                    Settled::Short(_) => looked.short = looked.short.saturating_add(1),
                 }
             }
             looked.findings.len() < MAX_FINDINGS && doubts.len() < MAX_FINDINGS
@@ -593,6 +612,7 @@ async fn settle_hints(store: &ShardStore, state: &ScrubState, disk: DiskId) -> i
     .map_err(io::Error::other)?;
     let mut out = Step {
         transient: looked.transient,
+        short: looked.short,
         ..Step::default()
     };
     take_out(store, disk, &looked.findings, &looked.unreadable, &mut out).await;
@@ -707,9 +727,11 @@ async fn step_volume(
         findings,
         transient,
         unreadable,
+        short,
     } = looked;
     out.needles = needles;
     out.transient = transient;
+    out.short = short;
     take_out(store, disk, &findings, &unreadable, &mut out).await;
     if transient > 0 || !unreadable.is_empty() {
         crate::event!(
@@ -718,6 +740,14 @@ async fn step_volume(
             "disk {disk} v{volume:08x}: {transient} needles failed a first read and passed a later one from the device (nothing taken out); {} could not be read in {UNREAD_LOOKS} looks and are unlisted (their needles stay as they are, and their groups rebuild them from the others), {} more are kept for now: look at the disk's cable and controller",
             out.unlisted,
             out.unread
+        );
+    }
+    if short > 0 {
+        // not the disk's: the server could not make the looks, and the shards are kept as they are
+        crate::event!(
+            log::Level::Warn,
+            "scrub",
+            "disk {disk} v{volume:08x}: {short} needles could not be looked at because this server is short of file descriptors or memory: they are kept as they are, nothing is counted against the disk, and a later round looks at them again"
         );
     }
     if let Some(f) = findings.first() {

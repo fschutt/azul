@@ -18,6 +18,9 @@ use std::time::Duration;
 pub enum Hit {
     /// The read fails with EIO.
     Eio,
+    /// The read fails with EMFILE: the server has no file descriptor left, which says nothing about
+    /// the disk (the policy of [`super::volume::settle_unread`] tells it from an EIO by its class).
+    Emfile,
     /// The read comes back with one bit flipped, in its first byte.
     Flip,
 }
@@ -182,7 +185,10 @@ pub fn pauses(dir: &Path) -> Vec<Duration> {
 
 /// The error a planted EIO gives a read of `len` bytes at `offset`, before it is made.
 pub fn before(path: &Path, offset: u64, len: usize) -> Option<io::Error> {
-    take(path, offset, len, Hit::Eio).then(|| io::Error::from_raw_os_error(5))
+    if take(path, offset, len, Hit::Eio) {
+        return Some(io::Error::from_raw_os_error(5));
+    }
+    take(path, offset, len, Hit::Emfile).then(|| io::Error::from_raw_os_error(24))
 }
 
 /// A planted flip applied to the bytes a read at `offset` just brought: its first byte.

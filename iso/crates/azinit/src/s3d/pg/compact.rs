@@ -48,6 +48,7 @@ use crate::s3d::store::shard::volume::{
 use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore, INDEX_COPY};
 use crate::s3d::Node;
 use crate::util::exclusive::{Exclusive, Running};
+use crate::util::ioclass::IoClass;
 use crate::util::now;
 
 /// Where a disk's compaction keeps its place, in its shard directory.
@@ -681,6 +682,20 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                             bad_at.push(named(&w.shard_dir, it.volume, it.offset, why));
                             continue;
                         }
+                        // the server ran short of file descriptors or memory (or a signal broke the read
+                        // off): that says nothing about the needle, and a window deletes the old file
+                        // with every needle it did not read - nothing is decided, the window is given up
+                        // with every old volume as it was, and the schedule asks again (X-DELTA-NODE5-9)
+                        Err(Flaw::Io(e)) if IoClass::of(&e).is_shortage() => {
+                            let why = format!(
+                                "{}: the shard of group {} at offset {} was not read: this server is short of file descriptors or memory ({e}): the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
+                                volume_path(&w.shard_dir, it.volume).display(),
+                                it.key.pg,
+                                it.offset
+                            );
+                            abandon_window(w, f, cur.take())?;
+                            return Err(why);
+                        }
                         Err(Flaw::Io(e)) if again => {
                             // it read whole - or wrong, once - at a later look and fails again now: a
                             // flaky disk, and nothing is decided on it
@@ -810,6 +825,18 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                             volume: d.volume,
                             offset: d.offset,
                         });
+                    }
+                    // the server ran short at the policy's looks: fewer looks of the disk's than the policy
+                    // asks for, so nothing is decided on the shard and the old file stays (X-DELTA-NODE5-9)
+                    Repeated::Shortage(why) => {
+                        let why = format!(
+                            "{}: the shard of group {} at offset {} could not be looked at: this server is short of file descriptors or memory ({why}): the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
+                            volume_path(&w.shard_dir, d.volume).display(),
+                            d.key.pg,
+                            d.offset
+                        );
+                        abandon_window(w, f, cur.take())?;
+                        return Err(why);
                     }
                     Repeated::Unreadable(why) => {
                         crate::event!(

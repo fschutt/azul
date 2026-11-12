@@ -2232,3 +2232,95 @@ async fn x_delta_node5_4_the_next_compaction_keeps_the_fresh_needle_of_a_shard_w
         );
     }
 }
+
+/// X-DELTA-NODE5-9, the window: a window deletes the old file with every needle it did not read, so a
+/// needle it could not look at because the SERVER ran short of file descriptors (the reader and the writer
+/// of the same store never count that as the disk's error) must not be judged by the policy as the disk's
+/// failing looks: it was unlisted and went with its old volume. Now the window is given up, naming the
+/// file and the shortage, every old volume stays as it was, nothing is taken out, the disk is back in
+/// service and every live shard reads. (a) the window's own two reads of a needle meet a shortage - every
+/// read of that needle does, the policy's looks too; (b) the window's two reads fail with EIO and the
+/// policy's looks meet a shortage. The control at the same size - EIO on every look - is
+/// `x_delta_node3_2_a_needle_the_disk_will_not_hand_over_is_unlisted_and_the_window_finishes`. RED by the
+/// shortage read as the disk's failing look: the window finishes, `bad` is 1 and the shard is gone.
+#[tokio::test]
+async fn x_delta_node5_9_a_window_that_meets_a_shortage_of_the_server_is_given_up_and_deletes_nothing(
+) {
+    for policy_looks in [false, true] {
+        let s = Stage0::with_volume(64 * 1024);
+        let live = half_deleted(&s).await;
+        let disk = busiest(&s).await;
+        let before: BTreeSet<u32> = s
+            .store
+            .volumes(disk)
+            .await
+            .unwrap()
+            .iter()
+            .map(|v| v.id)
+            .collect();
+        let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+        let end = offset + shard_needle_size(len);
+        let planted: Vec<flaky::Planted> = if policy_looks {
+            // the walk's header read passes, the window's two reads fail with EIO, every look after them
+            // meets a shortage
+            vec![
+                flaky::plant_after(&path, offset, end, flaky::Hit::Eio, 1, Some(2)),
+                flaky::plant_after(&path, offset, end, flaky::Hit::Emfile, 1, None),
+            ]
+        } else {
+            // every read of the needle but the walk's header read meets a shortage
+            vec![flaky::plant_after(
+                &path,
+                offset,
+                end,
+                flaky::Hit::Emfile,
+                1,
+                None,
+            )]
+        };
+        let r = s.pass(NOW).await;
+        assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+        s.engine
+            .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+            .unwrap();
+        let ended = wait_end(&s, disk).await;
+        assert!(
+            ended.status.starts_with("failed"),
+            "policy looks {policy_looks}: the window went on past a needle the server could not look at: {ended:?}"
+        );
+        assert!(
+            ended.status.contains("short of file descriptors"),
+            "policy looks {policy_looks}: {ended:?}"
+        );
+        let file = format!("v{:08x}.dat", volume_of(&path));
+        assert!(
+            ended.status.contains(&file),
+            "policy looks {policy_looks}: the error names no file: {ended:?}"
+        );
+        assert!(
+            planted.iter().all(|p| p.fired() >= 1),
+            "the faults did not fire"
+        );
+        drop(planted);
+        let after: BTreeSet<u32> = s
+            .store
+            .volumes(disk)
+            .await
+            .unwrap()
+            .iter()
+            .map(|v| v.id)
+            .collect();
+        assert_eq!(
+            after, before,
+            "policy looks {policy_looks}: an old volume went, or a half-written one stayed"
+        );
+        let (dir, _) = s.store.paths(disk).unwrap();
+        assert_eq!(
+            load(&dir).unwrap().unwrap().bad,
+            0,
+            "policy looks {policy_looks}: a shard was taken out for a shortage of the server's"
+        );
+        assert!(s.store.has_disk(disk), "back in service as it was");
+        every_live_shard_reads(&s, &live, disk, "after the failed window").await;
+    }
+}

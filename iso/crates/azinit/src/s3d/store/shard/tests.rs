@@ -2852,3 +2852,90 @@ async fn k7_7_the_index_digest_streams_and_never_takes_the_lookup_lock() {
     assert_eq!(rows, lines);
     assert_eq!(hash, azlin_proto::hex(blake3::hash(&dump).as_bytes()));
 }
+
+/// X-DELTA-NODE5-9, the recovery scan: a needle the scan's read failed on and that the second look - and every
+/// look the policy would make - could not read because the SERVER was short of file descriptors was LEFT OUT of
+/// the index as one the disk would not hand over: its row was never made, its group rebuilt a copy that was
+/// whole on the disk. A shortage says nothing about the needle: it is indexed as one that read whole, with no
+/// verdict and no pause (the reads and the deep scrub find it if it is bad). The control: the same needle with
+/// EIO on every look is left out. RED by the shortage read as the disk's failing look: the shard has no row
+/// after the rebuild.
+#[tokio::test]
+async fn x_delta_node5_9_a_rebuild_that_meets_a_shortage_of_the_server_keeps_the_shard_indexed() {
+    for (hit, indexed) in [(flaky::Hit::Emfile, true), (flaky::Hit::Eio, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+            .unwrap()
+        };
+        let (first, middle, last) = (chunk(165), chunk(166), chunk(167));
+        let (path, offset, len) = {
+            let store = open_ssd();
+            for c in [first, middle, last] {
+                put(&store, 1, c, 0, 9_000).await;
+            }
+            store.locate(1, &skey(middle, 0)).await.unwrap()
+        };
+        lose_ssd(ssd.path());
+        let (from, to) = payload_span(offset, len);
+        let planted = flaky::plant(&path, from, to, hit, None);
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt, "{hit:?}");
+        assert!(planted.fired() >= 1, "{hit:?}: the fault did not fire");
+        drop(planted);
+        let shard_dir = volume::shard_dir(&dir.path().join("azlin-data1"));
+        for (c, listed) in [(first, true), (middle, indexed), (last, true)] {
+            let has = store.has(Some(1), &skey(c, 0)).await.unwrap().is_some();
+            assert_eq!(has, listed, "{hit:?}: the shard of chunk {:02x?}", &c[..2]);
+        }
+        assert_eq!(
+            flaky::pauses(&shard_dir).is_empty(),
+            indexed,
+            "{hit:?}: the policy made looks (and waited) for a needle the server could not look at: {:?}",
+            flaky::pauses(&shard_dir)
+        );
+    }
+}
+
+/// X-DELTA-NODE5-9, the writer's own second look: a forget that names the place a read failed a check at reads
+/// the needle once more from the device before it voids it, and keeps the shard when that look cannot be made.
+/// A look the SERVER could not make (no file descriptor) says so in its answer - this server is short, not the
+/// disk - instead of passing for the disk's failing look; the shard is kept, nothing is voided and the take-out
+/// cap is not spent. RED by the shortage read as the disk's error: the answer names no shortage.
+#[tokio::test]
+async fn x_delta_node5_9_a_forget_whose_second_look_meets_a_shortage_of_the_server_keeps_the_shard_and_says_so(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path(), &[1], cfg());
+    let c = chunk(168);
+    let key = skey(c, 0);
+    put(&store, 1, c, 0, 5_000).await;
+    let row = store.disk(1).unwrap().lookup(&key).await.unwrap().unwrap();
+    let (path, offset, len) = store.locate(1, &key).await.unwrap();
+    let (from, to) = payload_span(offset, len);
+    let planted = flaky::plant(&path, from, to, flaky::Hit::Emfile, None);
+    let forgot = store
+        .forget_at(1, &key, Some(row.blake3), (row.volume, row.offset))
+        .await;
+    let why = forgot.expect_err("a shard the server could not look at was voided");
+    assert!(why.to_string().contains("the shard is kept"), "{why}");
+    assert!(
+        why.to_string().contains("short of file descriptors"),
+        "the answer does not say the server was short: {why}"
+    );
+    assert_eq!(
+        planted.fired(),
+        1,
+        "the writer's second look did not meet the shortage"
+    );
+    drop(planted);
+    assert!(!void_at(&path, offset));
+    let (_, got) = store.get(Some(1), &key, None).await.unwrap();
+    assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
+}

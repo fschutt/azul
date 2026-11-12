@@ -483,3 +483,80 @@ fn x_delta_node3_1_a_batch_of_doubts_shares_its_pauses() {
         "a pause for each needle"
     );
 }
+
+/// X-DELTA-NODE5-9: the policy counted every `io::Error` as the disk's failing look - EMFILE, ENFILE, ENOMEM
+/// and EINTR too - though the reader and the writer of the same store already tell the server's shortage
+/// from the disk's error (`IoClass`). A node short of file descriptors for longer than the policy's two
+/// pauses (a connection storm on the S3 front) unlisted the shards its scrub had doubts about - up to 128 in
+/// ten minutes - and counted them toward the disk's DRAIN advice, and a compaction window deleted the old
+/// file with the needles it had not been able to look at. A look the server could not make is neither a look
+/// nor a doubt: `settle_row` says `Short`, and the policy's verdict for a doubt that no genuine failing look
+/// settled - one of its looks was a shortage - is `Shortage`: kept, asked again later. A look that read
+/// whole or wrong after a shortage is still whole or bad; a true EIO on every look is still `Unreadable`.
+/// RED by the shortage read as the disk's failing look: `Unreadable` for the second and third case, and the
+/// test does not compile without `Settled::Short`.
+#[test]
+fn x_delta_node5_9_a_look_the_server_could_not_make_is_no_look_and_no_doubt() {
+    // one look: a shortage is `Short`, an EIO is `Unread`
+    let (_dir, path, d, from) = doubted(5_000);
+    let to = from + 5_000;
+    let emfile = flaky::plant(&path, from, to, flaky::Hit::Emfile, None);
+    let look = settle_row(&path, d.offset, &d.key, d.len, &d.blake3);
+    assert!(
+        matches!(&look, Settled::Short(why) if why.contains("os error 24")),
+        "{look:?}"
+    );
+    drop(emfile);
+    let eio = flaky::plant(&path, from, to, flaky::Hit::Eio, None);
+    let look = settle_row(&path, d.offset, &d.key, d.len, &d.blake3);
+    assert!(
+        matches!(&look, Settled::Unread(why) if why.contains("os error 5")),
+        "{look:?}"
+    );
+    drop(eio);
+    // the policy: every look a shortage - kept, not unlisted
+    let (dir, path, d, from) = doubted(5_000);
+    let to = from + 5_000;
+    let planted = flaky::plant(&path, from, to, flaky::Hit::Emfile, None);
+    let v = settle_unread(dir.path(), std::slice::from_ref(&d), Patience::Waits);
+    assert!(
+        matches!(&v[..], [Repeated::Shortage(why)] if why.contains("os error 24")),
+        "a node short of file descriptors was read as a disk that will not hand its needle over: {v:?}"
+    );
+    assert_eq!(planted.fired(), 2, "the policy made its two looks");
+    assert_eq!(flaky::pauses(dir.path()), vec![UNREAD_GAP, UNREAD_GAP]);
+    drop(planted);
+    // one genuine failing look and one shortage: two failing looks are not three, nothing is decided
+    let (dir, path, d, from) = doubted(5_000);
+    let to = from + 5_000;
+    let one_eio = flaky::plant(&path, from, to, flaky::Hit::Eio, Some(1));
+    let rest = flaky::plant(&path, from, to, flaky::Hit::Emfile, None);
+    let v = settle_unread(dir.path(), std::slice::from_ref(&d), Patience::Waits);
+    assert!(matches!(&v[..], [Repeated::Shortage(_)]), "{v:?}");
+    assert_eq!((one_eio.fired(), rest.fired()), (1, 1));
+    drop((one_eio, rest));
+    // a shortage, and then the look reads whole: whole; or wrong: bad
+    let (dir, path, d, from) = doubted(5_000);
+    let to = from + 5_000;
+    let once = flaky::plant(&path, from, to, flaky::Hit::Emfile, Some(1));
+    assert_eq!(
+        settle_unread(dir.path(), &[d], Patience::Waits),
+        vec![Repeated::Whole]
+    );
+    drop(once);
+    let (dir, path, d, from) = doubted(5_000);
+    let to = from + 5_000;
+    let once = flaky::plant(&path, from, to, flaky::Hit::Emfile, Some(1));
+    let wrong = flaky::plant(&path, from, to, flaky::Hit::Flip, None);
+    assert_eq!(
+        settle_unread(dir.path(), &[d], Patience::Waits),
+        vec![Repeated::Bad]
+    );
+    drop((once, wrong));
+    // the control: an EIO on every look is the disk's, and unlists as before
+    let (dir, path, d, from) = doubted(5_000);
+    let eio = flaky::plant(&path, from, from + 5_000, flaky::Hit::Eio, None);
+    let v = settle_unread(dir.path(), &[d], Patience::Waits);
+    assert!(matches!(&v[..], [Repeated::Unreadable(_)]), "{v:?}");
+    drop(eio);
+}

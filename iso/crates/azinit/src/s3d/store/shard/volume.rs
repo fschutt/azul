@@ -26,6 +26,7 @@ use azlin_proto::shard::ShardKey;
 
 use crate::s3d::store::faults::{write_all_at, Faults};
 use crate::s3d::store::volume::{fdatasync, open_with};
+use crate::util::ioclass::IoClass;
 
 /// The directory of a disk that holds its shard volumes (and its index, unless that lives on an
 /// SSD).
@@ -599,6 +600,12 @@ pub enum Settled {
     /// kept by whoever looked ONCE. A caller that can wait goes on with [`settle_unread`]: an error
     /// that stays through its looks is not kept for ever but unlisted (X-DELTA-NODE3-1).
     Unread(String),
+    /// The look could not be made because the SERVER ran short - no file descriptor, no memory, a signal
+    /// broke the call off ([`IoClass::Shortage`]) - and that says nothing about the disk: it is neither a
+    /// look nor a doubt. The shard is kept, asked again later, and nothing is counted against the disk
+    /// (X-DELTA-NODE5-9: the policy read it as the disk's failing look, as the reader and the writer of
+    /// the same store never did).
+    Short(String),
 }
 
 /// [`look_again`] at the place a row names, for the shard `key` of `len` payload bytes and hash
@@ -613,6 +620,7 @@ pub fn settle_row(
     match look_again(path, offset, len) {
         Ok(h) if names(&h, key, len, blake3) => Settled::Whole,
         Ok(_) | Err(Flaw::Bytes(_)) => Settled::Bad,
+        Err(Flaw::Io(e)) if IoClass::of(&e).is_shortage() => Settled::Short(e.to_string()),
         Err(Flaw::Io(e)) => Settled::Unread(e.to_string()),
     }
 }
@@ -673,6 +681,11 @@ pub enum Repeated {
     /// over. It is no copy of its chunk, and it is not bad either: the caller UNLISTS it (its row
     /// goes, so the repair rebuilds the position) and leaves the needle's header and bytes alone.
     Unreadable(String),
+    /// No look settled it, and at least one of them could not be made because the server ran short of file
+    /// descriptors or memory (the last such error's words): the disk's looks are fewer than the policy
+    /// asks for, so nothing is decided - the shard is kept, whoever asked asks again later, and the
+    /// disk is neither failed nor counted against (X-DELTA-NODE5-9).
+    Shortage(String),
 }
 
 /// How long a caller may spend judging needles the disk will not hand over.
@@ -697,28 +710,51 @@ pub enum Patience {
 /// [`Repeated::Whole`]. Only callers that can wait take it ([`Patience::Waits`]; the writer's thread
 /// never does). `dir` is the disk's shard directory; the verdicts come in the order of `doubts`.
 pub fn settle_unread(dir: &Path, doubts: &[Doubt], patience: Patience) -> Vec<Repeated> {
-    // each doubt, the words of its last failed look, and its verdict once a look made one
-    let mut state: Vec<(&Doubt, String, Option<Repeated>)> =
-        doubts.iter().map(|d| (d, d.why.clone(), None)).collect();
+    /// What the looks made of one doubt so far.
+    struct Judging<'a> {
+        doubt: &'a Doubt,
+        /// The words of its last look that failed as the disk's.
+        why: String,
+        /// The words of the last look that the server could not make (a shortage), if any.
+        short: Option<String>,
+        verdict: Option<Repeated>,
+    }
+    let mut state: Vec<Judging> = doubts
+        .iter()
+        .map(|d| Judging {
+            doubt: d,
+            why: d.why.clone(),
+            short: None,
+            verdict: None,
+        })
+        .collect();
     if patience == Patience::Waits {
         for _ in 1..UNREAD_LOOKS {
-            if state.iter().all(|(_, _, verdict)| verdict.is_some()) {
+            if state.iter().all(|j| j.verdict.is_some()) {
                 break;
             }
             pause(dir, UNREAD_GAP);
-            for (d, why, verdict) in state.iter_mut().filter(|(_, _, v)| v.is_none()) {
+            for j in state.iter_mut().filter(|j| j.verdict.is_none()) {
+                let d = j.doubt;
                 let path = volume_path(dir, d.volume);
                 match settle_row(&path, d.offset, &d.key, d.len, &d.blake3) {
-                    Settled::Whole => *verdict = Some(Repeated::Whole),
-                    Settled::Bad => *verdict = Some(Repeated::Bad),
-                    Settled::Unread(w) => *why = w,
+                    Settled::Whole => j.verdict = Some(Repeated::Whole),
+                    Settled::Bad => j.verdict = Some(Repeated::Bad),
+                    Settled::Unread(w) => j.why = w,
+                    Settled::Short(w) => j.short = Some(w),
                 }
             }
         }
     }
     state
         .into_iter()
-        .map(|(_, why, verdict)| verdict.unwrap_or(Repeated::Unreadable(why)))
+        .map(|j| match (j.verdict, j.short) {
+            (Some(verdict), _) => verdict,
+            // a look the server could not make is no failing look of the disk's: fewer than the policy's
+            // looks failed, so the shard is not unlisted on them (X-DELTA-NODE5-9)
+            (None, Some(w)) => Repeated::Shortage(w),
+            (None, None) => Repeated::Unreadable(j.why),
+        })
         .collect()
 }
 

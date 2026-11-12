@@ -33,6 +33,7 @@ use super::volume::{
 };
 use crate::s3d::store::faults::Faults;
 use crate::s3d::store::volume::open_with;
+use crate::util::ioclass::IoClass;
 
 /// Needles applied to the index per transaction during a scan, so a rebuild of millions of
 /// needles holds only this many in memory.
@@ -176,6 +177,17 @@ pub fn recover(
                             found.offset
                         );
                     }
+                    // the server ran short of file descriptors or memory: that says nothing about the
+                    // needle, and nothing is decided on it - it is indexed as one that read whole, and the
+                    // reads and the deep scrub find it if it is bad (X-DELTA-NODE5-9)
+                    Err(Flaw::Io(e)) if IoClass::of(&e).is_shortage() => {
+                        found.intact = true;
+                        log::warn!(
+                            target: "azlin::disk",
+                            "{label}: v{n:08x}@{}: the scan's read failed and the second look could not be made - this server is short of file descriptors or memory ({e}): indexed, no verdict",
+                            found.offset
+                        );
+                    }
                     Err(Flaw::Io(e)) => {
                         let h = &found.header;
                         doubts.push(Doubt {
@@ -226,6 +238,15 @@ pub fn recover(
                     log::warn!(
                         target: "azlin::disk",
                         "{label}: v{n:08x}@{}: the scan's read failed, the second look could not be made and a later one, from the device, is whole: indexed",
+                        found.offset
+                    );
+                }
+                // the server ran short at the looks: no verdict - the needle is indexed, as above
+                Repeated::Shortage(why) => {
+                    found.intact = true;
+                    log::warn!(
+                        target: "azlin::disk",
+                        "{label}: v{n:08x}@{}: the looks at the needle could not be made - this server is short of file descriptors or memory ({why}): indexed, no verdict",
                         found.offset
                     );
                 }

@@ -113,6 +113,8 @@ struct Totals {
     bad: u64,
     /// The volumes the steps checked, in order.
     volumes: Vec<u32>,
+    /// The shards a look could not be made at: the server was short of file descriptors or memory.
+    short: u64,
 }
 
 /// Steps the scrub of `disk` until its round ends and sums what its steps did.
@@ -138,6 +140,7 @@ async fn try_round_totals(s: &Stage0, disk: u32, now: i64) -> io::Result<Totals>
         t.unread += st.unread;
         t.forgotten += st.forgotten;
         t.unlisted += st.unlisted;
+        t.short += st.short;
         t.volumes.extend(st.volume);
         let ended = st.volume.is_none();
         t.found.extend(st.findings);
@@ -1290,4 +1293,132 @@ async fn x_delta_node5_2_the_scrub_loop_ends_its_run_past_a_header_the_disk_will
     );
     let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
     assert_eq!(held[0], Held::Absent);
+}
+
+/// X-DELTA-NODE5-9, the scrub. The policy counted every `io::Error` as the disk's failing look - EMFILE
+/// and ENFILE (a node short of file descriptors under a connection storm on the S3 front), ENOMEM and EINTR
+/// too - while the reader and the writer of the same store already tell the server's shortage from the
+/// disk's error. A node short of descriptors for longer than the policy's two pauses unlisted the shards
+/// its scrub had doubts about - up to 128 in ten minutes - and counted them toward the disk's DRAIN
+/// advice. A look the server could not make is no look and no doubt now: the shard is kept and asked again
+/// by a later round, nothing is counted against the disk (`Step::short` is not in `bad_needles`). (a) the
+/// scan's read and the first look fail with EIO and the policy's two looks meet a shortage: a doubt that
+/// nothing settled, kept; (b) the shortage from the first look on: no doubt is made, no pause either. The
+/// control at the same size: EIO on every look is the disk's and unlists, as before. RED by the shortage
+/// read as the disk's failing look: (a) unlists the shard and counts it.
+#[tokio::test]
+async fn x_delta_node5_9_a_server_short_of_file_descriptors_is_no_failing_look_of_the_disk_and_unlists_nothing(
+) {
+    // (what the disk gives at the scan's read and the first look, what every look after that gets)
+    for (eio_first, hit, shortage) in [
+        (true, flaky::Hit::Emfile, true),
+        (false, flaky::Hit::Emfile, true),
+        (false, flaky::Hit::Eio, false),
+    ] {
+        let s = Stage0::with_volume(64 * 1024);
+        let c = chunk(1);
+        write(&s, &c, &[]).await;
+        let disk = s.placement(c.pg).disks[2];
+        fill(&s, disk, 40).await;
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+        let (dir, _) = s.store.paths(disk).unwrap();
+        let from = offset + shard_payload_at(len);
+        let to = from + u64::from(len);
+        let first = eio_first.then(|| flaky::plant(&path, from, to, flaky::Hit::Eio, Some(2)));
+        let rest = flaky::plant(&path, from, to, hit, None);
+        let t = round_totals(&s, disk, NOW).await;
+        let what = format!("eio first {eio_first}, {hit:?}");
+        assert!(rest.fired() >= 1, "{what}: the fault did not fire");
+        drop((first, rest));
+        let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+        assert!(t.found.is_empty(), "{what}: {:?}", t.found);
+        if shortage {
+            assert_eq!(
+                (
+                    t.short,
+                    t.unlisted,
+                    t.unread,
+                    t.forgotten,
+                    t.transient,
+                    t.bad
+                ),
+                (1, 0, 0, 0, 0, 0),
+                "{what}: a server short of file descriptors was counted against the disk"
+            );
+            assert!(
+                matches!(held[0], Held::Live { .. }),
+                "{what}: {:?}",
+                held[0]
+            );
+            assert!(
+                header_at(&path, offset)
+                    .unwrap()
+                    .is_some_and(|h| !h.is_void()),
+                "{what}: the needle was marked void"
+            );
+            // a doubt that the policy looked at twice waits twice; no doubt, no wait
+            let pauses = flaky::pauses(&dir).len();
+            assert_eq!(pauses, if eio_first { 2 } else { 0 }, "{what}: the pauses");
+        } else {
+            assert_eq!(
+                (t.short, t.unlisted, t.bad),
+                (0, 1, 1),
+                "{what}: an EIO on every look is the disk's"
+            );
+            assert_eq!(held[0], Held::Absent, "{what}");
+        }
+    }
+}
+
+/// X-DELTA-NODE5-9, the loop a node runs: the weekly count that drains a disk - `scrub_loop` tells the
+/// node's record of the disk what each step found - does not move for a node short of file descriptors,
+/// and moves for the same shard when the disk's reads fail with EIO. RED by the shortage read as the disk's
+/// failing look: the record takes the shard.
+#[tokio::test]
+async fn x_delta_node5_9_the_scrub_loop_counts_nothing_against_a_disk_for_a_server_short_of_file_descriptors(
+) {
+    for (hit, counted) in [(flaky::Hit::Emfile, 0u64), (flaky::Hit::Eio, 1)] {
+        let s = Stage0::with_volume(64 * 1024);
+        let c = chunk(1);
+        write(&s, &c, &[]).await;
+        let disk = s.placement(c.pg).disks[2];
+        fill(&s, disk, 40).await;
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+        let (dir, _) = s.store.paths(disk).unwrap();
+        let from = offset + shard_payload_at(len);
+        let planted = flaky::plant(&path, from, from + u64::from(len), hit, None);
+        let host = s.host(NOW, 10);
+        let looper = tokio::spawn(crate::s3d::pg::scrub_loop(host.clone()));
+        for _ in 0..40 {
+            host.pass().await;
+            if s.engine.scrub.get(disk, &dir).deep_done_at.is_some() {
+                break;
+            }
+        }
+        looper.abort();
+        drop(planted);
+        assert!(
+            s.engine.scrub.get(disk, &dir).deep_done_at.is_some(),
+            "{hit:?}: the deep run did not end"
+        );
+        let label = s
+            .store
+            .stats()
+            .into_iter()
+            .find(|d| d.disk == disk)
+            .unwrap()
+            .label;
+        assert_eq!(
+            host.life.scrub_bad_of(&label),
+            counted,
+            "{hit:?}: the weekly count of the disk"
+        );
+        let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+        assert_eq!(
+            matches!(held[0], Held::Live { .. }),
+            counted == 0,
+            "{hit:?}: {:?}",
+            held[0]
+        );
+    }
 }

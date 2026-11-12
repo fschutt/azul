@@ -921,6 +921,17 @@ fn forget(
                     st.label, e.volume, e.offset
                 )));
             }
+            // the server ran short of file descriptors or memory: no look was made, nothing is decided,
+            // the shard is kept (X-DELTA-NODE5-9)
+            Settled::Short(why) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    format!(
+                        "{}: v{:08x}@{}: a read of the shard failed its check and the needle could not be read again because this server is short of file descriptors or memory ({why}): the shard is kept",
+                        st.label, e.volume, e.offset
+                    ),
+                ));
+            }
         }
     }
     // a bad shard voided is gone for good: only so many a window (a copy moved home is the
