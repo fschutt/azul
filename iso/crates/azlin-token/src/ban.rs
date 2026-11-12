@@ -127,11 +127,12 @@ const CUT_CHANGED: &str = "the drive's keys or link blocks changed meanwhile";
 const BAN_CHANGED: &str = "the drive's ban changed meanwhile";
 
 /// Writes the ban of drive `drive` (bucket `bucket`), MAC'd by `master`, and cuts its links:
-/// every credential issued before `now` (a signed `revocations` row: presigned links die with
-/// them), its long-lived keys, its public links; `also` (`azctl drives ban`'s link blocks of the
-/// bucket's share manifests) with them. One transaction (ARCH27 K3-2): a failure anywhere leaves
-/// no part of a ban - never a drive that says banned while its bucket, keys or links still work -
-/// and a long-lived key made meanwhile is revoked too (the transaction is planned again).
+/// every credential issued up to the lead past `now` (a signed `revocations` row,
+/// [`azlin_proto::creds::revocation_at`]: presigned links die with them), its long-lived keys, its
+/// public links; `also` (`azctl drives ban`'s link blocks of the bucket's share manifests) with
+/// them. One transaction (ARCH27 K3-2): a failure anywhere leaves no part of a ban - never a drive
+/// that says banned while its bucket, keys or links still work - and a long-lived key made
+/// meanwhile is revoked too (the transaction is planned again).
 #[allow(clippy::too_many_arguments)]
 pub async fn ban_drive<H: HttpPost>(
     db: &Client<H>,

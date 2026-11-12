@@ -15,6 +15,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::secret::Secret;
+use crate::units::{Clock, Secs, UnixSecs};
 
 use crate::{b64url, b64url_decode, ct_eq, hmac_sha256};
 
@@ -299,8 +300,51 @@ pub fn verify(
     Ok(principal)
 }
 
+/// How far past the second a request that cuts credentials off BEGAN its revocation's `not_before`
+/// lies (X-DELTA-EDGE-1, E12 of the audit of the owner's edge cases). A credential refresh whose
+/// rotation commits before the revocation does mints credentials issued at the second ITS request
+/// began, and that can be later than the second the revoking request began in - a device in a
+/// refresh loop, a Worker whose clock is a second ahead, a request that ran for a while between its
+/// start and its commit. A node refuses only credentials issued at or before `not_before`
+/// ([`is_revoked`]), so a row stamped with the revoking request's own second left them covered by
+/// nothing: the removed device kept them for their 12 h ([`TEMP_LIFETIME_SECS`]). The lead bounds
+/// that gap. It is an ASSUMPTION about request timing, inferred and not measured: a request takes a
+/// handful of calls to the control database between its start and its commit, each a fraction of a
+/// second and none longer than the token server's own limit for one (`DB_TIMEOUT_SECS`, 10 s: a
+/// test of the token server keeps this lead at or above it). A refresh that began more than the lead
+/// after the revoking request and committed first is not covered.
+pub const REVOCATION_LEAD_SECS: Secs = Secs::new(10);
+
+/// The revocation a request that began at `at` writes to cut off `member` of `drive` (none: every
+/// member): its `not_before` leads the request by [`REVOCATION_LEAD_SECS`], its `created_at` is the
+/// request's own second (nodes poll the rows by it). The one constructor of the row: every
+/// writer of a revocation (the token server's removals, reuses, lockdowns, hand-overs, bans and
+/// share cuts) makes it here.
+pub fn revocation_at<C: Clock>(
+    drive: &str,
+    member: Option<&str>,
+    at: UnixSecs<C>,
+) -> crate::control::Revocation {
+    crate::control::Revocation {
+        drive: drive.to_string(),
+        member: member.map(String::from),
+        not_before: at.plus(REVOCATION_LEAD_SECS).get(),
+        created_at: at.get(),
+    }
+}
+
+/// The second the credentials a revoking request hands out itself are issued at - the new device a
+/// lockdown makes, the owner a hand-over's refresh mints them for: one past the `not_before` of the
+/// row the request wrote ([`revocation_at`]), so that row does not cut them off. Credentials issued
+/// up to `not_before` are cut off; the ones after are the device's own.
+pub fn issued_after_revocation<C: Clock>(at: UnixSecs<C>) -> UnixSecs<C> {
+    at.plus(REVOCATION_LEAD_SECS).plus(Secs::new(1))
+}
+
 /// A revocation applies when it names the drive (and the member, if any) and the credential was issued
-/// at or before its `not_before` (whole seconds: credentials issued after a revocation get `now + 1`).
+/// at or before its `not_before` (whole seconds; [`revocation_at`] leads the request that writes it by
+/// [`REVOCATION_LEAD_SECS`], and the credentials that request hands out itself are issued after it,
+/// [`issued_after_revocation`]).
 /// A revoked drive is revoked on its bucket too: a credential for the drive's bucket minted under
 /// another drive id (`azctl creds --bucket`, whose `--drive` is `d_ctl`) ends with it.
 pub fn is_revoked(principal: &Principal, revocations: &[crate::control::Revocation]) -> bool {
@@ -502,6 +546,43 @@ mod tests {
         );
         assert!(is_revoked(&p, &[rev(Some("m1"), now + 1)]));
         assert!(!is_revoked(&p, &[rev(Some("m2"), now + 1)]));
+    }
+
+    /// X-DELTA-EDGE-1: a revocation leads the request that writes it, and the credentials that
+    /// request hands out itself follow it. A refresh that began after the revoking request did and
+    /// rotated first is covered up to the lead; the first second past it is the device's own.
+    #[test]
+    fn a_revocation_leads_its_request_and_what_the_request_hands_out_follows_it() {
+        use crate::units::WorkerClock;
+        let at = UnixSecs::<WorkerClock>::new(1_000_000);
+        let row = revocation_at("d_x", Some("m1"), at);
+        assert_eq!(
+            (row.drive.as_str(), row.member.as_deref(), row.created_at),
+            ("d_x", Some("m1"), 1_000_000)
+        );
+        assert_eq!(row.not_before, 1_000_000 + REVOCATION_LEAD_SECS.to_i64());
+        let issued = |t: i64| new_principal(1, t, "d_x", "d-x", Perms::Rw, None, Some("m1".into()));
+        assert!(
+            is_revoked(&issued(1_000_000), &[row.clone()]),
+            "the second it began"
+        );
+        assert!(
+            is_revoked(&issued(1_000_001), &[row.clone()]),
+            "a refresh a second later that rotated first"
+        );
+        assert!(
+            is_revoked(&issued(row.not_before), &[row.clone()]),
+            "the lead's last second"
+        );
+        let own = issued_after_revocation(at);
+        assert_eq!(own.get(), row.not_before + 1);
+        assert!(!is_revoked(&issued(own.get()), &[row.clone()]));
+        assert!(!is_revoked(&issued(own.get() + 60), &[row]));
+        assert_eq!(
+            revocation_at("d_x", None, at).member,
+            None,
+            "the whole drive"
+        );
     }
 
     /// A drive's revocation ends every credential for its bucket, also one minted under another

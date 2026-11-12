@@ -4,12 +4,13 @@
 
 use azlin_contract::IdempotentScope;
 use azlin_proto::control::{
-    rows, semver_key, Bucket, ControlSnapshot, Holds, Node, NodeStatus, ReadOnlyWhy, Revocation,
+    rows, semver_key, Bucket, ControlSnapshot, Holds, Node, NodeStatus, ReadOnlyWhy,
 };
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{Check, HttpPost, Stmt, Tx, TxError, Value};
 use azlin_proto::master::{AccessKeyFields, MasterKey};
 use azlin_proto::rowsig::{FamilyRow, VerifiedFamily};
+use azlin_proto::units::{UnixSecs, WorkerClock};
 use azlin_proto::{args, keys, rowsig};
 use serde_json::{json, Value as J};
 
@@ -225,20 +226,27 @@ fn sealed_key_insert(
     tx
 }
 
-/// A `revocations` row for `drive` (and `member`), signed (AZLINSEC17 fix 5).
+/// A `revocations` row for `drive` (and `member`), signed (AZLINSEC17 fix 5), of a request that
+/// began at `now`. Its `not_before` leads the request by [`creds::REVOCATION_LEAD_SECS`]
+/// (X-DELTA-EDGE-1): a refresh that began after this request did and rotated its family before this
+/// request's transaction committed minted credentials issued at its own, later second, and a row
+/// stamped with this request's start second covered none of them. What a request hands out itself
+/// after such a row is issued at [`after_revocation`].
 pub(crate) fn revocation(
     master: &MasterKey,
     drive: &str,
     member: Option<String>,
     now: i64,
 ) -> Stmt {
-    let r = Revocation {
-        drive: drive.to_string(),
-        member,
-        not_before: now,
-        created_at: now,
-    };
+    let r = creds::revocation_at(drive, member.as_deref(), UnixSecs::<WorkerClock>::new(now));
     rowsig::revocation_insert(master, &r)
+}
+
+/// The second the credentials a request hands out itself after the revocation it wrote at `at`
+/// are issued at: past that row's `not_before`, which they must not be cut off by
+/// ([`creds::issued_after_revocation`]).
+fn after_revocation(at: UnixSecs<WorkerClock>) -> i64 {
+    creds::issued_after_revocation(at).get()
 }
 
 /// `node_status` as the token server reads it: with the control database's clock beside every
@@ -1502,15 +1510,15 @@ async fn refresh_checks<H: HttpPost>(
     // RC16)
     let mut caller = authenticate_as(svc, id, req, now, Use::Refresh).await?;
     // a recovery-key lockdown whose 48 h are over hands the drive over first, as the tick would:
-    // the pending device gets the drive as soon as it is due. Its credentials are then issued a
-    // second after the hand-over's revocation row, which would cut them off otherwise.
+    // the pending device gets the drive as soon as it is due. Its credentials are then issued after
+    // the hand-over's revocation row, which would cut them off otherwise.
     let mut issued_at = now;
     if drive.lockdown_pending_until.is_some_and(|u| u <= now) {
         finish_lockdown(svc, &drive.id, &drive.bucket, now).await?;
         drive = load_drive(svc, id).await?;
         // the hand-over revoked the other families and made the pending one the owner's
         caller = authenticate_as(svc, id, req, now, Use::Refresh).await?;
-        issued_at = now + 1;
+        issued_at = after_revocation(UnixSecs::new(now));
     }
     not_pending(&drive, &caller.member)?;
     // a banned drive's grace over: no credentials at all (CONTRACT ban v1)
@@ -2482,7 +2490,7 @@ async fn device_lockdown<H: HttpPost>(
     }
     lockdown_follow_ups(svc, drive, now).await?;
     let d = load_drive(svc, id).await?;
-    // Issued one second after the revocation row, so the new device is not cut off by it.
+    // Issued after the revocation row, so the new device is not cut off by it.
     Ok(Response::json(
         200,
         signup_response(
@@ -2491,7 +2499,7 @@ async fn device_lockdown<H: HttpPost>(
             "Azlin Storage",
             &member,
             planned.token.expose(),
-            now + 1,
+            after_revocation(UnixSecs::new(now)),
         )
         .await?,
     ))
@@ -2550,7 +2558,10 @@ async fn device_lockdown_again<H: HttpPost>(
     let caller = fresh_grant(svc, &drive.id, &family, generation, now).await?;
     lockdown_follow_ups(svc, drive, revoked_at).await?;
     let d = load_drive(svc, &drive.id).await?;
-    let answer = signup_response(svc, &d, "Azlin Storage", &member, "", now + 1).await?;
+    // after the first try's revocation row (written at `revoked_at`), and no earlier than a second
+    // from now
+    let issued_at = (now + 1).max(after_revocation(UnixSecs::new(revoked_at)));
+    let answer = signup_response(svc, &d, "Azlin Storage", &member, "", issued_at).await?;
     grant_again(svc, once, &caller, body, status, answer, now).await
 }
 

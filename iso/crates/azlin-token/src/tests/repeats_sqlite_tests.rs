@@ -16,7 +16,8 @@ use serde_json::json;
 use crate::drives::pending_tests::{body_of, call, PENDING, T};
 use crate::grant_tests::{family_in, generation_in, keyed, KEY};
 use crate::races_sqlite_tests::{
-    claimable, key, master, one, paid_drive, public, recovery_key, FIRST,
+    claimable, key, master, one, paid_drive, principal_of, public, recovery_key, revocation_rows,
+    FIRST,
 };
 use crate::sqlite_db::Sqlite;
 use crate::tests::{post, ready};
@@ -1581,7 +1582,9 @@ fn wo_1_a_hand_over_on_a_drive_whose_record_was_changed_keeps_the_unpaid_hold() 
     let (svc, db, _) = lockdown_pending();
     // the drive is unpaid: read-only, its row MAC'd as the server writes it, its bucket held
     db.exec(&signed_drive_sql(&seeded("read_only", unpaid), 1));
-    change_bucket(&svc, |_, h| h.hold(azlin_proto::control::ReadOnlyWhy::Unpaid));
+    change_bucket(&svc, |_, h| {
+        h.hold(azlin_proto::control::ReadOnlyWhy::Unpaid)
+    });
     // a writer makes it look paid
     db.exec("update drives set status = 'active', period_until = 9999999999 where id = 'd_x'");
     let planted = one(&db, "select mac from drives where id = 'd_x'");
@@ -1610,7 +1613,9 @@ fn wo_1_a_hand_over_reads_the_drive_it_ends_the_notice_on_and_again_when_it_move
     // unpaid and signed: the hold stays
     let (svc, db, _) = lockdown_pending();
     db.exec(&signed_drive_sql(&seeded("read_only", unpaid), 1));
-    change_bucket(&svc, |_, h| h.hold(azlin_proto::control::ReadOnlyWhy::Unpaid));
+    change_bucket(&svc, |_, h| {
+        h.hold(azlin_proto::control::ReadOnlyWhy::Unpaid)
+    });
     ready(crate::drives::finish_pending_lockdowns(&svc, notice_over())).expect("handed over");
     assert!(holds(&db).contains("unpaid"), "unpaid: {}", holds(&db));
     assert!(!holds(&db).contains("lockdown_pending"));
@@ -1635,7 +1640,11 @@ fn wo_1_a_hand_over_reads_the_drive_it_ends_the_notice_on_and_again_when_it_move
         "paid meanwhile: the hold is planned again without it: {}",
         holds(&db)
     );
-    assert_eq!(logged(&db, "lockdown_completed"), 1, "once, after the replan");
+    assert_eq!(
+        logged(&db, "lockdown_completed"),
+        1,
+        "once, after the replan"
+    );
 }
 
 /// REVIEW28 T1-3: a cancel is one transaction as well. Before, its batch cleared the marker first
@@ -2020,5 +2029,42 @@ fn t1_5_two_accepts_that_do_not_both_fit_take_one() {
     assert_eq!(
         db.count("from lockdown_log where action = 'share_accepted'"),
         0
+    );
+}
+
+/// X-DELTA-EDGE-1: the refresh that hands a drive over (the recovery lockdown's notice is over, the
+/// pending device refreshes before the tick did) revokes every other device's credentials with a
+/// drive-wide row and mints the pending device's own - now the owner's - after it. The
+/// credentials it gets are not cut off by the row its own refresh wrote, and the row exists (the
+/// assertion is not vacuous).
+#[test]
+fn x_delta_edge_1_the_credentials_a_hand_over_refresh_mints_are_not_cut_off_by_its_own_revocation()
+{
+    let kit = key(1);
+    let (svc, db) = with_keys(&[("rk_kit", &kit)]);
+    let r = ask(&svc, recovery_lockdown(&kit, "nonce-0123456789abcdef"), T);
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    let token = body_of(&r)["drive_token"]
+        .as_str()
+        .expect("the pending device's token")
+        .to_string();
+    let over = notice_over();
+    let r = ask(
+        &svc,
+        with_token("POST", "/v1/drives/d_x/credentials", &token),
+        over,
+    );
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(marker(&db), None, "the refresh handed the drive over");
+    let minted = principal_of(&body_of(&r)["credentials"], over);
+    let rows = revocation_rows(&db);
+    assert!(
+        rows.iter().any(|r| r.member.is_none() && r.drive == "d_x"),
+        "the hand-over wrote the drive's revocation: {rows:?}"
+    );
+    assert!(
+        !azlin_proto::creds::is_revoked(&minted, &rows),
+        "the hand-over refresh's credentials are cut off by its own revocation: issued {} against {rows:?}",
+        minted.issued_at
     );
 }

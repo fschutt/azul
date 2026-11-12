@@ -71,13 +71,25 @@ fn removing_one_member_revokes_its_families_and_credentials_and_sets_removed_at(
     let a = args_of(&revocation);
     assert_eq!(a[1], json!("laptop"), "its credentials only: {revocation}");
     // TESTREVIEW27 (member_tests.rs:70): of this drive, from now, signed - an unsigned one is not
-    // remembered by the nodes, and a Turso writer could delete it
+    // remembered by the nodes, and a Turso writer could delete it. X-DELTA-EDGE-1: from now up to the
+    // lead - a refresh that began just after the removal did and rotated first is covered - and
+    // written at the request's own second
+    let lead = azlin_proto::creds::REVOCATION_LEAD_SECS.to_i64();
     assert_eq!(a[0], json!("d_x"), "{revocation}");
-    assert_eq!(a[2], json!(T), "every credential from now on: {revocation}");
+    assert_eq!(
+        a[2],
+        json!(T + lead),
+        "every credential up to the lead past the request: {revocation}"
+    );
+    assert_eq!(
+        a[3],
+        json!(T),
+        "written at the request's second: {revocation}"
+    );
     let r = azlin_proto::control::Revocation {
         drive: "d_x".into(),
         member: Some("laptop".into()),
-        not_before: T,
+        not_before: T + lead,
         created_at: T,
     };
     let master = azlin_proto::master::MasterKey::new(0, [7; 32]);

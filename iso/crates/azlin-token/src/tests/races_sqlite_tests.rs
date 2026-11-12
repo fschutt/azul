@@ -6,7 +6,7 @@
 //! the same request without the other writer does its write.
 
 use ed25519_dalek::SigningKey;
-use serde_json::json;
+use serde_json::{json, Value as J};
 
 use crate::drives::pending_tests::{body_of, call, T};
 use crate::grant_tests::{keyed, KEY};
@@ -15,9 +15,10 @@ use crate::sqlite_db::{
     Sqlite,
 };
 use crate::tests::{post, ready};
-use azlin_proto::control::ReadOnlyWhy;
+use azlin_proto::control::{ReadOnlyWhy, Revocation};
+use azlin_proto::creds::{self, Principal};
 use azlin_proto::master::MasterKey;
-use azlin_proto::rowsig;
+use azlin_proto::rowsig::{self, FamilyRow};
 
 const DAY: i64 = 86_400;
 
@@ -246,14 +247,22 @@ fn wo_1_a_reopened_drive_is_a_signed_row_and_a_moved_one_is_read_again() {
         "update drives set tier = ?",
         &signed_drive_sql(&seeded("archived", T + 130 * DAY), 2),
     );
-    assert_eq!(reopen(&svc, &reopening(), T).ok(), Some(false), "the old plan");
+    assert_eq!(
+        reopen(&svc, &reopening(), T).ok(),
+        Some(false),
+        "the old plan"
+    );
     db.assert_spent();
     assert_eq!(row_of(&db).fields.status, "archived");
     let again = crate::archive::Reopen {
         period_until: T + 130 * DAY,
         ..reopening()
     };
-    assert_eq!(reopen(&svc, &again, T + 60).ok(), Some(true), "the new plan");
+    assert_eq!(
+        reopen(&svc, &again, T + 60).ok(),
+        Some(true),
+        "the new plan"
+    );
     let row = row_of(&db);
     assert_eq!(
         (row.fields.status.as_str(), row.version, trust(&db)),
@@ -990,4 +999,449 @@ fn a_share_of_an_owner_banned_past_its_grace_mints_nothing() {
     let r = mint(until + 60);
     assert_eq!(r.status, 403, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "drive_banned");
+}
+
+// ---- X-DELTA-EDGE-1 (E12): a refresh that rotated before the removal committed ------------------
+
+/// The token of the second device that [`a_drive_and_a_device_to_remove`] makes (family `f_d`).
+const DOOMED: &str = "dt_f_d.0.the-doomed-devices-token";
+/// The idempotency key of the removal request of a test (another than the member's add or the
+/// lockdown's [`KEY`]).
+const REMOVAL_KEY: &str = "DwwODQsKCQgHBgUEAwIBAA";
+
+/// Drive `d_x` (paid, active) with its owner's device `f_p` and a second device: member `m_doomed`,
+/// family `f_d` at [`DOOMED`], whose token it has presented before.
+pub(crate) fn a_drive_and_a_device_to_remove() -> (crate::Service<Sqlite>, Sqlite) {
+    let (svc, db) = paid_drive();
+    let family = FamilyRow {
+        family: "f_d".into(),
+        drive: "d_x".into(),
+        member: "m_doomed".into(),
+        current_hash: crate::token_hash(DOOMED),
+        generation: 0,
+        used_hashes: String::new(),
+        created_at: T - DAY,
+        last_used_at: Some(T - DAY),
+        revoked_at: None,
+        current_used: true,
+    };
+    db.stmt(&rowsig::family_insert(&master(), &family));
+    db.exec(&format!(
+        "insert into drive_members(drive, member, role, added_at) values('d_x', 'm_doomed', 'member', {})",
+        T - DAY
+    ));
+    (svc, db)
+}
+
+/// A request to `path` of drive `d_x` with the token of a device.
+fn as_device(method: &str, path: &str, token: &str) -> crate::Request {
+    let mut r = call(method, path, "{}");
+    r.headers = vec![("authorization".into(), format!("Bearer {token}"))];
+    r
+}
+
+/// The doomed device's credential refresh.
+fn refresh_as_doomed() -> crate::Request {
+    as_device("POST", "/v1/drives/d_x/credentials", DOOMED)
+}
+
+/// The owner's device asks to remove the doomed one.
+fn removal() -> crate::Request {
+    keyed(
+        call("DELETE", "/v1/drives/d_x/members/m_doomed", ""),
+        REMOVAL_KEY,
+    )
+}
+
+/// The owner's device asks for a lockdown.
+fn lockdown_request() -> crate::Request {
+    keyed(call("POST", "/v1/drives/d_x/lockdown", "{}"), KEY)
+}
+
+/// `req` handled at `now`.
+fn handled(svc: &crate::Service<Sqlite>, req: crate::Request, now: i64) -> crate::Response {
+    ready(svc.handle(req, now))
+}
+
+/// What the `credentials` of an answer allow, read as a node reads them: the key id names the
+/// block and the epoch, the block secret derives from the test server's master, and the session
+/// token is verified against it (as `ban::tests::principal_of` reads a refresh's).
+pub(crate) fn principal_of(credentials: &J, now: i64) -> Principal {
+    let akid = credentials["access_key_id"]
+        .as_str()
+        .expect("an access key id");
+    let token = credentials["session_token"]
+        .as_str()
+        .expect("a session token");
+    let (block, word, _) = creds::parse_access_key_id(akid).expect("an access key id");
+    let secret = creds::derive_block_secret(master().key.expose(), block, word);
+    creds::verify(&secret, akid, token, now).expect("credentials a node takes")
+}
+
+/// The `revocations` rows of the database, as a node's poll reads them.
+pub(crate) fn revocation_rows(db: &Sqlite) -> Vec<Revocation> {
+    let text = |col: &str| db.column(&format!("select {col} from revocations order by id"));
+    let int = |col: &str| -> Vec<i64> {
+        text(col)
+            .into_iter()
+            .map(|v| v.expect("a stamp").parse().expect("a number"))
+            .collect()
+    };
+    let (drive, member) = (text("drive"), text("member"));
+    let (not_before, created_at) = (int("not_before"), int("created_at"));
+    (0..drive.len())
+        .map(|i| Revocation {
+            drive: drive[i].clone().expect("a drive"),
+            member: member[i].clone(),
+            not_before: not_before[i],
+            created_at: created_at[i],
+        })
+        .collect()
+}
+
+/// X-DELTA-EDGE-1 (E12), the removal's side: a device is removed from another one. The removal
+/// request began in second `T`; the doomed device's refresh began in `T + 1` (a device in a refresh
+/// loop, or a Worker whose clock is a second ahead) and its rotation committed first - the family
+/// was not revoked yet, so its compare-and-swap held - and then the removal committed. The
+/// credentials that refresh minted carry `issued_at = T + 1`; a node refuses only credentials
+/// issued at or before a revocation's `not_before`, and the removal stamped its row with the
+/// second its request BEGAN: nothing covered them, and every node served the removed device for
+/// the credentials' 12 h. The assertion is what a node asks (`creds::is_revoked`) of the
+/// credentials the refresh minted and the rows the removal wrote. RED on the code that stamps a
+/// revocation with the request's start second: `issued_at` T + 1 against `not_before` T.
+#[test]
+fn x_delta_edge_1_a_refresh_that_rotated_before_the_removal_committed_gets_no_surviving_credential()
+{
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let refreshed = handled(&svc, refresh_as_doomed(), T + 1);
+    assert_eq!(refreshed.status, 200, "{}", body_of(&refreshed));
+    let minted = principal_of(&body_of(&refreshed)["credentials"], T + 1);
+    assert_eq!(minted.member.as_deref(), Some("m_doomed"));
+    assert_eq!(minted.issued_at, T + 1, "minted at its request's second");
+    assert_eq!(
+        one(
+            &db,
+            "select generation from drive_tokens where family = 'f_d'"
+        ),
+        Some("1".into()),
+        "its rotation committed: the family was not revoked yet"
+    );
+    // the removal, which began a second before the refresh did, commits now
+    let removed = handled(&svc, removal(), T);
+    assert_eq!(removed.status, 200, "{}", body_of(&removed));
+    assert!(
+        one(
+            &db,
+            "select revoked_at from drive_tokens where family = 'f_d'"
+        )
+        .is_some(),
+        "the family is revoked: no refresh from here on"
+    );
+    let rows = revocation_rows(&db);
+    assert!(
+        creds::is_revoked(&minted, &rows),
+        "a node accepts for 12 h the credentials the removed device's refresh minted at {} (member {:?}): the removal's rows are {rows:?}",
+        minted.issued_at,
+        minted.member
+    );
+    // and only the doomed device's: the owner's credentials of the same second are its own
+    let owner = creds::new_principal(
+        1,
+        T + 1,
+        "d_x",
+        "d-x",
+        creds::Perms::Rw,
+        None,
+        Some("owner".into()),
+    );
+    assert!(
+        !creds::is_revoked(&owner, &rows),
+        "the removal is the doomed member's alone: {rows:?}"
+    );
+}
+
+/// X-DELTA-EDGE-1, the other orders. (1) The removal commits BETWEEN the refresh's checks and its
+/// rotation: the rotation's compare-and-swap (`revoked_at is null`) changes no row, nothing is
+/// spent (`spent: false`, the device keeps its token), and the answer holds neither the
+/// credentials the refresh had minted nor a new token - they exist only in the request. (2) The
+/// removal committed before the refresh began: the family is revoked, 401, nothing minted. In both
+/// the device leaves with no credential at all, whatever second its request carried.
+#[test]
+fn x_delta_edge_1_a_refresh_that_meets_the_committed_removal_gets_no_credentials_at_all() {
+    // (1) between the refresh's checks and its rotation
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    db.interleave(
+        "update drive_tokens set current_hash",
+        &format!(
+            "update drive_members set removed_at = {T} where drive = 'd_x' and member = 'm_doomed'; update drive_tokens set revoked_at = {T}, revoked_reason = 'removed' where family = 'f_d'"
+        ),
+    );
+    let r = handled(&svc, refresh_as_doomed(), T + 1);
+    db.assert_spent();
+    let body = body_of(&r);
+    assert_eq!(r.status, 503, "{body}");
+    assert_eq!(body["error"], "try_again", "{body}");
+    assert_eq!(body["spent"], json!(false), "nothing was spent: {body}");
+    assert!(body.get("credentials").is_none(), "{body}");
+    assert!(body.get("drive_token").is_none(), "{body}");
+    assert_eq!(
+        one(
+            &db,
+            "select generation from drive_tokens where family = 'f_d'"
+        ),
+        Some("0".into()),
+        "the family did not rotate"
+    );
+    // (2) after the removal
+    let (svc, _db) = a_drive_and_a_device_to_remove();
+    let removed = handled(&svc, removal(), T);
+    assert_eq!(removed.status, 200, "{}", body_of(&removed));
+    let r = handled(&svc, refresh_as_doomed(), T + 1);
+    let body = body_of(&r);
+    assert_eq!(r.status, 401, "{body}");
+    assert_eq!(body["error"], "credentials_revoked", "{body}");
+    assert!(body.get("credentials").is_none(), "{body}");
+    assert!(body.get("drive_token").is_none(), "{body}");
+}
+
+/// X-DELTA-EDGE-1, the lockdown's side (`device_lockdown`, a drive-wide revocation): the doomed
+/// device's refresh began one second after the lockdown request did and rotated first. Its
+/// credentials are cut off by the lockdown's row all the same, and the credentials the asking
+/// device is handed in the answer - minted after the row, as the lockdown always did - are not.
+/// RED on the code that stamps the row with the request's start second: the doomed credentials'
+/// `issued_at` T + 1 is past it.
+#[test]
+fn x_delta_edge_1_a_lockdown_cuts_a_credential_minted_just_ahead_of_it_and_not_the_askers() {
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let refreshed = handled(&svc, refresh_as_doomed(), T + 1);
+    assert_eq!(refreshed.status, 200, "{}", body_of(&refreshed));
+    let doomed = principal_of(&body_of(&refreshed)["credentials"], T + 1);
+    let locked = handled(&svc, lockdown_request(), T);
+    assert_eq!(locked.status, 200, "{}", body_of(&locked));
+    let asker = principal_of(&body_of(&locked)["credentials"], T);
+    let rows = revocation_rows(&db);
+    assert!(
+        rows.iter().any(|r| r.member.is_none() && r.drive == "d_x"),
+        "the lockdown wrote the drive's revocation: {rows:?}"
+    );
+    assert!(
+        creds::is_revoked(&doomed, &rows),
+        "a node accepts for 12 h the credentials the other device minted at {} before the lockdown committed: {rows:?}",
+        doomed.issued_at
+    );
+    assert!(
+        !creds::is_revoked(&asker, &rows),
+        "the asking device is cut off by its own lockdown: issued {} against {rows:?}",
+        asker.issued_at
+    );
+}
+
+/// X-DELTA-EDGE-1: the lockdown's answer lost, the same request asked again with the token the
+/// lockdown revoked (`device_lockdown_again`): the credentials it hands the device a few seconds
+/// later are not cut off by the revocation row the first try wrote.
+#[test]
+fn x_delta_edge_1_a_lockdown_asked_again_hands_credentials_its_own_revocation_does_not_cut() {
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let first = handled(&svc, lockdown_request(), T);
+    assert_eq!(first.status, 200, "{}", body_of(&first));
+    let again = handled(&svc, lockdown_request(), T + 3);
+    assert_eq!(again.status, 200, "{}", body_of(&again));
+    let asker = principal_of(&body_of(&again)["credentials"], T + 3);
+    let rows = revocation_rows(&db);
+    assert_eq!(rows.len(), 1, "one revocation, the first try's: {rows:?}");
+    assert!(
+        !creds::is_revoked(&asker, &rows),
+        "the repeat's credentials are cut off by the first try's row: issued {} against {rows:?}",
+        asker.issued_at
+    );
+}
+
+/// X-DELTA-EDGE-1: the row of a removal covers every second up to the lead past its request and not
+/// one more: the first credential issued after the lead is a device's own (one added again under the
+/// name), never a ghost of the removed one. What the lead assumes (a request takes less than it
+/// from its start to its commit, plus the clock difference of two Workers) is its own constant's
+/// doc; past it a refresh that rotated first is not covered.
+#[test]
+fn x_delta_edge_1_the_removal_s_row_covers_the_lead_and_not_a_second_more() {
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let removed = handled(&svc, removal(), T);
+    assert_eq!(removed.status, 200, "{}", body_of(&removed));
+    let rows = revocation_rows(&db);
+    let lead = creds::REVOCATION_LEAD_SECS.to_i64();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            rows[0].drive.as_str(),
+            rows[0].member.as_deref(),
+            rows[0].not_before,
+            rows[0].created_at
+        ),
+        ("d_x", Some("m_doomed"), T + lead, T),
+        "the doomed member's, from the request's second up to the lead past it"
+    );
+    let issued = |at: i64| {
+        creds::new_principal(
+            1,
+            at,
+            "d_x",
+            "d-x",
+            creds::Perms::Rw,
+            None,
+            Some("m_doomed".into()),
+        )
+    };
+    assert!(
+        creds::is_revoked(&issued(T + lead), &rows),
+        "the lead's last second is cut off"
+    );
+    assert!(
+        !creds::is_revoked(&issued(T + lead + 1), &rows),
+        "the first second past the lead is a device's own"
+    );
+}
+
+/// X-DELTA-EDGE-1: the lead is not shorter than the longest the token server waits for one answer
+/// of the control database (`DB_TIMEOUT_SECS`): a request that reads, checks and commits spends
+/// its time in such calls, and the lead is what the row must reach past a refresh that began in
+/// the meantime.
+#[test]
+fn x_delta_edge_1_the_lead_is_not_shorter_than_one_database_call_may_take() {
+    assert!(
+        creds::REVOCATION_LEAD_SECS >= crate::DB_TIMEOUT_SECS,
+        "the revocation's lead ({} s) is shorter than one call of the token server to the control database may take ({} s)",
+        creds::REVOCATION_LEAD_SECS.get(),
+        crate::DB_TIMEOUT_SECS.get()
+    );
+}
+
+/// X-DELTA-EDGE-1: a device added again under the name of a removed one, once the lead is over, is
+/// its own: its first credentials are not cut off by the removed device's row. (A member removed
+/// and added again is live again, `plan_family`.)
+#[test]
+fn x_delta_edge_1_a_device_added_again_under_the_name_after_the_lead_is_not_cut_off() {
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let removed = handled(&svc, removal(), T);
+    assert_eq!(removed.status, 200, "{}", body_of(&removed));
+    let again = T + creds::REVOCATION_LEAD_SECS.to_i64() + 5;
+    let add = keyed(
+        call(
+            "POST",
+            "/v1/drives/d_x/members",
+            &json!({"member": "m_doomed"}).to_string(),
+        ),
+        KEY,
+    );
+    let added = handled(&svc, add, again);
+    assert_eq!(added.status, 201, "{}", body_of(&added));
+    let token = body_of(&added)["drive_token"]
+        .as_str()
+        .expect("its first token")
+        .to_string();
+    let refreshed = handled(
+        &svc,
+        as_device("POST", "/v1/drives/d_x/credentials", &token),
+        again + 1,
+    );
+    assert_eq!(refreshed.status, 200, "{}", body_of(&refreshed));
+    let own = principal_of(&body_of(&refreshed)["credentials"], again + 1);
+    assert_eq!(own.member.as_deref(), Some("m_doomed"));
+    let rows = revocation_rows(&db);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        !creds::is_revoked(&own, &rows),
+        "the new device is cut off by the old one's row: issued {} against {rows:?}",
+        own.issued_at
+    );
+}
+
+/// X-DELTA-EDGE-1, every writer of a `revocations` row (the sites of `drives::revocation`): a
+/// removal, a reuse, a device lockdown, a recovery lockdown's hand-over, a ban, the end of a ban's
+/// grace, and the share credentials those cut or a share's end cuts. Each row it leaves has the
+/// request's own second as `created_at` (nodes poll the rows by it) and leads it by the lead as
+/// `not_before`. RED on the code that stamps the request's start second, site by site.
+#[test]
+fn x_delta_edge_1_every_writer_of_a_revocation_leads_its_request() {
+    let lead = creds::REVOCATION_LEAD_SECS.to_i64();
+    let led = |what: &str, db: &Sqlite, now: i64| {
+        let rows = revocation_rows(db);
+        assert!(!rows.is_empty(), "{what}: no revocation row written");
+        for r in &rows {
+            assert_eq!(
+                (r.created_at, r.not_before),
+                (now, now + lead),
+                "{what}: {r:?}"
+            );
+        }
+    };
+    // a removal
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let r = handled(&svc, removal(), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    led("a removal", &db, T);
+    // a reuse: the device presents the token it rotated away after its new one was used
+    let (svc, db) = a_drive_and_a_device_to_remove();
+    let r = handled(&svc, refresh_as_doomed(), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let next = body_of(&r)["drive_token"]
+        .as_str()
+        .expect("its next token")
+        .to_string();
+    let r = handled(&svc, as_device("GET", "/v1/drives/d_x", &next), T + 1);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let r = handled(&svc, refresh_as_doomed(), T + 5);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "token_reuse");
+    led("a reuse", &db, T + 5);
+    // a device lockdown, with the share credentials the drive holds
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    let r = handled(&svc, lockdown_request(), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(share_cuts(&db).len(), 1, "the share credentials too");
+    led("a device lockdown", &db, T);
+    // a ban, and the end of its grace
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    ready(crate::ban::ban_drive(
+        &svc.db,
+        &master(),
+        "d_x",
+        "d-x",
+        "abuse",
+        T + 7 * DAY,
+        "ctl",
+        T,
+        &[],
+    ))
+    .expect("banned");
+    assert_eq!(share_cuts(&db).len(), 1, "the share credentials too");
+    led("a ban", &db, T);
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    banned(&db, T - 60);
+    ready(crate::ban::lock_bans(&svc, T)).expect("the grace's end");
+    assert_eq!(share_cuts(&db).len(), 1, "the share credentials too");
+    led("the end of a ban's grace", &db, T);
+    // a recovery lockdown's hand-over, by the tick
+    let (svc, db) = paid_drive();
+    let kit = key(3);
+    db.exec(&recovery_key("rk_kit", &kit, "kit"));
+    let nonce = "nonce-0123456789abcdef";
+    let sig = azlin_proto::keys::ed::sign_b64(&kit, format!("lockdown:d_x:{nonce}").as_bytes());
+    let body = json!({"nonce": nonce, "signature": sig}).to_string();
+    let r = handled(&svc, post("/v1/drives/d_x/lockdown", &body), T);
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    assert!(
+        revocation_rows(&db).is_empty(),
+        "nothing before the hand-over"
+    );
+    ready(crate::drives::finish_pending_lockdowns(&svc, T + 3 * DAY)).expect("handed over");
+    led("a hand-over", &db, T + 3 * DAY);
+    // the end of a share the drive received (it leaves it): the share's credentials on its owner's drive
+    let (svc, db) = paid_drive();
+    shares_of_d_x(&db);
+    let r = handled(&svc, call("DELETE", "/v1/drives/d_x/shares/s_1", ""), T);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(share_cuts(&db), vec![Some("d_y share:s_1".to_string())]);
+    led("a share left", &db, T);
 }
