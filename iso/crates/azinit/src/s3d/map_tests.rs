@@ -527,3 +527,69 @@ fn k8_a_poll_of_big_maps_stays_under_sqld_s_answer_limit_and_reads_the_newest_fi
         POLL_ROWS
     );
 }
+
+/// X-DELTA-EDGE T23 (E10a): a node whose clock is a year off (the chaos fault `clock_offset`, both
+/// ways) holds epoch 3. The newest rows vanish from Turso, so that an older signed map is all a
+/// poll lists, and a map signed by a key nobody vouched for comes in as epoch 4: the node
+/// refuses the one as older and the other as forged and keeps epoch 3, whatever its clock says -
+/// the decision is the chain's (epoch, hash, the pinned keys), not the time's. Control: a good
+/// epoch 4, signed by the vouched key, is still taken at that clock, so the refusals are not a node
+/// that refuses everything.
+#[test]
+fn x_delta_edge_a_node_whose_clock_is_a_year_off_keeps_its_epoch_and_refuses_an_older_and_a_forged_map(
+) {
+    const YEAR: i64 = 365 * 86_400;
+    for offset in [-YEAR, 0, YEAR] {
+        let now = T0 + offset;
+        let dir = tempfile::tempdir().unwrap();
+        let key = MapKey::generate(0);
+        let maps = map(4, &key);
+        let keys = vec![key.root_row(T0)];
+        let rows: Vec<MapRow> = maps.iter().map(|(_, r)| r.clone()).collect();
+        let s = MapState::load(
+            "eu1",
+            vec![key.pin(0)],
+            false,
+            Some(dir.path().to_path_buf()),
+        );
+        // epoch 3 was taken on a good day, then the clock jumped
+        assert_eq!(s.judge(&keys, &rows[..3], T0).took, Some(3));
+        // replayed: Turso lists only the older epochs
+        let report = s.judge(&keys, &rows[..2], now);
+        assert_eq!(
+            report.took, None,
+            "clock {offset:+}: an older map was taken"
+        );
+        assert_eq!(
+            report.refused.first().map(|r| r.refusal.clone()),
+            Some(Refusal::Older { held: 3 }),
+            "clock {offset:+}: refused as older"
+        );
+        // forged: epoch 4 signed by a key nobody vouched for, beside the real history
+        let thief = MapKey::generate(0);
+        let forged = thief.sign(&maps[3].0).unwrap();
+        let mut listed = rows[..3].to_vec();
+        listed.push(forged);
+        let report = s.judge(&keys, &listed, now);
+        assert_eq!(
+            report.took, None,
+            "clock {offset:+}: a forged map was taken"
+        );
+        assert!(
+            report.refused.iter().any(|r| r.refusal.alerts()),
+            "clock {offset:+}: refused as forged: {:?}",
+            report.refused
+        );
+        assert_eq!(
+            s.current().map(|c| c.map.epoch),
+            Some(3),
+            "clock {offset:+}: the node kept its epoch"
+        );
+        // control: the good epoch 4 is taken at that clock
+        assert_eq!(
+            s.judge(&keys, &rows, now).took,
+            Some(4),
+            "clock {offset:+}: the node refuses a good map too"
+        );
+    }
+}
