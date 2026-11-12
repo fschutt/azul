@@ -13,7 +13,11 @@
 //! - [`Operation::begin`] takes the lease and renews it in the background. A command's lease is
 //!   taken by its ADMISSION, before its arm runs ([`super::command_spec::Admitted`], ARCH29 C5b):
 //!   the arm is handed the run (`Admitted::op`) and the one who admitted it gives the lease back
-//!   when the run is over, whatever the run came to.
+//!   when the run is over, whatever the run came to. A command that another command runs inside
+//!   itself (`site drain` moves buckets, `overflow up` provisions nodes, a replace re-keys blocks),
+//!   or that a harness runs as a function, takes the lease of THAT command's row through
+//!   [`super::command_spec::within`]. Nothing else calls `begin`: no arm, no library function
+//!   (`operation_tests::arch29_c5b_no_lease_is_begun_outside_operation_and_the_admission`).
 //!   [`Operation::still`] is the cheap question a loop asks between its steps: the renewal has not
 //!   seen the lease taken, and the run was not stalled for longer than the lease lasts, by the
 //!   wall clock (a stall is time the monotonic clock may not count).
@@ -357,22 +361,6 @@ impl Operation {
         let _ = self.lease.release(&self.db).await;
     }
 
-    /// [`Operation::begin`] for a run, none for a plan: a plan changes nothing and holds nothing.
-    ///
-    /// # Errors
-    /// As [`Operation::begin`].
-    pub async fn begin_unless_plan(
-        ctl: &Ctl,
-        kind: OpKind,
-        target: &str,
-        plan: bool,
-    ) -> anyhow::Result<Option<Operation>> {
-        if plan {
-            return Ok(None);
-        }
-        Operation::begin(ctl, kind, target).await.map(Some)
-    }
-
     fn keep(kind: OpKind, name: String, lease: Lease, db: ControlClient, ttl: Secs) -> Operation {
         let gone = Arc::new(AtomicBool::new(false));
         let renewed = Arc::new(AtomicI64::new(operator_now().get()));
@@ -476,7 +464,10 @@ impl Operation {
     }
 
     /// Gives the lease up (only this run's: one another run took over stays) and stops renewing
-    /// it. A lease that cannot be given back ends by itself.
+    /// it. A lease that cannot be given back ends by itself. Production gives a run's lease back
+    /// through [`super::command_spec::Admitted::end`]; the tests that begin a run of their own end it
+    /// here.
+    #[cfg(test)]
     pub async fn end(self) {
         self.release().await;
     }
@@ -521,13 +512,6 @@ pub(super) fn require(op: Option<&Operation>) -> anyhow::Result<&Operation> {
             "this run holds no lease, and the command needs the one its row names in the command table (ctl/command_spec.rs): nothing was changed",
         )
     })
-}
-
-/// [`Operation::end`] of a run that holds one; a plan holds none.
-pub async fn end(op: Option<Operation>) {
-    if let Some(op) = op {
-        op.end().await;
-    }
 }
 
 /// [`Operation::checkpoint`] of a run that holds one; a plan holds no lease and still honours

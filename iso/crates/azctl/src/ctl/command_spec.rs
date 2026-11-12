@@ -1022,28 +1022,23 @@ fn lease_target(
         })
     };
     Ok(match spec.path {
-        // a bucket's move, its `--finish` and its sweep share the lease of the bucket: a sweep beside a
-        // `--finish` that purges the old copy it reads deleted the live destination's objects
+        // a bucket's move, its `--finish` and its sweep share the lease of the bucket: a sweep beside
+        // a `--finish` that purges the old copy it reads deleted the live destination's objects
         // (X-DELTA-OPS-CMD-1)
-        "bucket sweep" | "bucket move" => Some(arg("name")?),
+        "bucket move" | "bucket sweep" => Some(arg("name")?),
         // one re-keying of a block at a time: two at once would each make a key, and the second's
         // transaction would be refused after the first's keychain write made its key the block's
         "block rekey" => Some(arg("block")?),
         // the node's name as the run derives it (`--name`, else the virtual server's, else
-        // `n<server>`): one lease for `node provision` and `node move` of the same node
+        // `n<server>`): `node provision` and `node move` of one node share one lease
+        "node provision" => Some(super::fleet::provision_node(
+            opt("name").as_deref(),
+            opt("create").is_some(),
+            &arg("server")?,
+        )),
         "node move" => Some(arg("node")?),
-        // one restore of the control database at a time (X-AR1-7): a database that has tables has a
-        // `leases` table, and two restores over one `--force` would interleave their pages
-        "backup restore" => Some(super::backup::RESTORE_LEASE_TARGET.to_string()),
-        // one restore of a server at a time (X-AR1-7); the lease lasts as long as the command waits
-        "offsite restore" => Some(super::offsite::restore_lease_target(&arg("node")?)),
-        // one rollout at a time for the environment, and none beside a token-master rotation
-        // (`Operation::refuse_beside_excluded`); `rollback` takes the lease over after its
-        // confirmation, through `admit_inside` ([`LeaseMode::TakesOverAfterConfirm`])
-        "rollout start" => Some(String::new()),
-        // one rotation of the token master at a time, and none beside a rollout; `node-admin` (a
-        // node's admin token) and every other name hold no such lease
-        "secrets rotate" => (arg("name")? == "token-master").then(String::new),
+        // one replace per old node: two operators never remove, re-key and provision into one slot
+        "node replace" => Some(arg("old")?),
         // a drain that only plans (`--dry-run`, or neither `--move` nor `--finish`) changes nothing
         // and holds nothing: the run's own rule, so the arm and the lease cannot disagree about it
         "site drain" => {
@@ -1053,16 +1048,30 @@ fn lease_target(
                 Some(arg("name")?)
             }
         }
-        // one replace per old node: two operators never remove, re-key and provision into one slot
-        "node replace" => Some(arg("old")?),
-        "node provision" => Some(super::fleet::provision_node(
-            opt("name").as_deref(),
-            opt("create").is_some(),
-            &arg("server")?,
-        )),
-        // the other leased rows follow, one commit each: until a row's arm is moved here its arm
-        // takes the lease itself
-        _ => None,
+        // one rotation of the token master at a time, and none beside a rollout; `node-admin` (a
+        // node's admin token) and every other name hold no such lease
+        "secrets rotate" => (arg("name")? == "token-master").then(String::new),
+        // one rollout at a time for the environment, and none beside a token-master rotation
+        // (`Operation::refuse_beside_excluded`)
+        "rollout start" => Some(String::new()),
+        // one restore of a server at a time (X-AR1-7); the lease lasts as long as the command waits
+        "offsite restore" => Some(super::offsite::restore_lease_target(&arg("node")?)),
+        // one restore of the control database at a time (X-AR1-7): a database that has tables has a
+        // `leases` table, and two restores over one `--force` would interleave their pages
+        "backup restore" => Some(super::backup::RESTORE_LEASE_TARGET.to_string()),
+        // `rollback` takes the lease over after its confirmation, through its row ([`LeaseMode`])
+        _ if spec.lease_mode == LeaseMode::TakesOverAfterConfirm => None,
+        // a leased row that no rule keys is refused, never run without its lease: a new row with
+        // `.lease(..)` fails here (and in `every_leased_row_is_admitted_with_its_lease`) until its
+        // rule is written
+        other => {
+            return Err(out::err(
+                out::FAILED,
+                format!(
+                    "the row `{other}` names a lease and no rule says what it is keyed by (`lease_target`, ctl/command_spec.rs): it does not run"
+                ),
+            ))
+        }
     })
 }
 

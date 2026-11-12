@@ -10,12 +10,13 @@
 //! recorded with the lease rows that stood when it arrived, so "the command worked under its lease"
 //! is read off the database and not off the code.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use azlin_proto::args;
 use clap::CommandFactory;
 
-use super::command_spec::{admit_cli, Admitted};
+use super::command_spec::{admit_cli, spec_of, Admitted, DocKind, LeaseMode, COMMANDS, TYPED};
 use super::control::Ctl;
 use super::test_io::Captured;
 use crate::ctx::Io;
@@ -1176,4 +1177,121 @@ fn c5b_the_typed_restore_takes_the_rows_lease_by_the_calls_admission() {
         "the restore wrote without its lease"
     );
     assert!(w.leases().is_empty(), "the lease is given back");
+}
+
+// ---- the whole table -----------------------------------------------------------------------------
+
+/// The rows whose lease the arm takes after it confirmed ([`LeaseMode::TakesOverAfterConfirm`]): the
+/// admission takes none for them - a take-over stops the run it takes the lease from, so it follows
+/// the arm's question - and the arm takes it through its row (`admit_inside`).
+pub(super) const TAKEN_OVER: &[&str] = &["rollback"];
+
+/// ARCH29 C5b, the pair test's second half. `operation_tests::every_kind_of_run_is_a_lease_of_the_
+/// command_table` compares the NAMES of the table's `lease` column with the kinds of run; that says
+/// nothing about whether anything takes the lease a row names (`bucket sweep` named one for a year
+/// and its arm took none). Every row that names a lease is listed in [`LEASED`] - with a command line
+/// whose admission `c5b_the_admission_of_a_leased_row_holds_its_lease_before_any_arm_runs` sees hold
+/// the lease, on the target the row is keyed by - or is one of the [`TAKEN_OVER`] rows, and no other
+/// row is. A row with `.lease(kind)` whose arm would be reached with `Admitted::op() == None` is a
+/// bug: `lease_target` refuses a leased row no rule keys, and this list fails for it.
+#[test]
+fn every_leased_row_is_admitted_with_its_lease() {
+    let leased: BTreeSet<&str> = COMMANDS
+        .iter()
+        .chain(TYPED)
+        .filter(|c| c.lease.is_some())
+        .map(|c| c.path)
+        .collect();
+    let listed: BTreeSet<&str> = LEASED
+        .iter()
+        .map(|l| l.row)
+        .chain(TAKEN_OVER.iter().copied())
+        .collect();
+    assert_eq!(
+        listed, leased,
+        "a row that names a lease is neither admitted with it nor a take-over row (or the other way round)"
+    );
+    assert_eq!(
+        LEASED.len() + TAKEN_OVER.len(),
+        leased.len(),
+        "a row is listed twice"
+    );
+    for l in LEASED {
+        let spec = spec_of(l.row).expect("the row");
+        // a lease is a row of the environment's control database: a row that reads or changes only
+        // this computer has none to take it in, and works offline
+        assert!(
+            spec.effect.changes(),
+            "{}: a leased row changes the environment",
+            l.row
+        );
+        assert_ne!(
+            spec.lease_mode,
+            LeaseMode::TakesOverAfterConfirm,
+            "{}",
+            l.row
+        );
+        let name = spec.lease.expect("a lease");
+        assert!(
+            l.lease == name || l.lease.starts_with(&format!("{name}:")),
+            "{}: {} is no lease of the row's `{name}`",
+            l.row,
+            l.lease
+        );
+    }
+    for row in TAKEN_OVER {
+        let spec = spec_of(row).expect("the row");
+        assert_eq!(spec.lease_mode, LeaseMode::TakesOverAfterConfirm, "{row}");
+        assert!(spec.effect.changes(), "{row}");
+    }
+    // and no other row says it takes over
+    for c in COMMANDS.iter().chain(TYPED) {
+        assert_eq!(
+            c.lease_mode == LeaseMode::TakesOverAfterConfirm,
+            TAKEN_OVER.contains(&c.path),
+            "{}",
+            c.path
+        );
+    }
+    // no row without a lease has a mode
+    for c in COMMANDS.iter().chain(TYPED).filter(|c| c.lease.is_none()) {
+        assert_eq!(
+            c.lease_mode,
+            LeaseMode::Admission,
+            "{}: a mode without a lease",
+            c.path
+        );
+    }
+}
+
+/// A plan changes nothing and holds nothing: the admission of the `--dry-run` of every leased row
+/// that has one takes no lease (its effect is a read for the driver, its gate asks nothing), and
+/// `site drain` that names neither `--move` nor `--finish` is a plan too, whatever it is called.
+#[test]
+fn the_plan_of_a_leased_row_is_admitted_with_no_lease() {
+    for l in LEASED {
+        let spec = spec_of(l.row).expect("the row");
+        if spec.doc != DocKind::Action {
+            continue;
+        }
+        let w = World::new(BUCKET_AND_BLOCK);
+        let mut argv = l.argv.to_vec();
+        argv.push("--dry-run");
+        let admission = w.admission(&argv);
+        let admitted = admission
+            .result
+            .as_ref()
+            .unwrap_or_else(|e| panic!("{}: {e:#}", l.row));
+        assert!(admitted.op().is_none(), "{}: a plan holds a lease", l.row);
+        assert!(w.leases().is_empty(), "{}: a plan wrote a lease row", l.row);
+        w.end(admission);
+    }
+    let w = World::new(BUCKET_AND_BLOCK);
+    let admission = w.admission(&["site", "drain", "dc-a"]);
+    assert!(admission.result.as_ref().expect("admitted").op().is_none());
+    assert!(
+        w.leases().is_empty(),
+        "a drain that only plans wrote a lease row"
+    );
+    w.end(admission);
 }

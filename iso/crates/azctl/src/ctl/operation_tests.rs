@@ -69,10 +69,14 @@ fn x_ar1_7_one_run_per_kind_and_target_holds_the_lease() {
 #[test]
 fn a_plan_holds_no_lease_and_a_lease_is_named_by_its_kind_and_target() {
     with_db(|ctl| async move {
-        let none = Operation::begin_unless_plan(&ctl, OpKind::NodeReplace, "n1", true)
-            .await
-            .unwrap();
-        assert!(none.is_none());
+        // a plan runs under no lease: the nested run of a row's command (`command_spec::within`) is
+        // handed an admission without one
+        crate::ctl::command_spec::within(&ctl, "node replace", "n1", true, |admitted| async move {
+            assert!(admitted.op().is_none(), "a plan holds a lease");
+            Ok(())
+        })
+        .await
+        .unwrap();
         let rows = ctl
             .client
             .query("select 1 from leases", vec![])
@@ -457,8 +461,9 @@ fn ops_cmd_2_a_stop_while_a_change_waits_gives_its_lease_back_and_keeps_its_reco
             p.next("azctl node move n7 2345004 --provider dedicated --yes");
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
             let stopped = p.check(super::checkpoint(Some(&op)));
-            // the cleanup arm every long command has: the lease goes back whatever happened
-            super::end(Some(op)).await;
+            // the cleanup every long command has (the admission's `Admitted::end` in production): the
+            // lease goes back whatever happened
+            op.end().await;
             stopped.map(|()| 0)
         })
         .await;
@@ -688,60 +693,82 @@ fn x_ar1_7_no_lease_is_taken_outside_operation() {
     .run();
 }
 
-/// Every kind of run is begun by some command (RF22 gate): a kind nobody begins is a lease the
-/// command table names and nothing takes. `begin`, `begin_preempting` and `begin_unless_plan`
-/// with `OpKind::<Kind>` in the call, in code a build compiles (tests left out).
+/// Every kind of run is taken by some command (RF22 gate): a kind nobody takes is a lease the command
+/// table names and nothing holds. A command takes its lease by its ADMISSION (`lease_tests::LEASED`:
+/// a command line of every row whose admission holds it, in `every_leased_row_is_admitted_with_its_
+/// lease`) or, for a rollback, through its row after its confirmation (`lease_tests::TAKEN_OVER`).
+/// This asks that each kind of the enumeration is one of those rows' lease: the old form of this
+/// test looked for `begin(OpKind::<Kind>` at the arms, which is how a row named a lease for a year
+/// that no arm took.
 #[test]
 fn x_ar1_7_every_kind_of_run_is_begun_by_some_command() {
-    let files = gate::files(&[Root {
-        dir: "iso/crates/azctl/src",
-        min_files: 100,
-    }]);
-    let begins = |kind: &str| -> usize {
-        files
-            .iter()
-            .filter(|f| !f.rel.ends_with("ctl/operation.rs"))
-            .map(|f| {
-                let t = lex(&f.text);
-                (0..t.len())
-                    .filter(|&i| {
-                        ["begin", "begin_preempting", "begin_unless_plan"]
-                            .iter()
-                            .any(|b| t[i].is_ident(b))
-                            && t.get(i + 1).is_some_and(|x| x.is_punct('('))
-                            && t[i + 2..t.len().min(i + 14)].windows(4).any(|w| {
-                                w[0].is_ident("OpKind")
-                                    && w[1].is_punct(':')
-                                    && w[2].is_punct(':')
-                                    && w[3].is_ident(kind)
-                            })
-                    })
-                    .count()
-            })
-            .sum()
-    };
-    // a row of the table whose admission takes the kind's lease (`lease_tests::LEASED`: the rows
-    // whose lease is taken by the admission and not by an arm) begins it too
-    let admitted = |kind: OpKind| {
-        crate::ctl::lease_tests::LEASED
-            .iter()
-            .filter(|l| {
-                crate::ctl::command_spec::spec_of(l.row).and_then(|s| s.lease)
-                    == Some(kind.lease_name())
-            })
-            .count()
-    };
-    // the kinds are the enumeration's (`OpKind::ALL`), not a list of names written beside it
+    use crate::ctl::command_spec::spec_of;
+    use crate::ctl::lease_tests::{LEASED, TAKEN_OVER};
     for kind in OpKind::ALL {
-        let name = format!("{kind:?}");
+        let taken = LEASED
+            .iter()
+            .map(|l| l.row)
+            .chain(TAKEN_OVER.iter().copied())
+            .filter(|row| spec_of(row).and_then(|s| s.lease) == Some(kind.lease_name()))
+            .count();
         assert!(
-            begins(&name) + admitted(kind) > 0,
-            "no command begins {kind:?}: its lease is in the table and nothing takes it"
+            taken > 0,
+            "no command takes {kind:?}: its lease is in the table and nothing holds it"
         );
     }
-    // the finder finds what it should: a begin of a kind, and not a mention of one
-    let t = lex("fn f() { let op = Operation::begin(&ctl, OpKind::Rollout, \"\").await?; }");
-    let found = (0..t.len())
-        .any(|i| t[i].is_ident("begin") && t[i + 2..].windows(4).any(|w| w[3].is_ident("Rollout")));
-    assert!(found);
+}
+
+/// ARCH29 C5b: a lease is begun in operation.rs (the constructors) and in command_spec.rs (the
+/// admission: `admit`, and `admit_inside` for a command another command runs inside itself) and
+/// nowhere else. A hand `Operation::begin(` in an arm or a library function is how a row named a
+/// lease for a year that its arm did not take (X-DELTA-OPS-CMD-1): the row's lease is taken by its
+/// admission, and the arm is handed the run. An exception elsewhere is a comment at the hit with its
+/// reason and a register id (`// gate:Operation::begin( allow: <why> [<id>]`), never a count.
+#[test]
+fn arch29_c5b_no_lease_is_begun_outside_operation_and_the_admission() {
+    use azlin_proto::pins::gate::kit::{Debt, Gate as KitGate};
+    use azlin_proto::pins::gate::Allow;
+    KitGate {
+        name: "a lease begun outside operation.rs and command_spec.rs",
+        roots: &[Root {
+            dir: "iso/crates/azctl/src",
+            min_files: 100,
+        }],
+        needles: vec![
+            Needle::text(
+                "Operation::begin(",
+                &[
+                    "    let op = Operation::begin(ctl, OpKind::BucketMove, bucket).await?;",
+                    "    let op = super::operation::Operation::begin(&ops.ctl, kind, target).await?;",
+                ],
+                &[
+                    "    let op = begin(ctl, spec, kind, target).await?;",
+                    "    let op = Operation::begin_preempting(ctl, kind, target).await?;",
+                    "    let held = admitted.held()?;",
+                ],
+            ),
+            Needle::text(
+                "Operation::begin_preempting(",
+                &["    let op = Operation::begin_preempting(ctl, OpKind::Rollout, \"\").await?;"],
+                &["    let op = Operation::begin(ctl, kind, target).await?;"],
+            ),
+            Needle::text(
+                "Operation::begin_if_set_up(",
+                &["    let op = Operation::begin_if_set_up(ctl, OpKind::Restore, \"database\").await?;"],
+                &["    let op = Operation::begin(ctl, kind, target).await?;"],
+            ),
+        ],
+        allows: &[
+            Allow::file(
+                "iso/crates/azctl/src/ctl/operation.rs",
+                "the constructors of a lease: `begin_if_set_up` is `begin` in a database that has its table",
+            ),
+            Allow::file(
+                "iso/crates/azctl/src/ctl/command_spec.rs",
+                "the admission: the one place a lease is taken, by the row's name and mode",
+            ),
+        ],
+        debt: Debt::None,
+    }
+    .run();
 }
