@@ -15,3 +15,6 @@ azinit	clippy::unimplemented	1	0
 azinit	std::path::Path::exists	74	6
 azinit	std::path::Path::is_dir	9	6
 azinit	std::path::Path::is_file	1	1
+azctl	std::path::Path::exists	118	78
+azctl	std::path::Path::is_dir	26	17
+azctl	std::path::Path::is_file	30	20
