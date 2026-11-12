@@ -1357,6 +1357,101 @@ fn x_delta_ops_cmd_7_a_restore_into_trial_records_nothing() {
     });
 }
 
+/// An export of `drives` with a `schema_meta` row at (`epoch`, `version`): what a database
+/// `schema apply` set up and a build of that schema exported.
+fn export_at(epoch: i64, version: i64) -> Export {
+    let mut e = export();
+    e.schema.push(SchemaRow {
+        kind: "table".into(),
+        name: "schema_meta".into(),
+        sql: "create table schema_meta(id integer primary key, epoch integer, version integer, applied_at integer)"
+            .into(),
+    });
+    let cols = ["id", "epoch", "version", "applied_at"]
+        .map(String::from)
+        .to_vec();
+    let row = vec![
+        Value::Integer(1),
+        Value::Integer(epoch),
+        Value::Integer(version),
+        Value::Integer(1_760_000_000),
+    ];
+    e.tables.push(TableDump::new("schema_meta", cols, &[row]));
+    e
+}
+
+/// X-DELTA-OPS-CMD-7 (what 4f1c649b2 named as "not done"): the restore of an export made by a build
+/// whose schema this one does not know wrote the tables and the rows first, and the next connect
+/// refused the database with the data in it ("update azctl first"). The export's `schema_meta` row is
+/// read before the first write: a newer version, a later epoch, an earlier one (before a squash) and
+/// a row that does not read are refused in the operator's sentence, with nothing written; the same
+/// schema, an older version (the next connect migrates it) and an export that has no such row go in.
+#[tokio::test]
+async fn x_delta_ops_cmd_7_an_export_of_a_schema_this_build_cannot_use_is_refused_before_it_writes()
+{
+    use super::super::schema::{export_refusal, EPOCH, VERSION};
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        export_refusal(&export()),
+        None,
+        "an export without the table: nothing to judge"
+    );
+    assert_eq!(export_refusal(&export_at(EPOCH, VERSION)), None);
+    assert_eq!(
+        export_refusal(&export_at(EPOCH, VERSION - 1)),
+        None,
+        "an older version: the next connect migrates it"
+    );
+    let newer = export_refusal(&export_at(EPOCH, VERSION + 1)).expect("a newer version");
+    assert!(
+        newer.contains("newer AzCtl/azctl")
+            && newer.contains("update AzCtl/azctl first")
+            && newer.contains("nothing was written"),
+        "{newer}"
+    );
+    let later = export_refusal(&export_at(EPOCH + 1, 1)).expect("a later epoch");
+    assert!(later.contains("newer AzCtl/azctl"), "{later}");
+    if EPOCH > 0 {
+        let before = export_refusal(&export_at(EPOCH - 1, 5)).expect("before a squash");
+        assert!(before.contains("squashed"), "{before}");
+    }
+    let mut broken = export_at(EPOCH, VERSION);
+    if let Some(cell) = broken
+        .tables
+        .iter_mut()
+        .find(|t| t.name == "schema_meta")
+        .and_then(|t| t.rows.first_mut())
+        .and_then(|r| r.get_mut(2))
+    {
+        *cell = serde_json::json!({ "type": "text", "value": "x" });
+    }
+    let unread = export_refusal(&broken).expect("a row that does not read");
+    assert!(unread.contains("does not read"), "{unread}");
+    // through the restore the CLI and AzCtl both run: the database is left as it was
+    let db = turso_in(&dir.path().join("new"));
+    let e = restore_into(&db, &export_at(EPOCH, VERSION + 1), false)
+        .await
+        .expect_err("an export of a newer schema");
+    assert!(e.to_string().contains("update AzCtl/azctl first"), "{e:#}");
+    let tables = db
+        .query(
+            "select count(*) as n from sqlite_master where type = 'table'",
+            vec![],
+        )
+        .await
+        .unwrap()
+        .first()
+        .map(|r| r.i64("n"))
+        .unwrap();
+    assert_eq!(
+        tables, 0,
+        "nothing was written (the old restore made the tables and loaded the rows first)"
+    );
+    restore_into(&db, &export_at(EPOCH, VERSION), false)
+        .await
+        .expect("an export of this schema goes in");
+}
+
 /// What the audit row says: the file's name, not its folder, and when the export was made.
 #[test]
 fn x_delta_ops_cmd_7_the_audit_detail_names_the_file_and_not_its_folder() {

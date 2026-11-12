@@ -28,7 +28,8 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use azlin_proto::hrana::{split_sql, table_of, HranaError, Stmt};
+use azlin_proto::backup::Export;
+use azlin_proto::hrana::{split_sql, table_of, HranaError, Stmt, Value};
 
 use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
 
@@ -107,6 +108,47 @@ pub fn verdict(found: Found, ours: (i64, i64)) -> Verdict {
         }
         Found::At { version, .. } if version < ours.1 => Verdict::Older(version),
         Found::At { .. } => Verdict::Go,
+    }
+}
+
+/// Why this build must not restore `ex` (REVIEW28-delta X-DELTA-OPS-CMD-7): the restore wrote an
+/// export made by a newer build and the next connect refused the database it left ("update azctl
+/// first") with the data in it. The export's `schema_meta` row, read the way [`found`] reads the
+/// table and judged by [`verdict`]: a newer version, a later epoch, or an earlier one (made before
+/// a squash, which no migration crosses) is refused before the first write, saying nothing was
+/// written. None: it can be restored - the same version, an older one (the next connect migrates
+/// it), an export without that table or row (made before versions: nothing to judge). A row that
+/// does not read is a refusal and not "nothing to judge".
+pub fn export_refusal(ex: &Export) -> Option<String> {
+    let table = ex.tables.iter().find(|t| t.name == "schema_meta")?;
+    let row = table.rows.first()?;
+    let int = |name: &str| {
+        let cell = table
+            .cols
+            .iter()
+            .position(|c| c == name)
+            .and_then(|i| row.get(i))?;
+        match Value::try_from_json(cell)? {
+            Value::Integer(n) => Some(n),
+            _ => None,
+        }
+    };
+    let Some(version) = int("version") else {
+        return Some(
+            "the export's schema_meta row does not read (no integer version): nothing was written; take another export"
+                .to_string(),
+        );
+    };
+    // policy: epoch 0's schema_meta had no epoch column, and `found` reads such a row as epoch 0
+    let epoch = int("epoch").unwrap_or(0);
+    match verdict(Found::At { epoch, version }, (EPOCH, VERSION)) {
+        Verdict::Newer { epoch, version } => Some(format!(
+            "the export was made by a newer AzCtl/azctl (schema version {version}, epoch {epoch}; this one knows version {VERSION}, epoch {EPOCH}): update AzCtl/azctl first; nothing was written"
+        )),
+        Verdict::BeforeSquash { epoch, version } => Some(format!(
+            "the export was made before the control schema was squashed (schema version {version}, epoch {epoch}; this AzCtl/azctl knows epoch {EPOCH}): no migration crosses a squash, so nothing was written; take an export made after it"
+        )),
+        Verdict::Go | Verdict::Older(_) => None,
     }
 }
 

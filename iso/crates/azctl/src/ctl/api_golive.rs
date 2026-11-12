@@ -468,6 +468,11 @@ pub fn golive_backup_restore(
                 "the export does not load as it was made: {} tables do not match their digest",
                 drill.tables.iter().filter(|t| !t.matches).count()
             );
+            // an export of a schema this build cannot use is refused with the plan, before the
+            // database is opened (X-DELTA-OPS-CMD-7)
+            if let Some(why) = super::schema::export_refusal(&ex) {
+                return Err(super::out::err(super::out::REFUSED, why));
+            }
             if ex.env != env {
                 a.warnings
                     .push(format!("the export was made in {}, not {env}", ex.env));

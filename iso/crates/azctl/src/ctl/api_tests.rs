@@ -525,6 +525,225 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
     assert!(f.message.contains("holds 2 rows"), "{f:?}");
 }
 
+/// A stand-in control database served by `rt`; its url.
+fn standin_in(rt: &tokio::runtime::Runtime) -> String {
+    rt.block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+        tokio::spawn(crate::localdb::serve(listener, db));
+        format!("libsql://{addr}?tls=0")
+    })
+}
+
+/// The documented disaster restore (OFFSITE.md, "Restore (a lost or damaged Turso database)") run end
+/// to end through the typed call the window makes, against stand-in control databases: the last
+/// export of a used database (the real schema, rows of the control plane, an audit trail), a NEW
+/// database that only `schema apply` set up, the plan, the confirm with the plan's digest, every
+/// table read back as the export had it, and a second restore refused. The pieces were tested
+/// apart (a new database without tables in the test above; a set-up one under a lease in
+/// lease_tests); nothing ran the sequence whole, with the real schema, through the typed call.
+#[test]
+fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_call() {
+    use super::super::control::Ctl;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (lost, fresh) = (standin_in(&rt), standin_in(&rt));
+    let io_at = |url: &str| {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.to_string())
+    };
+    secrets_init(io_at(&fresh), Some("trial"), true).expect("secrets init");
+    // the lost database as the export of the day before saw it: the schema, data, an audit trail
+    let at = 1_760_000_000;
+    let export = rt.block_on(async {
+        use super::super::audit::{append_stmts, entry_hash, AuditKey};
+        let old = Ctl::with_token(&lost, None, "trial");
+        old.apply_schema().await.expect("the old schema");
+        old.client
+            .execute(
+                "insert into service_status(service, reported_at, token_until) values('token-server', 1, 2)",
+                vec![],
+            )
+            .await
+            .unwrap();
+        let key = AuditKey::of(azlin_proto::keys::Seed([7; 32]));
+        let first = append_stmts(&key, "felix", "", 100, "ctl:felix", "node-add", None);
+        let h1 = entry_hash("", 100, "ctl:felix", "node-add", None, &key.id);
+        let second = append_stmts(&key, "felix", &h1, 101, "ctl:felix", "bucket-set", None);
+        old.client.execute_many(&first).await.unwrap();
+        old.client.execute_many(&second).await.unwrap();
+        azlin_proto::backup::read_export(&old.client, "trial", at)
+            .await
+            .expect("the export")
+    });
+    assert!(
+        export
+            .tables
+            .iter()
+            .any(|t| t.name == "rollout_log" && t.rows.len() == 2),
+        "setup: the export carries the audit trail"
+    );
+    let repo = dir.path().join("config").join("secrets");
+    let sealed =
+        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
+            .expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+    // the new database, under the name the old one had: `schema apply` made it, nothing else
+    let fresh_ctl = Ctl::with_token(&fresh, None, "trial");
+    rt.block_on(async {
+        fresh_ctl.apply_schema().await.expect("the new schema");
+        let n = fresh_ctl
+            .client
+            .query("select count(*) as n from schema_meta", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap();
+        assert_eq!(n, 1, "setup: schema apply wrote its version row");
+    });
+    // the plan names the file and its digest, and changes nothing
+    let plan = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), None, true)
+        .expect("the plan of the restore into a database `schema apply` made");
+    assert!(plan.dry_run && !plan.done, "{plan:?}");
+    let sha = plan.details["sha256"]
+        .as_str()
+        .expect("the digest")
+        .to_string();
+    let none = rt.block_on(async {
+        fresh_ctl
+            .client
+            .query("select count(*) as n from service_status", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap()
+    });
+    assert_eq!(none, 0, "the plan wrote nothing");
+    // the confirm restores the file the plan named, without --force
+    let done = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), false)
+        .expect("the restore");
+    assert!(done.done, "{done:?}");
+    // every table reads back as the export had it (the doc: "reads back identical, table by table")
+    let back = rt.block_on(async {
+        azlin_proto::backup::read_export(&fresh_ctl.client, "trial", at)
+            .await
+            .expect("the restored database's export")
+    });
+    for t in &export.tables {
+        let b = back
+            .tables
+            .iter()
+            .find(|b| b.name == t.name)
+            .unwrap_or_else(|| panic!("{}: the table is not back", t.name));
+        assert_eq!(
+            b.blake3, t.blake3,
+            "{}: reads back as the export had it",
+            t.name
+        );
+    }
+    // a second restore is refused: the database is in use now
+    let again = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), true)
+        .expect_err("a database in use");
+    assert_eq!(again.kind, kinds::REFUSED, "{again:?}");
+    assert!(again.message.contains("holds"), "{again:?}");
+}
+
+/// X-DELTA-OPS-CMD-7: the typed plan of a restore of an export made by a build whose schema this one
+/// does not know is refused in the plan, in the sentence the operator reads, and the confirm is too;
+/// the new database holds no table afterwards (the restore used to write the tables and the rows
+/// and let the next connect refuse the database).
+#[test]
+fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_writes_nothing() {
+    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
+    use azlin_proto::hrana::Value;
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = standin_in(&rt);
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+    };
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        schema: vec![
+            SchemaRow {
+                kind: "table".into(),
+                name: "drives".into(),
+                sql: "create table drives(id integer primary key, name text)".into(),
+            },
+            SchemaRow {
+                kind: "table".into(),
+                name: "schema_meta".into(),
+                sql: "create table schema_meta(id integer primary key, epoch integer, version integer, applied_at integer)".into(),
+            },
+        ],
+        tables: vec![
+            TableDump::new(
+                "drives",
+                vec!["id".to_string(), "name".to_string()],
+                &[vec![Value::Integer(1), Value::Text("d_alpha".into())]],
+            ),
+            TableDump::new(
+                "schema_meta",
+                ["id", "epoch", "version", "applied_at"]
+                    .map(String::from)
+                    .to_vec(),
+                &[vec![
+                    Value::Integer(1),
+                    Value::Integer(super::super::schema::EPOCH),
+                    Value::Integer(super::super::schema::VERSION + 1),
+                    Value::Integer(1_760_000_000),
+                ]],
+            ),
+        ],
+    };
+    let repo = dir.path().join("config").join("secrets");
+    let sealed =
+        super::super::secrets::encrypt(&repo, &super::super::backup::encode(&export).unwrap())
+            .expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+    for dry_run in [true, false] {
+        let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, dry_run)
+            .expect_err("an export of a newer schema");
+        assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+        assert!(
+            f.message.contains("update AzCtl/azctl first")
+                && f.message.contains("nothing was written"),
+            "{f:?}"
+        );
+    }
+    let tables = rt.block_on(async {
+        super::super::control::Ctl::with_token(&url, None, "trial")
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap()
+    });
+    assert_eq!(tables, 0, "the new database holds no table of the export");
+}
+
 // ---- X-DELTA-OPS-CMD-1: `bucket sweep` holds the lease its row names -----------------------------------
 
 /// `azctl bucket sweep <bucket>` through the run the CLI makes (`crate::run`) against a stand-in

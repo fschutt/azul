@@ -420,6 +420,11 @@ pub async fn restore_into_with<H: HttpPost>(
     force: bool,
     go_on: &dyn Fn() -> anyhow::Result<()>,
 ) -> anyhow::Result<u64> {
+    // an export this build cannot use is refused before the first write, in the sentence the
+    // operator reads (X-DELTA-OPS-CMD-7: it was written first and refused by the next connect)
+    if let Some(why) = super::schema::export_refusal(e) {
+        anyhow::bail!(why);
+    }
     let existing = existing_rows(db, e, force).await?;
     may_restore(existing, force).map_err(|e| anyhow::anyhow!(e))?;
     for s in e.schema.iter().filter(|s| s.kind == "table") {
