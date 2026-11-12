@@ -790,6 +790,48 @@ async fn x_delta_ops_cmd_21_speed_and_selftest_ask_in_live_and_nothing_elsewhere
     }
 }
 
+/// ARCH29 C5b: a typed call has no command line, so a row whose lease is keyed by an ARGUMENT (the
+/// bucket, the node, the block, the site) cannot be called that way: its admission refuses, naming the
+/// argument, instead of running it with no lease. The rows keyed by the environment or by a name of
+/// their own (`rollout start`, `backup restore`) are served, and a plan of any row holds none.
+/// Red if the typed admission ran a leased row without its lease: the first assertion fails.
+#[tokio::test]
+async fn a_typed_call_of_a_leased_row_keyed_by_an_argument_is_refused_and_never_run_without_its_lease(
+) {
+    let cfg = CtlConfig::default();
+    for row in [
+        "bucket move",
+        "bucket sweep",
+        "block rekey",
+        "node move",
+        "node replace",
+        "offsite restore",
+    ] {
+        let e = admit_typed(&cfg, "trial", row, false).await.expect_err(row);
+        assert_eq!(out::kind_of(&e), out::FAILED, "{row}: {e:#}");
+        assert!(
+            format!("{e:#}").contains("is keyed by the argument"),
+            "{row}: {e:#}"
+        );
+    }
+    // the rows keyed by the environment or a name of their own are served: their rule finds a target
+    assert_eq!(
+        lease_target(spec("rollout start"), None).expect("keyed by the environment"),
+        Some(String::new())
+    );
+    assert_eq!(
+        lease_target(spec("backup restore"), None).expect("keyed by a name of its own"),
+        Some("database".to_string())
+    );
+    // a row with no lease asks nothing, and the take-over row is the arm's
+    assert_eq!(lease_target(spec("status"), None).unwrap(), None);
+    assert_eq!(lease_target(spec("rollback"), None).unwrap(), None);
+    // a plan holds none, whatever the row
+    let _plan = admit_typed(&cfg, "trial", "bucket move", true)
+        .await
+        .expect("a plan holds no lease and asks for no target");
+}
+
 // ---- the arms that still guard themselves ----------------------------------------------------------
 
 use azlin_proto::pins::gate::{Allow, Gate, Needle, Root};
