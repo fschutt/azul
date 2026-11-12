@@ -1856,6 +1856,43 @@ pub fn start_overdue(budget: Duration) -> Option<Overdue> {
     START.overdue(std::time::Instant::now(), budget)
 }
 
+/// The step the waiting admin port says: the one the node's start is at, the process-wide
+/// [`START`]. A test that asserts the words of the answer gives its own thread a [`StartSteps`] of
+/// its own ([`own_steps`]), since every test of the process names steps in the process-wide one and
+/// its words could not be asserted on the live port (X-DELTA-TESTFIX-7). The server of a
+/// `#[tokio::test]` runs on the test's thread, so the thread's steps are the server's.
+fn waiting_step() -> &'static str {
+    #[cfg(test)]
+    if let Some(own) = OWN_STEPS.with(std::cell::Cell::get) {
+        return own.current();
+    }
+    START.current()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The steps this test thread's waiting port says instead of the process-wide ones.
+    static OWN_STEPS: std::cell::Cell<Option<&'static StartSteps>> = const { std::cell::Cell::new(None) };
+}
+
+/// Until it is dropped, the waiting ports served on this thread say the step of `steps`.
+#[cfg(test)]
+pub(crate) struct OwnSteps;
+
+#[cfg(test)]
+impl Drop for OwnSteps {
+    fn drop(&mut self) {
+        OWN_STEPS.with(|own| own.set(None));
+    }
+}
+
+/// See [`waiting_step`].
+#[cfg(test)]
+pub(crate) fn own_steps(steps: &'static StartSteps) -> OwnSteps {
+    OWN_STEPS.with(|own| own.set(Some(steps)));
+    OwnSteps
+}
+
 /// What the waiting admin port answers: `/admin/status` lists the data directories and the step as
 /// its `reason`, anything else is the step. 503 either way.
 fn waiting_body(path: &str, step: &str, disks: usize) -> String {
@@ -1961,7 +1998,7 @@ fn serve_waiting_with(
                 let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
                     let over = over.clone();
                     async move {
-                        let body = waiting_body(req.uri().path(), START.current(), disks);
+                        let body = waiting_body(req.uri().path(), waiting_step(), disks);
                         let mut resp = reply(StatusCode::SERVICE_UNAVAILABLE, body, "text/plain");
                         if over.load(Ordering::SeqCst) {
                             // the node has taken over: this connection is the last of the old
@@ -4002,6 +4039,10 @@ mod tests {
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        // the waiting port reads a step of its own: the process-wide one is named by every test of
+        // the process, so its words could not be asserted here (X-DELTA-TESTFIX-7)
+        static STEPS: StartSteps = StartSteps::new();
+        let _own = own_steps(&STEPS);
         let _waiting = serve_waiting(listener, acceptor, 3);
         let pinned = |key: [u8; 32]| {
             reqwest::Client::builder()
@@ -4027,7 +4068,12 @@ mod tests {
             .unwrap();
             assert_eq!(v["disks"].as_array().map(Vec::len), Some(3), "{v}");
             assert_eq!(v["ready"], false);
+            assert_eq!(
+                v["reason"], FIRST_START_STEP,
+                "round {round}: before any step is named the document says so"
+            );
         }
+        STEPS.begin("recovering meta.db: c13", std::time::Instant::now());
         let big = "x".repeat(200_000);
         let r = client
             .post(format!("https://{addr}/admin/fault"))
@@ -4040,10 +4086,12 @@ mod tests {
         let said = crate::util::http::text_capped(r, crate::util::http::ANSWER_MAX)
             .await
             .unwrap();
-        // the answer to a POST of a waiting node is the step the start is at, one line (not a
-        // document): FIRST_START_STEP before any step is named, but the step is process-wide and
-        // other tests of the process name theirs ("recovering meta.db: ..."), so the words are not
-        // asserted here; b7_2_the_waiting_answer_names_the_step holds them for the first step
+        // the answer to a POST of a waiting node is the step the start is at, in words, one line
+        // (not a document): the port's own step, so no other test's words can stand here
+        assert_eq!(
+            said, "recovering meta.db: c13\n",
+            "the waiting port says the step the start is at"
+        );
         assert!(
             said.ends_with('\n') && said.trim_end().lines().count() == 1,
             "a line naming the step: {said:?}"
