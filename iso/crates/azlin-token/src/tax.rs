@@ -13,6 +13,7 @@ use azlin_tax::foreign::{self, Policy};
 use azlin_tax::journal::{self, Charged, Entry, Kind, Scheme, GENESIS};
 use azlin_tax::threshold::YearTotals;
 use azlin_tax::{Country, Day, Month, Quarter};
+use azul_pay_methods::{Family, Registry};
 use serde_json::{json, Value as Json};
 
 use crate::{db_err, log_err, Request, Response};
@@ -455,7 +456,7 @@ pub(crate) const EVENTS_PER_TICK: usize = 100;
 /// checkout's facts and, for one in another currency, that currency and the euros it became; a
 /// sale whose euros are not known yet is left for a later run.
 pub(crate) const EVENTS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
-    pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
+    pe.provider_ref, c.tier, c.method, c.provider_method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
     c.provider as checkout_provider, fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
     from payment_events pe left join checkouts c on c.id = pe.checkout_id \
     left join payment_fx fx on fx.event_id = pe.id \
@@ -525,6 +526,17 @@ fn insert_sql() -> String {
 /// fails on the gapless `seq` and the next tick goes on. A sale in another currency waits for the
 /// euros its provider settled it for (and its reversals with it), and is booked in a later run.
 pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaError> {
+    run(db, azlin_proto::units::UnixSecs::new(now), None).await
+}
+
+/// [`post`] on the Worker's clock. `hold`: the run is an approval's ([`post_booked`]) and ENDS before the
+/// first sale that still waits for the country of its payment instrument ([`waits_for_instrument`], read
+/// in this registry); none: it posts everything, as the tick and `azctl finance post` do.
+async fn run<H: HttpPost>(
+    db: &Client<H>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    hold: Option<&Registry>,
+) -> Result<usize, HranaError> {
     // the table of payments in other currencies, on a database `schema apply` has not reached
     db.execute(&crate::schema_table("payment_fx"), vec![])
         .await?;
@@ -548,7 +560,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     if let Some(first) = stranded.first().and_then(|r| r.opt_i64("n")) {
         after = after.min(first.saturating_sub(1));
     }
-    let stuck = stuck_sales(db, azlin_proto::units::UnixSecs::new(now)).await?;
+    let stuck = stuck_sales(db, now).await?;
     if stuck > 0 {
         log_err(&format!(
             "tax journal: {stuck} payment(s) in another currency have waited more than {WAIT_DAYS} days for the euros their provider settled them for; the books book them only then", WAIT_DAYS = WAIT_DAYS.get()
@@ -561,7 +573,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
     let oss_since = setting(db, OSS_SINCE).await?.and_then(|v| Day::parse(&v));
     let registered = registrations(db).await?;
     let mut totals: BTreeMap<i64, YearTotals> = BTreeMap::new();
-    let mut chain = (seq, prev, Day::from_unix(now).0);
+    let mut chain = (seq, prev, Day::from_unix(now.get()).0);
     let insert = insert_sql();
     let mut posted = 0;
     for ev in events.iter() {
@@ -572,8 +584,11 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
             continue;
         }
         let at = (oss_since, &registered[..]);
-        let Some(draft) = draft_of(db, ev, &mut totals, at).await? else {
-            continue;
+        let draft = match draft_of(db, ev, &mut totals, at, hold).await? {
+            Draft::Entry(draft) => draft,
+            Draft::Waits => continue,
+            // the run ends here, and not one event past it is posted ([`Draft::Held`])
+            Draft::Held => break,
         };
         let entry = append(db, &insert, draft, &mut chain, &mut totals).await?;
         posted += 1;
@@ -586,7 +601,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
                 .query(EARLIER_REVERSALS_SQL, args![entry.checkout_id.clone(), id])
                 .await?;
             for r in earlier.iter() {
-                if let Some(draft) = draft_of(db, r, &mut totals, at).await? {
+                if let Draft::Entry(draft) = draft_of(db, r, &mut totals, at, None).await? {
                     append(db, &insert, draft, &mut chain, &mut totals).await?;
                     posted += 1;
                 }
@@ -599,7 +614,7 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
 /// Reversals of checkout `?` recorded before its sale, event `?` (a refund's webhook ahead of the
 /// payment's), that the journal has not booked: they waited for that sale.
 const EARLIER_REVERSALS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kind, pe.amount_cents, \
-    pe.provider_ref, c.tier, c.method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
+    pe.provider_ref, c.tier, c.method, c.provider_method, c.months, c.business_vat_id, c.provider_ref as checkout_ref, \
     c.provider as checkout_provider, fx.currency as fx_currency, fx.eur_cents as fx_eur_cents \
     from payment_events pe left join checkouts c on c.id = pe.checkout_id \
     left join payment_fx fx on fx.event_id = pe.id \
@@ -607,15 +622,31 @@ const EARLIER_REVERSALS_SQL: &str = "select pe.id, pe.at, pe.checkout_id, pe.kin
     and not exists (select 1 from tax_journal tj where tj.event_id = pe.id) \
     order by pe.id";
 
-/// Event `ev` as its journal entry, not sealed yet: `None` while it waits (a reversal whose sale
-/// waits for its euros). `at`: the OSS registration's day and the registrations. A reversal takes
-/// back the sale its checkout's [`Ledger`] picks, at most what earlier reversals left of that sale.
+/// What [`draft_of`] made of one event.
+enum Draft {
+    /// Its entry, not sealed yet.
+    Entry(Entry),
+    /// It waits for euros a later run brings (a sale in another currency, and its reversals with it): the
+    /// run goes on past it, and the next one starts below it ([`WAITING_SQL`]).
+    Waits,
+    /// A sale whose instrument's country can still arrive ([`waits_for_instrument`]), in an approval's run
+    /// ([`post_booked`]): the run ENDS before it. The journal is in event order and the next run starts after
+    /// the highest event booked, so an event posted past a sale left behind would never be booked; the
+    /// tick posts the sale, and what came after it, later.
+    Held,
+}
+
+/// Event `ev` as its journal entry, not sealed yet: [`Draft::Waits`] while it waits (a reversal whose sale
+/// waits for its euros), [`Draft::Held`] for a sale a run with a `hold` must not post yet. `at`: the OSS
+/// registration's day and the registrations. A reversal takes back the sale its checkout's [`Ledger`]
+/// picks, at most what earlier reversals left of that sale.
 async fn draft_of<H: HttpPost>(
     db: &Client<H>,
     ev: Row<'_>,
     totals: &mut BTreeMap<i64, YearTotals>,
     at: (Option<Day>, &[(Country, u32)]),
-) -> Result<Option<Entry>, HranaError> {
+    hold: Option<&Registry>,
+) -> Result<Draft, HranaError> {
     let (oss_since, registered) = at;
     let eur = ev.opt_i64("fx_eur_cents");
     let day = Day::from_unix(ev.i64("at"));
@@ -629,7 +660,12 @@ async fn draft_of<H: HttpPost>(
     };
     if ev.str("kind") == "paid" {
         let input = sale_input(db, ev, day).await?;
-        return Ok(Some(booking::book_sale_with(&input, &ctx, registered)));
+        if hold.is_some_and(|registry| waits_for_instrument(&ev, &input.evidence, registry)) {
+            return Ok(Draft::Held);
+        }
+        return Ok(Draft::Entry(booking::book_sale_with(
+            &input, &ctx, registered,
+        )));
     }
     let checkout = ev.str("checkout_id");
     let named = ev.opt_str("provider_ref");
@@ -644,7 +680,7 @@ async fn draft_of<H: HttpPost>(
         .map(|r| (r.i64("id"), r.opt_str("provider_ref")))
         .collect();
     if ledger.waits_for(named.as_deref(), event, &waiting) {
-        return Ok(None);
+        return Ok(Draft::Waits);
     }
     let picked = match ledger.pick_sure(named.as_deref(), event) {
         Some(i) => Some(i),
@@ -656,7 +692,7 @@ async fn draft_of<H: HttpPost>(
                 .await?
                 .is_empty()
             {
-                return Ok(None);
+                return Ok(Draft::Waits);
             }
             ledger.pick_rest(event)
         }
@@ -673,7 +709,7 @@ async fn draft_of<H: HttpPost>(
             (sale, ledger.unbooked)
         }
     };
-    Ok(Some(booking::book_reversal_after(
+    Ok(Draft::Entry(booking::book_reversal_after(
         &sale, before, day, amount, eur, event, named,
     )))
 }
@@ -737,17 +773,47 @@ async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, Hran
 /// order, the same chain); the tick finds nothing left to book, and an event is booked once
 /// whoever posts it (`tax_journal_event` is unique, the `seq` gapless: two runs at once make the
 /// loser fail on the key). A failure is logged and never the approval's: the tick posts it later,
-/// and the approval stands. The approval calls it only for a sale whose country can no longer move
-/// (`payments::posts_with_approval`, MONEY3-3): the entry is fixed by the evidence at its posting.
+/// and the approval stands.
+///
+/// It posts nothing at or past a sale whose country can still move ([`waits_for_instrument`], read in
+/// `registry`): the entry is fixed by the evidence at its posting, and the guard that held for the
+/// approval's own sale alone (MONEY3-3) let every other approval's run book such a sale too, on the
+/// fallback country of the evidence it had (MONEY5-2). The run ENDS there and does not skip: the next
+/// run starts after the highest event booked, so an event posted past a sale left behind would never
+/// be booked. What it leaves, the tick posts ([`tick`]: every unbooked event, as before).
 pub async fn post_booked<H: HttpPost>(
     db: &Client<H>,
+    registry: &Registry,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) {
-    if let Err(e) = post(db, now.get()).await {
+    if let Err(e) = run(db, now, Some(registry)).await {
         log_err(&format!(
             "tax journal: the sale of an approval was not posted at once (the tick posts it): {e}"
         ));
     }
+}
+
+/// Whether sale `ev` still waits for the country of its payment instrument (MONEY3-3, MONEY5-2). The
+/// journal is append-only: an entry's country is fixed by the evidence at its posting. A card's or a
+/// debit's evidence has a third item, the instrument's country, which the events that approve
+/// (`checkout.session.completed`, `payment_intent.succeeded`) do not carry and `charge.succeeded` brings a
+/// moment later, in no guaranteed order; posted before it, a buyer whose declared country and ip disagree
+/// and whose card agrees with one of them was booked on the fallback ("needs review") - another country,
+/// VAT rate and receipt than all the evidence gives. So a sale does not wait where there is nothing to wait
+/// for: cash by post, a voucher or a bank transfer (no instrument), or an instrument already on record
+/// (`evidence`). A method the registry does not know is read as one with an instrument: it waits, and the
+/// tick posts it. The one derivation of the approval's guard.
+fn waits_for_instrument(ev: &Row<'_>, evidence: &Evidence, registry: &Registry) -> bool {
+    if ev.opt_str("method").as_deref() == Some(crate::cash::METHOD) {
+        return false;
+    }
+    let family = ev
+        .opt_str("provider_method")
+        .and_then(|m| registry.method(&m).map(|m| m.family));
+    if matches!(family, Some(Family::Voucher | Family::BankTransfer)) {
+        return false;
+    }
+    evidence.instrument.is_none()
 }
 
 /// The tick's part of the books: [`post`], and the check that nothing was left behind. What is

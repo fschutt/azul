@@ -3747,7 +3747,10 @@ lines):
   (`tax::post_booked`, the same posting, MONEY2-3) when the sale's country can no longer move - cash by
   post, a voucher or a bank transfer (no instrument), or a payment whose `instrument` evidence is on
   record: the app polls every three seconds and records its paid record from the answer of the first poll
-  that says `approved`, long before the next 5-minute tick. Any other payment is posted by the tick
+  that says `approved`, long before the next 5-minute tick. That posting stops before the first sale, in the
+  journal's order, that still waits for its card's country - whoever's approval it is (MONEY5-2): it posts
+  nothing at or past it, because the next run starts after the highest event booked and an event posted past
+  a sale left behind would never be booked. Any other payment is posted by the tick
   (MONEY3-3): the event that approves a card payment does not carry the card's country, `charge.succeeded`
   does, in no guaranteed order, and an entry posted before it is fixed for good (the journal is
   append-only) on the evidence of the declared country and the ip alone. Its first poll has no receipt

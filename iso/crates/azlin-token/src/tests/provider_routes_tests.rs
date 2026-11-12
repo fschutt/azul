@@ -7123,6 +7123,138 @@ fn x_delta_money3_3_a_cash_approval_still_posts_its_sale_at_once() {
     assert!(first["receipt"].is_object(), "{first}");
 }
 
+/// MONEY5-2 (the old code: `post_booked` was `post`, which books EVERY unbooked event, so the guard of
+/// MONEY3-3 held for the approval's own sale only): a buyer who declared Germany, browses from France and
+/// pays with a French card is approved by `checkout.session.completed`, and the card's own event,
+/// `charge.succeeded`, is still on its way, so the approval posts nothing. In that moment another payment is
+/// approved - here the operator's cash activation of months for a drive the payer has - and ITS posting
+/// booked the card sale too, on the fallback country of the two items that disagree, for good. The posting
+/// an approval makes now stops before a sale that still waits for its card, whoever's approval it is: the
+/// cash sale waits behind it (the journal is in event order and the next run starts after the highest
+/// event booked, so an event posted past a sale left behind would never be booked), and when the card's
+/// event has come the tick books both - the card sale in France. A card whose country never comes is
+/// booked by the tick all the same, as before (the two-day backstop pages what no tick can book). The
+/// control: a voucher, which has no instrument, is posted at its approval at once.
+#[test]
+fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_for_its_instrument()
+{
+    // a card sale `ck_routes` approved by the event that does not carry the card's country
+    let card_waiting = || {
+        let (svc, db) = sqlite_server();
+        checkout_row(&db, "pending", false);
+        pool_slot(&db);
+        let day = T0.div_euclid(86_400);
+        db.exec(&format!(
+            "insert into tax_evidence(checkout_id, item, country, day) values('ck_routes', 'declared', 'DE', {day}), ('ck_routes', 'ip', 'FR', {day})"
+        ));
+        let r = ready(svc.handle(
+            stripe_event("evt_paid", "checkout.session.completed", completed()),
+            T0,
+        ));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+        assert_eq!(status_of(&db).as_deref(), Some("approved"), "setup");
+        assert_eq!(
+            db.count("from tax_journal"),
+            0,
+            "setup: waits for its country"
+        );
+        (svc, db)
+    };
+    // another payment, approved meanwhile: the operator's signed `paid` event for a cash checkout of
+    // months for a drive its payer has (no pool drive), as `azctl payments cash activate` posts it
+    let cash_activated = |svc: &Service<crate::sqlite_db::Sqlite>,
+                          db: &crate::sqlite_db::Sqlite| {
+        let (_, public) = azlin_proto::claim::generate();
+        let day = T0.div_euclid(86_400);
+        db.exec(&format!(
+            "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key, tokens_only) values('ck_cash', '1TB', 'cash', 1, 599, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}', 1)",
+            T0 - 10 * 86_400,
+            azlin_proto::b64(&public)
+        ));
+        db.exec(&format!(
+            "insert into tax_evidence(checkout_id, item, country, day) values('ck_cash', 'declared', 'DE', {day})"
+        ));
+        svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
+        let body = json!({"event": "paid", "event_id": "cash-ck_cash", "created_at": T0 + 30,
+                          "checkout_id": "ck_cash", "amount_cents": 599, "provider_ref": "cash"})
+        .to_string();
+        let sig = crate::payments::webhook_signature("whsec_cash", body.as_bytes());
+        let event = Request {
+            headers: vec![(crate::payments::SIGNATURE_HEADER.into(), sig)],
+            ..post("/v1/webhook/provider", &body)
+        };
+        let r = ready(svc.handle(event, T0 + 30));
+        assert_eq!(r.status, 200, "{}", body_of(&r));
+        assert_eq!(
+            db.column("select status from checkouts where id = 'ck_cash'")[0].as_deref(),
+            Some("approved"),
+            "setup: the cash checkout is approved"
+        );
+    };
+    let booked = |db: &crate::sqlite_db::Sqlite, column: &str| {
+        db.column(&format!("select {column} from tax_journal order by seq"))
+    };
+    let charge = json!({"id": "ch_1", "object": "charge", "amount": 5999, "currency": "eur",
+                        "payment_intent": "pi_w1",
+                        "payment_method_details": {"type": "card",
+                            "card": {"brand": "visa", "country": "FR", "last4": "4242"}}});
+
+    // the card's country comes after the cash approval: the tick books both, the card sale in France
+    let (svc, db) = card_waiting();
+    cash_activated(&svc, &db);
+    assert_eq!(
+        db.count("from tax_journal"),
+        0,
+        "the cash approval posted the card sale, whose country had not come: {:?}",
+        booked(&db, "checkout_id")
+    );
+    let r = ready(svc.handle(
+        stripe_event("evt_charge", "charge.succeeded", charge),
+        T0 + 40,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        booked(&db, "checkout_id"),
+        [Some("ck_routes".to_string()), Some("ck_cash".to_string())],
+        "the journal is in event order"
+    );
+    assert_eq!(
+        booked(&db, "country"),
+        [Some("FR".to_string()), Some("DE".to_string())],
+        "the card sale was booked on the evidence of the approving event alone"
+    );
+
+    // the card's country never comes: the tick books the sale on what there is, as before
+    let (svc, db) = card_waiting();
+    cash_activated(&svc, &db);
+    assert_eq!(db.count("from tax_journal"), 0, "still held");
+    let problems = ready(crate::tax::tick(&svc.db, T0 + 300));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(db.count("from tax_journal"), 2, "the tick books both");
+    assert_eq!(
+        db.column("select evidence from tax_journal where checkout_id = 'ck_routes'")[0].as_deref(),
+        Some("DE,FR,-")
+    );
+
+    // the control: a voucher has no instrument - posted at its approval, nothing to wait for
+    let (svc, db) = sqlite_server();
+    checkout_at(&db, "stripe", "multibanco", "pending", false);
+    pool_slot(&db);
+    let r = ready(svc.handle(
+        stripe_event("evt_paid", "checkout.session.completed", completed()),
+        T0,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(status_of(&db).as_deref(), Some("approved"), "setup");
+    assert_eq!(
+        db.count("from tax_journal"),
+        1,
+        "a voucher posts at its approval"
+    );
+}
+
 // ---- MONEY3-6: a correction is dated by a server clock, never by the operator's computer -----------------
 
 /// The control database's day now (its clock: `strftime('%s','now')` is what `DB_NOW_SQL` reads).
