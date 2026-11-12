@@ -964,3 +964,153 @@ fn x_delta_integrity3_12_a_marker_that_cannot_be_looked_at_keeps_the_v1_disk_out
         "the disk did not come back when its marker was gone"
     );
 }
+
+/// The `disk-attention` page the watcher opens at `now` for a node whose newest `disk_attention` event is
+/// `at` (the rules of `azlin_proto::alerts`, over a healthy one-node block).
+fn disk_attention_page_open(at: Option<i64>, now: i64) -> bool {
+    use azlin_proto::alerts::{evaluate, BlockFacts, Class, Facts, NodeFacts};
+    let facts = Facts {
+        now,
+        down_secs: Secs::new(120),
+        blocks: vec![BlockFacts {
+            id: 1,
+            k: 1,
+            m: 0,
+            ..Default::default()
+        }],
+        nodes: vec![NodeFacts {
+            id: 1,
+            block_id: 1,
+            created_at: now - 30 * 86_400,
+            reported_at: Some(now - 10),
+            ready: true,
+            disk_attention_at: at,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    evaluate(&facts)
+        .iter()
+        .any(|a| a.class == Class::DiskAttention)
+}
+
+/// TR27-T5 through the call the production loop makes per disk (`DiskLife::judge`, then what `look` does with
+/// its findings: the change of level is told by `transitions`, and `Watch::unread_due` tells again). A disk
+/// whose SMART reads fail - init's health file is never renewed after day 0 - is a finding from a day on and
+/// the node keeps telling it, so the `disk-attention` page (an event class: it closes a day after the last
+/// event) is OPEN on day 8 and day 9, and it is not by the age of the first report: before, the node said it
+/// once and the page closed on day 2 while the disk stayed unread for good. A reading that returns ends it.
+#[test]
+fn tr27_t5_a_node_whose_smart_read_fails_for_eight_days_keeps_the_disk_attention_page_open_on_day_eight(
+) {
+    let life = DiskLife::default();
+    let h = health(0, false);
+    let day = 86_400;
+    let look_at = |t: i64, health: Option<&DiskHealth>| {
+        life.judge(
+            "azlin-data2",
+            HistoryFile::default(),
+            Look {
+                t: UnixSecs::new(t),
+                health,
+                io_raw: None,
+                timeouts_raw: None,
+                stat: None,
+                vanished: false,
+                write_failed: false,
+                own: Some(12),
+                siblings: Some(11),
+            },
+        )
+    };
+    let told: std::cell::RefCell<Vec<i64>> = std::cell::RefCell::new(Vec::new());
+    let was_unread = std::cell::Cell::new(false);
+    let look = |t: i64, health: Option<&DiskHealth>| {
+        let judged = look_at(t, health);
+        let unread = judged.found.iter().any(|f| f.symptom == Symptom::NoReading);
+        // `look`: the level changing is told by `transitions`, then the repeat
+        let told_now = unread && !was_unread.get();
+        if told_now {
+            told.borrow_mut().push(t);
+        }
+        let due = {
+            let mut w = life.watch.lock().unwrap_or_else(|p| p.into_inner());
+            w.entry("azlin-data2".to_string())
+                .or_default()
+                .unread_due(unread, told_now, t)
+        };
+        if due {
+            told.borrow_mut().push(t);
+        }
+        was_unread.set(unread);
+        unread
+    };
+    // day 0: init's reading is fresh; then it is never renewed (the same health file, ever older)
+    let day8 = h.at + 8 * day;
+    let mut step = 0;
+    let mut first_unread = None;
+    while h.at + step * 600 <= day8 + day {
+        let t = h.at + step * 600;
+        let unread = look(t, Some(&h));
+        if unread && first_unread.is_none() {
+            first_unread = Some(t);
+        }
+        // the page the watcher would hold at this look, from the newest event the node sent so far
+        if t == day8 || t == day8 + day {
+            let newest = told.borrow().last().copied();
+            assert!(
+                disk_attention_page_open(newest, t),
+                "day {}: the page closed, the last telling was {:?} (told at {:?})",
+                (t - h.at) / day,
+                newest.map(|n| (t - n) / 3600),
+                told.borrow()
+                    .iter()
+                    .map(|x| (x - h.at) / 3600)
+                    .collect::<Vec<_>>()
+            );
+        }
+        step += 1;
+    }
+    let first = first_unread.expect("a day of silence is a finding");
+    // init's last file counts as a reading for a day (`sample`), and the monitor finds a day of silence after
+    // the last look that held one: about two days after the file was written
+    assert!(
+        first >= h.at + 2 * day - 1800 && first <= h.at + 2 * day,
+        "the finding begins a day after the last look with a reading: {} h",
+        (first - h.at) / 3600
+    );
+    // told when it began and again every 12 hours, never two tellings of one look, never a gap past 12 h
+    assert!(told.borrow().len() >= 15, "{:?}", told.borrow());
+    for pair in told.borrow().windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(
+            (NO_READING_AGAIN.to_i64()..=NO_READING_AGAIN.to_i64() + 600).contains(&gap),
+            "tellings {} h apart",
+            gap / 3600
+        );
+    }
+    // before this: the one telling of the change, and the page was gone a day later
+    let only_the_first = told.borrow().first().copied();
+    assert!(
+        !disk_attention_page_open(only_the_first, day8),
+        "a single telling would have closed the page by day 8 (the old behaviour)"
+    );
+    // a reading returns: the disk is no longer told, and the page closes a day after the last telling
+    let fresh = DiskHealth {
+        at: day8 + day + 600,
+        ..health(0, false)
+    };
+    let before = told.borrow().len();
+    assert!(
+        !look(day8 + day + 600, Some(&fresh)),
+        "a reading ends the finding"
+    );
+    for k in 1..=200 {
+        look(day8 + day + 600 + k * 600, Some(&fresh));
+    }
+    assert_eq!(
+        told.borrow().len(),
+        before,
+        "nothing is told once a reading is back"
+    );
+}

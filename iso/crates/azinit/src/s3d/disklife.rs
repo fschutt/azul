@@ -662,6 +662,59 @@ struct Watch {
     loaded: bool,
     /// The store's count of timed-out reads as each look of the last hour saw it.
     timeouts: Vec<(i64, u64)>,
+    /// When the node last said the disk has no SMART reading (TR27-T5): a disk that stays unread is told
+    /// again every [`NO_READING_AGAIN`], so the `disk-attention` page, an event class that closes a day
+    /// after its last event, follows the condition and not the age of its first report.
+    unread_said: Option<i64>,
+}
+
+impl Watch {
+    /// Whether the node says now that the disk has no SMART reading: `unread` is this look's finding.
+    /// Told when it begins - `told_now` when the look already said something of the disk (the change of
+    /// its level is the first telling) - and again every [`NO_READING_AGAIN`] while it lasts; a reading
+    /// that returns forgets it.
+    fn unread_due(&mut self, unread: bool, told_now: bool, t: i64) -> bool {
+        if !unread {
+            self.unread_said = None;
+            return false;
+        }
+        if told_now {
+            self.unread_said = Some(t);
+            return false;
+        }
+        let due = self
+            .unread_said
+            .is_none_or(|said| t.saturating_sub(said) >= NO_READING_AGAIN.to_i64());
+        if due {
+            self.unread_said = Some(t);
+        }
+        due
+    }
+}
+
+/// A disk without a SMART reading is told again this often while it lasts ([`Watch::unread_said`]): twice
+/// inside the day the `disk-attention` page (an event) stays open after an event.
+pub const NO_READING_AGAIN: Secs = Secs::hours(12);
+
+/// What one look at one disk brings: its reading, the store's counts, the faults seen now.
+struct Look<'a> {
+    t: UnixSecs,
+    health: Option<&'a DiskHealth>,
+    io_raw: Option<u64>,
+    timeouts_raw: Option<u64>,
+    stat: Option<BlockStat>,
+    vanished: bool,
+    write_failed: bool,
+    /// This disk's mean read time since the last look, and the siblings' median.
+    own: Option<u32>,
+    siblings: Option<u32>,
+}
+
+/// What [`DiskLife::judge`] found about a disk at a look.
+struct Judged {
+    found: Vec<Finding>,
+    newest: Option<Sample>,
+    advised_before: bool,
 }
 
 /// What a disk keeps about itself in [`HISTORY_FILE`].
@@ -689,6 +742,62 @@ pub struct DiskLife {
 }
 
 impl DiskLife {
+    /// The sample, the history and the findings of one look at the disk `label`: what `look` does per
+    /// disk before the rules' bound across the server's disks. `file` is the history read from the disk at
+    /// its first look. The one place a look becomes a verdict, so a test drives days of looks through it.
+    fn judge(&self, label: &str, file: HistoryFile, look: Look<'_>) -> Judged {
+        let t = look.t.get();
+        let mut w = self.watch.lock().unwrap_or_else(|p| p.into_inner());
+        let e = w.entry(label.to_string()).or_default();
+        if !e.loaded {
+            e.loaded = true;
+            if e.history.is_empty() {
+                e.history = file.history;
+            }
+            if e.timeouts.is_empty() {
+                e.timeouts = file.timeouts;
+            }
+            e.scrub_bad = e.scrub_bad.max(file.scrub_bad);
+        }
+        let s = sample(
+            t,
+            look.health,
+            e.history.last(),
+            look.io_raw,
+            e.scrub_bad,
+            look.own,
+            look.siblings,
+        );
+        monitor::keep(&mut e.history, s);
+        if look.stat.is_some() {
+            e.stat = look.stat;
+        }
+        if let Some(n) = look.timeouts_raw {
+            e.timeouts.push((t, n));
+            keep_hour(&mut e.timeouts, t);
+        }
+        let found = findings(
+            &e.history,
+            &Faults {
+                write_failed: look.write_failed,
+                vanished: look.vanished,
+                read_timeouts: timeouts_within_hour(&e.timeouts, t),
+            },
+            &Limits::default(),
+            look.t,
+        );
+        let advised_before = e
+            .row
+            .as_ref()
+            .and_then(|r| r.assessment.as_ref())
+            .is_some_and(|a| a.level >= Level::Drain);
+        Judged {
+            found,
+            newest: e.history.last().cloned(),
+            advised_before,
+        }
+    }
+
     /// The deep scrub found `n` bad needles on the disk `label` (one of the five drain
     /// counters).
     pub fn note_scrub_bad(&self, label: &str, n: u64) {
@@ -1429,57 +1538,25 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
             (Some(svc), Some((id, _))) if svc.store.has_disk(id) => svc.store.recheck_burnin(id),
             _ => raw.marker.clone(),
         };
-        let (found, newest, advised_before) = {
-            let mut w = node
-                .disklife
-                .watch
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let e = w.entry(d.label.clone()).or_default();
-            if !e.loaded {
-                e.loaded = true;
-                if e.history.is_empty() {
-                    e.history = file.history;
-                }
-                if e.timeouts.is_empty() {
-                    e.timeouts = file.timeouts;
-                }
-                e.scrub_bad = e.scrub_bad.max(file.scrub_bad);
-            }
-            let s = sample(
-                t,
-                raw.health.as_ref(),
-                e.history.last(),
-                raw.io_raw,
-                e.scrub_bad,
+        let Judged {
+            found,
+            newest,
+            advised_before,
+        } = node.disklife.judge(
+            &d.label,
+            file,
+            Look {
+                t: UnixSecs::new(t),
+                health: raw.health.as_ref(),
+                io_raw: raw.io_raw,
+                timeouts_raw: raw.timeouts_raw,
+                stat: raw.stat,
+                vanished: raw.vanished,
+                write_failed,
                 own,
                 siblings,
-            );
-            monitor::keep(&mut e.history, s);
-            if raw.stat.is_some() {
-                e.stat = raw.stat;
-            }
-            if let Some(n) = raw.timeouts_raw {
-                e.timeouts.push((t, n));
-                keep_hour(&mut e.timeouts, t);
-            }
-            let found = findings(
-                &e.history,
-                &Faults {
-                    write_failed,
-                    vanished: raw.vanished,
-                    read_timeouts: timeouts_within_hour(&e.timeouts, t),
-                },
-                &Limits::default(),
-                azlin_proto::units::UnixSecs::new(t),
-            );
-            let advised_before = e
-                .row
-                .as_ref()
-                .and_then(|r| r.assessment.as_ref())
-                .is_some_and(|a| a.level >= Level::Drain);
-            (found, e.history.last().cloned(), advised_before)
-        };
+            },
+        );
         looked.push(Looked {
             raw,
             map,
@@ -1515,6 +1592,11 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let e = w.entry(d.label.clone()).or_default();
+            // TR27-T5: the finding that the disk has no SMART reading, before the verdict consumes it
+            let unread = found
+                .iter()
+                .find(|f| f.symptom == Symptom::NoReading)
+                .map(|f| f.reason.clone());
             let a = verdict(found, newest.as_ref(), &Limits::default());
             let facts = LifeFacts {
                 map_state: map.map(|m| m.1),
@@ -1540,6 +1622,17 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 &seen,
                 &a.reasons,
             ));
+            // a disk whose SMART cannot be read is told again while it lasts: the page that follows an
+            // event closes a day after the last one, and the condition does not end by age (TR27-T5)
+            let told_now = events.iter().any(|(l, _)| *l <= log::Level::Warn);
+            if e.unread_due(unread.is_some(), told_now, t) {
+                if let Some(why) = &unread {
+                    events.push((
+                        log::Level::Warn,
+                        format!("{} (disk {}): {why}", d.label, d.tag),
+                    ));
+                }
+            }
             // the map lets in a disk this node never burned in: it takes no shards
             if map.is_some_and(|m| m.1 == DiskState::In) && gate != e.gate {
                 if let Some(why) = &gate {

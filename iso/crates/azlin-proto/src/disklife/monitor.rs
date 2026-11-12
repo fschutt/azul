@@ -259,13 +259,43 @@ pub fn findings(
         ));
         return found;
     };
-    if now.saturating_sub(n.at) >= SILENT_COUNTER_SECS.to_i64() {
+    // TR27-T5: the newest sample is the node's own look and carries the time of the look, so "the newest
+    // sample is old" could not happen where the monitor runs, and a disk whose SMART reads fail was Ok again
+    // after the week the history holds. What is missing is the READING: the age that counts is the one of
+    // the newest sample that holds a SMART value, for a disk that ever gave one (a virtual machine's disk, a
+    // directory in process mode, has nothing to lose). It ends when a reading comes back, never by age.
+    let read = |s: &Sample| {
+        s.reallocated.is_some()
+            || s.pending.is_some()
+            || s.offline_uncorrectable.is_some()
+            || s.temp_c.is_some()
+            || s.power_on_hours.is_some()
+    };
+    let looked_ago = now.saturating_sub(n.at);
+    let expected = n.smart_seen != 0 || history.iter().any(read);
+    // since the newest reading; none within the kept history: since the history begins, which is a
+    // floor ("at least")
+    let (unread_ago, at_least) = if expected {
+        match history.iter().rev().find(|s| read(s)) {
+            Some(r) => (now.saturating_sub(r.at), false),
+            None => (now.saturating_sub(history.first().unwrap_or(n).at), true),
+        }
+    } else {
+        (0, false)
+    };
+    let silent_for = looked_ago.max(unread_ago);
+    if silent_for >= SILENT_COUNTER_SECS.to_i64() {
         found.push(Finding::new(
             Level::Suspect,
             Symptom::NoReading,
             format!(
-                "no reading of the disk for {} h",
-                now.saturating_sub(n.at) / 3600
+                "no reading of the disk for {}{} h",
+                if at_least && unread_ago >= looked_ago {
+                    "at least "
+                } else {
+                    ""
+                },
+                silent_for / 3600
             ),
         ));
     }

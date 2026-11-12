@@ -560,3 +560,110 @@ fn a_symptom_a_few_disks_share_is_still_theirs() {
     assert_eq!(draining(&disks), vec![1, 2]);
     assert!(b.held.is_empty());
 }
+
+// ---- TR27-T5: no reading of a disk is a finding that ends with a reading, not with a day count --------------
+
+/// The looks the node makes: one sample every 10 minutes from `from` to `to`, kept as the node keeps them
+/// (`keep`: a week and an hour, the SMART counters ever reported carried), each with a SMART reading while
+/// `smart` holds for its time and none otherwise (smartctl broke, init's health file is a day old).
+fn looks(h: &mut Vec<Sample>, from: i64, to: i64, smart: impl Fn(i64) -> bool) {
+    let mut at = from;
+    while at <= to {
+        let read = smart(at);
+        keep(
+            h,
+            Sample {
+                at,
+                reallocated: read.then_some(2),
+                pending: read.then_some(0),
+                offline_uncorrectable: read.then_some(0),
+                temp_c: read.then_some(38),
+                power_on_hours: read.then_some(20_000),
+                read_ms: Some(12),
+                siblings_read_ms: Some(11),
+                ..Default::default()
+            },
+        );
+        at += 600;
+    }
+}
+
+/// The verdict at the newest look, the way `look` judges: at the time of the sample it just took.
+fn judged(h: &[Sample]) -> Assessment {
+    let now = h.last().map_or(T0, |s| s.at);
+    assess(
+        h,
+        &Faults::default(),
+        &Limits::default(),
+        UnixSecs::new(now),
+    )
+}
+
+/// TR27-T5 (the dead rule): `look` takes the sample at `now` and judges at `now`, so "the newest sample is
+/// over a day old" never held where the monitor runs, and a disk whose SMART reads fail for days was judged
+/// Ok on its other counters. A disk that gave a reading and then gives none is suspect from a day on, at day
+/// 8 as at day 2 - the 7-day history no longer forgets it - and it is Ok again the look a reading returns.
+#[test]
+fn tr27_t5_a_disk_whose_smart_stays_silent_for_eight_days_stays_suspect_until_a_reading_returns() {
+    let mut h = Vec::new();
+    let dead_from = T0 + DAY_SECS;
+    let reads = |at: i64| at <= dead_from;
+    looks(&mut h, T0, dead_from, reads);
+    assert_eq!(judged(&h).level, Level::Ok, "a day of readings");
+    // 23 hours without a reading: one failed read is no sign
+    looks(&mut h, dead_from + 600, dead_from + 23 * HOUR, reads);
+    assert_eq!(judged(&h).level, Level::Ok, "{:?}", judged(&h).reasons);
+    // 25 hours: a finding
+    looks(
+        &mut h,
+        dead_from + 23 * HOUR + 600,
+        dead_from + 25 * HOUR,
+        reads,
+    );
+    let a = judged(&h);
+    assert_eq!(a.level, Level::Suspect, "{:?}", a.reasons);
+    assert!(
+        a.reasons
+            .iter()
+            .any(|r| r.contains("no reading of the disk")),
+        "{:?}",
+        a.reasons
+    );
+    // day 2 .. day 8 after the first look: still suspect at each, however long it lasts
+    for day in 2..=9 {
+        let to = dead_from + day * DAY_SECS;
+        let from = h.last().map_or(T0, |s| s.at) + 600;
+        looks(&mut h, from, to, reads);
+        let a = judged(&h);
+        assert_eq!(a.level, Level::Suspect, "day {day}: {:?}", a.reasons);
+        assert!(
+            a.reasons.iter().any(|r| r.contains("no reading")),
+            "day {day}: {:?}",
+            a.reasons
+        );
+    }
+    // the history holds a week: the last reading is long out of it, the finding stays
+    assert!(
+        h.iter().all(|s| s.reallocated.is_none()),
+        "no reading is left in the kept week"
+    );
+    // a reading returns: Ok at that look
+    let back = h.last().map_or(T0, |s| s.at) + 600;
+    looks(&mut h, back, back, |_| true);
+    let a = judged(&h);
+    assert_eq!(a.level, Level::Ok, "{:?}", a.reasons);
+}
+
+/// TR27-T5: a disk that never gave a SMART reading (a virtual machine's, a directory in process mode, a SAS
+/// drive that reports none of these counters) has no reading to lose: it stays Ok for as long as it looks the
+/// same, whatever the week.
+#[test]
+fn tr27_t5_a_disk_that_never_gave_a_reading_is_not_suspect_for_its_silence() {
+    let mut h = Vec::new();
+    looks(&mut h, T0, T0 + 9 * DAY_SECS, |_| false);
+    let a = judged(&h);
+    assert_eq!(a.level, Level::Ok, "{:?}", a.reasons);
+}
+
+/// The seconds of a day, for the loops above.
+const DAY_SECS: i64 = 86_400;
