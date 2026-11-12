@@ -1192,7 +1192,7 @@ pub async fn rollout_held(
             // the node runs the release (ready or not: a release build without an anchor trusts
             // nothing yet), then its anchor, then the soak
             let reached =
-                wait_for_release(ctl, &op, step.node_id, &step.node, version, wait_secs).await?;
+                wait_for_release(ctl, op, step.node_id, &step.node, version, wait_secs).await?;
             if reached == Waited::Reached {
                 let row = nodes.iter().find(|n| n.id == step.node_id);
                 let anchored = match row {
@@ -1211,7 +1211,7 @@ pub async fn rollout_held(
             let waited = if reached == Waited::Reached {
                 wait_for_node(
                     ctl,
-                    &op,
+                    op,
                     step.node_id,
                     &step.node,
                     version,
