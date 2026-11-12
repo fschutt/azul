@@ -2569,8 +2569,44 @@ impl SignalHealth {
 /// The heartbeat's signals, shared by the loop that sends them and `/admin/status`.
 static SIGNALS: Mutex<SignalHealth> = Mutex::new(SignalHealth::new());
 
+/// The registry the signals go to: the process-wide [`SIGNALS`]. A test that asserts on what the
+/// signals say gives its own thread a registry of its own ([`own_signals`]): every test of the
+/// process that sends a signal writes the process-wide one, and two tests of `send_riders` met in
+/// the spell of `disk_health` (beats 2 for 1, or the other test's `block_stats` among the failing
+/// ones) in some runs (X-OFFSITE2-3). The server of a `#[tokio::test]` runs on the test's thread,
+/// so the thread's registry is the test's; the node's behaviour is unchanged.
 fn signal_health() -> std::sync::MutexGuard<'static, SignalHealth> {
+    #[cfg(test)]
+    if let Some(own) = OWN_SIGNALS.with(std::cell::Cell::get) {
+        return own.lock().unwrap_or_else(|p| p.into_inner());
+    }
     SIGNALS.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The registry this test thread's signals go to instead of the process-wide one.
+    static OWN_SIGNALS: std::cell::Cell<Option<&'static Mutex<SignalHealth>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Until it is dropped, the signals sent on this thread go to a registry of their own (leaked: it
+/// lives as long as the process, a few bytes a test).
+#[cfg(test)]
+struct OwnSignals;
+
+#[cfg(test)]
+impl Drop for OwnSignals {
+    fn drop(&mut self) {
+        OWN_SIGNALS.with(|own| own.set(None));
+    }
+}
+
+/// See [`signal_health`].
+#[cfg(test)]
+fn own_signals() -> OwnSignals {
+    let own: &'static Mutex<SignalHealth> = Box::leak(Box::new(Mutex::new(SignalHealth::new())));
+    OWN_SIGNALS.with(|slot| slot.set(Some(own)));
+    OwnSignals
 }
 
 /// The event of a spell that reached its third beat.
@@ -6647,6 +6683,8 @@ mod tests {
     /// is spent when its row went out.
     #[tokio::test]
     async fn x_delta_node_data_13_a_rider_the_database_refuses_fails_its_own_signal_not_the_beat() {
+        // the spells of this test's signals are this thread's own (X-OFFSITE2-3)
+        let _own = own_signals();
         let stats = Stats::default();
         stats.record("put", 4, false);
         stats.record("put", 4, true);
@@ -6701,7 +6739,6 @@ mod tests {
             failing.iter().all(|f| f.name == "disk_health"),
             "{failing:?}"
         );
-        signal_health().retain_sent(&[]);
     }
 
     /// X-DELTA-NODE-DATA-13: a rider that did not get there (a 503 of the front, a database that was
@@ -6710,6 +6747,8 @@ mod tests {
     /// classifier's (`Went::of_failure`), the cadence's is `cadence_move`.
     #[tokio::test]
     async fn x_delta_node_data_13_a_rider_that_did_not_get_there_is_sent_again_by_the_next_beat() {
+        // its spells are this thread's own too, and are not the other test's (X-OFFSITE2-3)
+        let _own = own_signals();
         let stats = Stats::default();
         stats.record("put", 4, false);
         stats.record("put", 4, true);
@@ -6751,7 +6790,40 @@ mod tests {
                 "{failure:?}"
             );
         }
-        signal_health().retain_sent(&[]);
+    }
+
+    /// X-OFFSITE2-3: the two tests above sent a rider through `send_riders` and read the spell of
+    /// `disk_health` back from ONE registry, the process-wide one, so whenever the scheduler ran
+    /// them at the same time one saw the other's spell (beats 2 for 1, or `block_stats` among the
+    /// failing ones) and failed. Two threads and a barrier between "recorded" and "read" make that
+    /// meeting certain instead of left to the scheduler: on the process-wide registry both would
+    /// read two beats; each thread's own registry holds its own spell and only that.
+    #[test]
+    fn x_offsite2_3_two_threads_with_their_own_signals_do_not_see_each_others_spells() {
+        let both_recorded = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let both_recorded = both_recorded.clone();
+                std::thread::spawn(move || {
+                    let _own = own_signals();
+                    signal_health().record(
+                        DiskHealthRow::TABLE,
+                        Err(failed(Failure::Rejected, false, "no such column")),
+                    );
+                    both_recorded.wait();
+                    signal_health().failing()
+                })
+            })
+            .collect();
+        for thread in threads {
+            let failing = thread.join().expect("a thread of the test");
+            assert_eq!(failing.len(), 1, "{failing:?}");
+            assert_eq!(
+                (failing[0].name.as_str(), failing[0].beats),
+                ("disk_health", 1),
+                "{failing:?}"
+            );
+        }
     }
 
     #[test]
