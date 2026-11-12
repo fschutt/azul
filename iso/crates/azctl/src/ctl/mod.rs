@@ -4855,7 +4855,8 @@ async fn run(
                 } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let api = providers::Api::new(cfg.clone(), e.clone(), dry_run);
-                    let a = fleet::replace(
+                    // under the lease its row names, taken by the admission before this arm ran
+                    let a = fleet::replace_held(
                         &cfg,
                         &e,
                         &ctl,
@@ -4870,6 +4871,7 @@ async fn run(
                         cancel_old,
                         dry_run,
                         yes,
+                        admitted.op(),
                     )
                     .await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;

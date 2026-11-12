@@ -18,6 +18,7 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 
 use super::*;
+use crate::ctl::operation::OpKind;
 use crate::ctx::{self, Io};
 
 pub(crate) type Hook = Box<dyn FnOnce() + Send>;

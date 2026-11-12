@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use super::command_spec;
 use super::config::{confirm, CtlConfig};
 use super::control::Ctl;
-use super::operation::{self, OpKind, Operation, Owned};
+use super::operation::{self, Operation, Owned};
 use super::out::{self, Action, Progress};
 use super::providers::{self, Api, Capability, Configured, RentedServer, ServerKind};
 use super::target::{self, Claim, Claimed, Intent, Target, TargetKind, Targets};
@@ -2495,7 +2495,9 @@ pub fn rescue_text(d: &Value) -> String {
 /// transaction, and a stop after that names the provisioning that finishes the replace.
 ///
 /// One run per old node at a time (RF5): a run holds the lease `node-replace:<old>`, so two
-/// operators never remove, rekey and provision into one slot at once.
+/// operators never remove, rekey and provision into one slot at once. The command line's run takes
+/// it by its admission and calls [`replace_held`]; this is the run of a caller that is no arm, which
+/// takes the lease of the row `node replace` by [`command_spec::within`].
 #[allow(clippy::too_many_arguments)]
 pub async fn replace(
     cfg: &CtlConfig,
@@ -2513,32 +2515,32 @@ pub async fn replace(
     dry_run: bool,
     yes: bool,
 ) -> anyhow::Result<Action> {
-    let op = Operation::begin_unless_plan(ctl, OpKind::NodeReplace, old, dry_run).await?;
-    let done = replace_held(
-        cfg,
-        env,
-        ctl,
-        api,
-        old,
-        new_server,
-        provider,
-        boot,
-        data_disks,
-        meta_disk,
-        wipe_labelled,
-        cancel_old,
-        dry_run,
-        yes,
-        op.as_ref(),
-    )
-    .await;
-    operation::end(op).await;
-    done
+    command_spec::within(ctl, "node replace", old, dry_run, |admitted| async move {
+        replace_held(
+            cfg,
+            env,
+            ctl,
+            api,
+            old,
+            new_server,
+            provider,
+            boot,
+            data_disks,
+            meta_disk,
+            wipe_labelled,
+            cancel_old,
+            dry_run,
+            yes,
+            admitted.op(),
+        )
+        .await
+    })
+    .await
 }
 
-/// [`replace`] under its lease (`op`: none for a plan).
+/// [`replace`] under the lease of the run that calls it (`op`: none for a plan).
 #[allow(clippy::too_many_arguments)]
-async fn replace_held(
+pub async fn replace_held(
     cfg: &CtlConfig,
     env: &str,
     ctl: &Ctl,
@@ -5084,7 +5086,11 @@ mod move_tests {
     #[test]
     fn k3_6_a_replace_checks_its_keys_and_names_its_finish_before_the_removal() {
         let source = fleet_source();
-        let start = source.find("pub async fn replace(").expect("replace");
+        // the steps are in the body that runs under the lease (`replace` itself takes the lease of
+        // its row for a caller that is no arm and calls it)
+        let start = source
+            .find("pub async fn replace_held(")
+            .expect("replace_held");
         let body = &source[start..];
         let end = body[1..]
             .find("\npub async fn ")

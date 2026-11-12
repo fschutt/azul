@@ -313,6 +313,11 @@ pub(super) struct Leased {
 
 pub(super) const LEASED: &[Leased] = &[
     Leased {
+        row: "node replace",
+        argv: &["node", "replace", "n1", "7"],
+        lease: "node-replace:n1",
+    },
+    Leased {
         row: "node move",
         argv: &["node", "move", "n1", "7"],
         lease: "node-provision:n1",
@@ -645,6 +650,51 @@ fn c5b_a_node_move_works_under_its_lease_and_a_second_run_is_refused() {
             .glimpses
             .iter()
             .any(|g| g.leases.iter().any(|l| l == "node-provision:n1")),
+        "a plan held the lease: {}",
+        plan.said()
+    );
+}
+
+// ---- node replace --------------------------------------------------------------------------------
+
+/// `node replace n1 7` through `crate::run`: the lease `node-replace:<old>` stands while the command
+/// works - the arm read the old node's row under it - it is given back when the run FAILED (this
+/// database has no node n1), and a second run while another holds it is refused naming the holder
+/// and the end, before the arm read the node: two operators never remove, re-key and provision into
+/// one slot at once. Its plan holds none. The hand `begin_unless_plan` of `fleet::replace` is gone
+/// from the arm's path: the arm calls `replace_held` with the admission's run. Red on the old code:
+/// with no lease taken by the admission the first assertion on the lease fails.
+#[test]
+fn c5b_a_node_replace_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    let argv = ["node", "replace", "n1", "7"];
+    let ran = w.run(&argv);
+    assert_eq!(ran.code, 1, "{}", ran.said());
+    assert!(
+        ran.did_work("from nodes"),
+        "the arm never read the node: {}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("node-replace:n1"),
+        "the arm read the database without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the failed run kept its lease: {}",
+        ran.said()
+    );
+    w.assert_refused(&argv, "node-replace:n1", &["from nodes"]);
+    w.release("node-replace:n1");
+    let mut plan_argv = argv.to_vec();
+    plan_argv.push("--dry-run");
+    let plan = w.run(&plan_argv);
+    assert!(
+        !plan
+            .glimpses
+            .iter()
+            .any(|g| g.leases.iter().any(|l| l == "node-replace:n1")),
         "a plan held the lease: {}",
         plan.said()
     );
