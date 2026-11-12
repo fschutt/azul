@@ -981,11 +981,11 @@ async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_
             "C2-18: {key} was not kept before the watcher's token was asked"
         );
     }
-    // the store's template holds the key empty: "never made" is empty, whether the key is there or not
-    assert!(
-        secrets::get(&cfg, "trial/watcher.control_token")
-            .unwrap_or_default()
-            .is_empty(),
+    // the store's template holds the key, empty: "never made" is the key READ and empty, and a read
+    // that fails (a store that does not read, a key that is gone) is not it (X-DELTA-TESTFIX-3)
+    assert_eq!(
+        secrets::get(&cfg, "trial/watcher.control_token").expect("the template's key"),
+        "",
         "the watcher's token was never made"
     );
 
@@ -1023,6 +1023,33 @@ async fn c2_18_a_turso_create_that_stopped_at_the_watchers_token_is_finished_by_
         "C2-18: the re-run made another token that never ends"
     );
     assert_eq!(asked(&server, "POST", WATCHER_TOKEN), 2);
+}
+
+/// X-DELTA-TESTFIX-3, the negative control of the oracle above ("the watcher's token was never
+/// made"): the store's template holds the key empty, so a token that was never made READS as
+/// empty, and a read that fails - the key is not in the file, the file is gone - is an error,
+/// never an empty value. `.unwrap_or_default().is_empty()` took all three for "never made".
+#[test]
+fn x_delta_testfix_3_a_secret_never_made_reads_empty_and_one_that_does_not_read_is_an_error() {
+    use super::super::keychain::tests::{run_with, Counting};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&keys, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    a_configured_local_store(&mut cfg);
+    assert_eq!(
+        secrets::get(&cfg, "trial/watcher.control_token").expect("the template's key"),
+        "",
+        "never made: the key is there, empty"
+    );
+    let e = secrets::get(&cfg, "trial/watcher.no_such_key").expect_err("a key the file lacks");
+    assert!(format!("{e:#}").contains("no `no_such_key`"), "{e:#}");
+    let file = secrets::clone_dir(&cfg).join("trial/watcher.yaml.age");
+    std::fs::remove_file(&file).expect("the template's file was there");
+    let e = secrets::get(&cfg, "trial/watcher.control_token").expect_err("a file that is gone");
+    assert!(format!("{e:#}").contains("watcher.yaml.age"), "{e:#}");
 }
 
 /// C2-18: azctl's token is refused right after the database was made. The error says the database
