@@ -400,7 +400,7 @@ fn k3_1_an_unban_that_failed_midway_runs_again_and_brings_the_bucket_back() {
             "spam",
             until,
             "op",
-            900,
+            azlin_proto::units::UnixSecs::<azlin_proto::units::DbClock>::new(900),
             &[],
         );
         ban.await.unwrap();
@@ -471,7 +471,7 @@ fn k3_2_a_ban_is_whole_or_nothing_and_revokes_every_key() {
             "spam",
             5_000,
             "op",
-            900,
+            azlin_proto::units::UnixSecs::<azlin_proto::units::DbClock>::new(900),
             &[],
         )
         .await
@@ -520,9 +520,19 @@ fn k3_2_a_ban_is_whole_or_nothing_and_revokes_every_key() {
             "{late:?}"
         );
         // the ban itself, run now: both keys revoked
-        azlin_token::ban::ban_drive(&ctl.client, &m, "d_x", "d-x", "spam", 5_000, "op", 900, &[])
-            .await
-            .unwrap();
+        azlin_token::ban::ban_drive(
+            &ctl.client,
+            &m,
+            "d_x",
+            "d-x",
+            "spam",
+            5_000,
+            "op",
+            azlin_proto::units::UnixSecs::<azlin_proto::units::DbClock>::new(900),
+            &[],
+        )
+        .await
+        .unwrap();
         let left = ctl
             .client
             .query(

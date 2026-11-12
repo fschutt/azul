@@ -449,7 +449,7 @@ fn a_banned_or_locked_down_grantee_s_share_credentials_are_cut() {
         "abuse",
         T + 7 * 86_400,
         "ctl",
-        T,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T),
         &[],
     ));
     assert!(
@@ -552,7 +552,7 @@ fn a_grantee_banned_or_locked_down_loses_its_live_share_credentials_in_the_datab
         "abuse",
         T + 7 * 86_400,
         "ctl",
-        T,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T),
         &[],
     ));
     assert!(banned.is_ok(), "the ban failed: {banned:?}");

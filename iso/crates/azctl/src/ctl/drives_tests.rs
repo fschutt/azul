@@ -307,7 +307,7 @@ fn c6_ts4_a_ban_is_written_and_lifted() {
         assert_eq!(
             cut.first().map(|r| r.i64("n")),
             Some(1),
-            "every credential issued before now is cut off"
+            "every credential issued up to the lead past now is cut off"
         );
         let log = log_actions(&ctl).await;
         assert!(log.contains(&"ban".to_string()), "{log:?}");
@@ -377,7 +377,7 @@ fn x_delta_money_apps_20_ban_counts_its_grace_from_the_confirmation() {
             let clock =
                 move || T0 + 3600 * readings.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let outside = || Outside {
-                now: &clock,
+                now: Some(&clock),
                 listed: Some(Ok((Vec::new(), true))),
             };
             let done = ban_with(&ctl, "d-x", "abuse", 24, false, true, false, outside())
@@ -394,6 +394,68 @@ fn x_delta_money_apps_20_ban_counts_its_grace_from_the_confirmation() {
                 "the written end counts from the confirmation"
             );
             assert_eq!(done.result["ban_until"], when(T0 + 3600 + 24 * 3600));
+        },
+    );
+}
+
+/// EDGE2-1: `drives ban` is dated by the control database's clock - its grace, the revocation row
+/// that cuts the drive's credentials and the rows it writes beside it - and asks the database for it
+/// when no clock is given (the production path: `Outside::now` none). The old code stamped all of it
+/// with this computer's second typed as the Worker's. The test's two clocks agree, so it asserts that
+/// the stamps are the database's reading around the run and that the row leads it by the lead.
+#[test]
+fn x_delta_edge2_1_a_ban_is_dated_by_the_control_database() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db_vars(
+        dir.path(),
+        "trial",
+        &master_vars(),
+        |ctl| async move {
+            a_drive_to_ban(&ctl).await;
+            let before = ctl.db_now().await.unwrap().get();
+            let outside = Outside {
+                now: None,
+                listed: Some(Ok((Vec::new(), true))),
+            };
+            let done = ban_with(&ctl, "d-x", "abuse", 24, false, true, false, outside)
+                .await
+                .expect("banned");
+            let after = ctl.db_now().await.unwrap().get();
+            let until = drive_ban_until(&ctl).await.expect("banned");
+            assert!(
+                (before + 24 * 3600..=after + 24 * 3600).contains(&until),
+                "the grace ends at {until}, counted from the database's second {before}..{after}"
+            );
+            assert!(done.warnings.is_empty(), "{:?}", done.warnings);
+            // the plan says what the row does: it leads now by the lead, it does not stop at now
+            assert!(
+                done.steps
+                    .iter()
+                    .any(|s| s.contains("issued up to 10 s past now")),
+                "{:?}",
+                done.steps
+            );
+            assert!(
+                !done.steps.iter().any(|s| s.contains("issued before now")),
+                "{:?}",
+                done.steps
+            );
+            let rows = ctl
+                .client
+                .query(
+                    "select not_before, created_at from revocations where drive = 'd-x'",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            let r = rows.first().expect("the revocation row of the ban");
+            let lead = azlin_proto::creds::REVOCATION_LEAD_SECS.to_i64();
+            assert!(
+                (before..=after).contains(&r.i64("created_at")),
+                "the row was stamped {} by this computer's clock, the database's is {before}..{after}",
+                r.i64("created_at")
+            );
+            assert!(r.i64("not_before") >= before + lead);
         },
     );
 }
@@ -424,7 +486,7 @@ fn x_delta_money_apps_18_a_ban_whose_later_batch_fails_stands_and_is_done_in_par
                 .collect();
             let clock = || T0;
             let outside = Outside {
-                now: &clock,
+                now: Some(&clock),
                 listed: Some(Ok((keys, true))),
             };
             assert!(!out::degraded(), "setup: a run that is whole so far");
@@ -475,7 +537,7 @@ fn x_delta_money_apps_18_a_ban_whose_batches_all_go_in_is_whole() {
                 .collect();
             let clock = || T0;
             let outside = Outside {
-                now: &clock,
+                now: Some(&clock),
                 listed: Some(Ok((keys, true))),
             };
             let done = ban_with(&ctl, "d-x", "abuse", 24, false, true, false, outside)

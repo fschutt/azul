@@ -440,7 +440,7 @@ pub async fn end<H: HttpPost>(
             &master,
             &g.owner_drive,
             Some(share_member),
-            now,
+            azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(now),
         ))
         .push(azlin_proto::stmts::lockdown_log(
             &g.owner_drive,
@@ -543,11 +543,11 @@ pub async fn credentials<H: HttpPost>(
 /// (the owner's block keeps the revocations), so without these they went on for their 12 h
 /// (TESTREVIEW27 shares.rs:409). The share itself stays: a device the drive trusts again mints
 /// new ones.
-pub async fn received_share_revocations<H: HttpPost>(
+pub async fn received_share_revocations<H: HttpPost, C: azlin_proto::units::Clock>(
     db: &azlin_proto::hrana::Client<H>,
     master: &azlin_proto::master::MasterKey,
     grantee: &str,
-    now: i64,
+    now: azlin_proto::units::UnixSecs<C>,
 ) -> Result<Vec<azlin_proto::hrana::Stmt>, azlin_proto::hrana::HranaError> {
     let sql = "select id, owner_drive from share_grants where grantee_drive = ? and accepted_at is not null and revoked_at is null";
     // no table, no share was ever made: nothing to revoke (the schema gap is the tick's to say)

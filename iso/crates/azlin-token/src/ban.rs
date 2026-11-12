@@ -12,6 +12,8 @@ use azlin_proto::master::MasterKey;
 use azlin_proto::{args, rowsig};
 use serde_json::{json, Value as J};
 
+use azlin_proto::units::{Clock, UnixSecs, WorkerClock};
+
 use crate::drives::{self, Drive};
 use crate::{db_err, log_err, ApiResult, Request, Response, Service};
 
@@ -134,7 +136,7 @@ const BAN_CHANGED: &str = "the drive's ban changed meanwhile";
 /// that says banned while its bucket, keys or links still work - and a long-lived key made
 /// meanwhile is revoked too (the transaction is planned again).
 #[allow(clippy::too_many_arguments)]
-pub async fn ban_drive<H: HttpPost>(
+pub async fn ban_drive<H: HttpPost, C: Clock>(
     db: &Client<H>,
     master: &MasterKey,
     drive: &str,
@@ -142,10 +144,13 @@ pub async fn ban_drive<H: HttpPost>(
     reason: &str,
     until: i64,
     by: &str,
-    now: i64,
+    now: UnixSecs<C>,
     also: &[Stmt],
 ) -> Result<(), HranaError> {
     add_ban_columns(db).await?;
+    // the clock the caller names stamps every row of the ban: the Worker's for the dev route, the
+    // control database's for `azctl drives ban` (EDGE2-1)
+    let secs = now.get();
     let mac = rowsig::row_mac(master, &rowsig::ban_msg(drive, reason, until));
     // the drive's log names the end, never another drive or a customer's data
     let detail = format!("until {}", azlin_proto::time::rfc3339(until));
@@ -163,15 +168,23 @@ pub async fn ban_drive<H: HttpPost>(
             drives::revocation(master, drive, None, now),
             Stmt::new(
                 "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
-                args![now, bucket],
+                args![secs, bucket],
             ),
-            azlin_proto::stmts::lockdown_log(drive, now, "ban", by, Some(&*detail)),
+            azlin_proto::stmts::lockdown_log(drive, secs, "ban", by, Some(&*detail)),
         ])
         .extend(also.iter().cloned())
         .extend(shares.iter().cloned());
         let keys = "bucket = ?";
-        rowsig::revoke_keys_in(db, master, keys, args![bucket], now, &mut with, CUT_CHANGED)
-            .await?;
+        rowsig::revoke_keys_in(
+            db,
+            master,
+            keys,
+            args![bucket],
+            secs,
+            &mut with,
+            CUT_CHANGED,
+        )
+        .await?;
         // the row the nodes act on, signed: no writes and no presigned links from now on
         let ban = |b: &mut Bucket, _: &mut Holds| b.ban_until = Some(until);
         match rowsig::update_bucket_with(db, master, bucket, &with, ban).await? {
@@ -297,14 +310,19 @@ async fn lock_ban<H: HttpPost>(
         "the ban was lifted meanwhile",
     )
     .extend([
-        drives::revocation(&master, &id, None, now),
+        drives::revocation(&master, &id, None, UnixSecs::<WorkerClock>::new(now)),
         azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
     ]);
     // the shares it received: their credentials end with its own
     with.extend(
-        crate::shares::received_share_revocations(&svc.db, &master, &id, now)
-            .await
-            .map_err(db_err)?,
+        crate::shares::received_share_revocations(
+            &svc.db,
+            &master,
+            &id,
+            UnixSecs::<WorkerClock>::new(now),
+        )
+        .await
+        .map_err(db_err)?,
     );
     // the cancelled drives' rule (D48): the leader purges it 30 days after this
     let mark = |b: &mut Bucket, _: &mut Holds| b.deleted_at = Some(ban.until);
@@ -343,7 +361,7 @@ pub async fn dev_ban<H: HttpPost>(
         &reason,
         until,
         "dev",
-        now,
+        UnixSecs::<WorkerClock>::new(now),
         &[],
     )
     .await

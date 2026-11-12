@@ -783,31 +783,48 @@ pub fn list_text(doc: &ListDoc) -> String {
 /// read that listed the keys: it would outlive the revocation, so the cut is planned again.
 const KEYS_CHANGED: &str = "a long-lived key of the drive's bucket was made meanwhile";
 
-/// What cutting a drive (or one member) off writes: the transaction and what it counts.
+/// What cutting a drive (or one member) off writes: the transaction and what it counts, and a note
+/// when this computer's clock is not the database's.
 struct Cut {
     tx: Tx,
     keys: usize,
     shares: usize,
+    note: Option<String>,
+}
+
+/// What a cut that went in did.
+struct Done {
+    keys: usize,
+    shares: usize,
+    note: Option<String>,
 }
 
 /// The cut of `drive` (one `member` of it, or the whole drive with its bucket's long-lived keys
-/// and the share credentials it holds for other drives' folders), planned at `at`.
+/// and the share credentials it holds for other drives' folders). It is dated by the control
+/// database's clock, read in this call (EDGE2-1): the credentials it must cut carry the Workers'
+/// second, and `operator` - this computer's reading, a VM resumed from a snapshot, a laptop before
+/// its first sync - is only compared with it, for the note. A row stamped with a clock more than the
+/// lead behind the Workers' left a credential a Worker minted in those seconds uncut (the E12
+/// interleave with the lead gone); one ahead would have cut the drive's own new credentials for as
+/// long.
 async fn plan_cut(
     ctl: &Ctl,
     master: &MasterKey,
     drive: &str,
     member: Option<&str>,
     bucket: Option<&str>,
-    at: UnixSecs<OperatorClock>,
+    operator: UnixSecs<OperatorClock>,
 ) -> anyhow::Result<Cut> {
+    let on_db = ctl.db_now().await?;
+    let note = super::control::clock_note(on_db, operator);
     let mut tx = Tx::new();
     // the revocation the nodes poll, signed; its `not_before` leads the cut by the lead a refresh
     // that began meanwhile and rotated first needs (X-DELTA-EDGE-1)
     tx.push(rowsig::revocation_insert(
         master,
-        &azlin_proto::creds::revocation_at(drive, member, at),
+        &azlin_proto::creds::revocation_at(drive, member, on_db),
     ));
-    let at = at.get();
+    let at = on_db.get();
     // the whole drive: its bucket's long-lived keys too, as a lockdown revokes them (n24), and
     // the check that none is left unrevoked when the transaction commits
     let keys = match bucket {
@@ -829,11 +846,17 @@ async fn plan_cut(
     let mut shares = 0;
     if member.is_none() {
         let cut =
-            azlin_token::shares::received_share_revocations(&ctl.client, master, drive, at).await?;
+            azlin_token::shares::received_share_revocations(&ctl.client, master, drive, on_db)
+                .await?;
         shares = cut.len();
         tx.extend(cut);
     }
-    Ok(Cut { tx, keys, shares })
+    Ok(Cut {
+        tx,
+        keys,
+        shares,
+        note,
+    })
 }
 
 /// The revocation of `drive` (X-AR1-11): the signed revocation row, the bucket's long-lived keys
@@ -842,18 +865,25 @@ async fn plan_cut(
 /// a drive that said revoked while its keys still opened the bucket. A key made between the read
 /// and the commit is refused by the transaction's own check and the cut is planned again; a
 /// failure whose answer was lost may have written, and is said so (a second revocation harms
-/// nothing). How many keys and shares it cut.
+/// nothing). How many keys and shares it cut, and the note of a computer whose clock is not the
+/// database's.
 async fn cut_off(
     ctl: &Ctl,
     drive: &str,
     member: Option<&str>,
     bucket: Option<&str>,
-) -> anyhow::Result<(usize, usize)> {
+) -> anyhow::Result<Done> {
     let master = ctl.token_master()?;
     for _ in 0..rowsig::CAS_TRIES {
         let planned = plan_cut(ctl, &master, drive, member, bucket, UnixSecs::new(now())).await?;
         match ctl.client.commit(&planned.tx).await {
-            Ok(_) => return Ok((planned.keys, planned.shares)),
+            Ok(_) => {
+                return Ok(Done {
+                    keys: planned.keys,
+                    shares: planned.shares,
+                    note: planned.note,
+                })
+            }
             Err(TxError::Refused(why)) if why == KEYS_CHANGED => continue,
             Err(e) => {
                 let then = if e.may_have_applied() {
@@ -954,8 +984,13 @@ pub async fn revoke(
             "revoke the share credentials it holds for other drives' folders (minted under their owners' drives)".into(),
         );
     }
-    if !dry_run {
-        let (keys, shares) = cut_off(ctl, drive, member, bucket.as_deref()).await?;
+    if dry_run {
+        // what the run would say of this computer's clock: it is dated by the database's (EDGE2-1)
+        let note = super::control::clock_note(ctl.db_now().await?, UnixSecs::new(now()));
+        a.warnings.extend(note);
+    } else {
+        let Done { keys, shares, note } = cut_off(ctl, drive, member, bucket.as_deref()).await?;
+        a.warnings.extend(note);
         ctl.log_done(
             "ctl",
             "revoke",
@@ -1261,7 +1296,15 @@ mod revoke_tests {
                 "a dry run writes nothing"
             );
             assert_eq!(count(&ctl, LIVE_KEYS).await, 2);
+            let before = ctl.db_now().await.unwrap().get();
             revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
+            led(
+                &ctl,
+                "a member's cut",
+                before,
+                ctl.db_now().await.unwrap().get(),
+            )
+            .await;
             let rows = ctl
                 .client
                 .query(
@@ -1302,6 +1345,9 @@ mod revoke_tests {
             let whole = "from revocations where drive = 'd_x' and member is null";
             assert_eq!(count(&ctl, whole).await, 1);
             assert_eq!(count(&ctl, LIVE_KEYS).await, 0, "its keys revoked");
+            // every row now - the member's and the whole drive's - leads a second of the database's
+            let after = ctl.db_now().await.unwrap().get();
+            led(&ctl, "a member's cut and the whole drive's", before, after).await;
         });
     }
 
@@ -1323,6 +1369,7 @@ mod revoke_tests {
                 ctl.client.execute(sql, vec![]).await.unwrap();
             }
             let on_owner = "from revocations where drive = 'd_y'";
+            let before = ctl.db_now().await.unwrap().get();
             revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
             assert_eq!(
                 count(&ctl, on_owner).await,
@@ -1331,6 +1378,9 @@ mod revoke_tests {
             );
             let done = revoke(&ctl, "d_x", None, false).await.unwrap();
             assert_eq!(done.result["shares_revoked"], json!(1), "{}", done.result);
+            // the member's row, the drive's own and the share credentials' row on the owner's drive
+            let after = ctl.db_now().await.unwrap().get();
+            led(&ctl, "a whole-drive cut and its share cut", before, after).await;
             let rows = ctl
                 .client
                 .query(
@@ -1381,6 +1431,7 @@ mod revoke_tests {
                 ('s_4', 'd-x', 'mine/', 'd_x', 'd_w', 'ro', 0, 1, 2, null)";
             ctl.client.execute(grants, vec![]).await.unwrap();
             let shares_cut = "from revocations where member like 'share:%'";
+            let before = ctl.db_now().await.unwrap().get();
             revoke(&ctl, "d_x", Some("laptop"), false).await.unwrap();
             assert_eq!(
                 count(&ctl, shares_cut).await,
@@ -1388,6 +1439,8 @@ mod revoke_tests {
                 "a member's revocation cuts no share"
             );
             let done = revoke(&ctl, "d_x", None, false).await.unwrap();
+            let after = ctl.db_now().await.unwrap().get();
+            led(&ctl, "a whole-drive cut and its share cuts", before, after).await;
             let cut = ctl
                 .client
                 .query(
@@ -1518,9 +1571,113 @@ mod revoke_tests {
                 "nothing of the refused plan was written"
             );
             assert_eq!(count(&ctl, LIVE_KEYS).await, 3);
-            let (keys, shares) = cut_off(&ctl, "d_x", None, Some("d-x")).await.unwrap();
-            assert_eq!((keys, shares), (3, 0));
+            let done = cut_off(&ctl, "d_x", None, Some("d-x")).await.unwrap();
+            assert_eq!((done.keys, done.shares), (3, 0));
             assert_eq!(count(&ctl, LIVE_KEYS).await, 0);
+        });
+    }
+
+    /// X-DELTA-INTEGRITY3-8, the azctl twin of the token server's `every writer of a revocation leads
+    /// its request`: EVERY row of `revocations` - the drive's own, a member's, and the share
+    /// credentials' rows on the owners' drives - was written at a second of the control database's
+    /// (read before and after the run: `before..=after`) and leads that second by the lead. The checks
+    /// here before looked at one member row of one writer.
+    async fn led(ctl: &Ctl, what: &str, before: i64, after: i64) {
+        let lead = azlin_proto::creds::REVOCATION_LEAD_SECS.to_i64();
+        let rows = ctl
+            .client
+            .query(
+                "select drive, member, not_before, created_at from revocations",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(!rows.is_empty(), "{what}: no revocation row written");
+        for r in rows.iter() {
+            let (drive, member) = (r.str("drive"), r.opt_str("member"));
+            assert!(
+                (before..=after).contains(&r.i64("created_at")),
+                "{what}: {drive} {member:?} stamped {}, the database's second is {before}..{after}",
+                r.i64("created_at")
+            );
+            assert_eq!(
+                r.i64("not_before") - r.i64("created_at"),
+                lead,
+                "{what}: {drive} {member:?} does not lead its stamp by the lead"
+            );
+        }
+    }
+
+    /// EDGE2-1 (the old code: the cut's `not_before` was this computer's second plus the lead, and the
+    /// credentials it must cut were minted with the Workers' clock): a computer 60 s behind the control
+    /// database - a VM resumed from a snapshot, a laptop before its first sync after wake - wrote a
+    /// row that leads ITS clock, so a credential a Worker minted in the last `skew - lead` seconds
+    /// (the refresh that rotated first, the E12 interleave with the lead gone) was not cut. The cut is
+    /// dated by the database's clock, read in the call: the row, the keys' `revoked_at` and the share
+    /// credentials' rows carry its second and lead it, whatever this computer says, and the run says
+    /// that this computer's clock is not the database's.
+    #[test]
+    fn x_delta_edge2_1_a_cut_is_dated_by_the_database_when_this_computer_runs_behind() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            seed_share(&ctl).await;
+            let master = ctl.token_master().unwrap();
+            let before = ctl.db_now().await.unwrap().get();
+            // this computer's clock runs a minute behind the database's
+            let behind = UnixSecs::<OperatorClock>::new(before - 60);
+            let planned = plan_cut(&ctl, &master, "d_x", None, Some("d-x"), behind)
+                .await
+                .unwrap();
+            let after = ctl.db_now().await.unwrap().get();
+            ctl.client.commit(&planned.tx).await.unwrap();
+            // the drive's own row and the share credentials' rows of the owner's drive
+            led(
+                &ctl,
+                "a cut planned by a computer 60 s behind",
+                before,
+                after,
+            )
+            .await;
+            assert_eq!(
+                count(&ctl, "from revocations").await,
+                2,
+                "the drive's and its share's"
+            );
+            let keys = ctl
+                .client
+                .query(
+                    "select revoked_at from access_keys where revoked_at is not null",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            assert_eq!(keys.len(), 2, "its keys are cut");
+            assert!(
+                keys.iter().all(|k| k.i64("revoked_at") >= before),
+                "a key was revoked at this computer's second"
+            );
+            let note = planned.note.expect("the computer's clock is named");
+            assert!(note.contains("60 s behind"), "{note}");
+            // a computer within the lead says nothing
+            let near = UnixSecs::<OperatorClock>::new(ctl.db_now().await.unwrap().get() - 3);
+            let again = plan_cut(&ctl, &master, "d_x", None, Some("d-x"), near)
+                .await
+                .unwrap();
+            assert_eq!(again.note, None);
+        });
+    }
+
+    /// EDGE2-1: `Ctl::revoke` - what `dev drive delete`, the chaos and isolation suites write the
+    /// row with - is dated by the control database's clock too, and leads it.
+    #[test]
+    fn x_delta_edge2_1_ctl_revoke_is_dated_by_the_database() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            let before = ctl.db_now().await.unwrap().get();
+            ctl.revoke("d_x", Some("laptop")).await.unwrap();
+            let after = ctl.db_now().await.unwrap().get();
+            led(&ctl, "Ctl::revoke", before, after).await;
+            assert_eq!(count(&ctl, "from revocations").await, 1);
         });
     }
 

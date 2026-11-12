@@ -79,6 +79,23 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("pages", "clear_since", "integer"),
 ];
 
+/// A sentence when this computer's clock differs from the control database's by more than the lead of
+/// a revocation (`creds::REVOCATION_LEAD_SECS`), else none: what an operator-side writer stamps is the
+/// database's second, and the person who ran it is told that theirs is not (EDGE2-1).
+pub fn clock_note(
+    db: azlin_proto::units::UnixSecs<azlin_proto::units::DbClock>,
+    operator: azlin_proto::units::UnixSecs<azlin_proto::units::OperatorClock>,
+) -> Option<String> {
+    let skew = operator.get().saturating_sub(db.get());
+    (skew.abs() > azlin_proto::creds::REVOCATION_LEAD_SECS.to_i64()).then(|| {
+        format!(
+            "this computer's clock is {} s {} the control database's: what is written is dated by the database's clock, and this computer's should be set",
+            skew.abs(),
+            if skew < 0 { "behind" } else { "ahead of" }
+        )
+    })
+}
+
 /// How long a rotation waits after the activation before it signs every row once more (AZLINSEC17
 /// F34): longer than any token-server request, far shorter than the overlap (13 h; dev nodes 30 s).
 pub fn sign_again_secs(dev: bool) -> azlin_proto::units::Secs {
@@ -360,6 +377,23 @@ impl Ctl {
             }
         };
         Ok(rows.iter().map(row_bucket).collect())
+    }
+
+    /// The control database's clock now (`DB_NOW_SQL`), as a stamp that says whose it is. The
+    /// writers of a time that a Worker or a node judges take their second from here, in the same
+    /// call as their other reads, and never from this computer's clock (a VM resumed from a
+    /// snapshot, a laptop before its first sync after wake): `payment_events.at` is the Worker's
+    /// stamp and a revocation's `not_before` is compared with credentials the Workers mint
+    /// (MONEY3-6, EDGE2-1).
+    pub async fn db_now(
+        &self,
+    ) -> anyhow::Result<azlin_proto::units::UnixSecs<azlin_proto::units::DbClock>> {
+        let sql = format!("select {} as now", azlin_proto::control::DB_NOW_SQL);
+        let rows = self.client.query(&sql, vec![]).await?;
+        let Some(secs) = rows.first().and_then(|r| r.opt_i64("now")) else {
+            anyhow::bail!("the control database gave no clock");
+        };
+        Ok(azlin_proto::units::UnixSecs::new(secs))
     }
 
     /// Every node's heartbeat, with its age on the control database's clock
@@ -1827,8 +1861,9 @@ impl Ctl {
 
     pub async fn revoke(&self, drive: &str, member: Option<&str>) -> anyhow::Result<()> {
         let master = self.token_master()?;
-        // leading the cut, as every writer of the row does (X-DELTA-EDGE-1)
-        let at = azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now());
+        // leading the cut, as every writer of the row does (X-DELTA-EDGE-1), on the control
+        // database's clock, not this computer's (EDGE2-1)
+        let at = self.db_now().await?;
         let r = creds::revocation_at(drive, member, at);
         let insert = rowsig::revocation_insert(&master, &r);
         self.client.execute(&insert.sql, insert.args).await?;

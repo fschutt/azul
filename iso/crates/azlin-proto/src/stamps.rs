@@ -127,6 +127,13 @@ pub const STAMPS: &[Stamp] = &[
         &[],
         None,
     ),
+    // A revocation's second is the Workers': the lead it carries (`creds::REVOCATION_LEAD_SECS`) is
+    // measured against the credentials the Workers mint. The token server stamps it from its own
+    // clock. The operator-side writers (azctl's `plan_cut` and `Ctl::revoke`, `drives ban` through
+    // `ban_drive`) cannot know a Worker's clock; they take the control database's, read in their
+    // call (`Ctl::db_now`), never this computer's, which is as far from the Workers' as the
+    // computer is from the database (EDGE2-1). The revocation gate (`revocation_gate_tests`) names
+    // every writer and flags an operator-clock one.
     s(
         "revocations",
         "not_before",

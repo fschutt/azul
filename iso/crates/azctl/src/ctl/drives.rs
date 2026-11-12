@@ -12,7 +12,7 @@ use azlin_proto::creds::Perms;
 use azlin_proto::hrana::Row;
 use azlin_proto::s3req::{parse_list_v2, xml_all, S3Client};
 use azlin_proto::share::{self, ShareLink};
-use azlin_proto::units::{OperatorClock, UnixSecs};
+use azlin_proto::units::{DbClock, UnixSecs};
 use azlin_token::ban as tban;
 use serde::Serialize;
 use serde_json::json;
@@ -306,10 +306,11 @@ pub fn share_blocks(
     }
 }
 
-/// The end of a grace of `hours` that the operator confirmed at `confirmed_at` (this computer's
-/// clock): the customer has the hours the app promised from the moment the ban is written, not from
-/// when the plan was shown (REVIEW28 C6-9).
-pub fn grace_end(confirmed_at: UnixSecs<OperatorClock>, hours: i64) -> i64 {
+/// The end of a grace of `hours` that the operator confirmed at `confirmed_at` (the control
+/// database's clock, EDGE2-1: the nodes and the Workers judge the end by theirs, and a computer a day
+/// behind ended the customer's hours a day early): the customer has the hours the app promised from
+/// the moment the ban is written, not from when the plan was shown (REVIEW28 C6-9).
+pub fn grace_end(confirmed_at: UnixSecs<DbClock>, hours: i64) -> i64 {
     confirmed_at
         .get()
         .saturating_add(hours.saturating_mul(3600))
@@ -343,8 +344,10 @@ fn when(t: i64) -> String {
 /// that follow the ban's own transaction - is run, not assumed from the helpers (REVIEW28-delta
 /// MONEY-APPS-20).
 pub(crate) struct Outside<'a> {
-    /// The seconds now, read once for the plan and once after the confirmation.
-    pub now: &'a (dyn Fn() -> i64 + Send + Sync),
+    /// The seconds now on the control database's clock, read once for the plan and once after the
+    /// confirmation; none: `ban` asks the database (EDGE2-1: the ban's rows are dated by it, never by
+    /// this computer's clock, which is only compared with it).
+    pub now: Option<&'a (dyn Fn() -> i64 + Send + Sync)>,
     /// The keys listed under the shares folder and whether that is all of them; none: `ban`
     /// lists them at the node.
     pub listed: Option<anyhow::Result<(Vec<String>, bool)>>,
@@ -365,7 +368,7 @@ pub async fn ban(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let outside = Outside {
-        now: &now,
+        now: None,
         listed: None,
     };
     ban_with(
@@ -407,8 +410,21 @@ pub(crate) async fn ban_with(
         );
         return Err(out::err(out::REFUSED, why));
     }
+    // the control database's second, for the plan and again after the confirmation (a test gives
+    // its own): the ban is dated by it, and this computer's clock is only compared with it
+    let seconds = || async {
+        match clock {
+            Some(f) => anyhow::Ok(UnixSecs::<DbClock>::new(f())),
+            None => ctl.db_now().await,
+        }
+    };
+    let planned_at = seconds().await?;
+    let skew = match clock {
+        Some(_) => None,
+        None => super::control::clock_note(planned_at, UnixSecs::new(now())),
+    };
     // the end the plan shows; the one written counts from the confirmation
-    let until = grace_end(UnixSecs::new(clock()), hours);
+    let until = grace_end(planned_at, hours);
     // the share manifests, listed before the ban cuts every credential (this one too)
     let listed = match given {
         Some(listed) => listed,
@@ -444,7 +460,8 @@ pub(crate) async fn ban_with(
         manifests.len()
     ));
     a.steps.push(format!(
-        "presigned links stop at once: every credential of the drive issued before now is cut off (a signed revocations row); {keys} long-lived key(s) revoked"
+        "presigned links stop at once: every credential of the drive issued up to {} s past now (the database's clock) is cut off (a signed revocations row); {keys} long-lived key(s) revoked",
+        azlin_proto::creds::REVOCATION_LEAD_SECS.to_i64()
     ));
     a.steps.push(format!(
         "writes are refused: the drive's credentials are read-only, an hour at most, until {}; new members, keys and restores answer 403 drive_banned",
@@ -467,6 +484,7 @@ pub(crate) async fn ban_with(
             "the listing stopped at {MANIFESTS_MAX} share manifests: the others are not blocked"
         ));
     }
+    a.warnings.extend(skew);
     a.details = json!({
         "drive": drive,
         "bucket": f.bucket,
@@ -492,8 +510,8 @@ pub(crate) async fn ban_with(
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     let master = ctl.token_master()?;
     let by = operator();
-    let t = clock();
-    let until = grace_end(UnixSecs::new(t), hours);
+    let t = seconds().await?;
+    let until = grace_end(t, hours);
     // the share manifests' link blocks go in the ban's own transaction (ARCH27 K3-2): no ban
     // without them, and none of them without the ban
     let blocked = format!("{}{reason}", tban::LINK_BLOCK_PREFIX);
@@ -507,7 +525,7 @@ pub(crate) async fn ban_with(
                 object_key: Some(m.clone()),
                 reason: blocked.clone(),
                 report_id: None,
-                created_at: t,
+                created_at: t.get(),
                 lifted_at: None,
             };
             azlin_proto::rowsig::link_block_insert(&master, &l)

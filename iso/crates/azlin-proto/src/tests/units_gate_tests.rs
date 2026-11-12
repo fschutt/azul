@@ -150,9 +150,9 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-tax/src/day.rs", 2),
     ("azlin-tax/src/deadlines.rs", 1),
     ("azlin-token/src/archive.rs", 11),
-    ("azlin-token/src/ban.rs", 6),
+    ("azlin-token/src/ban.rs", 5), // EDGE2-1: `ban_drive(now)` takes the clock it was read on
     ("azlin-token/src/blind.rs", 4),
-    ("azlin-token/src/drives.rs", 33), // X-TESTFIX-REST-5: +1 `signup_response_tx(now)`
+    ("azlin-token/src/drives.rs", 32), // X-TESTFIX-REST-5: +1 `signup_response_tx(now)`; EDGE2-1: -1 `revocation(at)` takes a typed clock
     ("azlin-token/src/idempotent.rs", 3), // X-TESTFIX-REST-5: +1 `commit_why(now)`
     ("azlin-token/src/lib.rs", 12),    // X-TESTFIX-REST-5: +1 `schema_problems(now)`
     ("azlin-token/src/payments.rs", 15),
@@ -162,7 +162,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/providers/routes.rs", 8),
     ("azlin-token/src/recovery.rs", 12),
     ("azlin-token/src/renew.rs", 4),
-    ("azlin-token/src/shares.rs", 6),
+    ("azlin-token/src/shares.rs", 5), // EDGE2-1: `received_share_revocations(now)` takes the clock it was read on
     ("azlin-token/src/tax.rs", 6),
     ("azlin-token/src/tiers.rs", 9), // X-TESTFIX-REST-5: +1 `fills(now)`
     ("azlin-token/src/upkeep.rs", 8),
@@ -182,7 +182,12 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 ///
 /// 911 to 910 on 2026-11-12 (X-TESTFIX-REST-5): azctl's `grace_end(confirmed_at)` takes a
 /// `UnixSecs<OperatorClock>`.
-const LEFT: usize = 910;
+///
+/// 910 to 907 on 2026-11-12 (B30-FIXBACK-MONEY4, EDGE2-1): the revocation writers of the token server
+/// and azctl's name the clock they stamp from - `drives::revocation`, `ban_drive` and
+/// `received_share_revocations` take a `UnixSecs<C>` instead of a raw `now`, so the operator's path
+/// no longer types its second as the Worker's.
+const LEFT: usize = 907;
 
 /// Signatures a converted file keeps raw, each with its reason. Empty: the gate's bypass count
 /// is 0 (ARCH27 RF8 acceptance).

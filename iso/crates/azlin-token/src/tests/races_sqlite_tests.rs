@@ -467,7 +467,7 @@ fn k3_2_a_ban_whose_bucket_write_fails_leaves_nothing_and_is_whole_when_run_agai
             "abuse",
             until,
             "ctl",
-            at,
+            azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(at),
             &[],
         ))
     };
@@ -909,7 +909,7 @@ fn every_cut_of_a_grantee_cuts_the_share_credentials_it_holds() {
         "abuse",
         T + 7 * DAY,
         "ctl",
-        T,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T),
         &[],
     ))
     .expect("banned");
@@ -1410,7 +1410,7 @@ fn x_delta_edge_1_every_writer_of_a_revocation_leads_its_request() {
         "abuse",
         T + 7 * DAY,
         "ctl",
-        T,
+        azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(T),
         &[],
     ))
     .expect("banned");

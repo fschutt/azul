@@ -227,18 +227,21 @@ fn sealed_key_insert(
 }
 
 /// A `revocations` row for `drive` (and `member`), signed (AZLINSEC17 fix 5), of a request that
-/// began at `now`. Its `not_before` leads the request by [`creds::REVOCATION_LEAD_SECS`]
-/// (X-DELTA-EDGE-1): a refresh that began after this request did and rotated its family before this
-/// request's transaction committed minted credentials issued at its own, later second, and a row
-/// stamped with this request's start second covered none of them. What a request hands out itself
-/// after such a row is issued at [`after_revocation`].
-pub(crate) fn revocation(
+/// began at `at`, on the clock of whoever writes it: the Worker's for the token server's own
+/// requests, the control database's for `azctl drives ban` (through [`crate::ban::ban_drive`]).
+/// The clock is a type parameter because an operator's second typed as the Worker's was the one
+/// thing here that said a clock it was not (EDGE2-1). Its `not_before` leads the request by
+/// [`creds::REVOCATION_LEAD_SECS`] (X-DELTA-EDGE-1): a refresh that began after this request did
+/// and rotated its family before this request's transaction committed minted credentials issued
+/// at its own, later second, and a row stamped with this request's start second covered none of
+/// them. What a request hands out itself after such a row is issued at [`after_revocation`].
+pub(crate) fn revocation<C: azlin_proto::units::Clock>(
     master: &MasterKey,
     drive: &str,
     member: Option<String>,
-    now: i64,
+    at: UnixSecs<C>,
 ) -> Stmt {
-    let r = creds::revocation_at(drive, member.as_deref(), UnixSecs::<WorkerClock>::new(now));
+    let r = creds::revocation_at(drive, member.as_deref(), at);
     rowsig::revocation_insert(master, &r)
 }
 
@@ -584,7 +587,12 @@ async fn authenticate_as<H: HttpPost>(
             )
             .await?;
             with.extend([
-                revocation(&master, drive, Some(member.clone()), now),
+                revocation(
+                    &master,
+                    drive,
+                    Some(member.clone()),
+                    UnixSecs::<WorkerClock>::new(now),
+                ),
                 azlin_proto::stmts::lockdown_log(drive, now, "token_reuse", &member, Some(family)),
             ]);
             match svc.db.commit(&with).await {
@@ -1975,7 +1983,7 @@ pub async fn remove_member<H: HttpPost>(
             args![now, id, target],
         ),
         rowsig::family_revoke("drive = ? and member = ?", which, now, "removed"),
-        revocation(&master, id, Some(target.to_string()), now),
+        revocation(&master, id, Some(target.to_string()), UnixSecs::<WorkerClock>::new(now)),
         azlin_proto::stmts::lockdown_log(id, now, "remove_member", &member, Some(target)),
     ];
     let body = json!({ "removed": target, "removed_at": azlin_proto::time::rfc3339(now) });
@@ -2445,9 +2453,14 @@ async fn device_lockdown<H: HttpPost>(
     let filter = "drive = ? and family != ? and member != 'recovery-pending'";
     // the shares the drive received: their credentials, minted under their owners' drives, end
     // with its devices' (TESTREVIEW27 shares.rs:409)
-    let shares = crate::shares::received_share_revocations(&svc.db, &master, id, now)
-        .await
-        .map_err(db_err)?;
+    let shares = crate::shares::received_share_revocations(
+        &svc.db,
+        &master,
+        id,
+        UnixSecs::<WorkerClock>::new(now),
+    )
+    .await
+    .map_err(db_err)?;
     let mut revoke = vec![
         azlin_proto::stmts::lockdown_log(id, now, "lockdown", &member, Some(&*planned.family)),
         rowsig::family_revoke(filter, others, now, "lockdown"),
@@ -2455,7 +2468,7 @@ async fn device_lockdown<H: HttpPost>(
             "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
             args![now, drive.bucket.clone()],
         ),
-        revocation(&master, id, None, now),
+        revocation(&master, id, None, UnixSecs::<WorkerClock>::new(now)),
         Stmt::new(
             "update drives set lockdown_at = ?, lockdown_by = ? where id = ?",
             args![now, member.clone(), id],
@@ -2972,14 +2985,19 @@ async fn finish_lockdown<H: HttpPost>(
                 "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
                 args![now, bucket],
             ),
-            revocation(&master, id, None, now),
+            revocation(&master, id, None, UnixSecs::<WorkerClock>::new(now)),
             azlin_proto::stmts::lockdown_log(id, now, "lockdown_completed", "recovery", None),
         ]);
         // the shares the drive received: their credentials end with its devices'
         with.extend(
-            crate::shares::received_share_revocations(&svc.db, &master, id, now)
-                .await
-                .map_err(db_err)?,
+            crate::shares::received_share_revocations(
+                &svc.db,
+                &master,
+                id,
+                UnixSecs::<WorkerClock>::new(now),
+            )
+            .await
+            .map_err(db_err)?,
         );
         // the long-lived keys in the same transaction (signed, AZLINSEC17 fix 5: the keys'
         // revocations nodes act on); one made after this read refuses it and it is planned again
