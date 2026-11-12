@@ -497,3 +497,161 @@ fn review28_b5_3_the_wait_backs_off() {
     assert_eq!(secs, [10, 20, 40, 80, 160, 300, 300, 300]);
     assert_eq!(snapshot_full_wait(u32::MAX).as_secs(), 300);
 }
+
+/// X-DELTA-EDGE-6 (E4): openraft answers the leader's last chunk of a snapshot only when the state
+/// machine has installed it ("the response can only be sent when the snapshot is installed",
+/// openraft 0.9.25 `handle_install_full_snapshot`), under the leader's `install_snapshot_timeout`:
+/// whatever the install does before it returns counts against that timeout and grows with meta.db.
+/// The copy of the installed snapshot to the mirror device is the pass on the slowest device (a data
+/// disk) and nothing of the node waits for it, so the install is answered while the copy still waits
+/// at its gate, the mirror gets the snapshot after, and the installed database is in use meanwhile.
+/// RED on the code before: the install did not return until the copy was done, here until the gate
+/// opened.
+#[tokio::test]
+async fn x_delta_edge_6_the_install_is_answered_before_the_snapshot_reaches_the_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut leader =
+        StateMachine::open(&dir.path().join("l/l.db"), &dir.path().join("ls")).unwrap();
+    leader
+        .apply(vec![entry(1, "k1"), entry(2, "k2")])
+        .await
+        .unwrap();
+    let snap = leader.build_snapshot().await.unwrap();
+    let mirror = dir.path().join("mirror");
+    let mut follower = StateMachine::open(&dir.path().join("f/f.db"), &dir.path().join("fs"))
+        .unwrap()
+        .with_snapshot_mirror(&mirror);
+    follower.apply(vec![entry(1, "old")]).await.unwrap();
+    let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
+    let mut from = snap.snapshot;
+    tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+    tokio::io::AsyncWriteExt::shutdown(&mut incoming)
+        .await
+        .unwrap();
+    let (release, hold) = std::sync::mpsc::channel::<()>();
+    *crate::s3d::meta::sm::MIRROR_GATE.lock().unwrap() = Some((mirror.clone(), hold));
+    let mut installing = follower.clone();
+    let meta = snap.meta.clone();
+    let install = tokio::spawn(async move { installing.install_snapshot(&meta, incoming).await });
+    // answered while the copy to the mirror has not run
+    let answered = tokio::time::timeout(Duration::from_secs(20), install)
+        .await
+        .expect(
+            "EDGE-6: the install waited for the copy to the mirror device, and the leader's chunk \
+             RPC with it",
+        );
+    answered.unwrap().unwrap();
+    // the copy is at its gate (taken once it waits), and the mirror holds nothing yet
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while crate::s3d::meta::sm::MIRROR_GATE.lock().unwrap().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the copy to the mirror never started after the answer"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        read_info(&mirror.join(CURRENT)).is_none(),
+        "the mirror holds no snapshot while its copy waits"
+    );
+    // the installed database is in use meanwhile
+    let read = follower
+        .read(|db| db.object("b", "k1", false).map_err(|e| e.to_string()))
+        .await;
+    assert!(matches!(read, Ok(Some(_))), "{read:?}");
+    drop(release);
+    // the copy runs after the gate: the mirror names the snapshot and holds it whole
+    let file = snapshot_file(&snap.meta);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let named = read_info(&mirror.join(CURRENT)).is_some_and(|i| i.file == file);
+        if named && mirror.join(&file).exists() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the mirror never got the installed snapshot"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        file_blake3(&mirror.join(&file)).unwrap(),
+        file_blake3(&follower.snap_dir.join(&file)).unwrap(),
+        "the mirror's copy is the kept snapshot"
+    );
+}
+
+/// X-DELTA-EDGE-6 (E4): a large database through the production entry, the install a follower
+/// makes at the last chunk of a snapshot: a meta.db padded with 96 MiB of blobs is received into
+/// `incoming.db` and installed. It is whole (every row), the kept snapshot is its copy and names
+/// its BLAKE3, the mirror gets it after the answer, and the time the answer took is printed (this
+/// is a measurement, not an oracle: the passes before the answer - sync, quick check, copy, hash -
+/// each read or write the file once, so the time is a multiple of the device's pass over it).
+#[tokio::test]
+async fn x_delta_edge_6_a_large_snapshot_is_installed_whole_and_its_time_is_measured() {
+    const MIB: usize = 96;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src.db");
+    {
+        let db = MetaDb::open(&src).unwrap();
+        db.conn
+            .execute_batch("create table pad(x blob not null)")
+            .unwrap();
+        for _ in 0..MIB {
+            db.conn
+                .execute("insert into pad values (randomblob(1048576))", [])
+                .unwrap();
+        }
+        db.conn
+            .execute_batch("pragma wal_checkpoint(truncate)")
+            .unwrap();
+    }
+    let size = std::fs::metadata(&src).unwrap().len();
+    assert!(size > (MIB as u64) << 20, "setup: the database is {size} B");
+    let meta = SnapshotMeta {
+        last_log_id: Some(LogId::new(openraft::CommittedLeaderId::new(1, 1), 7)),
+        last_membership: Default::default(),
+        snapshot_id: "x-delta-edge-6".into(),
+    };
+    let mirror = dir.path().join("mirror");
+    let mut follower = StateMachine::open(&dir.path().join("f/f.db"), &dir.path().join("fs"))
+        .unwrap()
+        .with_snapshot_mirror(&mirror);
+    let mut incoming = follower.begin_receiving_snapshot().await.unwrap();
+    let mut from = tokio::fs::File::open(&src).await.unwrap();
+    tokio::io::copy(&mut from, &mut incoming).await.unwrap();
+    tokio::io::AsyncWriteExt::shutdown(&mut incoming)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    follower.install_snapshot(&meta, incoming).await.unwrap();
+    let took = started.elapsed();
+    eprintln!(
+        "EDGE-6: a {} MiB snapshot was installed in {took:?} ({:.0} MiB/s)",
+        size >> 20,
+        (size >> 20) as f64 / took.as_secs_f64()
+    );
+    let rows: Result<i64, String> = follower
+        .read(|db| {
+            db.conn
+                .query_row("select count(*) from pad", [], |r| r.get(0))
+                .map_err(|e| e.to_string())
+        })
+        .await;
+    assert_eq!(rows, Ok(MIB as i64), "every row is there");
+    let kept = read_info(&follower.snap_dir.join(CURRENT)).expect("the install named its snapshot");
+    assert_eq!(kept.file, snapshot_file(&meta));
+    assert_eq!(
+        kept.blake3,
+        Some(file_blake3(&src).unwrap()),
+        "the kept snapshot is a whole copy of what was received"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !read_info(&mirror.join(CURRENT)).is_some_and(|i| i.file == kept.file) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the mirror never got the installed snapshot"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

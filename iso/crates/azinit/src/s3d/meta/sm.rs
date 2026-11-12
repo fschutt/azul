@@ -57,6 +57,9 @@ pub struct StateMachine {
     epoch: u64,
     /// The connections every read goes through ([`StateMachine::read`]), never the apply's.
     readers: Arc<Readers>,
+    /// One copy of a snapshot to the mirror device at a time ([`mirror_snapshot`]), whichever
+    /// clone makes it.
+    mirror_lock: Arc<Mutex<()>>,
 }
 
 /// How long one read of meta.db may run before SQLite stops it ([`StateMachine::read`]). The
@@ -255,6 +258,9 @@ struct SnapInfo {
     blake3: Option<String>,
 }
 
+/// What an installed snapshot leaves for the copy to the mirror: the file it was kept in and its info.
+type Kept = (PathBuf, SnapInfo);
+
 /// The newest snapshot's info in `snap_dir`.
 const CURRENT: &str = "current.json";
 /// The one before it, kept as a second copy.
@@ -382,10 +388,15 @@ fn rotate_snapshots(snap_dir: &Path, info: &SnapInfo) -> std::io::Result<()> {
 
 /// Copies a new snapshot to the mirror device and records it there as current. A failure is an
 /// event, not an error: the snapshot on the SSD stands, the mirror catches up with the next one.
-fn mirror_snapshot(mirror: Option<&Path>, file: &Path, info: &SnapInfo) {
+/// One copy at a time (`one`): each rotates the mirror's pointers and deletes the snapshot files
+/// they do not name, so two together could delete the file the other is about to name. An
+/// installed snapshot is copied after the answer of its chunk ([`StateMachine::install_snapshot`]),
+/// where a snapshot being built can meet it.
+fn mirror_snapshot(mirror: Option<&Path>, file: &Path, info: &SnapInfo, one: &Mutex<()>) {
     let Some(m) = mirror else {
         return;
     };
+    let _one = one.lock().unwrap_or_else(|p| p.into_inner());
     #[cfg(test)]
     wait_at_mirror_gate(m);
     let res = (|| -> std::io::Result<()> {
@@ -459,6 +470,7 @@ impl StateMachine {
             fence: Arc::new(AtomicU64::new(0)),
             epoch: 0,
             readers: Arc::new(Readers::new()),
+            mirror_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -633,7 +645,7 @@ impl StateMachine {
         // snapshot 50 000 entries later
         if read_info(&mirror.join(CURRENT)).is_none() {
             if let Some((info, v)) = verify_info(&self.snap_dir, CURRENT) {
-                mirror_snapshot(Some(mirror), &v.path, &info);
+                mirror_snapshot(Some(mirror), &v.path, &info, &self.mirror_lock);
                 if read_info(&mirror.join(CURRENT)).is_some() {
                     let what = format!(
                         "snapshot {} copied to the new mirror {}",
@@ -993,7 +1005,7 @@ fn build_snapshot_file_in(me: &StateMachine) -> std::io::Result<SnapInfo> {
         blake3: Some(file_blake3(&target)?),
     };
     rotate_snapshots(&me.snap_dir, &info)?;
-    mirror_snapshot(me.snap_mirror.as_deref(), &target, &info);
+    mirror_snapshot(me.snap_mirror.as_deref(), &target, &info, &me.mirror_lock);
     Ok(info)
 }
 
@@ -1143,7 +1155,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         }
         let me = self.clone();
         let meta = meta.clone();
-        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let installed = tokio::task::spawn_blocking(move || -> std::io::Result<Kept> {
             let incoming = me.snap_dir.join("incoming.db");
             // the received bytes on disk before the rename below, or a power cut can leave an
             // empty meta.db under the new name
@@ -1224,9 +1236,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 cache.clear();
             }
             // meta.db is in place and open: reads and applies go on while the snapshot's files
-            // are rotated and copied to the mirror device (a copy of a large meta.db takes tens
-            // of seconds, with every read of the block parked on a slot and the apply behind the
-            // lock: REVIEW28 B5-2). Both only touch the snapshot directories and are repeatable.
+            // are rotated (a copy of a large meta.db takes tens of seconds, with every read of
+            // the block parked on a slot and the apply behind the lock: REVIEW28 B5-2). That only
+            // touches the snapshot directory and is repeatable.
             drop(guard);
             drop(readers);
             let info = SnapInfo {
@@ -1235,7 +1247,6 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 blake3: Some(kept_hash),
             };
             rotate_snapshots(&me.snap_dir, &info)?;
-            mirror_snapshot(me.snap_mirror.as_deref(), &kept, &info);
             log::info!(
                 "installed snapshot {} ({})",
                 meta.snapshot_id,
@@ -1244,11 +1255,24 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                     .map(|l| l.to_string())
                     .unwrap_or_default()
             );
-            Ok(())
+            Ok((kept, info))
         })
         .await
         .map_err(|e| StorageIOError::write_snapshot(None, &io_err(e)))?
         .map_err(|e| StorageIOError::write_snapshot(None, &e))?;
+        // openraft answers the leader's last chunk only once this returns, under the leader's
+        // `install_snapshot_timeout`, so what runs before it grows with meta.db (a sync, a quick
+        // check, a copy and a hash of the file, each a pass over it). The copy to the mirror device
+        // is the pass on the slowest device (a data disk) and nothing of this node waits for it:
+        // it is started here and not waited for. The next snapshot or the hourly look at the
+        // snapshots (`heal_snapshots`) makes up for one that never finishes (X-DELTA-EDGE-6).
+        if let Some(mirror) = self.snap_mirror.clone() {
+            let (kept, info) = installed;
+            let one = self.mirror_lock.clone();
+            drop(tokio::task::spawn_blocking(move || {
+                mirror_snapshot(Some(&mirror), &kept, &info, &one)
+            }));
+        }
         Ok(())
     }
 
