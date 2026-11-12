@@ -2055,14 +2055,14 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // store
     status::start_step("opening the object store");
-    let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
-    // the one check of a directory that appears after this start - the owner mark, and under init
-    // the mount - for the late-mount look, the operator's rescan and a returning disk alike
-    // (X-DELTA-NODE3-4)
-    store.admit(store::Admission {
-        node_id: cfg.node_id,
-        mounts: (!platform.is_process()).then(|| std::path::PathBuf::from("/proc/self/mounts")),
-    });
+    // the one check of a directory that appears after this start - the owner mark, and under init the
+    // mount - for the late-mount look, the operator's rescan and a returning disk alike is the store's
+    // own from its making: it cannot be made without one (X-DELTA-NODE3-4, X-DELTA-INTEGRITY3-13)
+    let store = Arc::new(Store::open(
+        &dirs,
+        a.max_volume_bytes,
+        store::Admission::for_node(cfg.node_id, platform.is_process()),
+    )?);
     // the memory budget: from MemTotal and the data disks, with node.toml's [memory] overrides
     let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory);
     log::info!(target: "azlin::memory", "{}", budget.log_line());
@@ -4150,6 +4150,38 @@ mod tests {
             std::fs::read(&audit).unwrap(),
             b"{torn",
             "the mark was rewritten"
+        );
+    }
+
+    /// X-DELTA-INTEGRITY3-13 (the start's half): a start on data directories that are all marked for another
+    /// node opens nothing - the owner check is the first thing the start does with its disks and the
+    /// store is made after it, with the admission every directory that appears later is judged by
+    /// (`Store::open` takes it: the call cannot be left out). The directory keeps its mark and holds
+    /// nothing else; the refusal is the environment's (init asks again), naming whose disk it is.
+    #[tokio::test]
+    async fn x_delta_integrity3_13_a_start_on_a_disk_marked_for_another_node_opens_nothing() {
+        use crate::contract::exit::{code_of, EX_TEMPFAIL};
+        let dir = tempfile::tempdir().unwrap();
+        let foreign = dir.path().join("azlin-data0");
+        std::fs::create_dir_all(&foreign).unwrap();
+        owner::mark(&foreign, 9).unwrap();
+        let args = Args {
+            node_toml: PathBuf::new(),
+            data_dirs: vec![foreign.clone()],
+            fast_raft: true,
+            max_volume_bytes: 1 << 20,
+        };
+        // start_cfg is node 3's
+        let err = match start(start_cfg(), args).await {
+            Ok(_) => panic!("a node started on another node's disk"),
+            Err(e) => e,
+        };
+        assert_eq!(code_of(&err), EX_TEMPFAIL, "{err:#}");
+        assert!(format!("{err:#}").contains("belongs to node 9"), "{err:#}");
+        assert_eq!(
+            std::fs::read_dir(&foreign).unwrap().count(),
+            1,
+            "another node's disk was opened: it holds more than its mark"
         );
     }
 

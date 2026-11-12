@@ -154,14 +154,17 @@ fn late_disks() -> (tempfile::TempDir, crate::s3d::store::Store) {
     for n in 0..3 {
         std::fs::create_dir_all(root.path().join(format!("azlin-data{n}"))).unwrap();
     }
-    let store =
-        crate::s3d::store::Store::open(&[root.path().join("azlin-data0")], 1 << 20).unwrap();
-    // what the node sets at its start: the store checks what it opens - this node's, an XFS mount in
-    // the table the tests write (X-DELTA-NODE3-4)
-    assert!(store.admit(crate::s3d::store::Admission {
-        node_id: NODE,
-        mounts: Some(root.path().join(TABLE)),
-    }));
+    // what the node gives its store at its start: the store checks what it opens - this node's, an XFS
+    // mount in the table the tests write (X-DELTA-NODE3-4)
+    let store = crate::s3d::store::Store::open(
+        &[root.path().join("azlin-data0")],
+        1 << 20,
+        crate::s3d::store::Admission {
+            node_id: NODE,
+            mounts: Some(root.path().join(TABLE)),
+        },
+    )
+    .unwrap();
     (root, store)
 }
 

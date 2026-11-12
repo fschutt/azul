@@ -159,6 +159,18 @@ pub struct Admission {
     pub mounts: Option<PathBuf>,
 }
 
+impl Admission {
+    /// The admission of node `node_id`: the owner check, and - under init, not in `process_mode` - the
+    /// mount check against the kernel's table of mounts. The one place a node's shape of it is decided
+    /// ([`Store::open`] takes the value, so a store without a check cannot be made).
+    pub fn for_node(node_id: u64, process_mode: bool) -> Admission {
+        Admission {
+            node_id,
+            mounts: (!process_mode).then(|| PathBuf::from("/proc/self/mounts")),
+        }
+    }
+}
+
 /// Whether the kernel's table of mounts (`/proc/self/mounts`, `mounts`) lists `dir` as an XFS mount.
 pub fn mounted_xfs(mounts: &str, dir: &Path) -> bool {
     let target = dir.to_string_lossy();
@@ -182,9 +194,10 @@ pub struct Store {
     max_volume_bytes: u64,
     /// The round-robin position of [`Store::pick_disk`].
     next_disk: AtomicUsize,
-    /// What a directory that appeared after start must show to be opened ([`Admission`]); set once
-    /// by the node at its start ([`Store::admit`]), none in the tests of the store alone.
-    admission: std::sync::OnceLock<Admission>,
+    /// What a directory that appeared after start must show to be opened ([`Admission`]): given when the
+    /// store is made ([`Store::open`]), so no store opens a late directory unchecked - a store without
+    /// one was the "an empty anchor means no check" shape (X-DELTA-INTEGRITY3-13).
+    admission: Admission,
     /// Piece bytes written since start ([`Store::io_bytes`], `/admin/status` `store_io`).
     pub bytes_written: AtomicU64,
     /// Piece bytes read and verified since start ([`Store::io_bytes`]).
@@ -247,7 +260,13 @@ pub fn sibling_data_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
 
 impl Store {
     /// Opens every data directory as a disk; its label is the directory's file name (`azlin-data0`).
-    pub fn open(dirs: &[PathBuf], max_volume_bytes: u64) -> io::Result<Store> {
+    /// `admission` is what a directory that appears later must show ([`Store::add_disk`]): there is no
+    /// store without one.
+    pub fn open(
+        dirs: &[PathBuf],
+        max_volume_bytes: u64,
+        admission: Admission,
+    ) -> io::Result<Store> {
         let faults = Arc::new(Faults::default());
         let disks = dirs
             .iter()
@@ -262,7 +281,7 @@ impl Store {
             faults,
             max_volume_bytes,
             next_disk: AtomicUsize::new(0),
-            admission: std::sync::OnceLock::new(),
+            admission,
             bytes_written: AtomicU64::new(0),
             bytes_read: AtomicU64::new(0),
         })
@@ -273,16 +292,11 @@ impl Store {
         self.disks.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Sets what [`Store::add_disk`] checks ([`Admission`]); once: false when it was set already.
-    pub fn admit(&self, admission: Admission) -> bool {
-        self.admission.set(admission).is_ok()
-    }
-
     /// The kernel's table of mounts as the admission names it: none when no mount is required (no
     /// admission, or process mode); an error when the table does not read - which is no table of
     /// nothing mounted and none of everything.
     pub fn mount_table(&self) -> Option<io::Result<String>> {
-        let path = self.admission.get()?.mounts.as_ref()?;
+        let path = self.admission.mounts.as_ref()?;
         Some(std::fs::read_to_string(path))
     }
 
@@ -293,9 +307,7 @@ impl Store {
     /// (kind `NotConnected`: not a mount, `PermissionDenied`: not this node's; the `data_dir` event of
     /// the owner check is raised on its own).
     fn admitted(&self, dir: &Path) -> io::Result<()> {
-        let Some(admission) = self.admission.get() else {
-            return Ok(());
-        };
+        let admission = &self.admission;
         if let Some(path) = &admission.mounts {
             let table = std::fs::read_to_string(path).map_err(|e| {
                 io::Error::new(
@@ -804,7 +816,8 @@ mod tests {
         ] {
             std::fs::create_dir_all(at(l)).unwrap();
         }
-        let store = Store::open(&[at("azlin-data0")], 1 << 20).unwrap();
+        let store =
+            Store::open(&[at("azlin-data0")], 1 << 20, Admission::for_node(1, true)).unwrap();
         assert_eq!(store.rescan(), vec!["azlin-data5".to_string()]);
         assert!(store.rescan().is_empty(), "a second rescan opened it again");
         let labels: Vec<String> = store.disks().iter().map(|d| d.label.clone()).collect();
@@ -853,15 +866,15 @@ mod tests {
             mounted(&["azlin-data0", "azlin-data3", "azlin-data5", "azlin-data6"]),
         )
         .unwrap();
-        let store = Store::open(&[at("azlin-data0")], 1 << 20).unwrap();
-        assert!(store.admit(Admission {
-            node_id: 1,
-            mounts: Some(table.clone()),
-        }));
-        assert!(!store.admit(Admission {
-            node_id: 2,
-            mounts: None
-        }));
+        let store = Store::open(
+            &[at("azlin-data0")],
+            1 << 20,
+            Admission {
+                node_id: 1,
+                mounts: Some(table.clone()),
+            },
+        )
+        .unwrap();
         assert_eq!(store.rescan(), vec!["azlin-data5".to_string()]);
         assert_eq!(labels(&store), ["azlin-data0", "azlin-data5"]);
         assert_eq!(
@@ -919,14 +932,74 @@ mod tests {
             std::fs::create_dir_all(pat(l)).unwrap();
         }
         mark(&pat("azlin-data1"), 7).unwrap();
-        let store = Store::open(&[pat("azlin-data0")], 1 << 20).unwrap();
-        assert!(store.admit(Admission {
-            node_id: 1,
-            mounts: None
-        }));
+        let store =
+            Store::open(&[pat("azlin-data0")], 1 << 20, Admission::for_node(1, true)).unwrap();
         assert_eq!(store.rescan(), vec!["azlin-data2".to_string()]);
         assert_eq!(labels(&store), ["azlin-data0", "azlin-data2"]);
         assert_eq!(owner_of(&pat("azlin-data1"), 1), Owner::Other(7));
+    }
+
+    /// X-DELTA-INTEGRITY3-13: the owner check of a directory that appears after the start was wired by one
+    /// call (`store.admit(..)` in `start`) whose result was dropped, and a store without an admission
+    /// accepted everything - the shape "an empty anchor means no check". Now `Store::open` takes the
+    /// admission, so no store exists without one (the signature is the guard: leaving the call out of
+    /// `start` no longer compiles), and the one check every late directory passes - hot-added, mounted
+    /// late, plugged back, the operator's rescan - is the store's from its making: a disk marked for
+    /// another node is refused by `add_disk`, in process mode (the owner check) and under init (the
+    /// mount check first: a table of mounts that does not read, or does not list the directory as XFS,
+    /// refuses it too). `Admission::for_node` is the one place a node's shape of it is decided.
+    #[test]
+    fn x_delta_integrity3_13_a_store_checks_every_late_directory_from_its_making() {
+        use crate::s3d::owner::{mark, owner_of, Owner};
+        assert_eq!(Admission::for_node(7, true).mounts, None, "process mode");
+        assert_eq!(
+            Admission::for_node(7, false).mounts.as_deref(),
+            Some(Path::new("/proc/self/mounts")),
+            "under init"
+        );
+        assert_eq!(Admission::for_node(7, true).node_id, 7);
+        let root = tempfile::tempdir().unwrap();
+        let at = |l: &str| root.path().join(l);
+        for l in ["azlin-data0", "azlin-data1", "azlin-data2"] {
+            std::fs::create_dir_all(at(l)).unwrap();
+        }
+        mark(&at("azlin-data1"), 7).unwrap();
+        for process_mode in [true, false] {
+            let store = Store::open(
+                &[at("azlin-data0")],
+                1 << 20,
+                Admission::for_node(1, process_mode),
+            )
+            .unwrap();
+            let refused = store
+                .add_disk(&at("azlin-data1"))
+                .expect_err("another node's disk was opened by a store made for node 1");
+            assert!(
+                matches!(
+                    refused.kind(),
+                    io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::NotFound
+                ),
+                "process {process_mode}: {refused}"
+            );
+            assert_eq!(
+                owner_of(&at("azlin-data1"), 1),
+                Owner::Other(7),
+                "process {process_mode}: its mark was left as it was"
+            );
+            assert_eq!(
+                std::fs::read_dir(at("azlin-data1")).unwrap().count(),
+                1,
+                "process {process_mode}: another node's disk was opened: it holds more than its mark"
+            );
+            assert_eq!(store.disks().len(), 1, "process {process_mode}");
+        }
+        // the owner check alone (process mode) takes a new directory, marked as this node's
+        let store =
+            Store::open(&[at("azlin-data0")], 1 << 20, Admission::for_node(1, true)).unwrap();
+        assert_eq!(store.add_disk(&at("azlin-data2")).unwrap(), "azlin-data2");
+        assert_eq!(owner_of(&at("azlin-data2"), 1), Owner::Ours);
     }
 
     /// DURABLE27 round 2 (a K4 pattern): the EVACUATING marker had no generation. An evacuation
@@ -1069,7 +1142,12 @@ mod tests {
     #[tokio::test]
     async fn a_piece_is_present_on_the_store_that_wrote_it_and_absent_on_a_fresh_one() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&[dir.path().join("azlin-data0")], 64 * 1024).unwrap();
+        let store = Store::open(
+            &[dir.path().join("azlin-data0")],
+            64 * 1024,
+            Admission::for_node(1, true),
+        )
+        .unwrap();
         let data = Bytes::from(vec![3u8; 9000]);
         let loc = store.put_piece([8; 16], data, false).await.unwrap();
         assert!(store.has_piece([8; 16], &loc).await.unwrap());
@@ -1077,7 +1155,12 @@ mod tests {
         assert!(!other, "another chunk id at that place");
         // a replacement node: the same disk labels, fresh disks
         let fresh_dir = tempfile::tempdir().unwrap();
-        let fresh = Store::open(&[fresh_dir.path().join("azlin-data0")], 64 * 1024).unwrap();
+        let fresh = Store::open(
+            &[fresh_dir.path().join("azlin-data0")],
+            64 * 1024,
+            Admission::for_node(1, true),
+        )
+        .unwrap();
         let old = fresh.has_piece([8; 16], &loc).await.unwrap();
         assert!(!old, "the old node's locator on a fresh disk");
         let mut elsewhere = loc.clone();
@@ -1091,7 +1174,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |label: &str| dir.path().join(label);
         let disks = [at("azlin-data0"), at("azlin-data1")];
-        let store = Store::open(&disks, 64 * 1024).unwrap();
+        let store = Store::open(&disks, 64 * 1024, Admission::for_node(1, true)).unwrap();
         let data = Bytes::from(vec![3u8; 1000]);
         let relaxed = std::sync::atomic::Ordering::Relaxed;
         store.faults.refuse_writes.store(true, relaxed);
@@ -1115,7 +1198,12 @@ mod tests {
     #[tokio::test]
     async fn the_store_counts_the_piece_bytes_it_writes_and_reads() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&[dir.path().join("azlin-data0")], 64 * 1024).unwrap();
+        let store = Store::open(
+            &[dir.path().join("azlin-data0")],
+            64 * 1024,
+            Admission::for_node(1, true),
+        )
+        .unwrap();
         assert_eq!(store.io_bytes(), (0, 0));
         let data = Bytes::from(vec![1u8; 700]);
         let loc = store.put_piece([1; 16], data.clone(), false).await.unwrap();
@@ -1129,7 +1217,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d0 = dir.path().join("azlin-data0");
         let d1 = dir.path().join("azlin-data1");
-        let store = Store::open(&[d0.clone(), d1.clone()], 64 * 1024).unwrap();
+        let store = Store::open(
+            &[d0.clone(), d1.clone()],
+            64 * 1024,
+            Admission::for_node(1, true),
+        )
+        .unwrap();
         let data = Bytes::from(vec![5u8; 20_000]);
         // TESTREVIEW27 (store/mod.rs:630): with 10 identical pieces a locator that pointed at
         // another piece's needle read back "equal". Each piece has bytes of its own here.

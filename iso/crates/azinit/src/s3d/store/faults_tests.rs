@@ -11,7 +11,7 @@ use bytes::Bytes;
 
 use super::*;
 use crate::s3d::store::volume::{self, Volume};
-use crate::s3d::store::{Store, StoreError};
+use crate::s3d::store::{Admission, Store, StoreError};
 
 fn file_in(dir: &Path, name: &str) -> (PathBuf, File) {
     let path = dir.join(name);
@@ -634,7 +634,12 @@ fn a_misdirected_write_in_the_middle_of_a_volume_costs_only_the_needles_it_hit()
 #[tokio::test]
 async fn the_store_answers_a_bad_sector_with_an_io_error_never_with_other_bytes() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&[dir.path().join("azlin-data0")], 1 << 20).unwrap();
+    let store = Store::open(
+        &[dir.path().join("azlin-data0")],
+        1 << 20,
+        Admission::for_node(1, true),
+    )
+    .unwrap();
     let data = Bytes::from(vec![9u8; 6000]);
     let loc = store.put_piece([4; 16], data.clone(), false).await.unwrap();
     store.faults.set(
@@ -666,7 +671,7 @@ async fn a_disk_that_dies_slowly_is_marked_failed_and_writes_go_to_the_next_disk
         dir.path().join("azlin-data0"),
         dir.path().join("azlin-data1"),
     ];
-    let store = Store::open(&disks, 1 << 20).unwrap();
+    let store = Store::open(&disks, 1 << 20, Admission::for_node(1, true)).unwrap();
     store.faults.set(
         "azlin-data0",
         DiskFault {
@@ -705,7 +710,7 @@ async fn a_torn_write_fails_the_piece_and_the_store_writes_it_on_another_disk() 
         dir.path().join("azlin-data0"),
         dir.path().join("azlin-data1"),
     ];
-    let store = Store::open(&disks, 1 << 20).unwrap();
+    let store = Store::open(&disks, 1 << 20, Admission::for_node(1, true)).unwrap();
     let torn = DiskFault {
         torn_write: Some(TornWrite {
             after_writes: 0,
@@ -739,7 +744,7 @@ async fn a_torn_write_fails_the_piece_and_the_store_writes_it_on_another_disk() 
         dir2.path().join("azlin-data0"),
         dir2.path().join("azlin-data1"),
     ];
-    let both = Store::open(&disks2, 1 << 20).unwrap();
+    let both = Store::open(&disks2, 1 << 20, Admission::for_node(1, true)).unwrap();
     for label in ["azlin-data0", "azlin-data1"] {
         both.faults.set(label, torn.clone());
     }
