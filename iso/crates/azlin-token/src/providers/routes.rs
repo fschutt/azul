@@ -11,7 +11,7 @@
 //! naming nothing of ours is read back once from the provider before it is dropped.
 
 use azlin_proto::args;
-use azlin_proto::hrana::{HttpPost, Row, Stmt, Tx, TxError};
+use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt, Tx, TxError};
 use serde_json::{json, Value};
 
 use super::{
@@ -51,6 +51,18 @@ const SECOND_PAYMENTS_BOOKED: &str = "select provider_ref from payment_events wh
 /// The objects of a checkout linked on or after a day, in the order they were linked, capped: the
 /// sessions a surface switch may have left open (a session ends within [`SESSION_SECS`]).
 const RECENT_OBJECTS: &str = "select object_id from provider_objects where provider = ? and checkout_id = ? and day >= ? order by rowid limit ?";
+/// The pseudo-provider and the object of the one `provider_objects` row that holds the reconcile's
+/// cursor ([`cursor_keep`]): where its walk over the pending checkouts stands, in the control database
+/// and not in one Worker isolate's memory. No existing table holds a `(created_at, id)` position:
+/// `service_status` is the heartbeat the watcher alerts on, a lease is deleted when its run ends,
+/// `capacity_status` is one row of the capacity gate, `alert_marks` is the watcher's own memory (it
+/// deletes the marks it does not make), `webhook_events` is written by payments.rs alone (the RF5
+/// gate), and a table of its own is a second schema move after the one batch (control.sql is pinned
+/// at its version). The row's readers ask for a real provider's id or for the objects of a checkout,
+/// so it is none's; its `checkout_id` is the last checkout the batch before read, and its `day` the day
+/// it was written.
+const CURSOR_PROVIDER: &str = "reconcile";
+const CURSOR_OBJECT: &str = "cursor";
 /// How many of a checkout's objects the two reads above take.
 const OBJECTS_READ: i64 = 64;
 /// The most replaced sessions one reconcile ends for a checkout.
@@ -2231,6 +2243,39 @@ async fn expire_read<H: HttpPost>(
     }
 }
 
+/// The checkout the last reconcile's batch ended at, as `(created_at, id)`: none when the last batch was
+/// not full (the list ended; this run starts at the oldest), or no checkout is left to name. The row is
+/// joined to its checkout: one the retention took is no cursor.
+async fn cursor_read<H: HttpPost>(svc: &Service<H>) -> Result<Option<(i64, String)>, HranaError> {
+    let sql = "select c.created_at as at, o.checkout_id as id from provider_objects o join checkouts c on c.id = o.checkout_id where o.provider = ? and o.object_id = ?";
+    let rows = svc
+        .db
+        .query(sql, args![CURSOR_PROVIDER, CURSOR_OBJECT])
+        .await?;
+    Ok(rows.first().map(|r| (r.i64("at"), r.str("id"))))
+}
+
+/// Keeps the cursor: the walk goes on after checkout `next`, or (none) starts at the oldest again. One
+/// statement, so the row is the old cursor or the new one and never two or none in between.
+async fn cursor_keep<H: HttpPost>(
+    svc: &Service<H>,
+    next: Option<&str>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Result<(), HranaError> {
+    let day = now.get().div_euclid(86_400);
+    let stmt = match next {
+        Some(id) => Stmt::new(
+            "insert or replace into provider_objects(provider, object_id, checkout_id, day) values(?, ?, ?, ?)",
+            args![CURSOR_PROVIDER, CURSOR_OBJECT, id, day],
+        ),
+        None => Stmt::new(
+            "delete from provider_objects where provider = ? and object_id = ?",
+            args![CURSOR_PROVIDER, CURSOR_OBJECT],
+        ),
+    };
+    svc.db.execute(&stmt.sql, stmt.args).await.map(|_| ())
+}
+
 /// The hourly reconcile from the tick: pending provider checkouts are read back from their
 /// provider (a webhook may have been lost), and the ones past [`PENDING_DAYS`] are expired.
 /// Problems are returned for the tick's events.
@@ -2289,11 +2334,23 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
     // The batch: the checkouts of the providers it can read, in the order of (created_at, id) AFTER
     // the cursor the last run left (MONEY3-7). The oldest 20 every time made a window that checkouts
     // it could not read, or that stay unpaid within their days, held for good; the cursor walks the
-    // list, and a run that reaches its end starts again at the oldest.
-    let (after_at, after_id) = {
-        let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.reconcile_after.clone().unwrap_or((-1, String::new()))
+    // list, and a run that reaches its end starts again at the oldest. The cursor is in the control
+    // database: kept in this isolate's memory, a Worker recycled between two ticks read the same
+    // oldest 20 again and again (MONEY5-3).
+    let cursor = match cursor_read(svc).await {
+        Ok(found) => found,
+        // a database `schema apply` has not reached has no cursor: the walk starts at the oldest
+        Err(e) if e.is_schema_gap() => None,
+        // not "the list ended": said, and the walk starts at the oldest as it did before there
+        // was a cursor
+        Err(e) => {
+            problems.push(format!(
+                "reconcile: the cursor was not read, the batch starts at the oldest: {e}"
+            ));
+            None
+        }
     };
+    let (after_at, after_id) = cursor.clone().unwrap_or((-1, String::new()));
     let sql = format!("select * from checkouts where status = 'pending' and provider in ({marks}) and provider_session is not null and (created_at > ? or (created_at = ? and id > ?)) order by created_at, id limit ?");
     let mut a = ids
         .iter()
@@ -2312,15 +2369,19 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
             return problems;
         }
     };
-    {
-        let mut st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
-        st.reconcile_after = (rows.len() as i64 >= RECONCILE_BATCH)
-            .then(|| {
-                rows.iter()
-                    .last()
-                    .map(|r| (r.i64("created_at"), r.str("id")))
-            })
-            .flatten();
+    // advanced by the batch, before its reads: a checkout that fails - or a run cut half way - never
+    // holds the walk; written only when there is a cursor to move or to clear
+    let next = (rows.len() as i64 >= RECONCILE_BATCH)
+        .then(|| rows.iter().last().map(|r| r.str("id")))
+        .flatten();
+    if next.is_some() || cursor.is_some() {
+        if let Err(e) =
+            cursor_keep(svc, next.as_deref(), azlin_proto::units::UnixSecs::new(now)).await
+        {
+            problems.push(format!(
+                "reconcile: the cursor was not kept, the next run reads this batch again: {e}"
+            ));
+        }
     }
     let Some(http) = svc.provider_http.as_deref() else {
         return problems;

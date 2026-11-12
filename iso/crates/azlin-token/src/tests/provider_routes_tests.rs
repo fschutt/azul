@@ -6998,8 +6998,9 @@ fn x_delta_money3_7_checkouts_of_a_provider_nobody_reads_do_not_hold_back_a_paid
 
 /// MONEY3-7, the batch of a provider that IS configured: 25 older pending checkouts whose sessions
 /// cannot be read (the provider answers 503 for them) fill the window of the 20 oldest, and the
-/// paid checkout behind them was never read. The cursor of the tick's state walks the list: the first
-/// run reads the first 20 and reaches no further, the next hour reads on from there and approves it.
+/// paid checkout behind them was never read. The cursor, kept in the control database (MONEY5-3), walks
+/// the list: the first run reads the first 20 and reaches no further, the next hour reads on from there
+/// and approves it.
 #[test]
 fn x_delta_money3_7_the_batch_walks_past_checkouts_it_cannot_read() {
     let (_, db) = sqlite_server();
@@ -7253,6 +7254,73 @@ fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_
         1,
         "a voucher posts at its approval"
     );
+}
+
+// ---- MONEY5-3: the reconcile's cursor is in the database, not in one isolate's memory -------------------
+
+/// MONEY5-3 (the old code: the cursor of the reconcile's walk was `State::reconcile_after`, the memory of
+/// one Worker isolate, and an isolate recycled between two ticks - a cron-run Worker is - read the same
+/// oldest 20 again and again): 25 older pending checkouts of a configured provider whose sessions cannot
+/// be read fill the window of the 20 oldest, and the paid checkout behind them is reached only by a run
+/// that knows where the last one stopped. Every run here is ANOTHER server over the one database, as
+/// another isolate is, with none of the earlier one's memory: the first reads the first 20 and reaches no
+/// further; the second reads on from the cursor the first left in the control database and approves the
+/// paid one; the third finds the list at its end and starts at the oldest again.
+#[test]
+fn x_delta_money5_3_a_recycled_isolate_walks_on_from_the_cursor_the_last_run_left_in_the_database()
+{
+    let (_, db) = sqlite_server();
+    waiting_paid_checkout(&db);
+    for n in 0..25 {
+        pending_of(
+            &db,
+            &format!("ck_u_{n:02}"),
+            "stripe",
+            &format!("cs_u{n}"),
+            &format!("pr_u{n}"),
+            3,
+        );
+    }
+    let api = || {
+        vec![
+            ("checkout/sessions/cs_u", 503, json!({})),
+            ("checkout/sessions/cs_a", 200, paid_session()),
+        ]
+    };
+    let unread = |problems: &[String]| {
+        problems
+            .iter()
+            .filter(|p| p.starts_with("reconcile: stripe"))
+            .count()
+    };
+    // the first isolate: the 20 oldest, none of them readable
+    let first = ready(crate::providers::routes::reconcile(
+        &sqlite_server_on(&db, api()),
+        T0,
+    ));
+    assert_eq!(unread(&first), 20, "{first:?}");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("pending"),
+        "not reached yet"
+    );
+    // it is recycled: the next run is a server that was never told where the last one stopped
+    let second = ready(crate::providers::routes::reconcile(
+        &sqlite_server_on(&db, api()),
+        T0 + 3600,
+    ));
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "the same 20 oldest were read again and the paid checkout never: {second:?}"
+    );
+    assert_eq!(unread(&second), 5, "the five between were read: {second:?}");
+    // the list was at its end: the next isolate starts at the oldest again
+    let third = ready(crate::providers::routes::reconcile(
+        &sqlite_server_on(&db, api()),
+        T0 + 7200,
+    ));
+    assert_eq!(unread(&third), 20, "{third:?}");
 }
 
 // ---- MONEY3-6: a correction is dated by a server clock, never by the operator's computer -----------------
