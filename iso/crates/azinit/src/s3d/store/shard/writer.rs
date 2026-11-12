@@ -30,7 +30,7 @@ use super::index::{Applied, Change, Entry, Index};
 use super::recover::recover;
 use super::volume::{
     header_at, settle_row, sync_file, void_needle_unsynced, volume_path, Found, Patience, Settled,
-    Volume,
+    Volume, TAKE_OUT_MAX,
 };
 use super::PutError;
 use crate::s3d::store::faults::Faults;
@@ -68,7 +68,7 @@ pub(super) enum Job {
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
-    /// The live shard under `key` with this hash, whose needle lies at `at` (volume, offset), could
+    /// The live shard under `key` with this hash, whose needle lies at `place` (volume, offset), could
     /// not be read in all the looks of [`super::volume::settle_unread`] (X-DELTA-NODE3-1): its row is
     /// dropped, so it reads as absent and the repair rebuilds the position. The needle is NOT voided:
     /// its header and its bytes stay as they are, a disk that answers again may still hold the shard,
@@ -78,7 +78,7 @@ pub(super) enum Job {
     Unlist {
         key: ShardKey,
         blake3: [u8; 32],
-        at: (u32, u64),
+        place: (u32, u64),
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<io::Result<bool>>,
     },
@@ -158,7 +158,7 @@ impl DiskStatus {
 /// owner's to change).
 pub(super) const TAKE_OUT_CAP: Cap = Cap {
     per: Secs::new(600),
-    max: 128,
+    max: TAKE_OUT_MAX,
 };
 
 /// What the writer thread owns.
@@ -411,13 +411,13 @@ fn commit(st: &mut WriterState, batch: Vec<Job>) {
             Job::Unlist {
                 key,
                 blake3,
-                at,
+                place,
                 permit,
                 reply,
             } => {
                 // like a forget for the index (the row goes with the batch's changes), but nothing is
                 // written to a volume: no sync of one waits for it
-                let r = unlist(st, &live, &killed, &key, blake3, at);
+                let r = unlist(st, &live, &killed, &key, blake3, place);
                 if let Ok(Some(u)) = &r {
                     changes.push(u.change());
                     unlisted.push(u.clone());
@@ -931,7 +931,7 @@ fn forget(
     }))
 }
 
-/// Drops the row of the live shard under `key` that lies at `at` with hash `blake3`, for a caller
+/// Drops the row of the live shard under `key` that lies at `place` with hash `blake3`, for a caller
 /// whose looks all failed with I/O errors (X-DELTA-NODE3-1); none when no such row is live. The
 /// needle is left exactly as it is: nothing is voided, nothing is read (the caller read it three
 /// times already, and this is the disk's only writer thread), and nothing is synced. A shard this
@@ -945,7 +945,7 @@ fn unlist(
     killed: &HashSet<ShardKey>,
     key: &ShardKey,
     blake3: [u8; 32],
-    at: (u32, u64),
+    place: (u32, u64),
 ) -> io::Result<Option<Unlisted>> {
     if live.contains_key(key) || killed.contains(key) {
         return Ok(None);
@@ -953,7 +953,7 @@ fn unlist(
     let Some(e) = st.index.live(key)? else {
         return Ok(None);
     };
-    if e.blake3 != blake3 || (e.volume, e.offset) != at {
+    if e.blake3 != blake3 || (e.volume, e.offset) != place {
         return Ok(None);
     }
     take_out_allowed(st)?;
@@ -981,9 +981,9 @@ fn take_out_allowed(st: &mut WriterState) -> io::Result<()> {
                 crate::event!(
                     log::Level::Error,
                     "shard_corrupt",
-                    "{}: {} shards failed their check within {} s: this disk or its controller \
-                     corrupts reads. Nothing more is voided for {} s (reads of them answer \
-                     corrupt and are served from the other shards); look at the disk",
+                    "{}: {} shards failed their check or could not be read within {} s: this disk or its controller \
+                     corrupts reads. Nothing more is voided or unlisted for {} s (reads of them answer \
+                     corrupt or unreadable and are served from the other shards); look at the disk",
                     st.label,
                     TAKE_OUT_CAP.max,
                     TAKE_OUT_CAP.per.get(),
@@ -1285,7 +1285,7 @@ mod tests {
             let job = Job::Unlist {
                 key: key_of(*id),
                 blake3: *blake3::hash(&payload_of(*id)).as_bytes(),
-                at: (row.volume, row.offset),
+                place: (row.volume, row.offset),
                 permit: budget.clone().try_acquire_owned().unwrap(),
                 reply,
             };

@@ -33,6 +33,7 @@ use azlin_proto::placement::liveness::{self, Liveness, Subject};
 use azlin_proto::placement::map::DcId;
 use azlin_proto::placement::{ClusterMap, DiskId, Placer, ServerId};
 use azlin_proto::shard::ShardKey;
+use azlin_proto::units::{NodeClock, Secs, UnixSecs};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,7 +42,8 @@ use super::overlay::MAINTENANCE_SECS;
 use super::{my_server, PgEngine};
 use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
 use crate::s3d::store::shard::volume::{
-    advise, names, open_read, read_checked, scan, volume_numbers, volume_path, Flaw, Hint, Volume,
+    advise, names, open_read, read_checked, scan, settle_unread, volume_numbers, volume_path,
+    Doubt, Flaw, Hint, Patience, Repeated, Volume, TAKE_OUT_MAX,
 };
 use crate::s3d::store::shard::{DiskSpec, ShardConfig, ShardStore, INDEX_COPY};
 use crate::s3d::Node;
@@ -194,7 +196,8 @@ pub struct JobFile {
     /// Live bytes of those volumes when the job started, and moved so far.
     pub bytes_total: u64,
     pub bytes_done: u64,
-    /// Shards checked while copied, and the ones whose bytes failed (taken out to be rebuilt).
+    /// Shards checked while copied, and the ones whose bytes failed or that the disk would not hand
+    /// over in any look (taken out to be rebuilt).
     pub verified: u64,
     pub bad: u64,
     pub window: Option<Window>,
@@ -608,90 +611,189 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         let mut moved: Vec<Moved> = Vec::new();
         let mut live_in: HashMap<u32, u64> = HashMap::new();
         let mut moved_bytes = 0u64;
-        for it in &items {
+        // The shards the disk would not hand over on two reads (an I/O error both times) are not
+        // judged on those reads: a flaky cable fails them now and not in half a minute, a bad
+        // sector fails them always. Once the window's items are read they are judged together by
+        // the one policy of the shard store (three looks from the device, 30 s apart): one that
+        // reads whole at a later look is read once more and moved like every other (the second
+        // round), one that came back wrong is bad, and one that no look could read is UNLISTED - taken
+        // out with the bad ones, so the window can finish and its group rebuilds the position. Its
+        // needle goes with the old volume's file: it was not a copy of anything the disk could hand
+        // over, and the window runs only while every group is whole (X-DELTA-NODE3-2)
+        let mut unread: Vec<Doubt> = Vec::new();
+        let mut round = std::mem::take(&mut items);
+        let mut again = false;
+        loop {
+            for it in &round {
+                if w.job.abort.load(Ordering::Relaxed) {
+                    abandon_window(w, f, cur.take())?;
+                    return Ok(Status::Aborted);
+                }
+                // One read is not the disk's word: a shard that fails its read - an error, a wrong
+                // byte - is read again from the device. Only bytes that fail their checks there too
+                // are bad (taken out, the old file deleted with them, and rebuilt from the others);
+                // a disk that cannot hand a needle over on both reads is judged by the policy once
+                // the window is read (X-DELTA-NODE2-1, X-DELTA-NODE3-2).
+                let (h, table, payload) = match read_needle(&mut files, &w.shard_dir, it, false) {
+                    Ok(n) => n,
+                    Err(first) => match read_needle(&mut files, &w.shard_dir, it, true) {
+                        Ok(n) => {
+                            log::warn!(
+                                target: "azlin::compaction",
+                                "{}@{}: the first read failed ({first:?}); the second, from the device, is whole",
+                                volume_path(&w.shard_dir, it.volume).display(),
+                                it.offset
+                            );
+                            n
+                        }
+                        Err(Flaw::Bytes(why)) => {
+                            crate::event!(
+                                log::Level::Warn,
+                                "compaction",
+                                "disk {}: {}@{}: a shard of group {} fails its checks on two reads ({why}): taken out to be rebuilt",
+                                w.disk,
+                                volume_path(&w.shard_dir, it.volume).display(),
+                                it.offset,
+                                it.key.pg
+                            );
+                            bad.push((it.key, it.blake3));
+                            f.bad = f.bad.saturating_add(1);
+                            continue;
+                        }
+                        Err(Flaw::Io(e)) if again => {
+                            // it read whole at a later look and fails again now: a flaky disk, and
+                            // nothing is decided on it
+                            let why = format!(
+                                "{}: the shard of group {} at offset {} read whole at a later look and cannot be read again ({e}): the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
+                                volume_path(&w.shard_dir, it.volume).display(),
+                                it.key.pg,
+                                it.offset
+                            );
+                            abandon_window(w, f, cur.take())?;
+                            return Err(why);
+                        }
+                        Err(Flaw::Io(e)) => {
+                            unread.push(Doubt {
+                                key: it.key,
+                                volume: it.volume,
+                                offset: it.offset,
+                                len: it.len,
+                                blake3: it.blake3,
+                                why: e.to_string(),
+                            });
+                            continue;
+                        }
+                    },
+                };
+                if !cur.as_ref().is_some_and(|v| v.fits(h.len)) {
+                    if let Some(v) = cur.take() {
+                        done.push(v);
+                    }
+                    let n = next;
+                    next = next.saturating_add(1);
+                    if let Some(x) = f.window.as_mut() {
+                        x.fresh.push(n);
+                    }
+                    save(&w.shard_dir, f).map_err(|e| e.to_string())?;
+                    // sized to what the window still moves (at most a volume): a full disk has
+                    // room for the live bytes, not for a whole preallocated volume (R11)
+                    let size = shard_needle_size(h.len)
+                        .max(bytes.saturating_sub(moved_bytes))
+                        .min(w.cfg.volume_bytes);
+                    let v = Volume::create(&w.shard_dir, n, size, w.cfg.preallocate)
+                        .map_err(|e| format!("new volume {n}: {e}"))?;
+                    cur = Some(v);
+                }
+                let Some(v) = cur.as_mut() else {
+                    return Err("no volume to write to".into());
+                };
+                let offset = v
+                    .append(&h, &table, &payload)
+                    .map_err(|e| format!("v{:08x}: {e}", v.number))?;
+                moved.push(Moved {
+                    key: it.key,
+                    blake3: it.blake3,
+                    volume: v.number,
+                    offset,
+                });
+                let size = shard_needle_size(h.len);
+                *live_in.entry(v.number).or_default() += size;
+                moved_bytes = moved_bytes.saturating_add(size);
+                f.verified = f.verified.saturating_add(1);
+                w.job.bytes_done.fetch_add(size, Ordering::Relaxed);
+            }
+            if unread.is_empty() {
+                break;
+            }
+            if unread.len() > usize::try_from(TAKE_OUT_MAX).unwrap_or(usize::MAX) {
+                // a disk that will not hand over this many needles is rotting or its cable is out:
+                // nothing is unlisted wholesale - the window is given up with every old volume as it
+                // was, and the schedule leaves the disk for a day (X-DELTA-NODE3-2)
+                let first = unread.first().map_or(String::new(), |d| {
+                    format!(
+                        "{} at offset {} ({})",
+                        volume_path(&w.shard_dir, d.volume).display(),
+                        d.offset,
+                        d.why
+                    )
+                });
+                let why = format!(
+                    "{} shards of the window of volumes {lo}..={hi} cannot be read, the first {first}: the window is left as it was and no old volume is deleted",
+                    unread.len()
+                );
+                abandon_window(w, f, cur.take())?;
+                return Err(why);
+            }
+            // the looks wait twice half a minute: an abort that came meanwhile is not waited for
             if w.job.abort.load(Ordering::Relaxed) {
                 abandon_window(w, f, cur.take())?;
                 return Ok(Status::Aborted);
             }
-            // One read is not the disk's word: a shard that fails its read - an error, a wrong
-            // byte - is read again from the device. Only bytes that fail their checks there too
-            // are bad (taken out, the old file deleted with them, and rebuilt from the others);
-            // a disk that cannot hand a needle over stops the window with every old volume as it
-            // was, and the error names the file (X-DELTA-NODE2-1).
-            let (h, table, payload) = match read_needle(&mut files, &w.shard_dir, it, false) {
-                Ok(n) => n,
-                Err(first) => match read_needle(&mut files, &w.shard_dir, it, true) {
-                    Ok(n) => {
-                        log::warn!(
-                            target: "azlin::compaction",
-                            "{}@{}: the first read failed ({first:?}); the second, from the device, is whole",
-                            volume_path(&w.shard_dir, it.volume).display(),
-                            it.offset
-                        );
-                        n
-                    }
-                    Err(Flaw::Bytes(why)) => {
+            let verdicts = settle_unread(&w.shard_dir, &unread, Patience::Waits);
+            let mut readable: Vec<Item> = Vec::new();
+            for (d, verdict) in std::mem::take(&mut unread).into_iter().zip(verdicts) {
+                match verdict {
+                    Repeated::Whole => readable.push(Item {
+                        key: d.key,
+                        blake3: d.blake3,
+                        len: d.len,
+                        volume: d.volume,
+                        offset: d.offset,
+                    }),
+                    Repeated::Bad => {
                         crate::event!(
                             log::Level::Warn,
                             "compaction",
-                            "disk {}: {}@{}: a shard of group {} fails its checks on two reads ({why}): taken out to be rebuilt",
+                            "disk {}: {}@{}: a shard of group {} could not be read at first and then came back with wrong bytes: taken out to be rebuilt",
                             w.disk,
-                            volume_path(&w.shard_dir, it.volume).display(),
-                            it.offset,
-                            it.key.pg
+                            volume_path(&w.shard_dir, d.volume).display(),
+                            d.offset,
+                            d.key.pg
                         );
-                        bad.push((it.key, it.blake3));
+                        bad.push((d.key, d.blake3));
                         f.bad = f.bad.saturating_add(1);
-                        continue;
                     }
-                    Err(Flaw::Io(e)) => {
-                        let why = format!(
-                            "{}: the shard of group {} at offset {} cannot be read ({e}): the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
-                            volume_path(&w.shard_dir, it.volume).display(),
-                            it.key.pg,
-                            it.offset
+                    Repeated::Unreadable(why) => {
+                        crate::event!(
+                            log::Level::Error,
+                            "compaction",
+                            "disk {}: {}@{}: a shard of group {} could not be read in {} looks ({why}): unlisted, so its group rebuilds it from the others; the compaction goes on",
+                            w.disk,
+                            volume_path(&w.shard_dir, d.volume).display(),
+                            d.offset,
+                            d.key.pg,
+                            crate::s3d::store::shard::volume::UNREAD_LOOKS
                         );
-                        abandon_window(w, f, cur.take())?;
-                        return Err(why);
+                        bad.push((d.key, d.blake3));
+                        f.bad = f.bad.saturating_add(1);
                     }
-                },
-            };
-            if !cur.as_ref().is_some_and(|v| v.fits(h.len)) {
-                if let Some(v) = cur.take() {
-                    done.push(v);
                 }
-                let n = next;
-                next = next.saturating_add(1);
-                if let Some(x) = f.window.as_mut() {
-                    x.fresh.push(n);
-                }
-                save(&w.shard_dir, f).map_err(|e| e.to_string())?;
-                // sized to what the window still moves (at most a volume): a full disk has
-                // room for the live bytes, not for a whole preallocated volume (R11)
-                let size = shard_needle_size(h.len)
-                    .max(bytes.saturating_sub(moved_bytes))
-                    .min(w.cfg.volume_bytes);
-                let v = Volume::create(&w.shard_dir, n, size, w.cfg.preallocate)
-                    .map_err(|e| format!("new volume {n}: {e}"))?;
-                cur = Some(v);
             }
-            let Some(v) = cur.as_mut() else {
-                return Err("no volume to write to".into());
-            };
-            let offset = v
-                .append(&h, &table, &payload)
-                .map_err(|e| format!("v{:08x}: {e}", v.number))?;
-            moved.push(Moved {
-                key: it.key,
-                blake3: it.blake3,
-                volume: v.number,
-                offset,
-            });
-            let size = shard_needle_size(h.len);
-            *live_in.entry(v.number).or_default() += size;
-            moved_bytes = moved_bytes.saturating_add(size);
-            f.verified = f.verified.saturating_add(1);
-            w.job.bytes_done.fetch_add(size, Ordering::Relaxed);
+            if readable.is_empty() {
+                break;
+            }
+            round = readable;
+            again = true;
         }
         if let Some(v) = cur.take() {
             done.push(v);
@@ -1296,14 +1398,15 @@ fn after_resume(r: &Resumed) -> AfterResume {
 }
 
 /// The disk the night compaction starts: the one with the most dead bytes in its sealed volumes,
-/// over [`azlin_proto::pghealth::COMPACT_DEAD_PERMILLE`] of them, that is not in `damaged`.
+/// over [`azlin_proto::pghealth::COMPACT_DEAD_PERMILLE`] of them, that is not in `skipped`: the disks
+/// whose job file does not read and the ones whose last job failed within a day ([`night_tick`]).
 /// `sealed` is each serving disk's (live, dead) bytes in sealed volumes.
-fn night_pick(sealed: &[(DiskId, u64, u64)], damaged: &BTreeSet<DiskId>) -> Option<DiskId> {
+fn night_pick(sealed: &[(DiskId, u64, u64)], skipped: &BTreeSet<DiskId>) -> Option<DiskId> {
     let permille = u64::from(azlin_proto::pghealth::COMPACT_DEAD_PERMILLE);
     let mut best: Option<(u64, DiskId)> = None;
     for (disk, live, dead) in sealed {
         let total = live.saturating_add(*dead);
-        if damaged.contains(disk) || total == 0 {
+        if skipped.contains(disk) || total == 0 {
             continue;
         }
         if dead.saturating_mul(1000) / total > permille && best.is_none_or(|(b, _)| *dead > b) {
@@ -1311,6 +1414,80 @@ fn night_pick(sealed: &[(DiskId, u64, u64)], damaged: &BTreeSet<DiskId>) -> Opti
         }
     }
     best.map(|(_, disk)| disk)
+}
+
+/// How long the night leaves a disk whose last compaction failed: the failure is a fact about the
+/// disk (a window that cannot finish), and the same window meets it again at the next tick, ten
+/// minutes later, with the disk out of service for each run - all night, every night, and no other
+/// disk ever compacted (X-DELTA-NODE3-2).
+const FAILED_SKIP: Secs = Secs::hours(24);
+
+/// When the job `file` failed, if that was within [`FAILED_SKIP`] of `now`. A stamp in the future (a
+/// clock that stepped back) is stale, never fresh.
+fn failed_recently(file: &JobFile, now: UnixSecs<NodeClock>) -> Option<i64> {
+    let ended = file.ended_at?;
+    (file.status == Status::Failed
+        && now
+            .since(UnixSecs::new(ended))
+            .is_some_and(|age| age < FAILED_SKIP))
+    .then_some(ended)
+}
+
+/// Each serving disk's (live, dead) bytes in its sealed volumes: what [`night_pick`] chooses from.
+async fn sealed_bytes(store: &ShardStore) -> Vec<(DiskId, u64, u64)> {
+    let mut sealed: Vec<(DiskId, u64, u64)> = Vec::new();
+    for disk in store.serving_ids() {
+        let Ok(vs) = store.volumes(disk).await else {
+            continue;
+        };
+        let (live, dead) = vs
+            .iter()
+            .filter(|v| v.sealed)
+            .fold((0u64, 0u64), |(l, d), v| {
+                (l.saturating_add(v.live), d.saturating_add(v.dead))
+            });
+        sealed.push((disk, live, dead));
+    }
+    sealed
+}
+
+/// The disk the night starts at one tick of its schedule: the one with the most dead bytes that the
+/// night may start ([`night_pick`]). A disk whose last job failed within a day ([`failed_recently`]:
+/// its job file holds the status, when it ended and why) is left for a later night and the NEXT disk
+/// is taken; each failed job is told once (`told`, by disk and end time): one `compaction` Error event
+/// with the job's own words, which name the file (X-DELTA-NODE3-2). `damaged` are the disks whose job
+/// file does not read.
+fn night_choice(
+    store: &ShardStore,
+    now: UnixSecs<NodeClock>,
+    sealed: &[(DiskId, u64, u64)],
+    damaged: &BTreeSet<DiskId>,
+    told: &mut BTreeSet<(DiskId, i64)>,
+) -> Option<DiskId> {
+    let mut skipped = damaged.clone();
+    for (disk, _, _) in sealed {
+        let Some((shard_dir, _)) = store.paths(*disk) else {
+            continue;
+        };
+        // a file that does not read is the resume pass's to say ([`after_resume`]); a disk without
+        // one has never been compacted
+        let Ok(Some(file)) = load(&shard_dir) else {
+            continue;
+        };
+        let Some(ended) = failed_recently(&file, now) else {
+            continue;
+        };
+        skipped.insert(*disk);
+        if told.insert((*disk, ended)) {
+            crate::event!(
+                log::Level::Error,
+                "compaction",
+                "disk {disk}: its last compaction failed ({}); no compaction starts on it for a day and the night compacts the next disk",
+                file.why.as_deref().unwrap_or("no reason kept")
+            );
+        }
+    }
+    night_pick(sealed, &skipped)
 }
 
 /// Compactions at night: every 10 minutes inside the window, while users are idle and nothing
@@ -1323,6 +1500,8 @@ pub async fn schedule_loop(node: Arc<Node>) {
     let mut said_damaged = String::new();
     // the disks whose job file does not read: no compaction starts on them until an operator looks
     let mut damaged_disks: BTreeSet<DiskId> = BTreeSet::new();
+    // the failed jobs the night has told, by disk and end time: one event each
+    let mut told: BTreeSet<(DiskId, i64)> = BTreeSet::new();
     loop {
         tokio::time::sleep(Duration::from_secs(if interrupted { 30 } else { 600 })).await;
         let Some(svc) = node.shards.get() else {
@@ -1373,20 +1552,21 @@ pub async fn schedule_loop(node: Arc<Node>) {
         if !azlin_proto::pghealth::in_window(t, from, to) || node.pg.budgets.active() {
             continue;
         }
-        let mut sealed: Vec<(DiskId, u64, u64)> = Vec::new();
-        for disk in svc.store.serving_ids() {
-            let Ok(vs) = svc.store.volumes(disk).await else {
-                continue;
-            };
-            let (live, dead) = vs
-                .iter()
-                .filter(|v| v.sealed)
-                .fold((0u64, 0u64), |(l, d), v| {
-                    (l.saturating_add(v.live), d.saturating_add(v.dead))
-                });
-            sealed.push((disk, live, dead));
-        }
-        if let Some(disk) = night_pick(&sealed, &damaged_disks) {
+        let sealed = sealed_bytes(&svc.store).await;
+        // the job files are read off the runtime's workers
+        let (store, damaged, memory) = (
+            svc.store.clone(),
+            damaged_disks.clone(),
+            std::mem::take(&mut told),
+        );
+        let (memory, picked) = off_runtime(move || {
+            let mut memory = memory;
+            let picked = night_choice(&store, UnixSecs::new(t), &sealed, &damaged, &mut memory);
+            (memory, picked)
+        })
+        .await;
+        told = memory;
+        if let Some(disk) = picked {
             let (pg, store) = (node.pg.clone(), svc.store.clone());
             match off_runtime(move || pg.start_compaction(store, &current.map, me, disk, t)).await {
                 Ok(_) => {}

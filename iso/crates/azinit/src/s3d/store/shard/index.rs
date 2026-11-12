@@ -393,7 +393,9 @@ impl Index {
 
     /// Commits one window of a compaction in one transaction: the `moved` shards now live in
     /// the compaction's new volumes (`fresh`, sealed), the `bad` ones (their bytes failed their
-    /// hash while being copied) count as missing, so the repair rebuilds them. Afterwards no live
+    /// hash while being copied, or the disk would not hand them over in any look: X-DELTA-NODE3-2)
+    /// count as missing, so the repair rebuilds them: their rows are marked dead here and go with the
+    /// old volumes' rows ([`Index::forget_volumes`]). Afterwards no live
     /// shard may still point into the volumes `lo ..= hi` the window empties; if one does, nothing
     /// is committed and the error says how many, so the caller never deletes a live shard's only
     /// copy. The old volumes' rows go in [`Index::forget_volumes`], after their files.

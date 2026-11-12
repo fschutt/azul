@@ -560,6 +560,13 @@ pub fn settle_row(
     }
 }
 
+/// The most shards one disk's writer takes out of the index as bad (voided) or unreadable (unlisted)
+/// within its window ([`super::writer`]'s `TAKE_OUT_CAP`: ARCH28 RF30 4d, REVIEW28 B6-6), and the
+/// most unreadable shards one compaction window unlists before it gives the window up
+/// (X-DELTA-NODE3-2): a disk or a cable that fails more than this many is not one to take shards from
+/// wholesale. The number is the owner's to change.
+pub const TAKE_OUT_MAX: u32 = 128;
+
 /// How many looks from the device a needle the disk will not hand over gets before its shard is
 /// unlisted (X-DELTA-NODE3-1): the one [`settle_row`] already made, and [`UNREAD_LOOKS`] - 1 more,
 /// [`UNREAD_GAP`] apart.

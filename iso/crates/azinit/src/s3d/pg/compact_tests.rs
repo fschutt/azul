@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::s3d::pg::tests::{chunk, chunks, read, skey, write, Chunk, Stage0};
-use crate::s3d::store::shard::flaky;
+use crate::s3d::store::shard::{flaky, volume};
+use azlin_proto::shard::Held;
 
 const NOW: i64 = 4_000_000_000;
 
@@ -984,14 +985,42 @@ async fn x_delta_node2_1_a_needle_the_compaction_reads_wrong_once_is_moved_not_t
     }
 }
 
-/// X-DELTA-NODE2-1, the disk will not hand a needle over at all (an EIO that stays on both reads):
-/// that says nothing about the shard, and a window that cannot read it must not delete the volume it
-/// lies in. The job fails naming the volume file, every old volume is on the disk as it was (the
-/// window's half-written new ones are gone), and every live shard still reads. RED by the fix
-/// reverted: the shard counted bad, the job done and the old volume deleted with the shard in it.
+/// The reads that make the compaction's window meet a shard the disk hands over once and then fails
+/// again: its two reads of the window's first round fail, the policy's look at it (a header and a
+/// payload read) is whole, and the second round's two reads fail again. Two plans over the needle's
+/// bytes: the first fails two reads, the second lets two through and fails two. Dropped, they are gone.
+fn a_needle_that_fails_reads_whole_and_fails_again(
+    path: &Path,
+    offset: u64,
+    len: u32,
+) -> (flaky::Planted, flaky::Planted) {
+    let end = offset + shard_needle_size(len);
+    // the window's walk reads each needle's header once first: that read passes
+    (
+        flaky::plant_after(path, offset, end, flaky::Hit::Eio, 1, Some(2)),
+        flaky::plant_after(path, offset, end, flaky::Hit::Eio, 2, Some(2)),
+    )
+}
+
+/// A needle the disk will not hand over from the window's first read of it on: its walk's header read
+/// passes, every read after it fails.
+fn a_needle_the_disk_will_not_read(path: &Path, offset: u64, len: u32) -> flaky::Planted {
+    let end = offset + shard_needle_size(len);
+    flaky::plant_after(path, offset, end, flaky::Hit::Eio, 1, None)
+}
+
+/// X-DELTA-NODE2-1, a window that cannot decide about a needle stops and deletes nothing: the
+/// disk fails the window's two reads of a needle, hands it over whole at the policy's look and fails
+/// it again when the window reads it to move it - a disk that flip-flops. No verdict is made on it:
+/// the job fails naming the volume file, every old volume is on the disk as it was (the window's
+/// half-written new ones are gone), the disk is back in service and every live shard still reads.
+/// (X-DELTA-NODE3-2 changed the case this test pinned first, an EIO that stays on every read: that
+/// shard is judged by the policy and unlisted, so the window finishes - the test below.) RED by the
+/// fix reverted (the old arm, which abandoned on the first double failure, is the same here): the
+/// window counted the shard bad, finished, and deleted the old volume with the shard in it.
 #[tokio::test]
-async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_stops_the_window_and_deletes_nothing()
-{
+async fn x_delta_node2_1_a_needle_the_disk_hands_over_once_and_fails_again_stops_the_window_and_deletes_nothing(
+) {
     let s = Stage0::with_volume(64 * 1024);
     let live = half_deleted(&s).await;
     let disk = busiest(&s).await;
@@ -1004,8 +1033,7 @@ async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_stops_the_window_a
         .map(|v| v.id)
         .collect();
     let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
-    let size = usize::try_from(shard_needle_size(len)).unwrap();
-    let planted = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Eio, None);
+    let (stuck, again) = a_needle_that_fails_reads_whole_and_fails_again(&path, offset, len);
     let r = s.pass(NOW).await;
     assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
     s.engine
@@ -1021,12 +1049,12 @@ async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_stops_the_window_a
         end.status.contains(&file),
         "the error names no file: {end:?}"
     );
-    assert!(
-        planted.fired() >= 2,
-        "read once more from the device: {}",
-        planted.fired()
+    assert_eq!(
+        (stuck.fired(), again.fired()),
+        (2, 2),
+        "the window's two reads, the policy's whole look, the second round's two reads"
     );
-    drop(planted);
+    drop((stuck, again));
     let after: BTreeSet<u32> = s
         .store
         .volumes(disk)
@@ -1042,6 +1070,260 @@ async fn x_delta_node2_1_a_needle_the_disk_will_not_hand_over_stops_the_window_a
     assert!(volume_path(&s.store.paths(disk).unwrap().0, volume_of(&path)).exists());
     assert!(s.store.has_disk(disk), "back in service as it was");
     every_live_shard_reads(&s, &live, disk, "after the failed window").await;
+}
+
+/// X-DELTA-NODE3-2: a window that meets a needle the disk will not hand over at all (a latent sector
+/// error, an EIO that stays on every read) abandoned the window, and the night loop picked the same
+/// disk again every ten minutes all night with the disk out of service for each run. The window judges
+/// the needle by the one policy of the shard store - the window's two reads are the first looks, two
+/// more follow, 30 s apart - and a shard no look could read is UNLISTED: taken out with the bad ones,
+/// so the window finishes, and its group rebuilds the position from the other five. The old volumes
+/// are replaced as for any window (the needle's bytes go with its old file); every other live shard
+/// reads; the next pass rebuilds the position at its home. RED by the fix reverted: the job fails.
+#[tokio::test]
+async fn x_delta_node3_2_a_needle_the_disk_will_not_hand_over_is_unlisted_and_the_window_finishes()
+{
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let old: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|v| v.sealed)
+        .map(|v| v.id)
+        .collect();
+    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let planted = a_needle_the_disk_will_not_read(&path, offset, len);
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(
+        end.status, "done",
+        "the window stopped at the needle: {end:?}"
+    );
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        flaky::pauses(&dir),
+        vec![volume::UNREAD_GAP, volume::UNREAD_GAP],
+        "the policy waited between its looks, once for the window"
+    );
+    // the window's two reads, then the policy's two looks (a header read and a payload read each)
+    assert!(planted.fired() >= 4, "fired {}", planted.fired());
+    drop(planted);
+    let file = load(&dir).unwrap().unwrap();
+    assert_eq!(
+        file.bad, 1,
+        "the unlisted shard is taken out with the bad ones"
+    );
+    let after = s.store.volumes(disk).await.unwrap();
+    assert!(
+        after.iter().all(|v| !old.contains(&v.id)),
+        "the old volumes are replaced"
+    );
+    assert_eq!(read(&s, disk, &live[i], pos).await, None, "taken out");
+    let held = s.store.peek(disk, vec![skey(&live[i], pos)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent, "its row went");
+    // every other live shard of the disk reads
+    for (j, c) in live.iter().enumerate() {
+        let p = s.placement(c.pg);
+        for q in 0..6u8 {
+            if p.disks[usize::from(q)] != disk || (j, q) == (i, pos) {
+                continue;
+            }
+            assert_eq!(
+                read(&s, disk, c, q).await.as_deref(),
+                Some(&c.shards[usize::from(q)][..]),
+                "shard {q} of a chunk of group {}",
+                c.pg
+            );
+        }
+    }
+    // and the group rebuilds the unlisted position at its home
+    let r = s.pass(NOW).await;
+    let rebuilt: u64 = r
+        .healed
+        .iter()
+        .filter(|(pg, _)| *pg == live[i].pg)
+        .map(|(_, h)| h.rebuilt)
+        .sum();
+    assert_eq!(rebuilt, 1, "{:?}", r.healed);
+    assert_eq!(
+        read(&s, disk, &live[i], pos).await.as_deref(),
+        Some(&live[i].shards[usize::from(pos)][..])
+    );
+}
+
+/// X-DELTA-NODE3-2, the policy's other verdicts in the window: a needle whose first two reads fail and
+/// that reads whole at the policy's look is moved like every other (second round): no shard is taken
+/// out, the job is done, every live shard reads. The pause was kept once, for one look.
+#[tokio::test]
+async fn x_delta_node3_2_a_needle_that_reads_whole_at_the_policys_look_is_moved() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let planted = flaky::plant_after(
+        &path,
+        offset,
+        offset + shard_needle_size(len),
+        flaky::Hit::Eio,
+        1,
+        Some(2),
+    );
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done", "{end:?}");
+    assert_eq!(planted.fired(), 2);
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(flaky::pauses(&dir), vec![volume::UNREAD_GAP]);
+    assert_eq!(load(&dir).unwrap().unwrap().bad, 0, "nothing was taken out");
+    every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
+/// One tick of the night schedule: the disk the night chooses ([`night_choice`], with the memory of
+/// the failed jobs it has told), started as the loop starts it.
+async fn tick(
+    s: &Stage0,
+    t: i64,
+    none: &BTreeSet<DiskId>,
+    told: &mut BTreeSet<(DiskId, i64)>,
+) -> Option<DiskId> {
+    let sealed = sealed_bytes(&s.store).await;
+    let disk = night_choice(&s.store, UnixSecs::new(t), &sealed, none, told)?;
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, t)
+        .unwrap();
+    Some(disk)
+}
+
+/// X-DELTA-NODE3-2, the schedule: the night loop (every 10 minutes inside its window) picked the disk
+/// with the most dead bytes, a window of it failed, nothing was reclaimed, and at the next tick the
+/// same disk was the one with the most dead bytes again - all night, every night, each run with the
+/// disk out of service, and no other disk of the server ever compacted. The job file already holds
+/// what the night needs (status, when it ended, why): a disk whose last job FAILED within a day is
+/// left for a later night, the failure is told once (an Error event with the job's own words, which
+/// name the file), and the NEXT disk is taken. Here the first pick's window fails for real (a disk
+/// that hands a needle over once and fails it again), the second tick takes another disk, the third
+/// another still, one event is told for the one failed job, and a day after the failure the disk is
+/// a disk like any other and is compacted. RED by the fix reverted: the second tick takes the first
+/// disk again.
+#[tokio::test]
+async fn x_delta_node3_2_a_schedule_run_twice_takes_the_next_disk_after_a_failed_window() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    let none = BTreeSet::new();
+    let mut told = BTreeSet::new();
+    let sealed = sealed_bytes(&s.store).await;
+    let first = night_pick(&sealed, &none).expect("a disk over the threshold");
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, first).await;
+    let plans = a_needle_that_fails_reads_whole_and_fails_again(&path, offset, len);
+    // the first tick takes the disk with the most dead bytes, and its window fails
+    assert_eq!(tick(&s, NOW, &none, &mut told).await, Some(first));
+    let end = wait_end(&s, first).await;
+    assert!(end.status.starts_with("failed"), "{end:?}");
+    assert!(told.is_empty(), "nothing failed before the first tick");
+    // the job ended ten minutes before the next tick, as it does in the night
+    let (dir, _) = s.store.paths(first).unwrap();
+    let mut file = load(&dir).unwrap().unwrap();
+    assert_eq!(file.status, Status::Failed);
+    file.ended_at = Some(NOW - 600);
+    save(&dir, &file).unwrap();
+    // the second tick takes ANOTHER disk
+    s.pass(NOW).await;
+    let sealed = sealed_bytes(&s.store).await;
+    assert_eq!(
+        night_pick(&sealed, &none),
+        Some(first),
+        "setup: the failed disk is still the one with the most dead bytes"
+    );
+    let second = tick(&s, NOW, &none, &mut told).await.expect("a pick");
+    assert_ne!(
+        second, first,
+        "the night took the disk whose window had just failed"
+    );
+    assert_eq!(
+        told,
+        [(first, NOW - 600)].into_iter().collect(),
+        "the failed job is told once"
+    );
+    assert_eq!(wait_end(&s, second).await.status, "done");
+    // the third tick: not the failed disk either, and no second event for the one failed job
+    s.pass(NOW + 600).await;
+    if let Some(third) = tick(&s, NOW + 600, &none, &mut told).await {
+        assert_ne!(third, first);
+        assert_eq!(wait_end(&s, third).await.status, "done");
+    }
+    assert_eq!(told.len(), 1, "one event for one failed job");
+    drop(plans);
+    // a day after the failure: a disk like any other, compacted now
+    let later = NOW + 86_400;
+    s.pass(later).await;
+    assert_eq!(
+        tick(&s, later, &none, &mut told).await,
+        Some(first),
+        "the failed disk was left for good"
+    );
+    assert_eq!(wait_end(&s, first).await.status, "done");
+    every_live_shard_reads(&s, &live, first, "after its night").await;
+}
+
+/// X-DELTA-NODE3-2: which failed jobs the night leaves a disk for: one that FAILED within a day (an
+/// aborted or finished one is not a failure; a failure a day old or older is not recent), and a stamp
+/// in the future - a clock that stepped back - is stale, never fresh.
+#[test]
+fn x_delta_node3_2_only_a_job_that_failed_within_a_day_is_recent() {
+    let job = |status: Status, ended_at: Option<i64>| JobFile {
+        v: 1,
+        started_at: NOW - 1000,
+        status,
+        stop_at: 0,
+        bytes_total: 0,
+        bytes_done: 0,
+        verified: 0,
+        bad: 0,
+        window: None,
+        ended_at,
+        why: None,
+    };
+    let at = |t: i64| UnixSecs::<NodeClock>::new(t);
+    let day = FAILED_SKIP.to_i64();
+    assert_eq!(
+        failed_recently(&job(Status::Failed, Some(NOW - 600)), at(NOW)),
+        Some(NOW - 600)
+    );
+    assert_eq!(
+        failed_recently(&job(Status::Failed, Some(NOW - day + 1)), at(NOW)),
+        Some(NOW - day + 1),
+        "just inside the day"
+    );
+    assert_eq!(
+        failed_recently(&job(Status::Failed, Some(NOW - day)), at(NOW)),
+        None
+    );
+    assert_eq!(
+        failed_recently(&job(Status::Failed, Some(NOW + 60)), at(NOW)),
+        None
+    );
+    assert_eq!(failed_recently(&job(Status::Failed, None), at(NOW)), None);
+    for status in [Status::Done, Status::Aborted, Status::Running] {
+        assert_eq!(
+            failed_recently(&job(status, Some(NOW - 600)), at(NOW)),
+            None,
+            "{status:?}"
+        );
+    }
 }
 
 /// X-DELTA-NODE2-1, the control at the same size: a needle whose bytes come back wrong on both
@@ -1069,6 +1351,51 @@ async fn x_delta_node2_1_a_needle_that_reads_bad_twice_is_still_counted_bad_and_
         read(&s, disk, &live[i], pos).await,
         None,
         "a shard bad on the device twice was moved"
+    );
+}
+
+/// X-DELTA-NODE3-2 (found on the way): the window's index commit marked a shard that read bad on both
+/// reads `dead` - the mark of a DELETED shard - where the doc of `relocate` says it "counts as missing,
+/// so the repair rebuilds it". A home that holds a deleted shard is left alone by the heal
+/// (`Held::Dead`: "a shard that was deleted there must not come back"), so the position was never
+/// rebuilt: the chunk stayed at 5 of 6 for good. The row is dropped now, as the scrub's forget drops
+/// it: the next pass finds the position missing and rebuilds it at its home.
+#[tokio::test]
+async fn x_delta_node3_2_a_shard_the_window_counted_bad_is_rebuilt_by_the_next_pass() {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let size = usize::try_from(shard_needle_size(len)).unwrap();
+    let planted = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Flip, None);
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done");
+    drop(planted);
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(load(&dir).unwrap().unwrap().bad, 1);
+    assert_eq!(read(&s, disk, &live[i], pos).await, None, "taken out");
+    let held = s.store.peek(disk, vec![skey(&live[i], pos)]).await.unwrap();
+    assert_eq!(
+        held[0],
+        Held::Absent,
+        "marked as a deleted shard: the repair leaves it alone"
+    );
+    let r = s.pass(NOW).await;
+    let rebuilt: u64 = r
+        .healed
+        .iter()
+        .filter(|(pg, _)| *pg == live[i].pg)
+        .map(|(_, h)| h.rebuilt)
+        .sum();
+    assert_eq!(rebuilt, 1, "the position was not rebuilt: {:?}", r.healed);
+    assert_eq!(
+        read(&s, disk, &live[i], pos).await.as_deref(),
+        Some(&live[i].shards[usize::from(pos)][..])
     );
 }
 

@@ -30,6 +30,9 @@ struct Plan {
     /// The length of the reads it meets; none: any.
     size: Option<usize>,
     hit: Hit,
+    /// Reads it meets and lets through before it starts to hit (a needle that reads whole at one
+    /// look and fails again at the next).
+    skip: u32,
     /// Reads it may still hit; none: every one.
     left: Option<u32>,
     fired: Arc<AtomicU32>,
@@ -65,7 +68,22 @@ impl Drop for Planted {
 /// Plants `hit` on the reads of the volume file at `path` that start in bytes `from..to`, for the
 /// first `times` of them (none: for as long as the guard lives).
 pub fn plant(path: &Path, from: u64, to: u64, hit: Hit, times: Option<u32>) -> Planted {
-    plant_of(path, from, to, None, hit, times)
+    plant_of(path, from, to, None, hit, 0, times)
+}
+
+/// [`plant`], but the first `skip` reads it meets go through untouched (and are offered to no later
+/// plan): the walk's own header read of a needle passes, the reads after it fail; and with a plan
+/// before it that hits the first reads, it makes "fails, fails, reads whole, fails again"
+/// (X-DELTA-NODE3-2).
+pub fn plant_after(
+    path: &Path,
+    from: u64,
+    to: u64,
+    hit: Hit,
+    skip: u32,
+    times: Option<u32>,
+) -> Planted {
+    plant_of(path, from, to, None, hit, skip, times)
 }
 
 /// [`plant`] for the reads of exactly `size` bytes: the compaction reads a needle whole, from its
@@ -78,7 +96,7 @@ pub fn plant_sized(
     hit: Hit,
     times: Option<u32>,
 ) -> Planted {
-    plant_of(path, from, to, Some(size), hit, times)
+    plant_of(path, from, to, Some(size), hit, 0, times)
 }
 
 fn plant_of(
@@ -87,6 +105,7 @@ fn plant_of(
     to: u64,
     size: Option<usize>,
     hit: Hit,
+    skip: u32,
     times: Option<u32>,
 ) -> Planted {
     let fired = Arc::new(AtomicU32::new(0));
@@ -96,6 +115,7 @@ fn plant_of(
         to,
         size,
         hit,
+        skip,
         left: times,
         fired: fired.clone(),
     });
@@ -119,6 +139,11 @@ fn take(path: &Path, offset: u64, len: usize, hit: Hit) -> bool {
             || p.size.is_some_and(|n| n != len)
         {
             continue;
+        }
+        if p.skip > 0 {
+            // a read the plan lets through: it is met by this plan and by no later one
+            p.skip -= 1;
+            return false;
         }
         match p.left {
             Some(0) => continue,
