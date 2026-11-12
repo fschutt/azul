@@ -282,6 +282,35 @@ impl Operation {
         Ok(op)
     }
 
+    /// [`Operation::begin`] in a database that has a schema, and no lease at all in one that has
+    /// none: the disaster restore goes into a new, empty database, which has no `leases` table to
+    /// take the lease in, and nothing else runs against a database with no tables, so there is
+    /// nothing to exclude (`backup restore`, [`super::command_spec::LeaseMode::AdmissionIfSetUp`]).
+    /// `None` is that and nothing else: a database that cannot say whether it has the table is an
+    /// error.
+    ///
+    /// # Errors
+    /// The database cannot be asked; otherwise as [`Operation::begin`].
+    pub async fn begin_if_set_up(
+        ctl: &Ctl,
+        kind: OpKind,
+        target: &str,
+    ) -> anyhow::Result<Option<Operation>> {
+        let has_leases = ctl
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table' and name = 'leases'",
+                vec![],
+            )
+            .await?
+            .first()
+            .is_some_and(|r| r.i64("n") > 0);
+        if !has_leases {
+            return Ok(None);
+        }
+        Operation::begin(ctl, kind, target).await.map(Some)
+    }
+
     /// Refuses (and gives this run's lease back) while the lease of a kind this one excludes is
     /// held, by the database's clock. Taken first and looked at second: of two runs that start at
     /// once, at least one sees the other's lease.

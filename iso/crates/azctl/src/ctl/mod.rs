@@ -7176,8 +7176,11 @@ async fn run(
                     // yet, which the plain gate would refuse
                     let ctl = ctl_for_apply(&cfg, &into_env).await?;
                     let detail = backup::restore_detail(&from, &ex);
+                    // under the lease its row names in the database it goes into, taken by the
+                    // admission before this arm ran (none while that database has no schema)
                     let (written, warning) =
-                        backup::restore_recorded(&ctl, &ex, force, &detail).await?;
+                        backup::restore_recorded_held(&ctl, &ex, force, &detail, admitted.op())
+                            .await?;
                     if let Some(w) = &warning {
                         errln!("warning: {w}");
                     }

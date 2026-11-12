@@ -94,12 +94,23 @@ struct World {
     url: String,
     dir: tempfile::TempDir,
     seen: Arc<Mutex<Vec<Glimpse>>>,
+    /// Whether the schema was applied: a new database has no `leases` table to read.
+    schema: bool,
 }
 
 impl World {
     /// The database with the schema and `rows` (plain statements: this setup holds no token master
     /// to seal a block's key or sign a bucket with).
     fn new(rows: &[&str]) -> World {
+        World::with_schema(rows, true)
+    }
+
+    /// A new database: no tables at all, as the one a disaster restore goes into.
+    fn bare() -> World {
+        World::with_schema(&[], false)
+    }
+
+    fn with_schema(rows: &[&str], schema: bool) -> World {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -132,10 +143,13 @@ impl World {
             url,
             dir: tempfile::tempdir().unwrap(),
             seen,
+            schema,
         };
         world.rt.block_on(async {
             let ctl = world.ctl();
-            ctl.apply_schema().await.unwrap();
+            if schema {
+                ctl.apply_schema().await.unwrap();
+            }
             for sql in rows {
                 ctl.client.execute(sql, vec![]).await.unwrap();
             }
@@ -213,6 +227,9 @@ impl World {
 
     /// The names of the lease rows now.
     fn leases(&self) -> Vec<String> {
+        if !self.schema {
+            return Vec::new();
+        }
         self.rt.block_on(async {
             self.ctl()
                 .client
@@ -334,6 +351,18 @@ pub(super) struct Leased {
 }
 
 pub(super) const LEASED: &[Leased] = &[
+    Leased {
+        row: "backup restore",
+        argv: &[
+            "backup",
+            "restore",
+            "--from",
+            "export.azlb",
+            "--into-env",
+            "trial",
+        ],
+        lease: "restore:database",
+    },
     Leased {
         row: "offsite restore",
         argv: &["offsite", "restore", "--node", "n1"],
@@ -995,4 +1024,156 @@ fn c5b_an_offsite_restore_works_under_its_lease_and_a_second_run_is_refused() {
         w.assert_refused(argv, "restore:server:n1", &["from nodes"]);
         w.release("restore:server:n1");
     }
+}
+
+// ---- backup restore ------------------------------------------------------------------------------
+
+/// An export of a one-table database, encrypted to the secrets store this world's run holds (made
+/// by `secrets init --local`): what a restore opens. The table is no table of the control schema,
+/// so a restore of it goes into a database that is "fresh" by the restore's own count.
+fn export_in(w: &World) -> String {
+    use azlin_proto::backup::{Export, SchemaRow, TableDump, FORMAT};
+    use azlin_proto::hrana::Value;
+    let init = w.run(&["secrets", "init", "--local"]);
+    assert_eq!(init.code, 0, "{}", init.said());
+    let rows = vec![vec![Value::Integer(1), Value::Text("alpha".into())]];
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        schema: vec![SchemaRow {
+            kind: "table".into(),
+            name: "restored_things".into(),
+            sql: "create table restored_things(id integer primary key, name text)".into(),
+        }],
+        tables: vec![TableDump::new(
+            "restored_things",
+            vec!["id".to_string(), "name".to_string()],
+            &rows,
+        )],
+    };
+    let repo = w.dir.path().join("config").join("secrets");
+    let sealed = super::secrets::encrypt(&repo, &super::backup::encode(&export).unwrap())
+        .expect("encrypted to the store");
+    let file = w.dir.path().join("export.azlb");
+    std::fs::write(&file, sealed).unwrap();
+    file.to_str().unwrap().to_string()
+}
+
+/// How many rows the restored table holds.
+fn restored_rows(w: &World) -> i64 {
+    w.rt.block_on(async {
+        w.ctl()
+            .client
+            .query("select count(*) as n from restored_things", vec![])
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+            .unwrap()
+    })
+}
+
+/// `backup restore --from <export> --into-env trial` through `crate::run`, into a database that has
+/// its schema: the lease `restore:database` stands while the restore writes its tables, it is given
+/// back after, and a second run while another holds it is refused naming the holder and the end,
+/// before the arm read the export. Two restores over one `--force` would interleave their pages. The
+/// hand `Operation::begin` of `backup::restore_recorded` is gone from the arm's path: the arm calls
+/// `restore_recorded_held` with the admission's run (taken in the database `--into-env` names, not
+/// the run's own). Red on the old code: with no lease taken by the admission the assertion that the
+/// restore wrote under its lease fails.
+#[test]
+fn c5b_a_restore_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(&[]);
+    let file = export_in(&w);
+    let argv = ["backup", "restore", "--from", &file, "--into-env", "trial"];
+    let ran = w.run(&argv);
+    assert_eq!(ran.code, 0, "{}", ran.said());
+    assert_eq!(restored_rows(&w), 1, "{}", ran.said());
+    assert!(
+        ran.did_work("restored_things"),
+        "the restore wrote nothing: {}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("restore:database"),
+        "the restore wrote without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the lease is given back: {}",
+        ran.said()
+    );
+    w.assert_refused(&argv, "restore:database", &["restored_things"]);
+}
+
+/// A restore into a NEW database - no tables, so no `leases` table to hold a lease in - takes none
+/// and works: the one row whose lease the database may not be able to hold
+/// (`LeaseMode::AdmissionIfSetUp`; nothing else runs against a database with no tables). A restore
+/// that asked the database for a lease first would fail on it for good, and the disaster restore is
+/// the command that runs against exactly such a database.
+#[test]
+fn c5b_a_restore_into_a_new_database_holds_no_lease_and_works() {
+    let w = World::bare();
+    let file = export_in(&w);
+    let ran = w.run(&["backup", "restore", "--from", &file, "--into-env", "trial"]);
+    assert_eq!(ran.code, 0, "{}", ran.said());
+    assert_eq!(restored_rows(&w), 1, "{}", ran.said());
+    assert!(
+        !ran.did_work("insert into leases"),
+        "a lease was written into a database that has no leases table: {}",
+        ran.said()
+    );
+}
+
+/// AzCtl's restore (`golive_backup_restore`, the typed twin of the row) takes the same lease by the
+/// typed call's admission: the restore writes under it, it is given back, and a second restore while
+/// another holds it is refused naming the holder and the end. Its plan holds none.
+#[test]
+fn c5b_the_typed_restore_takes_the_rows_lease_by_the_calls_admission() {
+    use super::api::{golive_backup_restore, kinds};
+    let w = World::new(&[]);
+    let file = std::path::PathBuf::from(export_in(&w));
+    let typed = |dry_run: bool| {
+        let (io, _out, _err) = w.io();
+        w.seen.lock().unwrap().clear();
+        let answer = golive_backup_restore(io, Some("trial"), Some(&file), None, dry_run);
+        let glimpses = std::mem::take(&mut *w.seen.lock().unwrap());
+        (answer, glimpses)
+    };
+    let (plan, glimpses) = typed(true);
+    plan.expect("the plan");
+    assert!(
+        !glimpses
+            .iter()
+            .any(|g| g.leases.iter().any(|l| l == "restore:database")),
+        "a plan held the lease"
+    );
+    // a restore while another holds the lease is refused, before it wrote anything
+    w.hold("restore:database", "ctl:rival:l_1");
+    let until = w.until("restore:database");
+    let (refused, glimpses) = typed(false);
+    let f = refused.expect_err("the lease is held by another run");
+    assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+    let want = format!(
+        "restore:database is held by another run (ctl:rival:l_1) until {}",
+        azlin_proto::time::rfc3339(until)
+    );
+    assert!(f.message.contains(&want), "{f:?}");
+    assert!(
+        !glimpses.iter().any(|g| g.sql.contains("restored_things")),
+        "the restore wrote beside a lease it did not hold"
+    );
+    w.release("restore:database");
+    let (done, glimpses) = typed(false);
+    let done = done.expect("the restore");
+    assert!(done.done, "{done:?}");
+    assert!(
+        glimpses.iter().any(|g| {
+            g.sql.contains("restored_things") && g.leases.iter().any(|l| l == "restore:database")
+        }),
+        "the restore wrote without its lease"
+    );
+    assert!(w.leases().is_empty(), "the lease is given back");
 }

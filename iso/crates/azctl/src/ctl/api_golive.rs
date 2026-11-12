@@ -402,7 +402,7 @@ pub fn golive_backup_restore(
         env,
         "backup restore",
         dry_run,
-        move |cfg, env, _admitted| async move {
+        move |cfg, env, admitted| async move {
             secrets_env(&env);
             let file = match named {
             Some(f) => f,
@@ -489,8 +489,11 @@ pub fn golive_backup_restore(
                 return Ok(a);
             }
             let detail = super::backup::restore_detail(&file, &ex);
+            // under the lease the row names, taken by the call's admission before this ran (none
+            // while the database has no schema yet)
             let (written, warning) =
-                super::backup::restore_recorded(&ctl, &ex, false, &detail).await?;
+                super::backup::restore_recorded_held(&ctl, &ex, false, &detail, admitted.op())
+                    .await?;
             a.warnings.extend(warning);
             a.finish(serde_json::json!({
                 "file": file.display().to_string(),

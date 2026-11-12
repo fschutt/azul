@@ -20,8 +20,9 @@ use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt, Value};
 use azlin_proto::units::{ByteSize, Days};
 use serde::{Deserialize, Serialize};
 
+use super::command_spec;
 use super::control::Ctl;
-use super::operation::{OpKind, Operation};
+use super::operation::Operation;
 
 // the format and the reading of the tables are shared with the server's own daily export
 pub use azlin_proto::backup::{
@@ -32,8 +33,9 @@ pub use azlin_proto::backup::{
 /// The tables a database holds rows in when it was only set up, not used (X-DELTA-OPS-CMD-7):
 /// `schema apply` writes the schema's version into `schema_meta`; an operator's audit row
 /// (`live <command>`) goes into `rollout_log` and registers the operator's audit key in
-/// `operator_keys`; and the restore itself takes its lease (`leases`: [`restore_recorded`] begins
-/// its [`OpKind::Restore`] before the restore counts what the target holds, and counted its own row
+/// `operator_keys`; and the restore itself takes its lease (`leases`: the command's admission takes
+/// its [`super::operation::OpKind::Restore`] before the restore counts what the target holds, and
+/// counted its own row
 /// as data, so a database `schema apply` made refused the typed restore without `--force`:
 /// X-DELTA-NODE2-10). They hold no data of the control plane: a restore into a database whose only
 /// rows are these is a restore into a fresh one, and needs no `--force` (which is the one guard
@@ -301,36 +303,43 @@ pub fn restore_detail(from: &std::path::Path, e: &Export) -> String {
 /// tried, so a row that Turso refuses is a warning ([`Ctl::log_done`]), never an error that
 /// invites a second restore. Returns the rows written and that warning.
 ///
-/// One restore at a time ([`OpKind::Restore`], X-AR1-7): a database that has tables has a `leases`
-/// table, and two restores (or a restore beside a rollout's rows) over one `--force` would
-/// interleave their `insert or replace` pages; a database without tables has nothing else running
-/// against it, so it has no lease to take.
+/// One restore at a time ([`super::operation::OpKind::Restore`], X-AR1-7): a database that has
+/// tables has a `leases` table, and two restores (or a restore beside a rollout's rows) over one
+/// `--force` would interleave their `insert or replace` pages; a database without tables has
+/// nothing else running against it, so it has no lease to take. The command line's and AzCtl's run
+/// take the lease of the row `backup restore` by its admission and call [`restore_recorded_held`];
+/// this is the run of a caller that is no arm, which takes it by [`command_spec::within`].
 pub async fn restore_recorded(
     ctl: &Ctl,
     e: &Export,
     force: bool,
     detail: &str,
 ) -> anyhow::Result<(u64, Option<String>)> {
-    let has_leases = ctl
-        .client
-        .query(
-            "select count(*) as n from sqlite_master where type = 'table' and name = 'leases'",
-            vec![],
-        )
-        .await?
-        .first()
-        .is_some_and(|r| r.i64("n") > 0);
-    let op = if has_leases {
-        Some(Operation::begin(ctl, OpKind::Restore, "database").await?)
-    } else {
-        None
-    };
-    let done = restore_into_with(&ctl.client, e, force, &|| {
-        super::operation::checkpoint(op.as_ref())
-    })
-    .await;
-    super::operation::end(op).await;
-    let written = done?;
+    command_spec::within(
+        ctl,
+        "backup restore",
+        RESTORE_LEASE_TARGET,
+        false,
+        |admitted| async move { restore_recorded_held(ctl, e, force, detail, admitted.op()).await },
+    )
+    .await
+}
+
+/// What `backup restore` leases: the control database being restored. The one name the command's
+/// admission and [`restore_recorded`] both take the lease on.
+pub const RESTORE_LEASE_TARGET: &str = "database";
+
+/// [`restore_recorded`] under the lease of the run that calls it (`op`: none for a database that
+/// has no schema yet, which has no `leases` table to hold one in).
+pub async fn restore_recorded_held(
+    ctl: &Ctl,
+    e: &Export,
+    force: bool,
+    detail: &str,
+    op: Option<&Operation>,
+) -> anyhow::Result<(u64, Option<String>)> {
+    let written =
+        restore_into_with(&ctl.client, e, force, &|| super::operation::checkpoint(op)).await?;
     let warning = if super::env::Env::of(&ctl.env).is_live() {
         ctl.log_done("ctl", "live backup restore", Some(detail))
             .await

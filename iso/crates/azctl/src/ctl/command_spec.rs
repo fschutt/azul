@@ -77,6 +77,11 @@ pub enum LeaseMode {
     /// once?"): a rollback that was declined would have stopped the rollout for nothing. The arm
     /// takes it through its row ([`admit_inside`]), never through a kind written at the call.
     TakesOverAfterConfirm,
+    /// By the admission, in a database that has a schema, and not at all in one that has none: the
+    /// target of a disaster restore is new and empty, with no `leases` table, and nothing else runs
+    /// against it ([`Operation::begin_if_set_up`]). The admission opens that database as the run
+    /// itself does, with the gate that accepts a database no `schema apply` touched.
+    AdmissionIfSetUp,
 }
 
 /// One command.
@@ -135,6 +140,14 @@ impl CommandSpec {
     const fn takes_over(self) -> CommandSpec {
         CommandSpec {
             lease_mode: LeaseMode::TakesOverAfterConfirm,
+            ..self
+        }
+    }
+
+    /// Its lease is taken in a database that has a schema ([`LeaseMode::AdmissionIfSetUp`]).
+    const fn if_set_up(self) -> CommandSpec {
+        CommandSpec {
+            lease_mode: LeaseMode::AdmissionIfSetUp,
             ..self
         }
     }
@@ -562,6 +575,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     destructive("backup restore")
         .on(BACKUP)
         .lease("restore")
+        .if_set_up()
         .asks(),
     read("verify"),
     read("trial report"),
@@ -766,8 +780,14 @@ pub async fn admit(
     let op = match (leasing, spec.lease) {
         (Some(at), Some(lease)) if spec.effect.changes() && !plan => {
             let kind = kind_of(spec, lease)?;
-            let ctl = super::ctl_for(cfg, at.env).await?;
-            Some(Operation::begin(&ctl, kind, at.target).await?)
+            let ctl = match spec.lease_mode {
+                // a database that may have no tables yet is the command's to set up
+                LeaseMode::AdmissionIfSetUp => super::ctl_for_apply(cfg, at.env).await?,
+                LeaseMode::Admission | LeaseMode::TakesOverAfterConfirm => {
+                    super::ctl_for(cfg, at.env).await?
+                }
+            };
+            begin(&ctl, spec, kind, at.target).await?
         }
         _ => None,
     };
@@ -814,13 +834,26 @@ pub(super) async fn admit_inside(
         ));
     };
     let kind = kind_of(spec, lease)?;
-    let op = match spec.lease_mode {
-        LeaseMode::Admission => Operation::begin(ctl, kind, target).await?,
-        LeaseMode::TakesOverAfterConfirm => Operation::begin_preempting(ctl, kind, target).await?,
-    };
     Ok(Admitted {
-        op: Some(Arc::new(op)),
+        op: begin(ctl, spec, kind, target).await?.map(Arc::new),
     })
+}
+
+/// The one place a run's lease is taken, as its row says ([`LeaseMode`]); `None` is the row's own
+/// statement that a database with no schema has nothing to hold it in.
+async fn begin(
+    ctl: &Ctl,
+    spec: &CommandSpec,
+    kind: OpKind,
+    target: &str,
+) -> anyhow::Result<Option<Operation>> {
+    match spec.lease_mode {
+        LeaseMode::Admission => Operation::begin(ctl, kind, target).await.map(Some),
+        LeaseMode::TakesOverAfterConfirm => Operation::begin_preempting(ctl, kind, target)
+            .await
+            .map(Some),
+        LeaseMode::AdmissionIfSetUp => Operation::begin_if_set_up(ctl, kind, target).await,
+    }
 }
 
 /// `run` under the lease of the command `command` on `target` ([`admit_inside`]), given back when
@@ -929,6 +962,31 @@ fn leaf_of(matches: &clap::ArgMatches) -> &clap::ArgMatches {
     cur
 }
 
+/// The environment whose control database holds the lease of `command`: the run's own, except for
+/// the restore, which goes into the database `--into-env` names (checked as `--env` is: a spelling
+/// that is no environment is refused).
+fn lease_env_of(
+    command: &str,
+    matches: &clap::ArgMatches,
+    run_env: &str,
+) -> anyhow::Result<String> {
+    if command != "backup restore" {
+        return Ok(run_env.to_string());
+    }
+    let into = leaf_of(matches)
+        .try_get_one::<String>("into_env")
+        .ok()
+        .flatten()
+        .cloned()
+        .ok_or_else(|| {
+            out::err(
+                out::FAILED,
+                "`backup restore` is keyed by the environment `--into-env` names, which this run does not have (ctl/command_spec.rs): it does not run",
+            )
+        })?;
+    super::checked_env(into)
+}
+
 /// What a run of `spec` takes its lease on: the target of the lease the row names (a node, a
 /// bucket, a block; empty for a lease of the whole environment), or `None` when this run holds
 /// none - the row names no lease, or this invocation changes nothing that the lease guards. The
@@ -974,6 +1032,9 @@ fn lease_target(
         // the node's name as the run derives it (`--name`, else the virtual server's, else
         // `n<server>`): one lease for `node provision` and `node move` of the same node
         "node move" => Some(arg("node")?),
+        // one restore of the control database at a time (X-AR1-7): a database that has tables has a
+        // `leases` table, and two restores over one `--force` would interleave their pages
+        "backup restore" => Some(super::backup::RESTORE_LEASE_TARGET.to_string()),
         // one restore of a server at a time (X-AR1-7); the lease lasts as long as the command waits
         "offsite restore" => Some(super::offsite::restore_lease_target(&arg("node")?)),
         // one rollout at a time for the environment, and none beside a token-master rotation
@@ -1054,9 +1115,14 @@ pub(super) async fn admit_cli(
     } else {
         lease_target(spec, Some(matches))?
     };
-    let leasing = target
-        .as_deref()
-        .map(|target| Leasing { env: &env, target });
+    let lease_env = match &target {
+        Some(_) => lease_env_of(&path, matches, &env)?,
+        None => env.clone(),
+    };
+    let leasing = target.as_deref().map(|target| Leasing {
+        env: &lease_env,
+        target,
+    });
     admit(&cfg, &env, spec, yes, plan, leasing).await
 }
 
