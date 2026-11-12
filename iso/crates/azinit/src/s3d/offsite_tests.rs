@@ -744,6 +744,69 @@ fn b4_5_a_burst_of_purges_is_noticed() {
     );
 }
 
+/// REVIEW28 B4-5: the grace and its ceiling are one constant each and the days the design doc names
+/// (OFFSITE.md "How long the copy keeps what"), and the grace is the 14 days a drive's deleted
+/// versions are kept by default (azlin-token's drive and pool defaults, `retention_days` 14), so a
+/// purge nobody meant can be stopped in the time its owner could have undeleted the files.
+#[test]
+fn b4_5_the_grace_and_its_ceiling_are_the_days_the_design_doc_names() {
+    let doc = include_str!("../../../../docs/OFFSITE.md");
+    let (grace, ceiling) = (PURGE_GRACE.get() / 86_400, PURGE_GRACE_MAX.get() / 86_400);
+    assert_eq!(
+        grace, 14,
+        "the default retention of a drive's deleted versions"
+    );
+    assert_eq!(PURGE_GRACE.get() % 86_400, 0);
+    assert!(
+        doc.contains(&format!("| purged versions | {grace} days more")),
+        "the table of how long the copy keeps what says {grace} days"
+    );
+    assert!(
+        doc.contains(&format!("{grace} days after the server purged it"))
+            && doc.contains(&format!("at most {ceiling} days")),
+        "the doc names the grace and its ceiling of {ceiling} days"
+    );
+    assert!(
+        doc.contains(&format!("({grace} days)")) || doc.contains(&format!("{grace} days")),
+        "the restore paragraph names the grace"
+    );
+    // the burst notice and the page's todo say the same days
+    let text = purge_burst_notice(PURGE_BURST + 1, PURGE_BURST, PURGE_GRACE).expect("a burst");
+    assert!(text.contains(&format!("{grace} days")), "{text}");
+}
+
+/// Rule 15 for the two fields REVIEW28 X-DELTA-NODE-DATA-4 added to the cursor the copy and this
+/// server keep: a cursor written before them reads with both unset (an old writer), a new one that
+/// has neither writes the document an older reader always saw, one that has them round-trips, and a
+/// reader that does not know them (the struct has no `deny_unknown_fields`) takes the rest.
+#[test]
+fn x_delta_node_data_4_the_snapshot_fields_of_the_cursor_are_additive() {
+    let before = CopyState {
+        snapshot_index: Some(4),
+        copied_objects: 3,
+        ..CopyState::default()
+    };
+    let wire = serde_json::to_value(&before).unwrap();
+    assert!(
+        wire.get("snapshot_at").is_none() && wire.get("snapshot_asked_at").is_none(),
+        "a cursor with neither field is the document of before: {wire}"
+    );
+    let old: CopyState = serde_json::from_value(wire).unwrap();
+    assert_eq!((old.snapshot_at, old.snapshot_asked_at), (None, None));
+    let now = CopyState {
+        snapshot_at: Some(UnixSecs::new(5)),
+        snapshot_asked_at: Some(UnixSecs::new(6)),
+        ..before
+    };
+    let mut wire = serde_json::to_value(&now).unwrap();
+    assert_eq!(
+        serde_json::from_value::<CopyState>(wire.clone()).unwrap(),
+        now
+    );
+    wire["a_field_of_a_later_release"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<CopyState>(wire).is_ok());
+}
+
 /// A node_config grace past 20 days is held to 20: the purge log keeps 30 days of rows, and a
 /// copier that waits longer than that would never see them.
 #[test]
