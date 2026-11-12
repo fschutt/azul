@@ -1397,10 +1397,63 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The rows of the ignore ledger as (file, test), each one checked: five columns, a kind the legend
+/// knows, a reason; a runner for `env`, `helper` and `slow`; for `open` (a known bug) and `planned`
+/// (a placeholder for code the plan has not built) no runner and a register row, named first in the
+/// reason, that is still open - once it is closed the ignore has to go (`register` is ISSUES.tsv).
+fn ledger_rows(ledger: &str, register: &str) -> std::collections::BTreeSet<(String, String)> {
+    let mut rows = std::collections::BTreeSet::new();
+    for line in ledger
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
+        let c: Vec<&str> = line.split('\t').collect();
+        assert_eq!(
+            c.len(),
+            5,
+            "a row is file, test, kind, run by, why: {line:?}"
+        );
+        if c[0] == "file" {
+            continue;
+        }
+        assert!(
+            ["env", "helper", "slow", "open", "planned"].contains(&c[2]),
+            "kind of {line:?}"
+        );
+        assert!(!c[4].trim().is_empty(), "a row says why: {line:?}");
+        if c[2] == "open" || c[2] == "planned" {
+            assert!(
+                c[3].is_empty(),
+                "a row of kind {} has no runner: {line:?}",
+                c[2]
+            );
+            let id = c[4].split_whitespace().next().unwrap();
+            let open = register.lines().any(|r| {
+                r.split('\t').next() == Some(id)
+                    && r.split('\t')
+                        .nth(10)
+                        .is_some_and(|s| s == "OPEN" || s.starts_with("PARTIAL"))
+            });
+            assert!(
+                open,
+                "{line:?} names {id}, which is not an open row of the register"
+            );
+        } else {
+            assert!(!c[3].trim().is_empty(), "a row says what runs it: {line:?}");
+        }
+        assert!(
+            rows.insert((c[0].to_string(), c[1].to_string())),
+            "{line:?} twice"
+        );
+    }
+    rows
+}
+
 /// G10, lane rule 6: an `#[ignore]`d test is a row of iso/scripts/ignored-tests.tsv - what it needs,
 /// what runs it, why - and a row whose test is not ignored any more goes. An ignore that turns a
-/// red green is an `open` row naming a register row that is open. A new ignore is a row in the same
-/// commit.
+/// red green is an `open` row naming a register row that is open; a placeholder for code the plan has
+/// not built is a `planned` row naming the row of that code (X-DELTA-INTEGRITY3-15). A new ignore is a
+/// row in the same commit.
 #[test]
 fn g10_every_ignored_test_has_a_row() {
     use std::collections::BTreeSet;
@@ -1433,46 +1486,7 @@ fn g10_every_ignored_test_has_a_row() {
     let ledger = read("iso/scripts/ignored-tests.tsv");
     let register = std::fs::read_to_string(repo().join("notes/audits/closeout-2026-11/ISSUES.tsv"))
         .unwrap_or_default();
-    let mut rows: BTreeSet<(String, String)> = BTreeSet::new();
-    for line in ledger
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.is_empty())
-    {
-        let c: Vec<&str> = line.split('\t').collect();
-        assert_eq!(
-            c.len(),
-            5,
-            "a row is file, test, kind, run by, why: {line:?}"
-        );
-        if c[0] == "file" {
-            continue;
-        }
-        assert!(
-            ["env", "helper", "slow", "open"].contains(&c[2]),
-            "kind of {line:?}"
-        );
-        assert!(!c[4].trim().is_empty(), "a row says why: {line:?}");
-        if c[2] == "open" {
-            assert!(c[3].is_empty(), "an open row has no runner: {line:?}");
-            let id = c[4].split_whitespace().next().unwrap();
-            let open = register.lines().any(|r| {
-                r.split('\t').next() == Some(id)
-                    && r.split('\t')
-                        .nth(10)
-                        .is_some_and(|s| s == "OPEN" || s.starts_with("PARTIAL"))
-            });
-            assert!(
-                open,
-                "{line:?} names {id}, which is not an open row of the register"
-            );
-        } else {
-            assert!(!c[3].trim().is_empty(), "a row says what runs it: {line:?}");
-        }
-        assert!(
-            rows.insert((c[0].to_string(), c[1].to_string())),
-            "{line:?} twice"
-        );
-    }
+    let rows = ledger_rows(&ledger, &register);
     let missing: Vec<_> = found.difference(&rows).collect();
     assert!(
         missing.is_empty(),
@@ -1482,6 +1496,58 @@ fn g10_every_ignored_test_has_a_row() {
     assert!(
         stale.is_empty(),
         "rows of tests that are not ignored any more: {stale:?}"
+    );
+}
+
+/// A register row as ISSUES.tsv has it (14 columns, the status the 11th), for the planted ledgers.
+fn planted_register_row(id: &str, status: &str) -> String {
+    format!("{id}\tazul-apps\tsource\tarea\tfile:1\tK29\tMINOR\tMINOR\tunverified\ttitle\t{status}\t-\t\tref\n")
+}
+
+const PLANNED_LEDGER: &str =
+    "file\ttest\tkind\trun by\twhy\nf.rs\tt1\tplanned\t\tX-PLAN-1 the sweep has no code\n";
+
+/// X-DELTA-INTEGRITY3-15: a `planned` row - the placeholder test of code the plan has not built - is
+/// tied to an OPEN register row like an `open` one, and the ledger kind says what the test is (T28
+/// stood as `env`, "needs something the unit run has not", for a test of code that does not exist,
+/// and nothing tied it to a row). The row stands while the register row is open or partial.
+#[test]
+fn g10_a_planned_row_stands_while_its_register_row_is_open() {
+    for status in ["OPEN", "PARTIAL:abc123"] {
+        let rows = ledger_rows(PLANNED_LEDGER, &planted_register_row("X-PLAN-1", status));
+        assert_eq!(
+            rows.into_iter().collect::<Vec<_>>(),
+            vec![("f.rs".to_string(), "t1".to_string())],
+            "{status}"
+        );
+    }
+}
+
+/// The negative control of the test above: once the register row of the missing code is closed the
+/// ignore has to go - the test is filled in and un-ignored with the code, never ignored for good.
+#[test]
+#[should_panic(expected = "which is not an open row of the register")]
+fn g10_a_planned_row_fails_once_its_register_row_is_closed() {
+    ledger_rows(
+        PLANNED_LEDGER,
+        &planted_register_row("X-PLAN-1", "FIXED:abc123"),
+    );
+}
+
+/// A `planned` row naming a row the register does not have fails the same way.
+#[test]
+#[should_panic(expected = "which is not an open row of the register")]
+fn g10_a_planned_row_naming_no_register_row_fails() {
+    ledger_rows(PLANNED_LEDGER, &planted_register_row("X-OTHER-1", "OPEN"));
+}
+
+/// A placeholder is run by nothing: a `planned` row that names a runner is a row of another kind.
+#[test]
+#[should_panic(expected = "a row of kind planned has no runner")]
+fn g10_a_planned_row_has_no_runner() {
+    ledger_rows(
+        "f.rs\tt1\tplanned\tcargo test\tX-PLAN-1 the sweep has no code\n",
+        &planted_register_row("X-PLAN-1", "OPEN"),
     );
 }
 

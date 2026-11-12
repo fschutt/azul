@@ -453,7 +453,9 @@ each and stage 3 with seeds 1-6, every seed ok.
 - Repair, scrub, the check, the disk lifecycle, the ingest and the off-site copy are called through
   their phases' real endpoints (section 8), and so is Turso's export (`azctl backup`); mode (a)
   is still written against an expected interface and stays pending until it lands; the GC's delete queues
-  and the growth stages run (the GC's Bloom sweep is not built).
+  and the growth stages run (the GC's Bloom sweep is not built: its acceptance test, T28 in
+  `s3d/placed_tests.rs`, is ignored and is a `planned` row of `scripts/ignored-tests.tsv`, tied to the
+  register row X-TESTFIX3-1 until the sweep exists).
 - `azctl dev up --processes --nodes 1 --layout 4+2 --disks-per-node 12` runs stage 0 (every
   directory disk burned in, a one-server map published); `azctl test chaos --store` and `azctl test
   soak` start it that way and, on a stack that has no placed storage yet, bring it there the

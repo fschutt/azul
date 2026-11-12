@@ -1726,8 +1726,10 @@ async fn x_delta_edge_7_an_unknown_length_needs_room_for_the_most_and_an_empty_b
 /// the sweep, the 4 shards are dropped and the quota reservation is released; a straggler that
 /// lands after the garbage collection's pass is dropped by the next sweep; no live shard is
 /// touched. The setup below runs today (it is the state a killed writer leaves); the body stops at
-/// the sweep, which has no code to call.
-#[ignore = "P9: the Bloom sweep of planning/architecture.md S26 does not exist yet; this is its acceptance test"]
+/// the sweep, which has no code to call. The ignore ledger (iso/scripts/ignored-tests.tsv) lists it
+/// as `planned`, tied to the register row X-TESTFIX3-1: when that row closes the gate fails until
+/// this test is filled in and un-ignored (X-DELTA-INTEGRITY3-15).
+#[ignore = "X-TESTFIX3-1 (obligation P9): the Bloom sweep of planning/architecture.md S26 does not exist yet; this is its acceptance test"]
 #[tokio::test]
 async fn t28_a_writer_killed_with_four_of_six_shards_leaves_nothing_after_expiry_and_the_sweep() {
     use azlin_proto::ingest::chunk_id;
