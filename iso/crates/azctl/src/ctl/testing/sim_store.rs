@@ -823,6 +823,7 @@ impl Sim {
                     cluster: row.cluster.clone(),
                     epoch: row.epoch,
                     hash,
+                    key_gen: None,
                 });
                 s.map = map;
             }

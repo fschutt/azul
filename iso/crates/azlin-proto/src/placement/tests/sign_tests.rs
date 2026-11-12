@@ -34,6 +34,7 @@ fn memory(m: &ClusterMap) -> MapMemory {
         cluster: m.cluster.clone(),
         epoch: m.epoch,
         hash: map_hash_hex(m),
+        key_gen: None,
     }
 }
 
@@ -254,6 +255,77 @@ fn x_delta_edge_10_the_generation_that_signs_the_chain_never_goes_back() {
     // (d) a newer generation is taken whatever came before
     let out = accept_over(&trust, Some(&held), None, Some(0), "eu1", &[by1(2)], behind);
     assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 1)));
+}
+
+/// X-DELTA-NODE5-11: the generation guard of X-DELTA-EDGE-10 held only while the node had the held map's
+/// ROW: `held_gen` came from it, and a cached map whose body no longer matches its hash (the disk changed
+/// under the node) was kept as memory alone - epoch and hash - so the guard was off exactly when the node
+/// had just lost evidence. The memory carries the generation now (`MapMemory::key_gen`, additive in its
+/// file: `serde(default)`), and `accept_over` reads it when it is given no `held_gen`: the retired
+/// generation's next epoch is refused with no map in hand and a clock a year behind its end. Controls: a
+/// memory with no generation (written before the field) leaves the clock to decide, as before; the same
+/// generation and a newer one are taken; and a memory serialised without the field reads back as one.
+#[test]
+fn x_delta_node5_11_the_generation_in_the_memory_guards_the_chain_when_the_held_map_is_gone() {
+    let k0 = MapKey::generate(0);
+    let k1 = MapKey::generate(1);
+    let rows = vec![k0.root_row(T0), k0.vouch(&k1, T0 + 3600)];
+    let trust = key_trust(&[k0.pin(0)], &[], &rows, false);
+    let maps = chain(&k0, 4);
+    let by0 = |i: usize| maps[i].1.clone();
+    let by1 = |i: usize| k1.sign(&maps[i].0).expect("signs");
+    let behind = T0 + 3600 + KEY_OVERLAP_SECS.to_i64() - 365 * 86_400;
+    let held = MapMemory {
+        key_gen: Some(1),
+        ..memory(&maps[1].0)
+    };
+    // (a) epoch 2 was taken, signed by generation 1, and only the memory of it is left: generation 0's
+    // epoch 3 is refused whatever the clock says
+    let out = accept_over(&trust, Some(&held), None, None, "eu1", &[by0(2)], behind);
+    assert!(out.take.is_none(), "taken: {:?}", out.take);
+    assert_eq!(
+        out.refused
+            .iter()
+            .map(|r| (r.epoch, r.refusal.clone()))
+            .collect::<Vec<_>>(),
+        vec![(3, Refusal::RetiredKey { key_gen: 0 })]
+    );
+    // `accept` is the memory-only judge: the same
+    let out = accept(&trust, Some(&held), "eu1", &[by0(2)], behind);
+    assert!(out.take.is_none(), "taken by accept: {:?}", out.take);
+    // (b) the memory of a map signed by generation 0: generation 0 goes on; a newer generation is taken
+    let held0 = MapMemory {
+        key_gen: Some(0),
+        ..memory(&maps[1].0)
+    };
+    let out = accept_over(&trust, Some(&held0), None, None, "eu1", &[by0(2)], behind);
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 0)));
+    let out = accept_over(&trust, Some(&held0), None, None, "eu1", &[by1(2)], behind);
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 1)));
+    // (c) a memory with no generation: nothing to go on, the clock decides (setup of the test above)
+    let none = memory(&maps[1].0);
+    let out = accept_over(&trust, Some(&none), None, None, "eu1", &[by0(2)], behind);
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 0)));
+    // (d) a `held_gen` that is given wins over the memory's (the held row is the evidence at hand)
+    let out = accept_over(&trust, Some(&held), None, Some(0), "eu1", &[by0(2)], behind);
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 0)));
+    // (e) the field is additive: a memory written without it reads back as none, and none is not written
+    let old = r#"{"cluster":"eu1","epoch":2,"hash":"ab"}"#;
+    let read: MapMemory = serde_json::from_str(old).unwrap();
+    assert_eq!(read.key_gen, None);
+    assert_eq!(serde_json::to_string(&read).unwrap(), old);
+    let with = serde_json::to_string(&held).unwrap();
+    assert!(with.contains(r#""key_gen":1"#), "{with}");
+    // ... and a reader that does not know the field - a node of the release before - reads the same file
+    #[derive(serde::Deserialize)]
+    struct Before {
+        cluster: String,
+        epoch: u64,
+        hash: String,
+    }
+    let before: Before = serde_json::from_str(&with).unwrap();
+    assert_eq!((before.cluster.as_str(), before.epoch), ("eu1", 2));
+    assert_eq!(before.hash, held.hash);
 }
 
 #[test]

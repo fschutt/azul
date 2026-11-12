@@ -321,7 +321,8 @@ impl MapState {
             held.as_ref(),
             held_map.as_ref().map(|c| &c.map),
             // the generation that signed the held map: a retired key's next epoch is refused whatever
-            // this node's clock says (X-DELTA-EDGE-10)
+            // this node's clock says (X-DELTA-EDGE-10). When only the memory of the map is held the
+            // memory's own generation does the same (`accept_over` reads it: X-DELTA-NODE5-11)
             held_map.as_ref().map(|c| c.row.key_gen),
             &self.cluster,
             rows,
@@ -337,10 +338,14 @@ impl MapState {
             error: None,
         };
         if let Some((row, map)) = out.take {
+            // the memory carries the generation that signed the map: when the cached body stops matching
+            // its hash and only the memory is left, the chain's generation still never goes back
+            // (X-DELTA-NODE5-11)
             let memory = MapMemory {
                 cluster: self.cluster.clone(),
                 epoch: map.epoch,
                 hash: sign::map_hash_hex(&map),
+                key_gen: Some(row.key_gen),
             };
             // K5-6: a map this node cannot remember is not taken. Taken in memory only, a restart
             // forgot its epoch and took an older one Turso still lists; the next poll tries again

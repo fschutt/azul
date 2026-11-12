@@ -406,6 +406,14 @@ pub struct MapMemory {
     pub epoch: u64,
     /// Its hash: a different map at this epoch is a fork, and the next epoch's prev must name it.
     pub hash: String,
+    /// The key generation that signed that map. The generation that signs the chain never goes back
+    /// ([`accept_over`], X-DELTA-EDGE-10), and the memory is what survives when the held map itself does
+    /// not (a cached body that no longer matches its hash, X-DELTA-NODE5-11): it carries the generation
+    /// with the epoch and the hash. None in a memory written before the field was there, and where the
+    /// caller keeps no generation (the token server's): the guard then has nothing to go on and the
+    /// clock decides, as it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_gen: Option<u32>,
 }
 
 /// A row's map, after every check but the chain: the signature by a trusted, not retired key,
@@ -523,7 +531,9 @@ pub fn accept(
 /// above the held epoch is taken.
 ///
 /// The generation that signs the chain never goes back (X-DELTA-EDGE-10): `held_gen` is the key
-/// generation that signed the held map, and a row above it signed by an OLDER generation is refused
+/// generation that signed the held map - or, when the caller has only the memory of the map (its body
+/// no longer matches its hash), the generation the memory carries ([`MapMemory::key_gen`],
+/// X-DELTA-NODE5-11) - and a row above it signed by an OLDER generation is refused
 /// ([`Refusal::RetiredKey`]) whatever `now` says - and so is one that follows, in the same poll, a
 /// row signed by a newer generation. A retirement decided by the clock alone ([`Trust::accepts`]) lets
 /// a generation that was retired back in for as long as the node's clock is behind its end: the epoch
@@ -604,7 +614,7 @@ pub fn accept_over(
     }
     let floor = held.map(|h| h.epoch).unwrap_or(0);
     // the generation that signed the epoch below the one being judged: the held map's, then each taken
-    let mut last_gen: Option<u32> = held.and(held_gen);
+    let mut last_gen: Option<u32> = held.and(held_gen.or_else(|| held.and_then(|h| h.key_gen)));
     let mut take: Option<u64> = None;
     // the newest map this node knows below the epoch being judged: the held one, then each taken
     let mut last_known: Option<&ClusterMap> = held_map;

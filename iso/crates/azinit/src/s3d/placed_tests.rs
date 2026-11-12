@@ -1060,6 +1060,7 @@ impl FakeLiveness {
                     cluster: "eu1".into(),
                     epoch: m.epoch,
                     hash: String::new(),
+                    key_gen: None,
                 },
             }),
             own: vec![(

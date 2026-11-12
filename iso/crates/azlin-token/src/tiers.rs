@@ -358,6 +358,9 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
             cluster: cluster.clone(),
             epoch: row.epoch,
             hash: row.hash.trim().to_ascii_lowercase(),
+            // this server judges by `accept` and keeps no generation: the node's own guard is its own
+            // (X-DELTA-NODE5-11)
+            key_gen: None,
         });
         st.capacity = Some(prices::capacity_of(&map));
     }

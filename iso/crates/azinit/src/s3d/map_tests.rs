@@ -331,6 +331,97 @@ fn x_delta_edge_10_a_node_whose_clock_is_a_year_behind_does_not_take_a_retired_g
     }
 }
 
+/// X-DELTA-NODE5-11: the guard of X-DELTA-EDGE-10 is off when only the MEMORY of the held map survived. The
+/// cached map file parses but its body no longer matches its hash ("the disk changed under us"): the node
+/// keeps its memory - epoch and hash - and waits for the next poll, with no map in hand, so `held_gen`
+/// (read from the held row) was none and the next poll took a retired generation's epoch above the held
+/// one while the node's clock was behind the generation's end: the exact case EDGE-10 closed, in the one
+/// state where the node had just lost evidence. The memory carries the generation that signed the map now
+/// (written with the epoch, in the same file) and `accept_over` reads it. Through `MapState::load` of
+/// the damaged file and `MapState::judge`: epoch 4 signed by the retired generation is refused with the
+/// clock a year behind; the good epoch 4, signed by the generation that signs the chain, is taken. RED by
+/// the memory written without its generation: epoch 4 is taken, signed by generation 0.
+#[test]
+fn x_delta_node5_11_a_node_that_holds_only_the_memory_of_its_map_still_refuses_a_retired_generations_next_epoch(
+) {
+    use azlin_proto::placement::sign::KEY_OVERLAP_SECS;
+    const YEAR: i64 = 365 * 86_400;
+    let activated = T0 + 3_600;
+    let retired_at = activated + KEY_OVERLAP_SECS.to_i64();
+    let now = retired_at - YEAR;
+    let dir = tempfile::tempdir().unwrap();
+    let (k0, k1) = (MapKey::generate(0), MapKey::generate(1));
+    let keys = vec![k0.root_row(T0), k0.vouch(&k1, activated)];
+    let maps = map(4, &k0);
+    let rows: Vec<MapRow> = vec![
+        maps[0].1.clone(),
+        maps[1].1.clone(),
+        k1.sign(&maps[2].0).unwrap(),
+    ];
+    let load = || {
+        MapState::load(
+            "eu1",
+            vec![k0.pin(0)],
+            false,
+            Some(dir.path().to_path_buf()),
+        )
+    };
+    // epoch 3, signed by generation 1, is taken and written down
+    assert_eq!(load().judge(&keys, &rows, now).took, Some(3));
+    // the disk changed under the node: the body of the cached row stops matching its hash
+    let file = dir.path().join(MAP_FILE);
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    doc["row"]["body"] = serde_json::Value::String("{}".into());
+    std::fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let s = load();
+    assert!(s.current().is_none(), "only the memory of epoch 3 is left");
+    assert_eq!(
+        s.memory().map(|m| (m.epoch, m.key_gen)),
+        Some((3, Some(1))),
+        "the memory carries the generation that signed epoch 3"
+    );
+    // epoch 4 signed by the RETIRED generation 0, beside the real history
+    let mut listed = rows.clone();
+    listed.push(k0.sign(&maps[3].0).unwrap());
+    let report = s.judge(&keys, &listed, now);
+    assert_eq!(
+        report.took, None,
+        "the retired generation's next epoch was taken with only the memory of the map held"
+    );
+    assert!(
+        report
+            .refused
+            .iter()
+            .any(|r| r.epoch == 4 && r.refusal == Refusal::RetiredKey { key_gen: 0 }),
+        "{:?}",
+        report.refused
+    );
+    assert_eq!(
+        s.memory().map(|m| m.epoch),
+        Some(3),
+        "the node kept its epoch"
+    );
+    // control: the good epoch 4, signed by generation 1, is taken at that clock
+    let mut good = rows.clone();
+    good.push(k1.sign(&maps[3].0).unwrap());
+    assert_eq!(s.judge(&keys, &good, now).took, Some(4));
+    assert_eq!(
+        s.memory().map(|m| (m.epoch, m.key_gen)),
+        Some((4, Some(1))),
+        "and the memory moves on with it"
+    );
+    // a file written before the field (no generation in the memory): the guard has nothing to go on and
+    // the clock decides, as it did - the state of a node that upgrades with its map file already damaged
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    doc["row"]["body"] = serde_json::Value::String("{}".into());
+    doc["memory"].as_object_mut().unwrap().remove("key_gen");
+    std::fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let old = load();
+    assert_eq!(old.memory().map(|m| (m.epoch, m.key_gen)), Some((4, None)));
+}
+
 /// TESTREVIEW27 (place_tests:298): a node refuses a properly signed successor map that sends a
 /// disk holding shards back to burn-in (a burn-in writes the whole disk), with an alerting event,
 /// and keeps the map it has; also when Turso lists only the successor (the node checks it
