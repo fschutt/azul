@@ -187,6 +187,7 @@ fn job(abort: bool) -> Arc<Job> {
         bytes_done: AtomicU64::new(0),
         abort: AtomicBool::new(abort),
         status: Mutex::new((Status::Running, None)),
+        taken_out: AtomicU64::new(0),
     })
 }
 
@@ -1482,6 +1483,131 @@ async fn x_delta_node3_2_a_schedule_run_twice_takes_the_next_disk_after_a_failed
     );
     assert_eq!(wait_end(&s, first).await.status, "done");
     every_live_shard_reads(&s, &live, first, "after its night").await;
+}
+
+/// The disks that have a compaction job (running or the last one since start).
+fn compacted(s: &Stage0) -> BTreeSet<DiskId> {
+    (1..=12u32)
+        .filter(|d| s.engine.compaction(*d).is_some())
+        .collect()
+}
+
+/// X-DELTA-INTEGRITY3-10: `schedule_loop` itself, the loop a node runs, driven pass by pass with a
+/// clock of the test's own ([`PgHost`]): the pass that sees a disk whose window failed leaves it for the
+/// next disk and does not come back to it before a day has passed. The finding: the schedule was
+/// pinned through `night_choice` only (`x_delta_node3_2_a_schedule_run_twice...`), so a change that made the
+/// loop call `night_pick` again, or dropped its memory of the failed jobs, left every test green and
+/// brought back the all-night loop on a disk whose window fails (X-DELTA-NODE3-2: the same disk
+/// every ten minutes, each run with the disk out of service). RED by the loop calling `night_pick(&sealed,
+/// &damaged_disks)` for `night_choice`: the third pass starts a second job on the failed disk.
+#[tokio::test]
+async fn x_delta_integrity3_10_the_night_loop_takes_the_next_disk_after_a_failed_window_and_the_failed_one_a_day_later(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let t0 = crate::util::now();
+    let host = s.host(t0, 600);
+    let sealed = sealed_bytes(&s.store).await;
+    let first = night_pick(&sealed, &BTreeSet::new()).expect("a disk over the threshold");
+    // the window of the disk with the most dead bytes fails: its needle is handed over once, fails again
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, first).await;
+    let plans = a_needle_that_fails_reads_whole_and_fails_again(&path, offset, len);
+    // the users are idle (it is night): the engine's run loop tells the budgets so
+    s.engine.budgets.set_active(false);
+    let looper = tokio::spawn(schedule_loop(host.clone()));
+    // pass 1: the restart's resume pass (no job was interrupted): nothing is started
+    s.pass(host.at() + 600).await;
+    host.pass().await;
+    assert!(compacted(&s).is_empty(), "{:?}", compacted(&s));
+    // pass 2: the night's first start is the disk with the most dead bytes, and its window fails
+    s.pass(host.at() + 600).await;
+    host.pass().await;
+    assert_eq!(compacted(&s), [first].into_iter().collect());
+    let end = wait_end(&s, first).await;
+    assert!(end.status.starts_with("failed"), "{end:?}");
+    let failed_run = end.started_at;
+    // pass 3, ten minutes later: ANOTHER disk, and the failed one is not started again
+    s.pass(host.at() + 600).await;
+    host.pass().await;
+    let started = compacted(&s);
+    assert_eq!(
+        started.len(),
+        2,
+        "the night did not take the next disk: {started:?}"
+    );
+    let second = *started.iter().find(|d| **d != first).unwrap();
+    assert_eq!(wait_end(&s, second).await.status, "done");
+    assert_eq!(
+        s.engine.compaction(first).unwrap().started_at,
+        failed_run,
+        "the night started the disk whose window had just failed again"
+    );
+    // the cable is back, a day passes: the failed disk is a disk like any other, compacted now
+    drop(plans);
+    host.advance(86_400);
+    s.pass(host.at() + 600).await;
+    host.pass().await;
+    let again = wait_end(&s, first).await;
+    assert_eq!(again.status, "done", "{again:?}");
+    assert_ne!(
+        again.started_at, failed_run,
+        "the failed disk was left for good"
+    );
+    looper.abort();
+    every_live_shard_reads(&s, &live, first, "after its night").await;
+}
+
+/// X-NODE3-L-2: the shards a compaction window takes out of a disk's index - here one it unlists because the
+/// disk would not hand it over in any look - count toward the disk's weekly count of bad needles, the
+/// count the drain rule reads, like the ones a scrub finds. The job's windows told nobody: the engine
+/// holds no record of the disks, so a disk that was compacted and meanwhile unlisted shards stayed
+/// under the drain limit for as long as only compactions found them. The count reaches the node's
+/// record through the scrub's loop (`scrub_loop`, the loop a node runs, on a stage), once: what the
+/// compaction took out is not found again by the scrub that follows it. RED by the job not telling its
+/// shards (`taken_out` never added or never noted): the record stays at 0.
+#[tokio::test]
+async fn x_node3_l_2_the_shards_a_compaction_unlists_reach_the_weekly_count_of_bad_needles_through_the_scrub_loop(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let planted = a_needle_the_disk_will_not_read(&path, offset, len);
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    assert_eq!(wait_end(&s, disk).await.status, "done");
+    drop(planted);
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        load(&dir).unwrap().unwrap().bad,
+        1,
+        "setup: the window unlisted the shard"
+    );
+    let label = s
+        .store
+        .stats()
+        .into_iter()
+        .find(|d| d.disk == disk)
+        .unwrap()
+        .label;
+    let host = s.host(NOW, 10);
+    assert_eq!(host.life.scrub_bad_of(&label), 0, "setup: nothing told yet");
+    let looper = tokio::spawn(crate::s3d::pg::scrub_loop(host.clone()));
+    host.pass().await;
+    assert_eq!(
+        host.life.scrub_bad_of(&label),
+        1,
+        "the shard the compaction unlisted is not in the disk's weekly count"
+    );
+    // told once: the scrub that follows the compaction finds nothing of it, and the tally is empty
+    host.pass().await;
+    host.pass().await;
+    looper.abort();
+    assert_eq!(host.life.scrub_bad_of(&label), 1, "counted again");
+    assert_eq!(s.engine.scrub.take_bad(disk), 0, "the tally was not taken");
 }
 
 /// X-DELTA-NODE3-2: which failed jobs the night leaves a disk for: one that FAILED within a day (an

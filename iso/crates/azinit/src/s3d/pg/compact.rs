@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::overlay::MAINTENANCE_SECS;
-use super::{my_server, PgEngine};
+use super::{my_server, PgEngine, PgHost};
 use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
 use crate::s3d::store::shard::volume::{
     advise, names, open_read, read_checked, scan, settle_unread, volume_numbers, volume_path,
@@ -214,6 +214,10 @@ pub struct Job {
     /// Set to stop the job; the disk comes back as it was.
     pub abort: AtomicBool,
     pub status: Mutex<(Status, Option<String>)>,
+    /// The shards the windows committed so far took out of the disk's index: bytes that failed their
+    /// checks and shards the disk would not hand over in any look. What the scrub's loop tells the
+    /// disk's weekly count of bad needles when the job ends (X-NODE3-L-2).
+    pub taken_out: AtomicU64,
 }
 
 impl Job {
@@ -813,6 +817,11 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         drop(files);
         ix.relocate(&moved, &bad, &fresh_rows, lo, hi)
             .map_err(|e| format!("the index commit of volumes {lo}..={hi}: {e}"))?;
+        // taken out for good now (a window given up before this commit took none)
+        w.job.taken_out.fetch_add(
+            u64::try_from(bad.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
         if let Some(x) = f.window.as_mut() {
             x.relocated = true;
         }
@@ -1053,6 +1062,7 @@ impl PgEngine {
             bytes_done: AtomicU64::new(file.bytes_done),
             abort: AtomicBool::new(false),
             status: Mutex::new((Status::Running, None)),
+            taken_out: AtomicU64::new(0),
         });
         let disk = spec.id;
         self.compactions
@@ -1170,6 +1180,11 @@ impl PgEngine {
         .and_then(|r| r);
         self.overlay.clear_maintenance(disk);
         job.set(status, why.clone());
+        // the shards its windows took out count toward the disk's weekly count of bad needles, which
+        // the scrub's loop tells the disk's repair signal; whatever way the job ended: a window that
+        // committed before a later one failed took its shards out for good (X-NODE3-L-2)
+        self.scrub
+            .note_bad(disk, job.taken_out.load(Ordering::Relaxed));
         // the job is over for whoever looks: the place is free as its status turns, not after the
         // events below
         drop(run);
@@ -1364,7 +1379,7 @@ async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) 
 
 /// The night window, from node_config `pg_compact_hours` (`1-5`, UTC; `off` turns the schedule
 /// off).
-fn night(node: &Node) -> Option<(u8, u8)> {
+pub(super) fn night(node: &Node) -> Option<(u8, u8)> {
     let snap = node.control.get();
     let v = snap
         .config("pg_compact_hours")
@@ -1492,7 +1507,9 @@ fn night_choice(
 
 /// Compactions at night: every 10 minutes inside the window, while users are idle and nothing
 /// else compacts, the disk with the most dead bytes in its sealed volumes (over 30 %) is started.
-pub async fn schedule_loop(node: Arc<Node>) {
+/// It reads its node through [`PgHost`] (the node itself; a stage with a clock of its own in the
+/// tests), so the loop that runs on a node is the loop the tests drive (X-DELTA-INTEGRITY3-10).
+pub async fn schedule_loop<H: PgHost>(host: Arc<H>) {
     // the jobs a restart interrupted go on first, once the gate allows them (K4-5); no new job
     // starts before
     let mut interrupted = true;
@@ -1503,19 +1520,22 @@ pub async fn schedule_loop(node: Arc<Node>) {
     // the failed jobs the night has told, by disk and end time: one event each
     let mut told: BTreeSet<(DiskId, i64)> = BTreeSet::new();
     loop {
-        tokio::time::sleep(Duration::from_secs(if interrupted { 30 } else { 600 })).await;
-        let Some(svc) = node.shards.get() else {
+        host.wait(Duration::from_secs(if interrupted { 30 } else { 600 }))
+            .await;
+        let Some(store) = host.store() else {
             continue;
         };
-        let Some(current) = node.control.map().and_then(|m| m.current()) else {
-            continue;
-        };
-        let Some(me) = my_server(&node) else {
+        let Some((map, me)) = host.view() else {
             continue;
         };
         if interrupted {
-            let (pg, store, cur, t) = (node.pg.clone(), svc.store.clone(), current.clone(), now());
-            let r = off_runtime(move || pg.resume_compactions(&store, &cur.map, me, t)).await;
+            let (pg, store, map, t) = (
+                host.pg().clone(),
+                store.clone(),
+                map.clone(),
+                host.now().get(),
+            );
+            let r = off_runtime(move || pg.resume_compactions(&store, &map, me, t)).await;
             let why: Vec<String> = r
                 .waiting
                 .iter()
@@ -1545,30 +1565,36 @@ pub async fn schedule_loop(node: Arc<Node>) {
             damaged_disks = after.damaged;
             continue;
         }
-        let t = now();
-        let Some((from, to)) = night(&node) else {
+        let t = host.now().get();
+        let Some((from, to)) = host.night() else {
             continue;
         };
-        if !azlin_proto::pghealth::in_window(t, from, to) || node.pg.budgets.active() {
+        if !azlin_proto::pghealth::in_window(t, from, to) || host.pg().budgets.active() {
             continue;
         }
-        let sealed = sealed_bytes(&svc.store).await;
+        let sealed = sealed_bytes(&store).await;
         // the job files are read off the runtime's workers
-        let (store, damaged, memory) = (
-            svc.store.clone(),
+        let (night_store, damaged, memory) = (
+            store.clone(),
             damaged_disks.clone(),
             std::mem::take(&mut told),
         );
         let (memory, picked) = off_runtime(move || {
             let mut memory = memory;
-            let picked = night_choice(&store, UnixSecs::new(t), &sealed, &damaged, &mut memory);
+            let picked = night_choice(
+                &night_store,
+                UnixSecs::new(t),
+                &sealed,
+                &damaged,
+                &mut memory,
+            );
             (memory, picked)
         })
         .await;
         told = memory;
         if let Some(disk) = picked {
-            let (pg, store) = (node.pg.clone(), svc.store.clone());
-            match off_runtime(move || pg.start_compaction(store, &current.map, me, disk, t)).await {
+            let (pg, store, map) = (host.pg().clone(), store.clone(), map.clone());
+            match off_runtime(move || pg.start_compaction(store, &map, me, disk, t)).await {
                 Ok(_) => {}
                 Err(why) => {
                     log::info!(target: "azlin::compaction", "disk {disk}: no compaction tonight: {why}")

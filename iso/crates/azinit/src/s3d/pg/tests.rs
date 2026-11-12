@@ -126,6 +126,119 @@ impl Stage0 {
     pub fn placement(&self, pg: u32) -> Placement {
         Placer::new(&self.map).place(pg).unwrap()
     }
+
+    /// This stage as a node the pg loops run on ([`PgHost`]), its clock at `at` and moving `step`
+    /// seconds each time a loop is let through its wait ([`StageHost::pass`]).
+    pub fn host(&self, at: i64, step: i64) -> Arc<StageHost> {
+        Arc::new(StageHost {
+            store: self.store.clone(),
+            map: self.map.clone(),
+            engine: self.engine.clone(),
+            life: crate::s3d::disklife::DiskLife::default(),
+            clock: std::sync::atomic::AtomicI64::new(at),
+            step,
+            go: tokio::sync::Semaphore::new(0),
+            waits: AtomicU64::new(0),
+            asked: AtomicU64::new(0),
+            audits: AtomicU64::new(0),
+        })
+    }
+}
+
+/// A node as the pg loops see it ([`PgHost`]): a stage's store, map and engine, a clock of its own, and a
+/// wait that lets the loop through ONE pass each time the test says so ([`StageHost::pass`]; the
+/// loops' own waits are 10 seconds and 10 minutes), so a test drives the loops a node runs, pass by
+/// pass, at the times of its choice (X-DELTA-INTEGRITY3-10, -11).
+pub(crate) struct StageHost {
+    pub store: Arc<ShardStore>,
+    pub map: Arc<ClusterMap>,
+    pub engine: Arc<PgEngine>,
+    /// The node's record of its disks: the scrub's loop tells it the bad needles it finds.
+    pub life: crate::s3d::disklife::DiskLife,
+    clock: std::sync::atomic::AtomicI64,
+    /// Seconds the clock moves each time the loop is let through.
+    step: i64,
+    go: tokio::sync::Semaphore,
+    /// How many times the loop reached its wait.
+    waits: AtomicU64,
+    /// How many passes the test asked for.
+    asked: AtomicU64,
+    /// The hour's codeword audits the loop asked for.
+    pub audits: AtomicU64,
+}
+
+impl StageHost {
+    /// The clock now.
+    pub fn at(&self) -> i64 {
+        self.clock.load(Ordering::SeqCst)
+    }
+
+    /// The clock moved on by `secs`: time that passed between two passes of the loop.
+    pub fn advance(&self, secs: i64) {
+        self.clock.fetch_add(secs, Ordering::SeqCst);
+    }
+
+    /// Lets the loop make ONE pass - its clock moves `step` seconds first - and returns when it waits
+    /// again, so what the pass did is done (a compaction it started is a task of its own that runs on).
+    pub async fn pass(&self) {
+        let k = self.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        self.go.add_permits(1);
+        let back = async {
+            while self.waits.load(Ordering::SeqCst) < k + 1 {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(300), back)
+            .await
+            .expect("the loop did not come back to its wait");
+    }
+}
+
+impl PgHost for StageHost {
+    fn pg(&self) -> &Arc<PgEngine> {
+        &self.engine
+    }
+
+    fn draining(&self) -> bool {
+        false
+    }
+
+    fn store(&self) -> Option<Arc<ShardStore>> {
+        Some(self.store.clone())
+    }
+
+    fn view(&self) -> Option<(Arc<ClusterMap>, ServerId)> {
+        Some((self.map.clone(), 1))
+    }
+
+    /// The whole day: the night is not what these tests are about.
+    fn night(&self) -> Option<(u8, u8)> {
+        Some((0, 0))
+    }
+
+    fn now(&self) -> UnixSecs<NodeClock> {
+        UnixSecs::new(self.at())
+    }
+
+    fn wait(&self, _base: Duration) -> impl std::future::Future<Output = ()> + Send {
+        async move {
+            self.waits.fetch_add(1, Ordering::SeqCst);
+            if let Ok(permit) = self.go.acquire().await {
+                permit.forget();
+            }
+            self.advance(self.step);
+        }
+    }
+
+    fn audit(&self) -> impl std::future::Future<Output = ()> + Send {
+        async move {
+            self.audits.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn note_scrub_bad(&self, label: &str, n: u64) {
+        self.life.note_scrub_bad(label, n);
+    }
 }
 
 /// A chunk: its id, its group, its bytes and its 6 shards.

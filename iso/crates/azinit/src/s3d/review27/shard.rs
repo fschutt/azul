@@ -54,6 +54,7 @@ async fn r02_an_index_restored_from_a_copy_older_than_a_compaction_still_reads_e
         bytes_done: AtomicU64::new(0),
         abort: AtomicBool::new(false),
         status: Mutex::new((Status::Running, None)),
+        taken_out: AtomicU64::new(0),
     });
     let work = Work {
         disk: 1,

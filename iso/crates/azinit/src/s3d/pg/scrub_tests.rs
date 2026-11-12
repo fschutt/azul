@@ -422,6 +422,89 @@ fn x_delta_node3_1_the_weekly_count_takes_findings_unlisted_and_kept_shards_once
     assert_eq!(Step::default().bad_needles(), 0);
 }
 
+/// X-DELTA-INTEGRITY3-11: `scrub_loop`, the loop a node runs, on a stage with a clock of its own
+/// ([`PgHost`]). A disk with five shards it will not hand over, scrubbed pass after pass, reaches the
+/// node's record of the disk with FIVE counted - one for each shard its deep run unlisted - and the rule
+/// that drains a disk (a week's growth of that count past `scrub_bad_week`, 4) says Drain over the week the
+/// passes lie in; one shard fewer makes it suspect and no more. The count was tested as a helper
+/// (`Step::bad_needles`) and by the label of the monitor's reason: a loop that went back to counting the
+/// findings only (or `findings + unread`, the first form of the fix) left every test green, and five
+/// unlisted shards in a week no longer drained a rotting disk. RED by the loop telling `findings.len()`:
+/// the record stays at 0.
+#[tokio::test]
+async fn x_delta_integrity3_11_the_scrub_loop_counts_the_shards_it_cannot_read_and_five_in_a_week_drain_the_disk(
+) {
+    use azlin_proto::disklife::monitor::{self, Faults, Level, Limits};
+    let s = Stage0::with_volume(64 * 1024);
+    let disk = s.placement(chunk(1).pg).disks[2];
+    fill(&s, disk, 80).await;
+    // five shards of the disk that it will not hand over
+    let mut stuck = Vec::new();
+    for i in 0..5u32 {
+        let c = chunk(10_000 + 7 * i);
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 0)).await.unwrap();
+        let from = offset + shard_payload_at(len);
+        stuck.push(flaky::plant(
+            &path,
+            from,
+            from + u64::from(len),
+            flaky::Hit::Eio,
+            None,
+        ));
+    }
+    let (dir, _) = s.store.paths(disk).unwrap();
+    let t0 = NOW;
+    let host = s.host(t0, 3600);
+    let looper = tokio::spawn(crate::s3d::pg::scrub_loop(host.clone()));
+    for _ in 0..40 {
+        host.pass().await;
+        if s.engine.scrub.get(disk, &dir).deep_done_at.is_some() {
+            break;
+        }
+    }
+    looper.abort();
+    assert!(
+        s.engine.scrub.get(disk, &dir).deep_done_at.is_some(),
+        "the deep run did not end"
+    );
+    assert!(stuck.iter().all(|p| p.fired() >= 4));
+    drop(stuck);
+    let label = s
+        .store
+        .stats()
+        .into_iter()
+        .find(|d| d.disk == disk)
+        .unwrap()
+        .label;
+    let total = host.life.scrub_bad_of(&label);
+    assert_eq!(
+        total, 5,
+        "the loop did not tell the record of the disk the shards it unlisted"
+    );
+    // the week the passes lie in: a sample at its start with nothing counted, one at its end with the count
+    let assess = |bad: u64| {
+        let t1 = t0 + 7 * 86_400;
+        let first = crate::s3d::disklife::sample(t0, None, None, None, 0, None, None);
+        let last = crate::s3d::disklife::sample(t1, None, Some(&first), None, bad, None, None);
+        let mut history = Vec::new();
+        monitor::keep(&mut history, first);
+        monitor::keep(&mut history, last);
+        monitor::assess(
+            &history,
+            &Faults::default(),
+            &Limits::default(),
+            azlin_proto::units::UnixSecs::new(t1),
+        )
+    };
+    let drained = assess(total);
+    assert_eq!(drained.level, Level::Drain, "{:?}", drained.reasons);
+    assert_eq!(
+        assess(total - 1).level,
+        Level::Suspect,
+        "one shard fewer is a lower weight and no drain"
+    );
+}
+
 /// X-DELTA-NODE3-1, the other side: the looks are the evidence, and a flaky cable answers again. A
 /// shard whose reads fail for the scan, the first look and the second look and read whole at the
 /// third is KEPT: nothing is unlisted, voided or counted bad, and the pause between the looks was

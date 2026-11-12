@@ -179,6 +179,7 @@ async fn r11_a_full_disk_gets_its_space_back_from_volumes_without_live_shards() 
             bytes_done: AtomicU64::new(0),
             abort: AtomicBool::new(false),
             status: Mutex::new((Status::Running, None)),
+            taken_out: AtomicU64::new(0),
         }),
     };
     let mut f = JobFile {

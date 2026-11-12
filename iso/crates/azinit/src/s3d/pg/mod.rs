@@ -1494,71 +1494,129 @@ fn audit_due(last: UnixSecs<NodeClock>, now: UnixSecs<NodeClock>) -> bool {
     last.get() <= 0 || now.since(last).is_none_or(|age| age >= AUDIT_EVERY)
 }
 
+/// What the loops of this module that run on a node - the scrubs' ([`scrub_loop`]) and the night
+/// compaction's ([`compact::schedule_loop`]) - read of it, and nothing more: the node itself, or in the
+/// tests a stage with a clock and a pace of its own, so the loops a node runs are the loops the tests
+/// drive. They were tested through the helpers they call (`night_choice`, `Step::bad_needles`), and a
+/// change that went back to the old call in the loop left every test green (X-DELTA-INTEGRITY3-10, -11).
+pub trait PgHost: Send + Sync + 'static {
+    /// The placement-group engine.
+    fn pg(&self) -> &Arc<PgEngine>;
+    /// The node drains (an upgrade, a shutdown): its background work stops.
+    fn draining(&self) -> bool;
+    /// The shard disks, once the node has them.
+    fn store(&self) -> Option<Arc<ShardStore>>;
+    /// The cluster map in force and this server's id in it, when the node has both.
+    fn view(&self) -> Option<(Arc<ClusterMap>, ServerId)>;
+    /// The night window of the compaction (`pg_compact_hours`, UTC hours); none when it is off.
+    fn night(&self) -> Option<(u8, u8)>;
+    /// The clock the loops read: the node's own, as unix seconds.
+    fn now(&self) -> UnixSecs<NodeClock>;
+    /// The wait before a loop's next pass: `base`.
+    fn wait(&self, base: Duration) -> impl std::future::Future<Output = ()> + Send;
+    /// The hour's codeword audit of what the node stores.
+    fn audit(&self) -> impl std::future::Future<Output = ()> + Send;
+    /// The scrub found `n` bad or unreadable needles on the disk `label`: one of the counts the
+    /// drain rule reads.
+    fn note_scrub_bad(&self, label: &str, n: u64);
+}
+
+impl PgHost for Node {
+    fn pg(&self) -> &Arc<PgEngine> {
+        &self.pg
+    }
+
+    fn draining(&self) -> bool {
+        self.draining.load(Ordering::Relaxed)
+    }
+
+    fn store(&self) -> Option<Arc<ShardStore>> {
+        self.shards.get().map(|svc| svc.store.clone())
+    }
+
+    fn view(&self) -> Option<(Arc<ClusterMap>, ServerId)> {
+        let current = self.control.map().and_then(|m| m.current())?;
+        Some((self.pg.map_arc(&current.map), my_server(self)?))
+    }
+
+    fn night(&self) -> Option<(u8, u8)> {
+        compact::night(self)
+    }
+
+    fn now(&self) -> UnixSecs<NodeClock> {
+        UnixSecs::new(now())
+    }
+
+    fn wait(&self, base: Duration) -> impl std::future::Future<Output = ()> + Send {
+        tokio::time::sleep(base)
+    }
+
+    fn audit(&self) -> impl std::future::Future<Output = ()> + Send {
+        async move {
+            if let Some(svc) = self.shards.get() {
+                audit(&self.self_arc(), svc).await;
+            }
+        }
+    }
+
+    fn note_scrub_bad(&self, label: &str, n: u64) {
+        self.disklife.note_scrub_bad(label, n);
+    }
+}
+
 /// The scrubs' loop on a node: one volume per disk per step, all disks side by side, each within
 /// its own disk's budget, and none while groups short of shards are being rebuilt (repair goes
 /// first; [`scrub_waits`]). Once an hour it also audits a sample of codewords (all 6 shards of a
-/// chunk against each other).
-pub async fn scrub_loop(node: Arc<Node>) {
+/// chunk against each other). The bad or unreadable needles a step finds, and the ones a compaction
+/// took out of the disk's index (X-NODE3-L-2), are told to the node's record of the disk
+/// ([`PgHost::note_scrub_bad`]): the count that drains a disk that cannot be read.
+pub async fn scrub_loop<H: PgHost>(host: Arc<H>) {
     // the repair's count of shards rebuilt or moved, and when it last grew
-    let mut repaired = node.pg.repaired.load(Ordering::Relaxed);
+    let mut repaired = host.pg().repaired.load(Ordering::Relaxed);
     let mut progress_at: Option<i64> = None;
     loop {
-        tokio::time::sleep(SCRUB_PACE).await;
-        if node.draining.load(Ordering::Relaxed) {
+        host.wait(SCRUB_PACE).await;
+        if host.draining() {
             continue;
         }
-        let Some(svc) = node.shards.get() else {
+        let Some(store) = host.store() else {
             continue;
         };
-        let h = node.pg.health();
-        let t = now();
-        let repaired_now = node.pg.repaired.load(Ordering::Relaxed);
+        let pg = host.pg().clone();
+        let h = pg.health();
+        let t = host.now().get();
+        let repaired_now = pg.repaired.load(Ordering::Relaxed);
         if repaired_now != repaired {
             repaired = repaired_now;
             progress_at = Some(t);
         }
-        if scrub_waits(&h.backlog, progress_at, t) && !node.pg.paused(t) {
+        if scrub_waits(&h.backlog, progress_at, t) && !pg.paused(t) {
             continue;
         }
-        if node.pg.audit_due(UnixSecs::new(t)) {
-            node.pg.audited(UnixSecs::new(t));
-            audit(&node, svc).await;
+        if pg.audit_due(UnixSecs::new(t)) {
+            pg.audited(UnixSecs::new(t));
+            host.audit().await;
         }
-        let steps = node
-            .pg
-            .serving_disks(&svc.store)
-            .disks
-            .into_iter()
-            .map(|disk| {
-                let store = svc.store.clone();
-                let engine = node.pg.clone();
-                async move {
-                    let r =
-                        scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
-                    (disk, r)
-                }
-            });
+        let steps = pg.serving_disks(&store).disks.into_iter().map(|disk| {
+            let store = store.clone();
+            let engine = pg.clone();
+            async move {
+                let r = scrub::step(&store, &engine.scrub, engine.budgets.clone(), disk, t).await;
+                (disk, r)
+            }
+        });
         for (disk, r) in futures::future::join_all(steps).await {
+            // what a compaction took out of this disk since the last pass counts like what a step found
+            let mut bad = pg.scrub.take_bad(disk);
             match r {
                 Ok(s) => {
                     // bad needles count toward the disk's health (its drain advice), and so do the
                     // ones the disk would not hand over in any look - unlisted now, and rebuilt - so
                     // that a disk that cannot be read is not left alone for ever (X-DELTA-NODE2-1,
                     // X-DELTA-NODE3-1: `Step::bad_needles` is the one count)
-                    let bad = s.bad_needles();
-                    if bad > 0 {
-                        let label = svc
-                            .store
-                            .stats()
-                            .into_iter()
-                            .find(|d| d.disk == disk)
-                            .map(|d| d.label);
-                        if let Some(label) = label {
-                            node.disklife.note_scrub_bad(&label, bad);
-                        }
-                    }
+                    bad = bad.saturating_add(s.bad_needles());
                     if s.forgotten > 0 || s.unlisted > 0 {
-                        node.pg.repair_now(None);
+                        pg.repair_now(None);
                     }
                 }
                 // a disk taken out meanwhile (a compaction) has nothing to scrub
@@ -1568,6 +1626,18 @@ pub async fn scrub_loop(node: Arc<Node>) {
                     "scrub",
                     "disk {disk}: the scrub step failed: {e}"
                 ),
+            }
+            if bad > 0 {
+                let label = store
+                    .stats()
+                    .into_iter()
+                    .find(|d| d.disk == disk)
+                    .map(|d| d.label);
+                match label {
+                    Some(label) => host.note_scrub_bad(&label, bad),
+                    // not told: kept for the next pass, never dropped
+                    None => pg.scrub.note_bad(disk, bad),
+                }
             }
         }
     }

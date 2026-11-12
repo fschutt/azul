@@ -188,6 +188,9 @@ pub struct ScrubState {
     /// Deep runs the operator asked for (`azctl scrub start --disk D --deep`), and light rounds
     /// to start over.
     requested: Mutex<Vec<(DiskId, bool)>>,
+    /// The bad or unreadable needles a compaction took out of a disk's index, until the scrub's loop
+    /// has told the disk's repair signal ([`ScrubState::note_bad`], [`ScrubState::take_bad`]).
+    bad: Mutex<HashMap<DiskId, u64>>,
 }
 
 fn file_of(shard_dir: &Path) -> PathBuf {
@@ -259,6 +262,28 @@ impl ScrubState {
             s.deep_requested = true;
             self.put(disk, shard_dir, s);
         }
+    }
+
+    /// A compaction took `n` shards out of `disk`'s index - bytes that failed their checks, or that the
+    /// disk would not hand over in any look (X-NODE3-L-2): they count toward the disk's weekly count of
+    /// bad needles, the drain rule's, like the ones a scrub finds. The engine holds no disk record, so
+    /// the count waits here until the scrub's loop takes it ([`ScrubState::take_bad`]).
+    pub fn note_bad(&self, disk: DiskId, n: u64) {
+        if n == 0 {
+            return;
+        }
+        let mut m = self.bad.lock().unwrap_or_else(|p| p.into_inner());
+        let e = m.entry(disk).or_insert(0);
+        *e = e.saturating_add(n);
+    }
+
+    /// What [`ScrubState::note_bad`] kept for `disk` since the last call, and forgets it.
+    pub fn take_bad(&self, disk: DiskId) -> u64 {
+        self.bad
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&disk)
+            .unwrap_or(0)
     }
 
     fn take_request(&self, disk: DiskId) -> Option<bool> {

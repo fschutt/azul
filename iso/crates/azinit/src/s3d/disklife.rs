@@ -694,6 +694,17 @@ impl DiskLife {
         e.scrub_bad = e.scrub_bad.saturating_add(n);
     }
 
+    /// The running total of bad or unreadable needles told for the disk `label` ([`DiskLife::note_scrub_bad`]):
+    /// what the next look's sample carries to the drain rule.
+    #[cfg(test)]
+    pub(crate) fn scrub_bad_of(&self, label: &str) -> u64 {
+        self.watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(label)
+            .map_or(0, |w| w.scrub_bad)
+    }
+
     /// The map disks of this node the monitoring rules say to drain (or take out now) and the
     /// map still has In: the PG engine and the writers act on them as draining.
     pub fn drain_advised(&self) -> std::collections::BTreeSet<u32> {
