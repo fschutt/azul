@@ -80,6 +80,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             capacity: None,
             ct_unknown: 0,
             open_reversals: 0,
+            late_payments: Some(0),
             turso_export_at: Some(NOW - 3 * HOUR),
             operator_credential_at: None,
             daily_report_at: None,
@@ -234,6 +235,7 @@ fn class_all_is_exhaustive() {
         TokenServerUnreachable,
         OffsiteUnreadable,
         OffsitePurgeBurst,
+        LatePayment,
     ];
     assert_eq!(
         every.len(),
@@ -367,6 +369,7 @@ fn everything_wrong() -> Facts {
         capacity: None,
         ct_unknown: 0,
         open_reversals: 0,
+        late_payments: Some(0),
         turso_export_at: Some(NOW - 2 * DAY),
         operator_credential_at: Some(NOW - 600),
         daily_report_at: None,

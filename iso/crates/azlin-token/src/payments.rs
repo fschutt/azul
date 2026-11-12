@@ -62,9 +62,9 @@ pub const ACCEPTED: &str = "accepted: costs at most one period (§18.2)";
 /// in a session a surface switch had replaced as well as in the new one, REVIEW28-delta
 /// MONEY-APPS-6): the books hold the money, the operator refunds that payment. The checkout stays
 /// approved until the refunds reach what was paid in all - this payment's amount counts in
-/// [`record_reversal`]'s threshold.
-pub const LATE_SECOND_PAYMENT: &str =
-    "a second payment of a checkout that was paid already: refund it";
+/// [`record_reversal`]'s threshold. The words of the three kinds of late money are
+/// `azlin_proto::payment_events::Late`'s, which the watcher's `late-payment` page counts by (X-AR3-M1).
+pub const LATE_SECOND_PAYMENT: &str = azlin_proto::payment_events::Late::SecondPayment.as_str();
 
 /// The action of the `paid` event [`restore_reversal`] books for a REFUND that did not stand (it
 /// failed at the provider, or was booked by mistake): the books' correction of the reversal. The
@@ -81,8 +81,9 @@ pub const RESTORED_RETURN: &str = "restored: a return or a chargeback that did n
 /// it is handled (no page waits for an accept of it), and the compensating sale names it.
 pub const RESTORED_MARK: &str = "restored: it did not stand; a sale of the same amount is booked";
 
-/// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund.
-pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
+/// The reversals (`payment_events.kind`): a SEPA return, a chargeback, a refund. Owned by
+/// `azlin_proto::payment_events` with the rest of the table's words, so the watcher counts by them too.
+pub use azlin_proto::payment_events::REVERSALS;
 
 /// The header the provider signs a webhook in: the hex HMAC-SHA256 of the raw body under the
 /// webhook secret (`token-webhook-secret`, the Worker's `WEBHOOK_SECRET`), optionally `sha256=`.
@@ -1190,7 +1191,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
 
 /// A renewal paid after another renewal of its price lock was approved (MONEY2-6): it is closed
 /// as declined, with the reason on record, and its payment is booked as money for a closed checkout
-/// (the refund the operator makes, [`crate::providers::routes::LATE_PAYMENT`]) by the arm of the
+/// (the refund the operator makes, [`azlin_proto::payment_events::Late::Payment`]) by the arm of the
 /// webhook that sees the payment. The event's note is the caller's: written here, the booking of
 /// that late money would meet it. Nothing is handed out.
 async fn lock_taken<H: HttpPost>(
@@ -1975,30 +1976,13 @@ const _: () = assert!(
     "a word spliced into the books' expressions must hold no quote"
 );
 
-/// The start of a correction's provider reference ([`restore_ref`]).
-const RESTORE_PREFIX: &str = "restore:";
-
-/// SQL, `r` an alias of `payment_events`: the reversal `r` has a correction - a `paid` event of its
-/// checkout whose provider reference names it ([`restore_ref`]) - so it did not stand. The one
-/// reading of "a correction answers it" every reader of the books shares (MONEY3-4, K24): the
-/// restore's approval, a reversal's count of the earlier ones on its mandate, the standing refunds
-/// the reversal and the cap of a cash refund judge by, the key a repeated failure is counted under,
-/// azctl's judgement of a retried refund, and the stop of a mandate ([`stopping_sql`], MONEY5-7).
-pub fn answered_sql(r: &str) -> String {
-    format!(
-        "exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = {r}.checkout_id and x.provider_ref = '{RESTORE_PREFIX}' || {r}.id)"
-    )
-}
-
-/// SQL, `r` an alias of `payment_events`: `r` is a reversal that stands - a SEPA return, a chargeback
-/// or a refund no correction answers ([`answered_sql`]).
-pub fn standing_sql(r: &str) -> String {
-    format!(
-        "{r}.kind in ('{}') and not {}",
-        REVERSALS.join("', '"),
-        answered_sql(r)
-    )
-}
+// The start of a correction's provider reference ([`restore_ref`]), the SQL of "a correction answers
+// this reversal" ([`answered_sql`], the one reading every reader of the books shares: MONEY3-4, K24,
+// MONEY5-7) and of "this reversal stands" ([`standing_sql`]) are `azlin_proto::payment_events`'s, where the
+// watcher's `late-payment` count reads them too (X-AR3-M1): one derivation for the token server, azctl
+// and the watcher.
+use azlin_proto::payment_events::RESTORE_PREFIX;
+pub use azlin_proto::payment_events::{answered_sql, standing_sql};
 
 /// SQL, `pe` an alias of `payment_events`: `pe` carries the stop of its checkout's mandate
 /// ([`STOP_MANDATE`]) and the reversal it sits on stands ([`answered_sql`]). A stop is a decision about

@@ -242,6 +242,9 @@ pub struct Tables {
     pub ct: Rows,
     /// `n`: the SEPA returns and chargebacks of the last 30 days without a decision.
     pub reversals: Rows,
+    /// `n`: the late payments no refund has answered ([`crate::payment_events::unhandled_late_stmt`]);
+    /// one row whenever the table reads, none when it did not (a problem of the run).
+    pub late: Rows,
     /// `at`: the newest daily export of the control database that went off site (an info
     /// `backup_export` event of an export node).
     pub exported: Rows,
@@ -347,6 +350,14 @@ pub async fn read_tables<H: HttpPost>(db: &Client<H>, now: i64) -> Result<Tables
     let sql = "select count(*) as n from payment_events where kind in ('sepa_return', 'chargeback') and (action is null or action = '') and at >= ?";
     let since = now - alerts::REVERSALS_WINDOW_SECS.to_i64();
     t.reversals = rows_or_none(db, sql, args![since], m).await?;
+    // money taken for a checkout that cannot be served and not refunded yet (X-AR3-M1): a count
+    // always answers one row, so none is a table that did not read, said as a problem of the run
+    let late = crate::payment_events::unhandled_late_stmt();
+    let before = m.len();
+    t.late = rows_or_none(db, &late.sql, late.args, m).await?;
+    if t.late.rows.is_empty() && m.len() == before {
+        m.push("payment_events: the count of late payments answered no row: the late-payment rule is blind".to_string());
+    }
     // the control database's daily export (B10): its newest success, and whether a node makes it
     let sql = format!(
         "select max({SEEN_AT}) as at from node_events where kind = 'backup_export' and level = 'info'"
@@ -638,6 +649,8 @@ pub fn facts_from(
             }),
             ct_unknown: t.ct.first().map(|r| r.i64("n")).unwrap_or(0),
             open_reversals: t.reversals.first().map(|r| r.i64("n")).unwrap_or(0),
+            // none when the count did not read: the class is blind then, never "no late payments"
+            late_payments: t.late.first().map(|r| r.i64("n")),
             turso_export_at: turso_export_at(
                 t.export_nodes.first().map(|r| r.str("value")).as_deref(),
                 t.exported.first().and_then(|r| r.opt_i64("at")),
@@ -972,7 +985,13 @@ pub async fn run_once_probed<H: HttpPost>(
         .map(|r| r.id)
         .collect();
     let mut stmts = Vec::new();
-    for step in alerts::reconcile(&rows, &wanted, now) {
+    // a class this run could not look at keeps its open page (X-AR3-M1)
+    let steps = alerts::keep_unread(
+        alerts::reconcile(&rows, &wanted, now),
+        &rows,
+        &facts.blind(),
+    );
+    for step in steps {
         match step {
             Step::Open(a) => {
                 let r = db.execute_many(&[open_stmt(&a, now)]).await?;
@@ -1177,3 +1196,7 @@ mod rows_tests;
 #[cfg(test)]
 #[path = "tests/watcher_run_tests.rs"]
 mod run_tests;
+
+#[cfg(test)]
+#[path = "tests/watcher_alerts_tests.rs"]
+mod alerts_run_tests;

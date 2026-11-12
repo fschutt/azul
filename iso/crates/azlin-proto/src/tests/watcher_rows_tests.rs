@@ -193,6 +193,7 @@ fn fixture() -> Tables {
         canary: rows(&["at", "failed_at"], vec![]),
         capacity: rows(&["at", "growth", "fill", "closed"], vec![]),
         reversals: rows(&["n"], vec![args![1i64]]),
+        late: rows(&["n"], vec![args![0i64]]),
         own_certs: rows(&["node_id", "not_after"], vec![]),
         renewals: rows(&["node_id", "phase", "attempts"], vec![]),
         ct: rows(&["n"], vec![args![0i64]]),
@@ -779,6 +780,8 @@ impl HttpPost for Lacking {
                 });
                 match lacks {
                     Some(t) => json!({"type": "error", "error": {"message": format!("no such table: {t}")}}),
+                    // a count answers one row, as every database does
+                    None if sql.contains("count(*) as n") => json!({"type": "ok", "response": {"type": "execute", "result": {"cols": [{"name": "n"}], "rows": [[{"type": "integer", "value": "0"}]]}}}),
                     None => json!({"type": "ok", "response": {"type": "execute", "result": {"cols": [], "rows": []}}}),
                 }
             })

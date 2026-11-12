@@ -1,0 +1,141 @@
+//! The words of a `payment_events` row and the SQL its readers share (REVIEW28 X-AR3-M1).
+//!
+//! The payment side (the token server's webhooks, azctl's refund and restore) writes the table;
+//! azctl's `payments` commands, the books and the watcher read it. A word one side writes and
+//! another side matches is a shared literal, so it lives here, in the lower crate: the token server
+//! books money that arrived for a checkout it cannot serve under a [`Late`] word, and the watcher's
+//! `late-payment` page counts the rows that still wait for their refund by the same words and the
+//! same reading of "a reversal that stands" ([`answered_sql`]). A test drives the real webhook and
+//! the real watcher over one database (azlin-token's `x_ar3_m1_*` tests).
+
+use crate::args;
+use crate::hrana::Stmt;
+
+/// The kinds of a `payment_events` row that take money back: a SEPA return, a chargeback, a refund.
+pub const REVERSALS: [&str; 3] = ["sepa_return", "chargeback", "refund"];
+
+/// The start of a correction's provider reference (`azlin_token::payments::restore_ref`): the `paid`
+/// event the operator's `payments restore` books for a reversal that did not stand names that
+/// reversal by it.
+pub const RESTORE_PREFIX: &str = "restore:";
+
+// a word spliced into a SQL literal below must hold no quote
+const _: () = assert!(
+    literal_safe(RESTORE_PREFIX),
+    "RESTORE_PREFIX is spliced into SQL as a literal: no quote in it"
+);
+
+/// Whether `s` can stand inside a SQL string literal as it is.
+const fn literal_safe(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\'' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Money the provider took that the payment side cannot serve, and what the booking tells the
+/// operator (the `action` of its `paid` event). No tool approves a closed checkout (the app dropped
+/// its claim key with it), so the one remedy of each is the refund; `azctl payments refund <event>`
+/// asks it at the provider and its webhook books the reversal that answers the event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Late {
+    /// A payment for a checkout closed without its money (expired, declined, rejected): nothing was
+    /// handed out.
+    Payment,
+    /// A month of a plan paid after the plan's reversal, or after its mandate's stop (REVIEW28
+    /// T1-10; MONEY-APPS-7): the provider goes on charging and `issue` hands out nothing.
+    Period,
+    /// A second payment of a prepaid checkout that was paid already (the payer paid in the session a
+    /// surface switch replaced as well as in the new one, MONEY-APPS-6).
+    SecondPayment,
+}
+
+impl Late {
+    /// Every kind.
+    pub const ALL: [Late; 3] = [Late::Payment, Late::Period, Late::SecondPayment];
+
+    /// The word the booking carries as its action.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Late::Payment => "paid after its checkout closed: refund it",
+            Late::Period => "a month of a plan paid after the plan's reversal or its mandate's stop: refund it, or end the plan at the provider",
+            Late::SecondPayment => "a second payment of a checkout that was paid already: refund it",
+        }
+    }
+
+    /// The kind `word` is the action of; none for any other text.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Late> {
+        Late::ALL.into_iter().find(|l| l.as_str() == word)
+    }
+}
+
+/// SQL, `r` an alias of `payment_events`: the reversal `r` has a correction - a `paid` event of its
+/// checkout whose provider reference names it (`azlin_token::payments::restore_ref`) - so it did not
+/// stand. The one reading of "a correction answers it" every reader of the books shares (MONEY3-4,
+/// K24): the restore's approval, a reversal's count of the earlier ones on its mandate, the standing
+/// refunds the reversal and the cap of a cash refund judge by, the key a repeated failure is counted
+/// under, azctl's judgement of a retried refund, the stop of a mandate, and the watcher's count of
+/// late money that is still unanswered ([`unhandled_late_stmt`]).
+#[must_use]
+pub fn answered_sql(r: &str) -> String {
+    format!(
+        "exists (select 1 from payment_events x where x.kind = 'paid' and x.checkout_id = {r}.checkout_id and x.provider_ref = '{RESTORE_PREFIX}' || {r}.id)"
+    )
+}
+
+/// SQL, `r` an alias of `payment_events`: `r` is a reversal that stands - a SEPA return, a chargeback
+/// or a refund no correction answers ([`answered_sql`]).
+#[must_use]
+pub fn standing_sql(r: &str) -> String {
+    format!(
+        "{r}.kind in ('{}') and not {}",
+        REVERSALS.join("', '"),
+        answered_sql(r)
+    )
+}
+
+/// The count the watcher's `late-payment` page stands on (`n`): the late `paid` events of every
+/// checkout that the reversals booked since the checkout's first late event do not yet reach, in the
+/// order they were booked. A late event is answered once the reversals that stand (a refund, a SEPA
+/// return, a chargeback no correction answers) booked AFTER the checkout's first late event come to
+/// at least the late money booked up to it; one refund answers one payment's worth, however many
+/// late events the checkout holds. There is no age in it: only the refund, or the reversal, closes
+/// it, never a clock. A reversal booked BEFORE the late money is another money's (the sale the
+/// customer took back) and answers nothing of it. The three words are bound, not spliced: one of
+/// them holds an apostrophe.
+#[must_use]
+pub fn unhandled_late_stmt() -> Stmt {
+    let late = "p.action in (?1, ?2, ?3)";
+    let first_late = "f.action in (?1, ?2, ?3)";
+    let up_to = "l.action in (?1, ?2, ?3)";
+    let sql = format!(
+        "select count(*) as n from payment_events p \
+         where p.kind = 'paid' and {late} \
+         and (select coalesce(sum(r.amount_cents), 0) from payment_events r \
+              where r.checkout_id = p.checkout_id and {standing} \
+              and r.id > (select min(f.id) from payment_events f \
+                          where f.checkout_id = p.checkout_id and f.kind = 'paid' and {first_late})) \
+             < (select sum(l.amount_cents) from payment_events l \
+                where l.checkout_id = p.checkout_id and l.kind = 'paid' and {up_to} and l.id <= p.id)",
+        standing = standing_sql("r"),
+    );
+    Stmt::new(
+        sql,
+        args![
+            Late::Payment.as_str(),
+            Late::Period.as_str(),
+            Late::SecondPayment.as_str()
+        ],
+    )
+}
+
+#[cfg(test)]
+#[path = "tests/payment_events_tests.rs"]
+mod tests;

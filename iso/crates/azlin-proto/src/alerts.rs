@@ -112,11 +112,12 @@ pub enum Class {
     TokenServerUnreachable,
     OffsiteUnreadable,
     OffsitePurgeBurst,
+    LatePayment,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 58] = [
+    pub const ALL: [Class; 59] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -175,6 +176,7 @@ impl Class {
         Class::TokenServerUnreachable,
         Class::OffsiteUnreadable,
         Class::OffsitePurgeBurst,
+        Class::LatePayment,
     ];
 
     /// The class's entry in the text table.
@@ -316,7 +318,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 58] = [
+pub static RULES: [Rule; 59] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1071,6 +1073,19 @@ pub static RULES: [Rule; 58] = [
         clear_secs: Secs::ZERO,
         event: true,
     },
+    Rule {
+        class: Class::LatePayment,
+        id: "late-payment",
+        severity: Severity::Warning,
+        subject: SubjectKind::None,
+        title: "a customer's money arrived after its checkout closed and nothing was handed out for it",
+        cleared: "every late payment is answered by a refund",
+        todo: "The money was taken and nothing was handed out: a payment for a checkout that had expired or been declined, a month of a plan its reversal or its mandate's stop had ended, or a second payment of a checkout paid already. `azctl payments list --kind paid` shows them: their action says refund it. Refund each at its provider (`azctl payments refund <event>`, for cash by post `azctl payments cash refund`): the provider's webhook books the refund and the page resolves on the next run. No age closes it: only a reversal booked for the money does.",
+        when: "a paid payment event whose action says it arrived late (a closed checkout's payment, a month of a reversed or stopped plan, a second payment) is not answered yet: the reversals of its checkout booked since its first late event (a refund, a SEPA return, a chargeback that no restore undid) do not come to the late money; a payment table that cannot be read leaves an open page open and is a problem of the run",
+        dedup_secs: Secs::hours(24),
+        clear_secs: Secs::ZERO,
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1506,6 +1521,11 @@ pub struct ServiceFacts {
     /// SEPA returns and chargebacks of the last [`REVERSALS_WINDOW_SECS`] nobody decided on
     /// (`payment_events` without an action).
     pub open_reversals: i64,
+    /// Late payments nobody has answered with a refund (`payment_events` of an action that says the
+    /// money arrived after its checkout closed, [`crate::payment_events::unhandled_late_stmt`]);
+    /// none when the count could not be read: that is no evidence of none, so the class is blind
+    /// ([`Facts::blind`]) and an open page stays.
+    pub late_payments: Option<i64>,
     /// When the control database last went off site (the newest info `backup_export` event of an
     /// export node, [`crate::watcher::turso_export_at`]); 0 when none is on record, none while no
     /// node is named to export it.
@@ -1546,6 +1566,17 @@ pub struct CapacityFacts {
 pub const CAPACITY_STATUS_STALE_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 impl Facts {
+    /// The classes this run could not look at: their facts came back unread, and an unread fact is no
+    /// evidence that the condition is gone. A page of such a class stays exactly as it is
+    /// ([`keep_unread`]): never resolved on a value nobody read, never opened on one either.
+    pub fn blind(&self) -> Vec<Class> {
+        let mut out = Vec::new();
+        if self.service.late_payments.is_none() {
+            out.push(Class::LatePayment);
+        }
+        out
+    }
+
     /// Every block's health for the block rules and the status page.
     pub fn health(&self) -> Vec<BlockHealth> {
         let now = self.now;
@@ -2074,6 +2105,10 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     if s.open_reversals > 0 {
         out.push(Alert::plain(Class::PaymentReversal));
     }
+    // X-AR3-M1: money taken for a checkout that cannot be served pages until a refund answers it
+    if s.late_payments.is_some_and(|n| n > 0) {
+        out.push(Alert::plain(Class::LatePayment));
+    }
     out
 }
 
@@ -2171,6 +2206,25 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
         }
     }
     steps
+}
+
+/// `steps` without the ones that would clear or resolve a page of a class this run could not look at
+/// ([`Facts::blind`]): nothing says its condition is gone, so the page stays exactly as it is - never
+/// resolved on a value nobody read (X-AR3-M1). Opening is untouched: a class that was not read is not wanted.
+pub fn keep_unread(steps: Vec<Step>, rows: &[PageRow], blind: &[Class]) -> Vec<Step> {
+    let blind_page = |id: i64| {
+        rows.iter()
+            .find(|r| r.id == id)
+            .and_then(|r| r.class)
+            .is_some_and(|class| blind.contains(&class))
+    };
+    steps
+        .into_iter()
+        .filter(|step| match step {
+            Step::Open(_) => true,
+            Step::Clearing { id, .. } | Step::Resolve { id } => !blind_page(*id),
+        })
+        .collect()
 }
 
 /// A mute: pages of `class` (about `node` / `block` when given) open but send nothing until

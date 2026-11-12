@@ -64,6 +64,7 @@ pub mod order;
 pub mod outcome;
 pub mod page;
 pub mod paging;
+pub mod payment_events;
 pub mod pghealth;
 // the tests' pins (ARCH27 RF12): files of the checkout, never in a build that ships
 #[cfg(any(test, feature = "pins"))]

@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use azlin_proto::acme::{AcmeHttp, BoxFut, HttpRequest, Reply};
+use azlin_proto::payment_events::Late;
 use serde_json::{json, Value};
 
 use crate::drives::pending_tests::body_of;
@@ -3216,7 +3217,7 @@ fn a_second_chargeback_on_a_mandate_across_two_checkouts_stops_it_and_no_month_f
     );
     assert_eq!(
         booked,
-        vec![Some(crate::providers::routes::LATE_PERIOD.to_string())],
+        vec![Some(Late::Period.as_str().to_string())],
         "the month is booked for refund, not counted"
     );
     assert_eq!(
@@ -3872,9 +3873,7 @@ fn a_payment_arriving_after_its_checkout_expired_is_booked_for_refund() {
         "K5: money for an expired checkout was answered settled and booked nowhere: {booked:?}"
     );
     assert!(
-        booked
-            .iter()
-            .any(|a| a == crate::providers::routes::LATE_PAYMENT),
+        booked.iter().any(|a| a == Late::Payment.as_str()),
         "the event tells the operator to refund or approve it: {booked:?}"
     );
     assert!(
@@ -4886,7 +4885,7 @@ fn x_delta_money_apps_7_a_month_collected_for_a_reversed_plan_with_a_stopped_man
     assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
     assert_eq!(
         month_booked(&db),
-        (1, Some(crate::providers::routes::LATE_PERIOD.to_string())),
+        (1, Some(Late::Period.as_str().to_string())),
         "the money is booked for the operator"
     );
     assert_eq!(
@@ -4911,7 +4910,7 @@ fn x_delta_money_apps_7_a_month_collected_under_a_stopped_mandate_of_an_approved
     assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
     assert_eq!(
         month_booked(&db),
-        (1, Some(crate::providers::routes::LATE_PERIOD.to_string()))
+        (1, Some(Late::Period.as_str().to_string()))
     );
     assert_eq!(
         db.count("from payment_events where checkout_id = 'ck_routes' and kind = 'declined'"),
@@ -4940,7 +4939,7 @@ fn x_delta_money_apps_8_a_month_is_not_counted_on_a_plan_reversed_meanwhile() {
     assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
     assert_eq!(
         month_booked(&db),
-        (1, Some(crate::providers::routes::LATE_PERIOD.to_string())),
+        (1, Some(Late::Period.as_str().to_string())),
         "booked for the operator, with the action"
     );
 }
@@ -4963,7 +4962,7 @@ fn x_delta_money_apps_8_a_payment_for_a_checkout_that_expired_meanwhile_is_booke
         paid_rows(&db),
         [(
             Some(REF.to_string()),
-            Some(crate::providers::routes::LATE_PAYMENT.to_string())
+            Some(Late::Payment.as_str().to_string())
         )],
         "the money is booked for the operator to refund"
     );
@@ -4997,7 +4996,7 @@ fn t1_10_a_month_of_a_reversed_plan_is_booked_for_refund_not_counted() {
     assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
     assert_eq!(
         month_booked(&db),
-        (1, Some(crate::providers::routes::LATE_PERIOD.to_string())),
+        (1, Some(Late::Period.as_str().to_string())),
         "booked for the operator"
     );
     // the same invoice under another event id adds neither a row nor a month
@@ -5042,7 +5041,7 @@ fn t1_10_a_plan_refunded_for_its_month_books_the_next_month_for_refund() {
     assert_eq!(months_of(&db).as_deref(), Some("1"), "no month counted");
     assert_eq!(
         month_booked(&db),
-        (1, Some(crate::providers::routes::LATE_PERIOD.to_string()))
+        (1, Some(Late::Period.as_str().to_string()))
     );
 }
 
@@ -5798,7 +5797,7 @@ fn x_delta_money2_6_two_renewals_of_one_lock_paid_approve_one_and_book_the_other
         .column("select action from payment_events where checkout_id = 'ck_r2' and kind = 'paid'");
     assert_eq!(
         late,
-        [Some(crate::providers::routes::LATE_PAYMENT.to_string())],
+        [Some(Late::Payment.as_str().to_string())],
         "booked for a refund"
     );
     // its other event for the same payment adds nothing
@@ -7436,4 +7435,177 @@ fn x_delta_integrity3_7_a_journal_that_fails_every_tick_on_a_unique_key_is_paged
         0,
         "the event stayed unbooked"
     );
+}
+
+// ---- X-AR3-M1: money that arrived after its checkout closed pages until a refund answers it ------
+
+/// One run of the watcher, as the Worker runs it, over the token server's database.
+fn watcher_run(svc: &Service<crate::sqlite_db::Sqlite>, at: i64) -> azlin_proto::watcher::Outcome {
+    ready(azlin_proto::watcher::run_once(&svc.db, at, None)).expect("a watcher run")
+}
+
+/// The keys of the pages a run opened.
+fn opened(out: &azlin_proto::watcher::Outcome) -> Vec<String> {
+    out.opened.iter().map(|a| a.key()).collect()
+}
+
+/// X-AR3-M1: a customer pays after the checkout expired. The token server books it with an action
+/// that tells the operator to refund it - and raised no page: `payment-reversal` counts only SEPA
+/// returns and chargebacks with no decision, the log line is a console line. The REAL webhook books
+/// the payment and the REAL watcher run over the same database opens `late-payment`, keeps it open
+/// while the refund is not booked, and resolves it once the provider's webhook has booked the refund:
+/// the refund is the condition, never a clock (the first run is two weeks after the payment).
+#[test]
+fn x_ar3_m1_a_payment_after_its_checkout_closed_pages_until_its_refund_is_booked() {
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "expired", false);
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0);
+    assert_eq!(
+        paid_rows(&db),
+        [(
+            Some(REF.to_string()),
+            Some(Late::Payment.as_str().to_string())
+        )],
+        "the webhook booked the money for a refund"
+    );
+    let out = watcher_run(&svc, T0 + 14 * 86_400);
+    assert_eq!(
+        opened(&out),
+        vec!["late-payment".to_string()],
+        "{:?}",
+        out.problems
+    );
+    assert!(out.problems.is_empty(), "{:?}", out.problems);
+    // the next run: still unrefunded, one page, nothing resolved
+    let again = watcher_run(&svc, T0 + 14 * 86_400 + 300);
+    assert!(
+        again.opened.is_empty() && again.resolved.is_empty(),
+        "{again:?}"
+    );
+    assert_eq!(
+        again.open.iter().map(|a| a.key()).collect::<Vec<_>>(),
+        vec!["late-payment".to_string()]
+    );
+    // the operator refunds it at the provider; its webhook books the refund
+    let r = ready(svc.handle(
+        stripe_event("evt_ref", "refund.created", refund_of("re_1", 5999)),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(
+        db.count("from payment_events where kind = 'refund'"),
+        1,
+        "setup"
+    );
+    let done = watcher_run(&svc, T0 + 15 * 86_400 + 300);
+    assert_eq!(done.resolved, vec!["late-payment".to_string()]);
+    assert!(done.open.is_empty(), "{:?}", done.open);
+}
+
+/// X-AR3-M1: what answers a late payment is a reversal that STANDS and reaches the money, booked after
+/// it. A refund of a part does not; a refund booked BEFORE the late money is the sale the customer
+/// took back, not this money; a refund the operator restored (it failed at the provider) never went
+/// back. Each leaves the page open, and an unreadable amount is never a refund.
+#[test]
+fn x_ar3_m1_a_part_a_refund_from_before_and_a_restored_refund_answer_nothing() {
+    let late_open = |svc: &Service<crate::sqlite_db::Sqlite>| -> i64 {
+        let stmt = azlin_proto::payment_events::unhandled_late_stmt();
+        let n = ready(svc.db.query(&stmt.sql, stmt.args)).expect("the count reads");
+        n.first()
+            .map(|r| r.i64("n"))
+            .expect("a count answers a row")
+    };
+    // a refund of a part
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "expired", false);
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0);
+    ready(svc.handle(
+        stripe_event("evt_part", "refund.created", refund_of("re_part", 599)),
+        T0 + 60,
+    ));
+    assert_eq!(late_open(&svc), 1, "599 of 5999 answers nothing");
+    // the rest of it
+    ready(svc.handle(
+        stripe_event("evt_rest", "refund.created", refund_of("re_rest", 5400)),
+        T0 + 120,
+    ));
+    assert_eq!(late_open(&svc), 0, "599 and 5400 reach the 5999 together");
+    // a refund booked before the late money
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "expired", false);
+    db.exec(&format!(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, provider_ref, action) values({}, 'ck_routes', 'refund', 5999, 're_old', null)",
+        azlin_proto::time::day_start(T0 - 86_400)
+    ));
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0);
+    assert_eq!(
+        late_open(&svc),
+        1,
+        "a refund from before is another money's"
+    );
+    // a refund the operator restored
+    let (svc, db) = sqlite_server();
+    checkout_row(&db, "expired", false);
+    intent_paid(&svc, "evt_pi_1", "pi_1", T0);
+    ready(svc.handle(
+        stripe_event("evt_ref", "refund.created", refund_of("re_1", 5999)),
+        T0 + 60,
+    ));
+    assert_eq!(late_open(&svc), 0, "setup: the refund answers it");
+    let refund = reversal_id(&db, "refund");
+    restore_at(&svc, refund, T0 + 120);
+    assert_eq!(
+        late_open(&svc),
+        1,
+        "a refund that did not stand answers nothing"
+    );
+}
+
+/// X-AR3-M1: two months of a reversed plan paid after its reversal are two late events; one refund of a
+/// month answers one of them, whichever the operator meant, and the page stays until the second.
+#[test]
+fn x_ar3_m1_two_late_months_need_two_refunds() {
+    let (svc, db) = sqlite_server();
+    plan_with_stopped_mandate(&db, "reversed");
+    let invoice_of = |id: &str| {
+        let mut v = invoice();
+        v["id"] = json!(id);
+        v
+    };
+    for (event, id, at) in [("evt_a", "in_1", T0), ("evt_b", "in_2", T0 + 60)] {
+        let r = ready(svc.handle(stripe_event(event, "invoice.paid", invoice_of(id)), at));
+        assert_eq!(r.status, 200, "{event}: {}", body_of(&r));
+    }
+    assert_eq!(
+        db.count(&format!(
+            "from payment_events where kind = 'paid' and action = '{}'",
+            Late::Period.as_str().replace('\'', "''")
+        )),
+        2,
+        "two months booked as late money"
+    );
+    let out = watcher_run(&svc, T0 + 300);
+    assert_eq!(
+        opened(&out),
+        vec!["late-payment".to_string()],
+        "{:?}",
+        out.problems
+    );
+    let r = ready(svc.handle(
+        stripe_event("evt_r1", "refund.created", refund_of("re_m1", 599)),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let one = watcher_run(&svc, T0 + 700);
+    assert!(
+        one.resolved.is_empty(),
+        "one refund answers one month: {one:?}"
+    );
+    let r = ready(svc.handle(
+        stripe_event("evt_r2", "refund.created", refund_of("re_m2", 599)),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let two = watcher_run(&svc, T0 + 1100);
+    assert_eq!(two.resolved, vec!["late-payment".to_string()]);
 }

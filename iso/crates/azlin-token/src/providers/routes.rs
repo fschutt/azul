@@ -12,6 +12,7 @@
 
 use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, HttpPost, Row, Stmt, Tx, TxError};
+use azlin_proto::payment_events::Late;
 use serde_json::{json, Value};
 
 use super::{
@@ -1381,7 +1382,7 @@ pub(crate) async fn apply<H: HttpPost>(
             if CLOSED_WITHOUT_MONEY.contains(&c.status.as_str()) {
                 let paid_ref = o.provider_ref.clone();
                 let late = LateMoney {
-                    action: LATE_PAYMENT,
+                    action: Late::Payment,
                     per_period: false,
                 };
                 return book_late_payment(svc, c, amount, paid_ref, eur, now, note, late).await;
@@ -1411,7 +1412,7 @@ pub(crate) async fn apply<H: HttpPost>(
                 if let Some(payment) = o.settle.as_deref() {
                     if second_payment(svc, p, c, payment, now).await? {
                         let late = LateMoney {
-                            action: payments::LATE_SECOND_PAYMENT,
+                            action: Late::SecondPayment,
                             per_period: true,
                         };
                         let by = Some(payment.to_string());
@@ -1800,18 +1801,13 @@ async fn failure_keeps_money<H: HttpPost>(
 /// as late ([`book_late_payment`]).
 const CLOSED_WITHOUT_MONEY: [&str; 3] = ["expired", "declined", "rejected"];
 
-/// What a late payment's event says to the operator. No tool approves a closed checkout (the
-/// app dropped its claim key with the closed checkout), so the one remedy is the refund.
-pub(crate) const LATE_PAYMENT: &str = "paid after its checkout closed: refund it";
-
-/// What a month of a plan paid after the plan's reversal, or after its mandate was stopped, says
-/// to the operator (REVIEW28 T1-10; MONEY-APPS-7).
-pub(crate) const LATE_PERIOD: &str = "a month of a plan paid after the plan's reversal or its mandate's stop: refund it, or end the plan at the provider";
-
 /// How money that arrived for a checkout that cannot be served is booked.
 struct LateMoney {
-    /// What the event tells the operator ([`LATE_PAYMENT`], [`LATE_PERIOD`]).
-    action: &'static str,
+    /// Which late money it is: what the event tells the operator (no tool approves a closed checkout,
+    /// the app dropped its claim key with it, so the one remedy of every kind is the refund), and what
+    /// the watcher's `late-payment` page counts the booked events by (X-AR3-M1). A kind the watcher
+    /// does not know cannot be written: this is its type, not a text.
+    action: Late,
     /// One booking per provider reference (a plan's month: the invoice) rather than one `paid`
     /// event per checkout.
     per_period: bool,
@@ -1844,7 +1840,7 @@ async fn book_late_payment<H: HttpPost>(
                 amount,
                 c.vat_country.clone(),
                 provider_ref.clone(),
-                late.action,
+                late.action.as_str(),
                 c.id.clone(),
                 i64::from(late.per_period),
                 provider_ref
@@ -1986,7 +1982,7 @@ async fn late_month<H: HttpPost>(
         return Ok("period counted before");
     }
     let late = LateMoney {
-        action: LATE_PERIOD,
+        action: Late::Period,
         per_period: true,
     };
     let month = Some(period.to_string());
