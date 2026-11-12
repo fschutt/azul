@@ -127,9 +127,32 @@ pub struct BlockVerdict {
     pub degraded: bool,
     pub page: Option<Page>,
     /// The block class the verdict pages with, if any: the pager ([`crate::alerts::evaluate`])
-    /// opens exactly this, so `status.json`, `azctl status` and the pager read one decision.
-    #[serde(skip)]
+    /// opens exactly this, so `status.json`, `azctl status` and the pager read one decision. Part of
+    /// the wire form, as the class's id (X-AR6-f69c344c-2: it was a skipped field, `None` after a round
+    /// trip beside a `page` that survived); a document that names a class this build does not know is
+    /// refused, never read as "no class".
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "class_id")]
     pub class: Option<Class>,
+}
+
+/// An `Option<Class>` on the wire as the class's id.
+mod class_id {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::alerts::Class;
+
+    pub fn serialize<S: Serializer>(class: &Option<Class>, s: S) -> Result<S::Ok, S::Error> {
+        class.map(Class::id).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Class>, D::Error> {
+        match Option::<String>::deserialize(d)? {
+            None => Ok(None),
+            Some(id) => Class::from_id(&id)
+                .map(Some)
+                .ok_or_else(|| serde::de::Error::custom(format!("no alert class `{id}`"))),
+        }
+    }
 }
 
 pub fn assess(block: &BlockHealth) -> BlockVerdict {
@@ -348,6 +371,34 @@ mod tests {
         for v in [one, two, second] {
             assert_eq!(v.page.is_some(), v.class.is_some(), "{v:?}");
         }
+    }
+
+    /// X-AR6-f69c344c-2: the class a verdict pages with was a skipped field of a document that is
+    /// serialized AND deserialized: after a round trip `page` survived and `class` was `None`, and a
+    /// reader of the decoded verdict saw "no class". It is part of the wire form now, as the class's id; a
+    /// verdict without a page writes none (additive: the document of a healthy block is unchanged), and
+    /// a class this build does not know is an error, never "no class".
+    #[test]
+    fn x_ar6_f69c344c_2_a_verdict_keeps_its_class_across_a_round_trip() {
+        let down = assess(&block(2, 1, &[true, true, false]));
+        assert_eq!(down.class, Some(Class::BlockDown));
+        let text = serde_json::to_string(&down).expect("a verdict serializes");
+        assert!(text.contains("\"class\":\"block-down\""), "{text}");
+        let back: BlockVerdict = serde_json::from_str(&text).expect("a verdict reads back");
+        assert_eq!(back, down, "the whole verdict, class included");
+        assert_eq!(back.class, Some(Class::BlockDown));
+        // a healthy block: no page, no class, no field
+        let up = assess(&block(2, 1, &[false, false, false]));
+        let text = serde_json::to_string(&up).expect("serializes");
+        assert!(!text.contains("class"), "{text}");
+        let back: BlockVerdict = serde_json::from_str(&text).expect("reads back");
+        assert_eq!(back, up);
+        // a newer build's class is no "no class"
+        let newer = text.replace("\"page\":null", "\"page\":null,\"class\":\"zz-newer\"");
+        assert!(
+            serde_json::from_str::<BlockVerdict>(&newer).is_err(),
+            "{newer}"
+        );
     }
 
     /// TESTREVIEW27 (paging.rs:176): the heartbeat line. 120 s old is up, 121 s is down, no

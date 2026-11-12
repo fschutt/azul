@@ -721,13 +721,14 @@ fn mark_stmts(before: &[Mark], after: &[Mark]) -> Vec<Stmt> {
     stmts
 }
 
-/// The `pages` rows as the alerts see them; a row from before the alerts (no `class`) has none.
+/// The `pages` rows as the alerts see them: a row from before the alerts (no `class`) is
+/// [`alerts::PageClass::Legacy`], a class this build does not know [`alerts::PageClass::Unknown`].
 pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
     rows.iter()
         .map(|r| PageRow {
             id: r.i64("id"),
             key: r.str("kind"),
-            class: r.opt_str("class").and_then(|c| alerts::Class::from_id(&c)),
+            class: alerts::PageClass::of_column(r.opt_str("class").as_deref()),
             node: r.opt_i64("node_id"),
             // block 0 is the control plane's
             block: r.opt_i64("block_id").filter(|b| *b != 0),
@@ -736,6 +737,22 @@ pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
             resolved_at: r.opt_i64("resolved_at"),
             resolved_sent_at: r.opt_i64("resolved_sent_at"),
             clear_since: r.opt_i64("clear_since"),
+        })
+        .collect()
+}
+
+/// The open pages whose class this build does not know (X-AR3-ND1): each is a problem of the run, so the
+/// dead-man switch hears "failed" and the operator reads that a watcher and an azctl of other builds are
+/// at work. They stay open: this build has no rule that could say their condition is gone.
+pub fn page_problems(rows: &[PageRow]) -> Vec<String> {
+    rows.iter()
+        .filter(|r| r.resolved_at.is_none())
+        .filter_map(|r| match &r.class {
+            alerts::PageClass::Unknown(class) => Some(format!(
+                "page {} is of class `{class}`, which this build does not know: it stays open (a newer watcher or azctl wrote it)",
+                r.key
+            )),
+            alerts::PageClass::Known(_) | alerts::PageClass::Legacy => None,
         })
         .collect()
 }
@@ -979,6 +996,7 @@ pub async fn run_once_probed<H: HttpPost>(
         &db.query(PAGES_SQL, args![now - PAGES_LOOKBACK_SECS])
             .await?,
     );
+    out.problems.extend(page_problems(&rows));
     let was_open: Vec<i64> = rows
         .iter()
         .filter(|r| r.resolved_at.is_none())
@@ -1003,7 +1021,7 @@ pub async fn run_once_probed<H: HttpPost>(
                 rows.push(PageRow {
                     id,
                     key: a.key(),
-                    class: Some(a.class),
+                    class: alerts::PageClass::Known(a.class),
                     node: a.node,
                     block: a.block,
                     opened_at: now,
@@ -1040,7 +1058,7 @@ pub async fn run_once_probed<H: HttpPost>(
         .filter(|r| r.resolved_at.is_none() && was_open.contains(&r.id))
         .filter_map(|r| {
             Some(Alert {
-                class: r.class?,
+                class: r.class.known()?,
                 node: r.node,
                 block: r.block,
             })

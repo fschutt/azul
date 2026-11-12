@@ -350,7 +350,21 @@ pub fn alerts_doc_with(
     let mut open: Vec<(alerts::Severity, AlertRow)> = Vec::new();
     let mut history: Vec<AlertRow> = Vec::new();
     for p in pages {
-        let Some(class) = p.class else { continue };
+        let class = match &p.class {
+            alerts::PageClass::Known(class) => *class,
+            // a page from before the alerts has no class: it is left out
+            alerts::PageClass::Legacy => continue,
+            // a class this AzCtl does not know (X-AR3-ND1): the watcher that opened it is newer. It is
+            // listed all the same, by its key, never taken for a page from before the alerts
+            alerts::PageClass::Unknown(id) => {
+                let row = unknown_class_row(p, id);
+                match p.resolved_at {
+                    None => open.push((alerts::Severity::Warning, row)),
+                    Some(_) => history.push(row),
+                }
+                continue;
+            }
+        };
         match p.resolved_at {
             None => open.push((class.rule().severity, row(p, class))),
             Some(_) => history.push(row(p, class)),
@@ -379,6 +393,26 @@ pub fn alerts_doc_with(
             .collect(),
         watcher_ran_at,
         channels,
+    }
+}
+
+/// The row of a page whose class this AzCtl does not know: its key, a warning, and the words that say
+/// why it reads so.
+fn unknown_class_row(p: &PageRow, class: &str) -> AlertRow {
+    AlertRow {
+        id: p.id,
+        key: p.key.clone(),
+        class: class.to_string(),
+        severity: alerts::Severity::Warning.as_str().to_string(),
+        node: p.node,
+        block: p.block,
+        text: format!("an alert of the class {class}, which this AzCtl does not know, is open"),
+        todo: "Update AzCtl to the release of the watcher that opened it: until then it is listed by its key only.".to_string(),
+        opened_at: p.opened_at,
+        delivered_at: p.delivered_at,
+        resolved_at: p.resolved_at,
+        muted: false,
+        silenced_by: None,
     }
 }
 

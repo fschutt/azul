@@ -280,3 +280,50 @@ fn x_ar3_m1_only_the_unread_class_is_left_alone() {
     );
     assert_eq!(keys(&out.open), vec!["late-payment".to_string()]);
 }
+
+/// X-AR3-ND1: a Worker rolled back to a build that lacks a class a newer one opened. Its page of the
+/// unknown class stays open however the run goes - it is no page from before the alerts - and the run says
+/// so (the dead-man switch hears "failed"); the page from before the alerts, whose class is null, closes in
+/// the same run. Through the run: the page rows are read, reconciled and written as the Worker does.
+#[test]
+fn x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_so() {
+    let pages = (
+        PAGES,
+        Say::Rows(
+            PAGE_COLS.to_vec(),
+            vec![
+                open_page(7, "zz-newer:n7", Some("zz-newer")),
+                open_page(8, "block:b1:down", None),
+            ],
+        ),
+    );
+    let db = Scripted::new(vec![(LATE, count(0)), pages]);
+    let out = run(&db);
+    assert_eq!(
+        out.resolved,
+        vec!["block:b1:down".to_string()],
+        "the page from before the alerts closes; the unknown one does not"
+    );
+    assert!(
+        out.problems
+            .iter()
+            .any(|p| p.contains("zz-newer:n7") && p.contains("does not know")),
+        "{:?}",
+        out.problems
+    );
+    assert!(
+        !out.healthy(0),
+        "a page this build cannot judge is a problem"
+    );
+    let resolves = db
+        .statements()
+        .iter()
+        .filter(|s| s.starts_with("update pages set resolved_at"))
+        .count();
+    assert_eq!(
+        resolves,
+        1,
+        "one resolve ran, for the page from before the alerts: {:?}",
+        db.statements()
+    );
+}

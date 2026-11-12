@@ -2112,6 +2112,44 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
     out
 }
 
+/// What a `pages` row says about its class (REVIEW28 X-AR3-ND1). A page whose class this build does
+/// not know is not a page from before the alerts: reading it as `None` closed live pages of a newer
+/// watcher's classes without a word whenever the Worker was rolled back (it is deployed apart from azctl).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PageClass {
+    /// A class this build knows: its rule judges the page.
+    Known(Class),
+    /// A page from before the alerts, whose `class` is null: there is no class to notify with, so it
+    /// closes quietly.
+    #[default]
+    Legacy,
+    /// A class this build does not know (a newer watcher or azctl wrote the page): nothing says its
+    /// condition is gone, so it stays open and every run says so ([`crate::watcher::page_problems`]).
+    Unknown(String),
+}
+
+impl PageClass {
+    /// The class of a `class` column: null (or no such column) is [`PageClass::Legacy`], an id this
+    /// build knows is [`PageClass::Known`], any other text is [`PageClass::Unknown`].
+    pub fn of_column(column: Option<&str>) -> PageClass {
+        match column {
+            None => PageClass::Legacy,
+            Some(id) => match Class::from_id(id) {
+                Some(class) => PageClass::Known(class),
+                None => PageClass::Unknown(id.to_string()),
+            },
+        }
+    }
+
+    /// The class when this build knows it.
+    pub fn known(&self) -> Option<Class> {
+        match self {
+            PageClass::Known(class) => Some(*class),
+            PageClass::Legacy | PageClass::Unknown(_) => None,
+        }
+    }
+}
+
 /// A `pages` row as [`reconcile`] and [`due_notices`] see it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageRow {
@@ -2119,8 +2157,9 @@ pub struct PageRow {
     pub id: i64,
     /// The page's key (`kind`); a page from before the alerts holds its old key here.
     pub key: String,
-    /// None for a page from before the alerts: it resolves without a notice.
-    pub class: Option<Class>,
+    /// The page's class: a page from before the alerts closes without a notice, one of a class this
+    /// build does not know stays open ([`PageClass`]).
+    pub class: PageClass,
     /// The node the page is about (node classes).
     pub node: Option<i64>,
     /// The block the page is about, or its node's block.
@@ -2160,7 +2199,10 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
     let wanted_keys: Vec<String> = wanted.iter().map(Alert::key).collect();
     let mut steps = Vec::new();
     for (w, key) in wanted.iter().zip(&wanted_keys) {
-        match open.iter().find(|r| r.class.is_some() && r.key == *key) {
+        match open
+            .iter()
+            .find(|r| r.class.known().is_some() && r.key == *key)
+        {
             Some(r) if r.clear_since.is_some() => steps.push(Step::Clearing {
                 id: r.id,
                 since: None,
@@ -2175,10 +2217,16 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
         }
     }
     for r in &open {
-        // a page from before the alerts has no class to notify with: it closes quietly
-        let Some(class) = r.class else {
-            steps.push(Step::Resolve { id: r.id });
-            continue;
+        let class = match &r.class {
+            PageClass::Known(class) => *class,
+            // a page from before the alerts has no class to notify with: it closes quietly
+            PageClass::Legacy => {
+                steps.push(Step::Resolve { id: r.id });
+                continue;
+            }
+            // X-AR3-ND1: a class this build does not know was opened by a newer watcher or azctl: no
+            // rule here can say its condition is gone, so it stays exactly as it is
+            PageClass::Unknown(_) => continue,
         };
         if wanted_keys.contains(&r.key) {
             continue;
@@ -2215,7 +2263,7 @@ pub fn keep_unread(steps: Vec<Step>, rows: &[PageRow], blind: &[Class]) -> Vec<S
     let blind_page = |id: i64| {
         rows.iter()
             .find(|r| r.id == id)
-            .and_then(|r| r.class)
+            .and_then(|r| r.class.known())
             .is_some_and(|class| blind.contains(&class))
     };
     steps
@@ -2557,7 +2605,9 @@ pub fn due_notices_with(
     };
     let mut due: Vec<((Severity, bool, i64, i64), Notice)> = Vec::new();
     for r in rows {
-        let Some(class) = r.class else { continue };
+        let Some(class) = r.class.known() else {
+            continue;
+        };
         let rule = class.rule();
         match r.resolved_at {
             None if r.delivered_at.is_none() => {

@@ -1,7 +1,7 @@
 //! `azctl alerts`: the list, the rule table, mutes, and where the channels are looked for.
 
 use super::*;
-use azlin_proto::alerts::{Alert, Mute, PageRow};
+use azlin_proto::alerts::{Alert, Mute, PageClass, PageRow};
 
 const NOW: i64 = 1_791_590_400;
 
@@ -9,7 +9,7 @@ fn page(id: i64, a: &Alert, opened: i64) -> PageRow {
     PageRow {
         id,
         key: a.key(),
-        class: Some(a.class),
+        class: PageClass::Known(a.class),
         node: a.node,
         block: a.block,
         opened_at: opened,
@@ -35,7 +35,7 @@ fn pages() -> Vec<PageRow> {
         PageRow {
             id: 4,
             key: "block:b1:down".into(),
-            class: None,
+            class: PageClass::Legacy,
             opened_at: NOW - 86_400,
             ..Default::default()
         },
@@ -323,4 +323,29 @@ fn x_ar3_na3_rows_or_none_reads_a_missing_table_as_none_and_a_wrong_statement_as
             .expect_err("a statement that does not parse");
         assert!(!format!("{e:#}").is_empty());
     });
+}
+
+/// X-AR3-ND1: a page of a class this AzCtl does not know is an open alert, listed by its key with a
+/// warning - not a page "from before the alerts", which the list leaves out.
+#[test]
+fn x_ar3_nd1_a_page_of_a_class_this_azctl_does_not_know_is_listed_open() {
+    let mut rows = pages();
+    rows.push(PageRow {
+        id: 9,
+        key: "zz-newer:n7".into(),
+        class: PageClass::Unknown("zz-newer".into()),
+        node: Some(7),
+        opened_at: NOW - 60,
+        ..Default::default()
+    });
+    let d = alerts_doc(&rows, &[], Some(NOW - 120), ChannelsDoc::default(), NOW);
+    let listed = d.open.iter().find(|r| r.key == "zz-newer:n7");
+    let listed = listed.expect("the unknown page is open in the list");
+    assert_eq!(listed.class, "zz-newer");
+    assert_eq!(listed.severity, "warning");
+    assert!(listed.text.contains("does not know"), "{}", listed.text);
+    assert!(
+        d.open.iter().all(|r| r.key != "block:b1:down"),
+        "a page from before the alerts is still left out"
+    );
 }

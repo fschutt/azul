@@ -676,14 +676,18 @@ fn a_page_row_reads_its_alert_columns_and_an_old_row_reads_without_them() {
     );
     let pages = page_rows(&r);
     assert_eq!(pages.len(), 2);
-    assert_eq!(pages[0].class, Some(Class::NodeDown));
+    assert_eq!(pages[0].class, alerts::PageClass::Known(Class::NodeDown));
     assert_eq!(pages[0].key, "node-down:n7");
     assert_eq!(pages[0].node, Some(7));
     assert_eq!(pages[0].block, Some(2));
     assert_eq!(pages[0].opened_at, NOW - 600);
     assert_eq!(pages[0].delivered_at, Some(NOW - 590));
     assert_eq!(pages[0].clear_since, Some(NOW - 60));
-    assert_eq!(pages[1].class, None, "a page from before the alerts");
+    assert_eq!(
+        pages[1].class,
+        alerts::PageClass::Legacy,
+        "a page from before the alerts"
+    );
     assert_eq!(pages[1].key, "block:b1:down");
     // a database before the alert columns
     let old = rows(
@@ -708,7 +712,7 @@ fn a_page_row_reads_its_alert_columns_and_an_old_row_reads_without_them() {
     );
     let pages = page_rows(&old);
     assert_eq!(pages.len(), 1);
-    assert_eq!(pages[0].class, None);
+    assert_eq!(pages[0].class, alerts::PageClass::Legacy);
     assert_eq!(pages[0].id, 3);
 }
 

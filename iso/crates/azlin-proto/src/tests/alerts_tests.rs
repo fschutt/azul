@@ -133,7 +133,7 @@ fn row(id: i64, a: &Alert, opened: i64) -> PageRow {
     PageRow {
         id,
         key: a.key(),
-        class: Some(a.class),
+        class: PageClass::Known(a.class),
         node: a.node,
         block: a.block,
         opened_at: opened,
@@ -1245,7 +1245,7 @@ fn a_page_from_before_the_alerts_resolves() {
     let old = PageRow {
         id: 9,
         key: "block:b1:down".into(),
-        class: None,
+        class: PageClass::Legacy,
         opened_at: NOW - DAY,
         ..Default::default()
     };
@@ -2239,4 +2239,70 @@ fn m40_a_token_server_that_does_not_answer_at_its_address_pages() {
     let marks = advance_marks(&mut k, &marks);
     assert!(keys(&k).is_empty());
     assert!(!marks.iter().any(|m| m.key == TOKEN_PROBE_MARK));
+}
+
+// ---- X-AR3-ND1: a page of a class this build does not know ------------------------------------
+
+/// X-AR3-ND1: a page a newer watcher (or azctl) opened with a class this build does not know was a page
+/// "from before the alerts" and `reconcile` resolved it quietly - a Worker rolled back (it is deployed
+/// apart from azctl) closed live pages of newer classes without a word. It stays open now, whatever the
+/// rules of this build want, and is never noticed (no text for it here); a page from before the alerts
+/// still closes, in the same run.
+#[test]
+fn x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_resolved() {
+    let unknown = PageRow {
+        id: 1,
+        key: "zz-newer:n7".into(),
+        class: PageClass::Unknown("zz-newer".into()),
+        node: Some(7),
+        opened_at: NOW - DAY,
+        ..Default::default()
+    };
+    let legacy = PageRow {
+        id: 2,
+        key: "block:b1:down".into(),
+        class: PageClass::Legacy,
+        opened_at: NOW - DAY,
+        ..Default::default()
+    };
+    assert_eq!(
+        reconcile(&[unknown.clone()], &[], NOW),
+        vec![],
+        "no rule of this build wants it, and none can say its condition is gone"
+    );
+    assert_eq!(
+        reconcile(&[unknown.clone(), legacy], &[], NOW),
+        vec![Step::Resolve { id: 2 }],
+        "a page from before the alerts closes beside it"
+    );
+    // a day later, still open: no age closes it
+    assert_eq!(reconcile(&[unknown.clone()], &[], NOW + 30 * DAY), vec![]);
+    // no text exists for its class: nothing is sent for it, opening or all-clear
+    assert!(due_notices(&[unknown], &[], NOW, None).notices.is_empty());
+}
+
+/// X-AR3-ND1: the class column is known, from before the alerts (null), or unknown (any other text,
+/// an empty one too: a page from before the alerts holds a null, never an empty string).
+#[test]
+fn x_ar3_nd1_a_class_column_is_known_legacy_or_unknown() {
+    assert_eq!(
+        PageClass::of_column(Some("node-down")),
+        PageClass::Known(Class::NodeDown)
+    );
+    assert_eq!(PageClass::of_column(None), PageClass::Legacy);
+    assert_eq!(
+        PageClass::of_column(Some("zz-newer")),
+        PageClass::Unknown("zz-newer".into())
+    );
+    assert_eq!(
+        PageClass::of_column(Some("")),
+        PageClass::Unknown(String::new())
+    );
+    assert_eq!(
+        PageClass::of_column(Some("node-down")).known(),
+        Some(Class::NodeDown)
+    );
+    assert_eq!(PageClass::Legacy.known(), None);
+    assert_eq!(PageClass::Unknown("x".into()).known(), None);
+    assert_eq!(PageClass::default(), PageClass::Legacy);
 }
