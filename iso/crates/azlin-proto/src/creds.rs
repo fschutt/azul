@@ -563,20 +563,20 @@ mod tests {
         assert_eq!(row.not_before, 1_000_000 + REVOCATION_LEAD_SECS.to_i64());
         let issued = |t: i64| new_principal(1, t, "d_x", "d-x", Perms::Rw, None, Some("m1".into()));
         assert!(
-            is_revoked(&issued(1_000_000), &[row.clone()]),
+            is_revoked(&issued(1_000_000), std::slice::from_ref(&row)),
             "the second it began"
         );
         assert!(
-            is_revoked(&issued(1_000_001), &[row.clone()]),
+            is_revoked(&issued(1_000_001), std::slice::from_ref(&row)),
             "a refresh a second later that rotated first"
         );
         assert!(
-            is_revoked(&issued(row.not_before), &[row.clone()]),
+            is_revoked(&issued(row.not_before), std::slice::from_ref(&row)),
             "the lead's last second"
         );
         let own = issued_after_revocation(at);
         assert_eq!(own.get(), row.not_before + 1);
-        assert!(!is_revoked(&issued(own.get()), &[row.clone()]));
+        assert!(!is_revoked(&issued(own.get()), std::slice::from_ref(&row)));
         assert!(!is_revoked(&issued(own.get() + 60), &[row]));
         assert_eq!(
             revocation_at("d_x", None, at).member,
