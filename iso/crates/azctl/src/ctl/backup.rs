@@ -20,6 +20,7 @@ use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt, Value};
 use azlin_proto::units::{ByteSize, Days};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use super::command_spec;
 use super::control::Ctl;
 use super::operation::Operation;
@@ -307,8 +308,10 @@ pub fn restore_detail(from: &std::path::Path, e: &Export) -> String {
 /// tables has a `leases` table, and two restores (or a restore beside a rollout's rows) over one
 /// `--force` would interleave their `insert or replace` pages; a database without tables has
 /// nothing else running against it, so it has no lease to take. The command line's and AzCtl's run
-/// take the lease of the row `backup restore` by its admission and call [`restore_recorded_held`];
-/// this is the run of a caller that is no arm, which takes it by [`command_spec::within`].
+/// take the lease of the row `backup restore` by their admission and call
+/// [`restore_recorded_held`]; the tests drive this standalone form, which takes it by
+/// [`command_spec::within`].
+#[cfg(test)]
 pub async fn restore_recorded(
     ctl: &Ctl,
     e: &Export,

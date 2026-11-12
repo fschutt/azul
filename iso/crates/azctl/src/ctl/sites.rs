@@ -1043,8 +1043,9 @@ pub struct MoveOpts {
 /// A run holds the node's lease (`node-provision:<node>`, shared with `node provision`) from its
 /// first read to its end, and goes on from one step to the next only while it is its own
 /// (X-AR1-7); a plan holds none. The command line's run takes it by its admission and calls
-/// [`node_move_held`]; this is the run of a caller that is no arm, which takes the lease of the row
+/// [`node_move_held`]; the tests drive this standalone form, which takes the lease of the row
 /// `node move` by [`command_spec::within`].
+#[cfg(test)]
 pub async fn node_move(
     cfg: &CtlConfig,
     env: &str,

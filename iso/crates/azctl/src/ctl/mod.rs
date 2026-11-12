@@ -6035,9 +6035,8 @@ async fn run(
                     }
                     // under the lease its row names, taken by the admission before this arm ran
                     // (a plan holds none)
-                    let a =
-                        secrets::rotate_admitted(&cfg, &e, &name, yes, dry_run, admitted.op())
-                            .await?;
+                    let a = secrets::rotate_admitted(&cfg, &e, &name, yes, dry_run, admitted.op())
+                        .await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 SecretsCmd::Anchor { node, all, dry_run } => {

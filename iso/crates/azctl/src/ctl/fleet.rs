@@ -2496,8 +2496,9 @@ pub fn rescue_text(d: &Value) -> String {
 ///
 /// One run per old node at a time (RF5): a run holds the lease `node-replace:<old>`, so two
 /// operators never remove, rekey and provision into one slot at once. The command line's run takes
-/// it by its admission and calls [`replace_held`]; this is the run of a caller that is no arm, which
-/// takes the lease of the row `node replace` by [`command_spec::within`].
+/// it by its admission and calls [`replace_held`]; the tests drive this standalone form, which takes
+/// the lease of the row `node replace` by [`command_spec::within`].
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn replace(
     cfg: &CtlConfig,
@@ -4337,7 +4338,9 @@ pub async fn bucket_move(
 }
 
 /// [`bucket_move`] (without `--finish`), answering with the action document (REVIEW28 WO-6): the
-/// result is the bucket, the blocks and what the passes carried.
+/// result is the bucket, the blocks and what the passes carried. The command line's run calls
+/// [`bucket_move_action_held`] under its admission's lease; the tests drive this standalone form.
+#[cfg(test)]
 pub async fn bucket_move_action(
     ctl: &Ctl,
     bucket: &str,
