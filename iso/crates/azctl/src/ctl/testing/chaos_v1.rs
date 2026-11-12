@@ -4080,11 +4080,10 @@ async fn room_for(
     )
     .await
     .map_err(|e| format!("{e:#}"))?;
-    let code = super::header(&part.1, "x-azlin-error").unwrap_or("");
-    let fits = match (part.0, code) {
+    let fits = match (part.0, super::header(&part.1, "x-azlin-error")) {
         (200, _) => true,
-        (status, "quota_exceeded") if status >= 400 => false,
-        (status, code) => return Err(format!("a part of {size} B: {status} {code}")),
+        (status, Some("quota_exceeded")) if status >= 400 => false,
+        (status, code) => return Err(format!("a part of {size} B: {status} {code:?}")),
     };
     let aborted = send(&t.http, c.abort_multipart((t.now)(), &key, &id))
         .await
@@ -4101,7 +4100,7 @@ async fn room_is(
     r: &Run<'_>,
     c: &azlin_proto::s3req::S3Client,
     size: usize,
-) -> Result<String, String> {
+) -> Result<azlin_proto::outcome::Evidence, String> {
     if !room_for(r, c, size).await? {
         return Err(format!("no room for {size} B: less is free than expected"));
     }
@@ -4111,7 +4110,11 @@ async fn room_is(
             size + 1
         ));
     }
-    Ok(format!("room for {size} B and not one byte more"))
+    azlin_proto::outcome::Evidence::looked(
+        2,
+        "probes of the bucket's room",
+        format!("room for {size} B and not one byte more"),
+    )
 }
 
 async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
@@ -4130,7 +4133,7 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
     // live objects GC must keep: a GC that deleted live data passed when only counts were read
     let objs = seed_step(r, suite, 5, 256 * 1024 + 1).await;
     suite
-        .run_text("the bucket's room before the upload is its quota", || {
+        .run("the bucket's room before the upload is its quota", || {
             room_is(r, &c, QUOTA)
         })
         .await;
@@ -4189,7 +4192,7 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
         )
         .await;
     suite
-        .run_text(
+        .run(
             "the abandoned session still holds its bytes: the room is the quota less them",
             || room_is(r, &c, QUOTA - ABANDONED),
         )
@@ -4245,7 +4248,7 @@ async fn abandoned_upload(r: &Run<'_>, suite: &mut Suite) {
         })
         .await;
     suite
-        .run_text(
+        .run(
             "the reserved bytes are free again: the room is the first value",
             || room_is(r, &c, QUOTA),
         )
@@ -8062,7 +8065,7 @@ const WRONG_CLOCKS: [(&str, i64); 2] = [
 ];
 
 /// Sets every node's clock `secs` from this machine's, and checks that each reports it.
-async fn set_node_clocks(r: &Run<'_>, secs: i64) -> Result<String, String> {
+async fn set_node_clocks(r: &Run<'_>, secs: i64) -> Result<azlin_proto::outcome::Evidence, String> {
     for n in &r.dev().nodes {
         dh::set_fault(n, json!({"clock_offset": secs})).await?;
         let off = dh::node_status(n).await?.clock_offset;
@@ -8070,7 +8073,11 @@ async fn set_node_clocks(r: &Run<'_>, secs: i64) -> Result<String, String> {
             return Err(format!("{}: asked {secs}, the node reports {off}", n.name));
         }
     }
-    Ok(format!("{secs:+} s, as every node reports"))
+    azlin_proto::outcome::Evidence::looked(
+        r.dev().nodes.len(),
+        "nodes",
+        format!("{secs:+} s, as every node reports"),
+    )
 }
 
 /// Waits until the last map poll of every node shows a refusal `seen` accepts, while the node
@@ -8082,7 +8089,7 @@ async fn poll_refused(
     epoch: u64,
     seen: impl Fn(&azlin_proto::placement::sign::MapRefusal) -> bool,
     what: &str,
-) -> Result<String, String> {
+) -> Result<azlin_proto::outcome::Evidence, String> {
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         let mut waiting = Vec::new();
@@ -8100,9 +8107,11 @@ async fn poll_refused(
             }
         }
         if waiting.is_empty() {
-            return Ok(format!(
-                "every node still at epoch {epoch}; its last poll refused {what}"
-            ));
+            return azlin_proto::outcome::Evidence::looked(
+                r.dev().nodes.len(),
+                "nodes' last polls",
+                format!("every node still at epoch {epoch}; its last poll refused {what}"),
+            );
         }
         if Instant::now() > deadline {
             return Err(format!(
@@ -8278,33 +8287,25 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
             // the node takes the epoch at its own clock first: the replay is judged by a node
             // that holds it
             suite
-                .run_text("a next epoch is published and taken", || async {
+                .run("a next epoch is published and taken", || async {
                     super::super::map::publish(&r.dev().ctl(), &signed)
                         .await
                         .map_err(|e| format!("{e:#}"))?;
-                    nodes_hold(r.dev(), next.epoch, &signed.hash, None).await
+                    let held = nodes_hold(r.dev(), next.epoch, &signed.hash, None).await?;
+                    azlin_proto::outcome::Evidence::looked(r.dev().nodes.len(), "nodes", held)
                 })
                 .await;
             for (what, secs) in WRONG_CLOCKS {
                 suite
-                    .run_text(&format!("the nodes' clocks are {what}"), || {
+                    .run(&format!("the nodes' clocks are {what}"), || {
                         set_node_clocks(r, secs)
                     })
                     .await;
                 suite
-                    .run_text(
-                        "its row disappears: the older map is the newest Turso has",
+                    .run(
+                        "its row disappears: every node keeps the epoch it holds and refused the older map as older",
                         || async {
-                            delete_row(r, &row.cluster, next.epoch)
-                                .await
-                                .map(|()| "deleted".to_string())
-                        },
-                    )
-                    .await;
-                suite
-                    .run_text(
-                        "every node keeps the epoch it holds and refused the older map as older",
-                        || {
+                            delete_row(r, &row.cluster, next.epoch).await?;
                             poll_refused(
                                 r,
                                 next.epoch,
@@ -8317,18 +8318,28 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
                                 },
                                 "the older map as older",
                             )
+                            .await
                         },
                     )
                     .await;
                 suite
-                    .run_text(
-                        "the clocks are this machine's again, and the row is back",
+                    .run("the clocks are this machine's again", || {
+                        set_node_clocks(r, 0)
+                    })
+                    .await;
+                suite
+                    .run(
+                        "the row is back and every node still holds the epoch",
                         || async {
-                            set_node_clocks(r, 0).await?;
                             super::super::map::publish(&r.dev().ctl(), &signed)
                                 .await
-                                .map(|()| "republished".to_string())
-                                .map_err(|e| format!("{e:#}"))
+                                .map_err(|e| format!("{e:#}"))?;
+                            let held = nodes_hold(r.dev(), next.epoch, &signed.hash, None).await?;
+                            azlin_proto::outcome::Evidence::looked(
+                                r.dev().nodes.len(),
+                                "nodes",
+                                held,
+                            )
                         },
                     )
                     .await;
@@ -8346,42 +8357,43 @@ async fn maps(r: &Run<'_>, suite: &mut Suite) {
             };
             for (what, secs) in WRONG_CLOCKS {
                 suite
-                    .run_text(&format!("the nodes' clocks are {what}"), || {
+                    .run(&format!("the nodes' clocks are {what}"), || {
                         set_node_clocks(r, secs)
                     })
                     .await;
                 suite
-                    .run_text(
-                        "a map signed by a key nobody vouched for lands in Turso",
+                    .run(
+                        "a map signed by a key nobody vouched for lands in Turso: every node keeps its epoch and refused it as forged",
                         || async {
                             super::super::map::publish(&r.dev().ctl(), &signed)
                                 .await
-                                .map(|()| "inserted".to_string())
-                                .map_err(|e| format!("{e:#}"))
-                        },
-                    )
-                    .await;
-                suite
-                    .run_text(
-                        "every node keeps its epoch and refused the forged map",
-                        || {
+                                .map_err(|e| format!("{e:#}"))?;
                             poll_refused(
                                 r,
                                 row.epoch,
                                 |m| m.epoch == forged.epoch && m.refusal.alerts(),
                                 "the forged map",
                             )
+                            .await
                         },
                     )
                     .await;
                 suite
-                    .run_text(
-                        "the clocks are this machine's again, and the forged row is gone",
+                    .run("the clocks are this machine's again", || {
+                        set_node_clocks(r, 0)
+                    })
+                    .await;
+                suite
+                    .run(
+                        "the forged row is removed and every node still holds its epoch",
                         || async {
-                            set_node_clocks(r, 0).await?;
-                            delete_row(r, &row.cluster, forged.epoch)
-                                .await
-                                .map(|()| "removed".to_string())
+                            delete_row(r, &row.cluster, forged.epoch).await?;
+                            let held = nodes_hold(r.dev(), row.epoch, &row.hash, None).await?;
+                            azlin_proto::outcome::Evidence::looked(
+                                r.dev().nodes.len(),
+                                "nodes",
+                                held,
+                            )
                         },
                     )
                     .await;
