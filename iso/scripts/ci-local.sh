@@ -19,6 +19,15 @@
 #                                            the tag and may stand; repeatable
 #   iso/scripts/ci-local.sh --supply-chain   also the supply-chain gates (AZ_SC_REQUIRE=1 run_all.sh; needs the tools)
 #   iso/scripts/ci-local.sh --fuzz           also check the fuzz crate (it is checked when iso/fuzz changed)
+#   iso/scripts/ci-local.sh --lints          also the compiler's sweep (scripts/lints.py; ARCH30-2): a SEPARATE clippy config (iso/lints,
+#                                            azul/lints: read only through CLIPPY_CONF_DIR, so no `-D warnings` run sees it) counts
+#                                            Path::exists / is_file / is_dir / is_symlink, the raw fs verbs of the durable gate,
+#                                            UnixSecs::on, todo!, unimplemented! per crate against iso/lints/baseline.tsv, which only
+#                                            falls; one clippy per crate of lints.py (iso: azlin-proto, azlin-token, azinit, azctl; the
+#                                            azul checkout beside this one: azul-storage, azcloud-kit, AzDrive, azul-bridge, AzMail,
+#                                            azul-mail-core): heavy, so --crate NAME limits it (it also names the crate as changed)
+#   iso/scripts/ci-local.sh --lints --self-test   instead of the counts: plants every entry in a scratch crate (a call must fail with
+#                                            the lint named, the same call under #[expect] must pass, a stale #[expect] must fail)
 #
 # The last lines are the RESULT block: paste it into the commit message. It names what ran AND what did not (a
 # missing tool, an untouched area), because "clippy was clean" without the line it ran on is how 9f3bdea5,
@@ -38,22 +47,26 @@ export AZ_KEYRING="${AZ_KEYRING:-memory}" AZLIN_KEYCHAIN="${AZLIN_KEYCHAIN:-file
 CARGO=(nice -n 10 cargo)
 JOBS=(-j 3)
 
-since="" tests=0 supply=0 fuzz=0
+since="" tests=0 supply=0 fuzz=0 lints=0 selftest=0
 crates=()
+lint_crates=()
 allow_new=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --since) since="${2:?--since REV}"; shift ;;
-    --crate) crates+=("${2:?--crate NAME}"); shift ;;
+    --crate) crates+=("${2:?--crate NAME}"); lint_crates+=("$2"); shift ;;
     --tests) tests=1 ;;
     --allow-new-baseline) allow_new+=("${2:?--allow-new-baseline PATH}"); shift ;;
     --supply-chain) supply=1 ;;
     --fuzz) fuzz=1 ;;
-    -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+    --lints) lints=1 ;;
+    --self-test) selftest=1 ;;
+    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
+if [ "$selftest" = 1 ] && [ "$lints" = 0 ]; then echo "--self-test goes with --lints" >&2; exit 2; fi
 
 # a baseline row above what the code holds is a finding in a run of the tests (X-DELTA-STRUCT-KIT-10: it is a note on
 # stderr that a passing test never shows, and the headroom takes the next site of that file); the kit names the command
@@ -207,6 +220,34 @@ if [ "$supply" = 1 ]; then
   within "$ISO" "supply-chain gates" env AZ_SC_REQUIRE=1 scripts/supply-chain/run_all.sh
 else
   skip "supply-chain gates" "--supply-chain not given"
+fi
+# --- the compiler's sweep (ARCH29 section 9.4 A7 and A8, ARCH30-2): scripts/lints.py ----------------------------------------------------
+# `cargo clippy --no-deps -- -A clippy::all -W clippy::disallowed_methods -W clippy::todo -W clippy::unimplemented -W
+# unfulfilled_lint_expectations` per crate, with CLIPPY_CONF_DIR on iso/lints or azul/lints (a separate config: the old sites would turn
+# every `-D warnings` run red). It counts with -W because a denied lint fails the lib unit and cargo then never checks the bins and
+# tests behind it; the script is what denies: a count above the row of iso/lints/baseline.tsv fails, a stale #[expect] fails, and the
+# end state (every site under #[expect(.., reason = "<register id>")], the entries in the real clippy.toml) is `-D` on the same line,
+# which the self-test runs too. Exit 3 is "nothing failed but a crate could not run" (no azul checkout): "not run", never "ok".
+step "the compiler's sweep (scripts/lints.py: stat family, raw fs verbs, UnixSecs::on, todo!, unimplemented!)"
+if [ "$lints" = 1 ]; then
+  within "$ISO" "lints.py's own tests" python3 -m unittest scripts/test_lints.py
+  lint_args=(--jobs 3)
+  lint_label="lints: the counts against iso/lints/baseline.tsv"
+  if [ "$selftest" = 1 ]; then
+    lint_args=(--self-test)
+    lint_label="lints self-test: every entry planted, caught, excused by #[expect], a stale #[expect] refused"
+  else
+    for c in "${lint_crates[@]+"${lint_crates[@]}"}"; do lint_args+=(--crate "$c"); done
+  fi
+  printf '$ python3 scripts/lints.py %s\n' "${lint_args[*]}"
+  ( cd "$ISO" && python3 scripts/lints.py "${lint_args[@]}" ); lint_rc=$?
+  case "$lint_rc" in
+    0) good "$lint_label" ;;
+    3) skip "$lint_label" "a crate or a config could not run (no azul checkout beside this repository? AZUL_DIR)" ;;
+    *) bad "$lint_label" ;;
+  esac
+else
+  skip "lints" "--lints not given (the compiler's sweep: one clippy per crate, heavy)"
 fi
 # the baselines of the source gates only fall (ARCH29 C3a, X-DELTA-STRUCT-KIT-2): a script nobody runs against a tag that
 # does not exist stops no lane from raising a row by hand. --tests runs the script's own tests (python3, no cargo) and

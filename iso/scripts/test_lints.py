@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Tests of lints.py that need no cargo: how a diagnostic is read (a site once however many units report it, only the crate's
+own manifest, a stale #[expect] of a sweep lint apart from one of another lint, a config entry that names nothing), the
+baseline (its format, a count above a row fails, the file may not rise above the committed one, `--write-baseline` never raises
+one), the scratch crate of the self-test (the lines it expects are the lines of the violations and of the stale attributes),
+and the configs themselves (every entry of iso/lints, iso and azul/lints has a reason and a planted case; iso/lints stays a
+superset of iso/clippy.toml). The planted violations run through cargo in `lints.py --self-test`.
+
+    python3 -m unittest scripts/test_lints.py        (from iso/)
+"""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lints as lt  # noqa: E402
+
+MANIFEST = os.path.realpath("/work/crates/azinit/Cargo.toml")
+
+
+def diag(code, message, line=10, col=5, level="warning", file="crates/azinit/src/x.rs", manifest=MANIFEST, text=None, hs=None, he=None):
+    span = {"file_name": file, "line_start": line, "column_start": col, "is_primary": True}
+    if text is not None:
+        span["text"] = [{"text": text, "highlight_start": hs, "highlight_end": he}]
+    return json.dumps(
+        {"reason": "compiler-message", "manifest_path": manifest, "message": {"level": level, "message": message, "code": {"code": code} if code else None, "spans": [span]}}
+    )
+
+
+def read(*lines, manifest=MANIFEST):
+    f = lt.Findings()
+    for ln in lines:
+        lt.absorb(f, ln, manifest)
+    return f
+
+
+EXISTS = "use of a disallowed method `std::path::Path::exists`"
+
+
+class Reading(unittest.TestCase):
+    def test_a_site_reported_by_two_units_is_one_site(self):
+        f = read(diag(lt.DISALLOWED, EXISTS), diag(lt.DISALLOWED, EXISTS), diag(lt.DISALLOWED, EXISTS, line=11))
+        self.assertEqual(f.count("std::path::Path::exists"), 2)
+
+    def test_the_entry_is_the_path_the_message_names_and_the_two_lints_are_their_own_entries(self):
+        f = read(diag(lt.DISALLOWED, "use of a disallowed method `std::fs::rename`"), diag("clippy::todo", "`todo` should not be present in production code"), diag("clippy::unimplemented", "x"))
+        self.assertEqual(sorted(f.sites), ["clippy::todo", "clippy::unimplemented", "std::fs::rename"])
+
+    def test_a_message_of_another_shape_is_counted_not_dropped(self):
+        f = read(diag(lt.DISALLOWED, "something clippy 2.0 says differently"))
+        self.assertEqual(f.count(f"{lt.DISALLOWED} (unparsed)"), 1)
+
+    def test_only_the_crates_own_manifest_counts(self):
+        f = read(diag(lt.DISALLOWED, EXISTS, line=99, manifest="/work/crates/azlin-proto/Cargo.toml"), diag(lt.DISALLOWED, EXISTS))
+        self.assertEqual(f.count("std::path::Path::exists"), 1)
+        self.assertEqual([s.line for s in f.sites["std::path::Path::exists"]], [10], "the site of the other crate is not ours")
+
+    def test_a_stale_expect_of_a_sweep_lint_is_stale_and_one_of_another_lint_is_a_note(self):
+        stale = diag(lt.UNFULFILLED, "this lint expectation is unfulfilled", text='#[expect(clippy::disallowed_methods, reason = "X")]', hs=10, he=36)
+        other = diag(lt.UNFULFILLED, "this lint expectation is unfulfilled", text="#[expect(clippy::too_many_arguments)]", hs=10, he=36)
+        f = read(stale, other)
+        self.assertEqual([lint for _, lint in f.stale], ["clippy::disallowed_methods"])
+        self.assertEqual([lint for _, lint in f.other_stale], ["clippy::too_many_arguments"])
+
+    def test_a_config_entry_that_names_nothing_is_found(self):
+        f = read(diag(None, "`std::path::Path::exits` does not refer to a reachable function", file="lints/clippy.toml"))
+        self.assertEqual(len(f.invalid), 1)
+
+    def test_an_error_that_is_no_sweep_diagnostic_breaks_the_run_and_cargo_words_are_kept(self):
+        f = read(diag("E0432", "unresolved import", level="error"), "   Checking azinit v0.1.0", "")
+        self.assertEqual(len(f.broken), 1)
+        self.assertEqual(f.plain, ["   Checking azinit v0.1.0"])
+
+    def test_an_error_level_sweep_diagnostic_is_a_site_not_a_broken_run(self):
+        # the -D line makes every sweep lint an error: the self-test reads those too
+        f = read(diag(lt.DISALLOWED, EXISTS, level="error"))
+        self.assertEqual((f.count("std::path::Path::exists"), f.broken), (1, []))
+
+
+BASE = {("azinit", "std::path::Path::exists"): (10, 6), ("azinit", "std::path::Path::is_dir"): (3, 3)}
+
+
+class Baseline(unittest.TestCase):
+    def test_a_baseline_round_trips_and_keeps_the_table_order(self):
+        text = lt.render_baseline({("azctl", "std::path::Path::exists"): (5, 1), **BASE})
+        self.assertEqual(lt.parse_baseline(text), {("azctl", "std::path::Path::exists"): (5, 1), **BASE})
+        self.assertLess(text.index("\nazinit\t"), text.index("\nazctl\t"), "the crates stand in the order of CRATES")
+
+    def test_the_baseline_names_the_platform_it_was_counted_on_and_a_run_elsewhere_is_not_run(self):
+        text = lt.render_baseline(BASE, host="darwin")
+        self.assertEqual(lt.baseline_host(text), "darwin")
+        self.assertEqual(lt.parse_baseline(text), BASE, "the comment does not disturb the parser")
+        self.assertIsNone(lt.baseline_host(lt.HEADER + "\n"))
+        with tempfile.TemporaryDirectory() as d:
+            other = Path(d, "baseline.tsv")
+            other.write_text(lt.render_baseline(BASE, host="plan9"), encoding="utf-8")
+            saved = (lt.BASELINE, lt.committed_baseline, lt.sweep)
+
+            def no_cargo(*_a, **_k):
+                raise AssertionError("the run started cargo on a baseline of another platform")
+
+            lt.BASELINE, lt.committed_baseline, lt.sweep = other, lambda: (None, "none"), no_cargo
+            try:
+                with contextlib.redirect_stdout(io.StringIO()) as said:
+                    rc = lt.main(["--crate", "azinit"])
+                self.assertEqual(rc, 3, "counts of another platform are not comparable: not run, never ok")
+                self.assertIn("counted on plan9", said.getvalue())
+            finally:
+                lt.BASELINE, lt.committed_baseline, lt.sweep = saved
+
+    def test_a_zero_row_is_not_written(self):
+        self.assertNotIn("\nazinit\t", lt.render_baseline({("azinit", "std::fs::copy"): (0, 0)}))
+
+    def test_the_format_is_strict(self):
+        head = lt.HEADER + "\n"
+        for bad in (
+            "azinit\tstd::fs::copy\t3\t1\n",  # no header
+            head + "azinit\tstd::fs::copy\t3\n",  # three cells
+            head + "nobody\tstd::fs::copy\t3\t1\n",  # no such crate
+            head + "azinit\tstd::fs::copy\t03\t1\n",  # a leading zero
+            head + "azinit\tstd::fs::copy\t0\t0\n",  # a zero row: absent is zero
+            head + "azinit\tstd::fs::copy\t3\t4\n",  # prod above all
+            head + "azinit\tstd::fs::copy\t3\t1\nazinit\tstd::fs::copy\t2\t1\n",  # twice
+        ):
+            with self.assertRaises(lt.Broken, msg=bad):
+                lt.parse_baseline(bad)
+        self.assertEqual(lt.parse_baseline("# only a comment\n" + head), {})
+
+    def test_a_count_above_a_row_is_a_regression_below_it_is_lowerable_and_a_clean_crate_fails_at_its_first_site(self):
+        v = lt.judge("azinit", {"std::path::Path::exists": (11, 6), "std::path::Path::is_dir": (2, 2)}, BASE)
+        self.assertEqual(len(v.regressions), 1)
+        self.assertIn("exists is 11", v.regressions[0].replace("std::path::Path::", ""))
+        self.assertEqual(len(v.lowerable), 1)
+        self.assertEqual(lt.judge("azinit", {"std::path::Path::exists": (10, 6), "std::path::Path::is_dir": (3, 3)}, BASE), lt.Verdict())
+        v = lt.judge("azul-storage", {"std::fs::write": (1, 1)}, BASE)
+        self.assertEqual(len(v.regressions), 1, "a crate with no row is at 0")
+
+    def test_the_prod_part_is_judged_on_its_own(self):
+        v = lt.judge("azinit", {"std::path::Path::exists": (9, 7), "std::path::Path::is_dir": (3, 3)}, BASE)
+        self.assertEqual(len(v.regressions), 1, "the total fell but a site moved into the shipped code")
+
+    def test_a_row_for_an_entry_the_run_no_longer_finds_is_lowerable(self):
+        v = lt.judge("azinit", {}, BASE)
+        self.assertEqual((len(v.regressions), len(v.lowerable)), (0, 2))
+
+    def test_the_work_trees_baseline_may_not_rise_above_the_committed_one(self):
+        raised = lt.raised_since(BASE, {("azinit", "std::path::Path::exists"): (11, 6)})
+        self.assertEqual(len(raised), 1)
+        self.assertTrue(raised[0].startswith("ROSE azinit"), raised)
+        self.assertEqual(len(lt.raised_since(BASE, {("azinit", "std::path::Path::exists"): (10, 7)})), 1)
+        new = lt.raised_since(BASE, {("azctl", "std::path::Path::exists"): (1, 1)})
+        self.assertTrue(new[0].startswith("NEW ROW azctl"), new)
+        self.assertEqual(lt.raised_since(BASE, {("azctl", "std::path::Path::exists"): (1, 1)}, allow_new=["azctl"]), [])
+        self.assertEqual(lt.raised_since(BASE, {("azinit", "std::path::Path::exists"): (4, 2)}), [], "a fall is fine")
+
+    def test_write_baseline_lowers_the_crates_that_ran_and_never_raises_or_adds(self):
+        counts = {"azinit": {"std::path::Path::exists": (8, 5)}}
+        new = lt.lowered(BASE, counts)
+        self.assertEqual(new, {("azinit", "std::path::Path::exists"): (8, 5)}, "the entry that fell to zero is gone")
+        with self.assertRaises(lt.Broken):
+            lt.lowered(BASE, {"azinit": {"std::path::Path::exists": (11, 6)}})
+        with self.assertRaises(lt.Broken):
+            lt.lowered(BASE, {"azctl": {"std::fs::copy": (1, 1)}})
+        self.assertEqual(lt.lowered(BASE, {"azctl": {"std::fs::copy": (1, 1)}}, entering=["azctl"])[("azctl", "std::fs::copy")], (1, 1))
+        other = {("azctl", "std::fs::copy"): (4, 4)}
+        self.assertEqual(lt.lowered({**BASE, **other}, counts)[("azctl", "std::fs::copy")], (4, 4), "a crate that did not run keeps its rows")
+
+
+class Scratch(unittest.TestCase):
+    PATHS = ["std::path::Path::exists", "std::fs::copy", "clippy::todo"]
+
+    def test_the_expected_lines_are_the_violations_and_the_stale_attributes(self):
+        s = lt.scratch_source(self.PATHS, True)
+        lines = s.source.splitlines()
+        for line, what in s.expected:
+            text = lines[line - 1]
+            if what == lt.UNFULFILLED:
+                self.assertTrue(text.startswith("#[expect("), text)
+                self.assertTrue(lines[line].startswith("pub fn stale_"), "nothing sits under a stale #[expect]")
+            else:
+                self.assertIn("violates_", text)
+                self.assertFalse(lines[line - 2].startswith("#[expect("), "a violation has no #[expect] above it")
+        self.assertEqual(len(s.expected), 2 * len(self.PATHS))
+
+    def test_every_excused_function_has_its_expect_directly_above_it(self):
+        lines = lt.scratch_source(self.PATHS, True).source.splitlines()
+        excused = [i for i, ln in enumerate(lines) if ln.startswith("pub fn excused_")]
+        self.assertEqual(len(excused), len(self.PATHS))
+        for i in excused:
+            self.assertTrue(lines[i - 1].startswith("#[expect("), lines[i - 1])
+
+    def test_the_clean_crate_holds_only_excused_functions(self):
+        s = lt.scratch_source(self.PATHS, False)
+        self.assertEqual(s.expected, set())
+        self.assertNotIn("violates_", s.source)
+        self.assertNotIn("stale_", s.source)
+
+    def test_a_stub_is_named_when_an_entry_needs_one(self):
+        self.assertEqual(lt.scratch_source(["reqwest::Client::new", "azlin_proto::units::UnixSecs::on"], True).stubs, {"reqwest", "azlin_proto"})
+        self.assertEqual(lt.scratch_source(self.PATHS, True).stubs, set())
+
+    def test_a_case_is_one_line_and_names_its_function(self):
+        for path, case in lt.CASES.items():
+            self.assertNotIn("\n", case.code, path)
+            self.assertIn("{n}", case.code, path)
+
+
+class Configs(unittest.TestCase):
+    def conf(self, text):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        Path(d.name, "clippy.toml").write_text(text, encoding="utf-8")
+        return Path(d.name)
+
+    def test_an_entry_with_no_reason_twice_or_without_a_planted_case_is_a_problem(self):
+        p = lt.config_problems(self.conf('disallowed-methods = [\n  { path = "std::fs::copy", reason = "" },\n  { path = "std::fs::copy", reason = "x" },\n  { path = "std::fs::nothing", reason = "x" },\n]\n'))
+        self.assertEqual(len(p), 3, p)
+        self.assertIn("no reason", p[0])
+        self.assertIn("twice", p[1])
+        self.assertIn("no planted case", p[2])
+
+    def test_every_entry_of_the_real_configs_has_a_reason_and_a_planted_case(self):
+        for d in (lt.ISO / "lints", lt.ISO, lt.azul_dir(None) / "lints"):
+            if (d / "clippy.toml").is_file():
+                self.assertEqual(lt.config_problems(d), [], str(d))
+
+    def test_the_lint_runs_config_stays_a_superset_of_the_one_cargo_clippy_reads(self):
+        normal = {e["path"] for e in lt.config_entries(lt.ISO)}
+        sweep = {e["path"] for e in lt.config_entries(lt.ISO / "lints")}
+        self.assertEqual(normal - sweep, set())
+
+    def test_the_sweep_entries_the_brief_names_are_in_the_configs(self):
+        iso = {e["path"] for e in lt.config_entries(lt.ISO / "lints")}
+        for p in ("std::path::Path::exists", "std::path::Path::is_file", "std::path::Path::is_dir", "azlin_proto::units::UnixSecs::on"):
+            self.assertIn(p, iso)
+        azul_conf = lt.azul_dir(None) / "lints"
+        if (azul_conf / "clippy.toml").is_file():
+            azul = {e["path"] for e in lt.config_entries(azul_conf)}
+            for p in ("std::path::Path::exists", "std::fs::rename", "std::fs::copy", "std::fs::write", "std::fs::File::create"):
+                self.assertIn(p, azul)
+
+    def test_the_committed_baseline_parses_and_names_known_crates(self):
+        if lt.BASELINE.exists():
+            lt.parse_baseline(lt.BASELINE.read_text(encoding="utf-8"))
+
+
+class Wiring(unittest.TestCase):
+    """main() end to end with a cargo that answers from a script: how the two runs, the report, the baseline and the exit
+    status fit together (the planted violations through the real cargo are `lints.py --self-test`)."""
+
+    MANIFEST = str(lt.ISO / "crates" / "azlin-proto" / "Cargo.toml")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.saved = (lt.BASELINE, lt.committed_baseline, os.environ["PATH"])
+        lt.committed_baseline = lambda: (None, "none")
+        lt.BASELINE = self.dir / "baseline.tsv"
+        self.addCleanup(self.restore)
+        self.cargo(["a test that did not say what cargo answers must never reach the real one"], [], rc=99)
+
+    def restore(self):
+        lt.BASELINE, lt.committed_baseline, os.environ["PATH"] = self.saved
+
+    def cargo(self, every, prod, rc=0):
+        """A `cargo` first on PATH: metadata says azlin-proto has a lib; `clippy --all-targets` prints `every`, the lib run `prod`."""
+        script = self.dir / "bin" / "cargo"
+        script.parent.mkdir(exist_ok=True)
+        script.write_text(
+            f"#!{sys.executable}\nimport sys\na = sys.argv[1:]\n"
+            "if a[:1] == ['metadata']:\n    print('{\"packages\":[{\"name\":\"azlin-proto\",\"targets\":[{\"kind\":[\"lib\"]}]}]}')\n    sys.exit(0)\n"
+            f"for line in ({every!r} if '--all-targets' in a else {prod!r}):\n    print(line)\n"
+            f"sys.exit({rc})\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        os.environ["PATH"] = f"{script.parent}{os.pathsep}{self.saved[2]}"
+
+    def site(self, line, entry="std::path::Path::exists", **kw):
+        return diag(lt.DISALLOWED, f"use of a disallowed method `{entry}`", line=line, manifest=self.MANIFEST, **kw)
+
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = lt.main(["--crate", "azlin-proto", *args])
+        return rc, out.getvalue()
+
+    def baseline(self, a, p, host=lt.HOST):
+        lt.BASELINE.write_text(lt.render_baseline({("azlin-proto", "std::path::Path::exists"): (a, p)}, host=host), encoding="utf-8")
+
+    def test_a_crate_at_its_baseline_passes_and_says_how_many_of_its_sites_ship(self):
+        self.cargo([self.site(1), self.site(2), self.site(3)], [self.site(1), self.site(2)])
+        self.baseline(3, 2)
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("3 (lib and bin   2)", out)
+        self.assertIn("at the baseline", out)
+
+    def test_a_site_above_the_baseline_fails_and_names_every_site_of_that_entry(self):
+        self.cargo([self.site(1), self.site(2), self.site(3)], [self.site(1)])
+        self.baseline(2, 1)
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("azlin-proto: std::path::Path::exists is 3", out)
+        self.assertEqual(out.count("iso/crates/azinit/src/x.rs:"), 3, "the three sites, file and line")
+
+    def test_a_site_moving_into_the_shipped_code_fails_although_the_total_fell(self):
+        self.cargo([self.site(1), self.site(2)], [self.site(1), self.site(2)])
+        self.baseline(3, 1)
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+
+    def test_a_clean_crate_with_no_baseline_row_fails_at_its_first_site_and_passes_without_one(self):
+        lt.BASELINE.write_text(lt.render_baseline({}), encoding="utf-8")
+        self.cargo([self.site(1)], [self.site(1)])
+        self.assertEqual(self.run_main()[0], 1)
+        self.cargo([], [])
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("clean", out)
+
+    def test_a_stale_expect_of_a_sweep_lint_fails_at_any_count(self):
+        stale = diag(lt.UNFULFILLED, "this lint expectation is unfulfilled", manifest=self.MANIFEST, text='#[expect(clippy::disallowed_methods, reason = "X")]', hs=10, he=36)
+        self.cargo([stale], [])
+        lt.BASELINE.write_text(lt.render_baseline({}), encoding="utf-8")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("unfulfilled_lint_expectations", out)
+
+    def test_a_config_entry_that_names_nothing_fails_the_run(self):
+        self.cargo([diag(None, "`std::path::Path::exits` does not refer to a reachable function", manifest=self.MANIFEST, file="lints/clippy.toml")], [])
+        lt.BASELINE.write_text(lt.render_baseline({}), encoding="utf-8")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("names nothing", out)
+
+    def test_a_cargo_that_fails_is_a_failed_run_never_a_clean_one(self):
+        self.cargo(["error: could not compile `azlin-proto`"], [], rc=101)
+        lt.BASELINE.write_text(lt.render_baseline({}), encoding="utf-8")
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("did not complete", out)
+
+    def test_a_build_error_in_the_crate_is_a_failed_run_even_when_cargo_says_success(self):
+        self.cargo([diag("E0432", "unresolved import", level="error", manifest=self.MANIFEST)], [])
+        lt.BASELINE.write_text(lt.render_baseline({}), encoding="utf-8")
+        self.assertEqual(self.run_main()[0], 1)
+
+    def test_write_baseline_lowers_the_row_that_fell_and_never_raises_one(self):
+        self.baseline(5, 3)
+        self.cargo([self.site(1), self.site(2)], [self.site(1)])
+        rc, out = self.run_main("--write-baseline")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lt.parse_baseline(lt.BASELINE.read_text(encoding="utf-8")), {("azlin-proto", "std::path::Path::exists"): (2, 1)})
+        self.cargo([self.site(n) for n in range(1, 5)], [self.site(1)])
+        rc, out = self.run_main("--write-baseline")
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(lt.parse_baseline(lt.BASELINE.read_text(encoding="utf-8")), {("azlin-proto", "std::path::Path::exists"): (2, 1)}, "a refused write leaves the file")
+
+    def test_a_crate_enters_the_table_with_write_baseline_and_allow_new_and_only_so(self):
+        self.cargo([self.site(1), self.site(2)], [self.site(1)])
+        rc, out = self.run_main("--write-baseline")
+        self.assertEqual(rc, 1, "no row yet: two sites are above 0, and nothing is written")
+        self.assertFalse(lt.BASELINE.exists())
+        rc, out = self.run_main("--write-baseline", "--allow-new", "azlin-proto")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lt.parse_baseline(lt.BASELINE.read_text(encoding="utf-8")), {("azlin-proto", "std::path::Path::exists"): (2, 1)})
+        self.assertEqual(lt.baseline_host(lt.BASELINE.read_text(encoding="utf-8")), lt.HOST)
+        self.assertEqual(self.run_main()[0], 0, "and the next run is at its baseline")
+
+    def test_a_row_above_the_code_is_a_note_and_a_finding_under_gate_slack_fail(self):
+        self.baseline(5, 3)
+        self.cargo([self.site(1)], [self.site(1)])
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("lower the baseline", out)
+        os.environ["GATE_SLACK"] = "fail"
+        self.addCleanup(os.environ.pop, "GATE_SLACK", None)
+        self.assertEqual(self.run_main()[0], 1)
+
+    def test_a_baseline_raised_above_the_committed_one_fails_even_when_the_code_agrees(self):
+        self.baseline(3, 1)
+        lt.committed_baseline = lambda: ({("azlin-proto", "std::path::Path::exists"): (2, 1)}, "HEAD")
+        self.cargo([self.site(1), self.site(2), self.site(3)], [self.site(1)])
+        rc, out = self.run_main()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ROSE azlin-proto", out)
+
+    def test_an_azul_crate_with_no_checkout_is_not_run_never_ok(self):
+        lt.BASELINE.write_text(lt.render_baseline({}), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = lt.main(["--crate", "azul-storage", "--azul", str(self.dir / "no-azul")])
+        self.assertEqual(rc, 3, out.getvalue())
+        self.assertIn("[not run] azul-storage", out.getvalue())
+
+
+class Selection(unittest.TestCase):
+    def test_the_production_targets_are_the_lib_and_the_bins(self):
+        self.assertEqual(lt.production_selection({"lib", "bin", "test"}), ["--lib", "--bins"])
+        self.assertEqual(lt.production_selection({"bin"}), ["--bins"])
+        self.assertEqual(lt.production_selection({"rlib"}), ["--lib"])
+        self.assertEqual(lt.production_selection({"test"}), [])
+
+    def test_the_crate_table_names_each_crate_once_in_a_workspace_of_its_own(self):
+        self.assertEqual(len(set(lt.CRATE_NAMES)), len(lt.CRATES))
+        self.assertEqual({c.repo for c in lt.CRATES}, {"iso", "azul"})
+        for c in lt.CRATES:
+            self.assertTrue(c.path.startswith("crates/" if c.repo == "iso" else "examples/"), c)
+
+
+if __name__ == "__main__":
+    unittest.main()
