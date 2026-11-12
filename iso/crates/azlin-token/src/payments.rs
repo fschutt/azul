@@ -1182,9 +1182,9 @@ pub(crate) async fn approve_noted<H: HttpPost>(
 
 /// A renewal paid after another renewal of its price lock was approved (MONEY2-6): it is closed
 /// as declined, with the reason on record, and its payment is booked as money for a closed checkout
-/// - the refund the operator makes ([`crate::providers::routes::LATE_PAYMENT`]) - by the arm of
-/// the webhook that sees the payment. The event's note is the caller's: written here, the booking
-/// of that late money would meet it. Nothing is handed out.
+/// (the refund the operator makes, [`crate::providers::routes::LATE_PAYMENT`]) by the arm of the
+/// webhook that sees the payment. The event's note is the caller's: written here, the booking of
+/// that late money would meet it. Nothing is handed out.
 async fn lock_taken<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
@@ -1524,6 +1524,7 @@ const DAILY_LOOK_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(
 ///   [`UNCLAIMED_AFTER_DAYS`] (a pool drive is retired after [`pool::POOL_MAX_AGE_DAYS`] unused, so
 ///   an older one left its slot), looked at once a day until a cash buyer's hand-over is purged
 ///   ([`CASH_HANDOFF_KEPT_DAYS`]). The count needs no link to the payer (D37).
+///
 /// A foreign sale that waits for its euros is [`crate::tax::tick`]'s. A database behind the code is
 /// the schema check's to say.
 pub async fn money_problems<H: HttpPost>(
@@ -1872,6 +1873,7 @@ pub enum Restored {
 /// - the checkout is approved again (`reversed` -> `approved`, a compare-and-set) once EVERY reversal
 ///   of it has such a correction. A stopped mandate stays stopped: that is `payments stop-mandate`'s
 ///   record, not this one's.
+///
 /// Once per reversal: a second restore finds the correction and writes nothing. `now` is the
 /// caller's own clock (the Worker's for a webhook, the operator's for `azctl payments restore`):
 /// only its day is written, as `at` of the correction.

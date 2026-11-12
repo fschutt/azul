@@ -5324,7 +5324,7 @@ fn x_delta_money2_1_a_card_failure_before_the_payment_and_its_replays_after_it_l
 
 /// MONEY2-1, the debit that does come back: an approved SEPA checkout (approved in good faith when
 /// the debit was submitted) whose `payment_intent.payment_failed` the provider's own read confirms
-/// - the PaymentIntent needs a new payment method - is reversed as a SEPA return, as before. The
+/// (the PaymentIntent needs a new payment method) is reversed as a SEPA return, as before. The
 /// same event for a debit whose PaymentIntent reads `succeeded` or `processing` (the failure of an
 /// earlier attempt, delivered late) reverses nothing.
 #[test]

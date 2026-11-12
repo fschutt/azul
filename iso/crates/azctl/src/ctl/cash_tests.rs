@@ -636,6 +636,14 @@ fn x_delta_money2_12_cash_refund_posts_the_signed_refund_event() {
             .await
             .expect_err("the MAC is wrong");
         assert!(format!("{wrong:#}").contains("MAC"), "{wrong:#}");
+        // a code that does not read names no checkout: refused, nothing asked of the database
+        let garbage = refund(&ctl, &cfg, "dev", "AZC1-AAAA", Some(500), true, false)
+            .await
+            .expect_err("does not read");
+        assert!(
+            format!("{garbage:#}").contains("does not read"),
+            "{garbage:#}"
+        );
         // the plan posts nothing
         let plan = refund(&ctl, &cfg, "dev", &letter, Some(500), true, true)
             .await

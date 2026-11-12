@@ -594,7 +594,16 @@ pub async fn refund(
     dry_run: bool,
 ) -> anyhow::Result<Action> {
     let doc = show(ctl, cfg, env, code).await?;
-    let id = doc.checkout_id.clone().unwrap_or_default();
+    // a code that does not read names no checkout: refused with what the document says is wrong
+    let Some(id) = doc.checkout_id.clone() else {
+        let why = doc.problems.join("; ");
+        let why = if why.is_empty() {
+            "the code does not read".to_string()
+        } else {
+            why
+        };
+        return Err(out::err(out::REFUSED, why));
+    };
     let sums = ctl
         .client
         .query(
