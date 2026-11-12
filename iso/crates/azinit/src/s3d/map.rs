@@ -320,6 +320,9 @@ impl MapState {
             &trust,
             held.as_ref(),
             held_map.as_ref().map(|c| &c.map),
+            // the generation that signed the held map: a retired key's next epoch is refused whatever
+            // this node's clock says (X-DELTA-EDGE-10)
+            held_map.as_ref().map(|c| c.row.key_gen),
             &self.cluster,
             rows,
             now,

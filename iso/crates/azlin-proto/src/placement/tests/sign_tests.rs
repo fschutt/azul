@@ -196,6 +196,66 @@ fn a_retired_key_signs_no_new_epoch() {
     assert!(verify_row(&trust, &row, late - 1).is_ok());
 }
 
+/// X-DELTA-EDGE-10: the generation that signs the chain never goes back. Retiring a generation by the
+/// clock alone ([`master::Trust::accepts`]: its successor's activation plus the overlap, read against the
+/// node's own clock) lets a retired key's NEXT epoch in for as long as the node's clock is behind that end:
+/// the epoch chain refused an older epoch, but the retired generation's epoch above the held one was taken.
+/// `held_gen` (the generation that signed the held map) and the order of one poll's rows decide it with no
+/// clock: a row above the held epoch signed by an older generation is refused as retired, one that follows
+/// a newer generation's row too, and a generation that did not go back (the same, or a newer one) is taken.
+/// The clock below is a year behind the end of generation 0.
+#[test]
+fn x_delta_edge_10_the_generation_that_signs_the_chain_never_goes_back() {
+    let k0 = MapKey::generate(0);
+    let k1 = MapKey::generate(1);
+    let rows = vec![k0.root_row(T0), k0.vouch(&k1, T0 + 3600)];
+    let trust = key_trust(&[k0.pin(0)], &[], &rows, false);
+    let maps = chain(&k0, 4);
+    let by0 = |i: usize| maps[i].1.clone();
+    let by1 = |i: usize| k1.sign(&maps[i].0).expect("signs");
+    let behind = T0 + 3600 + KEY_OVERLAP_SECS.to_i64() - 365 * 86_400;
+    // (a) epoch 2 is held, signed by generation 1: generation 0's epoch 3 is refused whatever the clock
+    // says - and without the generation (what the old code knew) the clock alone takes it
+    let held = memory(&maps[1].0);
+    let old = accept_over(&trust, Some(&held), None, None, "eu1", &[by0(2)], behind);
+    assert_eq!(
+        old.take.map(|(r, _)| (r.epoch, r.key_gen)),
+        Some((3, 0)),
+        "setup: the clock alone takes the retired generation's epoch"
+    );
+    let out = accept_over(&trust, Some(&held), None, Some(1), "eu1", &[by0(2)], behind);
+    assert!(out.take.is_none(), "taken: {:?}", out.take);
+    assert_eq!(out.refused.len(), 1, "{:?}", out.refused);
+    assert_eq!(
+        (out.refused[0].epoch, &out.refused[0].refusal),
+        (3, &Refusal::RetiredKey { key_gen: 0 })
+    );
+    // (b) held signed by generation 0: generation 0 goes on, the chain did not go back
+    let out = accept_over(&trust, Some(&held), None, Some(0), "eu1", &[by0(2)], behind);
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 0)));
+    // (c) one poll: epoch 3 by generation 1, epoch 4 by generation 0 - epoch 3 is taken, epoch 4 refused
+    let out = accept_over(
+        &trust,
+        Some(&held),
+        None,
+        Some(0),
+        "eu1",
+        &[by1(2), by0(3)],
+        behind,
+    );
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 1)));
+    assert_eq!(
+        out.refused
+            .iter()
+            .map(|r| (r.epoch, r.refusal.clone()))
+            .collect::<Vec<_>>(),
+        vec![(4, Refusal::RetiredKey { key_gen: 0 })]
+    );
+    // (d) a newer generation is taken whatever came before
+    let out = accept_over(&trust, Some(&held), None, Some(0), "eu1", &[by1(2)], behind);
+    assert_eq!(out.take.map(|(r, _)| (r.epoch, r.key_gen)), Some((3, 1)));
+}
+
 #[test]
 fn a_map_key_vouch_never_counts_as_a_token_master_vouch() {
     let k0 = MapKey::generate(0);
@@ -296,6 +356,7 @@ fn a_disk_dropped_and_readded_to_burn_in_is_refused() {
         &trust,
         Some(&held),
         Some(&first),
+        None,
         "eu1",
         &[dropped_row.clone(), back_row.clone()],
         T0,
@@ -307,6 +368,7 @@ fn a_disk_dropped_and_readded_to_burn_in_is_refused() {
         &trust,
         Some(&held),
         Some(&first),
+        None,
         "eu1",
         std::slice::from_ref(&back_row),
         T0,
@@ -371,6 +433,7 @@ fn a_successor_after_an_epoch_gap_is_checked_against_the_held_map() {
             &trust,
             Some(&held),
             Some(&first),
+            None,
             "eu1",
             std::slice::from_ref(row),
             T0,
@@ -502,13 +565,13 @@ fn a_successor_map_that_burns_in_a_disk_with_data_is_refused() {
         assert!(out.refused[0].refusal.alerts(), "the operator is paged");
         // Turso no longer lists the held epoch: the node checks against the map it holds
         let alone = std::slice::from_ref(&row);
-        let out = accept_over(&trust, Some(&held), Some(&first), "eu1", alone, T0);
+        let out = accept_over(&trust, Some(&held), Some(&first), None, "eu1", alone, T0);
         assert!(out.take.is_none());
         assert_eq!(out.refused[0].refusal, want);
         // a held map that is not the one the memory names is not believed
         let mut other = first.clone();
         other.disks[3].state = DiskState::Out;
-        let out = accept_over(&trust, Some(&held), Some(&other), "eu1", alone, T0);
+        let out = accept_over(&trust, Some(&held), Some(&other), None, "eu1", alone, T0);
         assert_eq!(out.take.map(|(r, _)| r.epoch), Some(2));
     }
     // a disk never comes back from Out, even two epochs on

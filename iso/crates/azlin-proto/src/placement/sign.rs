@@ -508,7 +508,7 @@ pub fn accept(
     rows: &[MapRow],
     now: i64,
 ) -> Outcome {
-    accept_over(trust, held, None, cluster, rows, now)
+    accept_over(trust, held, None, None, cluster, rows, now)
 }
 
 /// Judges the rows of one poll against what the node holds: every row is verified
@@ -521,10 +521,18 @@ pub fn accept(
 /// above a refusal is taken. When every good row is below the held epoch,
 /// the newest of them is reported as older (the newer rows were deleted). The newest row left
 /// above the held epoch is taken.
+///
+/// The generation that signs the chain never goes back (X-DELTA-EDGE-10): `held_gen` is the key
+/// generation that signed the held map, and a row above it signed by an OLDER generation is refused
+/// ([`Refusal::RetiredKey`]) whatever `now` says - and so is one that follows, in the same poll, a
+/// row signed by a newer generation. A retirement decided by the clock alone ([`Trust::accepts`]) lets
+/// a generation that was retired back in for as long as the node's clock is behind its end: the epoch
+/// chain refused an older EPOCH, but the retired key's NEXT epoch was taken.
 pub fn accept_over(
     trust: &Trust,
     held: Option<&MapMemory>,
     held_map: Option<&ClusterMap>,
+    held_gen: Option<u32>,
     cluster: &str,
     rows: &[MapRow],
     now: i64,
@@ -595,10 +603,12 @@ pub fn accept_over(
         }
     }
     let floor = held.map(|h| h.epoch).unwrap_or(0);
+    // the generation that signed the epoch below the one being judged: the held map's, then each taken
+    let mut last_gen: Option<u32> = held.and(held_gen);
     let mut take: Option<u64> = None;
     // the newest map this node knows below the epoch being judged: the held one, then each taken
     let mut last_known: Option<&ClusterMap> = held_map;
-    for (&epoch, (_, map, _)) in good.range(floor.saturating_add(1)..) {
+    for (&epoch, (row, map, _)) in good.range(floor.saturating_add(1)..) {
         // the hash of the epoch below, when this node knows it
         let below = epoch.saturating_sub(1);
         let known = match held {
@@ -629,6 +639,17 @@ pub fn accept_over(
             out.refused.push(MapRefusal { epoch, refusal });
             break;
         }
+        // the generation never goes back along the chain: no clock brings a retired key's epoch in
+        if last_gen.is_some_and(|g| row.key_gen < g) {
+            out.refused.push(MapRefusal {
+                epoch,
+                refusal: Refusal::RetiredKey {
+                    key_gen: row.key_gen,
+                },
+            });
+            break;
+        }
+        last_gen = Some(row.key_gen);
         take = Some(epoch);
         last_known = Some(map);
     }

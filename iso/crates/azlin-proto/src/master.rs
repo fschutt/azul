@@ -588,7 +588,10 @@ impl Trust {
         Some(activated.saturating_add(overlap.max(0)))
     }
 
-    /// `gen` is trusted and not retired at `now`.
+    /// `gen` is trusted and not retired at `now`: the clock decides, so a reader whose clock is behind the
+    /// retirement takes the generation's rows again. Where the signed things form a chain that carries its own
+    /// order - the cluster map's epochs - the order decides as well and no clock brings a retired generation
+    /// back ([`crate::placement::sign::accept_over`], X-DELTA-EDGE-10).
     pub fn accepts(&self, gen: u32, now: i64, overlap: i64) -> bool {
         self.pin(gen).is_some() && self.retires_at(gen, overlap).is_none_or(|end| now < end)
     }

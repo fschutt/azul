@@ -256,6 +256,81 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
     assert_eq!(names.len(), 13, "{names:?}");
 }
 
+/// X-DELTA-EDGE-10: a node whose clock is a year behind the end of a key generation does not take that
+/// generation's next epoch. The map key rotated (generation 1 vouched by generation 0 and active since
+/// T0 + 1 h; generation 0 is retired one overlap later) and the node took epoch 3, signed by generation 1.
+/// The retirement was decided by the node's clock alone (`Trust::accepts`: now < end), so with the clock a
+/// year behind that end a map signed by the retired key - epoch 4 beside the real history, from a leaked key
+/// or a replay - was taken: the epoch chain refuses an older EPOCH, not a retired key's next one. Now the
+/// generation that signed the held map decides, whatever the clock says (`accept_over`'s `held_gen`, which
+/// the node's poll judgment passes). Entered through `MapState::judge`. Controls at the same clock: the
+/// good epoch 4 from generation 1 is taken; and at the true clock the retired key's epoch is refused by
+/// the time rule as before. RED by `held_gen` not passed: epoch 4 is taken, signed by generation 0.
+#[test]
+fn x_delta_edge_10_a_node_whose_clock_is_a_year_behind_does_not_take_a_retired_generations_next_epoch(
+) {
+    use azlin_proto::placement::sign::KEY_OVERLAP_SECS;
+    const YEAR: i64 = 365 * 86_400;
+    let activated = T0 + 3_600;
+    let retired_at = activated + KEY_OVERLAP_SECS.to_i64();
+    for (what, now) in [
+        ("a clock a year behind", retired_at - YEAR),
+        ("a clock two years behind", retired_at - 2 * YEAR),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (k0, k1) = (MapKey::generate(0), MapKey::generate(1));
+        let keys = vec![k0.root_row(T0), k0.vouch(&k1, activated)];
+        let maps = map(4, &k0);
+        let rows: Vec<MapRow> = vec![
+            maps[0].1.clone(),
+            maps[1].1.clone(),
+            k1.sign(&maps[2].0).unwrap(),
+        ];
+        let s = MapState::load(
+            "eu1",
+            vec![k0.pin(0)],
+            false,
+            Some(dir.path().to_path_buf()),
+        );
+        // epoch 3, signed by generation 1, is taken
+        assert_eq!(s.judge(&keys, &rows, now).took, Some(3), "{what}");
+        assert_eq!(s.current().map(|c| c.row.key_gen), Some(1), "{what}");
+        // epoch 4 signed by the RETIRED generation 0, beside the real history
+        let by_retired = k0.sign(&maps[3].0).unwrap();
+        let mut listed = rows.clone();
+        listed.push(by_retired.clone());
+        let report = s.judge(&keys, &listed, now);
+        assert_eq!(
+            report.took, None,
+            "{what}: the retired generation's next epoch was taken"
+        );
+        assert!(
+            report
+                .refused
+                .iter()
+                .any(|r| r.epoch == 4 && r.refusal == Refusal::RetiredKey { key_gen: 0 }),
+            "{what}: {:?}",
+            report.refused
+        );
+        assert_eq!(
+            s.current().map(|c| c.map.epoch),
+            Some(3),
+            "{what}: the node kept its epoch"
+        );
+        // control: at the true clock the time rule refuses it too
+        let report = s.judge(&keys, &listed, retired_at + 1);
+        assert_eq!(report.took, None);
+        // control: the good epoch 4, signed by generation 1, is taken at that clock
+        let mut good = rows.clone();
+        good.push(k1.sign(&maps[3].0).unwrap());
+        assert_eq!(
+            s.judge(&keys, &good, now).took,
+            Some(4),
+            "{what}: the node refuses a good map too"
+        );
+    }
+}
+
 /// TESTREVIEW27 (place_tests:298): a node refuses a properly signed successor map that sends a
 /// disk holding shards back to burn-in (a burn-in writes the whole disk), with an alerting event,
 /// and keeps the map it has; also when Turso lists only the successor (the node checks it
