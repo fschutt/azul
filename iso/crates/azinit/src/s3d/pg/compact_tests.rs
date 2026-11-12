@@ -1191,41 +1191,48 @@ async fn x_delta_node3_2_a_needle_that_reads_whole_at_the_policys_look_is_moved(
     every_live_shard_reads(&s, &live, disk, "after the window").await;
 }
 
-/// X-DELTA-INTEGRITY3-9 (b), the policy's `Bad` verdict in the window: a needle the disk fails on both
-/// of the window's reads and hands over with WRONG bytes at the policy's look is bad on the disk, and the
-/// window decides it as it decides a needle that fails its checks on two reads: counted, taken out with
-/// the old volume's rows, its group rebuilds the position from the other five. It is not moved, kept or
-/// a reason to stop. (The three callers of the policy answer this verdict each in their own way and all
-/// end alike - the position rebuilt, nothing voided on a read that came wrong once: the scrub hands it to
-/// the writer for a further look before any void, the recovery scan leaves the needle out of the index,
-/// the window deletes the old file it lies in.) RED by the arm changed to move the shard: `bad` stays 0
-/// and the shard reads; by the arm that drops it with no mark: the index commit refuses a window whose
-/// old rows are not all moved or marked and the job fails.
+/// The plants of a needle that the window's two reads fail (its walk's header read passes) and that
+/// the policy's look hands over with WRONG bytes, once: the case D-NODE4 1 decided to delete on (the
+/// window took the shard out with the old volume's rows on that one wrong read) and X-DELTA-NODE5-3
+/// changed. The flip covers the payload of the needle: the policy's look reads the payload from its
+/// own first byte, and the window's reads of the whole needle start before it.
+fn a_needle_that_fails_twice_and_reads_wrong_at_the_look(
+    path: &Path,
+    offset: u64,
+    len: u32,
+) -> (flaky::Planted, flaky::Planted) {
+    let from = offset + shard_payload_at(len);
+    (
+        flaky::plant_after(
+            path,
+            offset,
+            offset + shard_needle_size(len),
+            flaky::Hit::Eio,
+            1,
+            Some(2),
+        ),
+        flaky::plant(path, from, from + u64::from(len), flaky::Hit::Flip, Some(1)),
+    )
+}
+
+/// X-DELTA-NODE5-3 (b), X-DELTA-INTEGRITY3-9 (b): the policy's `Bad` verdict in the window. A needle the
+/// disk fails on both of the window's reads and hands over with WRONG bytes at the policy's look is ONE
+/// wrong read of a disk that is not itself - the scrub asks for a further wrong read (the writer's own
+/// look) before it voids a shard, the recovery scan never voids on it - and the window used to delete the
+/// old file the shard lies in on that read (D-NODE4 1 kept the three answers). It is a doubt for one more
+/// look now: read again, from the device, like a needle that read whole, and (a) when that is whole - the
+/// cable flipped one bit at one look - the shard is MOVED like every other and nothing is taken out. The
+/// pause was kept once, for the one look of the policy. RED by the old arm (the shard counted bad on that
+/// one wrong read): `bad` is 1 and the shard is gone with the old volume.
 #[tokio::test]
-async fn x_delta_integrity3_9_a_needle_that_fails_twice_and_then_reads_wrong_is_taken_out_with_the_bad_ones(
+async fn x_delta_node5_3_a_needle_that_fails_twice_and_reads_wrong_once_is_read_once_more_and_moved_when_it_reads_whole(
 ) {
     let s = Stage0::with_volume(64 * 1024);
     let live = half_deleted(&s).await;
     let disk = busiest(&s).await;
-    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
-    // the window's two reads fail (its walk's header read passes) ...
-    let failed = flaky::plant_after(
-        &path,
-        offset,
-        offset + shard_needle_size(len),
-        flaky::Hit::Eio,
-        1,
-        Some(2),
-    );
-    // ... and the policy's look at the payload comes back with one bit flipped, once
-    let from = offset + shard_payload_at(len);
-    let flipped = flaky::plant(
-        &path,
-        from,
-        from + u64::from(len),
-        flaky::Hit::Flip,
-        Some(1),
-    );
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let (failed, flipped) =
+        a_needle_that_fails_twice_and_reads_wrong_at_the_look(&path, offset, len);
     let r = s.pass(NOW).await;
     assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
     s.engine
@@ -1246,10 +1253,47 @@ async fn x_delta_integrity3_9_a_needle_that_fails_twice_and_then_reads_wrong_is_
     );
     assert_eq!(
         load(&dir).unwrap().unwrap().bad,
-        1,
-        "a shard that read wrong at the look was not taken out with the bad ones"
+        0,
+        "a shard that read wrong at ONE look was taken out with the bad ones"
     );
     drop((failed, flipped));
+    every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
+/// X-DELTA-NODE5-3 (b), the one more look comes back wrong too: the needle failed both reads of the
+/// window, was handed over wrong at the policy's look and fails its checks again on both reads of the
+/// second round - three wrong reads from the device, which is the disk's word - and is taken out with the
+/// old volume's rows as a shard that fails its checks twice always was: counted, its row gone, its group
+/// rebuilds the position from the other five. The second round's two reads are the ones whose first byte
+/// is flipped (`plant_sized`: the whole-needle read, not the policy's look).
+#[tokio::test]
+async fn x_delta_node5_3_a_needle_that_reads_wrong_again_at_the_one_more_look_is_taken_out_with_the_bad_ones(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let size = usize::try_from(shard_needle_size(len)).unwrap();
+    let (failed, flipped) =
+        a_needle_that_fails_twice_and_reads_wrong_at_the_look(&path, offset, len);
+    // the second round's reads of the whole needle come back wrong, every time
+    let wrong_again = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Flip, None);
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done", "{end:?}");
+    assert_eq!((failed.fired(), flipped.fired()), (2, 1));
+    assert_eq!(wrong_again.fired(), 2, "the second round's two reads");
+    drop((failed, flipped, wrong_again));
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        load(&dir).unwrap().unwrap().bad,
+        1,
+        "a shard wrong at three reads from the device was not taken out"
+    );
     let held = s.store.peek(disk, vec![skey(&live[i], pos)]).await.unwrap();
     assert_eq!(held[0], Held::Absent, "its row went with the old volume's");
     assert_eq!(read(&s, disk, &live[i], pos).await, None);
@@ -1263,6 +1307,78 @@ async fn x_delta_integrity3_9_a_needle_that_fails_twice_and_then_reads_wrong_is_
         .sum();
     assert_eq!(rebuilt, 1, "{:?}", r.healed);
     every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
+/// X-DELTA-NODE5-3 (b), the one more look does not read at all: wrong bytes at the policy's look and then
+/// an I/O error at both reads of the second round decide nothing - the window stops, naming the file, every
+/// old volume is on the disk as it was (its half-written new ones are gone), no shard is taken out and every
+/// live shard still reads: the shard is kept and the window fails, as one that read whole and fails again
+/// always did.
+#[tokio::test]
+async fn x_delta_node5_3_a_needle_that_reads_wrong_at_the_look_and_then_does_not_read_stops_the_window_and_deletes_nothing(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    // fails twice, a wrong look, fails twice again: the helper's second plan lets the policy's look (a
+    // header and a payload read) through and fails the two reads after it
+    let (stuck, again) = a_needle_that_fails_reads_whole_and_fails_again(&path, offset, len);
+    let from = offset + shard_payload_at(len);
+    let flipped = flaky::plant(
+        &path,
+        from,
+        from + u64::from(len),
+        flaky::Hit::Flip,
+        Some(1),
+    );
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert!(
+        end.status.starts_with("failed"),
+        "the window went on past a needle it could not decide about: {end:?}"
+    );
+    let file = format!("v{:08x}.dat", volume_of(&path));
+    assert!(
+        end.status.contains(&file),
+        "the error names no file: {end:?}"
+    );
+    assert_eq!(
+        (stuck.fired(), again.fired(), flipped.fired()),
+        (2, 2, 1),
+        "the window's two reads, the policy's look (wrong), the second round's two reads"
+    );
+    drop((stuck, again, flipped));
+    let after: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    assert_eq!(
+        after, before,
+        "an old volume went, or a half-written one stayed"
+    );
+    assert_eq!(
+        load(&s.store.paths(disk).unwrap().0).unwrap().unwrap().bad,
+        0
+    );
+    assert!(s.store.has_disk(disk), "back in service as it was");
+    every_live_shard_reads(&s, &live, disk, "after the failed window").await;
 }
 
 /// `n` strays on `disk` - position 0 of chunks of their own, written to a disk their group does not
@@ -1882,4 +1998,124 @@ async fn x_delta_node5_2_a_window_that_meets_a_needle_header_the_disk_will_not_r
         read(&s, disk, &live[i], pos).await.as_deref(),
         Some(&live[i].shards[usize::from(pos)][..])
     );
+}
+
+/// X-DELTA-NODE5-3 (a): the window's cap of [`volume::TAKE_OUT_MAX`] shards taken out counted only the
+/// needles the disk would not hand over (`unread`); the needles whose bytes failed their checks on two
+/// reads (`bad`) were uncapped. A controller or a bus that corrupts what it hands over - the very case
+/// the writer's own cap exists for ("every read fails its check, the bytes are intact on the disk") -
+/// made every needle of a window of up to 200,000 shards `bad`: the commit dropped every row and
+/// `settle` deleted every old volume, and the group rebuilt the whole window from five others, which may
+/// sit behind the same controller. Both kinds count now, together: at the cap itself the window finishes
+/// and takes those out; one more - or every needle of the window - and it is given up naming the first
+/// file and the one past the cap, every old volume as it was, no row dropped, and the job's file counts
+/// none (the counts move with the commit). The window is the one the job runs (`compact`, on a detached
+/// disk: 190 strays need no gate that is whole). RED by the old guard (`unread` only): the 129 flipped
+/// needles are all dropped and the old volumes deleted, and a mixed window of 100 flipped and 29
+/// unreadable ones is done.
+#[tokio::test]
+async fn x_delta_node5_3_a_window_with_more_shards_failing_their_checks_than_the_take_out_cap_is_given_up_and_deletes_nothing(
+) {
+    let cap = usize::try_from(volume::TAKE_OUT_MAX).unwrap();
+    // (flipped, unreadable, whether the window is given up); `usize::MAX` flips every needle there is
+    for (flipped, unreadable, given_up) in [
+        (cap, 0, false),
+        (cap + 1, 0, true),
+        (cap / 2, cap / 2 + 1, true),
+        (usize::MAX, 0, true),
+    ] {
+        let s = Stage0::with_volume(64 * 1024);
+        let disk: DiskId = 1;
+        let needles = strays_in_the_sealed_volumes_of(&s, disk, 190).await;
+        assert!(
+            needles.len() > cap + 1,
+            "setup: {} needles in sealed volumes",
+            needles.len()
+        );
+        let flipped = flipped.min(needles.len());
+        // the first `flipped` needles fail their checks on every read of the whole needle (the walk's
+        // header read is another size and passes); the next `unreadable` fail every read but the walk's
+        let mut planted: Vec<flaky::Planted> = Vec::new();
+        for (_, path, offset, len) in needles.iter().take(flipped) {
+            let size = usize::try_from(shard_needle_size(*len)).unwrap();
+            planted.push(flaky::plant_sized(
+                path,
+                *offset,
+                *offset + 1,
+                size,
+                flaky::Hit::Flip,
+                None,
+            ));
+        }
+        for (_, path, offset, len) in needles.iter().skip(flipped).take(unreadable) {
+            planted.push(a_needle_the_disk_will_not_read(path, *offset, *len));
+        }
+        let taken = flipped + unreadable;
+        let spec = s.store.spec(disk).unwrap();
+        let (dir, index_path) = s.store.paths(disk).unwrap();
+        let cfg = s.store.config();
+        let before = volume_numbers(&dir).unwrap();
+        drop(s.store.detach(disk));
+        let w = Work {
+            disk,
+            shard_dir: dir.clone(),
+            index_path,
+            cfg,
+            job: job(false),
+        };
+        let mut f = file(*before.last().unwrap(), None);
+        let outcome = compact(&w, &mut f);
+        let pauses = flaky::pauses(&dir);
+        drop(planted);
+        s.store.attach(&spec).unwrap();
+        let held = s
+            .store
+            .peek(disk, needles.iter().map(|n| n.0).collect())
+            .await
+            .unwrap();
+        let listed = held
+            .iter()
+            .filter(|h| matches!(h, Held::Live { .. }))
+            .count();
+        let what = format!("{flipped} flipped, {unreadable} unreadable");
+        if given_up {
+            let why = outcome.expect_err(&format!(
+                "{what}: the window went on past more shards than the take-out cap"
+            ));
+            assert!(
+                why.contains(&format!("{taken} shards of the window")),
+                "{what}: {why}"
+            );
+            assert!(why.contains("more than the 128"), "{what}: {why}");
+            assert!(why.contains("the one past the cap"), "{what}: {why}");
+            assert!(why.contains("no old volume is deleted"), "{what}: {why}");
+            assert_eq!(
+                f.bad, 0,
+                "{what}: the job's file counted shards of a window that was given up"
+            );
+            assert!(
+                pauses.is_empty(),
+                "{what}: the policy made looks for a window it gave up: {pauses:?}"
+            );
+            assert_eq!(
+                volume_numbers(&dir).unwrap(),
+                before,
+                "{what}: an old volume went, or a half-written one stayed"
+            );
+            assert_eq!(listed, needles.len(), "{what}: a shard lost its row");
+            assert!(f.window.is_none(), "{what}: the window is still named");
+        } else {
+            assert_eq!(
+                outcome,
+                Ok(Status::Done),
+                "{what}: the window stopped at the cap itself"
+            );
+            assert_eq!(f.bad, u64::try_from(taken).unwrap(), "{what}");
+            assert_eq!(
+                listed,
+                needles.len() - taken,
+                "{what}: exactly the shards that failed their checks were taken out"
+            );
+        }
+    }
 }

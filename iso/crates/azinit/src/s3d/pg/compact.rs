@@ -465,6 +465,14 @@ fn live_items(
     })
 }
 
+/// How a window names a needle it gives up on: its volume file, its offset, and why.
+fn named(shard_dir: &Path, volume: u32, offset: u64, why: &str) -> String {
+    format!(
+        "{} at offset {offset} ({why})",
+        volume_path(shard_dir, volume).display()
+    )
+}
+
 /// One needle read and checked: its header, its block table and its payload.
 type Needle = (ShardHeader, Vec<u8>, Vec<u8>);
 
@@ -619,12 +627,21 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         // judged on those reads: a flaky cable fails them now and not in half a minute, a bad
         // sector fails them always. Once the window's items are read they are judged together by
         // the one policy of the shard store (three looks from the device, 30 s apart): one that
-        // reads whole at a later look is read once more and moved like every other (the second
-        // round), one that came back wrong is bad, and one that no look could read is UNLISTED - taken
-        // out with the bad ones, so the window can finish and its group rebuilds the position. Its
-        // needle goes with the old volume's file: it was not a copy of anything the disk could hand
-        // over, and the window runs only while every group is whole (X-DELTA-NODE3-2)
+        // reads whole at a later look - or comes back with wrong bytes at it, which after two errors
+        // is ONE read of a disk that is not itself and no verdict - is read once more, from the device
+        // (the second round) and moved like every other when it reads whole, taken out when it fails
+        // its checks again, and stops the window when it does not read; and one that no look could read
+        // is UNLISTED - taken out with the bad ones, so the window can finish and its group rebuilds
+        // the position. Its needle goes with the old volume's file: it was not a copy of anything the
+        // disk could hand over, and the window runs only while every group is whole (X-DELTA-NODE3-2,
+        // X-DELTA-NODE5-3). However they come to be taken out - bytes that fail their checks on two
+        // reads, or a needle no look could read - no more than [`TAKE_OUT_MAX`] go with one window: a
+        // controller or a bus that corrupts transfers makes every read fail its check with the bytes
+        // intact on the platter, and the writer's own cap says why (ShardStore `TAKE_OUT_CAP`)
         let mut unread: Vec<Doubt> = Vec::new();
+        // where each shard of `bad` lies, in the same order: what the window names when it gives up
+        let mut bad_at: Vec<String> = Vec::new();
+        let cap = usize::try_from(TAKE_OUT_MAX).unwrap_or(usize::MAX);
         let mut round = std::mem::take(&mut items);
         let mut again = false;
         loop {
@@ -661,14 +678,14 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                                 it.key.pg
                             );
                             bad.push((it.key, it.blake3));
-                            f.bad = f.bad.saturating_add(1);
+                            bad_at.push(named(&w.shard_dir, it.volume, it.offset, why));
                             continue;
                         }
                         Err(Flaw::Io(e)) if again => {
-                            // it read whole at a later look and fails again now: a flaky disk, and
-                            // nothing is decided on it
+                            // it read whole - or wrong, once - at a later look and fails again now: a
+                            // flaky disk, and nothing is decided on it
                             let why = format!(
-                                "{}: the shard of group {} at offset {} read whole at a later look and cannot be read again ({e}): the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
+                                "{}: the shard of group {} at offset {} was read at a later look (whole, or with wrong bytes after the errors) and cannot be read again ({e}): the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
                                 volume_path(&w.shard_dir, it.volume).display(),
                                 it.key.pg,
                                 it.offset
@@ -726,27 +743,34 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                 f.verified = f.verified.saturating_add(1);
                 w.job.bytes_done.fetch_add(size, Ordering::Relaxed);
             }
-            if unread.is_empty() {
-                break;
-            }
-            if unread.len() > usize::try_from(TAKE_OUT_MAX).unwrap_or(usize::MAX) {
-                // a disk that will not hand over this many needles is rotting or its cable is out:
-                // nothing is unlisted wholesale - the window is given up with every old volume as it
-                // was, and the schedule leaves the disk for a day (X-DELTA-NODE3-2)
-                let first = unread.first().map_or(String::new(), |d| {
-                    format!(
-                        "{} at offset {} ({})",
-                        volume_path(&w.shard_dir, d.volume).display(),
-                        d.offset,
-                        d.why
+            // the shards this window means to take out so far: the ones whose bytes failed their checks on
+            // two reads, and the ones still in doubt (which the policy may yet clear)
+            let taking = bad.len().saturating_add(unread.len());
+            if taking > cap {
+                // a disk that will not hand over - or hands over wrong - this many needles is rotting,
+                // or its cable or controller is: nothing is taken out wholesale - the window is given
+                // up with every old volume as it was, and the schedule leaves the disk for a day
+                // (X-DELTA-NODE3-2; the bytes that fail their checks count as the ones that do not read,
+                // X-DELTA-NODE5-3). The scrub's own cap takes such shards out a window at a time
+                let names: Vec<String> = bad_at
+                    .iter()
+                    .cloned()
+                    .chain(
+                        unread
+                            .iter()
+                            .map(|d| named(&w.shard_dir, d.volume, d.offset, &d.why)),
                     )
-                });
+                    .collect();
+                let first = names.first().map_or("", String::as_str);
+                let past = names.get(cap).map_or("", String::as_str);
                 let why = format!(
-                    "{} shards of the window of volumes {lo}..={hi} cannot be read, the first {first}: the window is left as it was and no old volume is deleted",
-                    unread.len()
+                    "{taking} shards of the window of volumes {lo}..={hi} fail their checks or cannot be read - more than the {cap} one window may take out - the first {first}, the one past the cap {past}: the window is left as it was and no old volume is deleted"
                 );
                 abandon_window(w, f, cur.take())?;
                 return Err(why);
+            }
+            if unread.is_empty() {
+                break;
             }
             // the looks wait twice half a minute: an abort that came meanwhile is not waited for
             if w.job.abort.load(Ordering::Relaxed) {
@@ -764,18 +788,28 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                         volume: d.volume,
                         offset: d.offset,
                     }),
+                    // wrong bytes after two errors is ONE read of a disk that is not itself: no verdict on
+                    // the shard, and a window deletes its old file with it. It is read once more, from
+                    // the device, like one that read whole; the second round moves it when it reads
+                    // whole, takes it out when it fails its checks again and stops the window when it
+                    // does not read (the scrub asks for a further wrong read before it voids, too)
+                    // (X-DELTA-NODE5-3, X-DELTA-INTEGRITY3-9)
                     Repeated::Bad => {
-                        crate::event!(
-                            log::Level::Warn,
-                            "compaction",
-                            "disk {}: {}@{}: a shard of group {} could not be read at first and then came back with wrong bytes: taken out to be rebuilt",
+                        log::warn!(
+                            target: "azlin::compaction",
+                            "disk {}: {}@{}: a shard of group {} could not be read at first and then came back with wrong bytes: read once more before it is taken out",
                             w.disk,
                             volume_path(&w.shard_dir, d.volume).display(),
                             d.offset,
                             d.key.pg
                         );
-                        bad.push((d.key, d.blake3));
-                        f.bad = f.bad.saturating_add(1);
+                        readable.push(Item {
+                            key: d.key,
+                            blake3: d.blake3,
+                            len: d.len,
+                            volume: d.volume,
+                            offset: d.offset,
+                        });
                     }
                     Repeated::Unreadable(why) => {
                         crate::event!(
@@ -789,7 +823,7 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                             crate::s3d::store::shard::volume::UNREAD_LOOKS
                         );
                         bad.push((d.key, d.blake3));
-                        f.bad = f.bad.saturating_add(1);
+                        bad_at.push(named(&w.shard_dir, d.volume, d.offset, &why));
                     }
                 }
             }
@@ -817,11 +851,11 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         drop(files);
         ix.relocate(&moved, &bad, &fresh_rows, lo, hi)
             .map_err(|e| format!("the index commit of volumes {lo}..={hi}: {e}"))?;
-        // taken out for good now (a window given up before this commit took none)
-        w.job.taken_out.fetch_add(
-            u64::try_from(bad.len()).unwrap_or(u64::MAX),
-            Ordering::Relaxed,
-        );
+        // taken out for good now (a window given up before this commit took none, and counted none
+        // in the job's file either)
+        let committed = u64::try_from(bad.len()).unwrap_or(u64::MAX);
+        f.bad = f.bad.saturating_add(committed);
+        w.job.taken_out.fetch_add(committed, Ordering::Relaxed);
         if let Some(x) = f.window.as_mut() {
             x.relocated = true;
         }

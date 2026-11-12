@@ -619,9 +619,10 @@ pub fn settle_row(
 
 /// The most shards one disk's writer takes out of the index as bad (voided) or unreadable (unlisted)
 /// within its window ([`super::writer`]'s `TAKE_OUT_CAP`: ARCH28 RF30 4d, REVIEW28 B6-6), and the
-/// most unreadable shards one compaction window unlists before it gives the window up
-/// (X-DELTA-NODE3-2): a disk or a cable that fails more than this many is not one to take shards from
-/// wholesale. The number is the owner's to change.
+/// most shards one compaction window takes out - bytes that failed their checks on two reads and
+/// needles no look could read together - before it gives the window up (X-DELTA-NODE3-2,
+/// X-DELTA-NODE5-3): a disk, a cable or a controller that fails more than this many is not one to take
+/// shards from wholesale. The number is the owner's to change.
 pub const TAKE_OUT_MAX: u32 = 128;
 
 /// How many looks from the device a needle the disk will not hand over gets before its shard is
@@ -659,11 +660,14 @@ pub enum Repeated {
     /// verdict to make as ever ([`super::writer`]'s `forget` reads it again before it voids).
     ///
     /// Each caller answers it by what it can do, and all of them end alike - the position is rebuilt
-    /// from the other five and nothing is voided on a read that came back wrong once (one test per
-    /// caller, X-DELTA-INTEGRITY3-9): the scrub makes a finding, and the writer reads the needle once
-    /// more from the device before it voids it; the recovery scan leaves the needle out of the index,
-    /// its header and bytes as they are; the compaction window takes the shard out with the rows of
-    /// the old volume, whose file it deletes.
+    /// from the other five and nothing is voided or deleted on a read that came back wrong once (one
+    /// test per caller, X-DELTA-INTEGRITY3-9): the scrub makes a finding, and the writer reads the
+    /// needle once more from the device before it voids it; the recovery scan leaves the needle out of
+    /// the index, its header and bytes as they are; the compaction window reads it once more from the
+    /// device too - two reads - moves it when that is whole, takes it out with the rows of the old
+    /// volume (whose file it deletes) only when its bytes fail their checks again, and stops when it
+    /// does not read (X-DELTA-NODE5-3: it deleted the old file on that one wrong read, which D-NODE4 1
+    /// had kept; a cable that flips a bit at one look lost the shard from the disk).
     Bad,
     /// Every look failed with an I/O error (the last one's words): the disk will not hand the shard
     /// over. It is no copy of its chunk, and it is not bad either: the caller UNLISTS it (its row
