@@ -392,7 +392,7 @@ pub fn start(
 ) -> anyhow::Result<()> {
     let wdir = w.dir(checkout);
     anyhow::ensure!(
-        wdir.join("wrangler.toml").is_file(),
+        super::look::file(&wdir.join("wrangler.toml"))?,
         "the {} Worker is not in {} (no wrangler.toml)",
         w.name(),
         wdir.display()

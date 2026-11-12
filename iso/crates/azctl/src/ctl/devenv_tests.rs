@@ -823,3 +823,37 @@ fn the_up_plan_names_the_database_the_control_plane_runs_on() {
     drop(entered);
     assert!(sqld.contains("sqld on 127.0.0.1:8080"), "{sqld}");
 }
+
+/// ARCH30-3: `dev use-local` keeps the user's own config in a copy, once ("a second run must not save the local
+/// one"). `backup.exists()` said "no copy" for an entry it could not look at, and the copy was written - here
+/// through a link whose target is gone, so the file appeared somewhere else; for a copy whose stat fails
+/// (EIO), over it, and the user's config from before was lost. Now the entry is a copy: nothing is written
+/// through it. (RED: the file at the link's target was made.)
+#[test]
+fn x_arch30_3_use_local_does_not_write_the_backup_through_an_entry_it_cannot_look_at() {
+    use crate::ctl::keychain::tests::{run_with, Counting};
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let config = dir.path().join("azlin.json");
+    let io = run_with(&store, dir.path()).with_var("AZLIN_CONFIG", &config);
+    let (_run, _entered) = crate::ctx::begin(io);
+    std::fs::create_dir_all(crate::ctl::dev::state_dir()).unwrap();
+    std::fs::write(
+        crate::ctl::dev::dev_json_path(),
+        serde_json::to_vec(&env()).unwrap(),
+    )
+    .unwrap();
+    let mine = br#"{"endpoints": {"profile": "mine"}}"#;
+    std::fs::write(&config, mine).unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, backup_path(&config)).unwrap();
+    use_local(false, true).expect("the plan goes on: the entry is a copy");
+    assert!(
+        !elsewhere.try_exists().unwrap(),
+        "the backup was written through the link: the user's own config is somewhere else now"
+    );
+    assert!(std::fs::symlink_metadata(backup_path(&config))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}

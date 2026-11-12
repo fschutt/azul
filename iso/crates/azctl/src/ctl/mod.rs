@@ -5153,7 +5153,7 @@ async fn run(
             let e = env_of(&cfg, &env)?;
             // the environment the document names: a running dev stack never stands in for
             // trial or live
-            let (ctl, block_id) = if env::Env::of(&e).is_dev() && dev::dev_json_path().exists() {
+            let (ctl, block_id) = if env::Env::of(&e).is_dev() && dev::dev_json_present()? {
                 let d = dev::load_dev()?;
                 (dev::dev_ctl(&d), d.block_id)
             } else {
@@ -5562,7 +5562,7 @@ async fn run(
                 no_up,
                 require_references,
             } => {
-                let started_here = !no_up && !dev::dev_json_path().exists();
+                let started_here = dev::started_here(no_up)?;
                 if started_here {
                     dev::up(dev::UpOpts {
                         processes: true,
@@ -5607,7 +5607,7 @@ async fn run(
                 processes: _,
                 no_up,
             } => {
-                let started_here = !no_up && !dev::dev_json_path().exists();
+                let started_here = dev::started_here(no_up)?;
                 if started_here {
                     dev::up(dev::UpOpts {
                         processes: true,
@@ -5645,7 +5645,7 @@ async fn run(
                 processes: _,
                 no_up,
             } => {
-                let started_here = !no_up && !dev::dev_json_path().exists();
+                let started_here = dev::started_here(no_up)?;
                 if started_here {
                     dev::up(dev::UpOpts {
                         processes: true,
@@ -5672,7 +5672,7 @@ async fn run(
                 return Ok(code);
             }
             TestCmd::Providers { no_up } => {
-                let started_here = !no_up && !dev::dev_json_path().exists();
+                let started_here = dev::started_here(no_up)?;
                 if started_here {
                     dev::up(dev::UpOpts {
                         processes: true,
@@ -5773,7 +5773,7 @@ async fn run(
                 // the block store's commands on a 2+1 block, the storage v1 commands on stage 0
                 // (one node, 12 directory disks under the signed map); with --no-up the suite of
                 // the running environment
-                let started_here = !no_up && !dev::dev_json_path().exists();
+                let started_here = dev::started_here(no_up)?;
                 let up = |nodes: u32, layout: &str, disks_per_node: u32| dev::UpOpts {
                     processes: true,
                     nodes,
@@ -9451,7 +9451,7 @@ async fn test_e2e(
         "--only {unknown:?}: no such suite; the suites are {}",
         SUITES.join(", ")
     );
-    let started_here = !no_up && !dev::dev_json_path().exists();
+    let started_here = dev::started_here(no_up)?;
     if started_here {
         dev::up(dev::UpOpts {
             processes,
@@ -9560,7 +9560,7 @@ async fn test_soak(
     no_up: bool,
     keep: bool,
 ) -> anyhow::Result<i32> {
-    let started_here = !no_up && !dev::dev_json_path().exists();
+    let started_here = dev::started_here(no_up)?;
     if started_here {
         stage0_env();
         dev::up(dev::UpOpts {
@@ -9646,7 +9646,7 @@ async fn test_chaos(o: ChaosOpts) -> anyhow::Result<i32> {
             return Ok(testing::summary(&[suite]));
         }
     }
-    let started_here = !o.no_up && !dev::dev_json_path().exists();
+    let started_here = dev::started_here(o.no_up)?;
     // the v1 store starts at stage 0: one server, 4+2 over its 12 disks
     let v1_scenario = o
         .scenario

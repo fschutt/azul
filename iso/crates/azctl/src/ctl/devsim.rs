@@ -749,7 +749,9 @@ fn dir_labels(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.path().is_dir())
+                // in doubt a name is taken: a new disk is not given the label of a folder that cannot be
+                // looked at
+                .filter(|e| super::look::dir(&e.path()).unwrap_or(true))
                 .map(|e| e.file_name().to_string_lossy().to_string())
                 .collect()
         })

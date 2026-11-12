@@ -190,7 +190,9 @@ pub fn accel(t: &Target) -> &'static str {
 
 /// Decompresses `data-blank<N>.img.zst` into a sparse disk image for one node.
 pub fn prepare_disk(index: u32, dest: &Path) -> anyhow::Result<()> {
-    if dest.exists() {
+    // a disk that is there keeps its data: one that cannot be looked at is not "not made yet", and the
+    // blank image would be unpacked over it (ARCH30-3)
+    if super::look::entry(dest)? {
         return Ok(());
     }
     let out = super::localrun::path(Tool::VmDisks)?;
@@ -200,7 +202,7 @@ pub fn prepare_disk(index: u32, dest: &Path) -> anyhow::Result<()> {
         format!("data-blank{index}.img.zst")
     });
     anyhow::ensure!(
-        src.exists(),
+        super::look::present(&src)?,
         "missing {}: `azctl build --images` (Linux) or download the CI artifact",
         src.display()
     );
@@ -303,7 +305,9 @@ pub fn disk_args(dir: &Path, disks: &[PathBuf], drill: bool) -> Vec<String> {
     for (i, d) in disks.iter().enumerate() {
         // blkdebug wraps the image when the drill left rules for this disk
         let rules = dir.join(format!("drill-disk{i}.blkdebug"));
-        let file = if rules.exists() {
+        // in doubt the drill's rules apply: QEMU then fails loudly at an unreadable rules file, where a plain
+        // image would run a drill that injects nothing
+        let file = if !matches!(azinit::util::present::present(&rules), Ok(false)) {
             format!("blkdebug:{}:{}", rules.display(), d.display())
         } else {
             d.display().to_string()

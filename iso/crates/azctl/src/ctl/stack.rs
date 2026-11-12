@@ -164,7 +164,9 @@ pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::R
     use super::control::{jwt_public_pem, mint_jwt, mint_scoped_jwt};
     std::fs::create_dir_all(p.keys.join("apps-db"))?;
     let seed_path = p.apps_db_seed();
-    if !seed_path.exists() {
+    // made once: a key or a token the stack's data was made with is never made again over one that
+    // cannot be looked at (ARCH30-3)
+    if !super::look::entry(&seed_path)? {
         write_private(
             &seed_path,
             azlin_proto::keys::Seed::generate().to_b64().as_bytes(),
@@ -174,19 +176,19 @@ pub fn make_keys(p: &StackPaths, control: &azlin_proto::keys::Seed) -> anyhow::R
         .map_err(|e| anyhow::anyhow!("{}: {e}", seed_path.display()))?;
     let seed = azlin_proto::keys::Seed::from_b64(text.trim())
         .map_err(|_| anyhow::anyhow!("{} holds no key", seed_path.display()))?;
-    if !p.apps_db_public().exists() {
+    if !super::look::entry(&p.apps_db_public())? {
         std::fs::write(p.apps_db_public(), jwt_public_pem(&seed))?;
     }
     let until = azinit::util::now() + TOKEN_SECS;
-    if !p.apps_db_token().exists() {
+    if !super::look::entry(&p.apps_db_token())? {
         let t = mint_jwt(&seed, "rw", until, Some("workers"))?;
         write_private(&p.apps_db_token(), t.as_bytes())?;
     }
-    if !p.control_rw().exists() {
+    if !super::look::entry(&p.control_rw())? {
         let t = mint_jwt(control, "rw", until, Some("workers"))?;
         write_private(&p.control_rw(), t.as_bytes())?;
     }
-    if !p.control_watcher().exists() {
+    if !super::look::entry(&p.control_watcher())? {
         let perms = azlin_proto::watcher::watcher_permissions();
         let t = mint_scoped_jwt(control, until, "watcher", &perms)?;
         write_private(&p.control_watcher(), t.as_bytes())?;
@@ -984,7 +986,7 @@ pub async fn up(cfg: &CtlConfig, req: &StackRequest) -> anyhow::Result<StackStat
     let s = plan(req)?;
     let dir = dev::state_dir();
     std::fs::create_dir_all(&dir)?;
-    if dev::dev_json_path().exists() {
+    if dev::dev_json_present()? {
         // the recorded stack, as it was planned: what is down starts again with its data
         match resume().await {
             Ok(_) => {
@@ -1456,12 +1458,7 @@ pub fn open_azdrive(profile: TestProfile, dry_run: bool) -> anyhow::Result<Actio
         .open(&l.log)?;
     // a build in the azul checkout (`<azul>/target/release/AzDrive`) runs from the checkout with
     // its dylib; an installed app carries its own
-    let azul = bin
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .filter(|d| d.join("target").join("release").is_dir())
-        .map(Path::to_path_buf);
+    let azul = super::devenv::azdrive_checkout(&bin)?;
     let mut cmd = crate::ctx::command(&bin);
     cmd.args(&l.args)
         .current_dir(azul.as_ref().unwrap_or(&l.dir))

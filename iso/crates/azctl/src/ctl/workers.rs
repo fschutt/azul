@@ -322,7 +322,9 @@ pub fn bundle_modules(dir: &Path, main_module: &str) -> anyhow::Result<Vec<Modul
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).map_err(|e| anyhow::anyhow!("{}: {e}", d.display()))? {
             let path = e?.path();
-            if path.is_dir() {
+            // a folder that cannot be looked at is an error, not a file that is no module: the bundle would
+            // go to Cloudflare without what is in it (ARCH30-3)
+            if super::look::dir(&path)? {
                 stack.push(path);
                 continue;
             }

@@ -350,12 +350,14 @@ pub async fn up_sized(
     sizing: &super::devsim::Sizing,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    let kept = dev::dev_json_path().exists();
+    let kept = dev::dev_json_present()?;
     // a kept environment that does not run (after a restart of the computer) starts again
     let already = kept && quick_status().state == "running";
     let resumed = kept && !already;
     let dir = dev::state_dir();
-    let leftovers = (dir.join("sqld").exists() || dir.join("nodes").exists()) && !kept;
+    let leftovers = (super::look::present(&dir.join("sqld"))?
+        || super::look::present(&dir.join("nodes"))?)
+        && !kept;
     if dry_run {
         let fit = super::devsim::up_fit(&opts, sizing, super::devsim::host_memory_mb())?;
         return up_plan_sized(
@@ -1241,8 +1243,9 @@ pub fn use_local(dry_run: bool, yes: bool) -> anyhow::Result<Action> {
     let d = dev::load_dev()?;
     let (config, existed) = read_config(&path)?;
     let backup = backup_path(&path);
-    // a copy from before the local environment stays: a second run must not save the local one
-    let saved = backup.exists();
+    // a copy from before the local environment stays: a second run must not save the local one. A copy
+    // that cannot be looked at is neither: it would be written over with the local config (ARCH30-3)
+    let saved = super::look::entry(&backup)?;
     let (mut a, after, changed) = use_local_plan(&path, &config, existed, saved, &d, dry_run);
     if dry_run {
         return Ok(a);
@@ -1359,6 +1362,20 @@ pub fn use_default(dry_run: bool, yes: bool) -> anyhow::Result<Action> {
 
 // ---- dev open-azdrive ---------------------------------------------------------------------------
 
+/// The azul checkout an AzDrive build runs from: a build in the checkout (`<azul>/target/release/AzDrive`)
+/// needs the checkout's folder of dylibs, an installed app carries its own (none). A folder that cannot be
+/// looked at is the error and not "an installed app": the app would start from the wrong folder and fail to
+/// load its library (ARCH30-3; the two copies of this expression are one now).
+///
+/// # Errors
+/// The folder cannot be looked at.
+pub fn azdrive_checkout(bin: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let Some(azul) = bin.parent().and_then(Path::parent).and_then(Path::parent) else {
+        return Ok(None);
+    };
+    Ok(super::look::dir(&azul.join("target").join("release"))?.then(|| azul.to_path_buf()))
+}
+
 /// AzDrive's binary in the azul checkout `azul`.
 pub fn azdrive_binary(azul: &Path) -> PathBuf {
     let name = if cfg!(windows) {
@@ -1414,7 +1431,7 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
             )
         })?;
         let bin = azdrive_binary(&azul);
-        if !bin.is_file() {
+        if !super::look::file(&bin)? {
             return Err(out::err(
                 out::NOT_FOUND,
                 format!(
@@ -1427,12 +1444,7 @@ pub fn open_azdrive(azul: Option<&str>, dry_run: bool) -> anyhow::Result<Action>
     };
     // a build in a checkout (`<azul>/target/release/AzDrive`) runs from the checkout with its
     // dylib; an installed app carries its own
-    let azul = bin
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .filter(|d| d.join("target").join("release").is_dir())
-        .map(Path::to_path_buf);
+    let azul = azdrive_checkout(&bin)?;
     let data = dev::state_dir().join("apps-data");
     let mut vars = variables(&d);
     vars.push(var("AZLIN_DATA", &data.display().to_string()));

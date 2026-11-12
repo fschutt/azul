@@ -76,7 +76,7 @@ fn current_port_base() -> anyhow::Result<u16> {
     if super::localrun::from_gui() {
         // a GUI's base applies at the next start: a running environment keeps its own
         return match (recorded, super::localrun::settings().services.port_base) {
-            (Some(r), _) if dev_json_path().exists() => Ok(r),
+            (Some(r), _) if dev_json_present()? => Ok(r),
             (_, Some(asked)) => crate::localcfg::port_base_ok(asked).map_err(anyhow::Error::msg),
             (Some(r), None) => Ok(r),
             (None, None) => Ok(DEFAULT_PORT_BASE),
@@ -89,7 +89,7 @@ fn current_port_base() -> anyhow::Result<u16> {
         _ => None,
     };
     match (asked, recorded) {
-        (Some(a), Some(r)) if a != r && dev_json_path().exists() => anyhow::bail!(
+        (Some(a), Some(r)) if a != r && dev_json_present()? => anyhow::bail!(
             "the dev environment in {} runs on port base {r}, {PORT_BASE_ENV} asks for {a}: unset it, or `azctl dev down` first",
             dir.display()
         ),
@@ -119,7 +119,9 @@ pub fn port(default: u16) -> u16 {
 
 /// The port of its own the service whose default is `default` has.
 fn own_port(default: u16) -> Option<u16> {
-    if dev_json_path().exists() {
+    // in doubt an environment is recorded: its own ports, not the settings' (a stat that fails is not
+    // "no environment", and the settings' port is another service's)
+    if super::look::present(&dev_json_path()).unwrap_or(true) {
         if let Some(recorded) = recorded_own_ports(&state_dir()) {
             return recorded.get(&default).copied();
         }
@@ -371,9 +373,28 @@ pub fn dev_json_path() -> PathBuf {
     state_dir().join("dev.json")
 }
 
+/// Whether the dev environment's record (dev.json) is there, asked three-way: a stat that fails is
+/// not "no environment" (ARCH30-3). A command that took it for that started a stack over one that
+/// runs, and a test command took the stack down and wiped it when it was done.
+///
+/// # Errors
+/// The record cannot be looked at.
+pub fn dev_json_present() -> anyhow::Result<bool> {
+    super::look::present(&dev_json_path())
+}
+
+/// Whether a test command brings the stack up itself - and takes it down and wipes it when it is
+/// done: no `--no-up`, and no environment recorded. In doubt it is not its stack to take down.
+///
+/// # Errors
+/// The record cannot be looked at.
+pub fn started_here(no_up: bool) -> anyhow::Result<bool> {
+    Ok(!no_up && !dev_json_present()?)
+}
+
 pub fn load_dev() -> anyhow::Result<DevJson> {
     let p = dev_json_path();
-    if !p.exists() {
+    if !super::look::present(&p)? {
         return Err(super::out::err(
             super::out::NO_ENVIRONMENT,
             "no running dev environment: run `azctl dev up` first",
@@ -480,7 +501,12 @@ pub fn read_pid(dir: &Path, what: &str) -> Option<u32> {
 /// Whether the process `what` of `dir` was started at some point: its pid file is there, even
 /// one from before a restart ([`read_pid`] ignores those). What a start resumes.
 pub fn pid_file_kept(dir: &Path, what: &str) -> bool {
-    pid_path(dir, what).exists()
+    // in doubt it was started: a start then resumes it (it is not started twice: the pid and the process
+    // are looked at before), where "never ran" would leave a part of the stack down and unsaid
+    !matches!(
+        azinit::util::present::present(&pid_path(dir, what)),
+        Ok(false)
+    )
 }
 
 /// Whether something written at `at` (unix seconds) is from before the boot at `boot`.
@@ -763,7 +789,8 @@ pub const AGE_IDENTITY_FILE: &str = "age-test-identity";
 /// `secrets::REPO_ENV`.
 pub fn throwaway_vault(dir: &Path) -> anyhow::Result<(PathBuf, String)> {
     let id_path = dir.join(AGE_IDENTITY_FILE);
-    if !id_path.exists() {
+    // a new identity only where none is: the throwaway vault's exports are encrypted to this one
+    if !super::look::entry(&id_path)? {
         let id = age::x25519::Identity::generate();
         super::config::write_private(&id_path, id.to_string().expose_secret().as_bytes())?;
     }
@@ -828,7 +855,8 @@ fn dev_secret_env(dir: &Path) {
 fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
     // The keychain module reads AZLIN_SECRET_<NAME>; point the dev env's secrets at files in the state dir.
     let made_once = |path: &Path, value: &dyn Fn() -> String| -> anyhow::Result<()> {
-        if !path.exists() {
+        // a key or a token the stack's data was made with is made once: a stat that fails is no "not yet"
+        if !super::look::entry(path)? {
             super::config::write_private(path, value().as_bytes())?;
         }
         Ok(())
@@ -863,7 +891,7 @@ fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
     // the nodes' certificates against the mock CA: the ACME account key (the keychain's
     // dev/acme-account, the token server's --acme-account-key) and the challenge zone's token
     let acme_path = dir.join(ACME_ACCOUNT_FILE);
-    if !acme_path.exists() {
+    if !super::look::entry(&acme_path)? {
         let key = super::acme::AccountKey::generate()?;
         super::config::write_private(&acme_path, azlin_proto::b64(key.pkcs8()).as_bytes())?;
     }
@@ -922,7 +950,7 @@ pub async fn up_with(
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
-    if dev_json_path().exists() {
+    if dev_json_present()? {
         // the environment is kept (as after a restart of the computer): what of it does not run
         // starts again with its data, nothing is planned again
         match super::stack::resume().await {
@@ -965,7 +993,7 @@ async fn up_inner(
     let state = super::statedir::StateDir::locate()?;
     state.make()?;
     let dir = state.path().to_path_buf();
-    if dev_json_path().exists() {
+    if dev_json_present()? {
         say!(
             "dev environment already up ({}); run `azctl dev down` first",
             dev_json_path().display()
@@ -978,7 +1006,7 @@ async fn up_inner(
     let _ = std::fs::remove_file(super::devenv::drives_path());
     // a previous environment's database and node directories (after `dev down` without --wipe)
     // would clash with the fresh block row; the dev state is throwaway, so start clean
-    if dir.join("sqld").exists() || dir.join("nodes").exists() {
+    if super::look::present(&dir.join("sqld"))? || super::look::present(&dir.join("nodes"))? {
         say!(
             "wiping the previous environment's state in {}",
             dir.display()
@@ -2189,8 +2217,15 @@ pub fn spawn_node_with(dev: &DevJson, nd: &DevNode, nofile: Option<u64>) -> anyh
 /// blank ones when missing), then the bays filled after it in a row (a disk hot-plugged by
 /// local/drills/disk.sh), which a server keeps over a restart too.
 pub fn vm_disk_images(ndir: &Path, bays: u32) -> Vec<PathBuf> {
+    // the bays after the ones `up` made: the walk ends at the first image the file system says is not
+    // there, and at this many whatever it says
+    const HOT_BAYS_MAX: u32 = 64;
     let image = |i: u32| ndir.join(format!("disk{i}.img"));
-    let added = (bays..).map(image).take_while(|p| p.exists());
+    // an image that cannot be looked at stays in the list: the VM then fails loudly at its open, where
+    // leaving it out started the node without a data disk, unsaid (ARCH30-3)
+    let added = (bays..bays.saturating_add(HOT_BAYS_MAX))
+        .map(image)
+        .take_while(|p| !matches!(azinit::util::present::present(p), Ok(false)));
     (0..bays).map(image).chain(added).collect()
 }
 
@@ -2647,7 +2682,8 @@ pub async fn down(wipe: bool) -> anyhow::Result<()> {
     // this is not "nothing to stop" with an exit status of success (X-DELTA-OPS-CMD-20)
     let state = super::statedir::StateDir::locate()?;
     let dir = state.path().to_path_buf();
-    if !dir.exists() {
+    // a folder that cannot be looked at is not "nothing to stop": a stack in it may run (ARCH30-3)
+    if !super::look::present(&dir)? {
         say!("nothing to stop");
         return Ok(());
     }
