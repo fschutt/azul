@@ -21,9 +21,9 @@ pub use super::golive::{
     VoucherSheet, MAX_VOUCHERS,
 };
 pub use super::paysetup::{
-    key_mode as payment_key_mode, PaymentsDoc, Provider as PayProvider, ProviderSetup,
-    SecretState as PaymentSecret, Verdict as WebhookVerdict, WebhookTest,
-    PROVIDERS as PAY_PROVIDERS,
+    key_mode as payment_key_mode, EndpointEvents as PayEndpointEvents, PaymentsDoc,
+    Provider as PayProvider, ProviderSetup, SecretState as PaymentSecret,
+    Verdict as WebhookVerdict, WebhookTest, PROVIDERS as PAY_PROVIDERS,
 };
 pub use super::workers::{
     SecretRow as WorkerSecret, Worker, WorkerState, WorkersDoc, DOMAIN_KEY as WORKER_DOMAIN_KEY,
@@ -261,7 +261,9 @@ pub fn golive_dns_rdns(io: Io, env: Option<&str>, dry_run: bool) -> Result<Actio
 
 // ---- payments ---------------------------------------------------------------------------------------------
 
-/// The payment providers' setup of `env`.
+/// The payment providers' setup of `env`, with the events enabled on Stripe's webhook endpoint: one
+/// request with the stored restricted key, where there is one in an environment that is not the local
+/// one (MONEY3-10).
 pub fn golive_payments(io: Io, env: Option<&str>) -> Result<PaymentsDoc, Failure> {
     call(
         io,
@@ -270,12 +272,14 @@ pub fn golive_payments(io: Io, env: Option<&str>) -> Result<PaymentsDoc, Failure
         false,
         |cfg, env, _| async move {
             secrets_env(&env);
-            Ok(super::paysetup::doc(&cfg, &env))
+            Ok(super::paysetup::doc_live(&cfg, &env).await)
         },
     )
 }
 
-/// Switches provider `id` on in `mode` (`test`, `live`) or off (`None`).
+/// Switches provider `id` on in `mode` (`test`, `live`) or off (`None`). Stripe goes live only while
+/// its webhook endpoint lists `refund.updated`, `refund.failed` and `charge.dispute.closed` (one
+/// request with the stored restricted key; a refusal otherwise, MONEY3-10).
 pub fn golive_payments_mode(
     io: Io,
     env: Option<&str>,
@@ -289,7 +293,8 @@ pub fn golive_payments_mode(
         "golive payments-mode",
         false,
         move |mut cfg, env, _| async move {
-            super::paysetup::set_mode(&mut cfg, &env, &id, mode.as_deref())
+            secrets_env(&env);
+            super::paysetup::switch_mode_live(&mut cfg, &env, &id, mode.as_deref()).await
         },
     )
 }

@@ -10,6 +10,12 @@ fn pair(id: &str, mode: &str) -> (String, String) {
     (id.to_string(), mode.to_string())
 }
 
+/// The setup of `env` as the stored file says, asking nobody (the typed call's `doc_live` also reads
+/// Stripe's endpoint).
+fn doc(cfg: &CtlConfig, env: &str) -> PaymentsDoc {
+    doc_of(cfg, env, &workers::stored_file(cfg, env, "token-server"))
+}
+
 #[test]
 fn providers_read_and_write_as_the_token_server_takes_them() {
     let on = parse_providers(" Stripe:test , gocardless:live,broken");
@@ -375,4 +381,379 @@ fn c6_20_the_payments_doc_says_when_the_stored_file_could_not_be_read() {
     assert!(json.get("problem").is_none(), "{json}");
     let json = serde_json::to_value(&d).unwrap();
     assert!(json.get("problem").is_some(), "{json}");
+}
+
+// ---- MONEY3-10: the events of Stripe's webhook endpoint ----------------------------------------------
+
+/// Stripe's API as far as the list of webhook endpoints goes: it answers what it was given and keeps
+/// what it was asked (method, address, bearer).
+struct FakeStripe {
+    answer: Result<(u16, String), String>,
+    asked: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
+}
+
+impl FakeStripe {
+    fn answering(status: u16, body: impl Into<String>) -> FakeStripe {
+        FakeStripe {
+            answer: Ok((status, body.into())),
+            asked: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn failing(why: &str) -> FakeStripe {
+        FakeStripe {
+            answer: Err(why.to_string()),
+            asked: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> Vec<(String, String, Option<String>)> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl azlin_token::providers::Http for FakeStripe {
+    fn send<'a>(
+        &'a self,
+        req: azlin_token::providers::HttpRequest<'a>,
+    ) -> azlin_token::providers::BoxFut<'a, Result<azlin_token::providers::Reply, String>> {
+        self.asked.lock().unwrap().push((
+            req.method.to_string(),
+            req.url.to_string(),
+            req.bearer.map(str::to_string),
+        ));
+        let next = self.answer.clone();
+        Box::pin(async move {
+            next.map(|(status, body)| azlin_token::providers::Reply {
+                status,
+                headers: Vec::new(),
+                body: body.into_bytes(),
+            })
+        })
+    }
+}
+
+/// The address the token server's Stripe webhook has in these tests.
+const HOOK: &str = "https://pay.example.net/v1/webhook/stripe";
+/// The three events that undo a booking.
+const THREE: [&str; 3] = ["refund.updated", "refund.failed", "charge.dispute.closed"];
+
+/// Stripe's list of webhook endpoints, `(address, status, enabled events)` each.
+fn endpoint_list(endpoints: &[(&str, &str, &[&str])], has_more: bool) -> String {
+    let data: Vec<serde_json::Value> = endpoints
+        .iter()
+        .map(|(url, status, events)| {
+            serde_json::json!({
+                "id": "we_1", "object": "webhook_endpoint",
+                "url": url, "status": status, "enabled_events": events,
+            })
+        })
+        .collect();
+    serde_json::json!({"object": "list", "data": data, "has_more": has_more}).to_string()
+}
+
+/// MONEY3-10: ONE request with the restricted key lists the endpoints, and the events of the token
+/// server's own address - its enabled endpoints together - are what the check judges: an endpoint of
+/// another address and a disabled one deliver nothing to the token server.
+#[tokio::test]
+async fn x_delta_money3_10_the_endpoint_events_are_read_with_one_request() {
+    let older: &[&str] = &[
+        "checkout.session.completed",
+        "charge.dispute.created",
+        "refund.created",
+    ];
+    let slash = format!("{HOOK}/");
+    let list = endpoint_list(
+        &[
+            ("https://other.example.net/hook", "enabled", &THREE),
+            (HOOK, "disabled", &THREE),
+            (&slash, "enabled", older),
+        ],
+        false,
+    );
+    let stripe = FakeStripe::answering(200, list);
+    let found = stripe_endpoint_events(&stripe, "rk_live_key", HOOK).await;
+    assert_eq!(found.problem, None, "{found:?}");
+    assert_eq!(
+        found.enabled,
+        [
+            "charge.dispute.created",
+            "checkout.session.completed",
+            "refund.created"
+        ]
+    );
+    assert_eq!(found.missing, THREE, "all three are missing: {found:?}");
+    assert_eq!(
+        stripe.asked(),
+        [(
+            "GET".to_string(),
+            "https://api.stripe.com/v1/webhook_endpoints?limit=100".to_string(),
+            Some("rk_live_key".to_string())
+        )],
+        "one request, with the key"
+    );
+    let refused = live_refusal(&found).expect("events that are missing refuse");
+    for event in THREE {
+        assert!(refused.contains(event), "{refused}");
+    }
+    assert!(refused.contains(HOOK), "{refused}");
+
+    // the three over two enabled endpoints of the address: nothing missing, no refusal
+    let list = endpoint_list(
+        &[
+            (HOOK, "enabled", &["refund.updated", "refund.failed"]),
+            (
+                HOOK,
+                "enabled",
+                &["charge.dispute.closed", "refund.created"],
+            ),
+        ],
+        false,
+    );
+    let found = stripe_endpoint_events(&FakeStripe::answering(200, list), "rk", HOOK).await;
+    assert_eq!(
+        (found.problem.as_deref(), found.missing.len()),
+        (None, 0),
+        "{found:?}"
+    );
+    assert_eq!(live_refusal(&found), None);
+    // every event (`*`) is every event
+    let list = endpoint_list(&[(HOOK, "enabled", &["*"])], false);
+    let found = stripe_endpoint_events(&FakeStripe::answering(200, list), "rk", HOOK).await;
+    assert_eq!(live_refusal(&found), None, "{found:?}");
+    // two of the three are not three
+    let list = endpoint_list(
+        &[(
+            HOOK,
+            "enabled",
+            &["refund.updated", "charge.dispute.closed"],
+        )],
+        false,
+    );
+    let found = stripe_endpoint_events(&FakeStripe::answering(200, list), "rk", HOOK).await;
+    assert_eq!(found.missing, ["refund.failed"], "{found:?}");
+    assert!(live_refusal(&found).is_some_and(|r| r.contains("refund.failed")));
+}
+
+/// MONEY3-10: what could not be read is a problem, not an empty list of missing events: a key that may
+/// not read endpoints, no answer, an answer that does not read, no enabled endpoint of the address and
+/// a list that may hide it. Each refuses the switch to live; none says "nothing is missing".
+#[tokio::test]
+async fn x_delta_money3_10_what_could_not_be_read_is_a_problem_not_an_empty_list() {
+    let other = endpoint_list(
+        &[("https://other.example.net/hook", "enabled", &THREE)],
+        false,
+    );
+    let hidden = endpoint_list(
+        &[("https://other.example.net/hook", "enabled", &THREE)],
+        true,
+    );
+    let off = endpoint_list(&[(HOOK, "disabled", &THREE)], false);
+    let cases = [
+        (
+            FakeStripe::answering(403, r#"{"error":{"message":"no"}}"#),
+            "403",
+        ),
+        (FakeStripe::failing("connection reset"), "connection reset"),
+        (
+            FakeStripe::answering(200, "<html>"),
+            "does not read as JSON",
+        ),
+        (
+            FakeStripe::answering(200, r#"{"object":"list"}"#),
+            "lists no endpoints",
+        ),
+        (
+            FakeStripe::answering(200, other),
+            "no enabled endpoint of that address in the account",
+        ),
+        (
+            FakeStripe::answering(200, off),
+            "no enabled endpoint of that address in the account",
+        ),
+        (FakeStripe::answering(200, hidden), "among the first 100"),
+    ];
+    for (stripe, why) in cases {
+        let found = stripe_endpoint_events(&stripe, "rk", HOOK).await;
+        let problem = found.problem.clone().unwrap_or_default();
+        assert!(problem.contains(why), "{why}: {found:?}");
+        assert!(
+            found.enabled.is_empty() && found.missing.is_empty(),
+            "{found:?}"
+        );
+        let refused = live_refusal(&found).expect("an endpoint that was not read does not go live");
+        assert!(
+            refused.contains("could not be read") && refused.contains(why),
+            "{refused}"
+        );
+    }
+}
+
+/// MONEY3-10, the production path of the switch: `switch_mode` reads the STORED restricted key, asks
+/// Stripe once and refuses `stripe:live` while one of the three events is missing - the setting stays
+/// as it was. Test mode, the other providers and the local environment are not asked; an endpoint that
+/// has the three lets it through; a key that is not stored and a read that fails refuse.
+#[test]
+fn x_delta_money3_10_stripe_does_not_go_live_while_an_event_is_missing() {
+    use super::super::keychain::tests::{run_with, Counting};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    secrets::set(
+        &cfg,
+        "trial/token-server.provider_stripe_secret_key",
+        "rk_live_stored",
+    )
+    .expect("the key");
+    cfg.set("envs.trial.token_server", "https://pay.example.net")
+        .unwrap();
+    let providers = |cfg: &CtlConfig| {
+        workers::config_of(cfg, "trial", Worker::TokenServer)
+            .unwrap()
+            .vars
+            .get("PROVIDERS")
+            .cloned()
+    };
+    let before = providers(&cfg);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        // an endpoint without the three: refused, the setting unchanged, one request with the stored key
+        let lacking = FakeStripe::answering(
+            200,
+            endpoint_list(&[(HOOK, "enabled", &["checkout.session.completed"])], false),
+        );
+        let e = switch_mode(&mut cfg, "trial", "stripe", Some("live"), &lacking)
+            .await
+            .expect_err("stripe may not go live without the three events");
+        assert_eq!(super::super::out::kind_of(&e), out::REFUSED);
+        let said = format!("{e:#}");
+        for event in THREE {
+            assert!(said.contains(event), "{said}");
+        }
+        assert_eq!(providers(&cfg), before, "the setting did not change");
+        let asked = lacking.asked();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(
+            asked[0].2.as_deref(),
+            Some("rk_live_stored"),
+            "the stored key reads"
+        );
+        // a read that fails refuses as well
+        let denied = FakeStripe::answering(403, "{}");
+        let e = switch_mode(&mut cfg, "trial", "stripe", Some("live"), &denied)
+            .await
+            .expect_err("an endpoint that cannot be read");
+        assert!(format!("{e:#}").contains("could not be read"), "{e:#}");
+        assert_eq!(providers(&cfg), before);
+        // the three, among others: it goes live
+        let has = FakeStripe::answering(
+            200,
+            endpoint_list(
+                &[(
+                    HOOK,
+                    "enabled",
+                    &[
+                        "refund.created",
+                        "refund.updated",
+                        "refund.failed",
+                        "charge.dispute.closed",
+                    ],
+                )],
+                false,
+            ),
+        );
+        let done = switch_mode(&mut cfg, "trial", "stripe", Some("live"), &has)
+            .await
+            .expect("the three events are there");
+        assert_eq!(done.result["providers"], "stripe:live", "{done:?}");
+        assert_eq!(has.asked().len(), 1);
+        // test mode, another provider's live and the switch off ask nobody
+        let unasked = FakeStripe::failing("must not be asked");
+        switch_mode(&mut cfg, "trial", "stripe", Some("test"), &unasked)
+            .await
+            .expect("test mode");
+        switch_mode(&mut cfg, "trial", "gocardless", Some("live"), &unasked)
+            .await
+            .expect("another provider");
+        switch_mode(&mut cfg, "trial", "stripe", None, &unasked)
+            .await
+            .expect("switched off");
+        // an environment with no key stored: refused without a request, naming the key
+        let e = switch_mode(&mut cfg, "trial2", "stripe", Some("live"), &unasked)
+            .await
+            .expect_err("no key is stored");
+        assert!(
+            format!("{e:#}").contains("provider_stripe_secret_key"),
+            "{e:#}"
+        );
+        // the local environment has no Stripe endpoint to read
+        switch_mode(&mut cfg, "dev", "stripe", Some("live"), &unasked)
+            .await
+            .expect("the local environment");
+        assert!(unasked.asked().is_empty(), "{:?}", unasked.asked());
+    });
+}
+
+/// MONEY3-10: the payments doc lists the events of Stripe's endpoint (one request with the stored
+/// key), where a key is stored in an environment that is not the local one; a doc that was not looked
+/// up has no such field in its JSON.
+#[test]
+fn x_delta_money3_10_the_payments_doc_lists_the_endpoint_events() {
+    use super::super::keychain::tests::{run_with, Counting};
+    use super::super::secrets;
+    let dir = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Counting::default());
+    let (_run, _entered) = crate::ctx::begin(run_with(&store, dir.path()));
+    let mut cfg = CtlConfig::default();
+    secrets::init(&mut cfg, true).expect("secrets init");
+    secrets::set(
+        &cfg,
+        "trial/token-server.provider_stripe_secret_key",
+        "rk_live_stored",
+    )
+    .expect("the key");
+    cfg.set("envs.trial.token_server", "https://pay.example.net")
+        .unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let stripe = FakeStripe::answering(
+            200,
+            endpoint_list(&[(HOOK, "enabled", &["refund.updated"])], false),
+        );
+        let d = doc_looked_at(&cfg, "trial", &stripe).await;
+        let events = d.stripe_events.clone().expect("the events are listed");
+        assert_eq!(events.url, HOOK);
+        assert_eq!(events.enabled, ["refund.updated"]);
+        assert_eq!(events.missing, ["refund.failed", "charge.dispute.closed"]);
+        assert_eq!(stripe.asked().len(), 1, "one request");
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(
+            json["stripe_events"]["missing"],
+            serde_json::json!(["refund.failed", "charge.dispute.closed"]),
+            "{json}"
+        );
+        // the doc that asks nobody has no such field
+        let json = serde_json::to_value(doc(&cfg, "trial")).unwrap();
+        assert!(json.get("stripe_events").is_none(), "{json}");
+        // no key stored, and the local environment: nobody is asked
+        let unasked = FakeStripe::failing("must not be asked");
+        assert_eq!(
+            doc_looked_at(&cfg, "trial2", &unasked).await.stripe_events,
+            None
+        );
+        assert_eq!(
+            doc_looked_at(&cfg, "dev", &unasked).await.stripe_events,
+            None
+        );
+        assert!(unasked.asked().is_empty());
+    });
 }

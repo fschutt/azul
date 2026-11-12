@@ -2224,7 +2224,8 @@ They are on the operator's list in notes/USER-TODO.md.
 
 - **Keys.** In Workbench, test mode, a **restricted key** (`rk_test_...`) with write access to Checkout Sessions,
   Refunds, Subscriptions (cancel), Customers and Test Clocks (renewal tests only), and read access to PaymentIntents,
-  Disputes and Events. A leaked restricted key can neither pay out nor read the account. The publishable key
+  Disputes, Events and Webhook Endpoints (`azctl golive payments` reads the endpoint's events with it, below). A
+  leaked restricted key can neither pay out nor read the account. The publishable key
   (`pk_test_...`) is public: `payments.stripe.public_key`. Live: `rk_live_...` and `pk_live_...`.
 - **The webhook endpoint**: `https://pay-trial.azlin.io/v1/webhook/stripe` (trial), `https://pay.azlin.io/v1/webhook/stripe`
   (live), API version `2026-09-30.endive`, events `checkout.session.completed`,
@@ -2238,8 +2239,12 @@ They are on the operator's list in notes/USER-TODO.md.
   stands reverses it any more: no chargeback or return without a correction, the refunds without one below what
   was paid (`azctl payments restore <event>` does the same by hand; a checkout whose payment came after its
   reversal was never approved and stays reversed); a dispute lost, a refund that succeeded
-  and every other status change are ignored. An endpoint made before this lists none of the three:
-  add them in the Stripe dashboard. Its signing secret (`whsec_...`) is `stripe.webhook_secret`; while Stripe rolls it,
+  and every other status change are ignored. An app that already got `NotPaid` for the checkout asks again within
+  a week (a grant that ended by `NotPaid` is asked once a week for 90 days after its end, and a `Signed` answer
+  revives it); one whose grant ended longer ago does not ask again (the restore plan says so, MONEY3-1). An endpoint
+  made before this lists none of the three: add them in the Stripe dashboard. `azctl golive payments` lists the
+  events the endpoint has (one read of the restricted key), and the switch of Stripe to live is refused while one of
+  the three is missing or the endpoint cannot be read (MONEY3-10). Its signing secret (`whsec_...`) is `stripe.webhook_secret`; while Stripe rolls it,
   both the old and the new one, comma-separated (Stripe signs with both until the old one ends).
 - **Local tests against Stripe's test mode**: a local payments service with the test keys, and the Stripe CLI
   forwarding Stripe's test events to it (no public URL needed):

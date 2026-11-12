@@ -689,7 +689,7 @@ pub async fn restore(
     }
     match &approval {
         Some(Approval::Yes) => a.steps.push(format!(
-            "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again",
+            "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again. An app that already got NotPaid for it looks again within a week (a grant that ended by NotPaid is asked once a week for 90 days after its end, and a Signed answer revives it); an app whose grant ended longer than 90 days ago does not ask again",
             e.checkout_id
         )),
         Some(Approval::NeverApproved) => a.warnings.push(format!(

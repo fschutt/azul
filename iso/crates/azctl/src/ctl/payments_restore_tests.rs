@@ -527,3 +527,44 @@ fn x_delta_money2_12_payments_refund_of_a_cash_payment_names_the_cash_command() 
         );
     });
 }
+
+/// X-DELTA-MONEY3-1 (the operator's half): the client asks a grant that ended by NotPaid again - once a
+/// week, for 90 days after its end, and a Signed answer revives it (azul 1931539d5) - so a restore
+/// after an app's look is no longer lost. The plan says so: an app that already got NotPaid looks
+/// again within a week, and one whose grant ended longer than 90 days ago does not ask again. The old
+/// sentence promised the months issued again and said nothing of the app that had stopped asking.
+#[test]
+fn x_delta_money3_1_the_restore_plan_says_when_an_app_that_got_notpaid_looks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        azlin_token::tax::ensure_tables(&ctl.client).await.unwrap();
+        seed_card(
+            &ctl,
+            "ck_a",
+            "reversed",
+            Some(DAY),
+            &[(1, "paid", 5999), (3, "chargeback", 5999)],
+        )
+        .await;
+        let plan = restore(&ctl, 3, None, true, true).await.unwrap();
+        let step = plan
+            .steps
+            .iter()
+            .find(|s| s.contains("approved again"))
+            .unwrap_or_else(|| panic!("{plan:?}"));
+        assert!(
+            step.contains("the months not issued yet are issued again"),
+            "{step}"
+        );
+        assert!(
+            step.contains("already got NotPaid") && step.contains("within a week"),
+            "{step}"
+        );
+        assert!(
+            step.contains("Signed answer revives it") && step.contains("90 days"),
+            "{step}"
+        );
+        assert!(step.contains("does not ask again"), "{step}");
+    });
+}
