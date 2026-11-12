@@ -111,10 +111,18 @@ struct Totals {
     unlisted: u64,
     /// What the engine's loop adds to the disk's weekly count of bad needles.
     bad: u64,
+    /// The volumes the steps checked, in order.
+    volumes: Vec<u32>,
 }
 
 /// Steps the scrub of `disk` until its round ends and sums what its steps did.
 async fn round_totals(s: &Stage0, disk: u32, now: i64) -> Totals {
+    try_round_totals(s, disk, now).await.unwrap()
+}
+
+/// [`round_totals`], answering the error of a step instead of panicking on it: a step that fails
+/// stands on its volume (the next one meets it again), which is what a test of that asks about.
+async fn try_round_totals(s: &Stage0, disk: u32, now: i64) -> io::Result<Totals> {
     let mut t = Totals::default();
     for _ in 0..64 {
         let st = step(
@@ -124,17 +132,17 @@ async fn round_totals(s: &Stage0, disk: u32, now: i64) -> Totals {
             disk,
             now,
         )
-        .await
-        .unwrap();
+        .await?;
         t.bad += st.bad_needles();
         t.transient += st.transient;
         t.unread += st.unread;
         t.forgotten += st.forgotten;
         t.unlisted += st.unlisted;
+        t.volumes.extend(st.volume);
         let ended = st.volume.is_none();
         t.found.extend(st.findings);
         if ended {
-            return t;
+            return Ok(t);
         }
     }
     panic!("the round did not end");
@@ -1020,4 +1028,266 @@ async fn x_node3_l_1_a_read_that_meets_an_error_that_stays_is_settled_by_the_nex
         .unwrap();
         assert_eq!(again.unlisted, 0, "counted again");
     }
+}
+
+/// X-DELTA-NODE5-2, the light scrub. An I/O error on a needle's HEADER page (the first 4 KiB of the
+/// needle: for a one-page needle, all of it) was an `Err` of the whole walk, so the step failed at
+/// its volume and the next pass, ten seconds later, met the same volume: the scrub stopped on that
+/// disk for good and nothing was counted. The walk ends at the page now, the rows after it are
+/// checked one by one (`light_volume`'s second phase), and the row of the needle whose header the
+/// disk will not hand over is judged by the one policy - three looks from the device, 30 s apart -
+/// and UNLISTED: the step passes the volume, the LATER volumes are scrubbed, the shard is taken out
+/// (its needle left as it is) and rebuilt by its group, and the weekly count takes it. Every other
+/// plant of the unlisting policy covers a payload; this one is the header of the needle. RED by the
+/// fix reverted: the step answers the error of the read (`Input/output error`) at the first volume.
+#[tokio::test]
+async fn x_delta_node5_2_a_light_scrub_passes_a_volume_whose_needle_header_the_disk_will_not_read_and_unlists_the_shard(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[2];
+    fill(&s, disk, 40).await;
+    // the first run, a deep one, is over: the next deep run is four weeks away
+    let (deep, found) = round(&s, disk, NOW).await;
+    assert!(deep && found.is_empty());
+    let (path, offset, _) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+    let (dir, _) = s.store.paths(disk).unwrap();
+    // the header read of a walk, and of every look at the needle, starts at its first byte
+    let planted = flaky::plant(&path, offset, offset + 1, flaky::Hit::Eio, None);
+    let t = try_round_totals(&s, disk, NOW + 60).await.expect(
+        "the scrub step answered the error of a header page the disk will not read: it stands on that volume for good",
+    );
+    assert!(
+        planted.fired() >= 4,
+        "the walk's two reads and the policy's looks: {}",
+        planted.fired()
+    );
+    assert_eq!(
+        flaky::pauses(&dir),
+        vec![volume::UNREAD_GAP, volume::UNREAD_GAP],
+        "the policy waited between its looks, once for the volume"
+    );
+    drop(planted);
+    let broken = volume_of(&path);
+    assert!(
+        t.volumes.first() == Some(&broken) && t.volumes.iter().any(|v| *v > broken),
+        "the round did not go past the volume: {:?} (broken {broken})",
+        t.volumes
+    );
+    assert!(t.found.is_empty(), "{:?}", t.found);
+    assert_eq!(
+        (t.unlisted, t.unread, t.forgotten, t.transient),
+        (1, 0, 0, 0)
+    );
+    assert_eq!(t.bad, 1, "the weekly count takes the unlisted shard");
+    let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent, "its row went: its group rebuilds it");
+    assert!(
+        header_at(&path, offset)
+            .unwrap()
+            .is_some_and(|h| !h.is_void()),
+        "nothing is voided on a header that never came"
+    );
+    // the group rebuilds the position at its home, a fresh needle at a new place
+    let r = s.pass(NOW + 120).await;
+    let rebuilt: u64 = r
+        .healed
+        .iter()
+        .filter(|(pg, _)| *pg == c.pg)
+        .map(|(_, h)| h.rebuilt)
+        .sum();
+    assert_eq!(rebuilt, 1, "{:?}", r.healed);
+    assert_eq!(
+        read(&s, disk, &c, 2).await.as_deref(),
+        Some(&c.shards[2][..])
+    );
+}
+
+/// X-DELTA-NODE5-2, the deep scrub: the same page, and the same step that was an `Err`. And the deep
+/// scrub keeps its word that every byte of every volume is read: the walk stops at the page, so the
+/// live rows of the volume from there on are read whole by a pass of their own (the light scrub has
+/// one; the deep scrub had none). Here the volume's first needle is the one with the header the disk
+/// will not hand over and a needle behind it has a rotted byte: the shard of the page is unlisted, the
+/// rotted one is a finding (the writer looks at it again and voids it) and the healthy ones behind the
+/// break are no finding. RED by the fix reverted: the step answers the error; with the pass removed:
+/// the rotted shard is never found.
+#[tokio::test]
+async fn x_delta_node5_2_a_deep_scrub_passes_a_header_the_disk_will_not_read_and_reads_the_rest_of_its_volume(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[2];
+    fill(&s, disk, 40).await;
+    let (path, offset, _) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+    // a shard behind it in the same volume, with a rotted byte in its payload
+    let mut behind = None;
+    for i in 3..40u32 {
+        let k = chunk(10_000 + i);
+        let (p, o, len) = s.store.locate(disk, &skey(&k, 0)).await.unwrap();
+        if p == path && o > offset {
+            behind = Some((k, o, len));
+            break;
+        }
+    }
+    let (rotted, rot_offset, rot_len) = behind.expect("a shard behind the first one");
+    flip(&path, rot_offset + shard_payload_at(rot_len) + 100);
+    let planted = flaky::plant(&path, offset, offset + 1, flaky::Hit::Eio, None);
+    let t = try_round_totals(&s, disk, NOW)
+        .await
+        .expect("the deep scrub's step answered the error of a header page the disk will not read");
+    assert!(planted.fired() >= 3, "{}", planted.fired());
+    drop(planted);
+    assert_eq!(
+        t.found.len(),
+        1,
+        "the rotted shard behind the break is the one finding: {:?}",
+        t.found
+    );
+    assert_eq!(t.found[0].key, skey(&rotted, 0));
+    assert!(
+        t.found[0].what.contains("walk of its volume stopped"),
+        "it was found by the pass behind the break: {}",
+        t.found[0].what
+    );
+    assert_eq!(
+        (t.unlisted, t.forgotten, t.unread, t.transient),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(
+        t.bad, 2,
+        "the weekly count takes the finding and the shard unlisted"
+    );
+    let held = s
+        .store
+        .peek(disk, vec![skey(&c, 2), skey(&rotted, 0)])
+        .await
+        .unwrap();
+    assert_eq!(held[0], Held::Absent, "the shard of the page is unlisted");
+    assert_eq!(held[1], Held::Absent, "the rotted shard is taken out");
+    assert!(
+        header_at(&path, offset)
+            .unwrap()
+            .is_some_and(|h| !h.is_void()),
+        "the needle of the page is left as it is"
+    );
+    // every other shard of that volume is still listed: nothing behind the break was condemned
+    for i in 0..40u32 {
+        let k = chunk(10_000 + i);
+        if k.id == rotted.id {
+            continue;
+        }
+        let (p, _, _) = s.store.locate(disk, &skey(&k, 0)).await.unwrap();
+        if p == path {
+            let h = s.store.peek(disk, vec![skey(&k, 0)]).await.unwrap();
+            assert!(matches!(h[0], Held::Live { .. }), "shard {i}: {:?}", h[0]);
+        }
+    }
+    assert_eq!(t.volumes.first(), Some(&volume_of(&path)));
+    assert!(
+        t.volumes.len() >= 2,
+        "the round did not go on: {:?}",
+        t.volumes
+    );
+}
+
+/// X-DELTA-NODE5-2, the flake and the second time. (a) The first read of the header fails and the second
+/// look from the device is whole - a cable, a controller - and the walk goes on: nothing is a doubt, a
+/// finding or unlisted. (b) The same page fails again at a LATER pass, and now for good: a normal doubt
+/// again, settled by the policy and unlisted. Both through the steps a node runs.
+#[tokio::test]
+async fn x_delta_node5_2_a_header_that_fails_once_is_a_flake_and_the_same_page_failing_later_is_a_doubt_again(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[2];
+    fill(&s, disk, 40).await;
+    let (path, offset, _) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+    // (a) the first, deep round: one read of the header fails, the second look is whole
+    let once = flaky::plant(&path, offset, offset + 1, flaky::Hit::Eio, Some(1));
+    let t = try_round_totals(&s, disk, NOW).await.unwrap();
+    assert_eq!(once.fired(), 1, "the fault did not fire");
+    drop(once);
+    assert!(t.found.is_empty(), "{:?}", t.found);
+    assert_eq!(
+        (t.unlisted, t.unread, t.forgotten, t.transient, t.bad),
+        (0, 0, 0, 0, 0),
+        "one failed read of a header is nothing: the second look read it"
+    );
+    let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+    assert!(matches!(held[0], Held::Live { .. }), "{:?}", held[0]);
+    // (b) a later light round: the page fails every read
+    let stuck = flaky::plant(&path, offset, offset + 1, flaky::Hit::Eio, None);
+    let t = try_round_totals(&s, disk, NOW + 60).await.unwrap();
+    assert!(stuck.fired() >= 4, "{}", stuck.fired());
+    drop(stuck);
+    assert_eq!((t.unlisted, t.bad), (1, 1), "{:?}", t.found);
+    let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent);
+}
+
+/// X-DELTA-NODE5-2, the loop a node runs. A step that fails left only a trace: an Error `scrub` event,
+/// "the scrub step failed", every ten seconds for as long as the volume stood in the way, and the
+/// disk's deep run never ended. Through `scrub_loop` on a stage: the loop's passes end the deep run of
+/// the disk with a header the disk will not hand over, no pass says a step failed, and the weekly record
+/// of the disk takes the one shard unlisted. RED by the fix reverted: the run does not end in 40 passes
+/// and every pass of them says "the scrub step failed".
+#[tokio::test]
+async fn x_delta_node5_2_the_scrub_loop_ends_its_run_past_a_header_the_disk_will_not_read_and_never_says_a_step_failed(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[2];
+    fill(&s, disk, 40).await;
+    let (path, offset, _) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+    let (dir, _) = s.store.paths(disk).unwrap();
+    let planted = flaky::plant(&path, offset, offset + 1, flaky::Hit::Eio, None);
+    crate::util::logging::tap();
+    let host = s.host(NOW, 10);
+    let looper = tokio::spawn(crate::s3d::pg::scrub_loop(host.clone()));
+    let mut passes = 0u32;
+    for _ in 0..40 {
+        host.pass().await;
+        passes += 1;
+        if s.engine.scrub.get(disk, &dir).deep_done_at.is_some() {
+            break;
+        }
+    }
+    looper.abort();
+    let events = crate::util::logging::tapped();
+    drop(planted);
+    let failed: Vec<&str> = events
+        .iter()
+        .map(|e| e.message.as_str())
+        .filter(|m| m.contains("the scrub step failed"))
+        .collect();
+    assert!(
+        s.engine.scrub.get(disk, &dir).deep_done_at.is_some(),
+        "the deep run did not end in {passes} passes; the loop said {} times that a step failed: {:?}",
+        failed.len(),
+        failed.first()
+    );
+    assert!(
+        failed.is_empty(),
+        "the loop said a step failed {} times: {:?}",
+        failed.len(),
+        failed.first()
+    );
+    let label = s
+        .store
+        .stats()
+        .into_iter()
+        .find(|d| d.disk == disk)
+        .unwrap()
+        .label;
+    assert_eq!(
+        host.life.scrub_bad_of(&label),
+        1,
+        "the weekly record of the disk takes the shard the loop unlisted"
+    );
+    let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent);
 }

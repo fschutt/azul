@@ -1794,3 +1794,92 @@ async fn x_delta_node2_1_a_header_the_windows_scan_reads_wrong_does_not_condemn_
     every_live_shard_reads(&s, &live, disk, "after the window").await;
     assert!(planted.fired() >= 1, "the walk's header read did not fail");
 }
+
+/// X-DELTA-NODE5-2, the window. An I/O error on a needle's HEADER page was an `Err` of the window's scan
+/// (`live_items`), so the job ended `Failed` at the first window that held the volume, the night
+/// schedule left the disk for a day and tried it again the next one: the disk's dead bytes were never
+/// reclaimed. The scan ends at the page now - the rows from there on are `unreached`, and every row is
+/// read whole - and the row of the needle whose header the disk will not hand over is judged by the one
+/// policy, three looks from the device, 30 s apart, and UNLISTED: the window finishes, the old volumes
+/// are replaced (the needle's bytes go with the old file), every other live shard reads, and the next
+/// pass rebuilds the position at its home. Every other plant of the unlisting policy covers a payload;
+/// here the first byte of the needle fails every read that starts there: the scan's header read, the
+/// window's read of the whole needle and the policy's looks. RED by the fix reverted: the job fails
+/// with the error of the read and no volume is replaced.
+#[tokio::test]
+async fn x_delta_node5_2_a_window_that_meets_a_needle_header_the_disk_will_not_read_finishes_and_unlists_the_shard(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let old: BTreeSet<u32> = s
+        .store
+        .volumes(disk)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|v| v.sealed)
+        .map(|v| v.id)
+        .collect();
+    let (i, pos, path, offset, _) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let planted = flaky::plant(&path, offset, offset + 1, flaky::Hit::Eio, None);
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(
+        end.status, "done",
+        "the window stopped at a header page the disk will not hand over: {end:?}"
+    );
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        flaky::pauses(&dir),
+        vec![volume::UNREAD_GAP, volume::UNREAD_GAP],
+        "the policy waited between its looks, once for the window"
+    );
+    // the scan's two header reads, the window's two reads of the needle, the policy's two looks
+    assert!(planted.fired() >= 4, "fired {}", planted.fired());
+    drop(planted);
+    let file = load(&dir).unwrap().unwrap();
+    assert_eq!(
+        file.bad, 1,
+        "the unlisted shard is taken out with the bad ones"
+    );
+    let after = s.store.volumes(disk).await.unwrap();
+    assert!(
+        after.iter().all(|v| !old.contains(&v.id)),
+        "the old volumes are replaced"
+    );
+    let held = s.store.peek(disk, vec![skey(&live[i], pos)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent, "its row went");
+    // every other live shard of the disk reads: nothing behind the page was condemned
+    for (j, c) in live.iter().enumerate() {
+        let p = s.placement(c.pg);
+        for q in 0..6u8 {
+            if p.disks[usize::from(q)] != disk || (j, q) == (i, pos) {
+                continue;
+            }
+            assert_eq!(
+                read(&s, disk, c, q).await.as_deref(),
+                Some(&c.shards[usize::from(q)][..]),
+                "shard {q} of a chunk of group {}",
+                c.pg
+            );
+        }
+    }
+    // and the group rebuilds the unlisted position at its home
+    let r = s.pass(NOW).await;
+    let rebuilt: u64 = r
+        .healed
+        .iter()
+        .filter(|(pg, _)| *pg == live[i].pg)
+        .map(|(_, h)| h.rebuilt)
+        .sum();
+    assert_eq!(rebuilt, 1, "{:?}", r.healed);
+    assert_eq!(
+        read(&s, disk, &live[i], pos).await.as_deref(),
+        Some(&live[i].shards[usize::from(pos)][..])
+    );
+}

@@ -2383,6 +2383,83 @@ async fn x_delta_node2_1_a_header_read_wrong_once_in_a_rebuild_does_not_cut_the_
     }
 }
 
+/// X-DELTA-NODE5-2, the recovery scan. An I/O error on a needle's HEADER page was an `Err` of the scan, so
+/// an index lost with the metadata SSD could not be rebuilt: `ShardDisk::open` failed and the WHOLE DISK
+/// was left out ("map disk 1 ...; left out"), for one page. The scan ends at the page like at a header
+/// that does not decode, and the disk opens. (a) the page is the header of the volume's LAST needle: the
+/// two needles before it are indexed, it is not (its header and bytes stay, nothing is voided), the
+/// volume is CLOSED - what lies at its end is not known, so a later put goes to a new volume and the
+/// needle that cannot be read is never written over (its tail is not cleared either). (b) the page is the
+/// header of the MIDDLE needle: the scan stops there as it does at a header that does not decode, so the
+/// needle and the one after it are not indexed (their groups rebuild them) and the first is. RED by the
+/// fix reverted: the open fails and the store has no disk.
+#[tokio::test]
+async fn x_delta_node5_2_an_index_rebuilt_over_a_header_the_disk_will_not_read_opens_the_disk_and_leaves_that_shard_out(
+) {
+    for last in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+        };
+        let (first, middle, tail) = (chunk(160), chunk(161), chunk(162));
+        let (path, at, header_before) = {
+            let store = open_ssd().unwrap();
+            for c in [first, middle, tail] {
+                put(&store, 1, c, 0, 9_000).await;
+            }
+            let target = if last { tail } else { middle };
+            let (path, at, _) = store.locate(1, &skey(target, 0)).await.unwrap();
+            let before = volume::header_at(&path, at).unwrap().unwrap();
+            (path, at, before)
+        };
+        lose_ssd(ssd.path());
+        let planted = flaky::plant(&path, at, at + 1, flaky::Hit::Eio, None);
+        let store = open_ssd().unwrap_or_else(|e| {
+            panic!("last {last}: a header page the disk will not read left the whole disk out: {e}")
+        });
+        assert!(planted.fired() >= 2, "last {last}: the fault did not fire");
+        drop(planted);
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt, "last {last}");
+        for (c, indexed) in [(first, true), (middle, last), (tail, false)] {
+            let has = store.has(Some(1), &skey(c, 0)).await.unwrap().is_some();
+            assert_eq!(
+                has,
+                indexed,
+                "last {last}: the shard of chunk {:02x?}",
+                &c[..2]
+            );
+        }
+        // nothing is voided, and nothing is written over what could not be read
+        assert_eq!(
+            volume::header_at(&path, at).unwrap().as_ref(),
+            Some(&header_before),
+            "last {last}: the needle of the page was touched (its tail cleared, or written over)"
+        );
+        let v = store.volumes(1).await.unwrap();
+        assert!(
+            v.iter().all(|v| v.sealed),
+            "last {last}: the volume with a page the disk would not read still takes appends: {v:?}"
+        );
+        let c = chunk(163);
+        put(&store, 1, c, 0, 1_000).await;
+        let (path2, _, _) = store.locate(1, &skey(c, 0)).await.unwrap();
+        assert_ne!(
+            path2, path,
+            "last {last}: a shard was appended to the volume that has a page the disk will not read"
+        );
+        let (_, got) = store.get(Some(1), &skey(c, 0), None).await.unwrap();
+        assert_eq!(&got[..], &payload(&c, 0, 1_000)[..], "last {last}");
+        let (_, got) = store.get(Some(1), &skey(first, 0), None).await.unwrap();
+        assert_eq!(&got[..], &payload(&first, 0, 9_000)[..], "last {last}");
+    }
+}
+
 /// REVIEW28 B6-10: `lookup` got a 5 s deadline (R32), the other readers of a disk's index - the
 /// digests, a listing, a peek, the volumes, the live bytes - took the same one connection with no
 /// deadline: a disk that hangs on a page-in left the engine's loop and the scrub's passes standing

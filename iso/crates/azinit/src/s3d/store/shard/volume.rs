@@ -319,13 +319,30 @@ pub struct ScanEnd {
     /// An intact header lies past `end`: a needle in the middle has a broken header, so `end` is
     /// not the real end and the volume must take no more appends.
     pub dirty: bool,
+    /// The first place the walk or its probe past `end` could not read: the disk would not hand
+    /// over a header's page in two looks from the device (`Some(end)`: a needle may be there, and
+    /// its length is not known), or a block past the end (a later offset). `end` is then no known
+    /// end of the needles, and the volume takes no more appends, like a dirty one: a needle that
+    /// cannot be read is not a place to write over (X-DELTA-NODE5-2).
+    pub unread: Option<u64>,
+}
+
+impl ScanEnd {
+    /// The volume's end is not a known end: an intact header lies past it, or a place at or past
+    /// it would not be read. It takes no more appends, and nothing is cleared after `end`.
+    pub fn closed(&self) -> bool {
+        self.dirty || self.unread.is_some()
+    }
 }
 
 /// Walks the needles of the volume at `path` from `from` (a needle boundary) and hands each to
 /// `visit`. Payloads at or after `verify_from` are read and checked against their hashes; a bad
 /// one is reported as not intact and the walk goes on, since its header still gives its length.
 /// The walk stops at the first place without an intact header, or where a needle would pass the
-/// end of the file.
+/// end of the file. A header page the disk will not hand over (an I/O error at both of its looks)
+/// ends the walk like a header that does not decode - it is not an error of the walk - and the
+/// [`ScanEnd`] says so ([`ScanEnd::unread`]): the callers settle the needles it hides, row by row,
+/// by the policy of [`settle_unread`] (X-DELTA-NODE5-2).
 pub fn scan(
     path: &Path,
     from: u64,
@@ -342,7 +359,20 @@ pub fn scan(
     let mut head = [0u8; HEAD_MAX];
     let mut block = vec![0u8; BLOCK as usize];
     let mut at = from;
-    while let Some((header, table)) = read_head_twice(path, &f, at, file_len, &mut head)? {
+    loop {
+        let (header, table) = match read_head_twice(path, &f, at, file_len, &mut head) {
+            Head::Intact(header, table) => (header, table),
+            Head::None => break,
+            Head::Unread(e) => {
+                log::warn!(
+                    target: "azlin::disk",
+                    "{}: the header at {at} cannot be read ({e}): the walk ends there",
+                    path.display()
+                );
+                out.unread = Some(at);
+                break;
+            }
+        };
         let Some(next) = at
             .checked_add(shard_needle_size(header.len))
             .filter(|n| *n <= file_len)
@@ -365,29 +395,56 @@ pub fn scan(
         at = next;
     }
     out.end = at;
-    out.dirty = header_after(&f, at, file_len, &mut block)?;
+    let probe = header_after(path, &f, at, file_len, &mut block);
+    out.dirty = probe.header;
+    out.unread = out.unread.or(probe.unread);
     Ok(out)
 }
 
-/// [`read_head`], and when no intact header is there a second look from the device before the walk
-/// ends: a place without one is the end of the needles, or a read that came back wrong, and a walk
-/// that stops on a flake leaves every needle after it unindexed (a recovery scan closes the volume
-/// at the break) or unreached (the compaction's and the light scrub's walks). Costs one more small
-/// read where a walk ends (X-DELTA-NODE2-1).
+/// What [`read_head_twice`] made of the place a walk stands at.
+enum Head {
+    /// An intact header and its block table.
+    Intact(ShardHeader, Vec<u8>),
+    /// No intact header: the end of the needles, or a place whose bytes came back wrong.
+    None,
+    /// The disk would not hand the header over in either look from the device (the last error).
+    Unread(io::Error),
+}
+
+/// [`read_head`], and when no intact header came - none there, or the read failed - a second look from
+/// the device before the walk ends: a place without one is the end of the needles, or a read that came
+/// back wrong, and a walk that stops on a flake leaves every needle after it unindexed (a recovery scan
+/// closes the volume at the break) or unreached (the compaction's and the light scrub's walks). Costs
+/// one more small read where a walk ends (X-DELTA-NODE2-1). A read that fails at BOTH looks is
+/// [`Head::Unread`], not an error: the walk ends there like at a header that does not decode, and no
+/// verdict is made on the needle (X-DELTA-NODE5-2): its caller judges the row that names it by the
+/// policy of [`settle_unread`], as for a payload the disk will not hand over.
 fn read_head_twice(
     path: &Path,
     f: &File,
     offset: u64,
     file_len: u64,
     buf: &mut [u8; HEAD_MAX],
-) -> io::Result<Option<(ShardHeader, Vec<u8>)>> {
-    if let Some(found) = read_head(path, f, offset, file_len, buf)? {
-        return Ok(Some(found));
+) -> Head {
+    match read_head(path, f, offset, file_len, buf) {
+        Ok(Some((header, table))) => return Head::Intact(header, table),
+        // no header there: the second look decides
+        Ok(None) => {}
+        // the read failed: the second look decides that too (its error is the one that is kept)
+        Err(e) => log::debug!(
+            target: "azlin::disk",
+            "{}: the header at {offset} did not read ({e}); a second look from the device follows",
+            path.display()
+        ),
     }
     // whole pages: the kernel keeps a page the range covers only in part (a header of 384 bytes
     // drops nothing), so the range starts on the page the header lies in and takes two
     advise(f, offset / ALIGN * ALIGN, 2 * ALIGN, Hint::DontNeed);
-    read_head(path, f, offset, file_len, buf)
+    match read_head(path, f, offset, file_len, buf) {
+        Ok(Some((header, table))) => Head::Intact(header, table),
+        Ok(None) => Head::None,
+        Err(e) => Head::Unread(e),
+    }
 }
 
 /// The header and block table of the needle at `at`, if an intact one is there.
@@ -693,9 +750,23 @@ pub fn second_look(path: &Path, found: &Found) -> Result<(), Flaw> {
     }
 }
 
-/// Whether an intact header starts on a 4 KiB boundary within [`PROBE`] bytes after `end`.
-fn header_after(f: &File, end: u64, file_len: u64, block: &mut [u8]) -> io::Result<bool> {
+/// What the probe past a walk's end found ([`header_after`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Probe {
+    /// An intact header starts on a 4 KiB boundary there.
+    header: bool,
+    /// The first block of the probe's range the disk would not hand over (an I/O error): what lies
+    /// there is not known, so the end is not known to be the end (X-DELTA-NODE5-2).
+    unread: Option<u64>,
+}
+
+/// Whether an intact header starts on a 4 KiB boundary within [`PROBE`] bytes after `end`, and the
+/// first block of that range the disk would not hand over. A block that fails to read is skipped
+/// - it says nothing about the needles, so it is no error of the walk - and recorded: the volume
+/// whose tail cannot be read is not appended to, as for an intact header found there.
+fn header_after(path: &Path, f: &File, end: u64, file_len: u64, block: &mut [u8]) -> Probe {
     let stop = end.saturating_add(PROBE).min(file_len);
+    let mut probe = Probe::default();
     // the boundary at `end` itself was already looked at
     let mut at = (end / ALIGN).saturating_add(1).saturating_mul(ALIGN);
     while at < stop {
@@ -704,15 +775,25 @@ fn header_after(f: &File, end: u64, file_len: u64, block: &mut [u8]) -> io::Resu
         let Some(dst) = block.get_mut(..n) else {
             break;
         };
-        read_at(f, dst, at)?;
+        if let Err(e) = read_checked(path, f, dst, at) {
+            log::warn!(
+                target: "azlin::disk",
+                "{}: the block at {at} past the walk's end cannot be read ({e}): the volume takes no more shards",
+                path.display()
+            );
+            probe.unread = probe.unread.or(Some(at));
+            at = at.saturating_add(n as u64);
+            continue;
+        }
         for off in (0..n).step_by(ALIGN as usize) {
             if dst.get(off..).and_then(ShardHeader::decode).is_some() {
-                return Ok(true);
+                probe.header = true;
+                return probe;
             }
         }
         at = at.saturating_add(n as u64);
     }
-    Ok(false)
+    probe
 }
 
 /// The header of the needle at `offset` of the volume at `path`, if an intact one is there.

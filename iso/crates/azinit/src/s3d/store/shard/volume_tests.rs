@@ -100,7 +100,8 @@ fn needles_append_one_after_another_and_a_scan_finds_them_all() {
             end: v.end,
             needles: 3,
             broken: 0,
-            dirty: false
+            dirty: false,
+            unread: None
         }
     );
     let (rest, end2) = all(&volume_path(dir.path(), 1), ob, ob);
@@ -270,6 +271,79 @@ fn a_broken_needle_marked_void_keeps_the_walk_going_and_holds_no_shard() {
     assert_eq!(found[1].header.len, 20_000, "it keeps its length");
     assert_eq!(found[2].offset, oc);
     assert_eq!(end.end, v.end);
+}
+
+/// X-DELTA-NODE5-2: a header page the disk will not hand over - an I/O error at both looks of the
+/// walk - was an `Err` of the whole walk: the scrub stopped on that volume for good, the compaction
+/// failed on every window that held it and an index rebuild could not open the disk. It ends the walk
+/// now like a header that does not decode, and the end says so: `unread` names the place, the volume
+/// is `closed` (nothing is appended there). (a) in the middle: the needles before it are walked, the
+/// one after it is hidden and its header lies past the break (`dirty`); (b) the last needle: nothing
+/// lies past it, and the volume is closed all the same - what lies there is not known, so it is no
+/// place to append; (c) a flake - the first read fails and the second look is whole - is no break; (d)
+/// a block of the probe past the walk's end that will not read: no error either, and the volume is
+/// closed. RED by the fix reverted: `scan` answers the error of the read in (a), (b) and (d), and
+/// there is no `unread` to read (the test does not compile).
+#[test]
+fn x_delta_node5_2_a_header_page_the_disk_will_not_hand_over_ends_the_walk_and_is_no_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut v = Volume::create(dir.path(), 1, 1 << 20, true).unwrap();
+    put(&mut v, 1, &data(100, 1));
+    let ob = put(&mut v, 2, &data(20_000, 2));
+    let oc = put(&mut v, 3, &data(100, 3));
+    v.sync().unwrap();
+    let path = volume_path(dir.path(), 1);
+    // (a) the middle needle's first page: the header read of the walk starts at its first byte
+    let planted = flaky::plant(&path, ob, ob + 1, flaky::Hit::Eio, None);
+    let mut seen = Vec::new();
+    let end = scan(&path, 0, 0, |f| {
+        seen.push(f.offset);
+        Ok(())
+    })
+    .expect("a header page the disk will not hand over was an error of the whole walk");
+    assert_eq!(seen, vec![0], "the needle before the break is walked");
+    assert_eq!(
+        (end.end, end.unread, end.dirty, end.needles),
+        (ob, Some(ob), true, 1),
+        "the walk ends at the page; the third needle's header lies past it"
+    );
+    assert!(end.closed());
+    assert_eq!(planted.fired(), 2, "the walk's read and its second look");
+    drop(planted);
+    // (b) the last needle: nothing lies past it
+    let planted = flaky::plant(&path, oc, oc + 1, flaky::Hit::Eio, None);
+    let end = scan(&path, 0, 0, |_| Ok(())).unwrap();
+    assert_eq!(
+        (end.end, end.unread, end.dirty, end.needles),
+        (oc, Some(oc), false, 2)
+    );
+    assert!(
+        end.closed(),
+        "an end that cannot be read is no place to append"
+    );
+    drop(planted);
+    // (c) a flake: the first read fails, the second look is whole
+    let planted = flaky::plant(&path, ob, ob + 1, flaky::Hit::Eio, Some(1));
+    let (found, end) = all(&path, 0, 0);
+    assert_eq!(found.len(), 3, "the second look read the header");
+    assert_eq!(
+        (end.end, end.unread, end.dirty, end.needles),
+        (v.end, None, false, 3)
+    );
+    assert!(!end.closed());
+    assert_eq!(planted.fired(), 1);
+    drop(planted);
+    // (d) the first block of the probe past the end does not read
+    let probe = v.end + ALIGN;
+    let planted = flaky::plant(&path, probe, probe + 1, flaky::Hit::Eio, None);
+    let end = scan(&path, 0, 0, |_| Ok(()))
+        .expect("a block of the probe that would not read was an error of the whole walk");
+    assert_eq!(
+        (end.end, end.unread, end.dirty, end.needles),
+        (v.end, Some(probe), false, 3)
+    );
+    assert!(end.closed());
+    assert_eq!(planted.fired(), 1);
 }
 
 /// A volume with one shard of `len` bytes in it (the first needle, at offset 0) and the doubt a

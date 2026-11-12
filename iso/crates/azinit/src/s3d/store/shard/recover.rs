@@ -9,8 +9,9 @@
 //! the disk, so every later scan, a rebuild too, reads the same decision there.
 //!
 //! The newest volume takes the next appends unless an intact needle lies past its end (then a
-//! needle in its middle is broken, and appending would overwrite synced shards). Every other
-//! volume is sealed. What a crash left after the newest volume's end is cleared.
+//! needle in its middle is broken, and appending would overwrite synced shards) or the disk would
+//! not hand over a page at its end (a header that is there but does not read: X-DELTA-NODE5-2).
+//! Every other volume is sealed. What a crash left after the newest volume's end is cleared.
 //!
 //! A volume is synced before it is scanned: a crash between a batch's append and its sync leaves
 //! needles that are only in the page cache, and once they are indexed a repeat of the put is
@@ -48,10 +49,12 @@ pub struct Recovered {
     pub needles: u64,
     /// Torn needles the scans marked void.
     pub voided: u64,
-    /// Needles the disk would not hand over in all the looks of [`settle_unread`]: not indexed, and
-    /// nothing marked on the disk - their header and bytes stay (X-DELTA-NODE3-1).
+    /// Needles the disk would not hand over in all the looks of [`settle_unread`], and headers it
+    /// would not hand over in two looks (the walk ends there): not indexed, and nothing marked on
+    /// the disk - their header and bytes stay (X-DELTA-NODE3-1, X-DELTA-NODE5-2).
     pub unreadable: u64,
-    /// Volumes that take no more appends because a needle in their middle is broken.
+    /// Volumes that take no more appends because a needle in their middle is broken, or because a
+    /// page at their end would not be read.
     pub dirty: Vec<u32>,
     /// Bytes past the newest volume's last whole needle were cleared: a crash tore its tail.
     pub torn_tail: bool,
@@ -265,11 +268,40 @@ pub fn recover(
                 end.end
             );
         }
-        if end.dirty || Some(n) != newest {
+        // a header page the disk would not hand over in two looks ends the walk without an error: the
+        // needle there is not indexed (its header and bytes stay, nothing is voided), the volume is
+        // closed - what lies at the end is not known, so nothing is appended to it and its tail is not
+        // cleared - and the disk opens instead of being left out for one needle (X-DELTA-NODE5-2)
+        if let Some(at) = end.unread {
+            if !end.dirty {
+                out.dirty.push(n);
+            }
+            if at == end.end {
+                out.unreadable = out.unreadable.saturating_add(1);
+                crate::event!(
+                    log::Level::Error,
+                    "shard_volume",
+                    "{label}: v{n:08x}: the disk would not hand over the header at {at} in two looks (an \
+                     I/O error): the volume takes no more shards, that needle and the needles after it \
+                     are not indexed (their bytes stay; their groups rebuild them), and the needles \
+                     before it are"
+                );
+            } else {
+                crate::event!(
+                    log::Level::Error,
+                    "shard_volume",
+                    "{label}: v{n:08x}: the disk would not hand over the block at {at}, past the last \
+                     needle the walk reached ({}): what lies there is not known, so the volume takes no \
+                     more shards",
+                    end.end
+                );
+            }
+        }
+        if end.closed() || Some(n) != newest {
             changes.push(Change::Seal(n));
         }
         index.apply(&changes)?;
-        if Some(n) == newest && !end.dirty {
+        if Some(n) == newest && !end.closed() {
             out.append = Some((n, end.end));
         }
     }

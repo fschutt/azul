@@ -40,6 +40,9 @@ use crate::s3d::store::shard::ShardStore;
 pub const SCRUB_FILE: &str = "scrub.json";
 /// Findings one volume step acts on; past it the rest wait for the next pass over the volume.
 const MAX_FINDINGS: usize = 10_000;
+/// What a finding says of a shard the deep scrub read after the walk of its volume had stopped.
+const WALK_STOPPED: &str =
+    "the walk of its volume stopped before it and its needle does not check out";
 
 /// One disk's scrub state, as kept in [`SCRUB_FILE`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -488,6 +491,38 @@ pub fn deep_volume(
         Ok(())
     })?;
     looked.needles = end.needles;
+    // The walk stopped before the end of what the index holds of this volume: at a header the disk
+    // would not hand over, or one that does not decode. The needles from there on were never read,
+    // so every live row of the volume that lies at or after the stop is read whole here - a payload
+    // that fails its check is a finding, one the disk will not hand over a doubt for the policy - and
+    // the deep scrub keeps its word that every byte of the volume is read (X-DELTA-NODE5-2). The
+    // walk's own end is what a clean volume reaches, so a volume without a break costs nothing.
+    if end.end < limit {
+        ix.for_live_in_volume(volume, |e| {
+            if e.offset >= end.end && e.offset < limit {
+                budgets.disk_blocking(
+                    disk,
+                    azlin_proto::units::ByteSize::new(shard_needle_size(e.len)),
+                    0,
+                );
+                looked.needles = looked.needles.saturating_add(1);
+                match settle_row(&path, e.offset, &e.key, e.len, &e.blake3) {
+                    Settled::Whole => {}
+                    Settled::Bad => looked.findings.push(Finding {
+                        key: e.key,
+                        blake3: e.blake3,
+                        volume,
+                        offset: e.offset,
+                        what: WALK_STOPPED,
+                    }),
+                    Settled::Unread(why) => {
+                        doubts.push((doubt(e.key, volume, e.offset, e, why), WALK_STOPPED));
+                    }
+                }
+            }
+            looked.findings.len() < MAX_FINDINGS && doubts.len() < MAX_FINDINGS
+        })?;
+    }
     looked.settle(shard_dir, doubts);
     Ok(looked)
 }
