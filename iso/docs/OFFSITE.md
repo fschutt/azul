@@ -115,7 +115,8 @@ The server(s) node_config `turso_export_nodes` names export the control database
      and Worker names), give azctl a token for it (`azctl init`, or AzCtl's Setup page), then `azctl backup restore
      --from turso-<env>-<date>.azlb --into-env <env>` (AzCtl: Go live, Backups, Restore). It needs no
      `schema apply` first: the export carries every table, index and trigger. A database that only
-     `schema apply` set up counts as new (its version row and the operator's audit rows are no data);
+     `schema apply` set up counts as new (its version row, the operator's audit rows and the restore's
+     own lease row are no data: `SETUP_TABLES`);
      one that holds rows of the control plane needs `--force`. In live the restore's own audit row
      (`live backup restore`) is written last, after the restored trail.
   3. The old database's tokens do not open the new one: make the token server's and the watcher's
