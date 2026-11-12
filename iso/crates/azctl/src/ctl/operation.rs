@@ -479,6 +479,21 @@ impl Drop for Operation {
     }
 }
 
+/// The lease a run that always holds one is handed, or the refusal of a run that holds none: its
+/// row names a lease and its admission took none (a plan reaches no such function), so it does not
+/// run without it.
+///
+/// # Errors
+/// `op` is none.
+pub(super) fn require(op: Option<&Operation>) -> anyhow::Result<&Operation> {
+    op.ok_or_else(|| {
+        out::err(
+            out::FAILED,
+            "this run holds no lease, and the command needs the one its row names in the command table (ctl/command_spec.rs): nothing was changed",
+        )
+    })
+}
+
 /// [`Operation::end`] of a run that holds one; a plan holds none.
 pub async fn end(op: Option<Operation>) {
     if let Some(op) = op {

@@ -638,12 +638,7 @@ impl Admitted {
     /// # Errors
     /// The admission holds no lease.
     pub fn held(&self) -> anyhow::Result<&Operation> {
-        self.op().ok_or_else(|| {
-            out::err(
-                out::FAILED,
-                "this run holds no lease, and the command needs the one its row names in the command table (ctl/command_spec.rs): nothing was changed",
-            )
-        })
+        super::operation::require(self.op())
     }
 
     /// Gives the lease back (only this run's: one another run took over stays) and stops its
@@ -945,6 +940,9 @@ fn lease_target(
         // the node's name as the run derives it (`--name`, else the virtual server's, else
         // `n<server>`): one lease for `node provision` and `node move` of the same node
         "node move" => Some(arg("node")?),
+        // one rotation of the token master at a time, and none beside a rollout; `node-admin` (a
+        // node's admin token) and every other name hold no such lease
+        "secrets rotate" => (arg("name")? == "token-master").then(String::new),
         // a drain that only plans (`--dry-run`, or neither `--move` nor `--finish`) changes nothing
         // and holds nothing: the run's own rule, so the arm and the lease cannot disagree about it
         "site drain" => {

@@ -17,10 +17,11 @@ use azlin_proto::master::{GenerationRow, MasterKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::command_spec;
 use super::config::{self, config_dir, CtlConfig};
 use super::git;
 use super::keychain;
-use super::operation::{OpKind, Operation};
+use super::operation::{require, Operation};
 use super::out::{self, Action};
 use super::target::{Target, TargetKind, Targets};
 
@@ -2003,6 +2004,32 @@ pub async fn rotate(
     yes: bool,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
+    let (dev, ctl) = rotation_ctl(cfg, env, name)?;
+    rotate_on(cfg, env, &ctl, dev, yes, dry_run).await
+}
+
+/// [`rotate`] under the lease of the run that calls it (`op`: none for a plan): `secrets rotate`
+/// takes the lease of its row by its admission, before its arm runs, so the run reads the
+/// generations under it.
+pub async fn rotate_admitted(
+    cfg: &CtlConfig,
+    env: &str,
+    name: &str,
+    yes: bool,
+    dry_run: bool,
+    op: Option<&Operation>,
+) -> anyhow::Result<Action> {
+    let (dev, ctl) = rotation_ctl(cfg, env, name)?;
+    rotate_on_held(cfg, env, &ctl, dev, yes, dry_run, op).await
+}
+
+/// What a rotation of `name` runs on: whether it is the dev environment's, and the control
+/// database of the environment. Only the token master is rotated here; any other name is a refusal.
+fn rotation_ctl(
+    cfg: &CtlConfig,
+    env: &str,
+    name: &str,
+) -> anyhow::Result<(bool, super::control::Ctl)> {
     if name != "token-master" {
         return Err(out::err(
             out::REFUSED,
@@ -2015,10 +2042,12 @@ pub async fn rotate(
     } else {
         super::control::Ctl::connect(cfg, env)?
     };
-    rotate_on(cfg, env, &ctl, dev, yes, dry_run).await
+    Ok((dev, ctl))
 }
 
-/// [`rotate`] of the token master on `ctl`, the environment's Turso.
+/// [`rotate`] of the token master on `ctl`, the environment's Turso. A run that is no arm's (the
+/// chaos harness, a test) takes the lease of the row `secrets rotate` by
+/// [`command_spec::within`]; a plan holds none.
 pub(super) async fn rotate_on(
     cfg: &CtlConfig,
     env: &str,
@@ -2026,6 +2055,22 @@ pub(super) async fn rotate_on(
     dev: bool,
     yes: bool,
     dry_run: bool,
+) -> anyhow::Result<Action> {
+    command_spec::within(ctl, "secrets rotate", "", dry_run, |admitted| async move {
+        rotate_on_held(cfg, env, ctl, dev, yes, dry_run, admitted.op()).await
+    })
+    .await
+}
+
+/// [`rotate_on`] under the lease of the run that calls it (`op`: none for a plan).
+pub(super) async fn rotate_on_held(
+    cfg: &CtlConfig,
+    env: &str,
+    ctl: &super::control::Ctl,
+    dev: bool,
+    yes: bool,
+    dry_run: bool,
+    op: Option<&Operation>,
 ) -> anyhow::Result<Action> {
     let current = ctl.token_master()?;
     let gens = ctl.generations().await?;
@@ -2039,7 +2084,7 @@ pub(super) async fn rotate_on(
     // an interrupted run: the new master is active in Turso already, only the keychain lags
     let resumed = pending.as_ref().filter(|n| is_active(&gens, n));
     if let Some(next) = resumed {
-        return finish_interrupted(env, ctl, &current, next, &gens, yes, dry_run).await;
+        return finish_interrupted(env, ctl, &current, next, &gens, yes, dry_run, op).await;
     }
     let blocks = ctl.blocks().await?;
     let names: Vec<String> = blocks.iter().map(|b| b.name.clone()).collect();
@@ -2076,11 +2121,11 @@ pub(super) async fn rotate_on(
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
     // one rotation at a time (ARCH27 K2-9): two at once would leave the token server on one
     // run's master and Turso on the other's, and every new credential refused fleet-wide; and none
-    // beside a rollout, which signs every row with the keychain's generation (ARCH28 RF22)
-    let op = Operation::begin(ctl, OpKind::TokenMaster, "").await?;
-    let done = rotate_held(cfg, env, ctl, &op, &current, &blocks, &epochs, dev, a).await;
-    op.end().await;
-    done
+    // beside a rollout, which signs every row with the keychain's generation (ARCH28 RF22). The
+    // lease is the row's, taken by the admission before this function read the generations: a
+    // rotation that read them first could rotate from a master another run had just retired
+    let op = require(op)?;
+    rotate_held(cfg, env, ctl, op, &current, &blocks, &epochs, dev, a).await
 }
 
 /// [`rotate`] under its lease, from its step 0.
@@ -2229,6 +2274,7 @@ async fn finish_interrupted(
     gens: &[GenerationRow],
     yes: bool,
     dry_run: bool,
+    op: Option<&Operation>,
 ) -> anyhow::Result<Action> {
     let newest = gens.iter().map(|g| g.gen).max().unwrap_or(0);
     if newest > next.gen {
@@ -2273,10 +2319,8 @@ async fn finish_interrupted(
         next.gen
     );
     anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
-    let op = Operation::begin(ctl, OpKind::TokenMaster, "").await?;
-    let done = finish_held(env, ctl, &op, current, next, gens).await;
-    op.end().await;
-    let left = done?;
+    let op = require(op)?;
+    let left = finish_held(env, ctl, op, current, next, gens).await?;
     if let Some(w) = ctl
         .log_done("ctl", "secrets-rotate", Some("token-master"))
         .await

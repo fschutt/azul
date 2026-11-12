@@ -163,7 +163,15 @@ impl World {
     /// `azctl --env trial <args>` through `crate::run`, the function the command line and AzCtl
     /// call: its exit code, what it said, and what the database held at each of its requests.
     fn run(&self, args: &[&str]) -> Ran {
-        let (io, out, err) = self.io();
+        self.run_with(&[], args)
+    }
+
+    /// [`World::run`] with variables of its own: `AZLIN_SECRET_<NAME>` stands in for a keychain entry.
+    fn run_with(&self, vars: &[(&str, String)], args: &[&str]) -> Ran {
+        let (mut io, out, err) = self.io();
+        for (k, v) in vars {
+            io = io.with_var(*k, v.clone());
+        }
         let mut argv: Vec<String> = ["ctl", "--env", "trial"].map(String::from).into();
         argv.extend(args.iter().map(|a| a.to_string()));
         self.seen.lock().unwrap().clear();
@@ -312,6 +320,11 @@ pub(super) struct Leased {
 }
 
 pub(super) const LEASED: &[Leased] = &[
+    Leased {
+        row: "secrets rotate",
+        argv: &["secrets", "rotate", "token-master", "--yes"],
+        lease: "token-master",
+    },
     Leased {
         row: "site drain",
         argv: &["site", "drain", "dc-a", "--move"],
@@ -755,4 +768,73 @@ fn c5b_a_site_drain_works_under_its_lease_and_a_second_run_is_refused() {
             plan.said()
         );
     }
+}
+
+// ---- secrets rotate ------------------------------------------------------------------------------
+
+/// `secrets rotate token-master --yes` through `crate::run`: the lease `token-master` (one rotation
+/// at a time for the environment, and none beside a rollout) stands while the command works - it read
+/// the master's generations under it, which it used to read BEFORE taking the lease, so a rotation
+/// could start from a master another run had just retired - it is given back when the run FAILED (no
+/// secrets store to hand the new master over from), and a second run while another holds it is
+/// refused naming the holder and the end, before the arm read a generation. `node-admin`, which
+/// rotates a node's own token, holds no such lease: the row is keyed by what is rotated. The
+/// plan holds none. Both hand `Operation::begin`s of `secrets.rs` (the rotation and the finish of an
+/// interrupted one) are gone from the arm's path: it calls `rotate_admitted` with the admission's
+/// run. Red on the old code: with no lease taken by the admission the first assertion on the lease
+/// fails (the generations were read with no lease standing).
+#[test]
+fn c5b_a_token_master_rotation_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    let master = azlin_proto::master::MasterKey::new(0, [3; 32]).entry();
+    let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master)];
+    let argv = ["secrets", "rotate", "token-master", "--yes"];
+    let ran = w.run_with(&vars, &argv);
+    assert_eq!(ran.code, 1, "{}", ran.said());
+    assert!(
+        ran.did_work("from master_generations"),
+        "the rotation never read the generations: {}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("token-master"),
+        "the rotation read the database without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the failed run kept its lease: {}",
+        ran.said()
+    );
+    w.hold("token-master", "ctl:rival:l_1");
+    let until = w.until("token-master");
+    let again = w.run_with(&vars, &argv);
+    assert_eq!(again.code, 1, "{}", again.said());
+    let want = format!(
+        "token-master is held by another run (ctl:rival:l_1) until {}",
+        azlin_proto::time::rfc3339(until)
+    );
+    assert!(again.err.contains(&want), "{}", again.said());
+    assert!(
+        !again.did_work("from master_generations"),
+        "the rotation read beside a lease it did not hold: {}",
+        again.said()
+    );
+    assert_eq!(w.leases(), ["token-master"], "{}", again.said());
+    w.release("token-master");
+    // the plan holds none
+    let plan = w.run_with(&vars, &["secrets", "rotate", "token-master", "--dry-run"]);
+    assert!(
+        !plan
+            .glimpses
+            .iter()
+            .any(|g| g.leases.iter().any(|l| l == "token-master")),
+        "a plan held the lease: {}",
+        plan.said()
+    );
+    // a rotation of another name is no rotation of the token master: no lease
+    let admission = w.admission(&["secrets", "rotate", "node-admin", "--all"]);
+    assert!(admission.result.as_ref().expect("admitted").op().is_none());
+    assert!(w.leases().is_empty());
+    w.end(admission);
 }
