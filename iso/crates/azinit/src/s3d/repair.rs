@@ -1084,10 +1084,11 @@ const RESTORE_WINDOW: u32 = 20;
 /// verifying it).
 pub fn queued_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
     let marks = vec!["?"; blocks.len()].join(", ");
+    let queued = RestoreStatus::Queued.as_str();
     azlin_proto::hrana::Stmt::new(
         format!(
             "select r.* from restore_requests r join buckets b on b.name = r.bucket \
-             where r.status = 'queued' and b.block_id in ({marks}) \
+             where r.status = '{queued}' and b.block_id in ({marks}) \
              order by r.requested_at limit {RESTORE_WINDOW}"
         ),
         blocks
@@ -1121,6 +1122,7 @@ pub fn sweeps(round: u32) -> bool {
 /// node's (REVIEW28 X-AR2-A4).
 pub fn swept_restores_stmt(blocks: &[i64], since: UnixSecs) -> azlin_proto::hrana::Stmt {
     let marks = vec!["?"; blocks.len()].join(", ");
+    let queued = RestoreStatus::Queued.as_str();
     let mut args = vec![azlin_proto::hrana::Value::Integer(since.get())];
     args.extend(
         blocks
@@ -1130,7 +1132,7 @@ pub fn swept_restores_stmt(blocks: &[i64], since: UnixSecs) -> azlin_proto::hran
     azlin_proto::hrana::Stmt::new(
         format!(
             "select r.* from restore_requests r join buckets b on b.name = r.bucket \
-             where r.status <> 'queued' and r.requested_at >= ? and b.block_id in ({marks}) \
+             where r.status <> '{queued}' and r.requested_at >= ? and b.block_id in ({marks}) \
              order by r.requested_at desc limit {RESTORE_SWEEP_ROWS}"
         ),
         args,
@@ -1383,8 +1385,8 @@ pub async fn restore_rows<P, F, S, G, A, AF>(
             continue;
         };
         let (status, objects, error) = match outcome {
-            Ok(objects) => ("done", Some(objects as i64), None),
-            Err(why) => ("failed", None, Some(why)),
+            Ok(objects) => (RestoreStatus::Done.as_str(), Some(objects as i64), None),
+            Err(why) => (RestoreStatus::Failed.as_str(), None, Some(why)),
         };
         let values = azlin_proto::args![status, t, objects, error, id.clone()];
         set_status(FINISH_SQL, values, id.clone()).await;
