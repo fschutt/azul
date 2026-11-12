@@ -676,16 +676,6 @@ fn welcome_back(node: &Node, id: u32) {
 /// How often the node looks for data disks init mounted after this process started.
 const ADOPT_EVERY: Duration = Duration::from_secs(30);
 
-/// Whether the kernel's table of mounts (`/proc/self/mounts`, `mounts`) lists `dir` as an XFS mount.
-fn mounted_xfs(mounts: &str, dir: &Path) -> bool {
-    let target = dir.to_string_lossy();
-    mounts.lines().any(|l| {
-        let mut f = l.split_whitespace();
-        f.next();
-        f.next() == Some(&*target) && f.next() == Some("xfs")
-    })
-}
-
 /// The data disks init says it mounted (`answer`) that this process never had open (`ever`), as
 /// (label, directory): the directory is next to a disk it has open (`roots` are the directories those
 /// sit in) and the kernel's table of mounts (`mounts`) lists it as an XFS mount. The label list says
@@ -710,7 +700,7 @@ fn adoptable(
         let dir = roots
             .iter()
             .map(|r| r.join(&d.label))
-            .find(|dir| mounted_xfs(mounts, dir));
+            .find(|dir| super::store::mounted_xfs(mounts, dir));
         if let Some(dir) = dir {
             out.push((d.label.clone(), dir));
         }
@@ -724,13 +714,20 @@ fn adoptable(
 /// mounted and unseen: s3d opened only what the `--data-dir` arguments of its start named, and a
 /// rescan came from an operator. Its placed disk counted `Down` from s3d's start and out after ten
 /// minutes, and rebuilding began for a disk that sat mounted (X-DELTA-NODE-INIT-24). One that was
-/// open and let go of (evacuated, released) is not adopted again whatever init lists.
-fn adopt_into(
-    store: &super::store::Store,
-    answer: &super::health::LabelsAnswer,
-    mounts: &str,
-    node_id: u64,
-) -> Vec<String> {
+/// open and let go of (evacuated, released) is not adopted again whatever init lists. The store's
+/// table of mounts ([`Store::mount_table`]) tells the directory of a label; whether it may be opened
+/// (an XFS mount, this node's or new) is [`Store::add_disk`]'s check, the same for every way a disk
+/// appears after the start (X-DELTA-NODE2-9, X-DELTA-NODE3-4). Nothing without a table: there is no
+/// telling a mounted disk from an empty mount point.
+fn adopt_into(store: &super::store::Store, answer: &super::health::LabelsAnswer) -> Vec<String> {
+    let mounts = match store.mount_table() {
+        Some(Ok(t)) => t,
+        Some(Err(e)) => {
+            log::warn!(target: "azlin::disk", "the table of mounts does not read ({e}): a disk init mounted late is not adopted");
+            return Vec::new();
+        }
+        None => return Vec::new(),
+    };
     let roots: Vec<PathBuf> = store
         .disks()
         .iter()
@@ -739,18 +736,14 @@ fn adopt_into(
         .into_iter()
         .collect();
     let mut added = Vec::new();
-    for (label, dir) in adoptable(answer, &|l| store.ever_had(l), &roots, mounts) {
-        // the owner check a start makes (ARCH27 C36): a disk marked for another node (moved here
-        // from another server) or whose mark does not read is not this node's to open - it is left
-        // out with a `data_dir` event, as at the start, and looked at again at the next look; a new
-        // disk is marked as this node's now (X-DELTA-NODE2-9)
-        if super::owner::owned_dirs(vec![dir.clone()], node_id).is_err() {
-            continue;
-        }
+    for (label, dir) in adoptable(answer, &|l| store.ever_had(l), &roots, &mounts) {
         match store.add_disk(&dir) {
             Ok(l) => added.push(l),
             // opened meanwhile by an operator's rescan
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            // not this node's (the owner check raised its `data_dir` event): looked at again at the
+            // next look
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
             // not opened (the mount is not given to s3d yet, say): the next look tries again
             Err(e) => {
                 log::warn!(target: "azlin::disk", "{label}: init mounted it and it does not open: {e}")
@@ -760,37 +753,19 @@ fn adopt_into(
     added
 }
 
-/// One look for late-mounted data disks in `store`: init's list of the labels (the readings
-/// directory `health_dir`) and the kernel's table of mounts (`mounts`), both read here, and
-/// [`adopt_into`]. Nothing without init (process mode, or init has not looked yet): there is no
-/// list. The labels of the disks opened.
-fn adopt_once_in(
-    store: &super::store::Store,
-    health_dir: &Path,
-    mounts: &Path,
-    node_id: u64,
-) -> Vec<String> {
+/// One look for late-mounted disks in `store`: init's list of the labels (the readings
+/// directory `health_dir`) and the store's table of mounts, [`adopt_into`]. Nothing without init
+/// (process mode, or init has not looked yet): there is no list. The labels of the disks opened.
+fn adopt_once_in(store: &super::store::Store, health_dir: &Path) -> Vec<String> {
     let Some(answer) = super::inventory::labels_answer_in(health_dir) else {
         return Vec::new();
     };
-    let table = match std::fs::read_to_string(mounts) {
-        Ok(t) => t,
-        Err(e) => {
-            log::warn!(target: "azlin::disk", "{} does not read ({e}): a disk init mounted late is not adopted", mounts.display());
-            return Vec::new();
-        }
-    };
-    adopt_into(store, &answer, &table, node_id)
+    adopt_into(store, &answer)
 }
 
 /// [`adopt_once_in`] on this node: the real readings, an event for each disk opened.
 fn adopt_once(node: &Node) {
-    let added = adopt_once_in(
-        &node.store,
-        Path::new(super::health::HEALTH_DIR),
-        Path::new("/proc/self/mounts"),
-        node.node_id,
-    );
+    let added = adopt_once_in(&node.store, Path::new(super::health::HEALTH_DIR));
     for l in &added {
         log::warn!(target: "azlin::disk_added", "disk {l} added: init mounted it after this process started");
     }

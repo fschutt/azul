@@ -138,6 +138,35 @@ impl Disk {
     }
 }
 
+/// What the store checks before it opens a directory that appeared after the node's start: a
+/// hot-added disk, a disk init mounted late, a disk plugged back, the operator's `disk rescan`. ONE
+/// check for all of them, made in [`Store::add_disk`] (X-DELTA-NODE3-4): the late-mount look
+/// made the owner check alone, and `rescan` opened any `azlin-data<N>` directory with no check at
+/// all - a disk moved here from another server (marked for that node) with its writer thread and
+/// tail repair, or the empty mount point of a disk that did not mount, as a disk in the RAM root.
+#[derive(Debug, Clone)]
+pub struct Admission {
+    /// This node's id. A directory whose owner mark names another node, or does not read, is not
+    /// this node's to open (the `data_dir` event says so); a new one is marked as this node's now
+    /// ([`crate::s3d::owner::owned_dirs`], the check a start makes).
+    pub node_id: u64,
+    /// The kernel's table of mounts (`/proc/self/mounts`): the directory must be listed in it as an
+    /// XFS mount, or it is the empty mount point of a disk that is not mounted - in the RAM root,
+    /// where the disk's volume files would be written and then hidden by the next mount. None: no
+    /// mount check (process mode, where the directories next to the open ones are the disks).
+    pub mounts: Option<PathBuf>,
+}
+
+/// Whether the kernel's table of mounts (`/proc/self/mounts`, `mounts`) lists `dir` as an XFS mount.
+pub fn mounted_xfs(mounts: &str, dir: &Path) -> bool {
+    let target = dir.to_string_lossy();
+    mounts.lines().any(|l| {
+        let mut f = l.split_whitespace();
+        f.next();
+        f.next() == Some(&*target) && f.next() == Some("xfs")
+    })
+}
+
 /// The node's disks and the pieces on them.
 pub struct Store {
     /// The open disks in label order. `add_disk` and `remove_disk` change the list at runtime.
@@ -151,6 +180,9 @@ pub struct Store {
     max_volume_bytes: u64,
     /// The round-robin position of [`Store::pick_disk`].
     next_disk: AtomicUsize,
+    /// What a directory that appeared after start must show to be opened ([`Admission`]); set once
+    /// by the node at its start ([`Store::admit`]), none in the tests of the store alone.
+    admission: std::sync::OnceLock<Admission>,
     /// Piece bytes written since start ([`Store::io_bytes`], `/admin/status` `store_io`).
     pub bytes_written: AtomicU64,
     /// Piece bytes read and verified since start ([`Store::io_bytes`]).
@@ -228,6 +260,7 @@ impl Store {
             faults,
             max_volume_bytes,
             next_disk: AtomicUsize::new(0),
+            admission: std::sync::OnceLock::new(),
             bytes_written: AtomicU64::new(0),
             bytes_read: AtomicU64::new(0),
         })
@@ -238,8 +271,59 @@ impl Store {
         self.disks.read().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Opens a directory that appeared after start (a hot-added disk).
+    /// Sets what [`Store::add_disk`] checks ([`Admission`]); once: false when it was set already.
+    pub fn admit(&self, admission: Admission) -> bool {
+        self.admission.set(admission).is_ok()
+    }
+
+    /// The kernel's table of mounts as the admission names it: none when no mount is required (no
+    /// admission, or process mode); an error when the table does not read - which is no table of
+    /// nothing mounted and none of everything.
+    pub fn mount_table(&self) -> Option<io::Result<String>> {
+        let path = self.admission.get()?.mounts.as_ref()?;
+        Some(std::fs::read_to_string(path))
+    }
+
+    /// The one check of a directory that appeared after start ([`Admission`]): it is an XFS mount
+    /// (when the node runs under init) and this node's, or new and marked as this node's now. The
+    /// mount comes first: nothing is written - not even the owner mark - to the empty mount point of a
+    /// disk that is not mounted. A directory that fails is refused with the reason in the error
+    /// (kind `NotConnected`: not a mount, `PermissionDenied`: not this node's; the `data_dir` event of
+    /// the owner check is raised on its own).
+    fn admitted(&self, dir: &Path) -> io::Result<()> {
+        let Some(admission) = self.admission.get() else {
+            return Ok(());
+        };
+        if let Some(path) = &admission.mounts {
+            let table = std::fs::read_to_string(path).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{}: {e}: whether {} is mounted is not known",
+                        path.display(),
+                        dir.display()
+                    ),
+                )
+            })?;
+            if !mounted_xfs(&table, dir) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    format!(
+                        "{} is not an XFS mount (the empty mount point of a disk that did not mount?): it is not opened",
+                        dir.display()
+                    ),
+                ));
+            }
+        }
+        super::owner::owned_dirs(vec![dir.to_path_buf()], admission.node_id)
+            .map(|_| ())
+            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, format!("{e:#}")))
+    }
+
+    /// Opens a directory that appeared after start (a hot-added disk, a disk init mounted late, the
+    /// operator's rescan) once it passes the [`Admission`] check.
     pub fn add_disk(&self, dir: &Path) -> io::Result<String> {
+        self.admitted(dir)?;
         let disk = Disk::open(dir, self.max_volume_bytes, self.faults.clone())?;
         let label = disk.label.clone();
         let mut disks = self.disks.write().unwrap_or_else(|p| p.into_inner());
@@ -723,6 +807,124 @@ mod tests {
         assert!(store.rescan().is_empty(), "a second rescan opened it again");
         let labels: Vec<String> = store.disks().iter().map(|d| d.label.clone()).collect();
         assert_eq!(labels, ["azlin-data0", "azlin-data5"]);
+    }
+
+    /// X-DELTA-NODE3-4: the operator's `disk rescan` (`Store::rescan`) opened every `azlin-data<N>`
+    /// directory next to the open ones with no check at all, while the late-mount look made the owner
+    /// check alone (X-DELTA-NODE2-9, in its own caller): a disk moved here from another server, marked
+    /// for that node, was opened with its writer thread and its tail repair, and the empty mount point
+    /// of a disk that did not mount - in the RAM root - became a disk of its own, its volume files
+    /// written there and hidden by the next mount. The check is `Store::add_disk`'s now, one place for
+    /// every way a disk appears after the start: under init (a table of mounts) the directory must be an
+    /// XFS mount, and in any case it is this node's, or new and marked now. A mount point that is not
+    /// mounted is written nothing - not even the owner mark. RED by the fix reverted: the other node's
+    /// disk, the unmounted mount point and the disk whose mark does not read were opened.
+    #[test]
+    fn x_delta_node3_4_a_rescan_opens_neither_another_nodes_disk_nor_an_empty_mount_point() {
+        use crate::s3d::owner::{mark, owner_of, Owner, OWNER_FILE};
+        let root = tempfile::tempdir().unwrap();
+        let at = |l: &str| root.path().join(l);
+        let labels =
+            |s: &Store| -> Vec<String> { s.disks().iter().map(|d| d.label.clone()).collect() };
+        for l in [
+            "azlin-data0",
+            "azlin-data3",
+            "azlin-data4",
+            "azlin-data5",
+            "azlin-data6",
+        ] {
+            std::fs::create_dir_all(at(l)).unwrap();
+        }
+        // data3 was another server's disk (node 7), mounted; data4 is the mount point of a disk that
+        // did not mount (an empty directory, nothing mounted on it); data5 is a new disk, mounted;
+        // data6 is mounted and its owner mark does not read
+        mark(&at("azlin-data3"), 7).unwrap();
+        std::fs::write(at("azlin-data6").join(OWNER_FILE), b"garbage").unwrap();
+        let table = root.path().join("mounts");
+        let mounted = |ls: &[&str]| -> String {
+            ls.iter()
+                .map(|l| format!("/dev/{l} {}/{l} xfs rw 0 0\n", root.path().display()))
+                .collect()
+        };
+        std::fs::write(
+            &table,
+            mounted(&["azlin-data0", "azlin-data3", "azlin-data5", "azlin-data6"]),
+        )
+        .unwrap();
+        let store = Store::open(&[at("azlin-data0")], 1 << 20).unwrap();
+        assert!(store.admit(Admission {
+            node_id: 1,
+            mounts: Some(table.clone()),
+        }));
+        assert!(!store.admit(Admission {
+            node_id: 2,
+            mounts: None
+        }));
+        assert_eq!(store.rescan(), vec!["azlin-data5".to_string()]);
+        assert_eq!(labels(&store), ["azlin-data0", "azlin-data5"]);
+        assert_eq!(
+            owner_of(&at("azlin-data3"), 1),
+            Owner::Other(7),
+            "another node's disk: its mark is left as it was"
+        );
+        assert_eq!(
+            std::fs::read_dir(at("azlin-data3")).unwrap().count(),
+            1,
+            "another node's disk was opened: it holds more than its mark"
+        );
+        assert_eq!(
+            std::fs::read_dir(at("azlin-data4")).unwrap().count(),
+            0,
+            "something was written to the mount point of a disk that is not mounted"
+        );
+        assert_eq!(
+            owner_of(&at("azlin-data5"), 1),
+            Owner::Ours,
+            "a new disk is marked as this node's"
+        );
+        assert!(
+            matches!(owner_of(&at("azlin-data6"), 1), Owner::Unreadable(_)),
+            "a mark that does not read is left as it is"
+        );
+        // the disk mounts after all: the next rescan opens it, marked as this node's
+        std::fs::write(
+            &table,
+            mounted(&[
+                "azlin-data0",
+                "azlin-data3",
+                "azlin-data4",
+                "azlin-data5",
+                "azlin-data6",
+            ]),
+        )
+        .unwrap();
+        assert_eq!(store.rescan(), vec!["azlin-data4".to_string()]);
+        assert_eq!(owner_of(&at("azlin-data4"), 1), Owner::Ours);
+        // a table that does not read is no table of everything mounted: nothing is opened
+        std::fs::create_dir_all(at("azlin-data7")).unwrap();
+        std::fs::remove_file(&table).unwrap();
+        assert!(store.rescan().is_empty());
+        assert_eq!(std::fs::read_dir(at("azlin-data7")).unwrap().count(), 0);
+        assert_eq!(
+            labels(&store),
+            ["azlin-data0", "azlin-data4", "azlin-data5"]
+        );
+        // process mode: no table, the owner check alone - the directories next to the open ones are
+        // the disks, and another node's is still not this one's
+        let process = tempfile::tempdir().unwrap();
+        let pat = |l: &str| process.path().join(l);
+        for l in ["azlin-data0", "azlin-data1", "azlin-data2"] {
+            std::fs::create_dir_all(pat(l)).unwrap();
+        }
+        mark(&pat("azlin-data1"), 7).unwrap();
+        let store = Store::open(&[pat("azlin-data0")], 1 << 20).unwrap();
+        assert!(store.admit(Admission {
+            node_id: 1,
+            mounts: None
+        }));
+        assert_eq!(store.rescan(), vec!["azlin-data2".to_string()]);
+        assert_eq!(labels(&store), ["azlin-data0", "azlin-data2"]);
+        assert_eq!(owner_of(&pat("azlin-data1"), 1), Owner::Other(7));
     }
 
     /// DURABLE27 round 2 (a K4 pattern): the EVACUATING marker had no generation. An evacuation

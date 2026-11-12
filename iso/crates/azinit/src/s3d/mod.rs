@@ -2054,6 +2054,13 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // store
     status::start_step("opening the object store");
     let store = Arc::new(Store::open(&dirs, a.max_volume_bytes)?);
+    // the one check of a directory that appears after this start - the owner mark, and under init
+    // the mount - for the late-mount look, the operator's rescan and a returning disk alike
+    // (X-DELTA-NODE3-4)
+    store.admit(store::Admission {
+        node_id: cfg.node_id,
+        mounts: (!platform.is_process()).then(|| std::path::PathBuf::from("/proc/self/mounts")),
+    });
     // the memory budget: from MemTotal and the data disks, with node.toml's [memory] overrides
     let budget = memory::budget::Budget::for_this_machine(dirs.len(), &cfg.memory);
     log::info!(target: "azlin::memory", "{}", budget.log_line());

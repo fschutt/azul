@@ -156,7 +156,27 @@ fn late_disks() -> (tempfile::TempDir, crate::s3d::store::Store) {
     }
     let store =
         crate::s3d::store::Store::open(&[root.path().join("azlin-data0")], 1 << 20).unwrap();
+    // what the node sets at its start: the store checks what it opens - this node's, an XFS mount in
+    // the table the tests write (X-DELTA-NODE3-4)
+    assert!(store.admit(crate::s3d::store::Admission {
+        node_id: NODE,
+        mounts: Some(root.path().join(TABLE)),
+    }));
     (root, store)
+}
+
+/// Where the tests write the kernel's table of mounts: the file the store's admission names.
+const TABLE: &str = "mounts-table";
+
+/// One look for late-mounted disks with `mounts` as the kernel's table of mounts at that moment.
+fn adopt(
+    root: &tempfile::TempDir,
+    store: &crate::s3d::store::Store,
+    answer: &crate::s3d::health::LabelsAnswer,
+    mounts: &str,
+) -> Vec<String> {
+    std::fs::write(root.path().join(TABLE), mounts).unwrap();
+    adopt_into(store, answer)
 }
 
 /// A table of mounts as the kernel prints it, listing `labels` under `root` with `fstype`.
@@ -219,7 +239,7 @@ fn x_delta_node2_9_a_disk_marked_for_another_node_is_not_adopted() {
         &["azlin-data0", "azlin-data1", "azlin-data2"],
         "xfs",
     );
-    assert_eq!(adopt_into(&store, &answer, &mounts, NODE), ["azlin-data2"]);
+    assert_eq!(adopt(&root, &store, &answer, &mounts), ["azlin-data2"]);
     assert_eq!(
         open_labels(&store),
         ["azlin-data0", "azlin-data2"],
@@ -236,13 +256,13 @@ fn x_delta_node2_9_a_disk_marked_for_another_node_is_not_adopted() {
         "a new disk is marked as this node's"
     );
     // the next look: nothing to add, the other node's disk is still left out
-    assert!(adopt_into(&store, &answer, &mounts, NODE).is_empty());
+    assert!(adopt(&root, &store, &answer, &mounts).is_empty());
     // a mark that does not read: whose disk it is is not known, so it is not opened either
     let (root, store) = late_disks();
     std::fs::write(root.path().join("azlin-data1").join(OWNER_FILE), b"garbage").unwrap();
     let answer = labels_of(&[("azlin-data0", Mounted), ("azlin-data1", Mounted)]);
     let mounts = mounts_of(root.path(), &["azlin-data0", "azlin-data1"], "xfs");
-    assert!(adopt_into(&store, &answer, &mounts, NODE).is_empty());
+    assert!(adopt(&root, &store, &answer, &mounts).is_empty());
     assert_eq!(open_labels(&store), ["azlin-data0"]);
 }
 
@@ -264,10 +284,10 @@ fn x_delta_node_init_24_a_data_disk_init_mounted_after_the_start_is_opened() {
         ("azlin-data2", Unmounted),
     ]);
     let mounts = mounts_of(root.path(), &["azlin-data0", "azlin-data1"], "xfs");
-    assert_eq!(adopt_into(&store, &answer, &mounts, NODE), ["azlin-data1"]);
+    assert_eq!(adopt(&root, &store, &answer, &mounts), ["azlin-data1"]);
     assert_eq!(open_labels(&store), ["azlin-data0", "azlin-data1"]);
     // the next look has nothing to add
-    assert!(adopt_into(&store, &answer, &mounts, NODE).is_empty());
+    assert!(adopt(&root, &store, &answer, &mounts).is_empty());
     // data2 mounts later: it is opened at the look after init lists it
     let answer = labels_of(&[
         ("azlin-data0", Mounted),
@@ -279,7 +299,7 @@ fn x_delta_node_init_24_a_data_disk_init_mounted_after_the_start_is_opened() {
         &["azlin-data0", "azlin-data1", "azlin-data2"],
         "xfs",
     );
-    assert_eq!(adopt_into(&store, &answer, &mounts, NODE), ["azlin-data2"]);
+    assert_eq!(adopt(&root, &store, &answer, &mounts), ["azlin-data2"]);
     assert_eq!(
         open_labels(&store),
         ["azlin-data0", "azlin-data1", "azlin-data2"]
@@ -294,14 +314,14 @@ fn x_delta_node_init_24_the_look_reads_init_s_list_and_the_kernels_table() {
     use crate::s3d::health::LabelState::Mounted;
     let (root, store) = late_disks();
     let health = tempfile::tempdir().unwrap();
-    let table = health.path().join("mounts");
+    let table = root.path().join(TABLE);
     std::fs::write(
         &table,
         mounts_of(root.path(), &["azlin-data0", "azlin-data1"], "xfs"),
     )
     .unwrap();
     // no list yet: nothing
-    assert!(adopt_once_in(&store, health.path(), &table, NODE).is_empty());
+    assert!(adopt_once_in(&store, health.path()).is_empty());
     let list = labels_of(&[("azlin-data0", Mounted), ("azlin-data1", Mounted)]);
     std::fs::write(
         health.path().join(crate::s3d::health::LABELS_FILE),
@@ -309,19 +329,16 @@ fn x_delta_node_init_24_the_look_reads_init_s_list_and_the_kernels_table() {
     )
     .unwrap();
     // a table that does not read is no table of nothing mounted, and no table of everything: nothing
-    assert!(adopt_once_in(
-        &store,
-        health.path(),
-        &health.path().join("no-such-table"),
-        NODE
-    )
-    .is_empty());
+    std::fs::remove_file(&table).unwrap();
+    assert!(adopt_once_in(&store, health.path()).is_empty());
     assert_eq!(open_labels(&store), ["azlin-data0"]);
     // both read: the late disk is opened
-    assert_eq!(
-        adopt_once_in(&store, health.path(), &table, NODE),
-        ["azlin-data1"]
-    );
+    std::fs::write(
+        &table,
+        mounts_of(root.path(), &["azlin-data0", "azlin-data1"], "xfs"),
+    )
+    .unwrap();
+    assert_eq!(adopt_once_in(&store, health.path()), ["azlin-data1"]);
     assert_eq!(open_labels(&store), ["azlin-data0", "azlin-data1"]);
 }
 
@@ -344,21 +361,21 @@ fn x_delta_node_init_24_only_a_directory_the_kernel_lists_as_an_xfs_mount_is_ope
     let answer = labels_of(&[("azlin-data0", Mounted), ("azlin-data1", Mounted)]);
     // listed as mounted, nothing mounted at it
     let stale = mounts_of(root.path(), &["azlin-data0"], "xfs");
-    assert!(adopt_into(&store, &answer, &stale, NODE).is_empty());
+    assert!(adopt(&root, &store, &answer, &stale).is_empty());
     assert!(
         untouched(1),
         "nothing was written under an unmounted mount point"
     );
     // another file system at it
     let ext4 = mounts_of(root.path(), &["azlin-data0", "azlin-data1"], "ext4");
-    assert!(adopt_into(&store, &answer, &ext4, NODE).is_empty());
+    assert!(adopt(&root, &store, &answer, &ext4).is_empty());
     assert!(untouched(1));
     // a longer label's entry is not this label's
     let longer = format!(
         "/dev/sdx {}/azlin-data10 xfs rw 0 0\n",
         root.path().display()
     );
-    assert!(adopt_into(&store, &answer, &longer, NODE).is_empty());
+    assert!(adopt(&root, &store, &answer, &longer).is_empty());
     assert!(untouched(1));
     // the states that are no mount, and a name that is no data disk's
     let mounts = mounts_of(
@@ -369,13 +386,13 @@ fn x_delta_node_init_24_only_a_directory_the_kernel_lists_as_an_xfs_mount_is_ope
     for state in [Unmounted, Doubled] {
         let not_mounted = labels_of(&[("azlin-data1", state)]);
         assert!(
-            adopt_into(&store, &not_mounted, &mounts, NODE).is_empty(),
+            adopt(&root, &store, &not_mounted, &mounts).is_empty(),
             "{state:?}"
         );
         assert!(untouched(1), "{state:?}");
     }
     let meta = labels_of(&[("azlin-meta", Mounted)]);
-    assert!(adopt_into(&store, &meta, &mounts, NODE).is_empty());
+    assert!(adopt(&root, &store, &meta, &mounts).is_empty());
     assert_eq!(open_labels(&store), ["azlin-data0"]);
 }
 
@@ -388,14 +405,14 @@ fn x_delta_node_init_24_a_disk_the_node_let_go_of_is_not_adopted_again() {
     let (root, store) = late_disks();
     let answer = labels_of(&[("azlin-data0", Mounted), ("azlin-data1", Mounted)]);
     let mounts = mounts_of(root.path(), &["azlin-data0", "azlin-data1"], "xfs");
-    assert_eq!(adopt_into(&store, &answer, &mounts, NODE), ["azlin-data1"]);
+    assert_eq!(adopt(&root, &store, &answer, &mounts), ["azlin-data1"]);
     // the evacuation of data1 ended: the store let go of it
     assert!(store.remove_disk("azlin-data1"));
     assert!(
         store.ever_had("azlin-data1"),
         "the store remembers it had it"
     );
-    assert!(adopt_into(&store, &answer, &mounts, NODE).is_empty());
+    assert!(adopt(&root, &store, &answer, &mounts).is_empty());
     assert_eq!(open_labels(&store), ["azlin-data0"]);
     // the first disk too, a disk the start opened
     assert!(store.ever_had("azlin-data0"));
