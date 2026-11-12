@@ -126,15 +126,31 @@ fn never() -> Fail {
     fail_from("a statement that is never sent", 0)
 }
 
-/// What the key store holds besides the public halves the keyring keeps beside a signing key
-/// (`<name>.pub`): a key stored without its half (a test's `store.set`, or one from before the
-/// halves) gets it written the first time the keyring reads the key, which is no change of a secret.
-fn held_secrets(store: &Counting) -> std::collections::BTreeMap<String, String> {
-    store
-        .items()
-        .into_iter()
-        .filter(|(name, _)| !name.ends_with(".pub"))
-        .collect()
+/// What "nothing was stored" is held to (X-DELTA-TESTFIX-4): the key store took NO write since
+/// `writes` - a public half counts, a rewrite of the same value counts, a removal counts - and it
+/// holds what it held (`items`, from `Counting::items`); the error names what moved. A fixture
+/// stores a signing key as the run does, through `keychain::set`, so its public half
+/// (`<name>.pub`) is there BEFORE the baseline and no read of a run writes it: the half is
+/// accounted for in the setup, not left out of the comparison (the oracle that left it out,
+/// "no secret changed", was blind to a half written alone and to a same-value rewrite).
+fn stored_nothing(
+    store: &Counting,
+    writes: usize,
+    items: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let taken = store.writes().saturating_sub(writes);
+    if taken == 0 {
+        return Ok(());
+    }
+    let held = store.items();
+    let moved: std::collections::BTreeSet<&String> = held
+        .keys()
+        .chain(items.keys())
+        .filter(|name| held.get(*name) != items.get(*name))
+        .collect();
+    Err(format!(
+        "the key store took {taken} write(s); items that differ now: {moved:?}"
+    ))
 }
 
 async fn count(ctl: &Ctl, table: &str) -> i64 {
@@ -995,8 +1011,14 @@ fn c1_2_a_resumed_rotation_refuses_when_turso_has_a_newer_generation() {
                 .await
                 .unwrap();
         }
-        store.set("trial/token-master-next", &g1.entry()).unwrap();
-        let before = held_secrets(&store);
+        // `next` as the run's own rotation stored it: the key and its public half, both of them
+        // before the baseline
+        super::super::keychain::set("trial/token-master-next", &g1.entry()).unwrap();
+        assert!(
+            store.held("trial/token-master-next.pub").is_some(),
+            "the keyring stored next's public half beside it"
+        );
+        let (writes, before) = (store.writes(), store.items());
         let cfg = super::super::config::CtlConfig::default();
         let e = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, true, false)
             .await
@@ -1006,7 +1028,11 @@ fn c1_2_a_resumed_rotation_refuses_when_turso_has_a_newer_generation() {
             format!("{e:#}").contains("another machine rotated"),
             "{e:#}"
         );
-        assert_eq!(held_secrets(&store), before, "nothing was stored");
+        assert_eq!(
+            stored_nothing(&store, writes, &before),
+            Ok(()),
+            "nothing was stored"
+        );
         assert!(signed_by(&ctl, &[g0]).await, "nothing was signed");
     });
 }
@@ -1029,8 +1055,12 @@ fn c1_2_the_plan_of_a_resumed_rotation_names_the_signing() {
             )
             .await
             .unwrap();
-        store.set("trial/token-master-next", &g1.entry()).unwrap();
-        let before = held_secrets(&store);
+        super::super::keychain::set("trial/token-master-next", &g1.entry()).unwrap();
+        assert!(
+            store.held("trial/token-master-next.pub").is_some(),
+            "the keyring stored next's public half beside it"
+        );
+        let (writes, before) = (store.writes(), store.items());
         let cfg = super::super::config::CtlConfig::default();
         let plan = super::super::secrets::rotate_on(&cfg, "trial", &ctl, false, false, true)
             .await
@@ -1043,9 +1073,61 @@ fn c1_2_the_plan_of_a_resumed_rotation_names_the_signing() {
             "{:?}",
             plan.steps
         );
-        assert_eq!(held_secrets(&store), before, "a plan stores nothing");
+        assert_eq!(
+            stored_nothing(&store, writes, &before),
+            Ok(()),
+            "a plan stores nothing"
+        );
         assert!(!signed_by(&ctl, &[g1]).await, "a plan signs nothing");
     });
+}
+
+/// X-DELTA-TESTFIX-4, the negative control of "nothing was stored": the comparator holds for a key
+/// store nothing touched and fails for every way a key store is written - a new secret, a changed
+/// one, a removed one, the SAME value written again, a public half ALONE and a public half written
+/// again (the last three are what the oracle "no secret changed" could not see).
+#[test]
+fn x_delta_testfix_4_nothing_stored_fails_for_anything_the_key_store_took() {
+    fn held() -> Counting {
+        let store = Counting::default();
+        store.set("trial/token-master-next", "g1:x").unwrap();
+        store.set("trial/token-master-next.pub", "p1").unwrap();
+        store
+    }
+    let plants: [(&str, fn(&Counting)); 6] = [
+        ("a new secret", |s: &Counting| {
+            s.set("trial/jwt-seed", "s").unwrap()
+        }),
+        ("a changed secret", |s: &Counting| {
+            s.set("trial/token-master-next", "g1:y").unwrap()
+        }),
+        ("a removed secret", |s: &Counting| {
+            s.delete("trial/token-master-next").unwrap()
+        }),
+        ("the same value written again", |s: &Counting| {
+            s.set("trial/token-master-next", "g1:x").unwrap()
+        }),
+        ("a public half alone", |s: &Counting| {
+            s.set("trial/jwt-seed.pub", "p").unwrap()
+        }),
+        ("a public half written again", |s: &Counting| {
+            s.set("trial/token-master-next.pub", "p1").unwrap()
+        }),
+    ];
+    let store = held();
+    let (writes, items) = (store.writes(), store.items());
+    assert_eq!(
+        stored_nothing(&store, writes, &items),
+        Ok(()),
+        "a key store nothing touched"
+    );
+    for (what, plant) in plants {
+        let store = held();
+        let (writes, items) = (store.writes(), store.items());
+        plant(&store);
+        let said = stored_nothing(&store, writes, &items).expect_err(what);
+        assert!(said.contains("took 1 write"), "{what}: {said}");
+    }
 }
 
 /// C1-2 / X-AR1-7: the activation's transaction holds only while the rotation's lease is this
