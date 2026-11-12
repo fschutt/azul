@@ -964,11 +964,12 @@ fn rf8_the_wider_gate_holds_its_counts() {
     // 576 after round 30's first count; 593 on 2026-11-11 (X-TESTFIX-REST-5): the lanes after it
     // added 18 raw `now`/`at`/`bytes` items to private functions and fields (the rows marked in
     // units_wider_baseline.rs), one moved to the public-names gate, and four of the first run's items
-    // were typed or renamed away in that pass (github.rs, providers.rs, the shard store)
+    // were typed or renamed away in that pass (github.rs, providers.rs, the shard store); 592 on
+    // 2026-11-12 (X-TESTFIX-REST-5): azctl's payments.rs `KEY_DAYS` is a `Days`
     const {
         assert!(
-            wider::WIDER_LEFT <= 593,
-            "the wider raw units left only go down (593 on 2026-11-11, 583 at the start of round 30)"
+            wider::WIDER_LEFT <= 592,
+            "the wider raw units left only go down (592 on 2026-11-12, 593 on 2026-11-11, 583 at the start of round 30)"
         )
     };
 }

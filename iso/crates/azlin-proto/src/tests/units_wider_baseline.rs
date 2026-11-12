@@ -28,7 +28,6 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azctl/src/ctl/netops.rs", 1),
     ("azctl/src/ctl/node_logs.rs", 3),
     ("azctl/src/ctl/ops.rs", 8), // X-TESTFIX-REST-5: 6 -> 8: `order_day(now)` and `order_day(days: f64)`
-    ("azctl/src/ctl/payments.rs", 1), // X-TESTFIX-REST-5: 0 -> 1: `const KEY_DAYS: i64`
     ("azctl/src/ctl/prices.rs", 1),
     ("azctl/src/ctl/providers.rs", 1),
     ("azctl/src/ctl/providers/adapter.rs", 2),
@@ -181,4 +180,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 3), // 4 -> 3: `fills(now)` is counted by the public-names gate now
 ];
-pub const WIDER_LEFT: usize = 593;
+pub const WIDER_LEFT: usize = 592;

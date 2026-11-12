@@ -1303,7 +1303,7 @@ pub(crate) struct Ask<'a> {
 /// one for at least 24 hours, and the request's note holds the day it was made on, not the second.
 /// A retry is therefore made on that day only; later the key may be forgotten and the same key
 /// would refund a second time if the first ask had applied (REVIEW28-delta MONEY-APPS-4).
-const KEY_DAYS: i64 = 1;
+const KEY_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(1);
 
 /// The note of an earlier ask of a refund of this payment (`refund_requests`): what was asked and
 /// the day it was asked on.
@@ -1371,7 +1371,7 @@ pub(crate) async fn judge_retry(
         )));
     }
     let age = ask.today - note.day;
-    if !(0..KEY_DAYS).contains(&age) {
+    if !(0..KEY_DAYS.to_i64()).contains(&age) {
         return Err(refuse(format!(
             "the earlier ask of the refund of {} is from day {} (today is day {}): {} no longer remembers its key, so asking again could refund twice. Look at {}'s dashboard (`azctl payments show {}`): a refund there is booked by its webhook; if there is none, the ask never applied - take the request off record in the control database (delete from refund_requests where checkout_id = '{}' and payment = '{}') and ask again",
             ask.payment, note.day, ask.today, ask.provider, ask.provider, ask.event, ask.checkout, ask.payment
