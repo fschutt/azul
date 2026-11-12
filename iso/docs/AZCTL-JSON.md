@@ -601,7 +601,7 @@ device token), and the opt-in client error counts.
    "lockdown_at":null,"lockdown_by":null,"lockdown_pending_until":null,"ban_reason":null,"ban_until":null},
  "lockdown_log":[{"at":1759800000,"action":"lockdown","authorized_by":"recovery:rk_legacy","detail":"..."}],
  "members":[{"member":"m1","role":"owner","added_at":1759000000,"removed_at":null}],
- "revocations":[{"member":null,"not_before":1759800000,"created_at":1759800000}],
+ "revocations":[{"member":null,"not_before":1759800010,"created_at":1759800000}],
  "revoked_token_families":[{"family":"f1","member":"m1","revoked_at":1759800000,"reason":"reuse"}],
  "restores":[{"id":2,"prefix":"","as_of":1759700000,"requested_at":1759800000,"status":"done","done_at":1759800100,"objects":12,"error":null}],
  "restore_announcements":[{"epoch":1,"kind":"point_in_time","as_of":1759700000,"prefix":"","announced_at":1759800000,"announced_by":"device","verified":true}],
