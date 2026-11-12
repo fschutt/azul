@@ -1119,3 +1119,49 @@ fn x_delta_node2_4_init_s_status_says_whether_the_release_is_pending_and_an_olde
         "a status without the part read as pending"
     );
 }
+
+/// X-DELTA-EDGE T29 and T30: the two faults the node's writer tests plant (`fsync_error`, a failed
+/// `fdatasync` after the appends landed; `create_error`, the rollover meeting a full file system)
+/// are fields of the document `/admin/fault` takes, by the names the harness sends. A misspelled
+/// field or error name is refused, never a no-op (K13); a disk fault that sets neither writes a
+/// document without them, so a status of this node still reads where the fields are not known
+/// (the document's rules: a new field is optional).
+#[test]
+fn x_delta_edge_the_fsync_and_the_create_faults_read_by_their_names_and_a_misspelling_is_refused() {
+    let f: DiskFault = serde_json::from_value(json!({
+        "fsync_error": "enospc",
+        "create_error": {"after_creates": 1, "error": "eio"},
+    }))
+    .unwrap();
+    assert_eq!(f.fsync_error, Some(DiskError::Enospc));
+    assert_eq!(
+        f.create_error,
+        Some(CreateFault {
+            after_creates: 1,
+            error: DiskError::Eio
+        })
+    );
+    let back: DiskFault = serde_json::from_value(serde_json::to_value(&f).unwrap()).unwrap();
+    assert_eq!(back, f, "the faults read back as they were written");
+    // a creation fault that names no error is a full file system, and one that lets none through
+    let all: DiskFault = serde_json::from_value(json!({"create_error": {}})).unwrap();
+    assert_eq!(all.create_error, Some(CreateFault::default()));
+    assert_eq!(CreateFault::default().error, DiskError::Enospc);
+    // neither set: the fields are left out of the document
+    let plain = serde_json::to_value(DiskFault::default()).unwrap();
+    assert!(
+        plain.get("fsync_error").is_none() && plain.get("create_error").is_none(),
+        "{plain}"
+    );
+    for bad in [
+        json!({"fsync_err": "eio"}),
+        json!({"fsync_error": "enospace"}),
+        json!({"create_error": {"after": 1}}),
+        json!({"create_error": {"error": "ebadf"}}),
+    ] {
+        assert!(
+            serde_json::from_value::<DiskFault>(bad.clone()).is_err(),
+            "{bad} was taken"
+        );
+    }
+}

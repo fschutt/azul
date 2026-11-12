@@ -231,6 +231,8 @@ The disk faults the scenarios set, as `/admin/fault` takes them (`{"disk": "azli
 | `slow_io_ms`, `latency` | a fixed wait; base + jitter + spikes (`spike_per_million`, `spike_ms`), capped at 120 s |
 | `slow_then_dead` | slower every `every` I/Os by `step_ms`, dead after `dead_after` |
 | `lying_fsync` | fdatasync answers yes and does nothing; a power cut takes what it lied about |
+| `fsync_error` | every fdatasync fails (`"enospc"` or `"eio"`) after the appends landed: the batch's answers are all Busy and the disk is failed, no receipt is signed (the unit tests of the writer) |
+| `create_error` | the creation of a new volume fails with `error` (`"enospc"`, `"eio"`) once `after_creates` creations went through: the rollover meets a full file system, the half-made file is removed, the disk is full and not failed (the unit tests of the writer) |
 | `torn_write` | the write after `after_writes` lands in part (`keep_bytes`), then EIO, or the node crashes (`crash`) |
 | `misdirected` | every `every`-th write lands `shift_bytes` away (before the asked offset with `backward: true`) and the disk says it worked |
 | `bitflip_reads`, `bitflip_writes` | a bit flipped in the next N reads / writes |

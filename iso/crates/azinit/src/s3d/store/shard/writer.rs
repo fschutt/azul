@@ -608,7 +608,15 @@ fn append(
     let fits = st.current.as_ref().is_some_and(|v| v.fits(header.len));
     if !fits {
         let number = st.next;
-        let fresh = match Volume::create(&st.dir, number, st.capacity, st.preallocate) {
+        let made = Volume::create_via(
+            &st.dir,
+            number,
+            st.capacity,
+            st.preallocate,
+            &st.faults,
+            &st.label,
+        );
+        let fresh = match made {
             Ok(v) => v,
             Err(e) if e.kind() == io::ErrorKind::StorageFull => {
                 mark_full(st, &format!("no room for volume v{number:08x}: {e}"));
@@ -882,10 +890,10 @@ mod tests {
     use tokio::sync::Semaphore;
 
     use super::*;
-    use crate::s3d::store::faults::{DiskFault, PowerCut, TornWrite};
+    use crate::s3d::store::faults::{CreateFault, DiskError, DiskFault, PowerCut, TornWrite};
     use crate::s3d::store::shard::index::IndexConfig;
     use crate::s3d::store::shard::tests::{chunk, pg_of};
-    use crate::s3d::store::shard::volume::volume_numbers;
+    use crate::s3d::store::shard::volume::{scan, volume_numbers};
 
     /// The disk the tests' writers write to, by its faults' name.
     pub(super) const LABEL: &str = "azlin-data1";
@@ -1186,6 +1194,371 @@ mod tests {
         assert!(
             cuts.is_empty(),
             "the power cut found writes no fdatasync covered: {cuts:?}"
+        );
+    }
+
+    /// The key of the shard [`put_job`] writes for `n`.
+    fn key_of(n: u32) -> ShardKey {
+        let c = chunk(n);
+        ShardKey {
+            pg: pg_of(&c),
+            chunk: c,
+            pos: 0,
+        }
+    }
+
+    /// X-DELTA-EDGE T29 (E14): sixteen puts wait on one `fdatasync` and it fails (ENOSPC at the
+    /// flush, or EIO) after their needles were appended. No answer may be a receipt, since nothing
+    /// of the batch is known to be on the disk: all sixteen are Busy and say why. The disk is
+    /// failed (on Linux a failed sync may have dropped the dirty pages, so the batch is never
+    /// retried), no batch counts as synced and the index took none of the sixteen rows. RED when
+    /// the sync's error is not taken for a failure: the sixteen answers are then receipts for
+    /// shards no sync covered, and the first assertion on them fails.
+    #[test]
+    fn a_failed_fdatasync_fails_all_16_puts_and_the_disk() {
+        for kind in [DiskError::Enospc, DiskError::Eio] {
+            let dir = tempfile::tempdir().unwrap();
+            let shard_dir = dir.path().join("shards");
+            let faults = Arc::new(Faults::default());
+            faults.set(
+                LABEL,
+                DiskFault {
+                    fsync_error: Some(kind),
+                    ..Default::default()
+                },
+            );
+            let status = Arc::new(DiskStatus::default());
+            let budget = Arc::new(Semaphore::new(16));
+            // all sixteen wait before the loop starts, so they make one batch and one fdatasync
+            let (tx, rx) = std::sync::mpsc::sync_channel(16);
+            let mut answers = Vec::new();
+            for n in 0..16u32 {
+                let (job, answer) = put_job(21_000 + n, 1000, &budget);
+                assert!(tx.send(job).is_ok(), "the queue closed");
+                answers.push(answer);
+            }
+            drop(tx);
+            run(state(&shard_dir, faults.clone(), status.clone()), rx);
+            for (n, mut a) in answers.into_iter().enumerate() {
+                match a.try_recv() {
+                    Ok(Err(PutError::Busy(why))) => assert!(
+                        why.contains("fdatasync"),
+                        "{kind:?}: put {n} was refused without saying that the sync failed: {why}"
+                    ),
+                    other => panic!("{kind:?}: put {n} of the batch whose sync failed: {other:?}"),
+                }
+            }
+            assert!(
+                status.failed.load(Ordering::Relaxed),
+                "{kind:?}: a failed fdatasync fails the disk"
+            );
+            assert!(
+                !status.full.load(Ordering::Relaxed),
+                "{kind:?}: the failed sync is the disk's failure, not a full disk"
+            );
+            assert_eq!(
+                status.batches.load(Ordering::Relaxed),
+                0,
+                "{kind:?}: no batch was synced"
+            );
+            // the fault fired at the sync and nowhere else: every needle was appended first
+            assert_eq!(
+                status.puts.load(Ordering::Relaxed),
+                16,
+                "{kind:?}: all sixteen needles were appended before the sync failed"
+            );
+            let seen = faults.status();
+            let fired = seen.disks.get(LABEL).map(|d| (d.errors, d.failed_writes));
+            assert_eq!(
+                fired,
+                Some((1, 0)),
+                "{kind:?}: one failed sync, no failed write: {seen:?}"
+            );
+            // the index took no row of the batch: a read of any of them finds nothing
+            let (index, _) =
+                Index::open(&shard_dir.join("index.db"), IndexConfig::default()).unwrap();
+            for n in 0..16u32 {
+                assert!(
+                    index.get(&key_of(21_000 + n)).unwrap().is_none(),
+                    "{kind:?}: the index holds a row of shard {n} of the batch whose sync failed"
+                );
+            }
+        }
+    }
+
+    /// X-DELTA-EDGE T29 through the store (`ShardStore::put`, the writer thread and the reopen):
+    /// the put that waited on the failed sync gets no receipt, the disk is failed and the next put
+    /// is refused at the door. The needle's write landed all the same and no sync covered it: the
+    /// reopen indexes it (nothing ever receipted it, so it is an orphan for the garbage
+    /// collection), and the index the reopen comes to equals one rebuilt from the volumes. RED
+    /// when the sync's error is not a failure: the put is answered with a receipt.
+    #[tokio::test]
+    async fn a_put_the_failed_fdatasync_did_not_cover_gets_no_receipt_and_the_reopened_index_equals_a_rebuilt_one(
+    ) {
+        use crate::s3d::store::shard::tests::{cfg, key, open, payload, put_req, specs};
+        use crate::s3d::store::shard::volume::SHARD_DIR;
+        use crate::s3d::store::shard::ShardStore;
+
+        let dir = tempfile::tempdir().unwrap();
+        let faults = Arc::new(Faults::default());
+        let store =
+            ShardStore::open(specs(dir.path(), &[1]), key(), faults.clone(), cfg()).unwrap();
+        faults.set(
+            LABEL,
+            DiskFault {
+                fsync_error: Some(DiskError::Eio),
+                ..Default::default()
+            },
+        );
+        let c = chunk(23_000);
+        let bytes = payload(&c, 0, 30_000);
+        let req = put_req(1, c, 0, &bytes);
+        match store.put(&req, Bytes::from(bytes.clone())).await {
+            Err(PutError::Busy(why)) => assert!(
+                why.contains("fdatasync"),
+                "the put was refused without saying that the sync failed: {why}"
+            ),
+            other => panic!("the put whose batch the failed sync did not cover: {other:?}"),
+        }
+        let stats = store.stats();
+        assert!(
+            stats[0].failed && !stats[0].full,
+            "a failed fdatasync fails the disk (failed {}, full {})",
+            stats[0].failed,
+            stats[0].full
+        );
+        let again = store.put(&req, Bytes::from(bytes)).await;
+        assert!(
+            matches!(&again, Err(PutError::Busy(why)) if why == "the disk failed"),
+            "a put to the failed disk is refused at the door: {again:?}"
+        );
+        drop(store);
+
+        // the reopen finds the needle the failed sync did not cover (its write landed) and
+        // indexes it; the index it comes to is the one a rebuild from the volumes makes
+        let reopened = open(dir.path(), &[1], cfg());
+        let kept = reopened.index_dump(1).await.unwrap();
+        drop(reopened);
+        let shards = dir.path().join("azlin-data1").join(SHARD_DIR);
+        for name in ["index.db", "index.db-wal", "index.db-shm"] {
+            let _ = std::fs::remove_file(shards.join(name));
+        }
+        let rebuilt = open(dir.path(), &[1], cfg()).index_dump(1).await.unwrap();
+        let (kept, rebuilt) = (
+            String::from_utf8_lossy(&kept).to_string(),
+            String::from_utf8_lossy(&rebuilt).to_string(),
+        );
+        assert_eq!(
+            kept.matches("shard ").count(),
+            1,
+            "the reopen indexed the one needle the volume holds:\n{kept}"
+        );
+        assert_eq!(
+            kept, rebuilt,
+            "the reopened index equals one rebuilt from the volumes"
+        );
+    }
+
+    /// X-DELTA-EDGE T30 (E14): five puts in one batch, three needles fill the volume and the file
+    /// system has no room for the next one, so the creation of the rollover's volume fails with
+    /// ENOSPC. The three before it are receipted (synced, and the volume holds them whole), the
+    /// two after it answer Full (the caller takes the next candidate), the disk is full and not
+    /// failed, and no empty `v<N>.dat` is left behind. The flag ends at the next creation that
+    /// works. RED when a StorageFull of the creation is taken for a failed write (the disk fails
+    /// and the three get no receipt) and when the half-made file is not removed (the next creation
+    /// meets EEXIST, which fails the disk).
+    #[test]
+    fn a_rollover_on_a_full_filesystem_answers_full_not_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let faults = Arc::new(Faults::default());
+        // the first volume is made, the second is refused for lack of room
+        faults.set(
+            LABEL,
+            DiskFault {
+                create_error: Some(CreateFault {
+                    after_creates: 1,
+                    error: DiskError::Enospc,
+                }),
+                ..Default::default()
+            },
+        );
+        faults.set_track_unsynced(true);
+        let status = Arc::new(DiskStatus::default());
+        let budget = Arc::new(Semaphore::new(8));
+        let mut st = state(&shard_dir, faults.clone(), status.clone());
+        // 30 000 bytes make a 32 KiB needle: three fit a volume of 100 KiB
+        st.capacity = 100 * 1024;
+        let (tx, rx) = std::sync::mpsc::sync_channel(5);
+        let mut answers = Vec::new();
+        for n in 0..5u32 {
+            let (job, answer) = put_job(31_000 + n, 30_000, &budget);
+            assert!(tx.send(job).is_ok(), "the queue closed");
+            answers.push(answer);
+        }
+        drop(tx);
+        run(st, rx);
+        for (n, mut a) in answers.into_iter().enumerate() {
+            match (n, a.try_recv()) {
+                (0..=2, Ok(Ok(_))) => {}
+                (3..=4, Ok(Err(PutError::Full))) => {}
+                (_, other) => {
+                    panic!("put {n} of the batch that met the full file system: {other:?}")
+                }
+            }
+        }
+        assert!(
+            status.full.load(Ordering::Relaxed) && !status.failed.load(Ordering::Relaxed),
+            "a rollover on a full file system is a full disk, not a failed one (full {}, failed {})",
+            status.full.load(Ordering::Relaxed),
+            status.failed.load(Ordering::Relaxed)
+        );
+        let failed_creates = faults.status().disks.get(LABEL).map(|d| d.failed_writes);
+        assert!(
+            failed_creates.is_some_and(|n| n >= 1),
+            "the creation fault fired: {failed_creates:?}"
+        );
+        assert_eq!(
+            status.batches.load(Ordering::Relaxed),
+            1,
+            "the three puts before the rollover were synced as one batch"
+        );
+        assert_eq!(
+            faults.unsynced_at_answer(),
+            0,
+            "the three receipts went out after the volume's sync"
+        );
+        assert_eq!(
+            volume_numbers(&shard_dir).unwrap(),
+            vec![1],
+            "the half-made volume of the refused rollover is gone"
+        );
+        // the volume holds the three receipted needles whole, and no other
+        let mut whole = Vec::new();
+        scan(&volume_path(&shard_dir, 1), 0, 0, |found| {
+            assert!(found.intact, "a needle of the volume fails its check");
+            whole.push(found.header.chunk);
+            Ok(())
+        })
+        .unwrap();
+        let receipted: Vec<[u8; 16]> = (0..3u32).map(|n| chunk(31_000 + n)).collect();
+        assert_eq!(whole, receipted, "the needles of the volume");
+        // the room is back: the next creation works, and only then is the disk no longer full
+        faults.clear();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (job, mut answer) = put_job(31_100, 30_000, &budget);
+        assert!(tx.send(job).is_ok(), "the queue closed");
+        drop(tx);
+        run(state(&shard_dir, faults.clone(), status.clone()), rx);
+        assert!(
+            matches!(answer.try_recv(), Ok(Ok(_))),
+            "a put after the room came back"
+        );
+        assert!(
+            !status.full.load(Ordering::Relaxed) && !status.failed.load(Ordering::Relaxed),
+            "the flag ends at the creation that works"
+        );
+        assert_eq!(volume_numbers(&shard_dir).unwrap(), vec![1, 2]);
+    }
+
+    /// X-DELTA-EDGE T31 (E14): the batch's sync worked, the answers are receipts, and then the
+    /// index cannot take the batch (a trigger of a second connection refuses every row, as a full
+    /// or failing SSD would). The sixteen receipts stand and the disk is not failed; the index is
+    /// behind, so a read of any of the sixteen finds nothing until it catches up. The next batch
+    /// first brings the index in line with the volumes: while that fails, its puts are Busy
+    /// ("behind") and the disk is still not failed; once it works, every one of the sixteen is in
+    /// the index with the very entry its receipt came from. RED when a failed index commit fails
+    /// the disk or the answers (the sixteen are not receipts), or when the catch-up leaves a shard
+    /// out.
+    #[test]
+    fn an_index_commit_that_fails_after_the_sync_keeps_16_receipts_and_catches_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let shard_dir = dir.path().join("shards");
+        let faults = Arc::new(Faults::default());
+        faults.set_track_unsynced(true);
+        let status = Arc::new(DiskStatus::default());
+        let budget = Arc::new(Semaphore::new(18));
+        let mut st = state(&shard_dir, faults.clone(), status.clone());
+        let index_path = shard_dir.join("index.db");
+        let reader = Index::open_reader(&index_path, IndexConfig::default()).unwrap();
+        // a second connection of this process (the VFS shares its lock) plants the failure
+        let side = crate::util::sqlite::open(&index_path).unwrap();
+        side.execute_batch(
+            "create trigger refuse_rows before insert on shards \
+             begin select raise(abort, 'the index takes no rows (test)'); end;",
+        )
+        .unwrap();
+
+        let (jobs, answers): (Vec<Job>, Vec<_>) = (0..16u32)
+            .map(|n| put_job(22_000 + n, 1000, &budget))
+            .unzip();
+        commit(&mut st, jobs);
+        let mut receipted = Vec::new();
+        for (n, mut a) in answers.into_iter().enumerate() {
+            match a.try_recv() {
+                Ok(Ok(entry)) => receipted.push(entry),
+                other => panic!("put {n} of the batch whose index commit failed: {other:?}"),
+            }
+        }
+        assert!(
+            st.behind,
+            "the failed index commit leaves the writer behind"
+        );
+        assert!(
+            !status.failed.load(Ordering::Relaxed),
+            "a failed index commit is not a failed disk: the shards are synced"
+        );
+        assert_eq!(status.batches.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            faults.unsynced_at_answer(),
+            0,
+            "the sixteen receipts went out after the sync"
+        );
+        for n in 0..16u32 {
+            assert!(
+                reader.live(&key_of(22_000 + n)).unwrap().is_none(),
+                "shard {n}: a read finds it before the index catches up (it answers Missing)"
+            );
+        }
+
+        // the catch-up fails too: the next put is refused as behind, nothing is appended
+        let (job, mut busy) = put_job(22_100, 1000, &budget);
+        commit(&mut st, vec![job]);
+        match busy.try_recv() {
+            Ok(Err(PutError::Busy(why))) => assert_eq!(why, "the disk's index is behind"),
+            other => panic!("a put while the index cannot catch up: {other:?}"),
+        }
+        assert!(st.behind && !status.failed.load(Ordering::Relaxed));
+        assert_eq!(
+            status.puts.load(Ordering::Relaxed),
+            16,
+            "nothing was appended while the writer is behind"
+        );
+
+        // the index can take rows again: the next batch catches up, then writes
+        side.execute_batch("drop trigger refuse_rows").unwrap();
+        let (job, mut next) = put_job(22_101, 1000, &budget);
+        commit(&mut st, vec![job]);
+        assert!(
+            matches!(next.try_recv(), Ok(Ok(_))),
+            "a put after the index can take rows"
+        );
+        assert!(!st.behind, "the catch-up worked");
+        for (n, entry) in receipted.iter().enumerate() {
+            let key = key_of(22_000 + n as u32);
+            assert_eq!(
+                reader.live(&key).unwrap().as_ref(),
+                Some(entry),
+                "shard {n}: the index holds the entry its receipt came from"
+            );
+        }
+        assert!(
+            reader.live(&key_of(22_101)).unwrap().is_some(),
+            "the put of the batch that caught up is indexed too"
+        );
+        assert!(
+            reader.live(&key_of(22_100)).unwrap().is_none(),
+            "the put that was refused as behind was never appended"
         );
     }
 }

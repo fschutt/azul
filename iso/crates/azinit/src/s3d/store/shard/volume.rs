@@ -93,13 +93,45 @@ impl Volume {
     /// the directory, so the volume and its length survive a power cut before its first needle is
     /// receipted. A full disk shows as `StorageFull`.
     pub fn create(dir: &Path, number: u32, capacity: u64, preallocate: bool) -> io::Result<Volume> {
+        Volume::create_with(dir, number, capacity, preallocate, || None)
+    }
+
+    /// [`Volume::create`] through the fault layer of disk `label`: its `create_error` fails the
+    /// creation after the file is made, where the preallocation of a file system with no room
+    /// would, so the removal of the half-made file is the production code's own.
+    pub fn create_via(
+        dir: &Path,
+        number: u32,
+        capacity: u64,
+        preallocate: bool,
+        faults: &Faults,
+        label: &str,
+    ) -> io::Result<Volume> {
+        Volume::create_with(dir, number, capacity, preallocate, || {
+            faults.create_error(label)
+        })
+    }
+
+    /// The creation both entry points share; `refused` is asked once the file exists and says
+    /// the error the space for it fails with, if any.
+    fn create_with(
+        dir: &Path,
+        number: u32,
+        capacity: u64,
+        preallocate: bool,
+        refused: impl FnOnce() -> Option<io::Error>,
+    ) -> io::Result<Volume> {
         std::fs::create_dir_all(dir)?;
         let path = volume_path(dir, number);
         let file = open_with(
             &path,
             OpenOptions::new().read(true).write(true).create_new(true),
         )?;
-        if let Err(e) = make_room(dir, &file, capacity, preallocate) {
+        let made = match refused() {
+            Some(e) => Err(e),
+            None => make_room(dir, &file, capacity, preallocate),
+        };
+        if let Err(e) = made {
             // a volume without its space, or not known to be on the disk, is of no use; it holds
             // nothing yet, and the next attempt starts clean instead of meeting it (EEXIST)
             if let Err(rm) = std::fs::remove_file(&path) {

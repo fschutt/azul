@@ -1470,6 +1470,38 @@ pub struct DiskFault {
     /// Every read and every write fails with EMFILE: the process has no file descriptor left.
     /// The server's shortage, never the disk's (R05, IoClass::Shortage): no disk may fail for it.
     pub fd_shortage: bool,
+    /// Every `fdatasync` of the disk fails with this error while the writes before it landed: a
+    /// full file system at the group commit's flush, or a disk that fails the flush (X-DELTA-EDGE
+    /// T29). Writes, reads and the rest of the disk are as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fsync_error: Option<DiskError>,
+    /// The creation of a new volume fails: the rollover meeting a full file system, with the
+    /// half-made file the production code has to take away (X-DELTA-EDGE T30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub create_error: Option<CreateFault>,
+}
+
+/// The error a [`DiskFault`]'s `fsync_error` or `create_error` answers with: what a full disk and
+/// a failing disk give, in the words of the errno.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskError {
+    /// ENOSPC, "no space left on device": the disk is full, not failed.
+    #[default]
+    Enospc,
+    /// EIO: the disk's own I/O error, which fails the disk.
+    Eio,
+}
+
+/// The creation of a volume fails with `error` once `after_creates` creations went through: the
+/// first volume of a disk is made, the rollover into the next is refused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CreateFault {
+    /// Creations to let through before the first failure (0: every creation fails).
+    pub after_creates: u64,
+    /// What the failing creations answer.
+    pub error: DiskError,
 }
 
 /// Which I/Os of a disk fail with EIO: those touching a range, plus a random share.

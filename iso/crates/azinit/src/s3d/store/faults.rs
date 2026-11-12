@@ -52,7 +52,8 @@ const EMFILE: i32 = 24;
 // types (`POST /admin/fault` takes them, `/admin/status` shows them), so the harness and the node
 // share them and a field either side does not know is refused.
 pub use azlin_proto::admin_doc::{
-    CrashArm, DiskFault, EioRule, Latency, Misdirect, PowerCut, SlowThenDead, TornWrite,
+    CrashArm, CreateFault, DiskError, DiskFault, EioRule, Latency, Misdirect, PowerCut,
+    SlowThenDead, TornWrite,
 };
 
 /// What a power cut did to one file.
@@ -84,6 +85,8 @@ struct Live {
     ios: u64,
     /// Bytes written since the fault was set, for `enospc_after_bytes`.
     bytes: u64,
+    /// Volumes the writer tried to create since the fault was set, for `create_error`.
+    creates: u64,
     /// The disk died (`slow_then_dead` ran out, or a crash in a test): every I/O fails with EIO.
     dead: bool,
     /// Reads and writes the fault failed since it was set: a chaos run with a rate of errors
@@ -200,6 +203,19 @@ impl Live {
         self.hits = self.hits.saturating_add(1);
     }
 
+    /// The error the creation of the next volume gets: `create_error`'s, once its `after_creates`
+    /// creations went through. Every attempt counts, whether it fails or not.
+    fn plan_create(&mut self) -> Option<io::Error> {
+        let rule = self.fault.create_error.clone()?;
+        let n = self.creates;
+        self.creates = self.creates.saturating_add(1);
+        if n < rule.after_creates {
+            return None;
+        }
+        self.write_failed();
+        Some(disk_error(rule.error))
+    }
+
     fn plan_write(&mut self, path: &Path, offset: u64, len: usize) -> WritePlan {
         if self.fault.removed {
             return WritePlan::Fail(removed_error());
@@ -284,6 +300,14 @@ fn enospc() -> io::Error {
         io::ErrorKind::StorageFull,
         "no space left on device (fault)",
     )
+}
+
+/// The error a fault's [`DiskError`] stands for.
+fn disk_error(e: DiskError) -> io::Error {
+    match e {
+        DiskError::Enospc => enospc(),
+        DiskError::Eio => eio(),
+    }
 }
 
 fn power_off_error() -> io::Error {
@@ -510,6 +534,18 @@ impl Faults {
         .flatten()
     }
 
+    /// The error the creation of a new volume on `disk` gets right now: the power gone, or the
+    /// disk's `create_error` once its `after_creates` creations went through. A disk that is
+    /// removed, dead or full fails the append before a volume is asked for
+    /// ([`Faults::write_error`]), so this is the one fault of a creation alone: the rollover into
+    /// a new volume on a file system that has no room for it.
+    pub fn create_error(&self, disk: &str) -> Option<io::Error> {
+        if self.powered_off.load(Ordering::SeqCst) {
+            return Some(power_off_error());
+        }
+        self.with_disk(disk, Live::plan_create).flatten()
+    }
+
     /// The error every read on `disk` gets right now: removed, dead or failing.
     pub fn read_error(&self, disk: &str) -> Option<io::Error> {
         if self.powered_off.load(Ordering::SeqCst) {
@@ -692,7 +728,9 @@ impl Faults {
         written
     }
 
-    /// fdatasync through the fault layer: a lying disk answers success without syncing.
+    /// fdatasync through the fault layer: a lying disk answers success without syncing, a disk
+    /// with an `fsync_error` fails it (the writes before it stay unsynced), and a removed or
+    /// dead one fails it as it fails every I/O.
     pub fn sync(&self, disk: &str, path: &Path, file: &File) -> io::Result<()> {
         if self.any.load(Ordering::Relaxed) {
             if self.powered_off.load(Ordering::SeqCst) {
@@ -703,6 +741,8 @@ impl Faults {
                     Err(removed_error())
                 } else if l.dead {
                     Err(eio())
+                } else if let Some(e) = l.fault.fsync_error {
+                    Err(disk_error(e))
                 } else {
                     Ok(l.fault.lying_fsync)
                 };
