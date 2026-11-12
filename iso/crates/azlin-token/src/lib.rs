@@ -663,11 +663,32 @@ impl Config {
 
     /// Native: `state/token.json` holds everything; keys are generated lazily per tier. `masters`:
     /// every token-master generation the server holds (`--token-master`).
+    ///
+    /// The file has three answers and only one of them makes a new config: the file system says
+    /// there is no such entry (NotFound). A file that is there is read, and one that cannot be read
+    /// or does not parse refuses the start; a stat that FAILS (EIO, ELOOP, a stale mount, a link
+    /// whose target is gone) is no "no file" either (X-ARCH30-2: it was, and `save` renamed fresh
+    /// state over the private issuer keys and the token master). A refusal writes nothing. A new
+    /// file is made only where none is ([`create_state_file`]), so a second start at the same time
+    /// reads what the first made and never replaces it.
     pub fn load_or_create(
         dir: &std::path::Path,
         masters: &[MasterKey],
         dev: bool,
         long_lived: bool,
+    ) -> Result<Config, String> {
+        Config::load_or_create_at(dir, masters, dev, long_lived, &|_| ())
+    }
+
+    /// [`Config::load_or_create`] with the one seam its race test needs: `between` runs after
+    /// the file was found absent and before this start makes it (what another start does in that
+    /// window). Production passes a function that does nothing.
+    fn load_or_create_at(
+        dir: &std::path::Path,
+        masters: &[MasterKey],
+        dev: bool,
+        long_lived: bool,
+        between: &dyn Fn(&std::path::Path),
     ) -> Result<Config, String> {
         let newest = masters
             .iter()
@@ -682,43 +703,131 @@ impl Config {
                 p.display()
             ));
         }
-        let mut cfg = if p.exists() {
-            serde_json::from_slice::<Config>(&std::fs::read(&p).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?
-        } else {
-            Config {
-                token_master: newest.key.clone(),
-                token_masters: Vec::new(),
-                dev,
-                long_lived,
-                issuer_keys: BTreeMap::new(),
-                base_url: String::new(),
-                state_dir: None,
-                year: default_year(),
-                webhook_secret: None,
-                cash: None,
+        let mut cfg = match read_state_file(&p)? {
+            Some(cfg) => cfg,
+            None => {
+                let mut fresh = Config {
+                    token_master: newest.key.clone(),
+                    token_masters: Vec::new(),
+                    dev,
+                    long_lived,
+                    issuer_keys: BTreeMap::new(),
+                    base_url: String::new(),
+                    state_dir: None,
+                    year: default_year(),
+                    webhook_secret: None,
+                    cash: None,
+                };
+                fresh.adopt_flags(dir, masters, newest, dev, long_lived);
+                between(&p);
+                if create_state_file(&p, &fresh.state_body()?)? {
+                    return Ok(fresh);
+                }
+                // another start made the file between our look and our make: this start reads what
+                // that one made, as a start that found it would, and replaces nothing blind
+                read_state_file(&p)?.ok_or_else(|| {
+                    format!(
+                        "{}: made by another start and gone again: nothing was written; start again",
+                        p.display()
+                    )
+                })?
             }
         };
-        cfg.token_master = newest.key.clone();
-        cfg.token_masters = masters.iter().map(|m| m.entry().into()).collect();
-        // the clock's year unless `--issuer-year` sets one again (an older token.json kept 2026)
-        cfg.year = default_year();
-        cfg.dev = dev;
-        cfg.long_lived = long_lived;
-        cfg.state_dir = Some(dir.to_string_lossy().to_string());
+        cfg.adopt_flags(dir, masters, newest, dev, long_lived);
         cfg.save()?;
         Ok(cfg)
+    }
+
+    /// What every start sets from its own flags, whatever the file says: the masters it was
+    /// given, the clock's issuer year (unless `--issuer-year` sets one again: an older token.json
+    /// kept 2026), the dev and long-lived switches, and where this state lives.
+    fn adopt_flags(
+        &mut self,
+        dir: &std::path::Path,
+        masters: &[MasterKey],
+        newest: &MasterKey,
+        dev: bool,
+        long_lived: bool,
+    ) {
+        self.token_master = newest.key.clone();
+        self.token_masters = masters.iter().map(|m| m.entry().into()).collect();
+        self.year = default_year();
+        self.dev = dev;
+        self.long_lived = long_lived;
+        self.state_dir = Some(dir.to_string_lossy().to_string());
+    }
+
+    /// The bytes `token.json` holds: the private keys are written through `secret::exposed`.
+    fn state_body(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec_pretty(self).map_err(|e| e.to_string())
     }
 
     pub fn save(&self) -> Result<(), String> {
         if let Some(d) = &self.state_dir {
             write_state_file(
                 &std::path::Path::new(d).join("token.json"),
-                &serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?,
+                &self.state_body()?,
             )?;
         }
         Ok(())
     }
+}
+
+/// The sentence a state file that cannot be used ends the start with: which file, what was wrong,
+/// and that nothing was written (the file holds the token master and the private issuer keys, so a
+/// start never makes a new one over what it could not look at).
+fn state_file_refusal(path: &std::path::Path, what: &str, why: &str) -> String {
+    format!(
+        "{}: {what}: {why}. The token server does not start and writes nothing: this file holds the token master and the private issuer keys, and a new one would replace them. Fix the cause (the disk, the permissions, the link), or move the file away on purpose, and start again",
+        path.display()
+    )
+}
+
+/// The state file: `Ok(None)` only when the file system says there is no such entry (NotFound of the
+/// entry itself: a link is an entry, so a link whose target is gone is there and refuses); the config
+/// it holds when it is there; an error naming the file for everything else - a stat that fails, an
+/// entry that is no regular file (a read of a FIFO would wait for ever), a file that cannot be read,
+/// one that does not parse (the parse error is scrubbed: serde quotes the values it chokes on, and
+/// these are private keys).
+fn read_state_file(path: &std::path::Path) -> Result<Option<Config>, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(state_file_refusal(
+                path,
+                "cannot be looked at",
+                &e.to_string(),
+            ))
+        }
+    }
+    // an entry is there: where it points is looked at too (a link whose target is gone, or that loops,
+    // is an error here and no missing file)
+    let meta = std::fs::metadata(path).map_err(|e| {
+        state_file_refusal(
+            path,
+            "is there but what it points to cannot be looked at",
+            &e.to_string(),
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(state_file_refusal(
+            path,
+            "is no regular file",
+            "a folder, a pipe or a device stands where the state file should be",
+        ));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| state_file_refusal(path, "cannot be read", &e.to_string()))?;
+    serde_json::from_slice::<Config>(&bytes)
+        .map(Some)
+        .map_err(|e| {
+            state_file_refusal(
+                path,
+                "is no token server state file",
+                &azlin_proto::scrub::serde_message(&e.to_string()),
+            )
+        })
 }
 
 /// Writes the native server's state file (`token.json`: the token master, the private issuer
@@ -726,18 +835,63 @@ impl Config {
 /// over it, the folder synced (ENV27 leftover: it was written with the default permissions, and a
 /// cut write left half a file).
 pub fn write_state_file(path: &std::path::Path, body: &[u8]) -> Result<(), String> {
-    use std::io::Write;
     let tmp = path.with_extension("json.tmp");
+    write_private_tmp(&tmp, body, false)?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    sync_folder_of(path);
+    Ok(())
+}
+
+/// Makes the state file `path` with `body` ONLY where nothing is: `Ok(true)` when this call made it,
+/// `Ok(false)` when an entry is there already (another start made it first): what is there is never
+/// replaced and never touched. The body is written whole, 0600, synced, to a file of its own and
+/// then linked into place: `link` fails where `rename` would replace, so two starts at once on a
+/// missing file cannot both win, and a reader never meets half a file (a file made empty first and
+/// written after would leave one for ever when the run is cut in between).
+pub fn create_state_file(path: &std::path::Path, body: &[u8]) -> Result<bool, String> {
+    let tmp = path.with_extension(format!(
+        "json.new.{}",
+        azlin_proto::hex(&azlin_proto::random_vec(8))
+    ));
+    write_private_tmp(&tmp, body, true)?;
+    let linked = std::fs::hard_link(&tmp, path);
+    // our own temporary name has done its work either way; a name that cannot be removed is litter
+    // beside the file, never a reason to call the made file unmade
+    let removed = std::fs::remove_file(&tmp);
+    match linked {
+        Ok(()) => {
+            if let Err(e) = removed {
+                log_err(&format!(
+                    "{}: made, but its temporary name stays: {e}",
+                    tmp.display()
+                ));
+            }
+            sync_folder_of(path);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("{}: cannot be made ({e})", path.display())),
+    }
+}
+
+/// `tmp` written whole and synced, readable by its owner only. `new`: the file must not exist yet
+/// (a unique name, so the only one that finds it is a leftover of a cut run of this same name,
+/// which is refused and named); otherwise a leftover of a cut run is written over.
+fn write_private_tmp(tmp: &std::path::Path, body: &[u8], new: bool) -> Result<(), String> {
+    use std::io::Write;
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true);
+    if new {
+        o.create_new(true);
+    } else {
+        o.create(true).truncate(true);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         o.mode(0o600);
     }
-    let mut f = o
-        .open(&tmp)
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let mut f = o.open(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     // a temporary file a cut run left keeps its mode: 0600 whatever it had
     #[cfg(unix)]
     {
@@ -747,26 +901,42 @@ pub fn write_state_file(path: &std::path::Path, body: &[u8]) -> Result<(), Strin
     }
     f.write_all(body)
         .and_then(|()| f.sync_all())
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| format!("{}: {e}", tmp.display()))
+}
+
+/// The folder of `path` synced, so a rename or link into it survives a power cut.
+fn sync_folder_of(path: &std::path::Path) {
     if let Some(dir) = path.parent() {
         if let Ok(d) = std::fs::File::open(dir) {
             // the rename is in the folder once it is synced; a folder that cannot sync is no error
             let _ = d.sync_all();
         }
     }
-    Ok(())
 }
 
 /// An existing state file readable by its group or by others is set to 0600: its old mode, none
-/// when it was owner-only already or is not there.
+/// when it was owner-only already or is not there (the file system says NotFound). A stat that
+/// FAILS (EIO, EACCES, ENOTDIR, ELOOP) is the error: it is no "not there" and no "owner-only"
+/// (X-ARCH30-2: it was `Ok(None)`, and the start went on to make a new file over the old one).
 pub fn tighten_state_file(path: &std::path::Path) -> Result<Option<u32>, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = std::fs::metadata(path) else {
-            return Ok(None);
+        let meta = match std::fs::metadata(path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(state_file_refusal(
+                    path,
+                    "cannot be looked at",
+                    &e.to_string(),
+                ))
+            }
         };
+        // a folder, a pipe or a device is no state file to tighten: the reader refuses it, in words
+        if !meta.is_file() {
+            return Ok(None);
+        }
         let mode = meta.permissions().mode() & 0o777;
         if mode & 0o077 == 0 {
             return Ok(None);
