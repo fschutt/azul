@@ -210,6 +210,27 @@ pub enum GetError {
     Bad(String),
 }
 
+/// A shard a read could not get from its disk - an I/O error - and what the scrub's next step looks at
+/// again with the policy of [`volume::settle_unread`] (X-NODE3-L-1): a latent sector error is found by
+/// the deep scrub every four weeks, by a compaction or by the next open, and the read that meets it
+/// first only answered `Unreadable`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unread {
+    /// The shard.
+    pub key: ShardKey,
+    /// The volume its needle is in, where it starts and its payload's length and hash, as its row said.
+    pub volume: u32,
+    pub offset: u64,
+    pub len: u32,
+    pub blake3: [u8; 32],
+    /// What the read said.
+    pub why: String,
+}
+
+/// How many shards per disk wait for the scrub's next look: a disk that fails every read is not waited
+/// on shard by shard - its deep run takes the rest - and this bounds what a flood of failing reads keeps.
+const UNREAD_HINTS_MAX: usize = 128;
+
 /// What one disk did and how it is, for `/admin/status` `store_v1.disks` and the tests: the
 /// admin document's type.
 pub use azlin_proto::admin_doc::ShardDiskStats as DiskStats;
@@ -763,6 +784,9 @@ pub struct ShardStore {
     /// the group is rebuilt (or its chunk fetched from the off-site copy) at once instead of at
     /// the next pass.
     pub damaged: tokio::sync::Notify,
+    /// The shards reads met I/O errors on, by disk, until the scrub's next step takes them
+    /// ([`ShardStore::take_unread`], X-NODE3-L-1).
+    unread: Mutex<BTreeMap<u32, Vec<Unread>>>,
 }
 
 impl ShardStore {
@@ -817,6 +841,7 @@ impl ShardStore {
             opening: Mutex::new(BTreeSet::new()),
             unopened: Mutex::new(unopened),
             damaged: tokio::sync::Notify::new(),
+            unread: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -1234,7 +1259,13 @@ impl ShardStore {
             match read {
                 Ok(r) => return Ok((info(d.id, &entry, r.header.as_ref()), r.bytes)),
                 Err(ReadError::Corrupt(_)) => corrupt = true,
-                Err(ReadError::Io(e)) => unreadable = Some(format!("disk {}: {e}", d.id)),
+                Err(ReadError::Io(e)) => {
+                    unreadable = Some(format!("disk {}: {e}", d.id));
+                    // one failed read is nobody's verdict (the copy stays), but it is a doubt the scrub's next
+                    // step settles - three looks from the device, then unlisted when they all fail - not
+                    // one that waits for the next deep run, up to four weeks off (X-NODE3-L-1)
+                    self.note_unread(&d, key, &entry, &e);
+                }
                 Err(e) => busy = Some(format!("disk {}: {e}", d.id)),
             }
         }
@@ -1247,6 +1278,37 @@ impl ShardStore {
         } else {
             Err(GetError::Missing)
         }
+    }
+
+    /// A read of the shard `key` (the row `entry`) on `d` met the I/O error `why`: kept for the scrub's next step
+    /// ([`ShardStore::take_unread`]), once per place, at most [`UNREAD_HINTS_MAX`] a disk.
+    fn note_unread(&self, d: &ShardDisk, key: &ShardKey, entry: &Entry, why: &io::Error) {
+        let mut all = self.unread.lock().unwrap_or_else(|p| p.into_inner());
+        let hints = all.entry(d.id).or_default();
+        let known = hints
+            .iter()
+            .any(|h| h.key == *key && h.volume == entry.volume && h.offset == entry.offset);
+        if known || hints.len() >= UNREAD_HINTS_MAX {
+            return;
+        }
+        hints.push(Unread {
+            key: *key,
+            volume: entry.volume,
+            offset: entry.offset,
+            len: entry.len,
+            blake3: entry.blake3,
+            why: why.to_string(),
+        });
+    }
+
+    /// The shards reads met I/O errors on, from disk `disk`, since the last call: the scrub's next step
+    /// looks at them (X-NODE3-L-1). They are forgotten here.
+    pub fn take_unread(&self, disk: u32) -> Vec<Unread> {
+        self.unread
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&disk)
+            .unwrap_or_default()
     }
 
     /// Takes out a shard a read found bad twice ([`ShardStore::forget`]: its needle void, its

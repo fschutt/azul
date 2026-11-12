@@ -928,3 +928,96 @@ async fn a_restart_mid_round_resumes_at_the_next_volume() {
         "a new run began"
     );
 }
+
+/// X-NODE3-L-1: a read that meets an I/O error that stays used to answer `Unreadable` and nothing more: the
+/// shard stayed listed - its group at 5 of 6 while the metadata says 6 - until the next deep scrub (every four
+/// weeks), a compaction or an open found it. The read is a doubt now ([`ShardStore::take_unread`]) and the
+/// scrub's very next step - a light one, the deep run is four weeks away - settles it by the policy: (a) the looks
+/// from the device fail too (a latent sector error): unlisted, so its group rebuilds the position, the needle left
+/// as it is; (b) they read whole (the read failed in passing: a cable, a controller): nothing is taken out. The
+/// weekly count takes the unlisted shard once, through the step's own `bad_needles`. RED by the read not noting its
+/// doubt: (a) stays listed and the step counts nothing.
+#[tokio::test]
+async fn x_node3_l_1_a_read_that_meets_an_error_that_stays_is_settled_by_the_next_scrub_step() {
+    for looks_fail in [true, false] {
+        let s = Stage0::with_volume(64 * 1024);
+        let c = chunk(1);
+        write(&s, &c, &[]).await;
+        let disk = s.placement(c.pg).disks[2];
+        fill(&s, disk, 40).await;
+        // the first run, a deep one, is over: the next deep run is four weeks away
+        let (deep, found) = round(&s, disk, NOW).await;
+        assert!(deep && found.is_empty());
+        let (path, offset, len) = s.store.locate(disk, &skey(&c, 2)).await.unwrap();
+        let from = offset + shard_payload_at(len);
+        let label = s
+            .store
+            .stats()
+            .into_iter()
+            .find(|d| d.disk == disk)
+            .unwrap()
+            .label;
+        // the disk fails its reads: the read of the shard answers Unreadable, from the other shards the chunk is read
+        s.store.faults().set(
+            &label,
+            azlin_proto::admin_doc::DiskFault {
+                fail_reads: true,
+                ..Default::default()
+            },
+        );
+        let got = s.store.get(Some(disk), &skey(&c, 2), None).await;
+        assert!(
+            matches!(got, Err(crate::s3d::store::shard::GetError::Unreadable(_))),
+            "looks_fail {looks_fail}: {got:?}"
+        );
+        s.store.faults().clear();
+        // the looks of the policy: a latent sector error fails them all, a flake reads whole
+        let planted = looks_fail
+            .then(|| flaky::plant(&path, from, from + u64::from(len), flaky::Hit::Eio, None));
+        let st = step(
+            &s.store,
+            &s.engine.scrub,
+            s.engine.budgets.clone(),
+            disk,
+            NOW + 60,
+        )
+        .await
+        .unwrap();
+        assert!(!st.deep, "the next deep run is four weeks away");
+        let held = s.store.peek(disk, vec![skey(&c, 2)]).await.unwrap();
+        if looks_fail {
+            assert_eq!(st.unlisted, 1, "{st:?}");
+            assert_eq!(st.bad_needles(), 1, "the weekly count takes it once");
+            assert_eq!(held[0], Held::Absent, "unlisted: its group rebuilds it");
+            assert!(
+                !header_at(&path, offset).unwrap().unwrap().is_void(),
+                "the needle is left as it is"
+            );
+            drop(planted);
+            // the group rebuilds the position at its home
+            let r = s.pass(NOW + 120).await;
+            let rebuilt: u64 = r
+                .healed
+                .iter()
+                .filter(|(pg, _)| *pg == c.pg)
+                .map(|(_, h)| h.rebuilt)
+                .sum();
+            assert_eq!(rebuilt, 1, "{:?}", r.healed);
+        } else {
+            assert_eq!((st.unlisted, st.unread, st.transient), (0, 0, 1), "{st:?}");
+            assert!(matches!(held[0], Held::Live { .. }), "{:?}", held[0]);
+            assert_eq!(st.bad_needles(), 0);
+        }
+        // told once: the next step has nothing of it
+        let again = step(
+            &s.store,
+            &s.engine.scrub,
+            s.engine.budgets.clone(),
+            disk,
+            NOW + 120,
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.unlisted, 0, "counted again");
+    }
+}

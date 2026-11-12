@@ -122,6 +122,15 @@ pub struct Step {
 }
 
 impl Step {
+    /// What `more` did joins what this step did.
+    fn merge(&mut self, more: Step) {
+        self.findings.extend(more.findings);
+        self.forgotten = self.forgotten.saturating_add(more.forgotten);
+        self.transient = self.transient.saturating_add(more.transient);
+        self.unlisted = self.unlisted.saturating_add(more.unlisted);
+        self.unread = self.unread.saturating_add(more.unread);
+    }
+
     /// What the step adds to the disk's weekly count of bad needles, the counter the monitor's drain
     /// rule reads (`azlin_proto::disklife::monitor::Limits::scrub_bad_week`): the shards found bad,
     /// and the shards the disk would not hand over (unlisted, or kept for now). Each counts once, when
@@ -482,9 +491,87 @@ pub fn deep_volume(
     Ok(looked)
 }
 
-/// One scrub step on this server's `disk`: the next volume of the deep run when one is due (or
-/// asked for), else the next sealed volume of the light round. Findings are forgotten right away.
+/// One scrub step on this server's `disk`: first the shards reads met I/O errors on since the last step
+/// ([`settle_hints`], X-NODE3-L-1), then the next volume of the deep run when one is due (or asked
+/// for), else the next sealed volume of the light round. Findings are forgotten right away.
 pub async fn step(
+    store: &ShardStore,
+    state: &ScrubState,
+    budgets: Arc<Budgets>,
+    disk: DiskId,
+    now: i64,
+) -> io::Result<Step> {
+    let hinted = settle_hints(store, state, disk).await?;
+    match step_volume(store, state, budgets, disk, now).await {
+        Ok(mut out) => {
+            out.merge(hinted);
+            Ok(out)
+        }
+        Err(e) => {
+            // the disk was taken out meanwhile (a compaction): what the hints did still counts toward its
+            // weekly count of bad needles, which the loop tells with its next pass
+            state.note_bad(disk, hinted.bad_needles());
+            Err(e)
+        }
+    }
+}
+
+/// The shards reads met I/O errors on since the last step, judged now by the policy ([`settle_unread`]:
+/// three looks from the device, half a minute apart) instead of at the next deep run: whole after all is
+/// nothing, bytes that come back wrong are a finding the writer looks at again, and a shard no look could
+/// read is unlisted - taken out as a volume's own check takes them ([`take_out`]). A read answers
+/// `Unreadable` and keeps the copy (one failed read is nobody's verdict); this is what then decides
+/// (X-NODE3-L-1: it waited for the next deep run, up to four weeks off).
+async fn settle_hints(store: &ShardStore, state: &ScrubState, disk: DiskId) -> io::Result<Step> {
+    let hints = store.take_unread(disk);
+    if hints.is_empty() {
+        return Ok(Step::default());
+    }
+    let (shard_dir, _) = store
+        .paths(disk)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such disk"))?;
+    let doubts: Vec<(Doubt, &'static str)> = hints
+        .into_iter()
+        .map(|u| {
+            (
+                Doubt {
+                    key: u.key,
+                    volume: u.volume,
+                    offset: u.offset,
+                    len: u.len,
+                    blake3: u.blake3,
+                    why: u.why,
+                },
+                "a read of its bytes met an error that stayed",
+            )
+        })
+        .collect();
+    let dir = shard_dir.clone();
+    // the looks wait half a minute between them: on a blocking thread, never on the runtime's
+    let looked = tokio::task::spawn_blocking(move || {
+        let mut looked = Looked::default();
+        looked.settle(&dir, doubts);
+        looked
+    })
+    .await
+    .map_err(io::Error::other)?;
+    let mut out = Step {
+        transient: looked.transient,
+        ..Step::default()
+    };
+    take_out(store, disk, &looked.findings, &looked.unreadable, &mut out).await;
+    out.findings = looked.findings;
+    let mut s = state.get(disk, &shard_dir);
+    s.findings = s
+        .findings
+        .saturating_add(out.findings.len() as u64)
+        .saturating_add(out.unlisted);
+    state.put(disk, &shard_dir, s);
+    Ok(out)
+}
+
+/// [`step`]'s check of one volume (the deep run's or the light round's).
+async fn step_volume(
     store: &ShardStore,
     state: &ScrubState,
     budgets: Arc<Budgets>,
@@ -586,7 +673,57 @@ pub async fn step(
     } = looked;
     out.needles = needles;
     out.transient = transient;
-    for f in &findings {
+    take_out(store, disk, &findings, &unreadable, &mut out).await;
+    if transient > 0 || !unreadable.is_empty() {
+        crate::event!(
+            log::Level::Warn,
+            "scrub",
+            "disk {disk} v{volume:08x}: {transient} needles failed a first read and passed a later one from the device (nothing taken out); {} could not be read in {UNREAD_LOOKS} looks and are unlisted (their needles stay as they are, and their groups rebuild them from the others), {} more are kept for now: look at the disk's cable and controller",
+            out.unlisted,
+            out.unread
+        );
+    }
+    if let Some(f) = findings.first() {
+        crate::event!(
+            log::Level::Warn,
+            "scrub_finding",
+            "disk {disk} v{volume:08x}: the {} scrub found {} bad shards ({} taken out to be \
+             rebuilt), the first in group {} at {}: {}",
+            if deep { "deep" } else { "light" },
+            findings.len(),
+            out.forgotten,
+            f.key.pg,
+            f.offset,
+            f.what
+        );
+    }
+    out.findings = findings;
+    s.findings = s
+        .findings
+        .saturating_add(out.findings.len() as u64)
+        .saturating_add(out.unlisted);
+    if deep {
+        s.deep_volume = volume;
+        s.deep_bytes_done = s.deep_bytes_done.saturating_add(bytes);
+    } else {
+        s.light_volume = volume;
+    }
+    state.put(disk, &shard_dir, s);
+    Ok(out)
+}
+
+/// What a check found, acted on: the bad shards `findings` are forgotten (the writer reads each needle again
+/// before it voids it) and the shards the disk would not hand over in any look, `unreadable`, are unlisted,
+/// into `out`'s counts. Used by a volume's check ([`step_volume`]) and by the shards reads met errors on
+/// ([`settle_hints`]).
+async fn take_out(
+    store: &ShardStore,
+    disk: DiskId,
+    findings: &[Finding],
+    unreadable: &[Finding],
+    out: &mut Step,
+) {
+    for f in findings {
         // at the place the scan found it bad: a shard rebuilt at a new place meanwhile is the good
         // copy and stays (REVIEW28 B6-5)
         match store
@@ -634,42 +771,6 @@ pub async fn step(
             }
         }
     }
-    if transient > 0 || !unreadable.is_empty() {
-        crate::event!(
-            log::Level::Warn,
-            "scrub",
-            "disk {disk} v{volume:08x}: {transient} needles failed a first read and passed a later one from the device (nothing taken out); {} could not be read in {UNREAD_LOOKS} looks and are unlisted (their needles stay as they are, and their groups rebuild them from the others), {} more are kept for now: look at the disk's cable and controller",
-            out.unlisted,
-            out.unread
-        );
-    }
-    if let Some(f) = findings.first() {
-        crate::event!(
-            log::Level::Warn,
-            "scrub_finding",
-            "disk {disk} v{volume:08x}: the {} scrub found {} bad shards ({} taken out to be \
-             rebuilt), the first in group {} at {}: {}",
-            if deep { "deep" } else { "light" },
-            findings.len(),
-            out.forgotten,
-            f.key.pg,
-            f.offset,
-            f.what
-        );
-    }
-    out.findings = findings;
-    s.findings = s
-        .findings
-        .saturating_add(out.findings.len() as u64)
-        .saturating_add(out.unlisted);
-    if deep {
-        s.deep_volume = volume;
-        s.deep_bytes_done = s.deep_bytes_done.saturating_add(bytes);
-    } else {
-        s.light_volume = volume;
-    }
-    state.put(disk, &shard_dir, s);
-    Ok(out)
 }
 
 /// Whether the volume file at `path` is not there.
