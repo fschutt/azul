@@ -938,6 +938,9 @@ fn lease_target(
         // `--finish` that purges the old copy it reads deleted the live destination's objects
         // (X-DELTA-OPS-CMD-1)
         "bucket sweep" | "bucket move" => Some(arg("name")?),
+        // one re-keying of a block at a time: two at once would each make a key, and the second's
+        // transaction would be refused after the first's keychain write made its key the block's
+        "block rekey" => Some(arg("block")?),
         // the other leased rows follow, one commit each: until a row's arm is moved here its arm
         // takes the lease itself
         _ => None,

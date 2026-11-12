@@ -4491,7 +4491,8 @@ async fn run(
                         "the block secrets, active long-lived keys, TLS keys and a remote-S3 secret sealed again to it, each row signed; one transaction".into(),
                     ];
                     if !dry_run {
-                        let r = ctl.block_rekey(&b).await?;
+                        // under the lease its row names, taken by the admission before this arm ran
+                        let r = ctl.block_rekey_under(&b, admitted.held()?).await?;
                         let logged = ctl.log_done("ctl", "block-rekey", Some(&b.name)).await;
                         a.warnings.extend(logged);
                         a.finish(json!(r));

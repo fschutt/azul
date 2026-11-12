@@ -17,7 +17,7 @@ use azlin_proto::units::{ByteSize, Days};
 
 use super::config::{secret_name, CtlConfig};
 use super::keychain;
-use super::operation::{OpKind, Operation};
+use super::operation::Operation;
 use azinit::s3d::control::{row_block, row_bucket, row_node};
 use azinit::util::http::{control_client, ControlClient};
 use azinit::util::now;
@@ -810,18 +810,29 @@ impl Ctl {
     /// K2-10: one the token server made after the read, sealed to the old key, would open with the
     /// key a fenced node holds); then it is planned again.
     ///
-    /// One rekey of a block at a time ([`OpKind::BlockRekey`], keyed by the block's name; ARCH28
+    /// One rekey of a block at a time ([`super::operation::OpKind::BlockRekey`], keyed by the block's name; ARCH28
     /// RF22, X-AR1-7): two at once would each make a key, and the second's transaction would be
     /// refused after the first's keychain write made its key the block's. The transaction holds
     /// only while the lease is this run's.
     pub async fn block_rekey(&self, block: &Block) -> anyhow::Result<Rekeyed> {
-        let op = Operation::begin(self, OpKind::BlockRekey, &block.name).await?;
-        let done = self.block_rekey_under(block, &op).await;
-        op.end().await;
-        done
+        super::command_spec::within(
+            self,
+            "block rekey",
+            &block.name,
+            false,
+            |admitted| async move { self.block_rekey_under(block, admitted.held()?).await },
+        )
+        .await
     }
 
-    async fn block_rekey_under(&self, block: &Block, op: &Operation) -> anyhow::Result<Rekeyed> {
+    /// [`Ctl::block_rekey`] under the lease of the run that calls it: `block rekey` takes it by its
+    /// admission, before its arm runs; a replace that re-keys the blocks of the node it fences takes
+    /// it through [`Ctl::block_rekey`].
+    pub async fn block_rekey_under(
+        &self,
+        block: &Block,
+        op: &Operation,
+    ) -> anyhow::Result<Rekeyed> {
         self.check_sealing_key(block).await?;
         let old = self.block_key(&block.name)?;
         let master = self.token_master()?;

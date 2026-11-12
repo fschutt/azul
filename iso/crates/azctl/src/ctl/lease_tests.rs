@@ -313,6 +313,11 @@ pub(super) struct Leased {
 
 pub(super) const LEASED: &[Leased] = &[
     Leased {
+        row: "block rekey",
+        argv: &["block", "rekey", "b1"],
+        lease: "block-rekey:b1",
+    },
+    Leased {
         row: "bucket sweep",
         argv: &["bucket", "sweep", "d-x"],
         lease: "bucket-move:d-x",
@@ -463,4 +468,50 @@ fn c5b_the_admission_of_a_leased_row_holds_its_lease_before_any_arm_runs() {
         w.end(admission);
         assert!(w.leases().is_empty(), "{}: the lease goes back", l.row);
     }
+}
+
+// ---- block rekey ---------------------------------------------------------------------------------
+
+/// `block rekey b1` through `crate::run`: the lease `block-rekey:b1` stands while the command works
+/// (the arm read the block's row under it), it is given back when the run FAILED (the new key
+/// cannot be sealed: this keychain holds no key of the block), and a second run while another holds
+/// it is refused naming the holder and the end, before the arm read the block. Its plan holds none.
+/// The hand `Operation::begin` of `Ctl::block_rekey` is gone from the arm's path: the arm calls
+/// `block_rekey_under` with the admission's run (a replace that re-keys the blocks of the node it
+/// fences still goes through `block_rekey`, which takes the same row's lease by `within`). Red on the
+/// old code: with no lease taken by the admission the arm's `held()` finds none and the run exits 1
+/// before it reads the block.
+#[test]
+fn c5b_a_block_rekey_works_under_its_lease_and_a_second_run_is_refused() {
+    let w = World::new(BUCKET);
+    let argv = ["block", "rekey", "b1"];
+    let ran = w.run(&argv);
+    assert_eq!(ran.code, 1, "{}", ran.said());
+    assert!(
+        ran.did_work("from blocks"),
+        "the arm never read the block: {}",
+        ran.said()
+    );
+    assert!(
+        ran.worked_under("block-rekey:b1"),
+        "the arm read the database without its lease: {}",
+        ran.said()
+    );
+    assert!(
+        w.leases().is_empty(),
+        "the failed run kept its lease: {}",
+        ran.said()
+    );
+    w.assert_refused(&argv, "block-rekey:b1", &["from blocks"]);
+    w.release("block-rekey:b1");
+    let plan = w.run(&["block", "rekey", "b1", "--dry-run"]);
+    assert_eq!(plan.code, 0, "{}", plan.said());
+    assert!(
+        !plan
+            .glimpses
+            .iter()
+            .any(|g| g.leases.iter().any(|l| l == "block-rekey:b1")),
+        "a plan held the lease: {}",
+        plan.said()
+    );
 }
