@@ -32,10 +32,13 @@ pub use azlin_proto::backup::{
 /// The tables a database holds rows in when it was only set up, not used (X-DELTA-OPS-CMD-7):
 /// `schema apply` writes the schema's version into `schema_meta`; an operator's audit row
 /// (`live <command>`) goes into `rollout_log` and registers the operator's audit key in
-/// `operator_keys`. They hold no data of the control plane: a restore into a database whose only
+/// `operator_keys`; and the restore itself takes its lease (`leases`: [`restore_recorded`] begins
+/// its [`OpKind::Restore`] before the restore counts what the target holds, and counted its own row
+/// as data, so a database `schema apply` made refused the typed restore without `--force`:
+/// X-DELTA-NODE2-10). They hold no data of the control plane: a restore into a database whose only
 /// rows are these is a restore into a fresh one, and needs no `--force` (which is the one guard
 /// against an old export written over a database in use).
-pub const SETUP_TABLES: [&str; 3] = ["schema_meta", "rollout_log", "operator_keys"];
+pub const SETUP_TABLES: [&str; 4] = ["schema_meta", "rollout_log", "operator_keys", "leases"];
 
 /// The table whose rows a restore never replaces: the audit trail is append-only, and an
 /// `insert or replace` takes no delete trigger's refusal.

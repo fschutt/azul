@@ -1215,10 +1215,11 @@ async fn x_delta_ops_cmd_7_existing_rows_counts_data_and_not_the_setup_tables() 
     .await
     .unwrap();
     assert_eq!(existing_rows(&db, &ex, false).await.unwrap(), 1);
-    // the setup tables are the three the doc names, and nothing else is exempt
+    // the setup tables are the four the doc names (the restore's own lease row is one of them,
+    // X-DELTA-NODE2-10), and nothing else is exempt
     assert_eq!(
         SETUP_TABLES,
-        ["schema_meta", "rollout_log", "operator_keys"]
+        ["schema_meta", "rollout_log", "operator_keys", "leases"]
     );
     // a count that fails: an error without --force (the typed plan used to read it as 0)
     let sent = CountsFail::default();
@@ -1404,6 +1405,38 @@ fn x_ar1_7_a_restore_is_refused_while_another_restore_holds_the_lease() {
             .await
             .expect("restored");
         assert!(written > 1200 && warning.is_none());
+    });
+}
+
+/// X-DELTA-NODE2-10: `restore_recorded` takes its own `leases` row (one restore at a time, X-AR1-7)
+/// and THEN the restore counts what the target holds - the lease row among it, since `leases` is a
+/// table of every export and was no setup table. The typed plan counted before it took the lease
+/// and passed; the run then refused ("the target holds 1 rows") and `--force` became the routine
+/// step of the disaster recovery the runbook describes, the one guard against an old export over a
+/// database in use. Through `restore_recorded`, on a database `schema apply` made, with `force =
+/// false`: the lease is no data. The control at the same size: a database that holds data still
+/// needs `--force`, with the lease or without. RED by the fix reverted (`leases` not a setup
+/// table): the restore is refused with "the target holds 1 rows".
+#[test]
+fn x_delta_node2_10_a_database_schema_apply_made_takes_the_typed_restore_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let src_dir = tempfile::tempdir().unwrap();
+        let ex = export_of_a_used_database(src_dir.path()).await;
+        assert!(
+            ex.tables.iter().any(|t| t.name == "leases"),
+            "setup: the export carries the leases table"
+        );
+        let (written, warning) = restore_recorded(&ctl, &ex, false, "x").await.expect(
+            "a database schema apply made refused the restore: its own lease row counted as data",
+        );
+        assert!(written > 1200 && warning.is_none(), "{written} {warning:?}");
+        // a database that holds data still needs --force, the lease row or not
+        let e = restore_recorded(&ctl, &ex, false, "x")
+            .await
+            .expect_err("a database in use");
+        assert!(format!("{e:#}").contains("--force"), "{e:#}");
     });
 }
 
