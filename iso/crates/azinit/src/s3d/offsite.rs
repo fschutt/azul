@@ -49,6 +49,7 @@ use azlin_proto::admin_doc::{
     OffsiteStatus, RestoreProgress, RestoreReport, RestoreState, RestoredBucket, Shortfall,
     ShortfallKind,
 };
+use azlin_proto::events::EventKind;
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::OffsiteToml;
 use azlin_proto::outcome::Read;
@@ -1613,9 +1614,13 @@ pub trait Source: Send + Sync {
     fn purge_policy(&self) -> impl std::future::Future<Output = (Secs, bool)> + Send {
         async { (PURGE_GRACE, false) }
     }
-    /// How many purges follow `seq` in the log: the versions that wait to leave the copy.
-    fn purges_waiting(&self, _seq: i64) -> impl std::future::Future<Output = u64> + Send {
-        async { 0 }
+    /// How many purges follow `seq` in the log: the versions that wait to leave the copy. An error
+    /// when the log cannot be read: "nothing waits" is not what a failed read says (K5).
+    fn purges_waiting(
+        &self,
+        _seq: i64,
+    ) -> impl std::future::Future<Output = Result<u64, String>> + Send {
+        async { Ok(0) }
     }
     /// The newest snapshot whose bytes match their hash (hashing it: off the runtime's workers).
     fn snapshot(&self) -> impl std::future::Future<Output = Option<VerifiedSnapshot>> + Send;
@@ -1699,11 +1704,11 @@ impl Source for Node {
         (grace, held)
     }
 
-    async fn purges_waiting(&self, seq: i64) -> u64 {
+    async fn purges_waiting(&self, seq: i64) -> Result<u64, String> {
         self.sm
             .read(move |db| db.purges_max_seq().map_err(|e| e.to_string()))
             .await
-            .map_or(0, |max| u64::try_from(max.saturating_sub(seq)).unwrap_or(0))
+            .map(|max| u64::try_from(max.saturating_sub(seq)).unwrap_or(0))
     }
 
     async fn snapshot(&self) -> Option<VerifiedSnapshot> {
@@ -2502,9 +2507,20 @@ async fn missing_loop(node: Arc<Node>) {
     }
 }
 
-/// What the node says when versions have been set aside for `after` or longer (REVIEW28 B4-3):
-/// none while the oldest has waited less. The text names no key and no bucket.
-pub fn unreadable_notice(st: &CopyState, now: UnixSecs, after: Secs) -> Option<String> {
+/// A notice of the copier's hourly look at what the copy lacks (REVIEW28 B4-3, B4-5;
+/// X-DELTA-NODE-DATA-1): the paged kind it goes out under, which the watcher opens a page from, and
+/// its words. The words name no key and no bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub kind: EventKind,
+    pub text: String,
+}
+
+/// What the node says when versions have been set aside for `after` or longer: none while the
+/// oldest has waited less. An [`EventKind::OffsiteUnreadable`] notice (the watcher pages
+/// `offsite-unreadable` from it: it was an `offsite_error`, an Info kind nothing reads), with the
+/// count, the bytes, the oldest's version and size as the first example, and the first reason.
+pub fn unreadable_notice(st: &CopyState, now: UnixSecs, after: Secs) -> Option<Notice> {
     let oldest = st.unreadable.iter().min_by_key(|a| a.since)?;
     let waited = now.get().saturating_sub(oldest.since);
     if waited < after.to_i64() {
@@ -2515,27 +2531,62 @@ pub fn unreadable_notice(st: &CopyState, now: UnixSecs, after: Secs) -> Option<S
         .iter()
         .fold(ByteSize::ZERO, |t, a| t.saturating_add(a.size));
     let refused = st.unreadable.iter().filter(|a| a.refused).count();
-    Some(format!(
-        "{} version(s) ({} bytes) are set aside and not in the off-site copy, the oldest for {} h; \
-         {refused} of them the target refuses; the first reason: {}",
-        st.unreadable.len(),
-        bytes.get(),
-        waited / 3600,
-        oldest.error.chars().take(200).collect::<String>()
-    ))
+    Some(Notice {
+        kind: EventKind::OffsiteUnreadable,
+        text: format!(
+            "{} version(s) ({} bytes) are set aside and not in the off-site copy, the oldest for {} h; \
+             {refused} of them the target refuses; the first: version {} ({} bytes); the first reason: {}",
+            st.unreadable.len(),
+            bytes.get(),
+            waited / 3600,
+            oldest.version,
+            oldest.size.get(),
+            oldest.error.chars().take(200).collect::<String>()
+        ),
+    })
 }
 
-/// What the node says when many purged versions wait to leave the copy (REVIEW28 B4-5): none
-/// while `waiting` is within `limit` (0 turns it off). The text names no key and no bucket.
-pub fn purge_burst_notice(waiting: u64, limit: u64, grace: Secs) -> Option<String> {
-    (limit > 0 && waiting > limit).then(|| {
-        format!(
+/// What the node says when many purged versions wait to leave the copy: none while `waiting` is
+/// within `limit` (0 turns it off). An [`EventKind::OffsitePurgeBurst`] notice (the watcher pages
+/// `offsite-purge-burst` from it), with the count, the grace, how old the oldest waiting purge is
+/// (`oldest`: none when it did not read) and the way to stop the copy's deletions.
+pub fn purge_burst_notice(
+    waiting: u64,
+    limit: u64,
+    grace: Secs,
+    oldest: Option<Secs>,
+) -> Option<Notice> {
+    (limit > 0 && waiting > limit).then(|| Notice {
+        kind: EventKind::OffsitePurgeBurst,
+        text: format!(
             "{waiting} purged versions wait to leave the off-site copy (it keeps them {} days \
-             more); if this purge was not meant, stop the copy's deletions now: \
+             more){}; if this purge was not meant, stop the copy's deletions now: \
              `azctl node-config {PURGE_HOLD_KEY} true`",
-            grace.get() / 86_400
-        )
+            grace.get() / 86_400,
+            oldest
+                .map(|a| format!(", the oldest purged {} h ago", a.get() / 3600))
+                .unwrap_or_default()
+        ),
     })
+}
+
+/// How many purges wait to leave the copy; none when the log does not read, said: a count that
+/// failed is not a 0 (K5), neither for the status ("cannot say") nor for the burst notice.
+async fn waiting_purges<S: Source + ?Sized>(src: &S, seq: i64) -> Option<u64> {
+    match src.purges_waiting(seq).await {
+        Ok(n) => Some(n),
+        Err(e) => {
+            log::warn!(target: "azlin::offsite", "the purges waiting to leave the copy do not read: {e}");
+            None
+        }
+    }
+}
+
+/// Says `notice` as an event of its kind at error level: the logger turns the target
+/// `azlin::<kind>` into the `node_events` row the watcher reads.
+fn say_notice(notice: &Notice) {
+    let target = format!("azlin::{}", notice.kind.as_str());
+    log::log!(target: target.as_str(), log::Level::Error, "{}", notice.text);
 }
 
 /// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
@@ -2687,11 +2738,24 @@ pub async fn copier_loop(node: Arc<Node>) {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(PURGE_BURST);
             if limit > 0 {
-                let waiting = Source::purges_waiting(&*node, state.purge_seq).await;
-                let grace = Source::purge_policy(&*node).await.0;
-                if let Some(text) = purge_burst_notice(waiting, limit, grace) {
-                    crate::event!(log::Level::Error, "offsite_error", "{text}");
-                    burst_said = t;
+                // a count that does not read is no 0: said, and asked again next round
+                if let Some(waiting) = waiting_purges(&*node, state.purge_seq).await {
+                    let grace = Source::purge_policy(&*node).await.0;
+                    // the oldest purge waiting is the notice's example; a read that failed leaves
+                    // the example out (the count is known)
+                    let oldest = match Source::purges_after(&*node, state.purge_seq, 1).await {
+                        Ok(rows) => rows
+                            .first()
+                            .and_then(|p| Secs::from_i64(t.saturating_sub(p.at))),
+                        Err(e) => {
+                            log::warn!(target: "azlin::offsite", "the oldest purge waiting does not read: {e}");
+                            None
+                        }
+                    };
+                    if let Some(n) = purge_burst_notice(waiting, limit, grace, oldest) {
+                        say_notice(&n);
+                        burst_said = t;
+                    }
                 }
             }
         }
@@ -2705,8 +2769,8 @@ pub async fn copier_loop(node: Arc<Node>) {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .map_or(SET_ASIDE_ALERT, Secs::new);
             if after.get() > 0 {
-                if let Some(text) = unreadable_notice(&state, UnixSecs::new(t), after) {
-                    crate::event!(log::Level::Error, "offsite_error", "{text}");
+                if let Some(n) = unreadable_notice(&state, UnixSecs::new(t), after) {
+                    say_notice(&n);
                     aside_said = t;
                 }
             }
@@ -2788,8 +2852,9 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         None => (None, None),
     };
     let (purges_waiting, purge_hold) = match copy.as_ref() {
+        // a count that does not read is "cannot say" (None), never 0
         Some(c) => (
-            Some(Source::purges_waiting(node, c.purge_seq).await),
+            waiting_purges(node, c.purge_seq).await,
             Some(Source::purge_policy(node).await.1),
         ),
         None => (None, None),

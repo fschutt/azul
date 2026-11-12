@@ -148,7 +148,11 @@ event_kinds! {
     OffsiteGap = "offsite_gap" => EventClass::Paged, Origin::Node;
     OffsiteLag = "offsite_lag" => EventClass::Paged, Origin::Node;
     OffsiteMissing = "offsite_missing" => EventClass::Paged, Origin::Node;
+    // many purged versions wait to leave the copy (REVIEW28 B4-5, X-DELTA-NODE-DATA-1)
+    OffsitePurgeBurst = "offsite_purge_burst" => EventClass::Paged, Origin::Node;
     OffsiteRepair = "offsite_repair" => EventClass::Info, Origin::Node;
+    // versions the copier set aside for hours: the copy lacks them (REVIEW28 B4-3, X-DELTA-NODE-DATA-1)
+    OffsiteUnreadable = "offsite_unreadable" => EventClass::Paged, Origin::Node;
     Panic = "panic" => EventClass::Info, Origin::Node;
     Persist = "persist" => EventClass::Info, Origin::Node;
     PgAtRisk = "pg_at_risk" => EventClass::Paged, Origin::Node;

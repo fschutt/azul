@@ -349,6 +349,7 @@ three hours, once the canary had run.
 | `receipt_refused` | the commit check | bad receipts |
 | `map_refused` | the node's map poll, on a forged, older, forked or chain-breaking map | replayed and forged maps |
 | `offsite_error`, `offsite_lag`, `offsite_gap`, `offsite_repair` | the off-site copier | the off-site scenarios (the audit's gaps: offsite-copy-audit), three disks die |
+| `offsite_unreadable`, `offsite_purge_burst` | the off-site copier's hourly look: versions set aside for 6 hours (`offsite_unreadable_alert_secs`), purges waiting past `offsite_purge_burst`; both are paged kinds | none yet: a chaos run is shorter than the six hours, unless the knob is lowered |
 | `disk_refused` / `disk`, `disk_draining` / `disk` | admission; the node's disk monitor, on every change of a disk's level or life | SMR, the map's burn-in gate, every drain trigger |
 | `compaction` | the PG engine's maintenance compaction: done, stopped, or its disk does not open again | maintenance compaction |
 | `burnin` | the burn-in job: started, passed, failed with its reasons (an error), a refused start | burn-in on SMART growth, burn-in on a busy disk |

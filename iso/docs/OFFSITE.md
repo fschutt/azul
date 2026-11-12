@@ -157,6 +157,11 @@ azctl node-config offsite_purge_hold true           # no purge is applied to the
 azctl node-config offsite_purge_burst 5000          # how many waiting purges are said as an event (10000 by default, 0 is off)
 ```
 
+Past that many waiting purges the copier writes an `offsite_purge_burst` event, at most once an
+hour, with the count, the grace and how old the oldest waiting purge is; the watcher pages it as
+`offsite-purge-burst` (warning). The grace is the 14 days a drive's deleted versions are kept by
+default; the node's constant is `PURGE_GRACE`, and the ceiling of the node_config row 20.
+
 The hold also applies by itself while the server's clock sync fails: a clock that runs ahead
 would age every purge past its grace.
 
@@ -177,9 +182,9 @@ Three places say so:
   R refused by the target`; `azctl check` has an amber row `offsite-set-aside` on one server, and the
   restore drill's copy step does not pass while any is set aside.
 - Once the oldest has waited 6 hours (node_config `offsite_unreadable_alert_secs`, 0 is off) the
-  copier writes an `offsite_error` event, at most once an hour, with the counts and the first reason
-  and no key. A page for it is not wired yet (an `offsite_unreadable` event kind and alert class are
-  the follow-up).
+  copier writes an `offsite_unreadable` event, at most once an hour, with the counts, the bytes, the
+  first reason and the first version's number (never a key or a bucket); the watcher pages it as
+  `offsite-unreadable` (critical, held 24 hours after the last event).
 - A restore says it again (below).
 
 The audit (every 6 hours, node_config `offsite_audit_secs`) checks that the copy lists every

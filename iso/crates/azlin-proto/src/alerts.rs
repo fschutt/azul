@@ -110,11 +110,13 @@ pub enum Class {
     S3Latency,
     EndpointUnreachable,
     TokenServerUnreachable,
+    OffsiteUnreadable,
+    OffsitePurgeBurst,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 56] = [
+    pub const ALL: [Class; 58] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -171,6 +173,8 @@ impl Class {
         Class::S3Latency,
         Class::EndpointUnreachable,
         Class::TokenServerUnreachable,
+        Class::OffsiteUnreadable,
+        Class::OffsitePurgeBurst,
     ];
 
     /// The class's entry in the text table.
@@ -312,7 +316,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 56] = [
+pub static RULES: [Rule; 58] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1041,6 +1045,32 @@ pub static RULES: [Rule; 56] = [
         clear_secs: Secs::ZERO,
         event: false,
     },
+    Rule {
+        class: Class::OffsiteUnreadable,
+        id: "offsite-unreadable",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): the off-site copy lacks versions the node cannot read",
+        cleared: "",
+        todo: "The copier set versions aside so the copy could go on: their bytes do not read on this server (a lost chunk, a disk away) or the target refuses them. They are NOT in the copy, the lag stays 0 and a restore would not bring them back. `azctl offsite status --node {node}` says how many, how long the oldest has waited and why; bring the disk back or let the repair rebuild the chunk, or raise the target's file-size cap. The copier tries them again every round and the page closes a day after the last notice.",
+        when: "the node reported in the last 24 hours that versions had been set aside for 6 hours or more (it says so every hour while they wait; the node_config knob `offsite_unreadable_alert_secs`, 0 is off)",
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
+        event: true,
+    },
+    Rule {
+        class: Class::OffsitePurgeBurst,
+        id: "offsite-purge-burst",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): many purged versions wait to leave the off-site copy",
+        cleared: "",
+        todo: "Look at what was purged before the copy deletes it: the copy keeps a purged version 14 days. If the purge was not meant (a retention setting, a ban lifted too late, a stale control state), stop the copy's deletions first with `azctl node-config offsite_purge_hold true`, then look (`azctl offsite status --node {node}` shows 'purges waiting'); the copy still holds every version.",
+        when: "the node reported in the last 24 hours that more purged versions wait to leave the off-site copy than the node_config knob `offsite_purge_burst` allows (10,000 by default, 0 is off; it says so every hour while they wait)",
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
+        event: true,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1377,6 +1407,12 @@ pub struct NodeFacts {
     /// The node's newest `offsite_gap` event: the copy's audit found objects the target lost or
     /// damaged.
     pub offsite_gap_at: Option<i64>,
+    /// The node's newest `offsite_unreadable` event: versions the copier set aside have waited for
+    /// hours, so the copy lacks them.
+    pub offsite_unreadable_at: Option<crate::units::UnixSecs>,
+    /// The node's newest `offsite_purge_burst` event: more purged versions wait to leave the
+    /// copy than the node allows.
+    pub offsite_purge_burst_at: Option<crate::units::UnixSecs>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// The node's newest `tls_pin` event: a far end it pins (Turso, an encrypted DNS server)
@@ -1922,6 +1958,18 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> Vec<Alert> {
     }
     if within(n.offsite_gap_at, EVENT_WINDOW_SECS.to_i64()) {
         out.push(alert(Class::OffsiteGap));
+    }
+    if within(
+        n.offsite_unreadable_at.map(crate::units::UnixSecs::get),
+        EVENT_WINDOW_SECS.to_i64(),
+    ) {
+        out.push(alert(Class::OffsiteUnreadable));
+    }
+    if within(
+        n.offsite_purge_burst_at.map(crate::units::UnixSecs::get),
+        EVENT_WINDOW_SECS.to_i64(),
+    ) {
+        out.push(alert(Class::OffsitePurgeBurst));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS.to_i64())

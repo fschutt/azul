@@ -171,7 +171,7 @@ pub const CLASSIFIER: &[Allow] = &[
     ),
 ];
 
-/// DECISION_READS: 226 hits in 88 places
+/// DECISION_READS: 225 hits in 88 places
 pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/approvers.rs",
@@ -626,7 +626,7 @@ pub const DECISION_READS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azinit/src/s3d/offsite.rs",
         "a defaulted decision read of the node (s3d)",
-        4,
+        3,
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(

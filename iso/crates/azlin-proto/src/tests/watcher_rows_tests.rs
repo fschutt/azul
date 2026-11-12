@@ -355,6 +355,60 @@ fn round2_a_disks_missing_event_reaches_the_facts_and_pages() {
     assert!(sql.contains("'disks_missing'"), "{sql}");
 }
 
+/// REVIEW28 B4-3, B4-5 / X-DELTA-NODE-DATA-1: the copier's two notices were `offsite_error`, an Info
+/// kind no rule reads, so nothing paged. As their own paged kinds they reach the facts through the
+/// watcher's readers and open their pages, and the watcher's query asks for them.
+#[test]
+fn x_delta_node_data_1_set_aside_and_purge_burst_events_reach_the_facts_and_page() {
+    let mut t = fixture();
+    t.events
+        .rows
+        .push(args![2i64, "offsite_unreadable", NOW - HOUR]);
+    t.events
+        .rows
+        .push(args![2i64, "offsite_purge_burst", NOW - 2 * HOUR]);
+    // the old kind, which nothing reads: no page
+    t.events.rows.push(args![1i64, "offsite_error", NOW - HOUR]);
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+    let n = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        n(2).offsite_unreadable_at.map(|t| t.get()),
+        Some(NOW - HOUR)
+    );
+    assert_eq!(
+        n(2).offsite_purge_burst_at.map(|t| t.get()),
+        Some(NOW - 2 * HOUR)
+    );
+    assert_eq!(n(1).offsite_unreadable_at, None);
+    assert_eq!(n(1).offsite_purge_burst_at, None);
+    let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    assert!(
+        keys.iter().any(|x| x == "offsite-unreadable:n2"),
+        "{keys:?}"
+    );
+    assert!(
+        keys.iter().any(|x| x == "offsite-purge-burst:n2"),
+        "{keys:?}"
+    );
+    assert!(
+        !keys
+            .iter()
+            .any(|x| x.contains("n1") && x.starts_with("offsite")),
+        "{keys:?}"
+    );
+    let sql = events_sql();
+    assert!(
+        sql.contains("'offsite_unreadable'") && sql.contains("'offsite_purge_burst'"),
+        "{sql}"
+    );
+}
+
 /// The bucket moves' freeze knobs reach their blocks' facts: one that names another block than its
 /// bucket's row is a sweep pending onto the row's block (the oldest counts), one that names the
 /// row's own block a move in its freeze there; a knob that does not parse says nothing.

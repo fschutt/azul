@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::creds::{epoch_of, epoch_window};
-use crate::units::Secs;
+use crate::units::{Secs, UnixSecs};
 
 const NOW: i64 = 1_791_590_400;
 const MIN: i64 = 60;
@@ -232,6 +232,8 @@ fn class_all_is_exhaustive() {
         S3Latency,
         EndpointUnreachable,
         TokenServerUnreachable,
+        OffsiteUnreadable,
+        OffsitePurgeBurst,
     ];
     assert_eq!(
         every.len(),
@@ -1846,6 +1848,43 @@ fn a_gap_in_the_off_site_copy_pages_the_operator() {
     assert_eq!(rule.severity, Severity::Critical);
     assert!(rule.todo.contains("azctl offsite status"), "{}", rule.todo);
     f.nodes[1].offsite_gap_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
+/// REVIEW28 B4-3 / X-DELTA-NODE-DATA-1: versions the copier set aside for hours are not in the
+/// copy, whatever the lag says (0: the cursor passed them), so a node that says so pages the
+/// operator as data at risk; it closes after its window like its siblings.
+#[test]
+fn versions_set_aside_in_the_off_site_copy_page_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].offsite_unreadable_at = Some(UnixSecs::new(NOW - HOUR));
+    assert_eq!(keys(&f), strings(&["offsite-unreadable:n2"]));
+    let rule = Class::OffsiteUnreadable.rule();
+    assert_eq!(rule.id, "offsite-unreadable");
+    assert_eq!(rule.severity, Severity::Critical);
+    assert!(rule.event && rule.cleared.is_empty());
+    assert!(rule.todo.contains("azctl offsite status"), "{}", rule.todo);
+    f.nodes[1].offsite_unreadable_at = Some(UnixSecs::new(NOW - 25 * HOUR));
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
+/// REVIEW28 B4-5 / X-DELTA-NODE-DATA-1: a burst of purged versions waiting to leave the copy is the
+/// notice the grace needs to be of use: it pages, with the way to stop the copy's deletions.
+#[test]
+fn a_burst_of_purges_waiting_to_leave_the_off_site_copy_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].offsite_purge_burst_at = Some(UnixSecs::new(NOW - HOUR));
+    assert_eq!(keys(&f), strings(&["offsite-purge-burst:n2"]));
+    let rule = Class::OffsitePurgeBurst.rule();
+    assert_eq!(rule.id, "offsite-purge-burst");
+    assert_eq!(rule.severity, Severity::Warning);
+    assert!(rule.event && rule.cleared.is_empty());
+    assert!(
+        rule.todo.contains("offsite_purge_hold true"),
+        "the page says how to stop the copy's deletions: {}",
+        rule.todo
+    );
+    f.nodes[1].offsite_purge_burst_at = Some(UnixSecs::new(NOW - 25 * HOUR));
     assert!(keys(&f).is_empty(), "an event: it closes after its window");
 }
 

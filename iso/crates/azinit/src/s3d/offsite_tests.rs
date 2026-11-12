@@ -547,9 +547,9 @@ impl Source for Mem {
         *self.purge_policy.lock().unwrap()
     }
 
-    async fn purges_waiting(&self, seq: i64) -> u64 {
+    async fn purges_waiting(&self, seq: i64) -> Result<u64, String> {
         let max = self.db.lock().unwrap().purges_max_seq().unwrap();
-        u64::try_from(max.saturating_sub(seq)).unwrap_or(0)
+        Ok(u64::try_from(max.saturating_sub(seq)).unwrap_or(0))
     }
 
     async fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
@@ -709,7 +709,7 @@ async fn b4_5_a_hold_keeps_every_purge_in_the_copy_whatever_the_age() {
     let year = 10_000 + 365 * 86_400;
     let held = round(&src, &c, &mut st, year).await.unwrap();
     assert_eq!(held.purged, 0);
-    assert_eq!(Source::purges_waiting(&src, st.purge_seq).await, 1);
+    assert_eq!(Source::purges_waiting(&src, st.purge_seq).await, Ok(1));
     assert!(c
         .get(&object_path("b", "a", v1), None, ByteSize::mib(1))
         .await
@@ -719,7 +719,7 @@ async fn b4_5_a_hold_keeps_every_purge_in_the_copy_whatever_the_age() {
     *src.purge_policy.lock().unwrap() = (PURGE_GRACE, false);
     let freed = round(&src, &c, &mut st, year + 1).await.unwrap();
     assert_eq!(freed.purged, 1);
-    assert_eq!(Source::purges_waiting(&src, st.purge_seq).await, 0);
+    assert_eq!(Source::purges_waiting(&src, st.purge_seq).await, Ok(0));
     assert_eq!(
         c.get(&object_path("b", "a", v1), None, ByteSize::mib(1))
             .await
@@ -733,15 +733,22 @@ async fn b4_5_a_hold_keeps_every_purge_in_the_copy_whatever_the_age() {
 #[test]
 fn b4_5_a_burst_of_purges_is_noticed() {
     let grace = PURGE_GRACE;
-    assert_eq!(purge_burst_notice(10_000, PURGE_BURST, grace), None);
-    assert_eq!(purge_burst_notice(5_000_000, 0, grace), None, "off");
-    let text = purge_burst_notice(10_001, PURGE_BURST, grace).expect("over the limit");
+    assert_eq!(purge_burst_notice(10_000, PURGE_BURST, grace, None), None);
+    assert_eq!(purge_burst_notice(5_000_000, 0, grace, None), None, "off");
+    let n = purge_burst_notice(10_001, PURGE_BURST, grace, Some(Secs::hours(30)))
+        .expect("over the limit");
+    assert_eq!(n.kind, EventKind::OffsitePurgeBurst, "a paged kind");
+    let text = n.text;
     assert!(
         text.contains("10001 purged versions")
             && text.contains("14 days")
+            && text.contains("the oldest purged 30 h ago")
             && text.contains(PURGE_HOLD_KEY),
         "{text}"
     );
+    // an oldest that did not read leaves the example out and the count stays
+    let bare = purge_burst_notice(10_001, PURGE_BURST, grace, None).expect("over the limit");
+    assert!(!bare.text.contains("the oldest purged"), "{}", bare.text);
 }
 
 /// REVIEW28 B4-5: the grace and its ceiling are one constant each and the days the design doc names
@@ -771,7 +778,9 @@ fn b4_5_the_grace_and_its_ceiling_are_the_days_the_design_doc_names() {
         "the restore paragraph names the grace"
     );
     // the burst notice and the page's todo say the same days
-    let text = purge_burst_notice(PURGE_BURST + 1, PURGE_BURST, PURGE_GRACE).expect("a burst");
+    let text = purge_burst_notice(PURGE_BURST + 1, PURGE_BURST, PURGE_GRACE, None)
+        .expect("a burst")
+        .text;
     assert!(text.contains(&format!("{grace} days")), "{text}");
 }
 
@@ -4721,9 +4730,23 @@ async fn b4_3_a_version_the_target_refuses_is_noticed_after_six_hours() {
         unreadable_notice(&st, at(6 * 3_600 - 1), SET_ASIDE_ALERT),
         None
     );
-    let text = unreadable_notice(&st, at(6 * 3_600 + 1), SET_ASIDE_ALERT).expect("six hours");
+    let notice = unreadable_notice(&st, at(6 * 3_600 + 1), SET_ASIDE_ALERT).expect("six hours");
+    assert_eq!(
+        notice.kind,
+        EventKind::OffsiteUnreadable,
+        "a paged kind (it was offsite_error, which nothing reads)"
+    );
+    let text = notice.text;
     assert!(
         text.contains("1 version(s) (5000 bytes)") && text.contains("1 of them the target refuses"),
+        "{text}"
+    );
+    // the first example: the oldest's version and size, no key
+    assert!(
+        text.contains(&format!(
+            "the first: version {} (5000 bytes)",
+            st.unreadable[0].version
+        )),
         "{text}"
     );
     assert!(
@@ -4735,6 +4758,149 @@ async fn b4_3_a_version_the_target_refuses_is_noticed_after_six_hours() {
         unreadable_notice(&CopyState::default(), at(100 * 3_600), SET_ASIDE_ALERT),
         None
     );
+}
+
+/// REVIEW28 X-DELTA-NODE-DATA-1 (B4-3, B4-5): the copier's two notices through the watcher. The REAL
+/// producers (`unreadable_notice`, `purge_burst_notice`) make the notices; the kind of each is the
+/// `node_events` row a node writes; the REAL consumer (`watcher::facts_from`, `alerts::evaluate`)
+/// opens a page from each. The kind the notices went out under before, `offsite_error`, opens none:
+/// the old code's first failing assertion is the missing page. Both kinds are the paged class.
+#[test]
+fn x_delta_node_data_1_a_set_aside_version_and_a_purge_burst_page_through_the_watcher() {
+    use azlin_proto::alerts::{evaluate, Alert};
+    use azlin_proto::events::EventClass;
+    use azlin_proto::hrana::{Rows, Value};
+    let now = 1_800_000_000i64;
+    let aside = CopyState {
+        unreadable: vec![SetAside {
+            bucket: "b".into(),
+            key: "k".into(),
+            version: 7,
+            size: ByteSize::new(4_096),
+            created_at: 1,
+            error: "chunk x: 3 of 6 shards readable".into(),
+            since: now - 7 * 3_600,
+            tries: 3,
+            next_at: 0,
+            refused: false,
+        }],
+        ..CopyState::default()
+    };
+    let unreadable = unreadable_notice(&aside, UnixSecs::new(now), SET_ASIDE_ALERT)
+        .expect("seven hours set aside");
+    let burst =
+        purge_burst_notice(PURGE_BURST + 1, PURGE_BURST, PURGE_GRACE, None).expect("a burst");
+    for kind in [unreadable.kind, burst.kind] {
+        assert_eq!(kind.class(), EventClass::Paged, "{kind}");
+    }
+    let rows = |cols: &[&str], data: Vec<Vec<Value>>| Rows {
+        cols: cols.iter().map(|c| c.to_string()).collect(),
+        rows: data,
+        ..Default::default()
+    };
+    let keys = |kinds: &[&str]| -> Vec<String> {
+        let tables = azlin_proto::watcher::Tables {
+            blocks: rows(
+                &[
+                    "id",
+                    "name",
+                    "endpoint",
+                    "box_pubkey",
+                    "k",
+                    "m",
+                    "created_at",
+                ],
+                vec![azlin_proto::args![
+                    1i64,
+                    "b1",
+                    "https://b1.example",
+                    "pk",
+                    2i64,
+                    1i64,
+                    now - 90 * 86_400
+                ]],
+            ),
+            nodes: rows(
+                &[
+                    "id",
+                    "block_id",
+                    "slot",
+                    "name",
+                    "cluster_addr",
+                    "datacenter",
+                    "created_at",
+                ],
+                vec![azlin_proto::args![
+                    1i64,
+                    1i64,
+                    0i64,
+                    "n1",
+                    "203.0.113.9:7000",
+                    "DC-A",
+                    now - 30 * 86_400
+                ]],
+            ),
+            events: rows(
+                &["node_id", "kind", "at"],
+                kinds
+                    .iter()
+                    .map(|k| azlin_proto::args![1i64, *k, now - 600])
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let facts =
+            azlin_proto::watcher::facts_from(&tables, now, Secs::new(120), Some(now + 3 * 86_400));
+        evaluate(&facts).iter().map(Alert::key).collect()
+    };
+    let both = keys(&[unreadable.kind.as_str(), burst.kind.as_str()]);
+    assert!(
+        both.contains(&"offsite-unreadable:n1".to_string()),
+        "a set-aside version pages: {both:?}"
+    );
+    assert!(
+        both.contains(&"offsite-purge-burst:n1".to_string()),
+        "a purge burst pages: {both:?}"
+    );
+    // the kind the notices were before: Info, nothing reads it, no page
+    let before = keys(&["offsite_error"]);
+    assert!(
+        !before.iter().any(|k| k.starts_with("offsite-")),
+        "{before:?}"
+    );
+}
+
+/// A count of waiting purges that does not read is not a 0: the status says it cannot say and the
+/// burst notice is not decided from it (K5). A source whose log reads gives its count.
+#[tokio::test]
+async fn b4_5_a_purge_count_that_does_not_read_is_no_zero() {
+    struct NoCount(Mem);
+    impl Source for NoCount {
+        async fn versions_after(
+            &self,
+            after: &VersionCursor,
+            limit: usize,
+        ) -> Result<Vec<VersionRow>, String> {
+            self.0.versions_after(after, limit).await
+        }
+        async fn version(&self, row: &VersionRow) -> Result<Option<ObjectMeta>, String> {
+            self.0.version(row).await
+        }
+        async fn purges_after(&self, seq: i64, limit: usize) -> Result<Vec<PurgeRow>, String> {
+            self.0.purges_after(seq, limit).await
+        }
+        async fn purges_waiting(&self, _seq: i64) -> Result<u64, String> {
+            Err("the read of meta.db did not finish".into())
+        }
+        async fn snapshot(&self) -> Option<crate::s3d::meta::sm::VerifiedSnapshot> {
+            None
+        }
+        fn read(&self, meta: &ObjectMeta) -> BodyStream {
+            self.0.read(meta)
+        }
+    }
+    assert_eq!(waiting_purges(&NoCount(Mem::new()), 0).await, None);
+    assert_eq!(waiting_purges(&Mem::new(), 0).await, Some(0));
 }
 
 impl Mem {
