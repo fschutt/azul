@@ -1263,3 +1263,47 @@ fn testround29_a_node_remembers_the_last_overlay_that_showed_a_datacenter_down()
         "answers again: the cover goes on"
     );
 }
+
+/// X-DELTA-NODE2-6: `forget_stale_index` removed a disk's index on the SSD when `Path::exists()` said
+/// the disk's id file was not there - and `exists()` is false for EIO, EACCES and ENOTDIR as well as
+/// ENOENT. A controller that hiccuped at the first open took the index of every disk of the server at
+/// once, and each disk rebuilt it from its volumes (about a day for 16 TB), serving nothing. Only a
+/// look that says "not found" is a disk that was wiped: here the shard directory is a file, so the
+/// look at the id file fails with ENOTDIR - not NotFound - and the index stays. The controls: a disk
+/// with no shard directory at all (wiped or new) loses its old index, and one with its id file keeps
+/// it. RED by the fix reverted: the index of the disk whose id file could not be looked at is gone.
+#[test]
+fn x_delta_node2_6_an_id_file_that_cannot_be_looked_at_is_not_a_wiped_disk() {
+    let root = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let index_of = |n: u32| {
+        let ix = ssd.path().join(format!("disk-{n}.db"));
+        std::fs::write(&ix, b"an index").unwrap();
+        ix
+    };
+    // 1: the look at the id file fails (the shard directory is a file: ENOTDIR)
+    let (dir1, ix1) = (root.path().join("azlin-data1"), index_of(1));
+    std::fs::create_dir_all(&dir1).unwrap();
+    std::fs::write(
+        crate::s3d::store::shard::volume::shard_dir(&dir1),
+        b"not a directory",
+    )
+    .unwrap();
+    forget_stale_index(&dir1, &ix1);
+    assert!(
+        ix1.exists(),
+        "an index was removed because the disk's id file could not be looked at"
+    );
+    // 2: the disk has no shard directory: wiped (or new): its old index goes
+    let (dir2, ix2) = (root.path().join("azlin-data2"), index_of(2));
+    std::fs::create_dir_all(&dir2).unwrap();
+    forget_stale_index(&dir2, &ix2);
+    assert!(!ix2.exists(), "a wiped disk kept the index of what it held");
+    // 3: the disk has its id: the index is its own
+    let (dir3, ix3) = (root.path().join("azlin-data3"), index_of(3));
+    let shards = crate::s3d::store::shard::volume::shard_dir(&dir3);
+    std::fs::create_dir_all(&shards).unwrap();
+    std::fs::write(shards.join(crate::s3d::store::shard::DISK_ID_FILE), b"3").unwrap();
+    forget_stale_index(&dir3, &ix3);
+    assert!(ix3.exists(), "an index of a disk with its id was removed");
+}

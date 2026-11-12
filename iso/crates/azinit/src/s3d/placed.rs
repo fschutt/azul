@@ -1554,11 +1554,43 @@ pub async fn open_new_disks(node: &Arc<Node>) -> Vec<DiskId> {
 /// reused file name) has no shard directory id any more, and its old index would name shards
 /// that are gone. Such an index is removed before the disk opens, so the store builds a new one
 /// from what the disk holds.
+///
+/// Only a look that says "not there" is a disk that was wiped: `Path::exists` is false for EIO and
+/// EACCES as well, and a controller that hiccuped at the first open removed the index of every disk of
+/// the server at once, each to be rebuilt from its volumes (about a day for 16 TB, the disk serving
+/// nothing meanwhile). A look that failed keeps the index and says so (X-DELTA-NODE2-6).
 fn forget_stale_index(dir: &Path, index: &Path) {
     let id_file =
         super::store::shard::volume::shard_dir(dir).join(super::store::shard::DISK_ID_FILE);
-    if id_file.exists() || !index.exists() {
-        return;
+    match std::fs::metadata(&id_file) {
+        // the disk is there with its id: the index is its own
+        Ok(_) => return,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            crate::event!(
+                log::Level::Error,
+                "shard_index",
+                "{}: the disk's id file could not be looked at ({e}): its index {} is kept",
+                dir.display(),
+                index.display()
+            );
+            return;
+        }
+    }
+    match std::fs::metadata(index) {
+        Ok(_) => {}
+        // nothing to remove
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            crate::event!(
+                log::Level::Error,
+                "shard_index",
+                "the index {} of {} could not be looked at ({e}): it is left as it is",
+                index.display(),
+                dir.display()
+            );
+            return;
+        }
     }
     match super::store::shard::index::remove(index) {
         Ok(()) => crate::event!(
