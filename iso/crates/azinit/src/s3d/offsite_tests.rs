@@ -428,6 +428,14 @@ struct Mem {
     cut_dir: Mutex<Option<tempfile::TempDir>>,
     /// The snapshots [`Source::snapshot_now`] cut.
     cuts: Mutex<u32>,
+    /// The monotonic clock this source gives the copier ([`Source::monotonic`]); none: the real one.
+    mono: Mutex<Option<std::time::Instant>>,
+    /// Whether this server's clock cannot be trusted now ([`Source::clock_untrusted`]).
+    clock_untrusted: Mutex<bool>,
+    /// What the node answers an ask for a snapshot with when it cannot cut one; none: it cuts.
+    ask_error: Mutex<Option<String>>,
+    /// The asks the copier made ([`Source::snapshot_now`]), cut or not.
+    asks: Mutex<u32>,
 }
 
 impl Mem {
@@ -448,6 +456,10 @@ impl Mem {
             purge_policy: Mutex::new((Secs::ZERO, false)),
             cut_dir: Mutex::new(None),
             cuts: Mutex::new(0),
+            mono: Mutex::new(None),
+            clock_untrusted: Mutex::new(false),
+            ask_error: Mutex::new(None),
+            asks: Mutex::new(0),
         }
     }
 
@@ -560,7 +572,22 @@ impl Source for Mem {
         Some(*self.index.lock().unwrap())
     }
 
+    fn monotonic(&self) -> std::time::Instant {
+        self.mono
+            .lock()
+            .unwrap()
+            .unwrap_or_else(std::time::Instant::now)
+    }
+
+    async fn clock_untrusted(&self) -> bool {
+        *self.clock_untrusted.lock().unwrap()
+    }
+
     async fn snapshot_now(&self) -> Result<(), String> {
+        *self.asks.lock().unwrap() += 1;
+        if let Some(e) = self.ask_error.lock().unwrap().clone() {
+            return Err(e);
+        }
         let dir = self.cut_dir.lock().unwrap();
         let Some(dir) = dir.as_ref() else {
             return Ok(());
@@ -1584,7 +1611,10 @@ async fn copy_with_two_snapshots(
         )
     };
     let (first, i1) = snapshot("snap-a.db");
-    upload_snapshot(&c, &first, 1_000).await.unwrap();
+    // the cursor of the copy was written by the round at 200, and a snapshot of the copy is never
+    // taken after the round whose cursor describes it (a verdict reads one that is as having no age:
+    // X-DELTA-NODE5-5), so both go up before it
+    upload_snapshot(&c, &first, 150).await.unwrap();
     src.apply(RaftRequest::Delete {
         bucket: "b".into(),
         key: "d".into(),
@@ -1593,7 +1623,7 @@ async fn copy_with_two_snapshots(
     });
     let (second, i2) = snapshot("snap-b.db");
     assert!(i2 > i1, "the delete is a later log entry");
-    upload_snapshot(&c, &second, 3_000).await.unwrap();
+    upload_snapshot(&c, &second, 180).await.unwrap();
     (src, c, (i1, i2), a)
 }
 
@@ -1963,13 +1993,17 @@ fn x_delta_node_data_4_the_verdict_has_a_cell_for_no_snapshot_and_for_an_unread_
 
 /// `snapshot_due`, cell by cell: nothing is asked while the copy holds no version, the first
 /// snapshot is asked for at once, a daily refresh needs entries applied since, and the node is
-/// not asked again within a quarter of an hour.
+/// not asked again within a quarter of an hour of the MONOTONIC clock. A stamp of the copy's own
+/// that is ahead of the wall clock - a clock that stepped back, a leader whose clock is behind the
+/// last one's - is as old as it can be, never fresh (X-DELTA-NODE5-5).
 #[test]
 fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and_every_day() {
     let now = 1_000_000i64;
+    // a monotonic instant far enough from the origin to have asks before it
+    let mono = std::time::Instant::now() + Duration::from_secs(86_400);
     let at = |ago: i64| Some(UnixSecs::new(now - ago));
     let copy =
-        |version: u64, snapshot: Option<u64>, up_ago: Option<i64>, asked_ago: Option<i64>| {
+        |version: u64, snapshot: Option<u64>, up_ago: Option<i64>, asked_ago: Option<u64>| {
             CopyState {
                 cursor: VersionCursor {
                     version,
@@ -1977,11 +2011,12 @@ fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and
                 },
                 snapshot_index: snapshot,
                 snapshot_at: up_ago.and_then(at),
-                snapshot_asked_at: asked_ago.and_then(at),
+                snapshot_asked: asked_ago.map(|s| mono - Duration::from_secs(s)),
                 ..CopyState::default()
             }
         };
-    let due = |st: &CopyState, applied: Option<u64>| snapshot_due(st, applied, UnixSecs::new(now));
+    let due =
+        |st: &CopyState, applied: Option<u64>| snapshot_due(st, applied, UnixSecs::new(now), mono);
     let day = SNAPSHOT_EVERY.to_i64();
     // no version copied: nothing to judge, nothing asked
     assert!(!due(&copy(0, None, None, None), Some(50)));
@@ -1989,7 +2024,7 @@ fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and
     assert!(due(&copy(5, None, None, None), Some(5)));
     assert!(!due(&copy(5, None, None, Some(300)), Some(5)));
     assert!(due(
-        &copy(5, None, None, Some(SNAPSHOT_ASK_EVERY.to_i64() + 1)),
+        &copy(5, None, None, Some(SNAPSHOT_ASK_EVERY.get() + 1)),
         Some(5)
     ));
     // a snapshot up less than a day ago: not asked however much was applied since
@@ -2006,6 +2041,99 @@ fn x_delta_node_data_4_the_copier_asks_for_a_snapshot_when_the_copy_has_none_and
     assert!(!due(&copy(50, Some(10), Some(day), Some(60)), Some(11)));
     // a copy from a release that did not record the time: as old as it can be
     assert!(due(&copy(50, Some(10), None, None), Some(11)));
+    // X-DELTA-NODE5-5: a snapshot time AHEAD of the clock is as old as it can be (a clock that
+    // stepped back, a leader on a node whose clock is behind): asked when entries were applied
+    // since, a second ahead and a year ahead alike; nothing applied since, nothing to ask
+    for ahead in [1, 3_600, 365 * 86_400] {
+        assert!(
+            due(&copy(50, Some(10), Some(-ahead), None), Some(11)),
+            "a snapshot {ahead} s ahead of the clock counts as fresh"
+        );
+        assert!(due(&copy(50, Some(10), Some(-ahead), None), None));
+        assert!(!due(&copy(50, Some(10), Some(-ahead), None), Some(10)));
+    }
+    // the stored stamp of the last ask paces nothing: one ahead of the clock, or one a minute old
+    // beside no monotonic ask, blocked every ask until the clock caught up
+    let mut stamped = copy(50, Some(10), Some(day), None);
+    stamped.snapshot_asked_at = Some(UnixSecs::new(now + 365 * 86_400));
+    assert!(due(&stamped, Some(11)), "an ask stamped a year ahead");
+    stamped.snapshot_asked_at = Some(UnixSecs::new(now - 60));
+    assert!(due(&stamped, Some(11)), "an ask stamped a minute ago");
+}
+
+/// X-DELTA-NODE5-5 through `round`, the function production calls, on a source whose clocks the
+/// test moves. (1) The wall clock STEPS BACK a year after a snapshot went up (a node that started
+/// under a failed time sync; a leader that moved to a node whose clock is behind): the copy's
+/// snapshot time is ahead of it, which the old code read as 0 s old, and the ask for the daily
+/// refresh never came; a stored stamp of the last ask, ahead of the clock too, blocked it twice
+/// over. (2) The quarter of an hour between two asks is the monotonic clock's: a node that cannot
+/// cut one is asked again after 15 minutes of it whatever the wall clock did. (3) While the clock
+/// cannot be trusted the copier asks nothing. On the old code (1) fails at the second `asks` count.
+#[tokio::test]
+async fn x_delta_node5_5_a_snapshot_ask_follows_the_monotonic_clock_and_reads_a_future_stamp_as_old(
+) {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let year = 365 * 86_400i64;
+    let t0 = 20 * year;
+    let src = Mem::new().cutting();
+    let base = std::time::Instant::now();
+    let mono = |secs: u64| *src.mono.lock().unwrap() = Some(base + Duration::from_secs(secs));
+    src.put("a", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    mono(0);
+    round(&src, &c, &mut st, t0).await.unwrap();
+    assert_eq!(*src.asks.lock().unwrap(), 1, "the first round asks");
+    assert_eq!(st.snapshot_at, Some(UnixSecs::new(t0)));
+    // (1) a year back on the wall clock, entries applied, 16 minutes of monotonic time later
+    src.put("b", &payload("b", 2_000), 4_000);
+    mono(16 * 60);
+    round(&src, &c, &mut st, t0 - year).await.unwrap();
+    assert_eq!(
+        *src.asks.lock().unwrap(),
+        2,
+        "a snapshot whose time is a year ahead of the clock is old: asked again"
+    );
+    assert_eq!(st.snapshot_at, Some(UnixSecs::new(t0 - year)));
+    // (2) the node cannot cut one: asked, not again within a quarter of an hour of monotonic
+    // time - the wall clock may do what it likes - and again after it
+    *src.ask_error.lock().unwrap() = Some("no core running".into());
+    src.put("c", &payload("c", 1_000), 5_000);
+    mono(40 * 60);
+    round(&src, &c, &mut st, t0 - year + 2 * 86_400)
+        .await
+        .unwrap();
+    assert_eq!(
+        *src.asks.lock().unwrap(),
+        3,
+        "a day old with entries since: asked"
+    );
+    mono(50 * 60);
+    round(&src, &c, &mut st, t0 - 7 * year).await.unwrap();
+    assert_eq!(
+        *src.asks.lock().unwrap(),
+        3,
+        "ten minutes of monotonic time after the last ask, whatever the wall clock says"
+    );
+    mono(57 * 60);
+    round(&src, &c, &mut st, t0 + 9 * year).await.unwrap();
+    assert_eq!(*src.asks.lock().unwrap(), 4, "sixteen minutes after it");
+    // (3) held while the clock cannot be trusted
+    *src.clock_untrusted.lock().unwrap() = true;
+    mono(80 * 60);
+    round(&src, &c, &mut st, t0 + 9 * year + 3_600)
+        .await
+        .unwrap();
+    assert_eq!(
+        *src.asks.lock().unwrap(),
+        4,
+        "no ask while the time sync fails"
+    );
+    *src.clock_untrusted.lock().unwrap() = false;
+    round(&src, &c, &mut st, t0 + 9 * year + 3_700)
+        .await
+        .unwrap();
+    assert_eq!(*src.asks.lock().unwrap(), 5, "and again once it is trusted");
 }
 
 /// REVIEW28 X-DELTA-NODE-DATA-4: the copier asked the node for nothing, so the copy's only snapshot
@@ -2021,6 +2149,13 @@ async fn x_delta_node_data_4_a_round_takes_the_copys_snapshot_and_refreshes_it_d
     src.put("a", &payload("a", 3_000), 100);
     let mut st = CopyState::default();
     let day = SNAPSHOT_EVERY.to_i64();
+    // the monotonic clock the asks are paced on moves with the wall clock a test moves (a day that
+    // passes is a day of both: the quarter of an hour between two asks is the monotonic one's)
+    let base = std::time::Instant::now();
+    let passed = |secs: i64| {
+        *src.mono.lock().unwrap() = Some(base + std::time::Duration::from_secs(secs as u64))
+    };
+    passed(0);
     round(&src, &c, &mut st, 1_000).await.unwrap();
     assert_eq!(
         *src.cuts.lock().unwrap(),
@@ -2038,16 +2173,19 @@ async fn x_delta_node_data_4_a_round_takes_the_copys_snapshot_and_refreshes_it_d
     );
     // an hour later, more written: no new ask, the day is not over
     src.put("b", &payload("b", 2_000), 4_000);
+    passed(3_600);
     round(&src, &c, &mut st, 1_000 + 3_600).await.unwrap();
     assert_eq!(*src.cuts.lock().unwrap(), 1);
     assert_eq!(st.snapshot_index, Some(first));
     // a day and an hour later: entries were applied since, so it asks again and uploads
+    passed(day + 3_600);
     round(&src, &c, &mut st, 1_000 + day + 3_600).await.unwrap();
     assert_eq!(*src.cuts.lock().unwrap(), 2);
     let second = st.snapshot_index.expect("the refresh went up");
     assert!(second > first, "{second} > {first}");
     assert_eq!(st.snapshot_at, Some(UnixSecs::new(1_000 + day + 3_600)));
     // two days on with nothing applied since: nothing to refresh
+    passed(3 * day);
     round(&src, &c, &mut st, 1_000 + 3 * day).await.unwrap();
     assert_eq!(*src.cuts.lock().unwrap(), 2);
     assert_eq!(st.snapshot_index, Some(second));
@@ -2161,6 +2299,10 @@ async fn x_delta_node_data_4_a_restore_of_a_young_copy_stops_without_its_snapsho
         at: 300,
         if_match: None,
     });
+    // a day and a minute later on both clocks: the quarter of an hour between two asks is the
+    // monotonic clock's
+    *src.mono.lock().unwrap() =
+        Some(std::time::Instant::now() + Duration::from_secs(SNAPSHOT_EVERY.get() + 60));
     round(&src, &c, &mut st, 200 + SNAPSHOT_EVERY.to_i64() + 60)
         .await
         .unwrap();

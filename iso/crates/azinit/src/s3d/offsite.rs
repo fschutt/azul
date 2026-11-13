@@ -1355,10 +1355,17 @@ pub struct CopyState {
     /// its deletions from is as old as this ([`snapshot_due`], REVIEW28 X-DELTA-NODE-DATA-4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_at: Option<UnixSecs>,
-    /// When the copier last asked the node to cut a snapshot ([`Source::snapshot_now`]): a node
-    /// builds one in its own time, so the next ask waits [`SNAPSHOT_ASK_EVERY`].
+    /// When the copier last asked the node to cut a snapshot ([`Source::snapshot_now`]), by this
+    /// server's clock at the round: for the operator to read. The pacing of the asks is
+    /// [`CopyState::snapshot_asked`]'s, never this stamp's (a stamp of a faster clock, or of a
+    /// clock that stepped back, blocked every ask until the clock caught up: X-DELTA-NODE5-5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_asked_at: Option<UnixSecs>,
+    /// When the copier last asked the node for a snapshot, on the monotonic clock ([`Source::monotonic`]):
+    /// a node builds one in its own time, so the next ask waits [`SNAPSHOT_ASK_EVERY`] of it. Not
+    /// kept: a start of the copier is a new clock, and asks again at its first round.
+    #[serde(skip)]
+    pub snapshot_asked: Option<std::time::Instant>,
     /// Totals since the copy began.
     pub copied_objects: u64,
     pub copied_bytes: ByteSize,
@@ -1640,6 +1647,17 @@ pub trait Source: Send + Sync {
     fn snapshot_now(&self) -> impl std::future::Future<Output = Result<(), String>> + Send {
         async { Ok(()) }
     }
+    /// The monotonic clock the copier paces its asks for a snapshot on ([`snapshot_due`]); a test
+    /// moves it.
+    fn monotonic(&self) -> std::time::Instant {
+        std::time::Instant::now()
+    }
+    /// Whether this server's clock cannot be trusted now (its time sync failed: the clock may run
+    /// ahead or behind): the retention loop's purge grace is held by it and so is the ask for a
+    /// snapshot, whose due time is read off stamps of the same clock (X-DELTA-NODE5-5).
+    fn clock_untrusted(&self) -> impl std::future::Future<Output = bool> + Send {
+        async { false }
+    }
     /// The live bytes the node holds: the audit's pass budget follows it
     /// ([`audit::pass_budget`]); 0 (the floor) where the source cannot say.
     fn stored_bytes(&self) -> impl std::future::Future<Output = ByteSize> + Send {
@@ -1700,8 +1718,12 @@ impl Source for Node {
             .map_or(PURGE_GRACE, |s| Secs::new(s.min(PURGE_GRACE_MAX.get())));
         // a clock that may run ahead ages every purge past its grace: the retention loop's own rule
         let held = st.config(PURGE_HOLD_KEY).is_some_and(|v| v == "true")
-            || super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some();
+            || Source::clock_untrusted(self).await;
         (grace, held)
+    }
+
+    async fn clock_untrusted(&self) -> bool {
+        super::netops::time_sync_failed_since(super::netops::status().as_ref()).is_some()
     }
 
     async fn purges_waiting(&self, seq: i64) -> Result<u64, String> {
@@ -2006,8 +2028,15 @@ pub async fn round_within<S: Source + ?Sized>(
     // holds objects has a snapshot, and while the node applies entries one no older than
     // SNAPSHOT_EVERY. The node's own cadence is not that; the copier asks, and uploads what the
     // node cut in this round or an earlier one
-    if !cut && snapshot_due(st, src.applied_index().await, UnixSecs::new(now)) {
+    // held while this server's clock cannot be trusted: the due time reads stamps of that clock
+    // (the purge grace of the same copier is held by the same rule)
+    let mono = src.monotonic();
+    if !cut
+        && !src.clock_untrusted().await
+        && snapshot_due(st, src.applied_index().await, UnixSecs::new(now), mono)
+    {
         st.snapshot_asked_at = Some(UnixSecs::new(now));
+        st.snapshot_asked = Some(mono);
         match src.snapshot_now().await {
             Ok(()) => index = src.snapshot_index().await,
             // the copy goes on without it, and the restore says what it lacks; asked again later
@@ -2049,7 +2078,7 @@ pub async fn round_within<S: Source + ?Sized>(
 
 /// Whether the copier asks the node for a snapshot now (REVIEW28 X-DELTA-NODE-DATA-4), from what
 /// the copy's state knows and the node's applied index (`None`: the node cannot say, which reads as
-/// "entries were applied"):
+/// "entries were applied"). `now` is this server's wall clock, `mono` its monotonic one:
 ///
 /// | the copy                                     | asked within 15 min | the node                      | ask |
 /// |----------------------------------------------|---------------------|-------------------------------|-----|
@@ -2058,14 +2087,26 @@ pub async fn round_within<S: Source + ?Sized>(
 /// | newest snapshot up 24 h ago or longer        | no                  | applied entries after it, or unknown | yes |
 /// | newest snapshot up 24 h ago or longer        | no                  | applied nothing after it      | no  |
 /// | newest snapshot up less than 24 h ago        | any                 | any                           | no  |
+/// | newest snapshot's time AHEAD of `now`, or none | no                | applied entries after it, or unknown | yes |
 /// | any                                          | yes                 | any                           | no  |
-pub fn snapshot_due(st: &CopyState, applied: Option<u64>, now: UnixSecs) -> bool {
+///
+/// The quarter of an hour is [`CopyState::snapshot_asked`]'s, on `mono`: a stored wall-clock stamp
+/// of the last ask blocked the asks for as long as a clock that stepped back, or a leader that
+/// took over from a faster one, stayed behind it. A snapshot time ahead of `now` is as old as it
+/// can be - a future stamp is stale, never fresh (K21) - so the copier asks again instead of
+/// waiting a year for the clock to reach it (X-DELTA-NODE5-5).
+pub fn snapshot_due(
+    st: &CopyState,
+    applied: Option<u64>,
+    now: UnixSecs,
+    mono: std::time::Instant,
+) -> bool {
     if st.cursor.version == 0 {
         return false;
     }
     let asked_lately = st
-        .snapshot_asked_at
-        .is_some_and(|t| now.get().saturating_sub(t.get()) < SNAPSHOT_ASK_EVERY.to_i64());
+        .snapshot_asked
+        .is_some_and(|at| mono.saturating_duration_since(at) < SNAPSHOT_ASK_EVERY.to_duration());
     if asked_lately {
         return false;
     }
@@ -2074,7 +2115,7 @@ pub fn snapshot_due(st: &CopyState, applied: Option<u64>, now: UnixSecs) -> bool
     };
     let old = st
         .snapshot_at
-        .is_none_or(|t| now.get().saturating_sub(t.get()) >= SNAPSHOT_EVERY.to_i64());
+        .is_none_or(|t| now.since(t).is_none_or(|age| age >= SNAPSHOT_EVERY));
     old && applied.is_none_or(|a| a > newest)
 }
 
@@ -4033,17 +4074,22 @@ pub(crate) fn restore_verdict(
             }
         }
         Some(index) => {
-            let late = copy
+            let behind = copy
                 .map(|c| c.updated_at)
                 .zip(pick.taken_at.map(UnixSecs::get))
-                .map(|(round, taken)| round.saturating_sub(taken))
-                .filter(|late| *late > SNAPSHOT_STALE.to_i64());
-            match late {
-                Some(late) => Verdict::NotWhole(format!(
+                .map(|(round, taken)| round.checked_sub(taken));
+            match behind {
+                // taken AFTER the copy's last round by the time its two stamps say: one of them
+                // is of a clock that was wrong, and an age that cannot be had is no whole
+                // (a saturating difference read it as 0, fresh: X-DELTA-NODE5-5)
+                Some(Some(diff)) if diff < 0 => Verdict::NotWhole(format!(
+                    "{group}: snapshot {index}'s time is after the copy's last round: its age cannot be told, and deletions made since it may come back"
+                )),
+                Some(Some(late)) if late > SNAPSHOT_STALE.to_i64() => Verdict::NotWhole(format!(
                     "{group}: deletions are taken from snapshot {index}, {} h older than the copy's last round",
                     late / 3600
                 )),
-                None => Verdict::Whole,
+                _ => Verdict::Whole,
             }
         }
     }
