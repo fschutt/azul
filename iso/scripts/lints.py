@@ -7,7 +7,12 @@
     python3 scripts/lints.py --write-baseline    lower the rows of the crates that ran; it never raises or adds one
     python3 scripts/lints.py --allow-new CRATE   the crate's rows may be new: with --write-baseline they are SET to the counts of this
                                                  run (how a crate enters the table, one run at a time), and the committed baseline
-                                                 is not asked about them (repeatable; say why in the commit that makes the rows)
+                                                 is not asked about them. ONLY for a crate that has no row at the reference (the newest
+                                                 gates-green-* tag that holds the file, else HEAD): a crate that has rows is never
+                                                 raised by a flag, and the flag for one is refused (repeatable; say why in the commit
+                                                 that makes the rows)
+    python3 scripts/lints.py --ratchet           no cargo: the baseline of the work tree against the committed one (a row that rose, a
+                                                 row that is new, an --allow-new that is refused) and which reference was used
     python3 scripts/lints.py --self-test         plant a violation of every entry in a scratch crate (no repository file)
     python3 scripts/lints.py --jobs N            cargo's -j (default 2)
     python3 scripts/lints.py --azul DIR          the azul checkout (default $AZUL_DIR, else the sibling ../azul of this repository)
@@ -16,9 +21,11 @@
 stale #[expect], a config entry that names nothing, a crate that did not build, a raised baseline, a failed self-test;
 2: usage; 3: nothing failed but a crate could not run (no azul checkout): never "ok".
 
-WHAT IT RUNS. Per crate of CRATES: `cargo clippy -p <crate> --all-targets --no-deps -- -A clippy::all -W clippy::disallowed_methods
--W clippy::todo -W clippy::unimplemented -W unfulfilled_lint_expectations` with CLIPPY_CONF_DIR set to iso/lints (the iso
-crates) or azul/lints (the azul crates): `-A clippy::all` first, so the 600 old findings of other lints (azul-storage) and
+WHAT IT RUNS. Per crate of CRATES (the four iso crates; the six azul crates of AZUL_CRATES_PENDING have no baseline rows - a run
+would fail them at their first site, red by construction - and join with the lane that sweeps them, ARCH30-3C): `cargo clippy -p
+<crate> --all-targets --no-deps -- -A clippy::all -W clippy::disallowed_methods -W clippy::todo -W clippy::unimplemented -W
+unfulfilled_lint_expectations` with CLIPPY_CONF_DIR set to iso/lints (the iso crates) or azul/lints (an azul crate, once it is in
+CRATES; the self-test runs azul/lints already): `-A clippy::all` first, so the 600 old findings of other lints (azul-storage) and
 the 1,000 of the kit do not matter, and ONLY the lints this sweep owns are on. The entries are `disallowed-methods` in
 lints/clippy.toml: `Path::exists` / `is_file` / `is_dir` / `is_symlink` (a failed stat reads as false), the raw `fs` verbs the
 durable gate needles for, `UnixSecs::on` (a time re-stamped with another clock), plus `todo!` and `unimplemented!`. It is a
@@ -35,9 +42,12 @@ ARCH30-3's to convert.
 
 THE BASELINE (lints/baseline.tsv): rows `crate<TAB>entry<TAB>all<TAB>prod`; `all` counts every target (tests included), `prod`
 the lib and bin targets. A row that is absent is 0. It only falls: a count above a row fails the run, a count below one is
-a note (a finding under GATE_SLACK=fail, which `ci-local.sh --tests` sets) that names `--write-baseline`, and the baseline of
-the work tree may not rise above the committed one (the newest gates-green-* tag, else HEAD): a hand-raised row is the
-loophole this closes, as gates_ratchet.py closes it for the source gates.
+a note (a finding under GATE_SLACK=fail, which `ci-local.sh --tests` AND `--lints` set: a fixed site must not pay for a new one
+while its row stays) that names `--write-baseline`, and the baseline of the work tree may not rise above the committed one (the
+newest gates-green-* tag that holds the file, else HEAD - and the run SAYS which, and why not a tag): a hand-raised row is the
+loophole this closes, as gates_ratchet.py closes it for the source gates. `--ratchet` is that comparison alone, with no cargo, and
+`ci-local.sh --tests` runs it beside gates_ratchet.py. `--allow-new CRATE` is for a crate that has NO row at the reference: it
+cannot raise a crate that has rows.
 
 THE SELF-TEST plants, in a scratch crate in a temporary directory (never inside a repository; path stubs stand for reqwest,
 tokio and azlin-proto), a function that calls each entry (it must fail with the lint named), the same function under
@@ -100,13 +110,20 @@ class Crate:
     features: Tuple[str, ...] = ()
 
 
-# The crates that hold data paths (ARCH30-2). The features are the ones the lanes check them with, so the dependencies
-# are the build artifacts that already exist, and the code behind `encryption` / `dev` is code the sweep sees.
+# The crates that hold data paths and have rows in lints/baseline.tsv (ARCH30-2). The features are the ones the lanes check them
+# with, so the dependencies are the build artifacts that already exist, and the code behind `dev` is code the sweep sees.
 CRATES: Tuple[Crate, ...] = (
     Crate("azlin-proto", "iso", "azlin-proto", "crates/azlin-proto"),
     Crate("azlin-token", "iso", "azlin-token", "crates/azlin-token"),
     Crate("azinit", "iso", "azinit", "crates/azinit", ("dev",)),
     Crate("azctl", "iso", "azctl", "crates/azctl", ("dev",)),
+)
+# The six azul crates of the sweep (ARCH30-2) are NOT in CRATES (X-DELTA-STRUCT4-9): the baseline has no row for them, a row that is
+# absent is 0, so a run failed each of them at its first site - red by construction for six of ten crates, or run by nobody. They
+# join CRATES in the commit of the lane that has swept them (ARCH30-3C), with one row set per crate made by
+# `--write-baseline --allow-new <crate>` (the commit says why). The machinery for them stays: `Crate.repo == "azul"`, `--azul`,
+# azul/lints/clippy.toml and its self-test (`--self-test` runs it when the azul checkout is beside this one).
+AZUL_CRATES_PENDING: Tuple[Crate, ...] = (
     Crate("azul-storage", "azul", "azul-storage", "examples/azul-storage", ("encryption",)),
     Crate("azcloud-kit", "azul", "azcloud-kit", "examples/azcloud-kit", ("encryption", "state-db")),
     Crate("azul-drive", "azul", "AzDrive", "examples/azul-drive"),
@@ -295,9 +312,29 @@ def judge(crate: str, counts: Dict[str, Row], base: Baseline) -> Verdict:
     return v
 
 
+def may_enter(old: Optional[Baseline], crate: str) -> bool:
+    """Whether `--allow-new` may stand for `crate`: only a crate that has NO row at the reference (X-DELTA-STRUCT4-8: the flag raised
+    any crate, so a lane that added sites could write them into the table with it). With no reference there is nothing to raise."""
+    return old is None or not any(c == crate for (c, _) in old)
+
+
+def allow_new_problems(old: Optional[Baseline], allow_new: Iterable[str], ref: str) -> List[str]:
+    """The `--allow-new` flags that are refused: one for a crate that has rows at the reference `ref`."""
+    out = []
+    for crate in sorted(set(allow_new)):
+        if not may_enter(old, crate):
+            rows = sum(1 for (c, _) in (old or {}) if c == crate)
+            out.append(
+                f"--allow-new {crate} is refused: {ref} already has {rows} row(s) for {crate}, and a crate that has rows is never raised by a flag "
+                "(fix the sites, or lower the rows with --write-baseline); the flag is for a crate that enters the table"
+            )
+    return out
+
+
 def raised_since(old: Baseline, new: Baseline, allow_new: Iterable[str] = ()) -> List[str]:
-    """What the work tree's baseline raises above the committed one: a count above its row, a row that was not there."""
-    allowed = set(allow_new)
+    """What the work tree's baseline raises above the committed one: a count above its row, a row that was not there. A crate named
+    by `allow_new` is exempt only where the reference has no row of it ([`may_enter`]): the flag does not cover one that has rows."""
+    allowed = {c for c in allow_new if may_enter(old, c)}
     out = []
     for (crate, entry), (a, p) in sorted(new.items()):
         if crate in allowed:
@@ -821,12 +858,59 @@ def committed_baseline() -> Tuple[Optional[Baseline], str]:
     return None, f"{BASELINE_REL} is new since {' and '.join(refs)}"
 
 
+def reference_note(ref: str) -> Optional[str]:
+    """Why the reference is HEAD and no green tag, said and never hidden (X-DELTA-STRUCT4-8): with HEAD as the reference a row that
+    an earlier commit raised is not seen. The tag is the owner's: `git tag gates-green-<date>` after a green run of the suites."""
+    if ref != "HEAD":
+        return None
+    rc, out, _err = git("tag", "-l", "gates-green-*")
+    tags = sorted(out.split()) if rc == 0 else []
+    if tags:
+        why = f"the newest green tag, {tags[-1]}, holds no {BASELINE_REL} (it is older than the file)"
+    else:
+        why = "no gates-green-<date> tag exists yet"
+    return (
+        f"the baseline is compared with HEAD, not with a green tag: {why}. A row an earlier commit raised is not seen; "
+        "`git tag gates-green-<date>` after a green run of the suites (the owner's step) makes the ratchet real"
+    )
+
+
+def ratchet_failures(base: Baseline, committed: Optional[Baseline], ref: str, allow_new: Sequence[str]) -> List[str]:
+    """What the baseline of the work tree breaks against the reference: a refused --allow-new, a row that rose, a row that is new."""
+    if committed is None:
+        return []
+    return allow_new_problems(committed, allow_new, ref) + raised_since(committed, base, allow_new)
+
+
+def ratchet(allow_new: Sequence[str], out=None) -> int:
+    """`--ratchet`: the baseline of the work tree against the committed one, with no cargo (cheap enough for `ci-local.sh --tests`)."""
+    out = out or sys.stdout
+    try:
+        text = BASELINE.read_text(encoding="utf-8") if BASELINE.exists() else ""
+        base = parse_baseline(text) if text else {}
+        committed, ref = committed_baseline()
+    except Broken as e:
+        print(f"lints.py: {e}", file=sys.stderr)
+        return 1
+    failures = ratchet_failures(base, committed, ref, allow_new)
+    if committed is None:
+        print(f"note: {ref}: nothing to compare the baseline's rises with", file=out)
+    note = reference_note(ref)
+    if note:
+        print(f"note: {note}", file=out)
+    for m in failures:
+        print(f"[FAIL] {m}", file=out)
+    print(f"lints ratchet: {BASELINE_REL} of the work tree against {ref}: {len(base)} row(s), {len(failures)} failure(s)", file=out)
+    return 1 if failures else 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--crate", action="append", default=[], metavar="NAME")
     ap.add_argument("--sites", action="store_true")
     ap.add_argument("--write-baseline", action="store_true")
     ap.add_argument("--allow-new", action="append", default=[], metavar="CRATE")
+    ap.add_argument("--ratchet", action="store_true")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--azul", default=None)
@@ -836,8 +920,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return self_test(azul)
     for n in args.crate + args.allow_new:
         if n not in CRATE_NAMES:
-            print(f"lints.py: {n!r} is no crate of CRATES ({', '.join(CRATE_NAMES)})", file=sys.stderr)
+            pending = " (the azul crates wait for their sweep, ARCH30-3C)" if n in {c.name for c in AZUL_CRATES_PENDING} else ""
+            print(f"lints.py: {n!r} is no crate of CRATES ({', '.join(CRATE_NAMES)}){pending}", file=sys.stderr)
             return 2
+    if args.ratchet:
+        return ratchet(args.allow_new)
     chosen = [c for c in CRATES if not args.crate or c.name in args.crate]
     try:
         text = BASELINE.read_text(encoding="utf-8") if BASELINE.exists() else ""
@@ -871,7 +958,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             failures.append(f"{c.name}: the run did not complete: {r.error}")
             print(f"\n== {c.name}: FAILED to run: {r.error}")
             continue
-        entering = args.write_baseline and c.name in args.allow_new  # its rows are being made: there is no baseline to be above
+        # its rows are being made: there is no baseline to be above - only for a crate that has no row at the reference
+        entering = args.write_baseline and c.name in args.allow_new and may_enter(committed, c.name)
         v, problems = show(r, base, args.sites, init=entering)
         per_crate[c.name] = r.counts()
         failures += problems if entering else v.regressions + problems
@@ -881,11 +969,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if committed is None:
         print(f"note: {ref}: nothing to compare the baseline's rises with")
     else:
-        failures += raised_since(committed, base, args.allow_new)
+        failures += ratchet_failures(base, committed, ref, args.allow_new)
+    note = reference_note(ref)
+    if note:
+        print(f"note: {note}")
     if args.write_baseline and not failures:
         try:
             BASELINE.parent.mkdir(parents=True, exist_ok=True)
-            BASELINE.write_text(render_baseline(lowered(base, per_crate, args.allow_new)), encoding="utf-8")
+            BASELINE.write_text(render_baseline(lowered(base, per_crate, [c for c in args.allow_new if may_enter(committed, c)])), encoding="utf-8")
             print(f"wrote {BASELINE_REL} for {', '.join(per_crate) or 'no crate'}")
             lowerable = []
         except Broken as e:

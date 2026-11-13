@@ -195,6 +195,23 @@ class Baseline(unittest.TestCase):
         self.assertEqual(lt.raised_since(BASE, {("azctl", "std::path::Path::exists"): (1, 1)}, allow_new=["azctl"]), [])
         self.assertEqual(lt.raised_since(BASE, {("azinit", "std::path::Path::exists"): (4, 2)}), [], "a fall is fine")
 
+    def test_allow_new_stands_only_for_a_crate_that_has_no_row_at_the_reference(self):
+        # X-DELTA-STRUCT4-8: the flag raised any crate, so a lane that added three sites could write them into the table
+        self.assertTrue(lt.may_enter(BASE, "azctl"), "azctl has no row: it may enter")
+        self.assertFalse(lt.may_enter(BASE, "azinit"), "azinit has rows: no flag raises it")
+        self.assertTrue(lt.may_enter(None, "azinit"), "no reference: nothing to raise")
+        raised = lt.raised_since(BASE, {("azinit", "std::path::Path::exists"): (14, 9), ("azinit", "std::path::Path::is_dir"): (3, 3)}, allow_new=["azinit"])
+        self.assertEqual(len(raised), 1, raised)
+        self.assertTrue(raised[0].startswith("ROSE azinit"), "the flag does not cover a crate that has rows: " + raised[0])
+        new_row = lt.raised_since(BASE, {**BASE, ("azinit", "std::fs::copy"): (1, 1)}, allow_new=["azinit"])
+        self.assertEqual(len(new_row), 1, new_row)
+        self.assertTrue(new_row[0].startswith("NEW ROW azinit"), new_row)
+        refused = lt.allow_new_problems(BASE, ["azinit", "azctl"], "HEAD")
+        self.assertEqual(len(refused), 1, refused)
+        self.assertIn("--allow-new azinit is refused", refused[0])
+        self.assertIn("HEAD already has 2 row(s) for azinit", refused[0])
+        self.assertEqual(lt.allow_new_problems(None, ["azinit"], "none"), [])
+
     def test_write_baseline_lowers_the_crates_that_ran_and_never_raises_or_adds(self):
         counts = {"azinit": {"std::path::Path::exists": (8, 5)}}
         new = lt.lowered(BASE, counts)
@@ -479,12 +496,107 @@ class Wiring(unittest.TestCase):
         self.assertIn("ROSE azlin-proto", out)
 
     def test_an_azul_crate_with_no_checkout_is_not_run_never_ok(self):
+        # the six azul crates are not in CRATES until ARCH30-3C (X-DELTA-STRUCT4-9); the machinery for one is, and is tried here with one entered
+        saved = (lt.CRATES, lt.CRATE_NAMES)
+        lt.CRATES = lt.CRATES + lt.AZUL_CRATES_PENDING[:1]
+        lt.CRATE_NAMES = [c.name for c in lt.CRATES]
+        self.addCleanup(lambda: (setattr(lt, "CRATES", saved[0]), setattr(lt, "CRATE_NAMES", saved[1])))
         lt.BASELINE.write_text(lt.render_baseline({}), encoding="utf-8")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = lt.main(["--crate", "azul-storage", "--azul", str(self.dir / "no-azul")])
         self.assertEqual(rc, 3, out.getvalue())
         self.assertIn("[not run] azul-storage", out.getvalue())
+
+    def test_an_azul_crate_that_has_not_been_swept_is_no_crate_of_the_run_and_the_message_says_why(self):
+        # a run used to fail each of the six at its first site: a row that is absent is 0 (red by construction)
+        for c in lt.AZUL_CRATES_PENDING:
+            self.assertNotIn(c.name, lt.CRATE_NAMES)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = lt.main(["--crate", "azul-storage"])
+        self.assertEqual(rc, 2)
+        self.assertIn("ARCH30-3C", err.getvalue())
+        self.assertEqual(self.clippy_calls(), [], "no cargo was started for a crate the run does not hold")
+        with self.assertRaises(lt.Broken):
+            lt.parse_baseline(lt.HEADER + "\nazul-storage\tstd::fs::write\t3\t1\n")
+
+    def test_allow_new_cannot_raise_a_crate_that_has_rows_a_planted_raise_fails_and_the_file_stays(self):
+        # the work tree's row is 5 where the reference says 2: the flag the lane writes beside it does not make that fit
+        lt.committed_baseline = lambda: ({("azlin-proto", "std::path::Path::exists"): (2, 1)}, "HEAD")
+        self.baseline(5, 3)
+        self.cargo([self.site(n) for n in range(1, 6)], [self.site(n) for n in range(1, 4)])
+        rc, out = self.run_main("--allow-new", "azlin-proto")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ROSE azlin-proto", out)
+        self.assertIn("--allow-new azlin-proto is refused", out)
+        before = lt.BASELINE.read_text(encoding="utf-8")
+        rc, out = self.run_main("--write-baseline", "--allow-new", "azlin-proto")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is refused", out)
+        self.assertEqual(lt.BASELINE.read_text(encoding="utf-8"), before, "a refused write leaves the file")
+
+    def test_a_crate_that_has_no_row_at_the_reference_enters_with_allow_new_beside_a_reference_that_exists(self):
+        lt.committed_baseline = lambda: ({("azlin-token", "std::path::Path::exists"): (3, 1)}, "gates-green-2026-11-13")
+        self.cargo([self.site(1), self.site(2)], [self.site(1)])
+        rc, out = self.run_main("--write-baseline", "--allow-new", "azlin-proto")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(lt.parse_baseline(lt.BASELINE.read_text(encoding="utf-8")), {("azlin-proto", "std::path::Path::exists"): (2, 1)})
+        self.assertEqual(self.run_main("--allow-new", "azlin-proto")[0], 0, "and the ratchet lets the entered crate stand")
+
+    def test_a_run_says_when_the_reference_is_head_and_why_no_tag(self):
+        lt.committed_baseline = lambda: ({("azlin-proto", "std::path::Path::exists"): (5, 3)}, "HEAD")
+        saved = lt.git
+        lt.git = lambda *a: (0, "gates-green-2026-11-11\n", "")
+        self.addCleanup(setattr, lt, "git", saved)
+        self.baseline(5, 3)
+        self.cargo([self.site(n) for n in range(1, 6)], [self.site(n) for n in range(1, 4)])
+        rc, out = self.run_main()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("compared with HEAD, not with a green tag", out)
+        self.assertIn("gates-green-2026-11-11", out)
+        self.assertIn("older than the file", out)
+        lt.git = lambda *a: (0, "", "")
+        self.assertIn("no gates-green-<date> tag exists yet", self.run_main()[1])
+        lt.committed_baseline = lambda: ({("azlin-proto", "std::path::Path::exists"): (5, 3)}, "gates-green-2026-11-13")
+        self.assertNotIn("compared with HEAD", self.run_main()[1], "a tag that holds the file is the reference and needs no note")
+
+    def ratchet(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = lt.main(["--ratchet", *args])
+        return rc, out.getvalue()
+
+    def test_the_ratchet_starts_no_cargo_and_a_row_above_the_reference_fails_it(self):
+        lt.committed_baseline = lambda: ({("azlin-proto", "std::path::Path::exists"): (2, 1)}, "gates-green-2026-11-13")
+        self.baseline(2, 1)
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("against gates-green-2026-11-13", out)
+        self.baseline(3, 1)  # a hand edit up
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ROSE azlin-proto", out)
+        self.baseline(1, 1)  # a fall is fine
+        self.assertEqual(self.ratchet()[0], 0)
+        rc, out = self.ratchet("--allow-new", "azlin-proto")
+        self.assertEqual(rc, 1, "the flag does not cover a crate that has rows at the reference")
+        self.assertIn("is refused", out)
+        self.assertEqual(self.clippy_calls(), [], "the ratchet ran cargo")
+        self.assertFalse((self.dir / "calls.log").exists(), "the ratchet ran cargo (even a metadata call)")
+
+    def test_the_ratchet_says_what_it_could_not_compare_and_a_malformed_baseline_fails_it(self):
+        lt.committed_baseline = lambda: (None, "iso/lints/baseline.tsv is new since gates-green-2026-11-11 and HEAD")
+        self.baseline(2, 1)
+        rc, out = self.ratchet()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("nothing to compare the baseline's rises with", out)
+        lt.BASELINE.write_text("azlin-proto\tstd::path::Path::exists\t2\t1\n", encoding="utf-8")  # no header
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc, _ = self.ratchet()
+        self.assertEqual(rc, 1)
+        self.assertIn("header", err.getvalue())
 
 
 class Committed(unittest.TestCase):
@@ -544,10 +656,78 @@ class Committed(unittest.TestCase):
         rows, ref = lt.committed_baseline()
         self.assertEqual((rows, ref), (BASE, "HEAD"), "the tag has no such file: the last commit is the ratchet until the next green tag")
 
+    def test_a_planted_raise_in_the_work_tree_fails_the_ratchet_against_a_real_repository_and_says_it_is_head(self):
+        # X-DELTA-STRUCT4-8, through real git: the committed file is the reference, a row edited up is caught, a fall is fine
+        self.git("init", "-q", ".")
+        (self.root / "iso" / "lints").mkdir(parents=True)
+        path = self.root / "iso" / "lints" / "baseline.tsv"
+        path.write_text(lt.render_baseline(BASE), encoding="utf-8")
+        self.git("add", "iso/lints/baseline.tsv")
+        self.git("commit", "-q", "-m", "baseline")
+        saved = lt.BASELINE
+        lt.BASELINE = path
+        self.addCleanup(setattr, lt, "BASELINE", saved)
+
+        def run():
+            out = io.StringIO()
+            return lt.ratchet([], out), out.getvalue()
+
+        rc, out = run()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("against HEAD", out)
+        self.assertIn("compared with HEAD, not with a green tag: no gates-green-<date> tag exists yet", out)
+        path.write_text(lt.render_baseline({("azinit", "std::path::Path::exists"): (12, 6), ("azinit", "std::path::Path::is_dir"): (3, 3)}), encoding="utf-8")
+        rc, out = run()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("ROSE azinit std::path::Path::exists: 10 (6) -> 12 (6)", out)
+        path.write_text(lt.render_baseline({("azinit", "std::path::Path::exists"): (8, 5), ("azinit", "std::path::Path::is_dir"): (3, 3)}), encoding="utf-8")
+        self.assertEqual(run()[0], 0, "a fall is fine")
+        # a tag that holds the file is the reference from then on, and the HEAD note goes
+        self.git("tag", "gates-green-2026-01-01")
+        path.write_text(lt.render_baseline({("azinit", "std::path::Path::exists"): (8, 5), ("azinit", "std::path::Path::is_dir"): (3, 3)}), encoding="utf-8")
+        self.git("commit", "-q", "-a", "-m", "lowered")
+        rc, out = run()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("against gates-green-2026-01-01", out)
+        self.assertNotIn("compared with HEAD", out)
+        # a commit that raised a row is no ratchet against HEAD but is against the tag
+        path.write_text(lt.render_baseline({("azinit", "std::path::Path::exists"): (12, 6), ("azinit", "std::path::Path::is_dir"): (3, 3)}), encoding="utf-8")
+        self.git("commit", "-q", "-a", "-m", "raised")
+        rc, out = run()
+        self.assertEqual(rc, 1, "the tag, not HEAD, is the reference: the raise of the last commit is seen")
+        self.assertIn("ROSE azinit", out)
+
     def test_a_git_that_fails_is_a_failed_run_never_nothing_to_compare_with(self):
         (self.root / ".git").write_text(f"gitdir: {self.root / 'nowhere'}\n")  # a `.git` file that names nothing
         with self.assertRaises(lt.Broken):
             lt.committed_baseline()
+
+
+class CiLocal(unittest.TestCase):
+    """What `ci-local.sh` runs (X-DELTA-STRUCT4-8): the ratchet under --tests with no cargo, and a row above the code a finding under --lints."""
+
+    def setUp(self):
+        self.sh = (lt.HERE / "ci-local.sh").read_text(encoding="utf-8")
+
+    def test_the_tests_block_runs_the_lints_ratchet_and_lints_own_tests_beside_the_gates_ratchet(self):
+        guard = self.sh.rfind('if [ "$tests" = 1 ]; then', 0, self.sh.index("python3 scripts/gates_ratchet.py"))
+        self.assertNotEqual(guard, -1)
+        ratchet = self.sh.index("python3 scripts/lints.py --ratchet")
+        self.assertGreater(ratchet, guard)
+        self.assertNotIn("\nfi\n", self.sh[guard:ratchet], "the lints ratchet is outside the --tests block")
+        self.assertIn("python3 -m unittest scripts/test_lints.py", self.sh[guard:ratchet])
+        self.assertIn("--allow-new-lints", self.sh)
+        self.assertNotIn("cargo", self.sh[ratchet : ratchet + 80], "the ratchet is the cheap run: no cargo")
+
+    def test_a_baseline_row_above_the_code_is_a_finding_under_lints_too(self):
+        call = self.sh.index('GATE_SLACK="${GATE_SLACK:-fail}" python3 scripts/lints.py')
+        block = self.sh.rfind('if [ "$lints" = 1 ]; then', 0, call)
+        self.assertNotEqual(block, -1, "the GATE_SLACK=fail call is not in the --lints block")
+        self.assertNotIn("\nfi\n", self.sh[block:call])
+
+    def test_the_help_prints_the_whole_header(self):
+        header = self.sh.split("set -uo pipefail", 1)[0].count("\n")
+        self.assertIn(f"sed -n '2,{header}p'", self.sh, "--help cuts the header off")
 
 
 class Selection(unittest.TestCase):
@@ -574,9 +754,18 @@ class Selection(unittest.TestCase):
 
     def test_the_crate_table_names_each_crate_once_in_a_workspace_of_its_own(self):
         self.assertEqual(len(set(lt.CRATE_NAMES)), len(lt.CRATES))
-        self.assertEqual({c.repo for c in lt.CRATES}, {"iso", "azul"})
-        for c in lt.CRATES:
+        # X-DELTA-STRUCT4-9: the six azul crates have no baseline rows and wait for their sweep: not in the table the run walks
+        self.assertEqual({c.repo for c in lt.CRATES}, {"iso"})
+        self.assertEqual({c.repo for c in lt.AZUL_CRATES_PENDING}, {"azul"})
+        self.assertEqual(len(lt.AZUL_CRATES_PENDING), 6)
+        self.assertEqual(len({c.name for c in lt.CRATES + lt.AZUL_CRATES_PENDING}), len(lt.CRATES) + len(lt.AZUL_CRATES_PENDING))
+        for c in lt.CRATES + lt.AZUL_CRATES_PENDING:
             self.assertTrue(c.path.startswith("crates/" if c.repo == "iso" else "examples/"), c)
+
+    def test_every_crate_the_run_walks_has_a_row_or_is_clean_so_a_run_is_not_red_by_construction(self):
+        # a crate of CRATES with sites and no row fails at its first site: the committed rows are the crates the table holds
+        rows = lt.parse_baseline(lt.BASELINE.read_text(encoding="utf-8")) if lt.BASELINE.exists() else {}
+        self.assertEqual({c for (c, _) in rows} - set(lt.CRATE_NAMES), set(), "a row of a crate the run does not walk")
 
 
 if __name__ == "__main__":

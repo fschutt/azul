@@ -15,17 +15,23 @@
 #                                            --allow-new-baseline names it (the commit that made it says why).
 #                                            GATE_SLACK=fail is set for those tests: a baseline row above the code is a
 #                                            finding that names the command that lowers it, not a note on stderr.
+#                                            --tests also runs `lints.py --ratchet` (no cargo): iso/lints/baseline.tsv of the work tree
+#                                            against the newest gates-green tag that holds it, else HEAD - said, with the missing tag
 #   iso/scripts/ci-local.sh --allow-new-baseline PATH   the baseline file PATH (from the repository's root) is new since
 #                                            the tag and may stand; repeatable
+#   iso/scripts/ci-local.sh --allow-new-lints CRATE   the crate has no row in iso/lints/baseline.tsv at the reference and its
+#                                            rows may be new (passed to lints.py --allow-new; refused for a crate that has rows);
+#                                            repeatable
 #   iso/scripts/ci-local.sh --supply-chain   also the supply-chain gates (AZ_SC_REQUIRE=1 run_all.sh; needs the tools)
 #   iso/scripts/ci-local.sh --fuzz           also check the fuzz crate (it is checked when iso/fuzz changed)
 #   iso/scripts/ci-local.sh --lints          also the compiler's sweep (scripts/lints.py; ARCH30-2): a SEPARATE clippy config (iso/lints,
 #                                            azul/lints: read only through CLIPPY_CONF_DIR, so no `-D warnings` run sees it) counts
 #                                            Path::exists / is_file / is_dir / is_symlink, the raw fs verbs of the durable gate,
 #                                            UnixSecs::on, todo!, unimplemented! per crate against iso/lints/baseline.tsv, which only
-#                                            falls; one clippy per crate of lints.py (iso: azlin-proto, azlin-token, azinit, azctl; the
-#                                            azul checkout beside this one: azul-storage, azcloud-kit, AzDrive, azul-bridge, AzMail,
-#                                            azul-mail-core): heavy, so --crate NAME limits it (it also names the crate as changed)
+#                                            falls; one clippy per crate of lints.py (iso: azlin-proto, azlin-token, azinit, azctl; the six
+#                                            azul crates join when ARCH30-3C has swept them): heavy, so --crate NAME limits it (it also
+#                                            names the crate as changed). GATE_SLACK=fail is set for it too: a row above the code is a
+#                                            finding, so a fixed site cannot pay for a new one while its row stays
 #   iso/scripts/ci-local.sh --lints --self-test   instead of the counts: plants every entry in a scratch crate (a call must fail with
 #                                            the lint named, the same call under #[expect] must pass, a stale #[expect] must fail)
 #
@@ -51,17 +57,19 @@ since="" tests=0 supply=0 fuzz=0 lints=0 selftest=0
 crates=()
 lint_crates=()
 allow_new=()
+allow_new_lints=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --since) since="${2:?--since REV}"; shift ;;
     --crate) crates+=("${2:?--crate NAME}"); lint_crates+=("$2"); shift ;;
     --tests) tests=1 ;;
     --allow-new-baseline) allow_new+=("${2:?--allow-new-baseline PATH}"); shift ;;
+    --allow-new-lints) allow_new_lints+=("${2:?--allow-new-lints CRATE}"); shift ;;
     --supply-chain) supply=1 ;;
     --fuzz) fuzz=1 ;;
     --lints) lints=1 ;;
     --self-test) selftest=1 ;;
-    -h|--help) sed -n '2,38p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,44p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -239,8 +247,9 @@ if [ "$lints" = 1 ]; then
   else
     for c in "${lint_crates[@]+"${lint_crates[@]}"}"; do lint_args+=(--crate "$c"); done
   fi
-  printf '$ python3 scripts/lints.py %s\n' "${lint_args[*]}"
-  ( cd "$ISO" && python3 scripts/lints.py "${lint_args[@]}" ); lint_rc=$?
+  printf '$ GATE_SLACK=fail python3 scripts/lints.py %s\n' "${lint_args[*]}"
+  # GATE_SLACK=fail: a baseline row above the code is a finding here too (X-DELTA-STRUCT4-8), not a note a passing run never shows
+  ( cd "$ISO" && GATE_SLACK="${GATE_SLACK:-fail}" python3 scripts/lints.py "${lint_args[@]}" ); lint_rc=$?
   case "$lint_rc" in
     0) good "$lint_label" ;;
     3) skip "$lint_label" "a crate or a config could not run (no azul checkout beside this repository? AZUL_DIR)" ;;
@@ -266,6 +275,12 @@ if [ "$tests" = 1 ]; then
     skip "gates_ratchet.py against a green tag" "no gates-green-<date> tag exists yet (the coordinator tags the first green run of the suites; docs/TESTING.md, The gate kit)"
     within "$ISO" "gates_ratchet.py: the work tree against HEAD (no gates-green tag yet)" python3 scripts/gates_ratchet.py HEAD --worktree "${allow[@]+"${allow[@]}"}"
   fi
+  # the compiler's sweep has its own baseline (iso/lints/baseline.tsv: crate, entry, all, prod): the same ratchet, no cargo. It reads the
+  # tags itself and says which reference it used and why it was not a tag (X-DELTA-STRUCT4-8)
+  within "$ISO" "lints.py's own tests (the ratchet's planted raises)" python3 -m unittest scripts/test_lints.py
+  lint_allow=()
+  for c in "${allow_new_lints[@]+"${allow_new_lints[@]}"}"; do lint_allow+=(--allow-new "$c"); done
+  within "$ISO" "lints.py --ratchet: iso/lints/baseline.tsv of the work tree against the green tag (else HEAD)" python3 scripts/lints.py --ratchet "${lint_allow[@]+"${lint_allow[@]}"}"
 else
   skip "gates_ratchet.py" "--tests not given"
 fi

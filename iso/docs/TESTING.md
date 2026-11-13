@@ -358,14 +358,20 @@ CI is started by hand, so the gate before a commit is `scripts/ci-local.sh`: rus
 clippy `-D warnings --all-targets` per changed crate (CI's line), the Linux build of the node
 (`cargo zigbuild`), the Workers' wasm check, the fuzz crate and the lint. `--lints` adds the compiler's sweep
 (`scripts/lints.py`, ARCH30-2): one clippy per crate that holds data paths (iso: azlin-proto, azlin-token, azinit,
-azctl; the azul checkout beside it: azul-storage, azcloud-kit, AzDrive, azul-bridge, AzMail, azul-mail-core) with a
-SEPARATE config that only `CLIPPY_CONF_DIR` reads (`iso/lints/clippy.toml`, `azul/lints/clippy.toml`: no `-D warnings` run
+azctl; the six azul crates - azul-storage, azcloud-kit, AzDrive, azul-bridge, AzMail, azul-mail-core - are not in the
+run: the baseline has no row for them, so a run failed each at its first site, and they join with the lane that has
+swept them, ARCH30-3C; `azul/lints/clippy.toml` stays and the self-test runs it) with a SEPARATE config that only `CLIPPY_CONF_DIR` reads (`iso/lints/clippy.toml`, `azul/lints/clippy.toml`: no `-D warnings` run
 sees it) and `-A clippy::all`, so the old findings of other lints do not matter. It counts `Path::exists` / `is_file` /
 `is_dir` / `is_symlink` (a failed stat reads as false), the raw `fs::rename` / `copy` / `write` / `File::create` and
 `.create(true)` opens that `durable_gate` needles for, `UnixSecs::on` (a time re-stamped with another clock), `todo!` and
 `unimplemented!` per crate against `iso/lints/baseline.tsv`, a table of counts that only falls: a count above its row, a
 stale `#[expect(clippy::disallowed_methods, reason = "<register id>")]` and a baseline raised above the committed one fail
-(the counts are one platform's: another platform's run is "not run"). `--lints --self-test` plants every entry in a scratch
+(the counts are one platform's: another platform's run is "not run"). The committed one is the newest `gates-green-<date>`
+tag that holds the file, else HEAD, and the run says which and why (against HEAD a row an earlier commit raised is not
+seen: the tag is the owner's step after a green run of the suites); `--allow-new CRATE` is for a crate that has no row
+there and is refused for one that has rows; a row above the code is a finding under `--lints` too (`GATE_SLACK=fail`: a
+fixed site cannot pay for a new one while its row stays); and `ci-local.sh --tests` runs `lints.py --ratchet`, the
+comparison with the committed file alone, with no cargo. `--lints --self-test` plants every entry in a scratch
 crate: a call must fail with the lint named, the same call under `#[expect]` must pass, an `#[expect]` with nothing under it
 must fail with `unfulfilled_lint_expectations`, and an entry with no case fails the self-test. `UnixSecs::on` is also in
 `iso/clippy.toml`, the clippy every lane runs, with an `#[expect(.., reason = "X-ARCH30-1")]` at each of its uses: a new
