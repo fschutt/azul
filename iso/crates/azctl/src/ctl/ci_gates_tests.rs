@@ -1601,10 +1601,11 @@ fn pins_moved_without_a_reason(log: &str) -> Vec<String> {
 }
 
 /// Commits that moved a recorded answer without the trailer, before their author had read the rule
-/// (X-DELTA-TESTFIX-13): two made on the day the rule began (2026-11-05), and the coordinator's re-pin
-/// of iso/AZUL_CONTRACT of 2026-11-11, six days after it. History is not amended, so each is named
+/// (X-DELTA-TESTFIX-13): two made on the day the rule began (2026-11-05), and the coordinator's re-pins
+/// of iso/AZUL_CONTRACT of 2026-11-11 and 2026-11-13, six and eight days after it (the second one found
+/// the rule only when this gate went red). History is not amended (both are pushed), so each is named
 /// here by its first ten digits with why nothing else moved. The table is closed: a commit made after
-/// it carries the trailer.
+/// it carries the trailer (the coordinator's re-pin procedure now says so).
 const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
     (
         "285a27631a",
@@ -1617,6 +1618,10 @@ const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
     (
         "07738ff748",
         "X-DELTA-AZDRIVE-MONEY-12, the coordinator's re-pin of iso/AZUL_CONTRACT to the pushed azul 0.0.17 tip (32dd4011b), written by rf12_pin_azul_contract under UPDATE_PINS=1 before the coordinator had read this rule; the commit message names the contract version, the digest and the pushed commit; nothing else moved (X-DELTA-TESTFIX-13)",
+    ),
+    (
+        "f4e73d3b93",
+        "X-COORD-PIN-1, the coordinator's re-pin of iso/AZUL_CONTRACT to the pushed azul PR-branch commit 5286760c2 (2026-11-13), written by rf12_pin_azul_contract under UPDATE_PINS=1 and committed without the trailer; the commit message names the pushed commit and the contract (version 3, fixtures digest aa27efdfaa8c9d78); nothing else moved; every later re-pin carries `Pin-Change:` (D-PIN-1113)",
     ),
 ];
 
