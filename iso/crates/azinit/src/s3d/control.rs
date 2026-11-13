@@ -758,16 +758,16 @@ impl Control {
             unsigned_bucket: &unsigned_bucket,
         };
         let verified = rowsig::verify_snapshot(snap, &trust, &before, &policy);
-        for why in &verified.refused {
+        for why in verified.refused() {
             self.log_once(format!("row refused: {why}"));
         }
-        if verified.sticky != before {
+        let (mut snap, sticky, _) = verified.into_parts();
+        if sticky != before {
             if let Some(p) = &self.sticky_path {
-                save_sticky(p, &verified.sticky);
+                save_sticky(p, &sticky);
             }
-            *self.sticky.write().unwrap_or_else(|p| p.into_inner()) = verified.sticky;
+            *self.sticky.write().unwrap_or_else(|p| p.into_inner()) = sticky;
         }
-        let mut snap = verified.snap;
         // A bucket moving here takes the mover's copy whatever the source's flags say: the final
         // pass's write freeze sets `read_only` on the row both blocks read, and before the switch
         // only the mover holds credentials for this block's copy.

@@ -1429,7 +1429,8 @@ impl S3Window {
 /// ```
 #[derive(Debug, Default, PartialEq)]
 pub struct BootProofs {
-    /// The newest boot row, when its node signed it and the watcher verified the signature.
+    /// The newest boot row, when its node signed it and the watcher verified the signature. It stands for the boot the
+    /// facts' own newest row names: a proof that names another boot counts as none (X-DELTA-NODE8-5).
     pub boot: Option<VerifiedBoot>,
     /// The crash-looped boot's row, signed and verified likewise.
     pub crash: Option<VerifiedBoot>,
@@ -2059,6 +2060,10 @@ pub struct Evaluation {
     /// `(node, proof of)`: a boot proof that names another node than the one whose facts hold it. It counts as
     /// none, and the run says so: whoever built the facts paired a proof with the wrong node (X-DELTA-NODE6-6).
     pub foreign_proofs: Vec<(i64, u64)>,
+    /// The nodes whose facts hold a boot proof of ANOTHER boot than the newest boot row they hold (or of a boot when they
+    /// hold no row): a genuine older row of the node verifies, and says nothing of today's silence. It counts as none, and
+    /// the run says so (X-DELTA-NODE8-5).
+    pub stale_proofs: Vec<i64>,
 }
 
 /// A reporting node whose repair counts are unknown ([`Evaluation::unknown_repair`]).
@@ -2077,6 +2082,8 @@ struct NodeNotes {
     unreported_disks: bool,
     /// The nodes whose proofs sit in this node's facts ([`Evaluation::foreign_proofs`]).
     foreign_proofs: Vec<u64>,
+    /// The node's boot proof names another boot than its newest row ([`Evaluation::stale_proofs`]).
+    stale_proof: bool,
 }
 
 impl Evaluation {
@@ -2120,6 +2127,12 @@ impl Evaluation {
             .chain(self.foreign_proofs.iter().map(|(node, of)| {
                 Problem::blind(format!(
                     "node {node}: its facts hold the boot proof of node {of}: it counts as none, and nothing of this node's silence is explained by it (the facts were built wrong)"
+                ))
+            }))
+            // a proof of an older boot of the node: it verifies, and it is the node's word about ANOTHER boot
+            .chain(self.stale_proofs.iter().map(|node| {
+                Problem::blind(format!(
+                    "node {node}: its facts hold a boot proof that names another boot than their newest boot row: it counts as none, and nothing of this node's silence is explained by it (the proof is of an older boot, or the facts were built wrong)"
                 ))
             }))
             .collect()
@@ -2172,11 +2185,15 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
     let mut unknown_repair = Vec::new();
     let mut unreported_disks = Vec::new();
     let mut foreign_proofs = Vec::new();
+    let mut stale_proofs = Vec::new();
     for n in &facts.nodes {
         let (alerts, notes) = node_alerts(facts, n, blocks_down.contains(&n.block_id));
         out.extend(alerts);
         ignored.extend(notes.ignored_boot);
         foreign_proofs.extend(notes.foreign_proofs.into_iter().map(|of| (n.id, of)));
+        if notes.stale_proof {
+            stale_proofs.push(n.id);
+        }
         if notes.unreported_disks {
             unreported_disks.push(n.id);
         }
@@ -2195,6 +2212,7 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
         unknown_repair,
         unreported_disks,
         foreign_proofs,
+        stale_proofs,
     }
 }
 
@@ -2440,8 +2458,15 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         .map(VerifiedBoot::node_id)
         .filter(|of| Some(*of) != own)
         .collect();
+    // the proof of the newest boot row stands for THAT row (X-DELTA-NODE8-5): a genuine older row of the node verifies under
+    // its key and is the node's word about another boot. A proof whose boot is not the row's counts as none, and the run
+    // says so. (Not the freshness of the row against the node's live boot: that is X-AR2-A2b's. The crash proof names the
+    // crash-looped boot, which is not the newest, and is judged by its time, `boot_shapes`.)
+    let row_boot = n.boot.as_ref().map(|b| b.boot_id.as_str());
+    let boot_proof = proof_of_node(&n.proofs.boot, own);
+    let stale_proof = boot_proof.is_some_and(|p| Some(p.boot().boot_id.as_str()) != row_boot);
     let explained = explains_silence(
-        proof_of_node(&n.proofs.boot, own),
+        boot_proof.filter(|_| !stale_proof),
         proof_of_node(&n.proofs.crash, own),
         at,
     );
@@ -2586,6 +2611,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
             unknown_repair,
             unreported_disks,
             foreign_proofs,
+            stale_proof,
         },
     )
 }

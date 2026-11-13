@@ -221,10 +221,14 @@ pub struct NodeSignKey {
 
 impl NodeSignKey {
     /// The key of node `node_id` in the `nodes` rows `verified` kept; none when it holds no row of that node or
-    /// the row names no key.
+    /// the row names no key, and none when the poll was taken as it is (legacy trust: no generation known, no row of it
+    /// was checked against a signature, so its `sign_pubkey` is whatever the database holds, X-DELTA-NODE8-5).
     pub fn of(verified: &crate::rowsig::Verified, node_id: u64) -> Option<NodeSignKey> {
+        if verified.legacy() {
+            return None;
+        }
         let row = verified
-            .snap
+            .snap()
             .nodes
             .iter()
             .find(|n| u64::try_from(n.id) == Ok(node_id))?;

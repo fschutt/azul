@@ -452,10 +452,89 @@ pub struct Policy<'a> {
 }
 
 /// What a node uses from a poll, what it remembers from now on, and the rows it refused.
+///
+/// [`verify_snapshot`] makes one and nothing else does: the fields are private, so the type is the witness that a poll was
+/// judged (X-DELTA-NODE8-5). [`crate::nodesig::NodeSignKey::of`] takes the `nodes` rows of one as the master-verified ones;
+/// with public fields a `Verified` built around any rows - a literal, or a poll taken as it is under legacy trust
+/// ([`Verified::legacy`]) - gave a key of the builder's choice. A literal does not compile:
+///
+/// ```compile_fail,E0451
+/// use azlin_proto::control::ControlSnapshot;
+/// use azlin_proto::rowsig::{Sticky, Verified};
+/// # fn forge(snap: ControlSnapshot) {
+/// let _ = Verified {
+///     snap,
+///     sticky: Sticky::default(),
+///     refused: Vec::new(),
+///     legacy: false,
+/// };
+/// # }
+/// ```
+///
+/// The one door, which compiles:
+///
+/// ```
+/// use azlin_proto::control::ControlSnapshot;
+/// use azlin_proto::master::{Trust, TrustMode};
+/// use azlin_proto::rowsig::{verify_snapshot, Policy, Sticky};
+/// fn none(_: &str) -> bool {
+///     false
+/// }
+/// let trust = Trust {
+///     mode: TrustMode::Legacy,
+///     trusted: Vec::new(),
+///     refused: Vec::new(),
+/// };
+/// let policy = Policy {
+///     now: 0,
+///     overlap: 0,
+///     unsigned_bucket: &none,
+/// };
+/// let snap = ControlSnapshot::default();
+/// let verified = verify_snapshot(snap, &trust, &Sticky::default(), &policy);
+/// assert!(verified.legacy() && verified.refused().is_empty());
+/// ```
 pub struct Verified {
-    pub snap: ControlSnapshot,
-    pub sticky: Sticky,
-    pub refused: Vec<String>,
+    snap: ControlSnapshot,
+    sticky: Sticky,
+    refused: Vec<String>,
+    /// The poll was taken as it is (legacy trust: no generation known): none of its rows was checked against a signature.
+    legacy: bool,
+}
+
+impl Verified {
+    /// What the node uses from the poll: the rows that count.
+    pub fn snap(&self) -> &ControlSnapshot {
+        &self.snap
+    }
+
+    /// The rows it refused, each with its reason.
+    pub fn refused(&self) -> &[String] {
+        &self.refused
+    }
+
+    /// Whether the poll was taken as it is (legacy trust): none of its rows was checked against a signature, so no key
+    /// among them is a master-verified one.
+    pub fn legacy(&self) -> bool {
+        self.legacy
+    }
+
+    /// The rows that count, what to remember and the refusals, by value.
+    pub fn into_parts(self) -> (ControlSnapshot, Sticky, Vec<String>) {
+        (self.snap, self.sticky, self.refused)
+    }
+
+    /// A verification of `snap` for a test of what reads one: every row of it counts as judged. (The production door is
+    /// [`verify_snapshot`].)
+    #[cfg(test)]
+    pub(crate) fn for_test(snap: ControlSnapshot) -> Verified {
+        Verified {
+            snap,
+            sticky: Sticky::default(),
+            refused: Vec::new(),
+            legacy: false,
+        }
+    }
 }
 
 /// Judges a polled snapshot: keeps the signed rows that grant, every row that takes away, the
@@ -474,6 +553,7 @@ pub fn verify_snapshot(
             snap,
             sticky,
             refused,
+            legacy: true,
         };
     }
     let sigs = std::mem::take(&mut snap.sigs);
@@ -595,6 +675,7 @@ pub fn verify_snapshot(
         snap,
         sticky,
         refused,
+        legacy: false,
     }
 }
 
@@ -3302,6 +3383,51 @@ mod tests {
             "a nodes row at version 4 after 5"
         );
         assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
+    }
+
+    /// X-DELTA-NODE8-5: the key a boot row is opened with comes from `nodes` rows a verification JUDGED. A snapshot whose
+    /// `nodes` row is signed by the trusted generation gives its node's key; the same row without a signature is not granted
+    /// under a trusted generation, so it gives none; and a poll taken as it is (legacy trust: nothing is checked, a row is
+    /// whatever the database holds) gives none either - its `sign_pubkey` is anybody's, and a boot row signed by it would
+    /// silence a node's page. RED by the legacy refusal removed: the third key exists.
+    #[test]
+    fn x_delta_node8_5_a_node_sign_key_comes_from_judged_rows_and_from_no_poll_taken_as_it_is() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let n = node(1);
+        let mut snap = ControlSnapshot {
+            nodes: vec![n.clone()],
+            ..Default::default()
+        };
+        snap.sigs.insert(node_key(1), sig(&m0, node_msg(&n, 1), 1));
+        let judged = verify_snapshot(snap.clone(), &t, &Sticky::default(), &policy(T0));
+        assert!(!judged.legacy(), "a trusted generation is known");
+        let key = crate::nodesig::NodeSignKey::of(&judged, 1).expect("the signed row's key");
+        assert_eq!(key.node_id(), 1);
+        let mut unsigned = snap.clone();
+        unsigned.sigs.clear();
+        let refused = verify_snapshot(unsigned, &t, &Sticky::default(), &policy(T0));
+        assert!(
+            refused.snap().nodes.is_empty(),
+            "an unsigned nodes row is not granted"
+        );
+        assert!(crate::nodesig::NodeSignKey::of(&refused, 1).is_none());
+        let legacy = Trust {
+            mode: crate::master::TrustMode::Legacy,
+            trusted: Vec::new(),
+            refused: Vec::new(),
+        };
+        let as_it_is = verify_snapshot(snap, &legacy, &Sticky::default(), &policy(T0));
+        assert!(as_it_is.legacy());
+        assert_eq!(
+            as_it_is.snap().nodes.len(),
+            1,
+            "setup: legacy trust keeps the row as it is"
+        );
+        assert!(
+            crate::nodesig::NodeSignKey::of(&as_it_is, 1).is_none(),
+            "a key from rows nobody signed"
+        );
     }
 
     /// TESTREVIEW27 (K12): a `blocks` row has no version, so the decision is pinned by its box

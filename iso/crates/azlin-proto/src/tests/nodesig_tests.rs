@@ -416,36 +416,33 @@ fn b2_6_a_refused_freeze_record_says_why() {
         .contains("does not verify"));
 }
 
-/// The `nodes` rows a verification of a snapshot kept: `(id, sign_pubkey)` each.
+/// The `nodes` rows a verification of a snapshot kept: `(id, sign_pubkey)` each. A stand-in: every row counts as judged
+/// (a `Verified` is made by `verify_snapshot` alone, X-DELTA-NODE8-5; `rowsig`'s own test goes through it).
 fn verified_with(nodes: &[(i64, String)]) -> crate::rowsig::Verified {
     use crate::control::{ControlSnapshot, Node};
-    crate::rowsig::Verified {
-        snap: ControlSnapshot {
-            nodes: nodes
-                .iter()
-                .map(|(id, key)| Node {
-                    id: *id,
-                    block_id: 1,
-                    slot: 0,
-                    name: format!("n{id}"),
-                    sign_pubkey: key.clone(),
-                    box_pubkey: String::new(),
-                    cluster_addr: String::new(),
-                    public_url: String::new(),
-                    desired_release: None,
-                    created_at: 0,
-                    ipv4: None,
-                    ipv6: None,
-                    site: None,
-                    profile: None,
-                    datacenter: None,
-                })
-                .collect(),
-            ..Default::default()
-        },
-        sticky: Default::default(),
-        refused: Vec::new(),
-    }
+    crate::rowsig::Verified::for_test(ControlSnapshot {
+        nodes: nodes
+            .iter()
+            .map(|(id, key)| Node {
+                id: *id,
+                block_id: 1,
+                slot: 0,
+                name: format!("n{id}"),
+                sign_pubkey: key.clone(),
+                box_pubkey: String::new(),
+                cluster_addr: String::new(),
+                public_url: String::new(),
+                desired_release: None,
+                created_at: 0,
+                ipv4: None,
+                ipv6: None,
+                site: None,
+                profile: None,
+                datacenter: None,
+            })
+            .collect(),
+        ..Default::default()
+    })
 }
 
 /// X-DELTA-NODE6-6: the key a boot row is opened with is made from the `nodes` rows a verification kept and carries the

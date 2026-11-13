@@ -3578,6 +3578,55 @@ fn x_delta_node6_6_a_valid_proof_of_another_node_in_a_nodes_facts_counts_as_none
     assert!(eval.problems().is_empty(), "{:?}", eval.problems());
 }
 
+/// X-DELTA-NODE8-5: a proof was bound to its node and to nothing else: `explains_silence` read the proof's boot and never the
+/// row the facts hold, so a genuine older row of the same node - verified, signed by the node long ago - explained TODAY's
+/// silence. The proof of the newest boot stands for that row now: one that names another boot counts as none, the silence
+/// pages as `node-down`, and the run says so (a blind problem: the proof is of an older boot, or the facts were built
+/// wrong). The control is the node's own proof of the very row the facts hold.
+#[test]
+fn x_delta_node8_5_a_proof_of_another_boot_than_the_newest_row_explains_no_silence_and_the_run_says_so(
+) {
+    let one = Seed([1; 32]);
+    // node 1 is silent with an update that never served, and its own signed row of that boot says so
+    let mut f = node_boot_shapes().remove(2).facts;
+    let boot = f.nodes[0].boot.clone().expect("a boot");
+    f.nodes[0].proofs.boot = Some(proof_of(1, 1, &boot, &one, &one).expect("signed"));
+    let down = |f: &Facts| evaluate(f).iter().any(|a| a.class == Class::NodeDown);
+    assert!(
+        !down(&f),
+        "setup: the node's own row of its newest boot explains the silence"
+    );
+    let eval = evaluate_all(&f);
+    assert!(eval.stale_proofs.is_empty(), "{:?}", eval.stale_proofs);
+    assert!(eval.problems().is_empty(), "{:?}", eval.problems());
+    // an older boot of the same node, signed by it: valid, the node's own word, and not about this boot
+    let older = BootFacts {
+        boot_id: "boot-older".into(),
+        ..boot.clone()
+    };
+    f.nodes[0].proofs.boot = Some(proof_of(1, 1, &older, &one, &one).expect("signed"));
+    assert!(
+        down(&f),
+        "a proof of an older boot explained today's silence"
+    );
+    let eval = evaluate_all(&f);
+    assert_eq!(eval.stale_proofs, vec![1]);
+    let said: Vec<Problem> = eval
+        .problems()
+        .into_iter()
+        .filter(|p| p.text.contains("names another boot"))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", eval.problems());
+    assert!(said[0].is_blind(), "{:?}", said[0]);
+    // facts that hold no boot row at all hold a proof of nothing they have
+    f.nodes[0].boot = None;
+    assert!(
+        down(&f),
+        "a proof of a boot the facts do not hold explained the silence"
+    );
+    assert_eq!(evaluate_all(&f).stale_proofs, vec![1]);
+}
+
 /// X-DELTA-NODE6-6: a COPY of a node's facts carries no proof (the witness has no `Clone`), so `..other.clone()`
 /// never hands one node's proof to another: the copy of facts whose silence a proof explains pages `node-down`.
 #[test]
