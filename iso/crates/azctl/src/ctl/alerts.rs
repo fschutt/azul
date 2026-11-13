@@ -844,7 +844,6 @@ pub async fn test(
 /// else resolves it, and a page of a class it knows is the watcher's, which closes it when its condition is gone. The
 /// action writes its audit row.
 pub async fn resolve(ctl: &Ctl, key: &str, dry_run: bool) -> anyhow::Result<Action> {
-    let now = azinit::util::now();
     let rows = rows_or_none(
         ctl,
         "select * from pages where kind = ? and resolved_at is null order by id",
@@ -895,10 +894,7 @@ pub async fn resolve(ctl: &Ctl, key: &str, dry_run: bool) -> anyhow::Result<Acti
     // one statement per page, each guarded by `resolved_at is null`: a failure in the middle leaves the rest open and the
     // same command finishes them. No `execute_many`: that is a counted list of the statements that are one request
     for p in &pages {
-        let stmt = watcher::resolve_by_hand_stmt(
-            p.id,
-            azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now),
-        );
+        let stmt = watcher::resolve_by_hand_stmt(p.id);
         ctl.client
             .execute(&stmt.sql, stmt.args)
             .await

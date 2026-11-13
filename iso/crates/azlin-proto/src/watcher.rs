@@ -869,27 +869,27 @@ pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
         .collect()
 }
 
-/// The statement that resolves page `id` at `at`: the one place a page row gets its `resolved_at`. It touches only a
-/// page that is still open.
-fn resolve_at<C: crate::units::Clock>(id: i64, at: crate::units::UnixSecs<C>) -> Stmt {
+/// The statement of the watcher's own step that resolves page `id` at `now` (its clock is the Worker's): the one place
+/// the watcher gives a page row its `resolved_at`. It touches only a page that is still open.
+pub fn resolve_stmt(id: i64, now: crate::units::UnixSecs<crate::units::WorkerClock>) -> Stmt {
     Stmt::new(
         "update pages set resolved_at = ?, clear_since = null where id = ? and resolved_at is null",
-        args![at.get(), id],
+        args![now.get(), id],
     )
 }
 
-/// The statement of the watcher's own step that resolves page `id` at `now` (its clock is the Worker's).
-pub fn resolve_stmt(id: i64, now: crate::units::UnixSecs<crate::units::WorkerClock>) -> Stmt {
-    resolve_at(id, now)
-}
-
-/// The statement of `azctl alerts resolve`: the operator closes page `id` by hand at `now` (the operator's clock), a
-/// page no rule of the watcher can judge (X-DELTA-NODE6-8).
-pub fn resolve_by_hand_stmt(
-    id: i64,
-    now: crate::units::UnixSecs<crate::units::OperatorClock>,
-) -> Stmt {
-    resolve_at(id, now)
+/// The statement of `azctl alerts resolve`: the operator closes page `id` by hand, a page no rule of the watcher can
+/// judge (X-DELTA-NODE6-8). Its `resolved_at` is the control database's clock ([`crate::control::DB_NOW_SQL`]), the
+/// one every writer and reader of the row shares - never the operator's computer's, whose clock the Worker's window
+/// (`resolved_at > now - 8 days`) and the all-clear age would then judge on its own (X-DELTA-NODE8-6).
+pub fn resolve_by_hand_stmt(id: i64) -> Stmt {
+    Stmt::new(
+        format!(
+            "update pages set resolved_at = {}, clear_since = null where id = ? and resolved_at is null",
+            crate::control::DB_NOW_SQL
+        ),
+        args![id],
+    )
 }
 
 /// The statement that tells page `id` again: its notice is due as it was before it was delivered (a new count of what

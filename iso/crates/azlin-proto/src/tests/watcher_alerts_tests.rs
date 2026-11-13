@@ -838,6 +838,33 @@ fn x_delta_node6_1_a_mute_or_silence_of_a_newer_azctl_is_a_note_and_a_failed_upk
     assert!(!out.healthy(out.notices.len()));
 }
 
+/// X-DELTA-NODE8-6: a page the operator closes by hand is stamped by the control database's clock, the one the rows of
+/// `pages` are written and read on (the STAMPS registry names the Worker's clock for `resolved_at`), never by the
+/// operator's computer: the statement carries no stamp of the caller's, only the page's id; the watcher's own step
+/// carries its `now`.
+#[test]
+fn x_delta_node8_6_a_page_closed_by_hand_is_stamped_by_the_database_clock() {
+    let by_hand = crate::watcher::resolve_by_hand_stmt(7);
+    assert!(
+        by_hand.sql.contains(crate::control::DB_NOW_SQL)
+            && by_hand.sql.contains("resolved_at is null"),
+        "{}",
+        by_hand.sql
+    );
+    assert_eq!(
+        by_hand.args.len(),
+        1,
+        "only the page's id: no clock of the caller"
+    );
+    let by_worker = crate::watcher::resolve_stmt(7, crate::units::UnixSecs::new(1_000));
+    assert!(
+        !by_worker.sql.contains(crate::control::DB_NOW_SQL),
+        "{}",
+        by_worker.sql
+    );
+    assert_eq!(by_worker.args.len(), 2, "its stamp and the page");
+}
+
 // ---- X-DELTA-NODE6-8: a page of a class this build does not know, told by its stored words --------------
 
 /// The columns of a page row with its severity.
