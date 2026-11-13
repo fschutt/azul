@@ -1648,8 +1648,9 @@ pub async fn resign_all<H: HttpPost>(
     // abort. The pages went by `rowid` (X-DELTA-OFFSITE7-1), the one key of a row a node token can change with a plain UPDATE: a
     // signed request it renumbered behind the page being read was never read, never signed again and never counted - and read
     // `refused` to its customer once its generation retired. The key is a function of the id, which is signed: the order of the
-    // rows of the id shape (a text of 1 to 64 bytes, unique) is total and no write of a node token moves a row across a page
-    // boundary, so every row there was when the loop began is read once. A row of no id shape (a BLOB or NULL id, an id of
+    // rows of the id shape (a text of 1 to 64 bytes, unique) is total and no write of a node token moves a SIGNED row across a page
+    // boundary, so every row the loop can sign that there was when it began is read once (the node token's own rows move; nothing
+    // is signed for them). A row of no id shape (a BLOB or NULL id, an id of
     // a megabyte) has no key and no request to sign: it is counted in `left` by one count, never read.
     let key = crate::restore_status::key_sql("r");
     let shaped = crate::restore_status::id_shape_sql("r.id");

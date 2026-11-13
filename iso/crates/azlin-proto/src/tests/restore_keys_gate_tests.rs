@@ -17,6 +17,13 @@
 //! The one file the rule does not read is the matrix kit (`restore_matrix.rs`, compiled only with the tests' feature `pins`): it holds
 //! the node token's own statements - the UPDATEs that renumber a row - which are what every reader is tested against and no reader's;
 //! its hits are set aside by name (the kit is data, and no reader).
+//!
+//! What it does not see, stated: a statement is read by its literals, one that starts with a verb. A statement assembled from several
+//! literals (a `push_str` of ` where r.rowid > ?` to a literal that starts the statement) is found only where a literal starts with
+//! a verb and names the number; the statements of this backend are single `format!` literals, and a fragment that names a `rowid`
+//! alone passes. The gate is the second line: the first is that no reader needs a number (`restore_status::key_sql` is the key of
+//! every one of them), and the `x_delta_offsite7_1_*` tests of azinit and azlin-token change the table between two reads of every
+//! reader.
 
 use crate::pins::gate::{self, Code, Needle, Root};
 use crate::pins::source;

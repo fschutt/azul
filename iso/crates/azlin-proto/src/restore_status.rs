@@ -51,7 +51,10 @@
 //! makes unique, and every statement that orders, pages or names a row across two reads stands on it. The matrix tests it as a
 //! second dimension (`restore_matrix::edits`: every UPDATE of every column, the rowid included, applied between two reads of a
 //! reader) and a source gate reads the whole backend for a statement over the table that names a `rowid`
-//! (`tests/restore_keys_gate_tests.rs`).
+//! (`tests/restore_keys_gate_tests.rs`). The key fixes the place of a SIGNED row; it does not fix the rows around it: a node token
+//! writes junk rows and moves the ones it wrote, so the number of rows between a reader's cursor and a signed request is its
+//! choice, and a bounded read that goes on from a cursor can be kept off the request for as long as the token moves its rows in
+//! front of it again (1,000 rows and one UPDATE after each sweep: the price in `authority.rs`, X-DELTA-OFFSITE8B-4, open).
 
 use crate::hrana::{Row, Value};
 
@@ -455,9 +458,10 @@ pub fn sig_of(r: &Row<'_>) -> Option<String> {
 /// `id`, which the token server signs, so a node token cannot change it without making the row a different, unverifiable one;
 /// the `rowid`, which the first fix of this class used, is the one key of a row a node token CAN change with a plain UPDATE.
 /// Over the rows of the shape ([`signed_shape_sql`]: a TEXT id of 1 to [`ID_MAX`] bytes) it is injective - a text is its
-/// bytes, and `id` is the primary key - so the order it makes is TOTAL: a row's place against a cursor on it is fixed by its
-/// signed columns, whatever a node token writes into the others, however often it does. (A BLOB `id` with the same bytes has
-/// the same hex; the shape keeps it out.) `alias` names the table in the statement.
+/// bytes, and `id` is the primary key - so the order it makes is TOTAL: the place of a SIGNED row against a cursor on it is
+/// fixed by its signed columns, whatever a node token writes into the others, however often it does (the place of a row the node
+/// token wrote itself is not: it moves it). (A BLOB `id` with the same bytes has the same hex; the shape keeps it out.) `alias`
+/// names the table in the statement.
 #[must_use]
 pub fn key_sql(alias: &str) -> String {
     format!("hex(cast({} as blob))", col_of(alias, "id"))

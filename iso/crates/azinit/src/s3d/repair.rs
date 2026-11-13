@@ -1155,10 +1155,13 @@ pub const RESTORE_SWEEP_ROWS: u32 = 200;
 /// sweep goes on from where it stopped at the next ([`SweepPass`]), so every row of the window is
 /// reached, and the work of a sweep never grows. A request is first read by sweep number
 /// ceil((rows in front of it + 1) / 1,000), in the order the sweep reads: a window that needs more than the hour's 60 sweeps
-/// - 60,000 well-formed rows in front of one request, which no honest drive writes and a node token writes in one statement
-/// - outlasts the budget; it is answered by saying so ([`RestoreMemory::say_unsaid`]), not by more work. That is the price
-/// the allowance of `authority.rs` states, and `x_delta_offsite8_5_hiding_a_signed_request_takes_sixty_thousand_rows_a_sweep_reads_a_thousand`
-/// runs the pass over 59,999 rows (the sixtieth sweep reads the request) and over 60,000 (the sixty-first does).
+/// (60,000 well-formed rows in front of one request, which no honest drive writes and a node token writes in one statement)
+/// outlasts the budget; it is answered by saying so ([`RestoreMemory::say_unsaid`]), not by more work. The budget is the
+/// price of keeping a request out of the sweep, and it is two prices (the allowance of `authority.rs` states both and two tests
+/// run them): 60,000 rows written ONCE in front of the request (`x_delta_offsite8_5_a_flood_written_once_takes_sixty_thousand_rows_to_hide_a_signed_request_a_sweep_reads_a_thousand`:
+/// the sixtieth sweep reads the request over 59,999 rows, the sixty-first over 60,000), or ONE budget, 1,000 rows, that a node
+/// token moves in front of the request again after each sweep with one UPDATE (X-DELTA-OFFSITE8B-4, open:
+/// `x_delta_offsite8_5_open_one_thousand_rows_restamped_after_each_sweep_keep_a_request_out_of_every_sweep_of_its_hour`).
 pub const RESTORE_SWEEP_PAGES: u32 = 5;
 /// How often the leader's restore loop runs a round: it reads the queue every round.
 pub const RESTORE_ROUND: Duration = Duration::from_secs(3);
@@ -1181,12 +1184,15 @@ pub fn sweeps(round: u32) -> bool {
 
 /// Where a pass over the sweep's window stands: the last row of the page read before, in the order the
 /// sweep reads (newest first, the KEY of the row - the hex of its id's bytes, [`rs::key_sql`] - breaking a tie), so the
-/// next page is the rows after it. A position and no row, and a position on SIGNED columns alone: a row's place against it is
-/// fixed by its `requested_at` and its `id`, which the token server signs, so no write of a node token moves a row from the
-/// unread side of the cursor to the read side. Deleting or editing a row meanwhile moves nothing; an edit of a signed column
-/// makes it another row, one that does not verify. The cursor stood on the `rowid` once (X-DELTA-OFFSITE7-1): the one key of a
-/// row a node token CAN change with a plain UPDATE, while the pass is parked for a minute between two sweeps - 1,000 junk rows
-/// at the request's stamp and two UPDATEs of its `rowid` a pass kept the request in no page of an hour.
+/// next page is the rows after it. A position and no row, and a position on SIGNED columns alone: the place of a signed request
+/// against it is fixed by its `requested_at` and its `id`, which the token server signs, so no write of a node token moves a
+/// request from the unread side of the cursor to the read side. Deleting or editing a row meanwhile moves nothing; an edit of a
+/// signed column makes it another row, one that does not verify. The cursor stood on the `rowid` once (X-DELTA-OFFSITE7-1): the
+/// one key of a row a node token CAN change with a plain UPDATE, while the pass is parked for a minute between two sweeps - 1,000
+/// junk rows at the request's stamp and two UPDATEs of its `rowid` a pass kept the request in no page of an hour. What the key
+/// does not fix is the rows BETWEEN the cursor and a request: they are the node token's own and it moves them, so a cursor that
+/// goes on from sweep to sweep can be kept off a request for as long as the token takes its junk, after each sweep, to a place
+/// behind the cursor and in front of the request (X-DELTA-OFFSITE8B-4, open).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepCursor {
     /// The row's `requested_at`: the token server's stamp.
@@ -1231,7 +1237,7 @@ pub struct SweepPass {
 /// the leader's seven, bounded ([`azlin_proto::restore_status::leader_columns_sql`]).
 ///
 /// The order and the page both stand on `(requested_at, key)` with the key of [`rs::key_sql`] - `hex(cast(r.id as blob))`, the
-/// signed id - and on nothing a node token writes (X-DELTA-OFFSITE7-1): the page after `(stamp, key)` is `requested_at < stamp`
+/// signed id - and on no number a node token can reassign (X-DELTA-OFFSITE7-1): the page after `(stamp, key)` is `requested_at < stamp`
 /// or `requested_at = stamp and key < the key`, the order `requested_at desc, key desc`, the same expression in both, so the
 /// rows of a page are exactly the ones after the cursor in the order. Every row of the shape has a TEXT id of 1 to 64 bytes
 /// and ids are unique, so the key is unique and the order total. The `rowid` is no key of any read of this table.
@@ -6439,8 +6445,9 @@ mod tests {
 
     /// X-DELTA-OFFSITE5-7: the allowance of `restore_requests` in `authority.rs` is text, and a text that states a number the code
     /// no longer has is a lie the next reader believes. It names the numbers of the leader's loop, of the token server's tick and
-    /// of the matrix, and each is derived here from its constant: the page of 200 rows, the five pages a sweep, the 60,000 rows an
-    /// hour that outlast the budget and the 17 a second they are, the batches of 1,000 rows and the five of each kind, the 100,000
+    /// of the matrix, and each is derived here from its constant: the page of 200 rows, the five pages a sweep, the 60 sweeps of a
+    /// request's hour and the 60,000 rows written once that outlast their budget (and the 1,000 that need only one move a sweep:
+    /// the budget itself), the batches of 1,000 rows and the five of each kind, the 100,000
     /// rows the twenty ticks clear, the 2,500 signatures a tick, the twenty names and refusals a round, the minute after which
     /// a round is late, the 69 shapes and the twelve fat rows, the 400 KB of an answer. A constant that moves fails this test until
     /// the text says so too.
@@ -6485,25 +6492,28 @@ mod tests {
                 "a page of {rows} rows at a time, {} pages a sweep",
                 word(pages)
             ),
-            // the price of hiding a request, from the constants (X-DELTA-OFFSITE7-1; the full-scale test is
-            // `x_delta_offsite8_5_hiding_a_signed_request_takes_sixty_thousand_rows_a_sweep_reads_a_thousand`)
+            // the two prices of hiding a request, from the constants (X-DELTA-OFFSITE7-1, X-DELTA-OFFSITE8B-4; the full-scale tests
+            // are `x_delta_offsite8_5_a_flood_written_once_takes_sixty_thousand_rows_..` and `x_delta_offsite8_5_open_one_thousand_rows_..`)
             format!(
-                "a sweep reads {} rows (five pages of {rows})",
+                "A sweep reads {} rows (five pages of {rows}) and its hour holds {sweeps} sweeps",
                 grouped(per_sweep)
             ),
-            format!("its hour holds {sweeps} sweeps"),
             format!(
-                "so it takes {} well-formed rows (a signature's length of garbage",
+                "A node token that writes rows ONCE needs {} well-formed ones (a signature's length of garbage",
                 grouped(price)
             ),
             format!("and {} do not", grouped(price - 1)),
             format!(
-                "the leader refuses at most {} rows of an odd word a round",
-                word(RESTORE_REFUSE_ODD_MAX)
+                "A node token that writes AGAIN between two sweeps needs {}: after each sweep",
+                grouped(per_sweep)
             ),
             format!(
-                "it takes {} requests made inside the request's hour",
-                grouped(price)
+                "takes any {} rows of the table (each a customer's request that no longer verifies",
+                grouped(per_sweep)
+            ),
+            format!(
+                "the leader refuses at most {} rows of an odd word a round",
+                word(RESTORE_REFUSE_ODD_MAX)
             ),
             format!(
                 "in batches of {} rows and {} batches of each kind a tick",
@@ -6543,6 +6553,8 @@ mod tests {
         // the claims the text states that are not numbers: gone are the sentences that were false
         for gone in [
             "more than 60,000 well-formed rows written within an hour",
+            "so it takes 60,000 well-formed rows",
+            "requests made inside the request's hour",
             "a sustained",
             "so rows a node adds do not use it up",
             "by their row number",
@@ -7119,17 +7131,19 @@ mod tests {
             / (i64::from(RESTORE_SWEEP_EVERY) * RESTORE_ROUND.as_secs() as i64)) as usize
     }
 
-    /// X-DELTA-OFFSITE7-1 (the price) at the real constants. A request is hidden from the sweep by the rows in front of it in the
-    /// order the sweep reads and by nothing else, and each sweep reads one budget: five pages of 200. The request's hour holds 60
-    /// sweeps, so it takes 60,000 well-formed junk rows in front of it to keep it out of every one - the figure the allowance text of
-    /// `authority.rs` states, which the lane before it priced at "61,000, sustained" and the review at 1,000 and two UPDATEs a pass.
+    /// X-DELTA-OFFSITE7-1 (the price of a flood written ONCE) at the real constants. A request is hidden from the sweep by the rows
+    /// between the cursor and itself in the order the sweep reads and by nothing else, and each sweep reads one budget: five pages
+    /// of 200. The request's hour holds 60 sweeps, so a node token that writes its junk once needs 60,000 well-formed rows in front
+    /// of the request to keep it out of every one - the first of the two figures the allowance text of `authority.rs` states (the
+    /// second, 1,000 rows moved after each sweep, is the next test), which the lane before it priced at "61,000, sustained" and the
+    /// review at 1,000 and two UPDATEs a pass of the request's rowid.
     /// The request is made fifty minutes ago, the junk in the forty-eight minutes after it (a stamp between the request's and the
     /// database's clock, a signature's length of garbage, the word `done`, which nothing clears inside the hour): through the
     /// production pass, 59,999 rows in front of it and the sixtieth sweep reads it; 60,000 and it is the sixty-first. (The table has
     /// no more than a few thousand distinct stamps in a window, so the junk shares them, about twenty rows each: the order inside a
     /// stamp is the key's, as it is for the junk of any other price.)
     #[tokio::test]
-    async fn x_delta_offsite8_5_hiding_a_signed_request_takes_sixty_thousand_rows_a_sweep_reads_a_thousand(
+    async fn x_delta_offsite8_5_a_flood_written_once_takes_sixty_thousand_rows_to_hide_a_signed_request_a_sweep_reads_a_thousand(
     ) {
         let sweeps = sweeps_in_the_window();
         assert_eq!(sweeps, 60, "the window over the time between two sweeps");
@@ -7171,6 +7185,102 @@ mod tests {
                 "{junk}: the request ran when it was read"
             );
             assert_eq!(bed.live("q/x"), 0, "{junk}: no junk row ran");
+        }
+    }
+
+    /// X-DELTA-OFFSITE8B-4 (OPEN), the price of a node token that writes BETWEEN two sweeps: the test above prices a flood written
+    /// once, 60,000 rows. The pass is parked for a minute between two sweeps, the junk rows are the node token's own and it holds
+    /// UPDATE: after a sweep it takes the rows that sweep read to a stamp behind the cursor and in front of the request, and the
+    /// next sweep reads the same thousand rows again - one budget, 1,000 rows, and ONE statement a sweep (here
+    /// `update .. set requested_at = requested_at - 1 where ..`, every junk row a second further back: 13 ms on SQLite 3.43.2),
+    /// for as long as it repeats it, in no sweep of the request's hour. The key of the cursor fixes where a SIGNED row stands, not
+    /// the rows before it. Three cells, each through the production pass: (1) the thousand rows INSERTed by the node token and
+    /// moved after each of sixty-one sweeps (the hour's sixty and one more): the request is read by none, and nothing runs;
+    /// (2) the experiment C04's grant, UPDATE only (no INSERT, no DELETE): the thousand rows are old finished rows of the table, ten
+    /// days old, outside every window, that the node token's first UPDATE takes into the window, then moves after each sweep - the
+    /// grant ends the flood of the test above and not this; (3) the same thousand rows left where they are: the first sweep reads
+    /// them and the second the request. This test states a WEAKNESS as it is, as `x_offsite2_1_open_*` of the token server's cap
+    /// do: it turns red when the hiding is cured and is then replaced by the cured form.
+    #[tokio::test]
+    async fn x_delta_offsite8_5_open_one_thousand_rows_restamped_after_each_sweep_keep_a_request_out_of_every_sweep_of_its_hour(
+    ) {
+        assert_eq!(SWEEP_BUDGET, 1_000, "one budget of junk rows");
+        let sweeps = sweeps_in_the_window();
+        // (what the cell is, whether the rows are there before the node token writes, sweeps to run, whether it moves them)
+        for (cell, old_rows, run, moves) in [
+            ("INSERT then one UPDATE a sweep", false, sweeps + 1, true),
+            (
+                "UPDATE only (C04): the table's old finished rows",
+                true,
+                6,
+                true,
+            ),
+            ("the same rows left where they are", false, 2, false),
+        ] {
+            let bed = RestoreBed::new();
+            let control = control_with(&bed, &[]);
+            signed_then_done(&control, &bed, "r_edited", 3_000);
+            // the thousand rows: well-formed, the word `done`; in the window just before the database's clock - or, for the
+            // UPDATE-only cell, ten days old: rows of the table no sweep reads
+            let (top, old) = (bed.t - 60, bed.t - 10 * 86_400);
+            for i in 0..SWEEP_BUDGET {
+                junk_row(
+                    &control,
+                    &format!("zz_m_{i:05}"),
+                    rusqlite::types::Value::Integer(if old_rows { old } else { top }),
+                    "done",
+                    rusqlite::types::Value::Text(junk_sig()),
+                );
+            }
+            let restamp = |by: i64| {
+                control
+                    .execute(
+                        "update restore_requests set requested_at = requested_at + ?1 where substr(id, 1, 5) = 'zz_m_'",
+                        rusqlite::params![by],
+                    )
+                    .unwrap()
+            };
+            if old_rows {
+                // the node token's first UPDATE: ten days of rows into the window
+                assert_eq!(restamp(top - old), SWEEP_BUDGET);
+            }
+            let base = Instant::now();
+            let mut restores = RestoreLoop::default();
+            let (mut first, mut statements) = (None, 0usize);
+            for n in 0..run as u64 {
+                let read = bed
+                    .pass(&control, sweep_round(&mut restores, base, n), bed.t)
+                    .await;
+                if read.ids.contains(&RestoreBed::first_page("r_edited")) {
+                    first = Some(n as usize);
+                    break;
+                }
+                if moves {
+                    // the one statement of the sweep: every junk row a second further back, behind the cursor
+                    // (which stands on the stamp the rows had) and in front of the request
+                    assert_eq!(
+                        restamp(-1),
+                        SWEEP_BUDGET,
+                        "{cell}: one budget of rows moves"
+                    );
+                    statements += 1;
+                }
+            }
+            if moves {
+                assert_eq!(
+                    first, None,
+                    "{cell}: {run} sweeps, {statements} UPDATE statements of {SWEEP_BUDGET} rows: the request is read by none"
+                );
+                assert_eq!(bed.live("p/a"), 0, "{cell}: the request never ran");
+                assert_eq!(statements, run, "{cell}: one statement a sweep");
+            } else {
+                assert_eq!(
+                    first,
+                    Some(1),
+                    "{cell}: the first sweep reads the thousand rows, the second the request"
+                );
+                assert_eq!(bed.live("p/a"), 1, "{cell}: the request ran");
+            }
         }
     }
 }
