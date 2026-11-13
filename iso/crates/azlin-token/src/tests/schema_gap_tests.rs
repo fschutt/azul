@@ -165,19 +165,26 @@ fn x_ar3_n6_a_checkout_on_a_database_without_the_tax_tables_is_unavailable_and_m
         .to_string()
     };
     let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
-    let r = ask(&svc, post("/v1/checkout", &order()), T0);
+    let r = ask(&svc, keyed(post("/v1/checkout", &order()), KEY), T0);
     assert_eq!(r.status, 201, "setup: a whole database: {}", body_of(&r));
     assert_eq!(db.count("from checkouts"), 1);
     for table in ["tax_settings", "tax_journal"] {
         let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
         db.exec(&format!("drop table {table}"));
-        let r = ask(&svc, post("/v1/checkout", &order()), T0);
+        let body = order();
+        let r = ask(&svc, keyed(post("/v1/checkout", &body), KEY), T0);
         assert_eq!(r.status, 503, "{table}: {}", body_of(&r));
         assert!(
             db.try_exec(&format!("select 1 from {table}")).is_err(),
             "{table}: the request made no table in its way"
         );
         assert_eq!(db.count("from checkouts"), 0, "{table}: no checkout stored");
+        // the schema is applied between two reads: the same order under the same key goes through, so
+        // the failed attempt left no answer behind
+        ready(crate::tax::ensure_tables(&svc.db)).expect("the tax tables are made");
+        let again = ask(&svc, keyed(post("/v1/checkout", &body), KEY), T0);
+        assert_eq!(again.status, 201, "{table}: {}", body_of(&again));
+        assert_eq!(db.count("from checkouts"), 1, "{table}: stored once");
     }
 }
 
