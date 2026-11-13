@@ -10,7 +10,7 @@ use azlin_proto::payment_events::{kept_in, Late};
 use azlin_tax::money::{totals, Money};
 use azlin_token::payments::{
     answered_sql, restore_approval, restore_ref, stopping_sql, Approval, Restored, ACCEPTED,
-    REVERSALS, STOP_MANDATE,
+    CASH_HANDOFF_KEPT_DAYS, HANDOFF_KEPT_DAYS, REVERSALS, STOP_MANDATE,
 };
 use azlin_token::providers::{Checkout, Http, Provider, Providers};
 use azul_pay_methods::currency::{decimal_text, parse_decimal, CurrencyConverter};
@@ -853,8 +853,10 @@ pub async fn restore(
     }
     match &approval {
         Some(Approval::Yes) => a.steps.push(format!(
-            "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again. An app that already got NotPaid for it looks again within a week (a grant that ended by NotPaid is asked once a week for 90 days after its end, and a Signed answer revives it); an app whose grant ended longer than 90 days ago does not ask again. An app that has not claimed the drive yet keeps asking once a day, from the day it first saw the payment taken back, until the hand-over's life has passed: 30 days, cash and claim-code pickups 120",
-            e.checkout_id
+            "set checkout {} approved again (reversed -> approved): the months not issued yet are issued again. An app of a build with the revival that already got NotPaid for it asks again at its next look when its period is due, once a week for 90 days after the grant ended, and a Signed answer revives the grant and gets its months; an older build ended that grant for good, and so does an app whose grant ended longer than 90 days ago: it does not ask again. An app that has not claimed the drive yet keeps asking once a day, from the day it first saw the payment taken back, until the hand-over's life has passed: {} days, cash and claim-code pickups {}",
+            e.checkout_id,
+            HANDOFF_KEPT_DAYS.get(),
+            CASH_HANDOFF_KEPT_DAYS.get()
         )),
         Some(Approval::NeverApproved) => a.warnings.push(format!(
             "checkout {} was never approved: its payment arrived after this reversal, so nothing was handed out and no issue key was made. The correction is booked (the money did not go back) and the checkout STAYS reversed - approving it would answer `approved` with nothing to open. Refund the payment at the provider",
@@ -909,7 +911,7 @@ pub async fn restore(
         let carriers: Vec<String> = others.iter().map(|r| format!("#{}", r.i64("id"))).collect();
         if carriers.is_empty() {
             a.steps.push(format!(
-                "mandate {} runs again: its stop sat on this reversal, which did not stand - the token server issues period tokens for it and approves its payments again. An app that already got `mandate_stopped` for a checkout of it has ended that grant (a stopped mandate is a final refusal for the client: it does not ask again)",
+                "mandate {} runs again: its stop sat on this reversal, which did not stand - the token server issues period tokens for it and approves its payments again. An app of a build with the revival that was told `mandate_stopped` for a checkout of it asks again at its next look when its period is due, once a week for 90 days after the stop, and gets its months; an older build ended that grant for good",
                 m.reference
             ));
         } else {

@@ -415,10 +415,24 @@ fn x_delta_money5_7_a_restore_lifts_the_stop_of_its_own_reversal_and_the_plan_sa
         );
         // restoring the reversal the stop sits on: the plan says it runs again, and it does
         let plan = restore(&ctl, 3, None, true, true).await.unwrap();
+        let step = plan
+            .steps
+            .iter()
+            .find(|s| s.contains("runs again"))
+            .unwrap_or_else(|| panic!("{plan:?}"));
+        // X-DELTA-MONEY7-1: an app told `mandate_stopped` asks again since the client's revival (azul 9a110f79f): the plan never calls
+        // the refusal final, names when the ask is made and for how long, and says what an older build did
         assert!(
-            plan.steps.iter().any(|s| s.contains("runs again")),
-            "{:?}",
-            plan.steps
+            !step.contains("does not ask again") && !step.contains("final refusal"),
+            "the plan calls a revivable refusal final: {step}"
+        );
+        assert!(
+            step.contains("`mandate_stopped`")
+                && step.contains("asks again at its next look when its period is due")
+                && step.contains("once a week for 90 days after the stop")
+                && step.contains("gets its months")
+                && step.contains("an older build ended that grant for good"),
+            "{step}"
         );
         assert!(
             !plan.warnings.iter().any(|w| w.contains("stays stopped")),
@@ -463,11 +477,15 @@ fn x_delta_money5_1_the_restore_plan_says_how_long_an_app_keeps_asking() {
             .iter()
             .find(|s| s.contains("approved again"))
             .expect("the approval's step");
+        // the hand-over's life is the server's own, which is the contract's item (X-DELTA-MONEY6-7): the plan says the days
+        // the purge keeps a sealed signup for, not a number written here
+        let kept = azlin_token::payments::HANDOFF_KEPT_DAYS.get();
+        let cash = azlin_token::payments::CASH_HANDOFF_KEPT_DAYS.get();
         for words in [
-            "once a week for 90 days",
-            "has not claimed the drive yet keeps asking once a day, from the day it first saw the payment taken back, until the hand-over's life has passed: 30 days, cash and claim-code pickups 120",
+            "once a week for 90 days".to_string(),
+            format!("has not claimed the drive yet keeps asking once a day, from the day it first saw the payment taken back, until the hand-over's life has passed: {kept} days, cash and claim-code pickups {cash}"),
         ] {
-            assert!(step.contains(words), "{step}");
+            assert!(step.contains(&words), "{step}");
         }
     });
 }
@@ -646,8 +664,8 @@ fn x_delta_money2_12_payments_refund_of_a_cash_payment_names_the_cash_command() 
 
 /// X-DELTA-MONEY3-1 (the operator's half): the client asks a grant that ended by NotPaid again - once a
 /// week, for 90 days after its end, and a Signed answer revives it (azul 1931539d5) - so a restore
-/// after an app's look is no longer lost. The plan says so: an app that already got NotPaid looks
-/// again within a week, and one whose grant ended longer than 90 days ago does not ask again. The old
+/// after an app's look is no longer lost. The plan says so: an app that already got NotPaid asks again at its
+/// next look when its period is due, and one whose grant ended longer than 90 days ago does not ask again. The old
 /// sentence promised the months issued again and said nothing of the app that had stopped asking.
 #[test]
 fn x_delta_money3_1_the_restore_plan_says_when_an_app_that_got_notpaid_looks_again() {
@@ -673,14 +691,24 @@ fn x_delta_money3_1_the_restore_plan_says_when_an_app_that_got_notpaid_looks_aga
             step.contains("the months not issued yet are issued again"),
             "{step}"
         );
+        // X-DELTA-MONEY7-1: the weekly ask is made at the drive's daily look and only when its period is due, so "within a
+        // week of the restore" was true of a drive whose period is due alone
         assert!(
-            step.contains("already got NotPaid") && step.contains("within a week"),
+            step.contains("already got NotPaid")
+                && step.contains("asks again at its next look when its period is due")
+                && !step.contains("within a week"),
             "{step}"
         );
         assert!(
-            step.contains("Signed answer revives it") && step.contains("90 days"),
+            step.contains("once a week for 90 days after the grant ended")
+                && step.contains("Signed answer revives the grant and gets its months"),
             "{step}"
         );
-        assert!(step.contains("does not ask again"), "{step}");
+        // a build from before the revival ended that grant for good, and so does an app whose grant ended longer than 90 days ago
+        assert!(
+            step.contains("an older build ended that grant for good")
+                && step.contains("does not ask again"),
+            "{step}"
+        );
     });
 }

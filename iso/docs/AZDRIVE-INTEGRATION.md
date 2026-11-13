@@ -207,8 +207,9 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    correction answered is no stop, so the same restore lifts it). **A client that gets either one
    asks again**: it ends the grant in its vault with that kind and keeps the issue key, asks once a
    week for 90 days, and clears the end the day the checkout answers as a paid one does (a signed
-   month, `not_due`, `key_changed`) - an app asks again within a week of a restore, whichever of the
-   two it was told. After the 90 days, and for the other three words at once, the end is final: the
+   month, `not_due`, `key_changed`) - after a restore an app of a build with this revival asks again at its
+   next look when its period is due, whichever of the two it was told, and a build from before it ended that
+   grant for good. After the 90 days, and for the other three words at once, the end is final: the
    key is wrong, the checkout is gone, or every month is issued. A client written from this text
    must not end a grant for good on `not_paid` or `mandate_stopped`.
    **The same request again gets the same answer**: the server keeps each answer (the blind
