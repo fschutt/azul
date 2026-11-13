@@ -1378,6 +1378,46 @@ impl S3Window {
     }
 }
 
+/// The boot rows a node signed and the watcher verified (X-AR2-A2): the only input of "does the boot explain the
+/// node's silence". A proof was verified for ONE node ([`VerifiedBoot::node_id`]) and [`evaluate_all`] counts it only
+/// for the node whose facts hold it: one that names another node sits there by a mistake of whoever built the facts, it
+/// counts as none and the run says so (X-DELTA-NODE6-6).
+///
+/// A COPY of the facts carries none: a proof is the verification of one reading of the rows, and the witness has no
+/// `Clone`. `..other.clone()` of a node's facts therefore never hands node 2's proof to node 1; the copy has none, which
+/// explains no silence (a page is cheaper than a silent dead node).
+///
+/// An unsigned row is no proof:
+///
+/// ```compile_fail,E0308
+/// use azlin_proto::alerts::{BootFacts, BootProofs};
+/// # fn install(mut proofs: BootProofs, unsigned: BootFacts) {
+/// proofs.boot = Some(unsigned);
+/// # }
+/// ```
+///
+/// The control: the field holds what [`VerifiedBoot::verify`] made, or nothing.
+///
+/// ```
+/// use azlin_proto::alerts::BootProofs;
+/// let proofs = BootProofs::default();
+/// assert!(proofs.boot.is_none() && proofs.crash.is_none());
+/// ```
+#[derive(Debug, Default, PartialEq)]
+pub struct BootProofs {
+    /// The newest boot row, when its node signed it and the watcher verified the signature.
+    pub boot: Option<VerifiedBoot>,
+    /// The crash-looped boot's row, signed and verified likewise.
+    pub crash: Option<VerifiedBoot>,
+}
+
+impl Clone for BootProofs {
+    /// A copy carries no proof (see the type).
+    fn clone(&self) -> BootProofs {
+        BootProofs::default()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NodeFacts {
     /// The node's id: the only thing about the node a notice names.
@@ -1432,12 +1472,10 @@ pub struct NodeFacts {
     /// The newest boot of the last day that rolled its own release back (a crash loop), as an unsigned
     /// row says it: it pages (`crash-loop-rollback`) and nothing more.
     pub crash_rollback_at: Option<i64>,
-    /// The newest boot row, when its node signed it and the watcher verified the signature: the only
-    /// input of "does the boot explain the node's silence" (X-AR2-A2). No row is signed yet, so the
-    /// watcher leaves it none and a stuck boot pages beside `node-down`.
-    pub boot_proof: Option<VerifiedBoot>,
-    /// The crash-looped boot's row, signed and verified likewise.
-    pub crash_proof: Option<VerifiedBoot>,
+    /// The signed and verified boot rows of this node: the only input of "does the boot explain the node's
+    /// silence" ([`BootProofs`], X-AR2-A2). No row is signed yet, so the watcher leaves them none and a stuck boot
+    /// pages beside `node-down`.
+    pub proofs: BootProofs,
     /// The node's newest `tls_expired` event.
     pub tls_expired_at: Option<i64>,
     /// When the node's own certificate (`tls_node_certs`) ends; none before its first one.
@@ -1955,6 +1993,9 @@ pub struct Evaluation {
     /// The reporting nodes whose heartbeat carries no list of failed disks: `disk-failed` is blind for them
     /// (X-AR3-ND2), and the run says so.
     pub unreported_disks: Vec<i64>,
+    /// `(node, proof of)`: a boot proof that names another node than the one whose facts hold it. It counts as
+    /// none, and the run says so: whoever built the facts paired a proof with the wrong node (X-DELTA-NODE6-6).
+    pub foreign_proofs: Vec<(i64, u64)>,
 }
 
 /// A reporting node whose repair counts are unknown ([`Evaluation::unknown_repair`]).
@@ -1971,6 +2012,8 @@ struct NodeNotes {
     ignored_boot: Option<IgnoredBoot>,
     unknown_repair: Option<crate::control::Count>,
     unreported_disks: bool,
+    /// The nodes whose proofs sit in this node's facts ([`Evaluation::foreign_proofs`]).
+    foreign_proofs: Vec<u64>,
 }
 
 impl Evaluation {
@@ -2008,6 +2051,12 @@ impl Evaluation {
             .chain(self.unreported_disks.iter().map(|node| {
                 Problem::note(format!(
                     "node {node}: it reports no list of failed disks: its disk-failed rule is blind"
+                ))
+            }))
+            // a watcher that pairs a proof with the wrong node is not looking right: blind
+            .chain(self.foreign_proofs.iter().map(|(node, of)| {
+                Problem::blind(format!(
+                    "node {node}: its facts hold the boot proof of node {of}: it counts as none, and nothing of this node's silence is explained by it (the facts were built wrong)"
                 ))
             }))
             .collect()
@@ -2059,10 +2108,12 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
     let mut ignored = Vec::new();
     let mut unknown_repair = Vec::new();
     let mut unreported_disks = Vec::new();
+    let mut foreign_proofs = Vec::new();
     for n in &facts.nodes {
         let (alerts, notes) = node_alerts(facts, n, blocks_down.contains(&n.block_id));
         out.extend(alerts);
         ignored.extend(notes.ignored_boot);
+        foreign_proofs.extend(notes.foreign_proofs.into_iter().map(|of| (n.id, of)));
         if notes.unreported_disks {
             unreported_disks.push(n.id);
         }
@@ -2080,6 +2131,7 @@ pub fn evaluate_all(facts: &Facts) -> Evaluation {
         ignored,
         unknown_repair,
         unreported_disks,
+        foreign_proofs,
     }
 }
 
@@ -2261,6 +2313,11 @@ fn explains_silence(
     !boot_shapes(newest.map(VerifiedBoot::boot), crash_at, now).is_empty()
 }
 
+/// `proof`, when it was verified for the node `own`: a proof of another node is none here (X-DELTA-NODE6-6).
+fn proof_of_node(proof: &Option<VerifiedBoot>, own: Option<u64>) -> Option<&VerifiedBoot> {
+    proof.as_ref().filter(|p| Some(p.node_id()) == own)
+}
+
 /// A node's boot, its silence, its own conditions, its disks, repair, token and logs.
 /// `block_down`: its block cannot serve, which already says the node is down. The second answer: the
 /// unsigned boot rows that claim to explain a silence this run pages as `node-down` all the same.
@@ -2311,7 +2368,20 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         Some(a) => a > down_after,
         None => !n.joining(crate::units::UnixSecs::new(now)),
     };
-    let explained = explains_silence(n.boot_proof.as_ref(), n.crash_proof.as_ref(), at);
+    // a proof explains the silence of the node it was verified for and of no other (X-DELTA-NODE6-6): one that names
+    // another node counts as none here, and the run says so
+    let own = u64::try_from(n.id).ok();
+    let foreign_proofs: Vec<u64> = [&n.proofs.boot, &n.proofs.crash]
+        .into_iter()
+        .filter_map(|p| p.as_ref())
+        .map(VerifiedBoot::node_id)
+        .filter(|of| Some(*of) != own)
+        .collect();
+    let explained = explains_silence(
+        proof_of_node(&n.proofs.boot, own),
+        proof_of_node(&n.proofs.crash, own),
+        at,
+    );
     if silent && !block_down && !explained {
         out.push(alert(Class::NodeDown));
     }
@@ -2446,6 +2516,7 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
             ignored_boot: ignored,
             unknown_repair,
             unreported_disks,
+            foreign_proofs,
         },
     )
 }

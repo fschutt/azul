@@ -646,9 +646,7 @@ pub fn facts_from(
                 token_until: token_until(n.id),
                 boot: newest_boot(n.id),
                 crash_rollback_at: crash_at(n.id),
-                // no `node_boot` row is signed yet: no boot explains a silence (X-AR2-A2)
-                boot_proof: None,
-                crash_proof: None,
+                // no `node_boot` row is signed yet: `proofs` stay none, no boot explains a silence (X-AR2-A2)
                 tls_expired_at: event_at(n.id, "tls_expired"),
                 own_cert_until: own_cert_until(n.id),
                 cert_renewal_failing: renewal_failing(n.id),

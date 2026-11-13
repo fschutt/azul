@@ -415,3 +415,80 @@ fn b2_6_a_refused_freeze_record_says_why() {
         .to_string()
         .contains("does not verify"));
 }
+
+/// The `nodes` rows a verification of a snapshot kept: `(id, sign_pubkey)` each.
+fn verified_with(nodes: &[(i64, String)]) -> crate::rowsig::Verified {
+    use crate::control::{ControlSnapshot, Node};
+    crate::rowsig::Verified {
+        snap: ControlSnapshot {
+            nodes: nodes
+                .iter()
+                .map(|(id, key)| Node {
+                    id: *id,
+                    block_id: 1,
+                    slot: 0,
+                    name: format!("n{id}"),
+                    sign_pubkey: key.clone(),
+                    box_pubkey: String::new(),
+                    cluster_addr: String::new(),
+                    public_url: String::new(),
+                    desired_release: None,
+                    created_at: 0,
+                    ipv4: None,
+                    ipv6: None,
+                    site: None,
+                    profile: None,
+                    datacenter: None,
+                })
+                .collect(),
+            ..Default::default()
+        },
+        sticky: Default::default(),
+        refused: Vec::new(),
+    }
+}
+
+/// X-DELTA-NODE6-6: the key a boot row is opened with is made from the `nodes` rows a verification kept and carries the
+/// node it belongs to - `verify(signed, node_id, &str)` took any string and any id. A row that names another node
+/// than the key's is refused, and a node the rows do not hold, or hold without a key, has no key at all.
+#[test]
+fn x_delta_node6_6_a_node_sign_key_is_made_from_the_verified_nodes_rows_and_binds_the_node() {
+    let (one, two) = (Seed([1; 32]), Seed([2; 32]));
+    let v = verified_with(&[(1, pubkey(&one)), (2, pubkey(&two)), (3, "  ".to_string())]);
+    let k1 = NodeSignKey::of(&v, 1).expect("node 1's key");
+    let k2 = NodeSignKey::of(&v, 2).expect("node 2's key");
+    assert_eq!((k1.node_id(), k2.node_id()), (1, 2));
+    assert!(
+        NodeSignKey::of(&v, 9).is_none(),
+        "a node the rows do not hold"
+    );
+    assert!(NodeSignKey::of(&v, 3).is_none(), "a row without a key");
+    let boot = crate::alerts::BootFacts {
+        boot_id: "boot-1".into(),
+        started_at: 1_790_000_000,
+        updated_at: 1_790_000_060,
+        phase: "serving".into(),
+        release: "v2".into(),
+        upgrade: None,
+        clock_ok: true,
+        dropped: 0,
+    };
+    let report = |node_id: u64| BootReport {
+        node_id,
+        boot: boot.clone(),
+    };
+    // node 1's own row, opened with node 1's key
+    let proof = VerifiedBoot::verify(NodeSigned::sign(report(1), &one), &k1).expect("its own row");
+    assert_eq!(proof.node_id(), 1);
+    assert_eq!(proof.boot(), &boot);
+    // node 2 signs a row that names node 1: its signature holds under node 2's key and the row is not node 2's word
+    assert_eq!(
+        VerifiedBoot::verify(NodeSigned::sign(report(1), &two), &k2),
+        Err(Refused::NamesAnotherNode)
+    );
+    // node 1's row opened with node 2's key: the signature does not verify
+    assert_eq!(
+        VerifiedBoot::verify(NodeSigned::sign(report(1), &one), &k2),
+        Err(Refused::BadSignature)
+    );
+}

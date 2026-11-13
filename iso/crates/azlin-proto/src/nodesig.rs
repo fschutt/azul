@@ -209,27 +209,109 @@ impl NodeReport for BootReport {
     }
 }
 
+/// The signing key of ONE node (`nodes.sign_pubkey`) as the master-verified `nodes` rows name it (X-DELTA-NODE6-6): made
+/// by [`NodeSignKey::of`] from the rows a verification of a snapshot kept ([`crate::rowsig::Verified`]), never from a
+/// string. It carries the node it is the key of, so opening a row with it has no second argument to get wrong
+/// ([`VerifiedBoot::verify`]): a row that names another node than the key's is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NodeSignKey {
+    node_id: u64,
+    key: String,
+}
+
+impl NodeSignKey {
+    /// The key of node `node_id` in the `nodes` rows `verified` kept; none when it holds no row of that node or
+    /// the row names no key.
+    pub fn of(verified: &crate::rowsig::Verified, node_id: u64) -> Option<NodeSignKey> {
+        let row = verified
+            .snap
+            .nodes
+            .iter()
+            .find(|n| u64::try_from(n.id) == Ok(node_id))?;
+        (!row.sign_pubkey.trim().is_empty()).then(|| NodeSignKey {
+            node_id,
+            key: row.sign_pubkey.clone(),
+        })
+    }
+
+    /// The node this is the key of.
+    pub fn node_id(&self) -> u64 {
+        self.node_id
+    }
+
+    /// A key for a test: the production constructor needs a verified snapshot.
+    #[cfg(test)]
+    pub(crate) fn for_test(node_id: u64, key: impl Into<String>) -> NodeSignKey {
+        NodeSignKey {
+            node_id,
+            key: key.into(),
+        }
+    }
+}
+
 /// A boot row its node signed and the watcher verified under that node's key: what it says is the node's
 /// own word, and nobody else's token could have written it. The only way to make one is
 /// [`VerifiedBoot::verify`]; the rule that lets a boot explain a node's silence takes this and nothing
 /// weaker (`alerts::explains_silence`), so a row any node token could write cannot silence another
 /// node's `node-down` or its own (X-AR2-A2).
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// It is bound to its node where it is made AND where it is used: [`VerifiedBoot::node_id`] names the node whose key
+/// opened it, and `alerts::evaluate_all` counts it only for that node's facts (X-DELTA-NODE6-6). It has no `Clone`: a copy
+/// of a node's facts carries no proof (`alerts::BootProofs`). What it does not do, and the signed message does not
+/// either: it carries no freshness (a genuine old row of the node, written again by a node token, verifies). Binding the
+/// message to the boot id the heartbeat reports, or to a counter, is X-AR2-A2b's, with the `node_boot.sig` column.
+///
+/// The forms that must not compile, each with its error:
+///
+/// ```compile_fail,E0451
+/// use azlin_proto::nodesig::{BootReport, VerifiedBoot};
+/// # fn forge(report: BootReport) {
+/// let _ = VerifiedBoot { report };
+/// # }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use azlin_proto::nodesig::VerifiedBoot;
+/// # fn copy(proof: VerifiedBoot) {
+/// let _ = proof.clone();
+/// # }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use azlin_proto::alerts::BootFacts;
+/// use azlin_proto::nodesig::VerifiedBoot;
+/// # fn promote(unsigned: BootFacts) {
+/// let _: VerifiedBoot = unsigned.into();
+/// # }
+/// ```
+///
+/// The one door, which compiles:
+///
+/// ```
+/// use azlin_proto::nodesig::{BootReport, NodeSignKey, NodeSigned, VerifiedBoot};
+/// # fn open(signed: NodeSigned<BootReport>, key: NodeSignKey) {
+/// let _proof = VerifiedBoot::verify(signed, &key);
+/// # }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
 pub struct VerifiedBoot {
     report: BootReport,
 }
 
 impl VerifiedBoot {
-    /// `signed`, when `sign_pubkey` is the key of node `node_id`, the signature verifies under it and the
-    /// row names that node.
+    /// `signed`, when `key` is the key of the node the row names and the signature verifies under it.
     pub fn verify(
         signed: NodeSigned<BootReport>,
-        node_id: u64,
-        sign_pubkey: &str,
+        key: &NodeSignKey,
     ) -> Result<VerifiedBoot, Refused> {
         signed
-            .verify(node_id, sign_pubkey)
+            .verify(key.node_id, &key.key)
             .map(|report| VerifiedBoot { report })
+    }
+
+    /// The node whose key opened the row.
+    pub fn node_id(&self) -> u64 {
+        self.report.node_id
     }
 
     /// What the node signed about its boot.

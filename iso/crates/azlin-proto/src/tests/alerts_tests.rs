@@ -4,7 +4,7 @@ use super::*;
 use crate::control::Count;
 use crate::creds::{epoch_of, epoch_window};
 use crate::keys::Seed;
-use crate::nodesig::{BootReport, NodeSigned, Refused, VerifiedBoot};
+use crate::nodesig::{BootReport, NodeSignKey, NodeSigned, Refused, VerifiedBoot};
 use crate::units::{Secs, UnixSecs};
 
 const NOW: i64 = 1_791_590_400;
@@ -2451,7 +2451,10 @@ fn proof_of(
     signer: &Seed,
     key_of: &Seed,
 ) -> Result<VerifiedBoot, Refused> {
-    let key = crate::b64(key_of.identity().verifying_key().as_bytes());
+    let key = NodeSignKey::for_test(
+        opened_as as u64,
+        crate::b64(key_of.identity().verifying_key().as_bytes()),
+    );
     let signed = NodeSigned::sign(
         BootReport {
             node_id: named as u64,
@@ -2459,18 +2462,18 @@ fn proof_of(
         },
         signer,
     );
-    VerifiedBoot::verify(signed, opened_as as u64, &key)
+    VerifiedBoot::verify(signed, &key)
 }
 
 /// The rows of `facts`' first node as its own signed proofs: the newest boot, and the crash-looped one
 /// when the facts have a crash time.
 fn own_proofs(f: &mut Facts, seed: &Seed) {
     let n = &mut f.nodes[0];
-    n.boot_proof = n
+    n.proofs.boot = n
         .boot
         .as_ref()
         .and_then(|b| proof_of(n.id, n.id, b, seed, seed).ok());
-    n.crash_proof = n.crash_rollback_at.and_then(|at| {
+    n.proofs.crash = n.crash_rollback_at.and_then(|at| {
         let crashed = BootFacts {
             boot_id: "boot-before".into(),
             started_at: at - 600,
@@ -2595,7 +2598,7 @@ fn x_ar2_a2_a_signed_row_of_another_node_or_of_another_boot_does_not_silence_a_n
         ..boot.clone()
     };
     let mut replay = f.clone();
-    replay.nodes[0].boot_proof = Some(proof_of(1, 1, &serving, &one, &one).expect("signed"));
+    replay.nodes[0].proofs.boot = Some(proof_of(1, 1, &serving, &one, &one).expect("signed"));
     assert_eq!(
         keys(&replay),
         strings(&["node-down:n1", "upgrade-stuck:n1"]),
@@ -2613,7 +2616,7 @@ fn x_ar2_a2_a_signed_row_of_another_node_or_of_another_boot_does_not_silence_a_n
         clock_ok: true,
         dropped: 0,
     };
-    crash.nodes[0].crash_proof = Some(proof_of(1, 1, &old, &one, &one).expect("signed"));
+    crash.nodes[0].proofs.crash = Some(proof_of(1, 1, &old, &one, &one).expect("signed"));
     assert!(
         keys(&crash).contains(&"node-down:n1".to_string()),
         "a crash of hours ago is no explanation of this silence: {:?}",
@@ -3044,4 +3047,67 @@ fn x_ar3_nd2_a_reporting_node_without_a_failed_disk_list_is_blind_for_disk_faile
     silent.nodes[1].failed_disks_unreported = true;
     silent.nodes[1].reported_at = Some(NOW - HOUR);
     assert!(evaluate_all(&silent).unreported_disks.is_empty());
+}
+// ---- X-DELTA-NODE6-6: a boot proof is bound to the node whose facts hold it ---------------------------------
+
+/// X-DELTA-NODE6-6: `VerifiedBoot` was bound to its node where it is made and nowhere it is used: a loop that pairs
+/// rows and facts by position, or a fact copied with `..other.clone()`, put node 2's valid proof into node 1's
+/// `NodeFacts` and node 1's silence was explained by node 2's boot. It counts as none now and the run says so (a
+/// blind problem: the facts were built wrong). The control is node 1's own proof of the same row.
+#[test]
+fn x_delta_node6_6_a_valid_proof_of_another_node_in_a_nodes_facts_counts_as_none_and_the_run_says_so(
+) {
+    let two = Seed([2; 32]);
+    // node 1 is silent with an update that never served; node 2 signed the same boot as ITS row
+    let mut f = node_boot_shapes().remove(2).facts;
+    let boot = f.nodes[0].boot.clone().expect("a boot");
+    let of_two = proof_of(2, 2, &boot, &two, &two).expect("node 2 signed its own row");
+    assert_eq!(of_two.node_id(), 2);
+    f.nodes[0].proofs.boot = Some(of_two);
+    let eval = evaluate_all(&f);
+    let keys: Vec<String> = eval.alerts.iter().map(Alert::key).collect();
+    assert!(
+        keys.contains(&"node-down:n1".to_string()),
+        "node 2's boot explained node 1's silence: {keys:?}"
+    );
+    assert_eq!(eval.foreign_proofs, vec![(1, 2)]);
+    let said: Vec<Problem> = eval
+        .problems()
+        .into_iter()
+        .filter(|p| p.text.contains("boot proof of node 2"))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", eval.problems());
+    assert!(said[0].is_blind(), "{:?}", said[0]);
+    // the crash proof is judged the same way
+    let mut g = node_boot_shapes().remove(0).facts;
+    let crashed = g.nodes[0].boot.clone().expect("a boot");
+    g.nodes[0].proofs.crash = Some(proof_of(2, 2, &crashed, &two, &two).expect("signed"));
+    assert_eq!(evaluate_all(&g).foreign_proofs, vec![(1, 2)]);
+    // the control: node 1's own proof of the same row explains the silence, and nothing is said
+    let mut own = node_boot_shapes().remove(2).facts;
+    own_proofs(&mut own, &Seed([1; 32]));
+    let eval = evaluate_all(&own);
+    assert!(
+        !eval.alerts.iter().any(|a| a.class == Class::NodeDown),
+        "node 1's own signed row explains its silence"
+    );
+    assert!(eval.foreign_proofs.is_empty(), "{:?}", eval.foreign_proofs);
+    assert!(eval.problems().is_empty(), "{:?}", eval.problems());
+}
+
+/// X-DELTA-NODE6-6: a COPY of a node's facts carries no proof (the witness has no `Clone`), so `..other.clone()`
+/// never hands one node's proof to another: the copy of facts whose silence a proof explains pages `node-down`.
+#[test]
+fn x_delta_node6_6_a_copy_of_a_nodes_facts_carries_no_proof_and_explains_no_silence() {
+    let mut f = node_boot_shapes().remove(2).facts;
+    own_proofs(&mut f, &Seed([1; 32]));
+    assert!(f.nodes[0].proofs.boot.is_some(), "setup");
+    let copy = f.nodes[0].clone();
+    assert!(
+        copy.proofs.boot.is_none() && copy.proofs.crash.is_none(),
+        "a copy carried the proof"
+    );
+    let node_down = |f: &Facts| evaluate(f).iter().any(|a| a.class == Class::NodeDown);
+    assert!(!node_down(&f), "the proof explains the silence");
+    assert!(node_down(&f.clone()), "a copy of the facts explains none");
 }
