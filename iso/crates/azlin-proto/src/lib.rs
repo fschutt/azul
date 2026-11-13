@@ -133,12 +133,6 @@ mod boundary_tests;
 #[path = "tests/contract_tests.rs"]
 mod contract_tests;
 #[cfg(test)]
-#[path = "tests/restore_keys_gate_tests.rs"]
-mod restore_keys_gate_tests;
-#[cfg(test)]
-#[path = "tests/revocation_gate_tests.rs"]
-mod revocation_gate_tests;
-#[cfg(test)]
 #[path = "tests/facts_tests.rs"]
 mod facts_tests;
 #[cfg(test)]
@@ -163,8 +157,14 @@ mod prices_tests;
 #[path = "tests/raft_golden_tests.rs"]
 mod raft_golden_tests;
 #[cfg(test)]
+#[path = "tests/restore_keys_gate_tests.rs"]
+mod restore_keys_gate_tests;
+#[cfg(test)]
 #[path = "tests/retry_tests.rs"]
 mod retry_tests;
+#[cfg(test)]
+#[path = "tests/revocation_gate_tests.rs"]
+mod revocation_gate_tests;
 #[cfg(test)]
 #[path = "tests/secret_gate_tests.rs"]
 mod secret_gate_tests;
