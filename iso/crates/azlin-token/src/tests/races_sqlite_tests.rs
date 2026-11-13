@@ -163,7 +163,7 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     let opened = ready(crate::archive::reopen(
         &svc.db,
         &master(),
-        &[master()],
+        rowsig::DriveMacs::knob_only(&[master()]),
         &reopening(),
         "policy",
         T,
@@ -181,7 +181,7 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     let opened = ready(crate::archive::reopen(
         &svc.db,
         &master(),
-        &[master()],
+        rowsig::DriveMacs::knob_only(&[master()]),
         &reopening(),
         "policy",
         T,
@@ -211,7 +211,7 @@ fn wo_1_a_reopened_drive_is_a_signed_row_and_a_moved_one_is_read_again() {
         ready(crate::archive::reopen(
             &svc.db,
             &master(),
-            &held,
+            rowsig::DriveMacs::knob_only(&held),
             it,
             "policy",
             at,
@@ -295,7 +295,7 @@ fn k3_3_a_reopen_whose_bucket_write_fails_is_opened_by_the_next_try() {
     let failed = ready(crate::archive::reopen(
         &svc.db,
         &master(),
-        &[master()],
+        rowsig::DriveMacs::knob_only(&[master()]),
         &reopening(),
         "policy",
         T,
@@ -313,7 +313,7 @@ fn k3_3_a_reopen_whose_bucket_write_fails_is_opened_by_the_next_try() {
     let opened = ready(crate::archive::reopen(
         &svc.db,
         &master(),
-        &[master()],
+        rowsig::DriveMacs::knob_only(&[master()]),
         &reopening(),
         "policy",
         T + 60,
@@ -1522,4 +1522,37 @@ fn x_delta_edge_1_every_writer_of_a_revocation_leads_its_request() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert_eq!(share_cuts(&db), vec![Some("d_y share:s_1".to_string())]);
     led("a share left", &db, T);
+}
+
+// ---- X-DELTA-SCHEMA-MONEY2-1: the requirement is the server's own --------------------------------
+
+/// A server that holds the requirement does not open a locked drive whose row has no MAC - the opening is a signed
+/// write over a record nobody vouches for - and one that holds none MACs it, as it always did (the rollout).
+#[test]
+fn x_delta_schema_money2_1_a_locked_drive_without_its_mac_is_not_opened_by_a_server_that_requires_one(
+) {
+    let (svc, db) = locked_drive();
+    let held = [master()];
+    let open = |required: bool| {
+        ready(crate::archive::reopen(
+            &svc.db,
+            &master(),
+            rowsig::DriveMacs::new(&held, required),
+            &reopening(),
+            "policy",
+            T,
+        ))
+    };
+    let refused = open(true);
+    assert!(refused.is_err(), "no MAC, MACs required: {refused:?}");
+    assert_eq!(
+        one(&db, "select status from drives where id = 'd_x'"),
+        Some("archived".to_string()),
+        "still locked"
+    );
+    assert_eq!(open(false).ok(), Some(true), "no requirement: opened");
+    assert_eq!(
+        one(&db, "select status from drives where id = 'd_x'"),
+        Some("active".to_string())
+    );
 }

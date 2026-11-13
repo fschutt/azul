@@ -585,6 +585,15 @@ pub struct Config {
     pub dev: bool,
     /// Return long-lived keys for today's AzDrive (`{"type": "keyring"}`), §10.1.
     pub long_lived: bool,
+    /// Every drive row must carry its MAC (WO-1), held HERE - the Worker var `DRIVE_MAC_REQUIRED` (`1` or `true`) or this
+    /// field of `token.json` - and not in the control database. The knob's row there (`node_config.drive_mac_required`,
+    /// which the signing run sets) can raise the requirement; no row can lower what this says: a requirement that lives in
+    /// the database it guards is no requirement, whoever can write the database deletes it (X-DELTA-SCHEMA-MONEY2-1). Off
+    /// until S9 (D-ARCH29-1): a server that never set it reads the knob's row alone, as before. Set it once `azctl secrets
+    /// anchor` reports no drive row left without its MAC: a server that has it refuses (500) a drive row without one and
+    /// the tick holds that drive's bucket as unpaid.
+    #[serde(default)]
+    pub drive_mac_required: bool,
     /// Blind-RSA issuer keys per tier: PEM private keys (one per tier and year, D37).
     #[serde(default, serialize_with = "azlin_proto::secret::exposed")]
     pub issuer_keys: BTreeMap<String, azlin_proto::Secret<String>>,
@@ -840,6 +849,7 @@ impl Config {
                     token_masters: Vec::new(),
                     dev,
                     long_lived,
+                    drive_mac_required: false,
                     issuer_keys: BTreeMap::new(),
                     base_url: String::new(),
                     state_dir: None,
@@ -1664,6 +1674,15 @@ impl<H: HttpPost> Service<H> {
 
     pub fn config(&self) -> Config {
         self.cfg.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// [`Config::drive_mac_required`]: the requirement this server holds OUTSIDE the control database, which every read and
+    /// write of a drive row takes through `drives::entitlement::macs` (X-DELTA-SCHEMA-MONEY2-1).
+    pub fn drive_mac_required(&self) -> bool {
+        self.cfg
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drive_mac_required
     }
 
     /// The master to mint with now: [`pick_master`] over `master_generations` (§4.9). A database
@@ -2910,6 +2929,7 @@ mod tests {
             token_masters: vec![],
             dev,
             long_lived: false,
+            drive_mac_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: "http://127.0.0.1:8081".into(),
             state_dir: None,
@@ -3068,6 +3088,7 @@ mod tests {
             token_masters: vec![],
             dev: true,
             long_lived: false,
+            drive_mac_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: "https://token-trial.azlin.io".into(),
             state_dir: None,
@@ -3092,6 +3113,7 @@ mod tests {
             token_masters: vec![],
             dev: false,
             long_lived: false,
+            drive_mac_required: false,
             issuer_keys: BTreeMap::from([("100GB/2026".to_string(), "pem".into())]),
             base_url: "https://token.azlin.io".into(),
             state_dir: None,
@@ -3126,6 +3148,7 @@ mod tests {
             token_masters: vec![],
             dev: true,
             long_lived: false,
+            drive_mac_required: false,
             issuer_keys: BTreeMap::new(),
             base_url: String::new(),
             state_dir: None,

@@ -1609,7 +1609,8 @@ impl Ctl {
             // the drive's status as its MAC vouches for it (WO-1): a row that does not verify is no
             // payment - a writer's `active` does not lift the unpaid hold - so the hold stays
             let held = self.token_masters()?;
-            let required = rowsig::drive_mac_required(&self.client, &held).await?;
+            let macs = rowsig::DriveMacs::knob_only(&held);
+            let required = rowsig::drive_mac_required(&self.client, macs).await?;
             let rows = self
                 .client
                 .query("select * from drives where bucket = ?", args![name])
@@ -1789,9 +1790,15 @@ impl Ctl {
         // refuses a drive row without a valid MAC, which a writer's change of it would leave. A
         // row left (forged, or unsigned with nothing adopted) keeps the rollout from requiring them
         if out.token_rows.drives_ready {
-            if !rowsig::drive_mac_required(&self.client, held).await? {
+            let knob = rowsig::DriveMacs::knob_only(held);
+            if !rowsig::drive_mac_required(&self.client, knob).await? {
                 let key = rowsig::DRIVE_MAC_REQUIRED_KEY;
                 rowsig::set_config(&self.client, master, key, "1", now()).await?;
+                // the knob lives in the database the token server guards: whoever can write it deletes the row. The
+                // requirement the server holds itself is its own flag, which only its owner sets (X-DELTA-SCHEMA-MONEY2-1)
+                say!(
+                    "drive MACs are required by the knob in the database now; so that no writer of it can lower that, set DRIVE_MAC_REQUIRED=1 on the token server too (`azctl config set envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`; a native server: \"drive_mac_required\": true in its token.json)"
+                );
             }
         } else if out.token_rows.drives_left > 0 {
             say!(

@@ -229,6 +229,7 @@ fuzz_target!(|call: Call| {
         token_masters: vec![],
         dev: call.dev,
         long_lived: false,
+        drive_mac_required: false,
         issuer_keys: Default::default(),
         base_url: "http://127.0.0.1:8081".into(),
         state_dir: None,

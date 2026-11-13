@@ -741,3 +741,45 @@ fn x_delta_struct4_10_a_short_state_file_a_cut_first_start_left_is_refused_and_n
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ---- X-DELTA-SCHEMA-MONEY2-1: the requirement of the drive rows' MACs is the server's own ----------------------
+
+/// The requirement is a field of `token.json` and of nothing in the control database: a file from before the field reads
+/// as off (D-ARCH29-1), one that sets it keeps it through every start - the start's own flags never lower it - and
+/// through the save that start makes.
+#[test]
+fn x_delta_schema_money2_1_token_json_holds_the_requirement_and_a_start_never_lowers_it() {
+    let dir = temp_dir("macs");
+    let masters = [MasterKey::new(0, [3; 32])];
+    let p = dir.join("token.json");
+    let fresh = Config::load_or_create(&dir, &masters, true, false).unwrap();
+    assert!(!fresh.drive_mac_required, "off until it is set");
+    let edit = |set: Option<bool>| {
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        match set {
+            Some(on) => object.insert("drive_mac_required".into(), on.into()),
+            None => object.remove("drive_mac_required"),
+        };
+        write_state_file(&p, &serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+    };
+    // a token.json from before the field
+    edit(None);
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert!(!text.contains("drive_mac_required"), "setup: {text}");
+    let cfg = Config::load_or_create(&dir, &masters, true, false).unwrap();
+    assert!(!cfg.drive_mac_required, "a file from before reads as off");
+    // the operator sets it
+    edit(Some(true));
+    for dev in [true, false, true] {
+        let cfg = Config::load_or_create(&dir, &masters, dev, false).unwrap();
+        assert!(cfg.drive_mac_required, "a start with dev = {dev} keeps it");
+        let saved = std::fs::read_to_string(&p).unwrap();
+        assert!(
+            saved.contains("\"drive_mac_required\": true"),
+            "the start's own save keeps it: {saved}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

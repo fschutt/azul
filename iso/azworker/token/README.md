@@ -58,6 +58,14 @@ to a build from before the MACs once `azctl secrets anchor` has required them (`
 changes those columns without the MAC, and the new build then refuses the drive and holds its bucket as unpaid. The
 run that requires the MACs says how many rows from before are left; the server MACs each one it next writes.
 
+The requirement must not live only in the database it guards: whoever can write the control database deletes the knob's
+row, and a drive row with no MAC is believed again (X-DELTA-SCHEMA-MONEY2-1). `DRIVE_MAC_REQUIRED=1` (a var in
+`wrangler.toml`, or a secret; a native server: `"drive_mac_required": true` in its `token.json`) makes the server refuse -
+500, and the tick holds the drive's bucket as unpaid - every drive row without a valid MAC whatever the knob says, and no row
+lowers it. Set it once `azctl secrets anchor` has reported no drive row left without its MAC (`azctl config set
+envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`). It is off until S9 (D-ARCH29-1): a Worker without it
+reads the knob's row alone, as before.
+
 ## The nodes' certificates
 
 The cron renews every node's certificate (`azlin_token::renew`): each node publishes a CSR in

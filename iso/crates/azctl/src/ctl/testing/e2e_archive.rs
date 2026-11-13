@@ -31,8 +31,9 @@ async fn set_drive(
     let master = ctl.token_master().map_err(|e| format!("{e:#}"))?;
     let held = ctl.token_masters().map_err(|e| format!("{e:#}"))?;
     let none = azlin_proto::hrana::Tx::new();
+    let macs = azlin_proto::rowsig::DriveMacs::knob_only(&held);
     let done =
-        azlin_proto::rowsig::update_drive_with(&ctl.client, &master, &held, id, &none, change)
+        azlin_proto::rowsig::update_drive_with(&ctl.client, &master, macs, id, &none, change)
             .await
             .map_err(|e| e.to_string())?;
     match done {

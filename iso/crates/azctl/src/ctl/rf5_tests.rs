@@ -890,7 +890,7 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
         raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
         raw_drive(&ctl, "d_y", "d-y", "read_only", 1).await;
         let required = || async {
-            rowsig::drive_mac_required(&ctl.client, &held)
+            rowsig::drive_mac_required(&ctl.client, rowsig::DriveMacs::knob_only(&held))
                 .await
                 .unwrap()
         };
@@ -910,7 +910,9 @@ fn wo_1_signing_macs_the_drive_rows_and_then_requires_them() {
             (row.version, row.trust(&held)),
             (1, rowsig::DriveTrust::Signed)
         );
-        // a writer changes the period after the MAC; the knob is taken off to see the next run set it
+        // a writer changes the period after the MAC; the knob is taken off to see the next run set it (a writer deletes the
+        // row as easily, which is why the token server holds its own requirement outside the database, `DriveMacs`,
+        // X-DELTA-SCHEMA-MONEY2-1: azctl reads the knob's row alone and a deleted row is "not required" to it)
         exec(&ctl, "update drives set period_until = 1 where id = 'd_x'").await;
         exec(
             &ctl,

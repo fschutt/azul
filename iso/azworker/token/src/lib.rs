@@ -546,6 +546,9 @@ fn service(env: &Env) -> Result<Rc<Service<WorkerHttp>>> {
         token_masters,
         dev: flag("DEV"),
         long_lived: flag("LONG_LIVED"),
+        // the requirement that drive rows carry their MAC, held in the Worker's own settings and not in the database it
+        // guards (X-DELTA-SCHEMA-MONEY2-1; README)
+        drive_mac_required: flag("DRIVE_MAC_REQUIRED"),
         issuer_keys,
         base_url: var(env, "BASE_URL").unwrap_or_default(),
         state_dir: None,

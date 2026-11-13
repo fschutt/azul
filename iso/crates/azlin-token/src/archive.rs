@@ -325,7 +325,7 @@ pub async fn restore_due<H: HttpPost>(
         let opened = reopen(
             &svc.db,
             &master,
-            &held,
+            drives::entitlement::macs(svc, &held),
             &Reopen {
                 drive: &drive.id,
                 bucket: &drive.bucket,
@@ -392,13 +392,13 @@ pub struct Reopen<'a> {
 /// (a run again finds the drive open and stops). Whether it opened: not when its period moved
 /// meanwhile (asked again, it does), nor when its live copy was dropped meanwhile (`live`).
 ///
-/// The drive's row is MAC'd (WO-1): it is read here, checked against `held` and written with
+/// The drive's row is MAC'd (WO-1): it is read here, checked against `macs` and written with
 /// `master`'s MAC in the same transaction, a compare-and-set on the version read - a row that moved
 /// (a payment, the tick) is read again, and a row whose MAC does not verify is an error, never opened.
 pub async fn reopen<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    held: &[MasterKey],
+    macs: rowsig::DriveMacs<'_>,
     it: &Reopen<'_>,
     by: &str,
     now: i64,
@@ -411,10 +411,10 @@ pub async fn reopen<H: HttpPost>(
         azlin_proto::time::rfc3339(until)
     );
     for _ in 0..rowsig::CAS_TRIES {
-        let Some(read) = rowsig::read_drive(db, held, it.drive).await? else {
+        let Some(read) = rowsig::read_drive(db, macs, it.drive).await? else {
             return Ok(false);
         };
-        let trust = read.row.trust(held);
+        let trust = read.row.trust(macs.held);
         if !trust.allows(read.required) {
             return Err(HranaError::Protocol(format!(
                 "drive {}: its record does not verify ({trust:?}); not opened",

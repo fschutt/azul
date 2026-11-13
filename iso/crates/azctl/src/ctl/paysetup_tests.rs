@@ -250,6 +250,7 @@ async fn the_webhook_test_verdict_matches_the_token_servers_answer() {
             token_masters: Vec::new(),
             dev: false,
             long_lived: false,
+            drive_mac_required: false,
             issuer_keys: Default::default(),
             base_url: String::new(),
             state_dir: None,

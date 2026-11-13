@@ -14,10 +14,17 @@
 //! - **The tick** finds the rows no reader reaches ([`sweep`]): a plant that hides a lapsed drive from
 //!   the selects of the unpaid hold is found by the MAC, and the drive takes the unpaid hold on its
 //!   bucket meanwhile ([`hold_unverified`]) - the row itself left exactly as it is.
+//! - **The requirement** that a row carries a MAC is the server's own ([`macs`]: the flag of its
+//!   configuration) and the knob's row in the database can only raise it: a requirement that lives in
+//!   the database it guards is no requirement, whoever writes the database deletes it
+//!   (X-DELTA-SCHEMA-MONEY2-1).
 
 use azlin_proto::control::ReadOnlyWhy;
 use azlin_proto::hrana::HttpPost;
-use azlin_proto::rowsig::{self, DriveFields, DriveRead, DriveRow, DriveTrust, DriveWrite};
+use azlin_proto::master::MasterKey;
+use azlin_proto::rowsig::{
+    self, DriveFields, DriveMacs, DriveRead, DriveRow, DriveTrust, DriveWrite,
+};
 use azlin_proto::units::{ByteSize, Secs, UnixSecs, WorkerClock};
 
 use crate::{db_err, row_err, Response, Service};
@@ -43,6 +50,13 @@ pub(crate) fn unverified(id: &str, trust: DriveTrust) -> Response {
     Response::error(500, "internal", "the drive's record is inconsistent")
 }
 
+/// How this server reads the drives' MACs: the generations that count and the requirement it holds OUTSIDE the control
+/// database ([`crate::Config::drive_mac_required`]). The one place every reader and writer of a drive row takes the
+/// requirement from, so that no row of the database it guards lowers it (X-DELTA-SCHEMA-MONEY2-1).
+pub(crate) fn macs<'a, H: HttpPost>(svc: &Service<H>, held: &'a [MasterKey]) -> DriveMacs<'a> {
+    DriveMacs::new(held, svc.drive_mac_required())
+}
+
 /// The `select` columns that carry the rollout's knob ([`rowsig::DRIVE_MAC_REQUIRED_KEY`]): for a
 /// query that passes the key as `?1`, in the same read as the row.
 pub(crate) const KNOB_COLUMNS: &str = "(select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig";
@@ -62,7 +76,7 @@ pub(crate) fn verified<H: HttpPost>(
         .opt_str("req_value")
         .map(|v| (v, row.i64("req_version"), row.opt_str("req_sig")));
     let trust = entitlement.trust(&held);
-    if !trust.allows(rowsig::drive_mac_required_from(&held, knob)) {
+    if !trust.allows(rowsig::drive_mac_required_from(macs(svc, &held), knob)) {
         return Err(unverified(id, trust));
     }
     Ok(entitlement)
@@ -85,7 +99,7 @@ pub(crate) async fn check<H: HttpPost>(
     now: UnixSecs<WorkerClock>,
 ) -> Result<Checked, Response> {
     let held = svc.verifying_masters(now.get()).await?;
-    let Some(read) = rowsig::read_drive(&svc.db, &held, id)
+    let Some(read) = rowsig::read_drive(&svc.db, macs(svc, &held), id)
         .await
         .map_err(db_err)?
     else {
@@ -165,7 +179,7 @@ pub(crate) async fn change<H: HttpPost>(
 ) -> Result<DriveWrite, Response> {
     let master = svc.current_master().await?;
     let held = svc.verifying_masters(now.get()).await?;
-    let done = rowsig::update_drive(&svc.db, &master, &held, id, change)
+    let done = rowsig::update_drive(&svc.db, &master, macs(svc, &held), id, change)
         .await
         .map_err(db_err)?;
     if let DriveWrite::Unverified(trust) = &done {
@@ -315,7 +329,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     let of = slices(total, per);
     let (from, to) = slice_bounds((now.get() / TICK.to_i64()) % of, of);
     let held = svc.verifying_masters(now.get()).await?;
-    let required = rowsig::drive_mac_required(&svc.db, &held)
+    let required = rowsig::drive_mac_required(&svc.db, macs(svc, &held))
         .await
         .map_err(db_err)?;
     // the slice's bounds are arguments, an end that is none is no bound

@@ -2483,30 +2483,68 @@ pub fn drive_insert(
     )
 }
 
-/// Whether the knob [`DRIVE_MAC_REQUIRED_KEY`] says MACs are required, from its row (`value`,
-/// `version`, `sig`; none when there is no row): never set is not required; set and signed by a
-/// held master is as it says; a row nobody signed is read as required.
+/// Whom a reader or writer of a `drives` row believes, and how strictly (WO-1): the generations whose MACs count, and the
+/// requirement the caller holds OUTSIDE the control database - the token server's Worker var `DRIVE_MAC_REQUIRED` or the
+/// `drive_mac_required` of its `token.json` (`azlin_token::Config::drive_mac_required`). The knob's row
+/// ([`DRIVE_MAC_REQUIRED_KEY`]) can raise the requirement and never lowers what `required` says: a requirement that lives
+/// in the database it guards is no requirement, because whoever can write that database deletes the row and a lapsed
+/// drive is believed again with no MAC at all (X-DELTA-SCHEMA-MONEY2-1). Off until S9 (D-ARCH29-1): a caller that sets
+/// none reads the knob's row alone, as before.
+#[derive(Debug, Clone, Copy)]
+pub struct DriveMacs<'a> {
+    /// The generations that count: for the rows' MACs and for the knob's signature.
+    pub held: &'a [MasterKey],
+    /// MACs are required of every drive row, whatever the knob's row says or does not say.
+    pub required: bool,
+}
+
+impl<'a> DriveMacs<'a> {
+    /// `held` and the requirement the caller holds itself.
+    #[must_use]
+    pub fn new(held: &'a [MasterKey], required: bool) -> Self {
+        Self { held, required }
+    }
+
+    /// `held` and no requirement of the caller's own: the knob's row decides alone. AzCtl reads so - the operator's tool
+    /// holds nothing outside the database; the token server's flag is the one that does, and the signing run that sets
+    /// the knob says to set it.
+    #[must_use]
+    pub fn knob_only(held: &'a [MasterKey]) -> Self {
+        Self::new(held, false)
+    }
+}
+
+/// Whether MACs are required: the caller's own requirement ([`DriveMacs::required`]) first - no row lowers it - else the
+/// knob [`DRIVE_MAC_REQUIRED_KEY`] as its row (`value`, `version`, `sig`; none when there is no row) says: never set is
+/// not required; set and signed by a held master is as it says; a row nobody signed is read as required.
 #[must_use]
 pub fn drive_mac_required_from(
-    held: &[MasterKey],
+    macs: DriveMacs<'_>,
     row: Option<(String, i64, Option<String>)>,
 ) -> bool {
+    if macs.required {
+        return true;
+    }
     let Some((value, version, sig)) = row else {
         return false;
     };
     let msg = config_msg(DRIVE_MAC_REQUIRED_KEY, &value, version);
-    if signed_by_any(held, &msg, sig.as_deref()) {
+    if signed_by_any(macs.held, &msg, sig.as_deref()) {
         value == "1"
     } else {
         true
     }
 }
 
-/// [`drive_mac_required_from`] for the database's own row.
+/// [`drive_mac_required_from`] for the database's own row; the row is not read at all when the caller's own requirement is
+/// set: nothing it holds lowers it.
 pub async fn drive_mac_required<H: HttpPost>(
     db: &Client<H>,
-    held: &[MasterKey],
+    macs: DriveMacs<'_>,
 ) -> Result<bool, HranaError> {
+    if macs.required {
+        return Ok(true);
+    }
     let rows = db
         .query(
             "select value, version, sig from node_config where key = ?",
@@ -2514,7 +2552,7 @@ pub async fn drive_mac_required<H: HttpPost>(
         )
         .await?;
     Ok(drive_mac_required_from(
-        held,
+        macs,
         rows.first()
             .map(|r| (r.str("value"), r.i64("version"), r.opt_str("sig"))),
     ))
@@ -2537,10 +2575,11 @@ impl DriveRead {
 
 /// The drive `id` with the rollout's knob, in one read; none when there is no such drive. A retired drive (the pool's
 /// retirement) is read like any other: whether it is gone is the verified status's to say, never the unsigned
-/// `deleted_at`'s (X-DELTA-SCHEMA-MONEY2-2). `held` are the generations that count for the knob's signature.
+/// `deleted_at`'s (X-DELTA-SCHEMA-MONEY2-2). `macs` says which generations count for the knob's signature and whether the
+/// caller requires MACs whatever the knob says (X-DELTA-SCHEMA-MONEY2-1).
 pub async fn read_drive<H: HttpPost>(
     db: &Client<H>,
-    held: &[MasterKey],
+    macs: DriveMacs<'_>,
     id: &str,
 ) -> Result<Option<DriveRead>, HranaError> {
     let sql = "select d.*, (select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig from drives d where d.id = ?2";
@@ -2555,7 +2594,7 @@ pub async fn read_drive<H: HttpPost>(
         .map(|v| (v, r.i64("req_version"), r.opt_str("req_sig")));
     Ok(Some(DriveRead {
         row,
-        required: drive_mac_required_from(held, knob),
+        required: drive_mac_required_from(macs, knob),
     }))
 }
 
@@ -2592,7 +2631,7 @@ pub enum DriveWrite {
 pub async fn update_drive_in<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    held: &[MasterKey],
+    macs: DriveMacs<'_>,
     id: &str,
     before: &Tx,
     after: &Tx,
@@ -2600,10 +2639,10 @@ pub async fn update_drive_in<H: HttpPost>(
 ) -> Result<DriveWrite, HranaError> {
     let mine = format!("drive {id}: changed by another writer");
     for _ in 0..CAS_TRIES {
-        let Some(read) = read_drive(db, held, id).await? else {
+        let Some(read) = read_drive(db, macs, id).await? else {
             return Ok(DriveWrite::NoDrive);
         };
-        let trust = read.row.trust(held);
+        let trust = read.row.trust(macs.held);
         if !trust.allows(read.required) {
             return Ok(DriveWrite::Unverified(trust));
         }
@@ -2641,23 +2680,23 @@ pub async fn update_drive_in<H: HttpPost>(
 pub async fn update_drive<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    held: &[MasterKey],
+    macs: DriveMacs<'_>,
     id: &str,
     change: impl Fn(&mut DriveFields) -> bool,
 ) -> Result<DriveWrite, HranaError> {
-    update_drive_in(db, master, held, id, &Tx::new(), &Tx::new(), change).await
+    update_drive_in(db, master, macs, id, &Tx::new(), &Tx::new(), change).await
 }
 
 /// [`update_drive_in`] with only a `before`.
 pub async fn update_drive_with<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
-    held: &[MasterKey],
+    macs: DriveMacs<'_>,
     id: &str,
     with: &Tx,
     change: impl Fn(&mut DriveFields) -> bool,
 ) -> Result<DriveWrite, HranaError> {
-    update_drive_in(db, master, held, id, with, &Tx::new(), change).await
+    update_drive_in(db, master, macs, id, with, &Tx::new(), change).await
 }
 
 #[cfg(test)]
@@ -4162,28 +4201,67 @@ mod tests {
         let sig = |value: &str, version: i64| {
             m.sign_row(&config_msg(DRIVE_MAC_REQUIRED_KEY, value, version))
         };
-        assert!(!drive_mac_required_from(&held, None), "never set");
+        let knob = DriveMacs::knob_only(&held);
+        assert!(!drive_mac_required_from(knob, None), "never set");
         assert!(drive_mac_required_from(
-            &held,
+            knob,
             Some(("1".into(), 2, Some(sig("1", 2))))
         ));
         assert!(
-            !drive_mac_required_from(&held, Some(("0".into(), 3, Some(sig("0", 3))))),
+            !drive_mac_required_from(knob, Some(("0".into(), 3, Some(sig("0", 3))))),
             "signed off"
         );
         assert!(
-            drive_mac_required_from(&held, Some(("0".into(), 3, None))),
+            drive_mac_required_from(knob, Some(("0".into(), 3, None))),
             "an unsigned row is a writer's: required"
         );
         assert!(
-            drive_mac_required_from(&held, Some(("0".into(), 4, Some(sig("0", 3))))),
+            drive_mac_required_from(knob, Some(("0".into(), 4, Some(sig("0", 3))))),
             "signed at another version: required"
         );
         let stranger = MasterKey::new(2, [6; 32]);
         let foreign = stranger.sign_row(&config_msg(DRIVE_MAC_REQUIRED_KEY, "0", 1));
         assert!(drive_mac_required_from(
-            &held,
+            knob,
             Some(("0".into(), 1, Some(foreign)))
         ));
+    }
+
+    /// X-DELTA-SCHEMA-MONEY2-1: a requirement a caller holds outside the database is no row's to lower - the knob's row
+    /// gone, signed off, signed at another version, unsigned or signed by a stranger changes nothing - while a caller that
+    /// holds none reads the row as it always did, and the knob can still raise the requirement of one that holds none.
+    #[test]
+    fn x_delta_schema_money2_1_no_row_lowers_the_requirement_the_caller_holds_outside() {
+        let m = MasterKey::new(1, [5; 32]);
+        let held = [m.clone()];
+        let sig = |value: &str, version: i64| {
+            m.sign_row(&config_msg(DRIVE_MAC_REQUIRED_KEY, value, version))
+        };
+        let stranger = MasterKey::new(2, [6; 32]);
+        let foreign = stranger.sign_row(&config_msg(DRIVE_MAC_REQUIRED_KEY, "0", 1));
+        // (the row, what a caller that holds no requirement of its own reads of it)
+        let rows = [
+            (None, false),
+            (Some(("0".to_string(), 3, Some(sig("0", 3)))), false),
+            (Some(("1".to_string(), 3, Some(sig("1", 3)))), true),
+            (Some(("0".to_string(), 3, None)), true),
+            (Some(("0".to_string(), 4, Some(sig("0", 3)))), true),
+            (Some(("0".to_string(), 1, Some(foreign))), true),
+        ];
+        for (row, by_the_knob) in rows {
+            assert_eq!(
+                drive_mac_required_from(DriveMacs::new(&held, false), row.clone()),
+                by_the_knob,
+                "no requirement of its own: the knob's row decides: {row:?}"
+            );
+            assert!(
+                drive_mac_required_from(DriveMacs::new(&held, true), row.clone()),
+                "a requirement held outside the database: {row:?}"
+            );
+        }
+        assert_eq!(
+            drive_mac_required_from(DriveMacs::knob_only(&held), None),
+            drive_mac_required_from(DriveMacs::new(&held, false), None)
+        );
     }
 }

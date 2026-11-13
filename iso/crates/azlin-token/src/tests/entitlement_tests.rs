@@ -991,3 +991,123 @@ fn x_delta_schema_money2_2_the_checked_read_and_write_take_a_retired_drive_for_g
         "nothing is written to a retired drive"
     );
 }
+
+// ---- X-DELTA-SCHEMA-MONEY2-1: the requirement is the server's own, not a row of the database it guards ------------
+
+/// `d_x` from before the MACs (no MAC, version 0) and lapsed; the knob set by the signing run and then deleted by a
+/// writer. A deployment that holds no requirement of its own believes the row again, as it always did (D-ARCH29-1: nothing
+/// changes for one that never set the flag); a server that holds it outside the database refuses it - on the drive's own
+/// route, on the credentials' refresh - and the tick holds its bucket and leaves the row exactly as the writer left it.
+#[test]
+fn x_delta_schema_money2_1_a_server_that_holds_the_requirement_refuses_the_row_a_writer_left_whatever_the_database_says(
+) {
+    let lapsed = T - 20 * DAY;
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", lapsed, T);
+    ready(rowsig::set_config(
+        &svc.db,
+        &master(),
+        rowsig::DRIVE_MAC_REQUIRED_KEY,
+        "1",
+        T,
+    ))
+    .expect("the knob");
+    let r = info(&svc);
+    assert_eq!(
+        r.status,
+        500,
+        "the control, the knob in the database: {}",
+        body_of(&r)
+    );
+    db.exec("delete from node_config where key = 'drive_mac_required'");
+    let r = info(&svc);
+    assert_eq!(r.status, 200, "no requirement of its own: {}", body_of(&r));
+    // the requirement held outside the database
+    svc.cfg.lock().unwrap().drive_mac_required = true;
+    let planted = stored(&db);
+    let r = info(&svc);
+    assert_eq!(r.status, 500, "find_drive: {}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "internal");
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 500, "the refresh: {}", body_of(&r));
+    assert!(body_of(&r).get("credentials").is_none());
+    assert_eq!(
+        stored(&db),
+        planted,
+        "no step is taken on a record nobody vouches for"
+    );
+    assert_eq!(bucket_state(&db).0, "0", "setup: not held yet");
+    let done = ready(crate::drives::read_only_lapsed(&svc, T));
+    assert!(done.is_err(), "the tick's failure");
+    assert_eq!(
+        bucket_state(&db),
+        ("1".to_string(), Some("unpaid".to_string())),
+        "the tick holds its bucket"
+    );
+    assert_eq!(
+        stored(&db),
+        planted,
+        "the row is left as the writer left it"
+    );
+    let mut out = crate::drives::Sweep::default();
+    ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("read");
+    assert!(out.end().is_err(), "and the sweep fails it");
+}
+
+/// A signed knob that says "not required" lowers nothing the server holds outside the database; the server's own reads
+/// and writes refuse the row without a MAC as well, and a server that holds no requirement MACs it as a rollout does.
+#[test]
+fn x_delta_schema_money2_1_a_signed_off_knob_lowers_nothing_the_server_holds_and_its_own_writes_refuse_the_row_too(
+) {
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T + 30 * DAY, T);
+    ready(rowsig::set_config(
+        &svc.db,
+        &master(),
+        rowsig::DRIVE_MAC_REQUIRED_KEY,
+        "0",
+        T,
+    ))
+    .expect("the knob, signed off");
+    let r = info(&svc);
+    assert_eq!(r.status, 200, "the knob says no: {}", body_of(&r));
+    svc.cfg.lock().unwrap().drive_mac_required = true;
+    let r = info(&svc);
+    assert_eq!(r.status, 500, "{}", body_of(&r));
+    let read = ready(entitlement::read(&svc, "d_x", entitlement::day(T)));
+    assert_eq!(read.err().map(|r| r.status), Some(500), "the checked read");
+    let planted = stored(&db);
+    let pay = |svc: &Service<Sqlite>| {
+        ready(entitlement::change(svc, entitlement::day(T), "d_x", |f| {
+            f.status = "read_only".into();
+            true
+        }))
+    };
+    let refused = pay(&svc);
+    assert_eq!(refused.err().map(|r| r.status), Some(500), "the write");
+    assert_eq!(stored(&db), planted, "nothing written over a forged record");
+    svc.cfg.lock().unwrap().drive_mac_required = false;
+    let written = pay(&svc).expect("no requirement of its own: the rollout MACs the row");
+    assert!(
+        matches!(written, rowsig::DriveWrite::Written { .. }),
+        "{written:?}"
+    );
+    assert_eq!(trust(&db), DriveTrust::Signed, "MAC'd by that write");
+}
+
+/// The control of the requirement: a server that holds it serves, refreshes and ticks over the rows it MAC'd itself, and
+/// its sweep finds nothing.
+#[test]
+fn x_delta_schema_money2_1_a_server_that_holds_the_requirement_serves_the_rows_it_macd_itself() {
+    let (svc, db) = signed("active", T + 30 * DAY);
+    svc.cfg.lock().unwrap().drive_mac_required = true;
+    let r = info(&svc);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let r = ready(svc.handle(call("POST", "/v1/drives/d_x/credentials", "{}"), T));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
+    let mut out = crate::drives::Sweep::default();
+    ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("read");
+    assert!(out.end().is_ok(), "nothing to find");
+    assert_eq!(bucket_state(&db).0, "0", "its bucket takes writes");
+}

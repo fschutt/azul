@@ -694,7 +694,8 @@ pub async fn facts(ctl: &Ctl, drive: &str) -> anyhow::Result<Facts> {
         .ok_or_else(|| out::err(out::NOT_FOUND, format!("no drive {drive}")))?;
     let held = ctl.token_masters()?;
     let trust = azlin_proto::rowsig::DriveRow::of(&r)?.trust(&held);
-    let required = azlin_proto::rowsig::drive_mac_required(&ctl.client, &held).await?;
+    let macs = azlin_proto::rowsig::DriveMacs::knob_only(&held);
+    let required = azlin_proto::rowsig::drive_mac_required(&ctl.client, macs).await?;
     if !trust.allows(required) {
         return Err(out::err(
             out::REFUSED,
@@ -1982,7 +1983,8 @@ pub async fn import(
         // brought back and read back by this import
         live: false,
     };
-    let opened = azlin_token::archive::reopen(&ctl.client, &master, &held, &it, &by, t).await?;
+    let macs = azlin_proto::rowsig::DriveMacs::knob_only(&held);
+    let opened = azlin_token::archive::reopen(&ctl.client, &master, macs, &it, &by, t).await?;
     if !opened {
         return Err(out::err(
             out::FAILED,

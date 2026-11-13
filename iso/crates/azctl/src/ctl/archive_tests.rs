@@ -592,7 +592,7 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
         let opened = azlin_token::archive::reopen(
             &ctl.client,
             &master(),
-            &[master()],
+            azlin_proto::rowsig::DriveMacs::knob_only(&[master()]),
             &reopening("d_x", "d-x"),
             "policy",
             1_000,
@@ -611,7 +611,7 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
         let opened = azlin_token::archive::reopen(
             &ctl.client,
             &master(),
-            &[master()],
+            azlin_proto::rowsig::DriveMacs::knob_only(&[master()]),
             &reopening("d_y", "d-y"),
             "policy",
             1_200,
