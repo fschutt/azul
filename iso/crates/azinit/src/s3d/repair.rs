@@ -1153,9 +1153,12 @@ pub const RESTORE_SWEEP_ROWS: u32 = 200;
 /// token server writes ([`azlin_proto::restore_status::request_shape_sql`], [`azlin_proto::restore_status::stamp_shape_sql`]),
 /// and a junk row that has it costs one failed check of the thousand: a pass that does not end in one
 /// sweep goes on from where it stopped at the next ([`SweepPass`]), so every row of the window is
-/// reached, and the work of a sweep never grows. A window that needs more than the hour's 60 sweeps
-/// (60,000 well-formed rows no honest drive writes) outlasts the budget; it is answered by saying so
-/// ([`RestoreMemory::say_unsaid`]), not by more work.
+/// reached, and the work of a sweep never grows. A request is first read by sweep number
+/// ceil((rows in front of it + 1) / 1,000), in the order the sweep reads: a window that needs more than the hour's 60 sweeps
+/// - 60,000 well-formed rows in front of one request, which no honest drive writes and a node token writes in one statement
+/// - outlasts the budget; it is answered by saying so ([`RestoreMemory::say_unsaid`]), not by more work. That is the price
+/// the allowance of `authority.rs` states, and `x_delta_offsite8_5_hiding_a_signed_request_takes_sixty_thousand_rows_a_sweep_reads_a_thousand`
+/// runs the pass over 59,999 rows (the sixtieth sweep reads the request) and over 60,000 (the sixty-first does).
 pub const RESTORE_SWEEP_PAGES: u32 = 5;
 /// How often the leader's restore loop runs a round: it reads the queue every round.
 pub const RESTORE_ROUND: Duration = Duration::from_secs(3);
@@ -6468,7 +6471,12 @@ mod tests {
         };
         let pages = RESTORE_SWEEP_PAGES as usize;
         let rows = RESTORE_SWEEP_ROWS as usize;
-        let budget = pages * rows * 60;
+        // the sweeps of a request's hour: the window over the time between two sweeps
+        let sweeps = (RESTORE_SWEEP_WINDOW.to_i64()
+            / (i64::from(RESTORE_SWEEP_EVERY) * RESTORE_ROUND.as_secs() as i64))
+            as usize;
+        let per_sweep = pages * rows;
+        let price = per_sweep * sweeps;
         let batches = azlin_proto::restore_status::DROP_BATCHES;
         let batch = azlin_proto::restore_status::DROP_BATCH_ROWS;
         let flood: usize = 100_000;
@@ -6477,11 +6485,26 @@ mod tests {
                 "a page of {rows} rows at a time, {} pages a sweep",
                 word(pages)
             ),
+            // the price of hiding a request, from the constants (X-DELTA-OFFSITE7-1; the full-scale test is
+            // `x_delta_offsite8_5_hiding_a_signed_request_takes_sixty_thousand_rows_a_sweep_reads_a_thousand`)
             format!(
-                "more than {} well-formed rows written within an hour",
-                grouped(budget)
+                "a sweep reads {} rows (five pages of {rows})",
+                grouped(per_sweep)
             ),
-            format!("(a sustained {} rows a second", (budget + 1_799) / 3_600),
+            format!("its hour holds {sweeps} sweeps"),
+            format!(
+                "so it takes {} well-formed rows (a signature's length of garbage",
+                grouped(price)
+            ),
+            format!("and {} do not", grouped(price - 1)),
+            format!(
+                "the leader refuses at most {} rows of an odd word a round",
+                word(RESTORE_REFUSE_ODD_MAX)
+            ),
+            format!(
+                "it takes {} requests made inside the request's hour",
+                grouped(price)
+            ),
             format!(
                 "in batches of {} rows and {} batches of each kind a tick",
                 grouped(batch),
@@ -6517,6 +6540,16 @@ mod tests {
                 grouped(azlin_proto::release::SQLD_MAX_RESPONSE_BYTES.to_usize())
             ),
         ];
+        // the claims the text states that are not numbers: gone are the sentences that were false
+        for gone in [
+            "more than 60,000 well-formed rows written within an hour",
+            "a sustained",
+            "so rows a node adds do not use it up",
+            "by their row number",
+            "refused by its row number",
+        ] {
+            assert!(!why.contains(gone), "the text still says {gone:?}");
+        }
         assert_eq!(ROUND_LATE.as_secs(), 60, "the text says a minute");
         for says in must {
             assert!(why.contains(&says), "the allowance does not say {says:?}");
@@ -7074,6 +7107,70 @@ mod tests {
                 "within one second: the sweep's `>=` holds the boundary and the look's `<` does not"
             );
             return;
+        }
+    }
+
+    // ---- unit 5: the price of hiding a signed request from the sweep, measured -----------------------------------------
+
+    /// The sweeps a request's hour holds: the window over the time between two sweeps (`RESTORE_SWEEP_EVERY` rounds of
+    /// `RESTORE_ROUND`).
+    fn sweeps_in_the_window() -> usize {
+        (RESTORE_SWEEP_WINDOW.to_i64()
+            / (i64::from(RESTORE_SWEEP_EVERY) * RESTORE_ROUND.as_secs() as i64)) as usize
+    }
+
+    /// X-DELTA-OFFSITE7-1 (the price) at the real constants. A request is hidden from the sweep by the rows in front of it in the
+    /// order the sweep reads and by nothing else, and each sweep reads one budget: five pages of 200. The request's hour holds 60
+    /// sweeps, so it takes 60,000 well-formed junk rows in front of it to keep it out of every one - the figure the allowance text of
+    /// `authority.rs` states, which the lane before it priced at "61,000, sustained" and the review at 1,000 and two UPDATEs a pass.
+    /// The request is made fifty minutes ago, the junk in the forty-eight minutes after it (a stamp between the request's and the
+    /// database's clock, a signature's length of garbage, the word `done`, which nothing clears inside the hour): through the
+    /// production pass, 59,999 rows in front of it and the sixtieth sweep reads it; 60,000 and it is the sixty-first. (The table has
+    /// no more than a few thousand distinct stamps in a window, so the junk shares them, about twenty rows each: the order inside a
+    /// stamp is the key's, as it is for the junk of any other price.)
+    #[tokio::test]
+    async fn x_delta_offsite8_5_hiding_a_signed_request_takes_sixty_thousand_rows_a_sweep_reads_a_thousand(
+    ) {
+        let sweeps = sweeps_in_the_window();
+        assert_eq!(sweeps, 60, "the window over the time between two sweeps");
+        let price = SWEEP_BUDGET * sweeps;
+        assert_eq!(price, 60_000);
+        for (junk, read_by) in [(price - 1, sweeps), (price, sweeps + 1)] {
+            let bed = RestoreBed::new();
+            let control = control_with(&bed, &[]);
+            signed_then_done(&control, &bed, "r_edited", 3_000);
+            // one statement, as a node token writes them: junk ids that sort above R's, stamps after R's
+            control
+                .execute(
+                    "with recursive c(i) as (select 0 union all select i + 1 from c where i < ?1 - 1) \
+                     insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) \
+                     select 'zz_' || printf('%06d', i), 'b', 'q/', 0, ?2 + 1 + (i % ?3), 'done', ?4 from c",
+                    rusqlite::params![junk as i64, bed.t - 3_000, 2_900i64, junk_sig()],
+                )
+                .unwrap();
+            let base = Instant::now();
+            let mut restores = RestoreLoop::default();
+            let mut first = None;
+            for n in 0..=sweeps as u64 {
+                let run = bed
+                    .pass(&control, sweep_round(&mut restores, base, n), bed.t)
+                    .await;
+                if run.ids.contains(&RestoreBed::first_page("r_edited")) {
+                    first = Some(n as usize + 1);
+                    break;
+                }
+            }
+            assert_eq!(
+                first,
+                Some(read_by),
+                "{junk} rows in front of the request: it is first read by sweep number {read_by}"
+            );
+            assert_eq!(
+                bed.live("p/a"),
+                1,
+                "{junk}: the request ran when it was read"
+            );
+            assert_eq!(bed.live("q/x"), 0, "{junk}: no junk row ran");
         }
     }
 }

@@ -1630,3 +1630,117 @@ fn x_delta_offsite7_1_three_junk_rows_renumbered_between_the_caps_read_and_its_g
     db.assert_spent();
     assert_eq!(r.status, 429, "{}", body_of(&r));
 }
+
+// ---- the claims of the allowance text about the cap (X-DELTA-NODE-DATA-2), run -----------------------------------------------
+
+/// `n` rows that wait and are of the shape the token server writes - a signature's length of text no generation made - made at
+/// `at`, ids `fj_<i>`: what a node token writes in one statement.
+fn plant_waiting_junk(db: &Sqlite, n: usize, at: i64) {
+    db.exec(&format!(
+        "with recursive c(i) as (select 1 union all select i + 1 from c where i < {n}) \
+         insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) \
+         select 'fj_' || printf('%05d', i), 'd-x', 'old/', 1, {at}, 'queued', '{}' from c",
+        "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN)
+    ));
+}
+
+/// X-OFFSITE2-1 (OPEN: the cure is to count the rows that verify, read in pages), as the allowance text of `authority.rs` states
+/// it: the route reads the oldest `WAITING_ROWS_MAX` waiting rows of the drive and leaves the unsigned ones it read out of the
+/// guard's count; every row beyond them counts whatever it is. So 102 junk rows of the shape leave the one place free and 103 shut
+/// the drive's restores (4 against 3 with the new request) - 429, `too_many_restores`, said to the customer - until the tick drops
+/// them an hour after they were written, and then the next request is queued. A denial and no loss: no request is ever lost to it.
+#[test]
+fn x_offsite2_1_open_the_cap_counts_every_row_beyond_the_hundred_it_reads() {
+    let max = azlin_proto::restore_status::WAITING_ROWS_MAX as usize;
+    let at_once = crate::drives::RESTORES_AT_ONCE as usize;
+    // the first number that shuts the drive: the hundred read, `at_once` beyond them and the new request
+    let shut = max + at_once;
+    assert_eq!(shut, 103, "the number the allowance text states");
+    for (junk, status) in [(shut - 1, 202), (shut, 429)] {
+        let (svc, db) = paid_drive();
+        plant_waiting_junk(&db, junk, T - 60);
+        let r = ask_restore(&svc);
+        assert_eq!(
+            r.status,
+            status,
+            "{junk} junk rows of the shape: {}",
+            body_of(&r)
+        );
+    }
+    // an hour after they were written the tick drops them (it checks the signature) and the drive's restores are open again
+    let (svc, db) = paid_drive();
+    plant_waiting_junk(&db, shut, T - 60);
+    assert_eq!(ask_restore(&svc).status, 429);
+    ready(svc.tick(T + 3_600, &crate::SchedulerToken::scheduler()));
+    assert_eq!(
+        db.count("from restore_requests"),
+        0,
+        "the tick dropped the junk"
+    );
+    let r = ask_restore(&svc);
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+}
+
+/// X-OFFSITE2-1 (OPEN), the other half of the sentence: three finished signed requests a node token puts back to `queued` count as
+/// three restores that wait, so the drive's restores are refused (429) until the leader reports them again - a write of
+/// `FINISH_SQL`, which it makes at its next round, three seconds - and a node token that repeats the flip holds the drive at 429
+/// for as long as it repeats it, with nothing that pages. The first request after the leader's report is queued.
+#[test]
+fn x_offsite2_1_open_three_finished_signed_requests_put_back_to_queued_hold_the_cap_until_the_leader_reports_them(
+) {
+    let (svc, db) = paid_drive();
+    for id in ["r_1", "r_2", "r_3"] {
+        db.exec(&signed_row(id, "done", T - 600));
+    }
+    // finished: three restores are not waiting
+    assert_eq!(ask_restore(&svc).status, 202);
+    let (svc, db) = paid_drive();
+    for id in ["r_1", "r_2", "r_3"] {
+        db.exec(&signed_row(id, "done", T - 600));
+    }
+    // a node token's three UPDATEs
+    db.exec("update restore_requests set status = 'queued' where id in ('r_1', 'r_2', 'r_3')");
+    let r = ask_restore(&svc);
+    assert_eq!(r.status, 429, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "too_many_restores");
+    // the leader's report: its replica applied them, the row is told `done` again
+    for id in ["r_1", "r_2", "r_3"] {
+        let wrote = ready(svc.db.execute(
+            azlin_proto::restore_status::FINISH_SQL,
+            azlin_proto::args!["done", T, 7i64, None::<String>, id],
+        ))
+        .expect("the leader's report");
+        assert_eq!(wrote, 1);
+    }
+    let r = ask_restore(&svc);
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    // and the loop of the flip holds it again: nothing is paged for it
+    db.exec("update restore_requests set status = 'queued' where id in ('r_1', 'r_2', 'r_3')");
+    assert_eq!(ask_restore(&svc).status, 429);
+}
+
+/// The allowance text of `authority.rs` states the cap's numbers as the code has them (X-DELTA-NODE-DATA-2): the hundred rows the
+/// route reads, the 103 junk rows that shut it and the three restores at once; and no longer the sentence that was false ("the cap
+/// counts only rows of the shape that it verified, so rows a node adds do not use it up").
+#[test]
+fn x_delta_node_data_2_the_allowance_text_states_the_cap_the_code_has() {
+    let why = azlin_proto::authority::UNSIGNED_ACTED_ON
+        .iter()
+        .find(|a| a.table == "restore_requests")
+        .expect("the allowance of restore_requests")
+        .why;
+    let max = azlin_proto::restore_status::WAITING_ROWS_MAX;
+    let at_once = crate::drives::RESTORES_AT_ONCE;
+    for says in [
+        format!("reads the oldest {max} waiting rows of a drive's shape (WAITING_ROWS_MAX)"),
+        format!("counts every row beyond the hundred whatever it is: {} junk rows of the shape shut the drive's restores", max + at_once),
+        "(429, too_many_restores, said to the customer)".to_string(),
+        "until the leader reports it again (the next round, three seconds)".to_string(),
+        "holds the drive at 429 for as long as it repeats it and nothing pages".to_string(),
+    ] {
+        assert!(why.contains(&says), "the allowance does not say {says:?}");
+    }
+    assert_eq!(max, 100, "the text spells the hundred as a word");
+    assert_eq!(at_once, 3, "and the three restores of a drive as a word");
+    assert!(!why.contains("so rows a node adds do not use it up"));
+}
