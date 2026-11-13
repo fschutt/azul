@@ -33,6 +33,7 @@ use std::sync::atomic::Ordering;
 use azlin_proto::args;
 use azlin_proto::creds::{self, Perms};
 use azlin_proto::hrana::{HranaError, Row, Rows, Stmt};
+use azlin_proto::outcome::Read;
 use azlin_proto::raft::Locator;
 use azlin_proto::s3req::S3Client;
 use azlin_proto::time::ymd;
@@ -204,14 +205,44 @@ async fn upload(
     Ok(())
 }
 
-/// The keys of the bundles staged in `cold_bundle_bodies`: none when the table is not there (a
-/// database that never staged one). Any other failure is an error, never "nothing staged" (K5,
-/// ARCH27 PATTERN coldexport.rs:227: the export went on as if the staged bundles were uploaded).
-fn staged_keys(answer: Result<Rows, HranaError>) -> Result<Vec<String>, String> {
+/// What a read of the staged bundles' keys found: the keys, or - `Absent` - a database that lacks
+/// `cold_bundle_bodies` (or a column of it: the schema is behind this release, the one classifier
+/// is [`HranaError::is_schema_gap`]), or a failure. `Absent` is no "nothing staged" (X-AR3-N6,
+/// class A): bundles older releases staged and recorded are uploaded from that table, and an
+/// export that went on without it would pass their cursor and never send them.
+fn staged_keys(answer: Result<Rows, HranaError>) -> Read<Vec<String>> {
     match answer {
-        Ok(rows) => Ok(rows.iter().map(|r: Row<'_>| r.str("object_key")).collect()),
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
-        Err(e) => Err(format!("the staged bundles do not read: {e}")),
+        Ok(rows) => Read::Found(rows.iter().map(|r: Row<'_>| r.str("object_key")).collect()),
+        Err(e) if e.is_schema_gap() => Read::Absent,
+        Err(e) => Read::Failed(e.to_string()),
+    }
+}
+
+/// The keys of the bundles staged in `cold_bundle_bodies`. A table the database lacks stops the pass
+/// and pages: the node says `schema_behind` (a paged kind; the job is tried again in
+/// [`super::leader_jobs::RETRY_SECS`], an hour, so it says so once an hour while that lasts) and the
+/// error is the pass's. Any other failure is an error, never "nothing staged" (K5, ARCH27 PATTERN
+/// coldexport.rs:227: the export went on as if the staged bundles were uploaded).
+async fn staged<H: azlin_proto::hrana::HttpPost>(
+    client: &azlin_proto::hrana::Client<H>,
+) -> Result<Vec<String>, String> {
+    let read = client
+        .query(
+            "select object_key from cold_bundle_bodies limit 100",
+            vec![],
+        )
+        .await;
+    match staged_keys(read) {
+        Read::Found(keys) => Ok(keys),
+        Read::Absent => {
+            crate::event!(
+                log::Level::Error,
+                "schema_behind",
+                "the control database lacks a table or a column the cold export reads (cold_bundle_bodies): this leader's export waits, and bundles an earlier release staged are not uploaded, until `azctl schema apply` has brought the database to the schema of this release; it tries again in an hour"
+            );
+            Err("the staged bundles do not read: the control database lacks cold_bundle_bodies or a column of it (`azctl schema apply`)".to_string())
+        }
+        Read::Failed(why) => Err(format!("the staged bundles do not read: {why}")),
     }
 }
 
@@ -224,14 +255,7 @@ async fn drain_staged(
     out: &mut Outcome,
 ) -> Result<(), String> {
     let client = node.control.client().ok_or("no control plane")?;
-    let keys = staged_keys(
-        client
-            .query(
-                "select object_key from cold_bundle_bodies limit 100",
-                vec![],
-            )
-            .await,
-    )?;
+    let keys = staged(client).await?;
     for key in keys {
         let rows = client
             .query(
@@ -722,26 +746,76 @@ mod tests {
     use super::*;
 
     /// K5 (ARCH27 PATTERN coldexport.rs:227): a staging table that does not read is an error of
-    /// the export, never "nothing staged"; only a database without the table has none. Before the
-    /// fix any error read as none and the run went on as if the staged bundles were uploaded.
+    /// the export, never "nothing staged". Before the fix any error read as none and the run went on
+    /// as if the staged bundles were uploaded. X-AR3-N6: a database that lacks the table - or a
+    /// column of it - is `Absent`, which stops the pass and pages (the production path is
+    /// `x_ar3_n6_a_cold_export_over_a_database_without_its_staging_table_stops_and_pages`).
     #[test]
     fn k5_a_staging_table_that_does_not_read_is_no_empty_one() {
-        let missing = HranaError::Stmt(
-            "no such table: cold_bundle_bodies".into(),
-            "select object_key".into(),
+        for gap in [
+            "no such table: cold_bundle_bodies",
+            "no such column: object_key",
+        ] {
+            let missing = HranaError::Stmt(gap.into(), "select object_key".into());
+            assert_eq!(staged_keys(Err(missing)), Read::Absent, "{gap}");
+        }
+        assert_eq!(
+            staged_keys(Ok(Rows::default())),
+            Read::Found(Vec::new()),
+            "a whole table with nothing staged"
         );
-        assert_eq!(staged_keys(Err(missing)), Ok(Vec::new()), "setup: no table");
-        assert_eq!(staged_keys(Ok(Rows::default())), Ok(Vec::new()));
         for e in [
             HranaError::Transport("connection reset".into()),
             HranaError::Http(503, "unavailable".into()),
             HranaError::Stmt("database is locked".into(), "select object_key".into()),
         ] {
             assert!(
-                staged_keys(Err(e)).is_err(),
+                staged_keys(Err(e)).is_failed(),
                 "K5: a staging table that does not read reads as nothing staged"
             );
         }
+    }
+
+    /// X-AR3-N6 (class A, the arm of this file): the export drained the bundles older releases staged
+    /// with `Ok(Vec::new())` when the table was not there, and went on: their cursor was passed and
+    /// they were never sent. Through the function the pass calls first: over a database that lacks the
+    /// table the pass stops with an error and the node says `schema_behind` (a paged kind); a column
+    /// the same; the table back reads again (the failed answer was not kept as "none"); a database
+    /// that is down is a failure and no page of the schema. On the old code the answer is
+    /// `Ok([])` and no event: "a database without the table stops the drain: Ok([])".
+    #[tokio::test]
+    async fn x_ar3_n6_a_cold_export_over_a_database_without_its_staging_table_stops_and_pages() {
+        use crate::util::http::control_double::{Control, Mode};
+        let said = || -> Vec<crate::util::logging::Event> {
+            crate::util::logging::tapped()
+                .into_iter()
+                .filter(|e| e.kind == "schema_behind")
+                .collect()
+        };
+        let db = Control::new(Mode::LacksTable("cold_bundle_bodies"));
+        let client = db.client(Some("t".into()));
+        crate::util::logging::tap();
+        let stopped = staged(&client)
+            .await
+            .expect_err("a database without the table stops the drain");
+        assert!(
+            stopped.contains("cold_bundle_bodies") && stopped.contains("azctl schema apply"),
+            "{stopped}"
+        );
+        let told = said();
+        assert_eq!(told.len(), 1, "told once per pass: {told:?}");
+        assert!(told[0].message.contains("cold_bundle_bodies"), "{told:?}");
+        db.set(Mode::LacksColumn("object_key"));
+        crate::util::logging::tap();
+        assert!(staged(&client).await.is_err(), "a column that is not there");
+        assert_eq!(said().len(), 1);
+        db.set(Mode::Down);
+        crate::util::logging::tap();
+        assert!(staged(&client).await.is_err(), "a 503 stops the drain too");
+        assert!(said().is_empty(), "but it is no page of the schema");
+        // the schema is applied between two passes: the same function reads, nothing staged
+        db.set(Mode::Whole);
+        assert_eq!(staged(&client).await, Ok(Vec::new()));
     }
 
     #[test]
