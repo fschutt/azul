@@ -314,7 +314,7 @@ pub async fn provision<H: HttpPost>(
         let owner = FamilyRow {
             family,
             drive: id.clone(),
-            member: "owner".into(),
+            member: drives::OWNER_MEMBER.into(),
             current_hash: token_hash(&token),
             generation: 0,
             used_hashes: String::new(),

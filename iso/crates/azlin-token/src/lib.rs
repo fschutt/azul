@@ -466,6 +466,12 @@ pub fn retention_at(
                     - (kept::IDLE_FAMILIES_SECS.to_i64() - crate::drives::FAMILY_IDLE_SECS.to_i64())
             ],
         ),
+        // a family nobody ever held - the code of an "Add a device" that never reached its device - runs out after its join
+        // deadline, on a paid drive too, where the rule above never reaches it (X-DELTA-KEYS5-5): the family and nothing else
+        Stmt::new(
+            crate::drives::join_deadline_sql(),
+            args![now - crate::drives::JOIN_DEADLINE_SECS.to_i64()],
+        ),
         Stmt::new(
             "delete from access_keys where expires_at < ?",
             args![now - kept::EXPIRED_KEYS_SECS.to_i64()],

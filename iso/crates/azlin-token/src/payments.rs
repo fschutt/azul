@@ -1088,8 +1088,15 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             Some(p) => {
                 let first = pool::first_credentials_at(now);
                 let token = p.token.expose();
-                drives::signup_response_tx(svc, &p.drive, "Azlin Storage", "owner", token, first)
-                    .await?
+                drives::signup_response_tx(
+                    svc,
+                    &p.drive,
+                    "Azlin Storage",
+                    drives::OWNER_MEMBER,
+                    token,
+                    first,
+                )
+                .await?
             }
             None => (
                 json!({"renewal_of": renewal, "grant": "period_tokens", "tier": tier}),
@@ -2725,8 +2732,14 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 }
                 drive.period_until = Some(until);
                 let first = pool::first_credentials_at(now);
-                let signup =
-                    drives::signup_response(svc, &drive, "Azlin Storage", "owner", &token, first);
+                let signup = drives::signup_response(
+                    svc,
+                    &drive,
+                    "Azlin Storage",
+                    drives::OWNER_MEMBER,
+                    &token,
+                    first,
+                );
                 let mut signup = signup.await?;
                 signup["claim"] = pool::claim_fields(&token);
                 return Ok(Response::json(201, signup));

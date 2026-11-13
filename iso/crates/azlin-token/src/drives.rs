@@ -21,8 +21,22 @@ use crate::{
 
 pub(crate) mod entitlement;
 
-/// A family unused this long opens nothing - unless its drive is paid or in its read-only grace.
+/// A family unused this long opens nothing - unless its drive is paid or in its read-only grace. (A family nobody ever held
+/// runs out much sooner, paid or not: [`JOIN_DEADLINE_SECS`].)
 pub const FAMILY_IDLE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(90 * 86_400);
+/// How long the family of a joining device waits for its first use (X-DELTA-KEYS5-5): the token of an "Add a device" whose
+/// code never reached its device left a family that on a paid drive did not run out while the drive was paid - it showed on
+/// the device list and counted toward [`DEVICES_MAX`] until a lockdown or a removal. After this a family nobody ever held
+/// (its first token never presented) opens nothing and the tick deletes it, paid drive or not. The code carries no lifetime
+/// of its own - a `JoinCode` holds the family's first token and the drive key's seal, and the seal is no clock - so the
+/// deadline is the server's: a week - a code made and used in one sitting is far inside it, and a device set up within the
+/// week still joins.
+pub const JOIN_DEADLINE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(7 * 86_400);
+/// The member of a drive's first family: a pool drive's (it waits in the pool for its signup), a sealed signup's (for the
+/// buyer's app: 30 days, 120 for cash) and the family a recovery hand-over makes the owner's.
+pub(crate) const OWNER_MEMBER: &str = "owner";
+/// The start of a pick-up's member name (`pickup-<n>`, [`claim`]).
+pub(crate) const PICKUP_PREFIX: &str = "pickup-";
 /// How long an unpaid drive keeps writing after its period's end; then it is read-only (the
 /// contract's, which the apps' reminders count with too).
 pub const READ_ONLY_GRACE_SECS: azlin_proto::units::Secs =
@@ -523,6 +537,14 @@ async fn authenticate_as<H: HttpPost>(
             "this device was removed from the drive",
         ));
     }
+    // a family nobody ever held opens nothing after its join deadline, on a paid drive too (X-DELTA-KEYS5-5)
+    if never_held_past_deadline(&rowsig::row_family(&row), UnixSecs::new(now)) {
+        return Err(Response::error(
+            401,
+            "credentials_revoked",
+            "this device was not opened within the days its code was good for: add it again from a device of the drive",
+        ));
+    }
     if row.i64("last_used_at") + FAMILY_IDLE_SECS.to_i64() < now
         && !paid_or_in_grace(svc, drive, now).await?
     {
@@ -724,6 +746,34 @@ async fn paid_or_in_grace<H: HttpPost>(
 pub fn family_expires_at(last_used: i64, period_until: Option<i64>) -> i64 {
     let idle = last_used + FAMILY_IDLE_SECS.to_i64();
     period_until.map_or(idle, |p| idle.max(p + READ_ONLY_GRACE_SECS.to_i64()))
+}
+
+/// Whether a family of `member` is one the server makes for a first use that waits on something other than a device's
+/// join: the owner's ([`OWNER_MEMBER`]), a pick-up's ([`PICKUP_PREFIX`]: its token is in the answer that made it) and a
+/// recovery lockdown's pending one ([`RECOVERY_PENDING`]: it waits for the 48 h notice). The join deadline is none of
+/// theirs: a pool drive's owner family waits in the pool for its signup and a sealed signup's for the buyer's app.
+fn made_by_the_server(member: &str) -> bool {
+    member == OWNER_MEMBER || member == RECOVERY_PENDING || member.starts_with(PICKUP_PREFIX)
+}
+
+/// Whether `family` is one nobody ever held and its join deadline ([`JOIN_DEADLINE_SECS`]) has passed at `now`: its first
+/// token was never presented (`generation` 0 and `current_used` false - a row from before the flag counts as used,
+/// [`rowsig::row_family`]), it is a joining device's ([`made_by_the_server`] is not) and it was made more than the deadline
+/// ago (`created_at`, a day's start). The token is refused on use and the tick deletes the family ([`join_deadline_sql`],
+/// this rule's twin on SQL), the family and nothing else.
+pub(crate) fn never_held_past_deadline(family: &FamilyRow, now: UnixSecs<WorkerClock>) -> bool {
+    family.generation == 0
+        && !family.current_used
+        && !made_by_the_server(&family.member)
+        && family.created_at + JOIN_DEADLINE_SECS.to_i64() < now.get()
+}
+
+/// The tick's twin of [`never_held_past_deadline`]: deletes the live families nobody ever held that were made before the
+/// day its one argument names (`now` less [`JOIN_DEADLINE_SECS`]), by the same members and the same columns.
+pub(crate) fn join_deadline_sql() -> String {
+    format!(
+        "delete from drive_tokens where revoked_at is null and generation = 0 and current_used = 0 and member != '{OWNER_MEMBER}' and member != '{RECOVERY_PENDING}' and member not like '{PICKUP_PREFIX}%' and created_at < ?"
+    )
 }
 
 /// A 503 of a refresh before its rotation names that nothing was spent: the client sends the
@@ -980,7 +1030,8 @@ pub(crate) async fn signup_again<H: HttpPost>(
     }
     let drive = load_drive(svc, &drive_id).await?;
     let first = pool::first_credentials_at(now);
-    let mut signup = signup_response(svc, &drive, "Azlin Storage", "owner", &token, first).await?;
+    let mut signup =
+        signup_response(svc, &drive, "Azlin Storage", OWNER_MEMBER, &token, first).await?;
     signup["claim"] = pool::claim_fields(&token);
     Ok(Response::json(status, signup))
 }
@@ -1446,7 +1497,7 @@ pub async fn create_drive<H: HttpPost>(
     // and its owner's first token family, MAC'd by the current master (AZLINSEC17 F25): the bucket,
     // the drive, the key and the family are one fact, one transaction (REVIEW28 X-AR1-13) - a
     // failure between them left a bucket with no drive, or a drive nobody can open
-    let planned = plan_family(&master, &id, "owner", now);
+    let planned = plan_family(&master, &id, OWNER_MEMBER, now);
     stmts.extend(planned.stmts);
     svc.db.transaction(&stmts).await.map_err(db_err)?;
     let drive = Drive {
@@ -1493,7 +1544,7 @@ pub async fn create_dev<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) 
     let (drive, token) = create_drive(svc, tier, canary, 0, recovery, now).await?;
     Ok(Response::json(
         201,
-        signup_response(svc, &drive, name, "owner", &token, now).await?,
+        signup_response(svc, &drive, name, OWNER_MEMBER, &token, now).await?,
     ))
 }
 
@@ -2195,7 +2246,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     let n = taken + 1;
     // each pick-up a member of its own: one computer can be removed from another, and the
     // removal of one leaves the others (the count makes the name unique on the drive)
-    let member = format!("pickup-{n}");
+    let member = format!("{PICKUP_PREFIX}{n}");
     let planned = plan_family(&master, id, &member, now);
     let detail = format!("pick-up {n} of {}", pool::CLAIMS_MAX);
     // counted with its family and its log in one transaction, from the count it saw: two at once
@@ -3037,7 +3088,7 @@ async fn finish_lockdown<H: HttpPost>(
             let f = rowsig::row_family(&p);
             let mac = p.opt_str("mac");
             if rowsig::mac_ok(&held, &rowsig::family_msg(&f), mac.as_deref()) {
-                with.push(rowsig::family_hand_over(&master, &f, "owner"));
+                with.push(rowsig::family_hand_over(&master, &f, OWNER_MEMBER));
             }
         }
         with.extend([

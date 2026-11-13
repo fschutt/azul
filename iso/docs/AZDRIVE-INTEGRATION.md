@@ -295,7 +295,11 @@ What the app must know besides the format:
   only an operator's tool, which sends no hello, may leave it out.
 - **A paid drive's devices do not run out idle.** A family unused for 90 days opens nothing, but
   not while its drive is paid or within the 14 days of read-only grace after `period_until`. The
-  refresh answers `family_expires_at: {"at", "kind": "family_idle"}`: refresh before it.
+  refresh answers `family_expires_at: {"at", "kind": "family_idle"}`: refresh before it. A device added with
+  `POST /v1/drives/{id}/members` whose code is never presented runs out after 7 days all the same, paid or not
+  (X-DELTA-KEYS5-5): its token answers `401 credentials_revoked`, the tick deletes the family, and the place it took among
+  the 64 devices is free again - add the device again. The owner's family, a pick-up's and a recovery lockdown's pending
+  one are not on that clock: their first use waits for the signup, the buyer's app or the 48 h notice.
 - **The token just replaced still reads.** Every refresh rotates the drive token. A call that
   only reads or adds - `GET /v1/drives/{id}`, `GET /v1/drives/{id}/restore/{req}`,
   `POST /v1/drives/{id}/redeem`, `POST /v1/vouchers/redeem` with a `drive_id` - also takes the

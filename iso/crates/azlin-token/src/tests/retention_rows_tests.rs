@@ -391,3 +391,169 @@ fn t1_ts4_ten_years_of_ticks_over_an_unpaid_drive_delete_nothing() {
     );
     assert_eq!(db.count("from drive_archives where drive = 'd_x'"), 1);
 }
+
+// ---- X-DELTA-KEYS5-5: a family nobody ever held ------------------------------------------------------------------
+
+/// A request of the device that was handed `token`: what a joining device's first call is.
+fn as_device(token: &str, path: &str) -> Request {
+    let mut r = call("GET", path, "");
+    r.headers = vec![("authorization".into(), format!("Bearer {token}"))];
+    r
+}
+
+/// X-DELTA-KEYS5-5: an "Add a device" whose code never reached its device left a family nobody holds, and on a PAID drive -
+/// the product's normal state - it did not run out while the drive was paid (plus its grace): it showed on the device list
+/// and counted toward the 64 devices until a lockdown or a removal. Through the route and the tick: the owner's device and
+/// 63 codes nobody carried fill the drive; one code reaches its device; inside the join deadline nothing goes; past it a
+/// device that presents its code is refused (401) and the tick deletes the families nobody held - the family and nothing
+/// else - while the one used once and the owner's stay, and the 64th place is free again.
+#[test]
+fn x_delta_keys5_5_a_family_nobody_ever_held_runs_out_after_its_join_deadline_even_on_a_paid_drive()
+{
+    let (svc, db) = paid_drive();
+    let deadline = crate::drives::JOIN_DEADLINE_SECS.to_i64();
+    let limit = crate::drives::DEVICES_MAX;
+    let tick = |at: i64| ready(svc.tick(at, &crate::SchedulerToken::scheduler()));
+    let add = |name: &str, at: i64| {
+        let body = json!({ "member": name }).to_string();
+        ask(&svc, call("POST", "/v1/drives/d_x/members", &body), at)
+    };
+    let mut tokens = Vec::new();
+    for i in 1..limit {
+        let r = add(&format!("m_{i:02}"), T);
+        assert_eq!(r.status, 201, "device {i}: {}", body_of(&r));
+        let token = body_of(&r)["drive_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        tokens.push(token);
+    }
+    let r = add("m_over", T);
+    assert_eq!(r.status, 409, "the 65th: {}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "too_many_devices");
+    // one of the codes reaches its device: the first use, a day later
+    let r = ask(&svc, as_device(&tokens[0], "/v1/drives/d_x"), T + DAY);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    // inside the deadline nothing goes
+    tick(T + deadline - DAY);
+    assert_eq!(
+        db.count("from drive_tokens"),
+        limit,
+        "every family stays inside its deadline"
+    );
+    // past it: the device that presents its code is refused, the one that was used is not
+    let late = T + deadline + 2 * DAY;
+    let r = ask(&svc, as_device(&tokens[1], "/v1/drives/d_x"), late);
+    assert_eq!(r.status, 401, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "credentials_revoked");
+    let r = ask(&svc, as_device(&tokens[0], "/v1/drives/d_x"), late);
+    assert_eq!(r.status, 200, "used once: {}", body_of(&r));
+    // and the tick deletes the ones nobody held, the families and nothing else
+    let members = db.count("from drive_members");
+    tick(late);
+    assert_eq!(
+        left(&db, "drive_tokens", "member"),
+        ["m_01", "owner"],
+        "the one used and the owner's stay"
+    );
+    assert_eq!(
+        db.count("from drive_members"),
+        members,
+        "no member row goes with a family"
+    );
+    // the 64th place is free again
+    let r = add("m_again", late + 60);
+    assert_eq!(r.status, 201, "{}", body_of(&r));
+}
+
+/// X-DELTA-KEYS5-5: which families the join deadline is for. One row of each kind, made long ago and never presented: only
+/// a joining device's goes - not the owner's (a pool drive's waits in the pool for its signup, a sealed signup's for the
+/// buyer's app, a recovery hand-over's for the owner), not a pick-up's, not a recovery lockdown's pending one - nor one
+/// whose first token was presented or rotated, nor a revoked one (its own purge's). The Rust rule the token is checked
+/// by on use and the SQL the tick deletes by are one rule: for every row they agree, and the tick's retention runs the SQL.
+#[test]
+fn x_delta_keys5_5_the_deadline_is_for_a_joining_devices_family_and_the_token_and_the_tick_agree() {
+    let (svc, db) = paid_drive();
+    let long_ago = T - 30 * DAY;
+    // (member, generation, current_used): the first token presented or not, rotated or not
+    let rows = [
+        ("m_never", 0, false),
+        ("laptop", 0, false),
+        ("m_used_once", 0, true),
+        ("m_refreshed", 1, false),
+        ("m_refreshed_and_used", 1, true),
+        (crate::drives::OWNER_MEMBER, 0, false),
+        ("pickup-2", 0, false),
+        (crate::drives::RECOVERY_PENDING, 0, false),
+    ];
+    let make = |family: &str, member: &str, generation: i64, current_used: bool, revoked: bool| {
+        FamilyRow {
+            family: family.into(),
+            drive: "d_x".into(),
+            member: member.into(),
+            current_hash: crate::token_hash(&format!("t-{family}")),
+            generation,
+            used_hashes: String::new(),
+            created_at: long_ago,
+            last_used_at: Some(long_ago),
+            revoked_at: revoked.then_some(long_ago + DAY),
+            current_used,
+        }
+    };
+    let families: Vec<FamilyRow> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (member, generation, used))| {
+            make(&format!("f_{i}"), member, *generation, *used, false)
+        })
+        .collect();
+    for f in &families {
+        db.stmt(&rowsig::family_insert(&master(), f));
+    }
+    // a revoked family of a joining device: its own purge's, never the deadline's
+    db.stmt(&rowsig::family_insert(
+        &master(),
+        &make("f_99", "m_revoked", 0, false, true),
+    ));
+    // the Rust rule, row by row
+    let past = |f: &FamilyRow| {
+        crate::drives::never_held_past_deadline(f, azlin_proto::units::UnixSecs::new(T))
+    };
+    let goes: Vec<&str> = families
+        .iter()
+        .filter(|&f| past(f))
+        .map(|f| f.member.as_str())
+        .collect();
+    assert_eq!(
+        goes,
+        ["m_never", "laptop"],
+        "the families nobody held that the server did not make"
+    );
+    let young = FamilyRow {
+        created_at: T - DAY,
+        ..make("f_new", "m_never", 0, false, false)
+    };
+    assert!(!past(&young), "inside the deadline");
+    // the tick's retention runs the SQL twin
+    let stmts = crate::retention(T);
+    let deadline = crate::drives::JOIN_DEADLINE_SECS.to_i64();
+    let sql = crate::drives::join_deadline_sql();
+    let stmt = stmts
+        .iter()
+        .find(|s| s.sql == sql)
+        .expect("the tick's retention carries the join deadline's statement");
+    assert_eq!(stmt.args, azlin_proto::args![T - deadline]);
+    ready(svc.db.execute_many(&stmts)).expect("the retention");
+    let mut stay: Vec<String> = families
+        .iter()
+        .filter(|&f| !past(f))
+        .map(|f| f.family.clone())
+        .collect();
+    stay.extend(["f_99".to_string(), "f_p".to_string()]);
+    stay.sort();
+    assert_eq!(
+        left(&db, "drive_tokens", "family"),
+        stay,
+        "the SQL deletes the rows the Rust rule names, and no other"
+    );
+}
