@@ -1855,6 +1855,36 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
     out
 }
 
+/// What a [`Problem`] means to the dead-man switch (X-DELTA-NODE6-1). The one rule: `/fail` means the
+/// watcher is blind; a node that is down is a PAGE, never a `/fail`.
+///
+/// healthchecks.io puts a check down on its first `/fail` and notifies on that change of state only: a
+/// `/fail` that stands for as long as one node stays dead (a node that died while booting, a node on a
+/// release without a count, a page of a class a rolled-back build does not know) can no longer be told
+/// from a watcher that died (Worker deleted, cron stopped, Turso refuses its token), the fault the
+/// switch exists for, and every node that fails after it would go unpaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// The watcher could not look: a table or a column its rules read is missing or answered nothing,
+    /// its own bookkeeping could not be written, a row it stands a rule on does not read. The
+    /// dead-man switch hears `/fail` ([`crate::watcher::Outcome::healthy`]).
+    Blind,
+    /// A state a working cluster stays in for days, which the watcher sees and pages by other means (a
+    /// silent node is `node-down`) or which only says that a node or a row is of another release: a
+    /// boot row nothing vouches for, a node that reports no count, a mute or a silence of a newer
+    /// azctl. A line in the Worker's log and in `azctl watch`, never a `/fail`.
+    Note,
+}
+
+impl std::fmt::Display for ProblemKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ProblemKind::Blind => "blind",
+            ProblemKind::Note => "note",
+        })
+    }
+}
+
 /// One thing a watcher run could not look at or could not believe (REVIEW28 X-AR3-ND4): typed, so
 /// nothing downstream sorts it by its words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1862,25 +1892,45 @@ pub struct Problem {
     /// The table whose READ failed (a table or a column an older database lacks): the run leaves a write
     /// to the same table out. None for a problem that is not that (a row it cannot read, a rule that is blind).
     pub table: Option<&'static str>,
+    /// Whether the dead-man switch hears it ([`ProblemKind`]).
+    pub kind: ProblemKind,
     /// What the operator reads.
     pub text: String,
 }
 
 impl Problem {
-    /// A problem that is not a table's read.
-    pub fn new(text: impl Into<String>) -> Problem {
+    /// The watcher could not look, and it is not a table's read ([`ProblemKind::Blind`]).
+    pub fn blind(text: impl Into<String>) -> Problem {
         Problem {
             table: None,
+            kind: ProblemKind::Blind,
             text: text.into(),
         }
     }
 
-    /// The read of `table` failed or came back unusable.
+    /// A state of the cluster or of one row that the watcher says and does not fail on
+    /// ([`ProblemKind::Note`]).
+    pub fn note(text: impl Into<String>) -> Problem {
+        Problem {
+            table: None,
+            kind: ProblemKind::Note,
+            text: text.into(),
+        }
+    }
+
+    /// The read of `table` failed or came back unusable: the watcher could not look
+    /// ([`ProblemKind::Blind`]).
     pub fn of(table: &'static str, text: impl Into<String>) -> Problem {
         Problem {
             table: Some(table),
+            kind: ProblemKind::Blind,
             text: text.into(),
         }
+    }
+
+    /// Whether the dead-man switch hears this problem as "failed".
+    pub fn is_blind(&self) -> bool {
+        self.kind == ProblemKind::Blind
     }
 }
 
@@ -1924,11 +1974,13 @@ struct NodeNotes {
 }
 
 impl Evaluation {
-    /// The run's problems that come of this evaluation, in words: one line per ignored boot row and per
-    /// node whose repair counts are unknown.
+    /// The run's problems that come of this evaluation, in words: one line per ignored boot row, per
+    /// node whose repair counts are unknown and per node without a list of failed disks. Every one is a
+    /// [`ProblemKind::Note`] (X-DELTA-NODE6-1): each is a state of a node, which stays for as long as the
+    /// node is dead or on an older release, and a node that is down is a page, never a `/fail`.
     pub fn problems(&self) -> Vec<Problem> {
         let repair = self.unknown_repair.iter().map(|u| {
-            Problem::new(match u.count {
+            Problem::note(match u.count {
                 crate::control::Count::Unreadable => format!(
                     "node {}: it could not read its missing pieces: its repair-stuck rule is blind",
                     u.node
@@ -1942,7 +1994,7 @@ impl Evaluation {
         self.ignored
             .iter()
             .map(|i| {
-                Problem::new(format!(
+                Problem::note(format!(
                     "unsigned boot row ignored for node {}: it says {}; nothing vouches for it, so the silence is paged as node-down",
                     i.node,
                     i.shapes
@@ -1954,7 +2006,7 @@ impl Evaluation {
             })
             .chain(repair)
             .chain(self.unreported_disks.iter().map(|node| {
-                Problem::new(format!(
+                Problem::note(format!(
                     "node {node}: it reports no list of failed disks: its disk-failed rule is blind"
                 ))
             }))

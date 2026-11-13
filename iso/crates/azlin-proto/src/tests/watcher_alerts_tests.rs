@@ -505,3 +505,327 @@ fn x_ar3_nd2_an_unread_count_is_never_zero_and_never_resolves_its_page() {
         assert_eq!(read.resolved, vec![class.to_string()], "{class}");
     }
 }
+
+const DAY: i64 = 86_400;
+
+/// The scripted answers of one block of 2+1 with its three nodes. A node of `silent` has no heartbeat
+/// row (registered a month ago, so the watcher counts it down); the others report a clean heartbeat of
+/// ten seconds ago. Node 2's missing-pieces cell is `missing2` and its list of failed disks `failed2`:
+/// a number and an empty text are what a node of this release writes, none what a release before the
+/// field leaves.
+fn cluster(silent: &[i64], missing2: J, failed2: J) -> Vec<(&'static str, Say)> {
+    let node = |id: i64| {
+        vec![
+            int(id),
+            int(1),
+            int(id - 1),
+            text(&format!("n{id}")),
+            int(NOW - 30 * DAY),
+        ]
+    };
+    let beat = |id: i64| {
+        let (missing, failed) = if id == 2 {
+            (missing2.clone(), failed2.clone())
+        } else {
+            (int(0), text(""))
+        };
+        vec![int(id), int(NOW - 10), int(1), missing, failed, int(NOW)]
+    };
+    vec![
+        (
+            "from blocks order by id",
+            Say::Rows(
+                vec![
+                    "id",
+                    "name",
+                    "endpoint",
+                    "box_pubkey",
+                    "k",
+                    "m",
+                    "created_at",
+                ],
+                vec![vec![
+                    int(1),
+                    text("b1"),
+                    text("https://b1.example"),
+                    text("pk"),
+                    int(2),
+                    int(1),
+                    int(NOW - 90 * DAY),
+                ]],
+            ),
+        ),
+        (
+            "from nodes order by block_id",
+            Say::Rows(
+                vec!["id", "block_id", "slot", "name", "created_at"],
+                (1..=3).map(node).collect(),
+            ),
+        ),
+        (
+            "as db_now from node_status",
+            Say::Rows(
+                vec![
+                    "node_id",
+                    "reported_at",
+                    "ready",
+                    "missing_pieces",
+                    "failed_disks",
+                    "db_now",
+                ],
+                (1..=3)
+                    .filter(|id| !silent.contains(id))
+                    .map(beat)
+                    .collect(),
+            ),
+        ),
+    ]
+}
+
+/// The newest boot of node 1: an update that started two hours ago and never served (`s3d-started`,
+/// `pending:`), the way a node that hangs while booting leaves its row. No node signs a boot row yet, so
+/// nothing vouches for it.
+fn stuck_boot() -> (&'static str, Say) {
+    (
+        "from node_boot b join",
+        Say::Rows(
+            vec![
+                "node_id",
+                "boot_id",
+                "started_at",
+                "updated_at",
+                "phase",
+                "release",
+                "upgrade",
+                "clock_ok",
+                "dropped",
+            ],
+            vec![vec![
+                int(1),
+                text("boot-1"),
+                int(NOW - 2 * 3600),
+                int(NOW - 2 * 3600 + 60),
+                text("s3d-started"),
+                text("v2.0.0"),
+                text(&crate::upgrade_mark::UpgradeMark::Pending("v2.0.0".into()).to_string()),
+                int(1),
+                int(0),
+            ]],
+        ),
+    )
+}
+
+/// X-DELTA-NODE6-1 (MAJOR): a node that dies while booting is the commonest way a node goes silent. It is a
+/// PAGE (`node-down`, once, beside the boot's own page) and no `/fail`: healthchecks.io puts a check down
+/// on its first `/fail` and notifies on that change of state only, so a `/fail` that stood for as long as
+/// the node stays dead could not be told from a watcher that died. The run still SAYS that it ignored the
+/// unsigned row (a note for `azctl watch` and the Worker's log). Through the run and `Outcome::healthy`,
+/// the function both hosts ping by: the old rule (`problems.is_empty()`) made this run a `/fail`.
+#[test]
+fn x_delta_node6_1_a_silent_node_with_an_unsigned_stuck_boot_is_one_page_and_no_fail() {
+    let mut script = cluster(&[1], int(0), text(""));
+    script.push(stuck_boot());
+    let out = run(&Scripted::new(script));
+    let opened = keys(&out.opened);
+    assert_eq!(
+        opened.iter().filter(|k| k.starts_with("node-down")).count(),
+        1,
+        "the silent node is paged, once: {opened:?}"
+    );
+    assert!(
+        opened.contains(&"upgrade-stuck:n1".to_string()),
+        "beside the page the boot's own row opens: {opened:?}"
+    );
+    let said: Vec<&Problem> = out
+        .problems
+        .iter()
+        .filter(|p| p.text.contains("unsigned boot row ignored for node 1"))
+        .collect();
+    assert_eq!(said.len(), 1, "the run says it: {:?}", out.problems);
+    assert_eq!(said[0].kind, alerts::ProblemKind::Note);
+    assert!(
+        out.problems.iter().all(|p| !p.is_blind()),
+        "nothing in this run is blind: {:?}",
+        out.problems
+    );
+    assert!(
+        out.healthy(out.notices.len()),
+        "a dead node is a page and not a /fail: {:?}",
+        out.problems
+    );
+    // a notice no channel took is still a `/fail`: the pages cannot reach the operator
+    assert!(!out.notices.is_empty());
+    assert!(!out.healthy(0), "a due notice that went out nowhere");
+}
+
+/// X-DELTA-NODE6-1: a node that reports and sends no count of its missing pieces (a release before the
+/// field), one that could not read it, and one without a list of failed disks are states of a working
+/// cluster that last for as long as the node runs that release: each is a note the run says and no
+/// `/fail`.
+#[test]
+fn x_delta_node6_1_a_reporting_node_without_its_counts_is_a_note_and_no_fail() {
+    for (what, missing, failed, said) in [
+        (
+            "no missing-pieces count",
+            null(),
+            text(""),
+            "node 2: it reports no missing-pieces count",
+        ),
+        (
+            "a count the node could not read",
+            int(-1),
+            text(""),
+            "node 2: it could not read its missing pieces",
+        ),
+        (
+            "no list of failed disks",
+            int(0),
+            null(),
+            "node 2: it reports no list of failed disks",
+        ),
+    ] {
+        let out = run(&Scripted::new(cluster(&[], missing, failed)));
+        let notes: Vec<&Problem> = out
+            .problems
+            .iter()
+            .filter(|p| p.text.contains(said))
+            .collect();
+        assert_eq!(notes.len(), 1, "{what}: {:?}", out.problems);
+        assert_eq!(notes[0].kind, alerts::ProblemKind::Note, "{what}");
+        assert!(
+            out.healthy(out.notices.len()),
+            "{what}: a node on an older release is no reason for /fail: {:?}",
+            out.problems
+        );
+    }
+    // the control: a node that reports everything says nothing at all
+    let clean = run(&Scripted::new(cluster(&[], int(0), text(""))));
+    assert!(clean.problems.is_empty(), "{:?}", clean.problems);
+    assert!(clean.healthy(clean.notices.len()));
+}
+
+/// X-DELTA-NODE6-1, the other half: what the watcher could not LOOK at stays a `/fail`, notes beside it
+/// or not. A missing payment table (and a count that answered no row, and a table of the other reads),
+/// the watcher's own bookkeeping that did not write, a node's conditions that do not read. The control
+/// of the test above: a fix that made every problem a note would pass that one and fail this.
+#[test]
+fn x_delta_node6_1_what_the_run_could_not_look_at_is_blind_and_a_fail_beside_the_notes() {
+    // a note (the unsigned stuck boot of a silent node) and a table the rules read that is not there
+    let mut script = cluster(&[1], int(0), text(""));
+    script.push(stuck_boot());
+    script.push((LATE, Say::NoSuchTable("payment_events")));
+    let out = run(&Scripted::new(script));
+    assert!(
+        out.problems
+            .iter()
+            .any(|p| p.is_blind() && p.table == Some("payment_events")),
+        "{:?}",
+        out.problems
+    );
+    assert!(out.problems.iter().any(|p| !p.is_blind()), "the note stays");
+    assert!(
+        !out.healthy(out.notices.len()),
+        "every notice went out, but a rule could not look"
+    );
+    // a count that answered no row is blind too
+    let mut script = cluster(&[], int(0), text(""));
+    script.push((LATE, Say::Rows(vec![], vec![])));
+    let out = run(&Scripted::new(script));
+    assert!(
+        out.problems.iter().any(|p| p.is_blind()),
+        "{:?}",
+        out.problems
+    );
+    assert!(!out.healthy(out.notices.len()));
+    // the node's conditions that do not read: its firewall, time and DNS rules look at nothing
+    let mut script = cluster(&[], int(0), text(""));
+    script.retain(|(needle, _)| *needle != "as db_now from node_status");
+    script.push((
+        "as db_now from node_status",
+        Say::Rows(
+            vec![
+                "node_id",
+                "reported_at",
+                "ready",
+                "missing_pieces",
+                "failed_disks",
+                "conditions",
+                "db_now",
+            ],
+            (1..=3)
+                .map(|id| {
+                    vec![
+                        int(id),
+                        int(NOW - 10),
+                        int(1),
+                        int(0),
+                        text(""),
+                        text(if id == 2 { "not json" } else { "{}" }),
+                        int(NOW),
+                    ]
+                })
+                .collect(),
+        ),
+    ));
+    let out = run(&Scripted::new(script));
+    assert!(
+        out.problems
+            .iter()
+            .any(|p| p.is_blind() && p.text.contains("node 2: its conditions do not read")),
+        "{:?}",
+        out.problems
+    );
+    assert!(!out.healthy(out.notices.len()));
+}
+
+/// X-DELTA-NODE6-1: the mutes and silences this build cannot read (a label of a newer azctl) hold back
+/// nothing: their pages notify. They are notes, so a rolled-back Worker beside a newer azctl is no `/fail`
+/// for as long as the silence lasts; the bookkeeping write that failed is blind.
+#[test]
+fn x_delta_node6_1_a_mute_or_silence_of_a_newer_azctl_is_a_note_and_a_failed_upkeep_is_blind() {
+    let silences = Say::Rows(
+        SILENCE_COLS.to_vec(),
+        vec![vec![
+            int(5),
+            text(r#"["no-such-label=3"]"#),
+            int(NOW - 60),
+            int(NOW + 3600),
+            text("x"),
+            text("y"),
+        ]],
+    );
+    let mutes = Say::Rows(
+        vec!["class", "node_id", "block_id", "until"],
+        vec![vec![
+            text("a-class-of-a-newer-watcher"),
+            null(),
+            null(),
+            int(NOW + 3600),
+        ]],
+    );
+    let out = run(&Scripted::new(vec![
+        ("select id, matchers", silences),
+        ("select class, node_id", mutes),
+    ]));
+    let unread: Vec<&Problem> = out
+        .problems
+        .iter()
+        .filter(|p| p.text.contains("cannot be read here"))
+        .collect();
+    assert_eq!(unread.len(), 2, "{:?}", out.problems);
+    assert!(unread.iter().all(|p| p.kind == alerts::ProblemKind::Note));
+    assert!(out.healthy(out.notices.len()), "{:?}", out.problems);
+    // the watcher's own bookkeeping that cannot be written: blind
+    let out = run(&Scripted::new(vec![(
+        "insert or replace into service_status",
+        Say::Fails("database is locked"),
+    )]));
+    assert!(
+        out.problems
+            .iter()
+            .any(|p| p.is_blind() && p.text.contains("watcher upkeep")),
+        "{:?}",
+        out.problems
+    );
+    assert!(!out.healthy(out.notices.len()));
+}

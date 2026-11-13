@@ -272,8 +272,9 @@ async fn run(env: &Env) -> std::result::Result<bool, String> {
     let out = watcher::run_once_probed(&db, now(), down_secs, &probed)
         .await
         .map_err(|e| format!("run: {e}"))?;
+    // a blind problem makes the ping `/fail`, a note is only said ([`watcher::Outcome::healthy`])
     for p in &out.problems {
-        console_error!("watcher: {p}");
+        console_error!("watcher: {}: {p}", p.kind);
     }
     let channels = Channels::of(env);
     if channels.is_empty() && !out.notices.is_empty() {
@@ -308,7 +309,8 @@ async fn run(env: &Env) -> std::result::Result<bool, String> {
 
 /// The dead-man switch: healthchecks.io notifies through its own channels when the pings stop
 /// (the cron, the Worker or Turso is gone) or a run reports `/fail` (no channel took a notice, or
-/// a table the rules read is missing).
+/// a rule was blind: a table it reads is missing). `/fail` means the watcher is blind; a node that
+/// is down is a page, never a `/fail` (X-DELTA-NODE6-1).
 async fn ping(env: &Env, ok: bool) {
     let Some(url) = secret(env, "HEALTHCHECKS_PING") else {
         return;

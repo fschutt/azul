@@ -1373,7 +1373,7 @@ impl Ops {
     pub async fn watch_once(&self, dry_run: bool) -> anyhow::Result<watcher::Outcome> {
         let out = watcher::run_once(&self.ctl.client, now(), Some(self.down_secs)).await?;
         for p in &out.problems {
-            say!("watcher: {p}");
+            say!("watcher: {}: {p}", p.kind);
         }
         for a in &out.opened {
             say!("opened {}", a.key());

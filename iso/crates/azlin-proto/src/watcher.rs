@@ -32,9 +32,11 @@ pub struct Outcome {
     pub notices: Vec<Notice>,
     /// Notices that wait for a later run (the rate limit).
     pub held: usize,
-    /// What went wrong without stopping the run: a table or column the database lacks, the marks,
-    /// the watcher's own status row. Each may leave a rule blind, so the host logs each and the
-    /// dead-man switch hears "failed" ([`Self::healthy`]).
+    /// What the run noticed without stopping: a table or column the database lacks, the marks, the
+    /// watcher's own status row (each [`alerts::ProblemKind::Blind`]: a rule could not look), and the
+    /// states of nodes and rows that a working cluster is in (each [`alerts::ProblemKind::Note`]: a node
+    /// that reports no count, a boot row nothing vouches for). The host logs each; only the blind ones
+    /// make the dead-man switch hear "failed" ([`Self::healthy`]).
     pub problems: Vec<Problem>,
     /// The status page's document (`/status.json`).
     pub status: Value,
@@ -42,10 +44,15 @@ pub struct Outcome {
 
 impl Outcome {
     /// Whether the dead-man switch hears "fine" (its ping) rather than "failed" (`/fail`), after
-    /// the host delivered `sent` of [`Self::notices`]: every due notice went out and every rule
-    /// could look.
+    /// the host delivered `sent` of [`Self::notices`]: every due notice went out and no rule was blind.
+    ///
+    /// `/fail` means the watcher is blind; a node that is down is a PAGE, never a `/fail`
+    /// (X-DELTA-NODE6-1): a `/fail` that stands for as long as one node stays dead is no signal any more
+    /// when the watcher dies too (healthchecks.io notifies on the change of state, and the check is down
+    /// already). A [`alerts::ProblemKind::Note`] stays on [`Self::problems`] for `azctl watch` and the
+    /// Worker's log.
     pub fn healthy(&self, sent: usize) -> bool {
-        sent == self.notices.len() && self.problems.is_empty()
+        sent == self.notices.len() && !self.problems.iter().any(Problem::is_blind)
     }
 }
 
@@ -212,7 +219,9 @@ async fn execute_or_note<H: HttpPost>(
         // the statements are a pipeline: its failure is a `Partial` that `is_schema_gap` sees
         // through (REVIEW28 X-AR3-NA1, X-AR3-NA3)
         Err(e) if e.is_schema_gap() => {
-            problems.push(Problem::new(format!("{what}: {e} (`azctl schema apply`)")));
+            problems.push(Problem::blind(format!(
+                "{what}: {e} (`azctl schema apply`)"
+            )));
             Ok(())
         }
         Err(e) => Err(e),
@@ -488,16 +497,17 @@ pub fn turso_export_at(export_nodes: Option<&str>, newest: Option<i64>) -> Optio
     named.then(|| newest.unwrap_or(0))
 }
 
-/// The nodes whose reported conditions do not read (K5): each is a problem of the run, so the
+/// The nodes whose reported conditions do not read (K5): each is a blind problem of the run, so the
 /// dead-man switch hears "failed" instead of the node's firewall, time, DNS and control-age rules
-/// looking at nothing.
+/// looking at nothing (a conditions text that is no JSON object or is over its bound is a broken or a
+/// hostile row, not a release the watcher is older than: the reader skips unknown fields).
 pub fn conditions_problems(t: &Tables) -> Vec<Problem> {
     t.status
         .iter()
         .filter_map(|r| {
             let text = r.opt_str("conditions")?;
             match alerts::NodeConditions::parse(&text) {
-                crate::outcome::Read::Failed(e) => Some(Problem::new(format!(
+                crate::outcome::Read::Failed(e) => Some(Problem::blind(format!(
                     "node {}: its conditions do not read ({e}): its condition rules are blind",
                     r.i64("node_id")
                 ))),
@@ -849,7 +859,7 @@ pub fn page_problems(rows: &[PageRow]) -> Vec<Problem> {
     rows.iter()
         .filter(|r| r.resolved_at.is_none())
         .filter_map(|r| match &r.class {
-            alerts::PageClass::Unknown(class) => Some(Problem::new(format!(
+            alerts::PageClass::Unknown(class) => Some(Problem::blind(format!(
                 "page {} is of class `{class}`, which this build does not know: it stays open (a newer watcher or azctl wrote it)",
                 r.key
             ))),
@@ -899,7 +909,9 @@ pub fn mute_problems(rows: &Rows) -> Vec<Problem> {
     rows.iter()
         .filter_map(|r| {
             mute_of(&r).err().map(|why| {
-                Problem::new(format!(
+                // the safe side: the pages it would have held back notify, the watcher itself looks at
+                // everything (a mute of a newer azctl lasts until it ends: a note, no `/fail`)
+                Problem::note(format!(
                     "a mute cannot be read here: {why}: it mutes nothing, its pages notify"
                 ))
             })
@@ -966,7 +978,8 @@ pub fn silence_problems(rows: &Rows) -> Vec<Problem> {
     rows.iter()
         .filter_map(|r| {
             silence_of(&r).err().map(|why| {
-                Problem::new(format!(
+                // as the mutes: the safe side, a note and no `/fail`
+                Problem::note(format!(
                     "silence {} cannot be read here: {why}: it silences nothing, its pages notify",
                     r.i64("id")
                 ))
@@ -1284,7 +1297,7 @@ pub async fn run_once_probed<H: HttpPost>(
     // run's notices (REVIEW28 P2-4: `?` threw them away on a "database is locked")
     if let Err(e) = execute_or_note(db, &upkeep, "watcher upkeep", &mut out.problems).await {
         out.problems
-            .push(Problem::new(format!("watcher upkeep: {e}")));
+            .push(Problem::blind(format!("watcher upkeep: {e}")));
     }
     out.status = status_json(&facts.status_health(), now, down_secs);
     Ok(out)
