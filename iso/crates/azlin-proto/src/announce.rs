@@ -142,18 +142,18 @@ pub fn newest_verified(
     })
 }
 
-/// The newest verified announcement of `bucket` as a client gets it, or null. A database before
-/// the table has none.
+/// The newest verified announcement of `bucket` as a client gets it, or null: null means the table
+/// was read and holds no announcement a master signed. A database that lacks the table (or a
+/// column of it) is an error and no null: the answer is what excuses a rollback, so "no restore
+/// was announced" read from a database that is not whole sends a customer's restored drive to a
+/// refusal with no page (X-AR3-N6). The token server answers 503 (`db_err`) and its tick pages the
+/// schema that is behind (`Service::schema_problems`).
 pub async fn answer_for<H: HttpPost>(
     db: &Client<H>,
     bucket: &str,
     masters: &[MasterKey],
 ) -> Result<J, HranaError> {
-    let rows = match db.query(SELECT_SQL, args![bucket]).await {
-        Ok(r) => r,
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => return Ok(J::Null),
-        Err(e) => return Err(e),
-    };
+    let rows = db.query(SELECT_SQL, args![bucket]).await?;
     let all: Vec<(Announcement, Option<String>)> =
         rows.iter().map(|r| Announcement::of_row(&r)).collect();
     Ok(newest_verified(&all, masters)
