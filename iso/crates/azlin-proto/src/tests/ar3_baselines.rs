@@ -5,7 +5,7 @@
 
 use crate::pins::gate::Allow;
 
-/// CLASSIFIER: 35 hits in 24 places
+/// CLASSIFIER: 34 hits in 23 places
 pub const CLASSIFIER: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/archive.rs",
@@ -142,12 +142,6 @@ pub const CLASSIFIER: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azlin-token/src/providers/routes.rs",
         "a status number decided on",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azlin-token/src/tax.rs",
-        "a statement failure classified by its message",
         1,
         "RF13: classified by hand until Classified takes it",
     ),

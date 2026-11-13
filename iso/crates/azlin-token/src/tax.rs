@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use azlin_proto::args;
-use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Rows, Stmt, Value};
+use azlin_proto::hrana::{Client, HranaError, HttpPost, Row, Stmt, Value};
 use azlin_tax::booking::{self, Context, SaleInput};
 use azlin_tax::evidence::{Evidence, Rule};
 use azlin_tax::foreign::{self, Policy};
@@ -236,25 +236,16 @@ pub async fn ensure_tables<H: HttpPost>(db: &Client<H>) -> Result<usize, HranaEr
     db.apply_schema(TAX_SQL).await
 }
 
-/// `sql`, creating the tax tables first when the database has none yet.
-async fn query<H: HttpPost>(
-    db: &Client<H>,
-    sql: &str,
-    args: Vec<Value>,
-) -> Result<Rows, HranaError> {
-    match db.query(sql, args.clone()).await {
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            ensure_tables(db).await?;
-            db.query(sql, args).await
-        }
-        other => other,
-    }
-}
-
-/// A `tax_settings` value.
+/// A `tax_settings` value. A database without the table (or a column of it) is an error and no
+/// "no such setting": the tables are `azctl schema apply`'s, and a checkout or a booking that read
+/// "no setting" - no OSS date, no registration, no country policy - from a database that is not
+/// whole would book and sell on the defaults. The one raw arm of this crate (a query that made the
+/// tables when it found none: DDL in the payment's way, an error sorted by its text) is gone: the
+/// read fails, the route answers 503 (`db_err`) and the tick pages the schema that is behind
+/// (`Service::schema_problems`; X-AR3-N6).
 pub async fn setting<H: HttpPost>(db: &Client<H>, key: &str) -> Result<Option<String>, HranaError> {
     let sql = "select value from tax_settings where key = ?";
-    let rows = query(db, sql, args![key]).await?;
+    let rows = db.query(sql, args![key]).await?;
     Ok(rows.first().map(|r| r.str("value")))
 }
 
@@ -269,7 +260,9 @@ const TOTALS_SQL: &str = "select \
 async fn year_totals<H: HttpPost>(db: &Client<H>, year: i64) -> Result<YearTotals, HranaError> {
     let (previous_from, from) = year_bounds(year - 1);
     let to = year_bounds(year).1;
-    let rows = query(db, TOTALS_SQL, args![previous_from, from, from, to]).await?;
+    let rows = db
+        .query(TOTALS_SQL, args![previous_from, from, from, to])
+        .await?;
     let row = rows.first();
     Ok(YearTotals {
         previous: row.map_or(0, |r| r.i64("previous")),
@@ -280,7 +273,7 @@ async fn year_totals<H: HttpPost>(db: &Client<H>, year: i64) -> Result<YearTotal
 /// The jurisdictions outside the EU we are registered in, with their rates (`registered:<CC>`).
 pub async fn registrations<H: HttpPost>(db: &Client<H>) -> Result<Vec<(Country, u32)>, HranaError> {
     let sql = "select key, value from tax_settings where key like 'registered:%'";
-    let rows = query(db, sql, vec![]).await?;
+    let rows = db.query(sql, vec![]).await?;
     Ok(rows
         .iter()
         .filter_map(|r| {
@@ -436,7 +429,7 @@ pub async fn on_mock_payment<H: HttpPost>(
 async fn record_instrument<H: HttpPost>(db: &Client<H>, checkout_id: &str, c: Country, now: i64) {
     let day = Day::from_unix(now).0;
     let row = args![checkout_id, "instrument", c.as_str(), day];
-    if let Err(e) = query(db, INSERT_EVIDENCE, row).await {
+    if let Err(e) = db.query(INSERT_EVIDENCE, row).await {
         // never the checkout: a log line naming it beside the payment's time ties the payer to
         // the drive (D37, ARCH27 K11-3)
         log_err(&format!(
@@ -541,7 +534,7 @@ async fn run<H: HttpPost>(
     db.execute(&crate::schema_table("payment_fx"), vec![])
         .await?;
     let max_sql = "select coalesce(max(event_id), 0) as n from tax_journal";
-    let max = query(db, max_sql, vec![]).await?;
+    let max = db.query(max_sql, vec![]).await?;
     let mut after = max.first().map_or(0, |r| r.i64("n"));
     let waiting = db.query(WAITING_SQL, vec![]).await?;
     if let Some(first) = waiting.first().and_then(|r| r.opt_i64("n")) {
@@ -873,7 +866,7 @@ async fn sale_input<H: HttpPost>(
 ) -> Result<SaleInput, HranaError> {
     let checkout_id = ev.str("checkout_id");
     let sql = "select item, country from tax_evidence where checkout_id = ?";
-    let rows = query(db, sql, args![checkout_id.clone()]).await?;
+    let rows = db.query(sql, args![checkout_id.clone()]).await?;
     let mut evidence = Evidence::default();
     for r in rows.iter() {
         let country = Country::parse(&r.str("country"));
@@ -1101,7 +1094,7 @@ async fn last_sale<H: HttpPost>(
          order by seq desc limit 1",
         crate::payments::correction_sql("pe")
     );
-    let rows = query(db, &sql, args![checkout_id]).await?;
+    let rows = db.query(&sql, args![checkout_id]).await?;
     Ok(rows.first().and_then(entry_of))
 }
 
@@ -1128,7 +1121,7 @@ pub async fn receipt<H: HttpPost>(
             let settled = match event {
                 Some(id) => {
                     let sql = "select settled_day from payment_fx where event_id = ?";
-                    let rows = query(db, sql, args![id]).await?;
+                    let rows = db.query(sql, args![id]).await?;
                     rows.first().and_then(|r| r.opt_i64("settled_day"))
                 }
                 None => None,

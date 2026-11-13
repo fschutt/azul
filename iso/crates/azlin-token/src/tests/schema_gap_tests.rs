@@ -147,6 +147,40 @@ fn x_ar3_n6_a_refresh_on_a_database_without_its_announcements_is_unavailable_not
     assert!(body_of(&r).get("credentials").is_none(), "{}", body_of(&r));
 }
 
+/// The tax queries (tax.rs, the last raw arm of this crate) made the tax tables when they found none
+/// and went on: a checkout on a database that `schema apply` had not reached answered 201 and the
+/// request had made tables in its way (DDL in a payment, a gap healed in silence). Now the read
+/// fails - 503, no table made, no checkout stored - for each table the checkout reads (the settings:
+/// the OSS date, the registrations, the country policies; the journal: the thresholds' totals), and
+/// the control on a whole database stores it.
+#[test]
+fn x_ar3_n6_a_checkout_on_a_database_without_the_tax_tables_is_unavailable_and_makes_none() {
+    use crate::price_tests::{decided, T0};
+    let order = || {
+        let (_, public) = azlin_proto::claim::generate();
+        json!({
+            "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
+            "claim_key": azlin_proto::b64(&public),
+        })
+        .to_string()
+    };
+    let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
+    let r = ask(&svc, post("/v1/checkout", &order()), T0);
+    assert_eq!(r.status, 201, "setup: a whole database: {}", body_of(&r));
+    assert_eq!(db.count("from checkouts"), 1);
+    for table in ["tax_settings", "tax_journal"] {
+        let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
+        db.exec(&format!("drop table {table}"));
+        let r = ask(&svc, post("/v1/checkout", &order()), T0);
+        assert_eq!(r.status, 503, "{table}: {}", body_of(&r));
+        assert!(
+            db.try_exec(&format!("select 1 from {table}")).is_err(),
+            "{table}: the request made no table in its way"
+        );
+        assert_eq!(db.count("from checkouts"), 0, "{table}: no checkout stored");
+    }
+}
+
 /// The schema gap is a fact the tick states, not a guard turned off in silence: the database
 /// behind this build's schema is a problem of the tick (it pages as `token-server:errors`), one
 /// ahead of it is logged and not paged (the documented rollout migrates the database first,
