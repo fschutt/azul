@@ -1581,7 +1581,14 @@ pub(crate) async fn apply<H: HttpPost>(
             // a refund of an extra payment whose own event is not booked yet waits for it, so the books
             // judge the refund against what the payer paid in all (X-DELTA-NODE9-3)
             if *r == super::Reversal::Refund {
-                refund_waits_for_its_payment(svc, p, &c, &o, now).await?;
+                refund_waits_for_its_payment(
+                    svc,
+                    p,
+                    &c,
+                    &o,
+                    azlin_proto::units::UnixSecs::new(now),
+                )
+                .await?;
             }
             reverse(svc, &c, *r, amount, o.key.clone(), eur, now, note).await
         }
@@ -2104,7 +2111,7 @@ async fn refund_waits_for_its_payment<H: HttpPost>(
     p: &Provider,
     c: &Stored,
     o: &Outcome,
-    now: i64,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) -> Result<(), Response> {
     if c.status != "approved" || c.recurring {
         return Ok(());
@@ -2118,7 +2125,7 @@ async fn refund_waits_for_its_payment<H: HttpPost>(
         if booked.contains(payment) {
             continue;
         }
-        if second_payment(svc, p, c, payment, now).await? {
+        if second_payment(svc, p, c, payment, now.get()).await? {
             log_err(&format!(
                 "{}: a refund of one of two payments of a checkout waits until that payment's own event is booked",
                 p.keys.id
