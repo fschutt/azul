@@ -43,7 +43,10 @@ THE SELF-TEST plants, in a scratch crate in a temporary directory (never inside 
 tokio and azlin-proto), a function that calls each entry (it must fail with the lint named), the same function under
 `#[expect(clippy::disallowed_methods, reason = "X")]` (it must pass) and an `#[expect]` with nothing under it (it must fail
 with `unfulfilled_lint_expectations`), through the same CLIPPY_CONF_DIR and both the counting line and the `-D` line. An entry
-of a config that has no case here fails it, so a new entry cannot be added without its planted violation.
+of a config that has no case here fails it, so a new entry cannot be added without its planted violation. A last case
+(`selftest_test_allow`) plants the one allowance of the test targets (ARCH30-3: `#![cfg_attr(test, allow(clippy::disallowed_methods,
+..))]` at the root of a crate's unit tests): a production function and a unit test both stat a path, and only the production call may
+be reported, under the counting line and under the -D line (which fails on it); the same crate without the attribute reports both.
 
 WHAT IT CANNOT SEE. Code that is not compiled by this run: `cfg(target_os = "linux")` on a Mac (azinit's init/ and the Linux-only
 volume code), `cfg(feature = ..)` code of a feature the crate's row of CRATES does not enable, doctests. A scope under an
@@ -660,6 +663,57 @@ def selftest_config(label: str, conf_dir: Path, toolchain: Optional[str], out=No
     return problems
 
 
+TEST_ALLOW = '#![cfg_attr(test, allow(clippy::disallowed_methods, reason = "a test asserts on the files it made: a failed stat fails the assertion"))]'
+
+
+def test_allow_source(with_allow: bool) -> Scratch:
+    """The scratch crate of the test-target allowance: a production function and a unit test that both stat a path. With the
+    crate-level `cfg_attr(test, allow(..))` only the production call may be reported (it is compiled without cfg(test) by the lib
+    unit); without it the unit test's call is a site too."""
+    lines: List[str] = []
+    expected: Set[Tuple[int, str]] = set()
+    if with_allow:
+        lines.append(TEST_ALLOW)
+    lines.append("pub fn production(p: &std::path::Path) -> bool { p.exists() }")
+    expected.add((len(lines), "std::path::Path::exists"))
+    lines += ["#[cfg(test)]", "mod tests {", "    #[test]"]
+    lines.append('    fn a_test() { assert!(std::path::Path::new(".").is_dir()); }')
+    if not with_allow:
+        expected.add((len(lines), "std::path::Path::is_dir"))
+    lines.append("}")
+    return Scratch("\n".join(lines) + "\n", expected, set())
+
+
+def selftest_test_allow(conf_dir: Path, toolchain: Optional[str], out=None) -> List[str]:
+    """The allowance of the test targets must not hide production code: the crate with the attribute reports its production call
+    and not the unit test's (and fails the -D line on it); the crate without it reports both."""
+    out = out or sys.stdout
+    problems: List[str] = []
+    print(f"\n== self-test of the test-target allowance: CLIPPY_CONF_DIR={conf_dir} (toolchain {toolchain or 'default'})", file=out)
+    with tempfile.TemporaryDirectory(prefix="azlin-lints-testallow-") as tmp:
+        base = Path(tmp)
+        env = cargo_env(conf_dir, toolchain)
+        env["CARGO_TARGET_DIR"] = str(base / "target")
+        for name, with_allow in (("withallow", True), ("without", False)):
+            scratch = test_allow_source(with_allow)
+            crate = write_scratch(base, name, scratch)
+            counted, rc = run_clippy(clippy_cmd(name, ["--all-targets"], [], 1, COUNTING, ["--offline"]), crate, env, crate / "Cargo.toml")
+            if counted.broken or rc != 0:
+                problems.append(f"test allowance {name}: the counting run exited {rc}: {counted.broken[:3] or counted.plain[-6:]}")
+            got = seen_lines(counted)
+            for line, what in sorted(scratch.expected - got):
+                problems.append(f"test allowance {name}: line {line} must be reported as {what} and was not")
+            for line, what in sorted(got - scratch.expected):
+                problems.append(f"test allowance {name}: line {line} is reported as {what} and must not be")
+            if with_allow:
+                denied, rc_denied = run_clippy(clippy_cmd(name, ["--all-targets"], [], 1, DENYING, ["--offline"]), crate, env, crate / "Cargo.toml")
+                if rc_denied == 0 or {(s.line, e) for e, ss in denied.sites.items() for s in ss} != scratch.expected:
+                    problems.append(f"test allowance {name}: the -D line must fail on the production call alone (exited {rc_denied})")
+    if not problems:
+        print("  [ok] a production call is reported and fails the -D line under the crate-level test allowance; the unit test's call is not; without the attribute both are", file=out)
+    return problems
+
+
 def controls(toolchain: Optional[str], out=None) -> List[str]:
     """The self-test's own negative controls: it must FAIL on a case that plants nothing and on an entry that names nothing,
     else a green self-test would prove nothing."""
@@ -712,6 +766,10 @@ def self_test(azul: Path, out=None) -> int:
             failed += selftest_config(label, conf, tc, out)
         except Broken as e:
             failed.append(str(e))
+    try:
+        failed += selftest_test_allow(ISO / "lints", toolchain_of(ISO), out)
+    except Broken as e:
+        failed.append(str(e))
     print("\n== self-test controls: the self-test must fail on wrong input", file=out)
     failed += controls(toolchain_of(ISO), out)
     print("", file=out)

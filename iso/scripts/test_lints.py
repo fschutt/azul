@@ -247,6 +247,22 @@ class Scratch(unittest.TestCase):
             self.assertIn("{n}", case.code, path)
 
 
+class TestAllow(unittest.TestCase):
+    """The scratch crates of the test-target allowance (ARCH30-3): the lines they expect are the violations."""
+
+    def test_the_crate_with_the_allowance_expects_the_production_call_alone_and_the_one_without_expects_both(self):
+        with_allow = lt.test_allow_source(True)
+        self.assertEqual(with_allow.expected, {(2, "std::path::Path::exists")})
+        self.assertTrue(with_allow.source.splitlines()[0].startswith("#![cfg_attr(test, allow(clippy::disallowed_methods"))
+        without = lt.test_allow_source(False)
+        self.assertEqual(without.expected, {(1, "std::path::Path::exists"), (5, "std::path::Path::is_dir")})
+        for sc in (with_allow, without):
+            lines = sc.source.splitlines()
+            for line, entry in sc.expected:
+                call = "exists()" if entry.endswith("exists") else "is_dir()"
+                self.assertIn(call, lines[line - 1], (line, entry))
+
+
 class Configs(unittest.TestCase):
     def conf(self, text):
         d = tempfile.TemporaryDirectory()

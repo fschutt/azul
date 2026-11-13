@@ -22,6 +22,15 @@
     clippy::too_many_arguments,
     clippy::large_enum_variant
 )]
+// ARCH30-3: the one place the test targets are excused (scripts/lints.py counts every other call): a test asks the file system it just
+// built, and a failed stat fails its assertion. Production code is not under it: the lib built without `cfg(test)` still reports.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        reason = "a test asserts on the files it made: a failed stat fails the assertion"
+    )
+)]
 
 pub mod acme;
 pub mod admin_doc;
