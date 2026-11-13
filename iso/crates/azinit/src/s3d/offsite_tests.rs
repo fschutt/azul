@@ -800,15 +800,36 @@ fn b4_5_the_grace_and_its_ceiling_are_the_days_the_design_doc_names() {
             && doc.contains(&format!("at most {ceiling} days")),
         "the doc names the grace and its ceiling of {ceiling} days"
     );
+    // the restore paragraph itself names it (the doc names the days on three lines: a test of
+    // "anywhere" could not fail), and the check fails on a paragraph that does not
     assert!(
-        doc.contains(&format!("({grace} days)")) || doc.contains(&format!("{grace} days")),
+        restore_paragraph_names_the_grace(&doc, grace),
         "the restore paragraph names the grace"
+    );
+    assert!(
+        !restore_paragraph_names_the_grace(
+            "A restore ends with a report that is whole only when it lacks nothing.\n\nThe grace is 14 days elsewhere (14 days).",
+            14
+        ),
+        "a paragraph that does not name it fails the check"
+    );
+    assert!(
+        !restore_paragraph_names_the_grace("no restore paragraph at all (14 days)", 14),
+        "a doc without the paragraph fails it"
     );
     // the burst notice and the page's todo say the same days
     let text = purge_burst_notice(PURGE_BURST + 1, PURGE_BURST, PURGE_GRACE, None)
         .expect("a burst")
         .text;
     assert!(text.contains(&format!("{grace} days")), "{text}");
+}
+
+/// Whether the doc's restore paragraph (the one that begins "A restore ends with a report") names the
+/// purge grace in days, as "purge grace (N days)".
+fn restore_paragraph_names_the_grace(doc: &str, grace: u64) -> bool {
+    doc.split("\n\n")
+        .find(|p| p.starts_with("A restore ends with a report"))
+        .is_some_and(|p| p.contains(&format!("purge grace ({grace} days)")))
 }
 
 /// Rule 15 for the two fields REVIEW28 X-DELTA-NODE-DATA-4 added to the cursor the copy and this
@@ -2450,6 +2471,178 @@ fn x_delta_node5_12_the_failing_spell_is_an_additive_field_of_the_cursor() {
     assert!(wire.get("snapshot_ask_failing").is_none(), "{wire}");
     let old: CopyState = serde_json::from_value(wire).unwrap();
     assert_eq!(old.snapshot_ask_failing, None);
+}
+
+// ---- X-DELTA-NODE5-13 (b): the loop's notices, entered through the function the loop calls ---------
+
+/// The hourly gate of the notices: said at once the first time, not again within the hour, again at
+/// the hour; and a stamp of the last telling that is ahead of the clock (it stepped back) is due, not
+/// fresh.
+#[test]
+fn x_delta_node5_13_a_notice_is_due_once_an_hour_and_a_future_stamp_is_due() {
+    let t = 20 * 365 * 86_400i64;
+    let due = |last: Option<i64>| notice_due(UnixSecs::new(t), last.map(UnixSecs::new));
+    assert!(due(None), "never said");
+    assert!(!due(Some(t)), "just said");
+    assert!(!due(Some(t - 3_599)));
+    assert!(due(Some(t - 3_600)));
+    assert!(due(Some(t - 86_400)));
+    assert!(
+        due(Some(t + 1)),
+        "said a second from now: the clock stepped back"
+    );
+    assert!(due(Some(t + 86_400 * 365)));
+}
+
+/// X-DELTA-NODE5-13 (b): `copier_loop`'s notices were entered by no test - deleting both `say_notice`
+/// calls left every test green and B4-3 open again. Through `say_round_notices`, the function the loop
+/// calls every round: a copy with purges waiting past the knob, a version set aside for seven hours and
+/// a snapshot a hundred hours old while entries were applied says all three at the first round
+/// (the lag is under its limit: not said), says nothing more within the hour, says all three again at
+/// the hour, says nothing without a cursor (`keep` false), and says the snapshot's not while the clock
+/// cannot be trusted. Mutants by hand, each seen red: deleting the `say_notice` of the burst, of the
+/// set-aside versions or of the snapshot (the first assertion, naming the kind), the gate always true
+/// (the "nothing more within the hour" assertion), `keep` ignored (the last).
+#[tokio::test]
+async fn x_delta_node5_13_the_loops_notices_are_said_once_an_hour_by_a_copier_with_a_cursor() {
+    let src = Mem::new();
+    for body in [&b"first"[..], b"second", b"third"] {
+        src.put("a", body, 100);
+    }
+    src.apply(RaftRequest::Retention {
+        at: 10_000,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![("b".into(), 9_000)],
+    });
+    assert!(
+        Source::purges_waiting(&src, 0).await.unwrap() >= 2,
+        "setup: purges wait"
+    );
+    let t0 = 20 * 365 * 86_400i64;
+    let state = CopyState {
+        cursor: VersionCursor {
+            version: 3,
+            ..VersionCursor::default()
+        },
+        snapshot_index: Some(1),
+        snapshot_at: Some(UnixSecs::new(t0 - 100 * 3_600)),
+        unreadable: vec![SetAside {
+            bucket: "b".into(),
+            key: "k".into(),
+            version: 7,
+            size: ByteSize::new(4_096),
+            created_at: 1,
+            error: "chunk x: 3 of 6 shards readable".into(),
+            since: t0 - 7 * 3_600,
+            tries: 3,
+            next_at: 0,
+            refused: false,
+        }],
+        ..CopyState::default()
+    };
+    let knobs = NoticeKnobs {
+        lag_alert: Secs::new(3_600),
+        purge_burst: 1,
+        set_aside: Secs::hours(6),
+    };
+    let kinds = || -> Vec<String> {
+        let mut k: Vec<String> = crate::util::logging::tapped()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        k.sort();
+        k
+    };
+    let all = [
+        "offsite_purge_burst",
+        "offsite_snapshot_stale",
+        "offsite_unreadable",
+    ];
+    let mut said = Said::default();
+    crate::util::logging::tap();
+    say_round_notices(&src, &knobs, &state, true, UnixSecs::new(t0), &mut said).await;
+    assert_eq!(kinds(), all, "the first round says all three");
+    // a quarter of an hour on, and again at 59 minutes: nothing more
+    for minutes in [15, 59] {
+        crate::util::logging::tap();
+        say_round_notices(
+            &src,
+            &knobs,
+            &state,
+            true,
+            UnixSecs::new(t0 + minutes * 60),
+            &mut said,
+        )
+        .await;
+        assert_eq!(
+            kinds(),
+            Vec::<String>::new(),
+            "{minutes} minutes on: nothing more"
+        );
+    }
+    // at the hour: all three again
+    crate::util::logging::tap();
+    say_round_notices(
+        &src,
+        &knobs,
+        &state,
+        true,
+        UnixSecs::new(t0 + 3_600),
+        &mut said,
+    )
+    .await;
+    assert_eq!(kinds(), all, "an hour on: again");
+    // a copier whose state holds no real cursor says none of them (its lag alert is not tied to it)
+    crate::util::logging::tap();
+    say_round_notices(
+        &src,
+        &knobs,
+        &state,
+        false,
+        UnixSecs::new(t0 + 7_200),
+        &mut said,
+    )
+    .await;
+    assert_eq!(kinds(), Vec::<String>::new(), "no cursor, no notice");
+    // while this clock cannot be trusted the snapshot's notice is held, the others go on
+    *src.clock_untrusted.lock().unwrap() = true;
+    crate::util::logging::tap();
+    say_round_notices(
+        &src,
+        &knobs,
+        &state,
+        true,
+        UnixSecs::new(t0 + 7_300),
+        &mut said,
+    )
+    .await;
+    assert_eq!(
+        kinds(),
+        ["offsite_purge_burst", "offsite_unreadable"],
+        "a clock that cannot be trusted holds the snapshot's notice"
+    );
+    // the lag alert is independent of the cursor and hourly like the others
+    let late = CopyState {
+        lag: Secs::new(7_200),
+        last_error: Some("502 from the box".into()),
+        ..CopyState::default()
+    };
+    let mut lag_said = Said::default();
+    crate::util::logging::tap();
+    say_round_notices(&src, &knobs, &late, false, UnixSecs::new(t0), &mut lag_said).await;
+    assert_eq!(kinds(), ["offsite_lag"]);
+    crate::util::logging::tap();
+    say_round_notices(
+        &src,
+        &knobs,
+        &late,
+        false,
+        UnixSecs::new(t0 + 600),
+        &mut lag_said,
+    )
+    .await;
+    assert_eq!(kinds(), Vec::<String>::new());
 }
 
 /// REVIEW28 X-DELTA-NODE-DATA-4: the copier asked the node for nothing, so the copy's only snapshot

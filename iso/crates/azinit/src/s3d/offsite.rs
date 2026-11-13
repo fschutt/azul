@@ -2758,6 +2758,123 @@ fn say_notice(notice: &Notice) {
     log::log!(target: target.as_str(), log::Level::Error, "{}", notice.text);
 }
 
+/// How often one of the copier's notices is said again while it holds: once an hour.
+pub const NOTICE_EVERY: Secs = Secs::hours(1);
+
+/// Whether a notice last said at `last` (this server's clock; none: never) is due again at `t`: once
+/// an hour, and at once when `last` is ahead of `t` (a clock that stepped back: a stamp from the future
+/// is stale, never fresh - the notice is said too often rather than not at all).
+pub fn notice_due(t: UnixSecs, last: Option<UnixSecs>) -> bool {
+    last.is_none_or(|last| t.since(last).is_none_or(|age| age >= NOTICE_EVERY))
+}
+
+/// When the copier last said each of its hourly notices (this server's clock; none: never).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Said {
+    pub lag: Option<UnixSecs>,
+    pub burst: Option<UnixSecs>,
+    pub aside: Option<UnixSecs>,
+    pub snapshot: Option<UnixSecs>,
+}
+
+/// What the round's notices read from node_config (read once a round by the loop: the knobs are the
+/// node's, the decisions are [`say_round_notices`]'s).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticeKnobs {
+    /// The lag above which `offsite_lag` is said ([`LAG_ALERT_KEY`]).
+    pub lag_alert: Secs,
+    /// The waiting purges above which `offsite_purge_burst` is said; 0 turns it off.
+    pub purge_burst: u64,
+    /// How long a version waits set aside before `offsite_unreadable` is said; 0 turns it off.
+    pub set_aside: Secs,
+}
+
+impl NoticeKnobs {
+    /// The knobs as the node's control state holds them now.
+    fn read(node: &Node) -> NoticeKnobs {
+        let st = node.control.get();
+        let knob = |key: &str| st.config(key).and_then(|v| v.trim().parse::<u64>().ok());
+        NoticeKnobs {
+            lag_alert: knob(LAG_ALERT_KEY)
+                .filter(|s| *s > 0)
+                .map_or(LAG_ALERT, Secs::new),
+            purge_burst: knob(PURGE_BURST_KEY).unwrap_or(PURGE_BURST),
+            set_aside: knob(SET_ASIDE_ALERT_KEY).map_or(SET_ASIDE_ALERT, Secs::new),
+        }
+    }
+}
+
+/// What the copier says after a round, at most once an hour each ([`notice_due`]): the lag above its
+/// limit (`offsite_lag`), many purges waiting to leave the copy, versions set aside for hours, and a
+/// snapshot too old for a restore to call whole; the last three only while `keep` (the state holds a
+/// real cursor), the snapshot's only while this clock can be trusted. The loop calls it once a round
+/// and so does the test: deleting a `say_notice` of it is red (X-DELTA-NODE5-13 b: the loop's calls
+/// were entered by no test, and B4-3 would have been open again with every test green).
+pub async fn say_round_notices<S: Source + ?Sized>(
+    src: &S,
+    knobs: &NoticeKnobs,
+    state: &CopyState,
+    keep: bool,
+    t: UnixSecs,
+    said: &mut Said,
+) {
+    if state.lag > knobs.lag_alert && notice_due(t, said.lag) {
+        crate::event!(
+            log::Level::Error,
+            "offsite_lag",
+            "the off-site copy is {} s behind (more than {} s){}",
+            state.lag.get(),
+            knobs.lag_alert.get(),
+            state
+                .last_error
+                .as_deref()
+                .map(|e| format!("; the last round failed: {e}"))
+                .unwrap_or_default()
+        );
+        said.lag = Some(t);
+    }
+    // many purges waiting to leave the copy: an event, at most once an hour (not a key in it)
+    if keep && notice_due(t, said.burst) && knobs.purge_burst > 0 {
+        // a count that does not read is no 0: said, and asked again next round
+        if let Some(waiting) = waiting_purges(src, state.purge_seq).await {
+            let grace = src.purge_policy().await.0;
+            // the oldest purge waiting is the notice's example; a read that failed leaves
+            // the example out (the count is known)
+            let oldest = match src.purges_after(state.purge_seq, 1).await {
+                Ok(rows) => rows
+                    .first()
+                    .and_then(|p| Secs::from_i64(t.get().saturating_sub(p.at))),
+                Err(e) => {
+                    log::warn!(target: "azlin::offsite", "the oldest purge waiting does not read: {e}");
+                    None
+                }
+            };
+            if let Some(n) = purge_burst_notice(waiting, knobs.purge_burst, grace, oldest) {
+                say_notice(&n);
+                said.burst = Some(t);
+            }
+        }
+    }
+    // versions set aside for hours are not in the copy: an event, at most once an hour
+    // (REVIEW28 B4-3; not a key in it)
+    if keep && notice_due(t, said.aside) && knobs.set_aside.get() > 0 {
+        if let Some(n) = unreadable_notice(state, t, knobs.set_aside) {
+            say_notice(&n);
+            said.aside = Some(t);
+        }
+    }
+    // the copy's newest snapshot is too old for a restore to call whole while the node applies
+    // entries: an event, at most once an hour (X-DELTA-NODE5-12); held while this clock cannot be
+    // trusted, as the ask for a fresh one is
+    if keep && notice_due(t, said.snapshot) && !src.clock_untrusted().await {
+        let applied = src.applied_index().await;
+        if let Some(n) = snapshot_stale_notice(state, applied, t) {
+            say_notice(&n);
+            said.snapshot = Some(t);
+        }
+    }
+}
+
 /// The leader copies; the others wait. A failed round is an `offsite_error` event (each error
 /// once until the copier recovers) and is tried again after a pause; a lag above node_config's
 /// [`LAG_ALERT_KEY`] (an hour by default) is an `offsite_lag` event, at most once an hour. The
@@ -2778,10 +2895,7 @@ pub async fn copier_loop(node: Arc<Node>) {
     // succeeded counts from here
     let mut started: Option<i64> = None;
     let mut said = String::new();
-    let mut lag_said = 0i64;
-    let mut burst_said = 0i64;
-    let mut aside_said = 0i64;
-    let mut snapshot_said = 0i64;
+    let mut told = Said::default();
     let mut pause = IDLE;
     loop {
         tokio::time::sleep(pause).await;
@@ -2877,85 +2991,8 @@ pub async fn copier_loop(node: Arc<Node>) {
                 pause = AFTER_ERROR;
             }
         }
-        let alert = node
-            .control
-            .get()
-            .config(LAG_ALERT_KEY)
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|s| *s > 0)
-            .map_or(LAG_ALERT, Secs::new);
-        if state.lag > alert && t.saturating_sub(lag_said) >= 3600 {
-            crate::event!(
-                log::Level::Error,
-                "offsite_lag",
-                "the off-site copy is {} s behind (more than {} s){}",
-                state.lag.get(),
-                alert.get(),
-                state
-                    .last_error
-                    .as_deref()
-                    .map(|e| format!("; the last round failed: {e}"))
-                    .unwrap_or_default()
-            );
-            lag_said = t;
-        }
-        // many purges waiting to leave the copy: an event, at most once an hour (not a key in it)
-        if keep && t.saturating_sub(burst_said) >= 3600 {
-            let limit = node
-                .control
-                .get()
-                .config(PURGE_BURST_KEY)
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(PURGE_BURST);
-            if limit > 0 {
-                // a count that does not read is no 0: said, and asked again next round
-                if let Some(waiting) = waiting_purges(&*node, state.purge_seq).await {
-                    let grace = Source::purge_policy(&*node).await.0;
-                    // the oldest purge waiting is the notice's example; a read that failed leaves
-                    // the example out (the count is known)
-                    let oldest = match Source::purges_after(&*node, state.purge_seq, 1).await {
-                        Ok(rows) => rows
-                            .first()
-                            .and_then(|p| Secs::from_i64(t.saturating_sub(p.at))),
-                        Err(e) => {
-                            log::warn!(target: "azlin::offsite", "the oldest purge waiting does not read: {e}");
-                            None
-                        }
-                    };
-                    if let Some(n) = purge_burst_notice(waiting, limit, grace, oldest) {
-                        say_notice(&n);
-                        burst_said = t;
-                    }
-                }
-            }
-        }
-        // versions set aside for hours are not in the copy: an event, at most once an hour
-        // (REVIEW28 B4-3; not a key in it)
-        if keep && t.saturating_sub(aside_said) >= 3600 {
-            let after = node
-                .control
-                .get()
-                .config(SET_ASIDE_ALERT_KEY)
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map_or(SET_ASIDE_ALERT, Secs::new);
-            if after.get() > 0 {
-                if let Some(n) = unreadable_notice(&state, UnixSecs::new(t), after) {
-                    say_notice(&n);
-                    aside_said = t;
-                }
-            }
-        }
-        // the copy's newest snapshot is too old for a restore to call whole while the node applies
-        // entries: an event, at most once an hour (X-DELTA-NODE5-12); held while this clock cannot
-        // be trusted, as the ask for a fresh one is
-        if keep && t.saturating_sub(snapshot_said) >= 3600 && !Source::clock_untrusted(&*node).await
-        {
-            let applied = Source::applied_index(&*node).await;
-            if let Some(n) = snapshot_stale_notice(&state, applied, UnixSecs::new(t)) {
-                say_notice(&n);
-                snapshot_said = t;
-            }
-        }
+        let knobs = NoticeKnobs::read(&node);
+        say_round_notices(&*node, &knobs, &state, keep, UnixSecs::new(t), &mut told).await;
         if keep {
             save_local(&node, &state);
         }
