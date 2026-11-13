@@ -62,6 +62,15 @@ const RECENT_OBJECTS: &str = "select object_id from provider_objects where provi
 /// at its version). The row's readers ask for a real provider's id or for the objects of a checkout,
 /// so it is none's; its `checkout_id` is the last checkout the batch before read, and its `day` the day
 /// it was written.
+///
+/// X-MONEY5B-2, FOR THE NEXT SCHEMA BATCH (control.sql has no VERSION+2 until it): the cursor gets its own one-row
+/// table, `create table if not exists reconcile_cursor (id integer primary key check (id = 1), after_created_at integer
+/// not null, after_id text not null, written_day integer not null)`; [`cursor_read`] reads `after_created_at, after_id`
+/// from it (no join with `checkouts`), [`cursor_keep`] writes it with `insert or replace` and clears it with `delete`;
+/// the batch's migration deletes the old row (`delete from provider_objects where provider = 'reconcile'`); the table
+/// gets its `authority.rs` row (the token server's role only, no node grant: `Use::Money`) and its `stamps.rs` row
+/// (`written_day`: the Worker's clock, a day); `OBJECTS_OF` and the other readers of `provider_objects` then meet
+/// none of this module's own rows. Until then the row below stays a documented misuse of `provider_objects`.
 const CURSOR_PROVIDER: &str = "reconcile";
 const CURSOR_OBJECT: &str = "cursor";
 /// How many of a checkout's objects the two reads above take.
