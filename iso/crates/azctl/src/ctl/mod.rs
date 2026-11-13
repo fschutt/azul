@@ -9387,15 +9387,7 @@ async fn run(
                     }
                     Err(e) => return Err(e),
                 };
-                let doc = json!({
-                    "open": o.open.iter().map(|a| a.key()).collect::<Vec<_>>(),
-                    "opened": o.opened.iter().map(|a| json!({"key": a.key(), "message": a.text()})).collect::<Vec<_>>(),
-                    "resolved": o.resolved,
-                    "notices": o.notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>(),
-                    "held": o.held,
-                    "problems": o.problems.iter().map(|p| p.text.clone()).collect::<Vec<_>>(),
-                    "status": o.status,
-                });
+                let doc = ops::watch_doc(&o);
                 let text = format!(
                     "{}: {} open page(s), {} opened, {} resolved, {} notice(s) due, {} held; status {}\n",
                     azlin_proto::time::rfc3339(azinit::util::now()),

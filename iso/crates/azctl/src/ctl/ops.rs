@@ -1411,6 +1411,23 @@ impl Ops {
     }
 }
 
+/// The document of one `azctl watch --json` run: the pages, the notices due, and the run's problems with their kind and
+/// `healthy`: no problem is blind, the dead-man switch would hear "fine" for them (a notice no channel took fails the ping
+/// too: `notices` and the status line show it). A script or the GUI can tell which line made the watcher ping `/fail`
+/// (X-DELTA-NODE8-8).
+pub fn watch_doc(o: &watcher::Outcome) -> Value {
+    json!({
+        "open": o.open.iter().map(|a| a.key()).collect::<Vec<_>>(),
+        "opened": o.opened.iter().map(|a| json!({"key": a.key(), "message": a.text()})).collect::<Vec<_>>(),
+        "resolved": o.resolved,
+        "notices": o.notices.iter().map(|n| n.text.clone()).collect::<Vec<_>>(),
+        "held": o.held,
+        "problems": o.problems.iter().map(|p| json!({"kind": p.kind.to_string(), "text": p.text})).collect::<Vec<_>>(),
+        "healthy": !o.problems.iter().any(azlin_proto::alerts::Problem::is_blind),
+        "status": o.status,
+    })
+}
+
 /// Fill as a share of the sellable capacity: raw usage over `total * k / (k + m) * FILL_TARGET`.
 pub fn fill_ratio(used: i64, total: i64, k: u32, m: u32) -> f64 {
     if total <= 0 {

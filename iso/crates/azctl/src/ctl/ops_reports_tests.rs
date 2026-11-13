@@ -2,6 +2,44 @@
 
 use super::*;
 
+/// X-DELTA-NODE8-8: `azctl watch --json` carries each problem's kind and whether the dead-man would hear "fine" (no
+/// blind problem): a script or the GUI reading a run with one blind line and two notes can tell which line made the
+/// watcher ping `/fail`.
+#[test]
+fn x_delta_node8_8_the_watch_document_carries_each_problems_kind_and_whether_the_run_is_healthy() {
+    use azlin_proto::alerts::Problem;
+    let blind = watcher::Outcome {
+        problems: vec![
+            Problem::of("payment_events", "payment_events: no such table"),
+            Problem::note("node 2: it reports no list of failed disks"),
+            Problem::note("node 3: its conditions do not read"),
+        ],
+        ..Default::default()
+    };
+    let doc = watch_doc(&blind);
+    assert_eq!(
+        doc["problems"],
+        json!([
+            {"kind": "blind", "text": "payment_events: no such table"},
+            {"kind": "note", "text": "node 2: it reports no list of failed disks"},
+            {"kind": "note", "text": "node 3: its conditions do not read"},
+        ])
+    );
+    assert_eq!(
+        doc["healthy"], false,
+        "a blind line: the watcher pings /fail"
+    );
+    let notes = watcher::Outcome {
+        problems: vec![Problem::note("node 2: it reports no list of failed disks")],
+        ..Default::default()
+    };
+    assert_eq!(watch_doc(&notes)["healthy"], true, "a note is no /fail");
+    assert_eq!(
+        watch_doc(&watcher::Outcome::default())["problems"],
+        json!([])
+    );
+}
+
 /// A trial control database with one open report on the public link `lnk1`.
 fn with_report<F, Fut>(f: F)
 where
