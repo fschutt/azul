@@ -749,20 +749,10 @@ async fn rows_or_none(ctl: &Ctl, sql: &str, args: Vec<HValue>) -> anyhow::Result
     }
 }
 
-/// A Turso error, with the way out when the alert tables or columns are missing.
+/// A Turso error, with the way out when the alert tables or columns are missing
+/// ([`super::schema::hint`], the one place a schema gap becomes a sentence).
 fn schema_hint(e: HranaError) -> anyhow::Error {
-    if !e.is_schema_gap() {
-        return e.into();
-    }
-    // the engine's own words for what is missing, without the statement it ran
-    let why = match e.through_partial() {
-        HranaError::Stmt(msg, _) => msg.clone(),
-        other => other.to_string(),
-    };
-    out::err(
-        out::NOT_CONFIGURED,
-        format!("{why}: the alert tables are missing (`azctl schema apply`)"),
-    )
+    super::schema::hint(e, "the alert tables are missing")
 }
 
 /// `azctl alerts list [--days N]`.

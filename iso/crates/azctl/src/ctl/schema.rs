@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use azlin_proto::backup::Export;
-use azlin_proto::hrana::{split_sql, table_of, HranaError, Stmt, Value};
+use azlin_proto::hrana::{split_sql, table_of, HranaError, Stmt, StmtKind, Value};
 
 use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
 
@@ -259,6 +259,29 @@ impl std::fmt::Display for NotSetUp {
 
 impl std::error::Error for NotSetUp {}
 
+/// A Turso error as the refusal an operator acts on when it says the database lacks a table or a
+/// column - its schema is behind this build (a table dropped, an older backup restored, a replica
+/// that has not caught up): `azctl schema apply` brings it to the schema of this build. Any other
+/// error stays what it is. This is the one place a command turns a schema gap into a sentence
+/// (X-AR3-N6): a read that took the gap for "no rows" - an empty journal, no keys, no pool, nothing
+/// signed - went on to decide over a database that is not whole. The engine's own words come first
+/// (they name the table or the column), then `what` says what could not be read; the refusal is
+/// `not_configured`, as AzCtl shows a database that lacks tables.
+pub fn hint(e: HranaError, what: &str) -> anyhow::Error {
+    if !e.is_schema_gap() {
+        return e.into();
+    }
+    // the engine's own words for what is missing, without the statement it ran
+    let why = match e.through_partial() {
+        HranaError::Stmt(msg, _) => msg.clone(),
+        other => other.to_string(),
+    };
+    super::out::err(
+        super::out::NOT_CONFIGURED,
+        format!("{why}: {what} (`azctl schema apply`)"),
+    )
+}
+
 /// The last rebuild or migration of this process, for AzCtl's banner ([`take_notice`]).
 static NOTICE: Mutex<Option<Gated>> = Mutex::new(None);
 
@@ -299,7 +322,10 @@ pub async fn found(ctl: &Ctl) -> anyhow::Result<Found> {
             }));
         }
         Ok(_) => {}
-        Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => {}
+        // (class B, X-AR3-N6) absent here is a database without `schema_meta`: one made before versions
+        // or none at all - the look at `sqlite_master` below says which; it is the gate's own question,
+        // asked before a schema exists, never a decision over missing data
+        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {}
         Err(e) => return Err(e.into()),
     }
     let tables = ctl
@@ -489,3 +515,9 @@ pub async fn rebuild(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
 #[cfg(test)]
 #[path = "schema_tests.rs"]
 pub(crate) mod tests;
+
+/// A database behind the code, as the commands meet it: each refuses with the way out and none
+/// reads a missing table as "no rows" (X-AR3-N6).
+#[cfg(test)]
+#[path = "schema_gap_tests.rs"]
+mod gap_tests;

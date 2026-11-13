@@ -58,19 +58,20 @@ fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
     }
 }
 
-/// Rows of `sql`, none from a database that lacks the table (before `schema apply`).
-async fn rows_or_empty(
+/// Rows of `sql`. A database that lacks the table (or a column of it) refuses and names the way
+/// out (`azctl schema apply`): it is no "nothing signed", no "nothing sold", no "no rates" (X-AR3-N6,
+/// class A: every read here feeds a price - the book, the quota sold, the competitors, the stored
+/// rates, the keys served - and a price decided over a database that is not whole is a wrong
+/// price). Every table read here is control.sql's.
+async fn price_rows(
     ctl: &Ctl,
     sql: &str,
     args: Vec<azlin_proto::hrana::Value>,
 ) -> anyhow::Result<azlin_proto::hrana::Rows> {
-    match ctl.client.query(sql, args).await {
-        Ok(r) => Ok(r),
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            Ok(azlin_proto::hrana::Rows::default())
-        }
-        Err(e) => Err(e.into()),
-    }
+    ctl.client
+        .query(sql, args)
+        .await
+        .map_err(|e| super::schema::hint(e, "the price tables are missing"))
 }
 
 /// The signed ladders and price changes as the token server sees them, verified with the
@@ -79,13 +80,13 @@ pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>
     let keys = map::key_rows(ctl).await?;
     let trust = map::own_trust(env, &keys);
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
-    let ladders = rows_or_empty(
+    let ladders = price_rows(
         ctl,
         "select version, body, hash, key_gen, sig, created_at from price_ladders order by version desc limit ?",
         args![max],
     )
     .await?;
-    let changes = rows_or_empty(
+    let changes = price_rows(
         ctl,
         "select id, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?",
         args![max],
@@ -153,7 +154,7 @@ pub async fn competitor_tables(
 ) -> anyhow::Result<(Vec<Competitors>, Vec<RowRefusal>)> {
     let keys = map::key_rows(ctl).await?;
     let trust = map::own_trust(env, &keys);
-    let rows = rows_or_empty(
+    let rows = price_rows(
         ctl,
         "select version, body, hash, key_gen, sig, created_at from competitor_tables order by version desc limit 32",
         vec![],
@@ -175,8 +176,8 @@ pub async fn competitor_tables(
 
 /// The quota sold now, as the token server counts it.
 async fn sold(ctl: &Ctl) -> anyhow::Result<Sold> {
-    let drives = rows_or_empty(ctl, azlin_token::tiers::SOLD_SQL, vec![]).await?;
-    let pool = rows_or_empty(ctl, azlin_token::tiers::SLOTS_SQL, vec![]).await?;
+    let drives = price_rows(ctl, azlin_token::tiers::SOLD_SQL, vec![]).await?;
+    let pool = price_rows(ctl, azlin_token::tiers::SLOTS_SQL, vec![]).await?;
     Ok(azlin_token::tiers::sold_from(&drives, &pool).0)
 }
 
@@ -190,7 +191,7 @@ async fn capacity(ctl: &Ctl, env: &str) -> Option<Capacity> {
 
 /// The tiers whose issuer key for `year` the token server has served (`issuer_keys`).
 async fn served_keys(ctl: &Ctl, year: i64) -> BTreeSet<String> {
-    rows_or_empty(
+    price_rows(
         ctl,
         "select tier from issuer_keys where year = ?",
         args![year],
@@ -250,7 +251,7 @@ pub struct DraftLine {
 }
 
 pub async fn drafts(ctl: &Ctl) -> anyhow::Result<Vec<DraftLine>> {
-    let rows = rows_or_empty(
+    let rows = price_rows(
         ctl,
         "select name, body, updated_at from price_drafts order by name",
         vec![],
@@ -274,7 +275,7 @@ pub async fn drafts(ctl: &Ctl) -> anyhow::Result<Vec<DraftLine>> {
 }
 
 pub async fn draft(ctl: &Ctl, name: &str) -> anyhow::Result<Draft> {
-    let rows = rows_or_empty(
+    let rows = price_rows(
         ctl,
         "select body from price_drafts where name = ?",
         args![name],
@@ -1074,7 +1075,7 @@ pub fn converter_with(stored: &[StoredRate]) -> anyhow::Result<CurrencyConverter
 }
 
 async fn stored_rates(ctl: &Ctl) -> anyhow::Result<Vec<StoredRate>> {
-    let rows = rows_or_empty(
+    let rows = price_rows(
         ctl,
         "select currency, per_eur_micro, date, source from price_rates order by currency",
         vec![],
@@ -2004,7 +2005,7 @@ pub async fn show(ctl: &Ctl, env: &str) -> anyhow::Result<ShowDoc> {
             }
         })
         .collect();
-    let status = rows_or_empty(
+    let status = price_rows(
         ctl,
         "select at, body from capacity_status where id = 1",
         vec![],

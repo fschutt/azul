@@ -872,16 +872,13 @@ pub fn review_row(
 /// `azctl archive list`: the review list.
 pub async fn review(ctl: &Ctl) -> anyhow::Result<ReviewDoc> {
     let t = now();
-    let rows = match ctl.client.query(REVIEW_SQL, args![t]).await {
-        Ok(rows) => rows,
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            return Err(out::err(
-                out::NOT_CONFIGURED,
-                "the control database has no drive_archives table yet: `azctl schema apply`",
-            ))
-        }
-        Err(e) => return Err(e.into()),
-    };
+    // a database that lacks `drive_archives` (or a column of it) refuses and names the way out; the
+    // list is never "no drive is locked" from a database that is not whole (X-AR3-N6, class A)
+    let rows = ctl
+        .client
+        .query(REVIEW_SQL, args![t])
+        .await
+        .map_err(|e| super::schema::hint(e, "the drive archive tables are missing"))?;
     let drives = rows
         .iter()
         .map(|r| {

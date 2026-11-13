@@ -7,7 +7,7 @@ use azlin_proto::args;
 use azlin_proto::control::rows::row_generation;
 use azlin_proto::control::*;
 use azlin_proto::creds::{self, Perms};
-use azlin_proto::hrana::{Check, HranaError, JwtClaims, Row, Stmt, Tx, TxError, Value};
+use azlin_proto::hrana::{Check, JwtClaims, Row, Stmt, Tx, TxError, Value};
 use azlin_proto::keys::{self, BoxKey, Seed};
 use azlin_proto::master::{AccessKeyFields, GenerationRow, MasterKey, Pin};
 use azlin_proto::node_toml::{Dev, NodeToml, Ports};
@@ -530,7 +530,8 @@ impl Ctl {
 
     /// Whether `block`'s box key is one `azctl` may seal a secret to (RCONTROL17 RC1): the public
     /// half of the keychain's `block/<name>/box-secret` when it holds one, else a `blocks` row
-    /// one of the keychain's masters signed (a database before generations: any). A Turso writer
+    /// one of the keychain's masters signed (a database that holds no generation yet: any; one
+    /// without the table refuses). A Turso writer
     /// who swapped `blocks.box_pubkey` gets an error that names the block, never a secret.
     pub async fn check_sealing_key(&self, block: &Block) -> anyhow::Result<()> {
         // a rekey that stopped after its transaction: its key first
@@ -643,14 +644,18 @@ impl Ctl {
         }
     }
 
-    /// `master_generations`, oldest first; none in a database from before generations.
+    /// `master_generations`, oldest first. An empty list is a database that has no generation yet
+    /// (the first `ctl` publishes the root, [`Ctl::ensure_generations`]); a table the database lacks
+    /// is a refusal and no "before generations" (X-AR3-N6): every caller reads an empty list as
+    /// "every row counts" - the sealing key of a block, a node row, a node token, an archive's
+    /// signer - so a dropped or never-made table would have turned each of those guards off in
+    /// silence. Every database `schema apply` made has the table (control.sql's version 1).
     pub async fn generations(&self) -> anyhow::Result<Vec<GenerationRow>> {
         let sql = "select * from master_generations order by gen";
-        match self.client.query(sql, vec![]).await {
-            Ok(rows) => Ok(rows.iter().map(row_generation).collect()),
-            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
-        }
+        let rows = self.client.query(sql, vec![]).await.map_err(|e| {
+            super::schema::hint(e, "the token-master generations' table is missing")
+        })?;
+        Ok(rows.iter().map(row_generation).collect())
     }
 
     /// The previous, the current and the next epoch: what a block's secrets are sealed for.

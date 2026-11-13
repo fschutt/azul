@@ -1599,8 +1599,8 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str) -> anyhow::Result<StatusDoc>
     }
     // what the keychain holds, from the public halves: a status unlocks no key
     let (master, next) = ctl.master_pins();
-    // a table that is there and does not read stops the status; a database from before the table
-    // has none (`Ctl::generations` says so itself)
+    // a table that is there and does not read stops the status, and so does a database that lacks
+    // the table (`Ctl::generations` refuses, X-AR3-N6: the chain is not "empty" there)
     let gens = ctl.generations().await?;
     let overlap = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
     let generations = generation_states(&gens, t, overlap);
@@ -3395,7 +3395,7 @@ mod tests {
 
     /// AR3-2 N-4 (`secrets.rs:1195`): `secrets status` took a `master_generations` that did not
     /// read for "no generations", and showed the chain empty. A table that is there and does not
-    /// read stops the status; only a database from before the table has none.
+    /// read stops the status, and so does a database that lacks it (X-AR3-N6).
     #[test]
     fn x_ar3_n4_secrets_status_stops_when_master_generations_cannot_be_read() {
         let dir = tempfile::tempdir().unwrap();

@@ -16,7 +16,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
-use azlin_proto::hrana::{Client, HranaError, HttpPost, Stmt, Value};
+use azlin_proto::hrana::{Client, HttpPost, Stmt, StmtKind, Value};
 use azlin_proto::units::{ByteSize, Days};
 use serde::{Deserialize, Serialize};
 
@@ -384,7 +384,14 @@ pub async fn existing_rows<H: HttpPost>(
                     t.name
                 ),
             },
-            Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => 0,
+            // class B (X-AR3-N6, the typed look): Absent is TRUE here, not a gap taken for "none" - the
+            // target is a new, empty database (the restore makes its tables from the export's own schema,
+            // just below: `create table if not exists`) or one older than the export, and a table it does
+            // not have holds none of the export's rows. The question is "does the target hold rows the
+            // restore would write over?", never "is the schema whole"; a populated target is still
+            // refused by its other tables' counts. Only a missing TABLE counts: a column cannot be
+            // missing from `count(*)`.
+            Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => 0,
             Err(err) if force => {
                 log::warn!("backup restore: {}: the row count failed ({err}); --force goes on", t.name);
                 0

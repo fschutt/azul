@@ -1083,31 +1083,28 @@ pub fn anchor_problems(
     out
 }
 
-/// The anchored filings (`tax_filings.anchor` not null), oldest first; none for a database before
-/// the table or the column.
+/// The anchored filings (`tax_filings.anchor` not null), oldest first. A database without the table
+/// or the column refuses ([`gap`]): the check of the anchors that read "no anchored filing" from it
+/// said "0 anchors checked" and found nothing, which is no proof the journal was never rewritten.
 async fn load_anchored(ctl: &Ctl) -> anyhow::Result<Vec<AnchoredFiling>> {
     let sql = "select id, return_kind, period, figures, journal_seq_to, filed_day, anchor from tax_filings where anchor is not null order by id";
-    match ctl.client.query(sql, vec![]).await {
-        Ok(rows) => Ok(rows
-            .iter()
-            .map(|r| AnchoredFiling {
-                id: r.i64("id"),
-                kind: r.str("return_kind"),
-                period: r.str("period"),
-                figures: r.str("figures"),
-                seq_to: r.i64("journal_seq_to"),
-                filed_day: r.i64("filed_day"),
-                anchor: r.str("anchor"),
-            })
-            .collect()),
-        Err(e)
-            if missing_table(&e)
-                || e.kind() == Some(azlin_proto::hrana::StmtKind::NoSuchColumn) =>
-        {
-            Ok(Vec::new())
-        }
-        Err(e) => Err(e.into()),
-    }
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| gap(e, "the tax filings' anchor column is missing"))?;
+    Ok(rows
+        .iter()
+        .map(|r| AnchoredFiling {
+            id: r.i64("id"),
+            kind: r.str("return_kind"),
+            period: r.str("period"),
+            figures: r.str("figures"),
+            seq_to: r.i64("journal_seq_to"),
+            filed_day: r.i64("filed_day"),
+            anchor: r.str("anchor"),
+        })
+        .collect())
 }
 
 /// The hash of the journal entry `seq` (none for a filing that covers no entry, `seq` 0). An entry
@@ -1129,38 +1126,35 @@ async fn journal_hash_at(ctl: &Ctl, seq: i64) -> anyhow::Result<Option<String>> 
                 format!("the tax journal has no entry #{seq}, which this filing covers"),
             )),
         },
-        Err(e) if missing_table(&e) => Err(out::err(
-            out::REFUSED,
-            format!("the tax journal has no entry #{seq}, which this filing covers"),
-        )),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(gap(e, "the tax journal is missing")),
     }
 }
 
-/// The books journal's newest record: `(seq, hash)`; none while there is no record or no table.
+/// The books journal's newest record: `(seq, hash)`; none while there is no record. A database
+/// without the table refuses ([`gap`]): a filing anchored without the books' head would claim the
+/// books held nothing.
 async fn books_head(ctl: &Ctl) -> anyhow::Result<Option<(i64, String)>> {
     let sql = "select seq, hash from books_journal order by seq desc limit 1";
-    match ctl.client.query(sql, vec![]).await {
-        Ok(rows) => Ok(rows.first().map(|r| (r.i64("seq"), r.str("hash")))),
-        Err(e) if missing_table(&e) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| gap(e, "the books journal is missing"))?;
+    Ok(rows.first().map(|r| (r.i64("seq"), r.str("hash"))))
 }
 
-/// The audit keys the operators registered: id -> public half.
+/// The audit keys the operators registered: id -> public half. A database without the table
+/// refuses ([`gap`]): with no keys every anchor would read as signed by a stranger.
 async fn audit_keys(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, String>> {
-    match ctl
+    let rows = ctl
         .client
         .query("select key_id, pubkey from operator_keys", vec![])
         .await
-    {
-        Ok(rows) => Ok(rows
-            .iter()
-            .map(|r| (r.str("key_id"), r.str("pubkey")))
-            .collect()),
-        Err(e) if missing_table(&e) => Ok(BTreeMap::new()),
-        Err(e) => Err(e.into()),
-    }
+        .map_err(|e| gap(e, "the operator keys table is missing"))?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.str("key_id"), r.str("pubkey")))
+        .collect())
 }
 
 /// The anchors of the filings checked: how many, and what they find.
@@ -1182,14 +1176,10 @@ async fn check_anchors(ctl: &Ctl, entries: &[Entry]) -> anyhow::Result<(usize, V
                     .client
                     .query("select hash from books_journal where seq = ?", args![seq])
                     .await;
-                match rows {
-                    Ok(rows) => {
-                        if let Some(r) = rows.first() {
-                            slot.insert(r.str("hash"));
-                        }
-                    }
-                    Err(e) if missing_table(&e) => {}
-                    Err(e) => return Err(e.into()),
+                // a table the database lacks is no "the books have no such record": it refuses
+                let rows = rows.map_err(|e| gap(e, "the books journal is missing"))?;
+                if let Some(r) = rows.first() {
+                    slot.insert(r.str("hash"));
                 }
             }
         }
@@ -1698,12 +1688,18 @@ pub fn deadlines_doc(
 
 // ---- reading Turso -----------------------------------------------------------------------------
 
-fn missing_table(e: &HranaError) -> bool {
-    matches!(e, HranaError::Stmt(msg, _) if msg.contains("no such table"))
+/// A Turso error of a read of a tax or books table: a table or a column the database lacks is a
+/// refusal that names the way out (`azctl schema apply`) and never "no rows" (X-AR3-N6, class A):
+/// an empty journal, no settings, no filings, no anchors or no books record read from a database
+/// that is not whole would be declared, exported and anchored as the books. The tables are
+/// tax.sql's and control.sql's, which `schema apply` makes, so a database that lacks one is behind
+/// or damaged, never new.
+fn gap(e: HranaError, what: &str) -> anyhow::Error {
+    super::schema::hint(e, what)
 }
 
-/// The journal between `from` and `to` (everything when none), in `seq` order; empty before the
-/// tax tables exist.
+/// The journal between `from` and `to` (everything when none), in `seq` order. A database without
+/// the journal refuses ([`gap`]).
 pub async fn load_journal(
     ctl: &Ctl,
     from: Option<Day>,
@@ -1711,11 +1707,11 @@ pub async fn load_journal(
 ) -> anyhow::Result<Vec<Entry>> {
     let (from, to) = (from.map_or(i64::MIN, |d| d.0), to.map_or(i64::MAX, |d| d.0));
     let sql = "select * from tax_journal where day >= ? and day <= ? order by seq";
-    let rows = match ctl.client.query(sql, args![from, to]).await {
-        Ok(rows) => rows,
-        Err(e) if missing_table(&e) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
+    let rows = ctl
+        .client
+        .query(sql, args![from, to])
+        .await
+        .map_err(|e| gap(e, "the tax journal is missing"))?;
     let entries: Vec<Entry> = rows.iter().filter_map(azlin_token::tax::entry_of).collect();
     if entries.len() != rows.len() {
         let bad = rows.len() - entries.len();
@@ -1728,24 +1724,24 @@ pub async fn load_journal(
 /// `tax_settings`, by key.
 pub async fn load_settings(ctl: &Ctl) -> anyhow::Result<BTreeMap<String, String>> {
     let sql = "select key, value from tax_settings";
-    match ctl.client.query(sql, vec![]).await {
-        Ok(rows) => {
-            let pair = |r: Row<'_>| (r.str("key"), r.str("value"));
-            Ok(rows.iter().map(pair).collect())
-        }
-        Err(e) if missing_table(&e) => Ok(BTreeMap::new()),
-        Err(e) => Err(e.into()),
-    }
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| gap(e, "the tax settings table is missing"))?;
+    let pair = |r: Row<'_>| (r.str("key"), r.str("value"));
+    Ok(rows.iter().map(pair).collect())
 }
 
 /// `tax_filings`, oldest first.
 pub async fn load_filings(ctl: &Ctl) -> anyhow::Result<Vec<FiledRow>> {
     let sql = "select * from tax_filings order by id";
-    match ctl.client.query(sql, vec![]).await {
-        Ok(rows) => Ok(rows.iter().map(filed_row).collect()),
-        Err(e) if missing_table(&e) => Ok(Vec::new()),
-        Err(e) => Err(e.into()),
-    }
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| gap(e, "the tax filings table is missing"))?;
+    Ok(rows.iter().map(filed_row).collect())
 }
 
 fn filed_row(r: Row<'_>) -> FiledRow {
@@ -2149,17 +2145,16 @@ pub async fn post(ctl: &Ctl, dry_run: bool) -> anyhow::Result<Action> {
     let sql = "select count(*) as n from payment_events where kind in \
                ('paid', 'sepa_return', 'chargeback', 'refund') and id > \
                (select coalesce(max(event_id), 0) from tax_journal)";
-    let pending = match ctl.client.query(sql, vec![]).await {
-        Ok(rows) => rows.first().map_or(0, |r| r.i64("n")),
-        // no journal yet: every such event is pending
-        Err(e) if missing_table(&e) => {
-            let all = "select count(*) as n from payment_events where kind in \
-                       ('paid', 'sepa_return', 'chargeback', 'refund')";
-            let rows = ctl.client.query(all, vec![]).await?;
-            rows.first().map_or(0, |r| r.i64("n"))
-        }
-        Err(e) => return Err(e.into()),
-    };
+    // a database without the journal refuses ([`gap`]): "every event is pending" was the plan over a
+    // journal that is not there, and the post that followed made the tables in the token server's
+    // way (X-AR3-N6); the tables are `schema apply`'s
+    let pending = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| gap(e, "the payment events or the tax journal are missing"))?
+        .first()
+        .map_or(0, |r| r.i64("n"));
     let summary = format!("Post {pending} payment event(s) into the tax journal");
     let mut a = Action::new("finance post", dry_run, summary);
     a.steps.push(

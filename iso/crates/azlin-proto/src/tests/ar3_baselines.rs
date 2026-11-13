@@ -5,50 +5,8 @@
 
 use crate::pins::gate::Allow;
 
-/// CLASSIFIER: 34 hits in 23 places
+/// CLASSIFIER: 27 hits in 16 places
 pub const CLASSIFIER: &[Allow] = &[
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/archive.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/backup.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/bookkeeping.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/control.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/finance.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/prices.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
-    Allow::exactly(
-        "iso/crates/azctl/src/ctl/schema.rs",
-        "a statement failure classified by its message",
-        1,
-        "RF13: classified by hand until Classified takes it",
-    ),
     Allow::exactly(
         "iso/crates/azctl/src/ctl/testing/contract.rs",
         "a status number decided on",

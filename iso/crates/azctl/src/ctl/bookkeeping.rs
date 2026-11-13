@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use azlin_proto::args;
-use azlin_proto::hrana::{Check as TxCheck, HranaError, Tx, TxError};
+use azlin_proto::hrana::{Check as TxCheck, Tx, TxError};
 use azlin_proto::inventory;
 use azlin_tax::annual::{self, CorporateTaxReturn, TradeTaxReturn};
 use azlin_tax::assets::{self, Asset, Disposal, Method};
@@ -344,17 +344,17 @@ pub struct Books {
     pub filings: Vec<FiledRow>,
 }
 
-fn missing_table(e: &HranaError) -> bool {
-    matches!(e, HranaError::Stmt(msg, _) if msg.contains("no such table"))
-}
-
+/// The books journal's records. A database without the table is a refusal, never "no records":
+/// the books of a database that is not whole would close a year, anchor a filing and write the
+/// export from nothing (X-AR3-N6, class A; `books_journal` is tax.sql's, which `schema apply` and
+/// the token server's tick both make).
 async fn load_records(ctl: &Ctl) -> anyhow::Result<Vec<Record>> {
     let sql = "select seq, day, kind, body, prev_hash, hash from books_journal order by seq";
-    let rows = match ctl.client.query(sql, vec![]).await {
-        Ok(rows) => rows,
-        Err(e) if missing_table(&e) => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| super::schema::hint(e, "the books journal is missing"))?;
     Ok(rows
         .iter()
         .map(|r| Record {
@@ -371,11 +371,11 @@ async fn load_records(ctl: &Ctl) -> anyhow::Result<Vec<Record>> {
 /// The `assets` rows, unsealed with the operator's inventory key.
 async fn load_assets(ctl: &Ctl, env: &str) -> anyhow::Result<(Vec<AssetRecord>, Vec<String>)> {
     let sql = "select id, sealed from assets order by id";
-    let rows = match ctl.client.query(sql, vec![]).await {
-        Ok(rows) => rows,
-        Err(e) if missing_table(&e) => return Ok((Vec::new(), Vec::new())),
-        Err(e) => return Err(e.into()),
-    };
+    let rows = ctl
+        .client
+        .query(sql, vec![])
+        .await
+        .map_err(|e| super::schema::hint(e, "the assets table is missing"))?;
     let mut out = Vec::new();
     let mut findings = Vec::new();
     if rows.is_empty() {
