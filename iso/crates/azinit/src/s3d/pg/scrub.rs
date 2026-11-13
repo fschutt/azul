@@ -2,7 +2,9 @@
 //!
 //! - The light scrub walks the sealed volumes round and round reading only the needle headers,
 //!   and checks them against the disk's index: every live row must point at an intact header of
-//!   its own shard with its length and hash. It costs a seek per shard and no payload reads.
+//!   its own shard with its length and hash. It costs a seek per shard and no payload reads. It walks
+//!   too a volume the rebuild left unsealed at a page the disk would not hand over, unless that is the
+//!   newest volume, the one taking writes (X-DELTA-NODE8-4).
 //! - The deep scrub reads every byte of every sealed volume, and of the volume still taking writes
 //!   up to its index's end, and checks each shard against its BLAKE3 and its 64 KiB block
 //!   hashes, once every 4 weeks per disk.
@@ -548,7 +550,8 @@ pub fn deep_volume(
 
 /// One scrub step on this server's `disk`: first the shards reads met I/O errors on since the last step
 /// ([`settle_hints`], X-NODE3-L-1), then the next volume of the deep run when one is due (or asked
-/// for), else the next sealed volume of the light round. Findings are forgotten right away.
+/// for), else the next volume of the light round (a sealed one, or an unsealed one that is not the
+/// newest). Findings are forgotten right away.
 pub async fn step(
     store: &ShardStore,
     state: &ScrubState,
@@ -657,12 +660,16 @@ async fn step_volume(
     }
     let volumes = store.volumes(disk).await?;
     let deep = s.deep_due(now);
-    // the light round reads the sealed volumes; the deep run also the one still taking writes,
-    // up to its index's end (a fresh shard there, a parity shard above all, is read by nothing
-    // else until the volume seals)
+    // the light round reads the sealed volumes and every other volume but the newest, the one taking
+    // writes: the rebuild leaves a volume unsealed at a page the disk would not hand over
+    // (X-DELTA-NODE6-2), and the disk with a failing page is the one whose other rows most need
+    // the cheap round (X-DELTA-NODE8-4); the deep run also the one still taking writes, up to its
+    // index's end (a fresh shard there, a parity shard above all, is read by nothing else until
+    // the volume seals)
+    let newest = volumes.last().map(|v| v.id);
     let sealed: Vec<(u32, u64)> = volumes
         .iter()
-        .filter(|v| v.sealed || (deep && v.bytes > 0))
+        .filter(|v| v.sealed || (v.bytes > 0 && (deep || Some(v.id) != newest)))
         .map(|v| (v.id, v.bytes))
         .collect();
     if deep && s.deep_started_at.is_none() {

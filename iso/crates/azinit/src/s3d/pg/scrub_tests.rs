@@ -5,7 +5,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::time::Duration;
 
 use super::*;
-use crate::s3d::pg::tests::{chunk, put_on, read, skey, write, Stage0};
+use crate::s3d::pg::tests::{chunk, put_on, read, skey, store12_readers, write, Stage0};
 use crate::s3d::store::shard::{flaky, volume};
 use azlin_proto::needle::shard_payload_at;
 use azlin_proto::shard::Held;
@@ -1105,6 +1105,90 @@ async fn x_delta_node5_2_a_light_scrub_passes_a_volume_whose_needle_header_the_d
         read(&s, disk, &c, 2).await.as_deref(),
         Some(&c.shards[2][..])
     );
+}
+
+/// X-DELTA-NODE8-4: the light round read the SEALED volumes, and the rebuild leaves a volume unsealed at a header page
+/// the disk will not hand over (X-DELTA-NODE6-2): every row of that volume before the break was checked by the deep scrub
+/// alone, four weeks apart, on the very disk whose other rows most need the cheap round. The light round takes the volumes
+/// that are sealed and the ones that are not the newest now; the newest is the volume taking writes, whose end is the
+/// writer's to say. Here the second volume of a disk has a page that stays unread through the rebuild of the disk's index:
+/// the volume is left unsealed, and the light round checks it and not the newest. RED by the fix reverted: the round's
+/// volumes are the sealed ones and the broken one is not among them.
+#[tokio::test]
+async fn x_delta_node8_4_a_light_scrub_checks_a_volume_the_rebuild_left_unsealed_at_a_break_and_not_the_one_taking_writes(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let c = chunk(1);
+    write(&s, &c, &[]).await;
+    let disk = s.placement(c.pg).disks[2];
+    fill(&s, disk, 120).await;
+    // the first run, a deep one, is over: the next deep run is four weeks away
+    let (deep, found) = round(&s, disk, NOW).await;
+    assert!(deep && found.is_empty());
+    let volumes = s.store.volumes(disk).await.unwrap();
+    assert!(
+        volumes.len() >= 4,
+        "too few volumes for one in the middle: {volumes:?}"
+    );
+    // the third needle of the second volume: its page is the one the disk will not hand over
+    let middle = volumes[1].id;
+    let mut here = Vec::new();
+    for i in 0..120 {
+        let (path, offset, _) = s
+            .store
+            .locate(disk, &skey(&chunk(10_000 + i), 0))
+            .await
+            .unwrap();
+        if volume_of(&path) == middle {
+            here.push((path, offset));
+        }
+    }
+    assert!(here.len() >= 3, "{here:?}");
+    let (path, at) = here[2].clone();
+    // the disk's index is lost, and the rebuild at the next open walks into the page
+    let (_, index) = s.store.paths(disk).unwrap();
+    let Stage0 {
+        _dir,
+        store,
+        map,
+        engine,
+    } = s;
+    assert_eq!(Arc::strong_count(&store), 1, "the store is held elsewhere");
+    drop(store);
+    for suffix in ["", "-wal", "-shm"] {
+        let mut file = index.clone().into_os_string();
+        file.push(suffix);
+        let _ = std::fs::remove_file(file);
+    }
+    let planted = flaky::plant(&path, at, at + 1, flaky::Hit::Eio, None);
+    let store = store12_readers(_dir.path(), 64 * 1024, 1);
+    assert!(planted.fired() > 0, "the rebuild never read the page");
+    drop(planted);
+    let s = Stage0 {
+        _dir,
+        store,
+        map,
+        engine,
+    };
+    let after = s.store.volumes(disk).await.unwrap();
+    let newest = after.last().unwrap().id;
+    let broken = volume_of(&path);
+    assert!(
+        broken < newest && after.iter().any(|v| v.id == broken && !v.sealed),
+        "the rebuild did not leave the volume with the break unsealed: {after:?} (broken {broken})"
+    );
+    let t = round_totals(&s, disk, NOW + 60).await;
+    assert!(
+        t.volumes.contains(&broken),
+        "the light round did not check the volume left unsealed at the break: {:?} (broken {broken})",
+        t.volumes
+    );
+    assert!(
+        !t.volumes.contains(&newest),
+        "the light round read the volume taking writes: {:?} (newest {newest})",
+        t.volumes
+    );
+    assert!(t.found.is_empty(), "{:?}", t.found);
 }
 
 /// X-DELTA-NODE5-2, the deep scrub: the same page, and the same step that was an `Err`. And the deep
