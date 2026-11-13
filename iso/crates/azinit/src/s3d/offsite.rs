@@ -3970,7 +3970,7 @@ pub const ACCEPT_UNVERIFIED_KEY: &str = "offsite_accept_unverified_deletions";
 /// be before the report says so: twice [`SNAPSHOT_EVERY`], the cadence the copier keeps the
 /// copy's snapshot at while the node applies entries (REVIEW28 X-DELTA-NODE-DATA-4: the limit was
 /// six hours, from the belief that the node cuts one hourly; it cuts one per 50,000 log entries).
-pub const SNAPSHOT_STALE: Secs = Secs::hours(48);
+pub const SNAPSHOT_STALE: Secs = azlin_proto::admin_doc::SNAPSHOT_STALE;
 const _: () = assert!(
     SNAPSHOT_STALE.get() >= 2 * SNAPSHOT_EVERY.get(),
     "a copy whose snapshot is refreshed daily must not read as stale between two refreshes"
@@ -4015,7 +4015,9 @@ pub(crate) enum Verdict {
 /// | holds no object      | any but failed                                | any                                 | Whole   |
 /// | holds objects        | no snapshot checks (none listed, none named, torn, damaged) | accept No             | Unknown |
 /// | holds objects        | no snapshot checks                            | accept DeletionsMayComeBack         | NotWhole |
-/// | holds objects        | a snapshot checks, taken within [`SNAPSHOT_STALE`] of the copy's last round, or no time to compare | any | Whole |
+/// | holds objects        | a snapshot checks; the copy's state does not read, or the snapshot has no time, or the copy names a newer one than the one that checks | any | NotWhole |
+/// | holds objects        | a snapshot checks, taken AFTER the copy's last round | any                           | NotWhole |
+/// | holds objects        | a snapshot checks, taken within [`SNAPSHOT_STALE`] of the copy's last round | any   | Whole: the deletions made since it, up to that long, come back and the report says so |
 /// | holds objects        | a snapshot checks, older than that            | any                                 | NotWhole |
 ///
 /// A young copy that holds objects and no snapshot used to be silent (it was "none listed and none
@@ -4074,19 +4076,34 @@ pub(crate) fn restore_verdict(
             }
         }
         Some(index) => {
-            let behind = copy
-                .map(|c| c.updated_at)
-                .zip(pick.taken_at.map(UnixSecs::get))
-                .map(|(round, taken)| round.checked_sub(taken));
-            match behind {
-                // taken AFTER the copy's last round by the time its two stamps say: one of them
-                // is of a clock that was wrong, and an age that cannot be had is no whole
-                // (a saturating difference read it as 0, fresh: X-DELTA-NODE5-5)
-                Some(Some(diff)) if diff < 0 => Verdict::NotWhole(format!(
-                    "{group}: snapshot {index}'s time is after the copy's last round: its age cannot be told, and deletions made since it may come back"
+            // the age of the deletions the snapshot records is the snapshot's time against the copy's
+            // last round: where either is not known, or the copy names a newer snapshot than the
+            // one that checks, the restore is not called whole (X-DELTA-NODE5-7)
+            let not_whole = |why: String| Verdict::NotWhole(format!("{group}: {why}"));
+            let Some(copy) = copy else {
+                return not_whole(format!(
+                    "the copy's own state does not read, so the age of snapshot {index} against its last round is not known: deletions made since it may come back"
+                ));
+            };
+            if let Some(newer) = copy.snapshot_index.filter(|n| *n > index) {
+                return not_whole(format!(
+                    "the copy's cursor names snapshot {newer} and the newest that checks is {index}: the newer one is gone from the copy or damaged, and the deletions made since {index} come back"
+                ));
+            }
+            let Some(taken) = pick.taken_at else {
+                return not_whole(format!(
+                    "snapshot {index} carries no time in its .json (one from an older release), so its age against the copy's last round is not known: deletions made since it may come back"
+                ));
+            };
+            match copy.updated_at.checked_sub(taken.get()) {
+                // taken AFTER the copy's last round by the time their two stamps say: one of them
+                // is of a clock that was wrong, and an age that cannot be had is no whole (a
+                // saturating difference read it as 0, fresh: X-DELTA-NODE5-5)
+                Some(diff) if diff < 0 => not_whole(format!(
+                    "snapshot {index}'s time is after the copy's last round: its age cannot be told, and deletions made since it may come back"
                 )),
-                Some(Some(late)) if late > SNAPSHOT_STALE.to_i64() => Verdict::NotWhole(format!(
-                    "{group}: deletions are taken from snapshot {index}, {} h older than the copy's last round",
+                Some(late) if late > SNAPSHOT_STALE.to_i64() => not_whole(format!(
+                    "deletions are taken from snapshot {index}, {} h older than the copy's last round",
                     late / 3600
                 )),
                 _ => Verdict::Whole,

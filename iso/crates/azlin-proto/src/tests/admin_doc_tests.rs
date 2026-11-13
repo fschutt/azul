@@ -47,6 +47,27 @@ fn k5_12_a_failed_restore_is_failed_and_never_passes() {
     assert!(old.is_err(), "{old:?}");
 }
 
+/// X-DELTA-NODE5-7: a restore that passes is whole by what the copy can tell, and says what that
+/// leaves: the deletions made since the snapshot it took its own from (up to its staleness limit,
+/// which is this crate's one constant) come back. The line is the one the CLI, the drill and the GUI
+/// show for a whole restore; a restore that is not whole says why instead.
+#[test]
+fn x_delta_node5_7_a_whole_restore_says_what_comes_back() {
+    let line = RestoreState::Done(report(2, 2, 0, &[])).passes().unwrap();
+    assert_eq!(
+        line,
+        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot (up to 48 h) come back"
+    );
+    assert_eq!(SNAPSHOT_STALE.get(), 48 * 3_600);
+    let why = RestoreState::Done(report(1, 2, 0, &[]))
+        .passes()
+        .unwrap_err();
+    assert!(
+        !why.contains("come back"),
+        "a restore that is not whole says why: {why}"
+    );
+}
+
 /// A restore passes only when it ran to its end, nothing failed, and every live object of the
 /// copy is here: written now or kept as a newer version.
 #[test]

@@ -381,6 +381,13 @@ impl AuditPass {
     }
 }
 
+/// How much older than the copy's last round the snapshot a restore takes its deletions from may be
+/// before the report may not call the restore whole: twice the daily refresh the copier keeps the
+/// copy's snapshot at while the node applies entries (azinit offsite `SNAPSHOT_EVERY`). A restore that
+/// IS called whole still brings back the deletions made since that snapshot, up to this long
+/// ([`RestoreReport::passes`] says so; X-DELTA-NODE5-7).
+pub const SNAPSHOT_STALE: Secs = Secs::hours(48);
+
 impl RestoreReport {
     /// See [`RestoreState::passes`]: the ONE exit of the CLI, the drill, the GUI and the
     /// announcement (RF34). Nothing else reads `failed` or a shortfall to say "whole".
@@ -398,9 +405,13 @@ impl RestoreReport {
             .collect();
         let failed = self.failed_count();
         if failed == 0 && here == self.total && why.is_empty() {
+            // whole, and what whole means: the deletions the copy's snapshot does not record come back
             return Ok(format!(
-                "{} of {} objects written back, {} kept as newer",
-                self.done, self.total, self.kept
+                "{} of {} objects written back, {} kept as newer; deletions made since the copy's snapshot (up to {} h) come back",
+                self.done,
+                self.total,
+                self.kept,
+                SNAPSHOT_STALE.get() / 3600
             ));
         }
         if failed > 0 || here != self.total {

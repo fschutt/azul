@@ -213,7 +213,13 @@ answer, a body broke off) stops it too, and nothing is passed over: run it again
 bytes do not match its hash is damaged, which is another word: it is passed over for the older one
 and named in the report. What a snapshot records as deleted stays deleted; its age only decides
 whether the report may call the restore whole (more than 48 hours older than the copy's last round:
-it may not).
+it may not). A restore that IS called whole still brings back the deletions made since the snapshot
+it took its deletions from: up to 48 hours of them (the copy's snapshot is at most a day old while
+the node applies entries, and a restore whose newest snapshot was torn by a server that died
+uploading it falls back to the one before), and its line says so: "deletions made since the copy's
+snapshot (up to 48 h) come back". It is not called whole when the age of the snapshot cannot be
+told: the copy's own state does not read, the snapshot has no time in its `.json` or one after the
+copy's last round, or the copy's cursor names a newer snapshot than the one that checks.
 
 A restore ends with a report that is whole only when it lacks nothing it could know about. Besides
 the objects written, kept and failed it lists, by kind and group of the copy and with the first few

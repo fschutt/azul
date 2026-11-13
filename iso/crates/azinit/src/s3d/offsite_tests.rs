@@ -1779,7 +1779,10 @@ async fn b4_2_no_snapshot_that_checks_is_unverified() {
 
 /// A snapshot torn at the provider is passed over for the older one, said (the report keeps the
 /// line), and the restore is whole: the torn newest snapshot of a server that died mid-upload is
-/// the normal disaster and must still fall back one hour.
+/// the normal disaster and must still fall back to the one before (up to a day older than the one
+/// that tore: the copier refreshes it daily). Whole is not "nothing was deleted since": the deletion
+/// only the newer snapshot recorded comes back, and the report that calls the restore whole says so
+/// (X-DELTA-NODE5-7).
 #[tokio::test]
 async fn b4_2_a_torn_newest_snapshot_is_passed_over_and_the_report_names_it() {
     let (url, dav) = dav_server().await;
@@ -1804,6 +1807,18 @@ async fn b4_2_a_torn_newest_snapshot_is_passed_over_and_the_report_names_it() {
     assert_eq!(report.passed_over.len(), 1, "{report:?}");
     assert!(report.passed_over[0].contains("no .json"), "{report:?}");
     assert!(report.unverified.is_empty());
+    // the object only the NEWER (torn) snapshot records as deleted came back, and the line says so
+    assert!(
+        stored(&dst, "d").is_some(),
+        "an object deleted only in the newer snapshot comes back from the older one"
+    );
+    let line = report
+        .passes()
+        .expect("a fall back to the snapshot before loses no object");
+    assert!(
+        line.contains("deletions made since the copy's snapshot (up to 48 h) come back"),
+        "{line}"
+    );
     let left: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .flatten()
@@ -1865,16 +1880,65 @@ fn b4_2_a_snapshot_far_behind_the_copy_s_last_round_is_a_note_and_a_missing_one_
         late.contains("snapshot 5") && late.contains("49 h older"),
         "{late}"
     );
-    // no time in its .json (one from an older release): no judgement
+    // X-DELTA-NODE5-7: no time in its .json (one from an older release): its age cannot be told,
+    // which is no whole (it read as Whole for a snapshot of any age)
+    let Verdict::NotWhole(no_time) = restore_verdict(
+        "g",
+        &found(Some(5), 1, None),
+        Some(&copy(1_000_000, Some(5))),
+        true,
+        Accept::No,
+    ) else {
+        panic!("a snapshot with no time is not whole");
+    };
+    assert!(no_time.contains("no time in its .json"), "{no_time}");
+    // the copy's own state does not read (its cursor is missing or damaged), with a snapshot that checks
+    let Verdict::NotWhole(no_copy) =
+        restore_verdict("g", &found(Some(5), 3, Some(1_000)), None, true, Accept::No)
+    else {
+        panic!("a snapshot whose age against the copy cannot be had is not whole");
+    };
+    assert!(no_copy.contains("does not read"), "{no_copy}");
+    // the cursor names a newer snapshot than the one that checks (the newest is gone from the
+    // provider, or damaged): the deletions of everything since come back
+    let Verdict::NotWhole(newer) = restore_verdict(
+        "g",
+        &found(Some(5), 3, Some(1_000)),
+        Some(&copy(1_000 + hour, Some(8))),
+        true,
+        Accept::No,
+    ) else {
+        panic!("a copy whose newest snapshot is gone is not whole");
+    };
+    assert!(
+        newer.contains("names snapshot 8") && newer.contains("newest that checks is 5"),
+        "{newer}"
+    );
+    // a cursor that names the snapshot that checks, or an older one, is as it was
     assert_eq!(
         restore_verdict(
             "g",
-            &found(Some(5), 1, None),
-            Some(&copy(1_000_000, Some(5))),
+            &found(Some(5), 3, Some(1_000)),
+            Some(&copy(1_000 + hour, Some(5))),
             true,
             Accept::No
         ),
         Verdict::Whole
+    );
+    // X-DELTA-NODE5-5: a snapshot taken AFTER the copy's last round (a clock that was wrong) has
+    // no age; the saturating difference read 0 s and Whole
+    let Verdict::NotWhole(ahead) = restore_verdict(
+        "g",
+        &found(Some(5), 3, Some(1_000 + 5 * hour)),
+        Some(&copy(1_000, Some(5))),
+        true,
+        Accept::No,
+    ) else {
+        panic!("a snapshot from after the copy's last round is not whole");
+    };
+    assert!(
+        ahead.contains("time is after the copy's last round"),
+        "{ahead}"
     );
     // none listed although the cursor names one: refused, or noted when accepted
     let Verdict::Unknown(missing) = restore_verdict(
