@@ -1103,9 +1103,13 @@ pub fn queued_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
 
 /// How far back a sweep looks for a signed request whose row no longer says `queued` (REVIEW28
 /// X-AR2-A4): the status is a report any node token can write, so a request a node put to `done`
-/// before the leader ran it is found here and run. An hour covers a leaderless stretch (an
-/// election, an upgrade's restart); the answers of a request's pages are kept for days, so a
-/// request this young that this replica never applied was never applied by this group.
+/// before the leader ran it is found here and run. An hour covers a leaderless stretch (an election,
+/// an upgrade's restart); the answers of a request's pages are kept for days, so a request this
+/// young that this replica never applied was never applied by this group. A longer reach for a
+/// `done` row would re-run, on a group rebuilt from an older snapshot, a restore that did run: the
+/// answers it never saw are the only thing that tells the two apart. Cut by the control database's
+/// clock in the statement ([`swept_restores_stmt`]), never by the leader's: a leader an hour ahead
+/// selected nothing and one two days behind a window of 49 hours (X-DELTA-NODE5-6).
 pub const RESTORE_SWEEP_WINDOW: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(1);
 /// The most rows one sweep reads, newest first.
 pub const RESTORE_SWEEP_ROWS: u32 = 200;
@@ -1119,37 +1123,54 @@ pub fn sweeps(round: u32) -> bool {
     round.is_multiple_of(RESTORE_SWEEP_EVERY)
 }
 
-/// The requests of the blocks the leader holds whose row does NOT say `queued` and that were made
-/// since `since` (unix seconds), newest first, [`RESTORE_SWEEP_ROWS`] at most (the index
-/// `restore_requests_window`): what a sweep asks the replica about, because the word may be a
-/// node's (REVIEW28 X-AR2-A4).
-pub fn swept_restores_stmt(blocks: &[i64], since: UnixSecs) -> azlin_proto::hrana::Stmt {
+/// The requests of the blocks the leader holds whose row does NOT say `queued`, newest first,
+/// [`RESTORE_SWEEP_ROWS`] at most (the index `restore_requests_window`): what a sweep asks the
+/// replica about, because the word may be a node's (REVIEW28 X-AR2-A4). Two reaches, both cut by
+/// the control database's clock ([`azlin_proto::control::DB_NOW_SQL`], QUALITY rule 7):
+///
+/// | the row says                                  | selected when it was made            |
+/// |-----------------------------------------------|--------------------------------------|
+/// | anything but `queued`                         | within [`RESTORE_SWEEP_WINDOW`]      |
+/// | a word no leader ends a request with (`running`, garbage) | within [`RESTORE_MAX_AGE`] |
+///
+/// A leader ends a request with `done`, `failed` or `refused` ([`RestoreStatus::finished`]): such a
+/// row older than the window is as likely a restore that ran as one a node put the word on, and the
+/// replica of a group rebuilt from an older snapshot cannot tell them apart. A word none of them
+/// writes was never a leader's end, so a leaderless stretch up to the age after which a request is
+/// refused anyway still gets such a row worked by the next leader (X-OFFSITE2-4, X-DELTA-NODE5-6).
+pub fn swept_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
     let marks = vec!["?"; blocks.len()].join(", ");
     let queued = RestoreStatus::Queued.as_str();
-    let mut args = vec![azlin_proto::hrana::Value::Integer(since.get())];
-    args.extend(
-        blocks
-            .iter()
-            .map(|b| azlin_proto::hrana::Value::Integer(*b)),
-    );
+    let ended = RestoreStatus::ALL
+        .iter()
+        .filter(|s| s.finished())
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let now = azlin_proto::control::DB_NOW_SQL;
+    let (window, max_age) = (RESTORE_SWEEP_WINDOW.get(), RESTORE_MAX_AGE.get());
     azlin_proto::hrana::Stmt::new(
         format!(
             "select r.* from restore_requests r join buckets b on b.name = r.bucket \
-             where r.status <> '{queued}' and r.requested_at >= ? and b.block_id in ({marks}) \
+             where r.status <> '{queued}' and b.block_id in ({marks}) \
+             and (r.requested_at >= {now} - {window} \
+                  or (r.requested_at >= {now} - {max_age} and r.status not in ({ended}))) \
              order by r.requested_at desc limit {RESTORE_SWEEP_ROWS}"
         ),
-        args,
+        blocks
+            .iter()
+            .map(|b| azlin_proto::hrana::Value::Integer(*b))
+            .collect(),
     )
 }
 
 /// The statements one round reads its requests with: the queue every round, and, on a sweep, the
-/// rows made since `sweep_since` whatever their word says.
-pub fn restore_selects(
-    blocks: &[i64],
-    sweep_since: Option<UnixSecs>,
-) -> Vec<azlin_proto::hrana::Stmt> {
+/// rows whose word says anything else ([`swept_restores_stmt`]).
+pub fn restore_selects(blocks: &[i64], sweep: bool) -> Vec<azlin_proto::hrana::Stmt> {
     let mut out = vec![queued_restores_stmt(blocks)];
-    out.extend(sweep_since.map(|since| swept_restores_stmt(blocks, since)));
+    if sweep {
+        out.push(swept_restores_stmt(blocks));
+    }
     out
 }
 
@@ -1266,7 +1287,6 @@ pub async fn restore_requests(node: &Node, plan: RestorePlan<'_>) {
     restore_pass(
         plan,
         &blocks,
-        t,
         |stmt| async move { client.query(&stmt.sql, stmt.args).await },
         || async {
             RestoreRound {
@@ -1290,14 +1310,13 @@ pub async fn restore_requests(node: &Node, plan: RestorePlan<'_>) {
 /// One round over the leader's requests, the node's part given as arguments (a test gives a control
 /// database of its own, X-DELTA-NODE5-13): the queued ones, and on a sweep the signed ones whose
 /// row says anything else (a node's word, REVIEW28 X-AR2-A4). `query` runs one of
-/// [`restore_selects`]' statements against the control database, `t` is the leader's clock now
-/// (the sweep's window starts an hour before it), `round` is asked only once a request was found
+/// [`restore_selects`]' statements against the control database (the sweep's window is cut there,
+/// on that database's clock, never on the leader's), `round` is asked only once a request was found
 /// and says what the rows are decided with.
 #[allow(clippy::too_many_arguments)]
 pub async fn restore_pass<'a, Q, QF, R, RF, P, F, S, G, A, AF>(
     plan: RestorePlan<'_>,
     blocks: &[i64],
-    t: i64,
     mut query: Q,
     round: R,
     propose: P,
@@ -1318,11 +1337,10 @@ pub async fn restore_pass<'a, Q, QF, R, RF, P, F, S, G, A, AF>(
     AF: std::future::Future<Output = Read<RestoreRan>>,
 {
     let RestorePlan { sweep, memory } = plan;
-    let since = sweep.then(|| UnixSecs::new(t.saturating_sub(RESTORE_SWEEP_WINDOW.to_i64())));
     let mut rows: Option<azlin_proto::hrana::Rows> = None;
     // whether the sweep's statement read: the window is known only then
     let mut swept = false;
-    for (n, stmt) in restore_selects(blocks, since).into_iter().enumerate() {
+    for (n, stmt) in restore_selects(blocks, sweep).into_iter().enumerate() {
         match queued_restores(query(stmt).await) {
             Read::Found(r) => {
                 swept |= n > 0;
@@ -2568,7 +2586,9 @@ mod tests {
             use crate::s3d::meta::db::MetaDb;
             use azlin_proto::master::{evaluate, GenerationRow, MasterKey, Pin};
             use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
-            let t = 1_800_000_000i64;
+            // the machine's clock: the sweep's window is cut on the control database's, which in a
+            // test is the same one (a leader's own clock is moved by the tests that are about it)
+            let t = azlin_proto::time::unix_now();
             let master = MasterKey::new(0, [7; 32]);
             let trust = evaluate(
                 &[Pin::parse_anchor(&master.anchor()).unwrap()],
@@ -2838,14 +2858,13 @@ mod tests {
     async fn x_ar2_a4_a_signed_request_a_node_token_set_to_done_is_restored_all_the_same() {
         let bed = RestoreBed::new();
         let control = control_with(&bed, &[("r_cancelled", 5, "done")]);
-        let since = bed.t - RESTORE_SWEEP_WINDOW.to_i64();
         let queue = control_rows(&control, &queued_restores_stmt(&[1]));
         assert!(
             queue.rows.is_empty(),
             "setup: the queue the old loop worked is empty: {queue:?}"
         );
         let mut rows = azlin_proto::hrana::Rows::default();
-        for stmt in restore_selects(&[1], Some(UnixSecs::new(since))) {
+        for stmt in restore_selects(&[1], true) {
             let got = control_rows(&control, &stmt);
             rows.cols = got.cols;
             rows.rows.extend(got.rows);
@@ -2990,19 +3009,32 @@ mod tests {
             .all(|w| w.1 == azlin_proto::restore_status::REFUSE_SQL));
     }
 
-    /// The sweep's statement: the signed rows of the leader's blocks that do not say `queued`,
-    /// made inside the window, newest first and no more than the cap; never another block's, never
-    /// the queue's own rows, never an old one.
+    /// The sweep's statement: the signed rows of the leader's blocks that do not say `queued`, made
+    /// inside the window - cut on the control database's clock - newest first and no more than the
+    /// cap; never another block's, never the queue's own rows, never an old one. A word no leader ends
+    /// a request with (`running`, garbage) reaches back to the age after which a request is refused,
+    /// so a leaderless stretch up to there still gets its rows worked; a `done`, `failed` or `refused`
+    /// row does not (a rebuilt group's replica cannot tell it from a restore that ran).
     #[test]
     fn x_ar2_a4_the_sweep_reads_the_window_of_the_blocks_it_holds_and_not_the_queue() {
         let bed = RestoreBed::new();
+        let hour = RESTORE_SWEEP_WINDOW.to_i64();
         let control = control_with(
             &bed,
             &[
                 ("done_new", 60, "done"),
                 ("refused_newer", 30, "refused"),
                 ("queued_new", 20, "queued"),
-                ("done_old", RESTORE_SWEEP_WINDOW.to_i64() + 60, "done"),
+                ("done_old", hour + 60, "done"),
+                ("failed_old", hour + 120, "failed"),
+                ("refused_old", hour + 180, "refused"),
+                ("running_3h", 3 * 3_600, "running"),
+                ("garbage_5h", 5 * 3_600, "cancelled"),
+                (
+                    "running_ancient",
+                    RESTORE_MAX_AGE.to_i64() + 3_600,
+                    "running",
+                ),
             ],
         );
         control
@@ -3023,7 +3055,6 @@ mod tests {
                 [bed.t - 10],
             )
             .unwrap();
-        let since = bed.t - RESTORE_SWEEP_WINDOW.to_i64();
         let ids = |stmt: azlin_proto::hrana::Stmt| -> Vec<String> {
             control_rows(&control, &stmt)
                 .iter()
@@ -3031,9 +3062,9 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            ids(swept_restores_stmt(&[1], UnixSecs::new(since))),
-            ["refused_newer", "done_new"],
-            "newest first, inside the window, this block's"
+            ids(swept_restores_stmt(&[1])),
+            ["refused_newer", "done_new", "running_3h", "garbage_5h"],
+            "newest first; the hour for every word, the age of a refusal for a word no leader ends with; this block's"
         );
         assert_eq!(ids(queued_restores_stmt(&[1])), ["queued_new"]);
         // the cap
@@ -3046,12 +3077,162 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(
-            ids(swept_restores_stmt(&[1], UnixSecs::new(since))).len(),
+            ids(swept_restores_stmt(&[1])).len(),
             RESTORE_SWEEP_ROWS as usize
         );
         // a round without a sweep reads the queue alone
-        assert_eq!(restore_selects(&[1], None).len(), 1);
-        assert_eq!(restore_selects(&[1], Some(UnixSecs::new(since))).len(), 2);
+        assert_eq!(restore_selects(&[1], false).len(), 1);
+        assert_eq!(restore_selects(&[1], true).len(), 2);
+    }
+
+    /// X-DELTA-NODE5-6: the sweep's window is the control database's, not the leader's. A leader
+    /// whose clock is an hour ahead computed a lower bound at or past every request's stamp and
+    /// selected nothing (the word route X-AR2-A4 closed was open again); one two days behind read a
+    /// window of 49 hours and ran, on a rebuilt group, a restore that had run already. Through the
+    /// loop: the queued request and the one a node put `done` on a minute ago run, the one it
+    /// put `done` on two hours ago does not, whatever the leader's clock says. On the old code the
+    /// ahead leader runs only the queued one and the behind one also runs `done_old`.
+    #[tokio::test]
+    async fn x_delta_node5_6_a_leader_s_clock_moves_no_row_in_or_out_of_the_sweep() {
+        let day = 86_400;
+        for (what, offset) in [
+            ("on time", 0),
+            ("an hour ahead", 3_600),
+            ("two days behind", -2 * day),
+        ] {
+            let bed = RestoreBed::new();
+            let control = control_with(&bed, &[]);
+            queue_signed(&control, &bed, "queued_q", "p/", 30);
+            queue_signed(&control, &bed, "done_new", "q/", 60);
+            queue_signed(&control, &bed, "done_old", "p/", 2 * 3_600);
+            for id in ["done_new", "done_old"] {
+                control
+                    .execute(
+                        "update restore_requests set status = 'done' where id = ?1",
+                        [id],
+                    )
+                    .unwrap();
+            }
+            let mut restores = RestoreLoop::default();
+            let plan = restores.begin(true).expect("a leader works");
+            let run = bed.pass(&control, plan, bed.t + offset).await;
+            let ran = |id: &str| run.ids.contains(&RestoreBed::first_page(id));
+            assert!(
+                ran("queued_q"),
+                "{what}: the queued request runs: {:?}",
+                run.ids
+            );
+            assert!(
+                ran("done_new"),
+                "{what}: the word a node put on a minute-old request cancels nothing: {:?}",
+                run.ids
+            );
+            assert!(
+                !ran("done_old"),
+                "{what}: a finished row of two hours ago is not run again: {:?}",
+                run.ids
+            );
+        }
+        // the negative control, at the same size: the window the old code cut by the leader's own
+        // clock (`requested_at >= leader's now - 1 h`) selected nothing for a leader an hour ahead
+        // (the minute-old request is below its lower bound) and the two-hour-old one for a leader
+        // two days behind (its window was 49 hours)
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        queue_signed(&control, &bed, "done_new", "q/", 60);
+        queue_signed(&control, &bed, "done_old", "p/", 2 * 3_600);
+        for id in ["done_new", "done_old"] {
+            control
+                .execute(
+                    "update restore_requests set status = 'done' where id = ?1",
+                    [id],
+                )
+                .unwrap();
+        }
+        let old = |leader_clock: i64| -> Vec<String> {
+            let since = leader_clock - RESTORE_SWEEP_WINDOW.to_i64();
+            let stmt = azlin_proto::hrana::Stmt::new(
+                "select r.* from restore_requests r join buckets b on b.name = r.bucket where r.status <> 'queued' and r.requested_at >= ? and b.block_id in (?) order by r.requested_at desc limit 200",
+                vec![
+                    azlin_proto::hrana::Value::Integer(since),
+                    azlin_proto::hrana::Value::Integer(1),
+                ],
+            );
+            control_rows(&control, &stmt)
+                .iter()
+                .map(|r| r.str("id"))
+                .collect()
+        };
+        assert_eq!(old(bed.t), ["done_new"], "the old window on time");
+        assert!(
+            old(bed.t + 3_600).is_empty(),
+            "the old window of a leader an hour ahead selects nothing"
+        );
+        assert_eq!(
+            old(bed.t - 2 * day),
+            ["done_new", "done_old"],
+            "the old window of a leader two days behind reads a finished row of two hours ago"
+        );
+    }
+
+    /// X-OFFSITE2-4: a leaderless stretch of three hours. A request a node wrote the word `running`
+    /// on, or garbage, is found by the next leader's first sweep and run; the `done` one of the same
+    /// age is not (the replica of a group rebuilt from an older snapshot cannot tell it from a
+    /// restore that ran). A request past [`RESTORE_MAX_AGE`] is refused when it still says `queued`
+    /// and never selected when it says anything else.
+    #[tokio::test]
+    async fn x_offsite2_4_a_leaderless_stretch_still_gets_its_rows_worked_up_to_the_max_age() {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        let ancient = RESTORE_MAX_AGE.to_i64() + 3_600;
+        for (id, ago, word) in [
+            ("running_3h", 3 * 3_600, "running"),
+            ("cancelled_3h", 3 * 3_600, "cancelled"),
+            ("done_3h", 3 * 3_600, "done"),
+            ("queued_3h", 3 * 3_600, "queued"),
+            ("running_old", ancient, "running"),
+            ("queued_old", ancient, "queued"),
+        ] {
+            queue_signed(&control, &bed, id, "p/", ago);
+            control
+                .execute(
+                    "update restore_requests set status = ?1 where id = ?2",
+                    rusqlite::params![word, id],
+                )
+                .unwrap();
+        }
+        // the next leader: a fresh loop, its first round sweeps
+        let mut restores = RestoreLoop::default();
+        let plan = restores.begin(true).expect("a leader works");
+        let run = bed.pass(&control, plan, bed.t).await;
+        let ran = |id: &str| run.ids.contains(&RestoreBed::first_page(id));
+        for id in ["running_3h", "cancelled_3h", "queued_3h"] {
+            assert!(ran(id), "{id} is worked by the next leader: {:?}", run.ids);
+        }
+        assert!(
+            !ran("done_3h"),
+            "a done row of three hours is left: {:?}",
+            run.ids
+        );
+        assert!(!ran("running_old") && !ran("queued_old"), "{:?}", run.ids);
+        // the old queued request is refused, with the sentence that says why; the old `running`
+        // one is not even selected
+        let refused: Vec<&(String, &'static str, Vec<azlin_proto::hrana::Value>)> = run
+            .writes
+            .iter()
+            .filter(|w| w.1 == azlin_proto::restore_status::REFUSE_SQL)
+            .collect();
+        assert_eq!(refused.len(), 1, "{:?}", run.writes);
+        assert_eq!(refused[0].0, "queued_old");
+        match &refused[0].2[0] {
+            azlin_proto::hrana::Value::Text(why) => {
+                assert!(
+                    why.contains("days ago") && why.contains("ask again"),
+                    "{why}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// `restore_ran` over a replica, cell by cell: nothing, the first page, the whole chain, and a
@@ -3188,7 +3369,6 @@ mod tests {
             restore_pass(
                 plan,
                 &[1],
-                clock,
                 |stmt| std::future::ready(control_query(control, &stmt)),
                 || {
                     std::future::ready(RestoreRound {
