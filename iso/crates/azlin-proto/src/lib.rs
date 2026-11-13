@@ -77,6 +77,10 @@ pub mod payment_events;
 pub mod pghealth;
 // the tests' pins (ARCH27 RF12): files of the checkout, never in a build that ships
 #[cfg(any(test, feature = "pins"))]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the tests' kit is test code that the other crates' dev-dependencies compile into this lib (feature `pins`): its stats are the gates' own, and a gate that finds too few files fails its own minimum; the one allowance beside the unit tests' (ARCH30-3)"
+)]
 pub mod pins;
 pub mod placement;
 pub mod prices;

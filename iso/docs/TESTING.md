@@ -381,8 +381,11 @@ lives: `#![cfg_attr(test, allow(clippy::disallowed_methods, reason = ".."))]` at
 (`lib.rs`) and of each `tests/*.rs` that stats a path - a test asks the file system it just built, and a failed stat fails
 its assertion. It does not reach production code (the lib built without `cfg(test)` still reports it), which `lints.py
 --self-test` plants (`selftest_test_allow`); it excuses the whole lint in test code, so `UnixSecs::on` and the reqwest
-entries too (clippy cannot allow one path). `todo_gate`, `lint_gate` and `durable_gate` stay until a later step deletes
-them with a recorded baseline. Its last lines say what ran and what did not (a missing tool is
+entries too (clippy cannot allow one path). The tests' kit that azlin-proto compiles into its lib under the `pins` feature
+(the other crates' dev-dependencies turn it on, so a real `cargo clippy` of their tests lints it as lib code) carries the same
+allowance at its declaration in `lib.rs`: it is test code, and the lint run builds a crate without its dev-dependencies'
+features, so it does not see it. `todo_gate`, `lint_gate` and `durable_gate` stay until a later step deletes them with a
+recorded baseline. Its last lines say what ran and what did not (a missing tool is
 "not run", never "ok"): paste them into the commit message. Two more gates keep the tree
 honest. Every `#[ignore]` is a row of `scripts/ignored-tests.tsv` with what runs it and why
 (`g10_every_ignored_test_has_a_row`); a commit that moves a golden, a pin or a fixture carries a
