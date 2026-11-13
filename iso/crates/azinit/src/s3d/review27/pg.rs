@@ -180,6 +180,8 @@ async fn r11_a_full_disk_gets_its_space_back_from_volumes_without_live_shards() 
             abort: AtomicBool::new(false),
             status: Mutex::new((Status::Running, None)),
             taken_out: AtomicU64::new(0),
+            failed_checks: AtomicU64::new(0),
+            over_cap: AtomicBool::new(false),
         }),
     };
     let mut f = JobFile {
@@ -194,6 +196,7 @@ async fn r11_a_full_disk_gets_its_space_back_from_volumes_without_live_shards() 
         window: None,
         ended_at: None,
         why: None,
+        abandoned: 0,
     };
     let res = {
         // the disk is full: half a volume free, less than the 2-volume reserve

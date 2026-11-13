@@ -188,6 +188,8 @@ fn job(abort: bool) -> Arc<Job> {
         abort: AtomicBool::new(abort),
         status: Mutex::new((Status::Running, None)),
         taken_out: AtomicU64::new(0),
+        failed_checks: AtomicU64::new(0),
+        over_cap: AtomicBool::new(false),
     })
 }
 
@@ -204,6 +206,7 @@ fn file(stop_at: u32, window: Option<Window>) -> JobFile {
         window,
         ended_at: None,
         why: None,
+        abandoned: 0,
     }
 }
 
@@ -1743,6 +1746,7 @@ fn x_delta_node3_2_only_a_job_that_failed_within_a_day_is_recent() {
         window: None,
         ended_at,
         why: None,
+        abandoned: 0,
     };
     let at = |t: i64| UnixSecs::<NodeClock>::new(t);
     let day = FAILED_SKIP.to_i64();
@@ -2066,6 +2070,10 @@ async fn x_delta_node5_3_a_window_with_more_shards_failing_their_checks_than_the
         let mut f = file(*before.last().unwrap(), None);
         let outcome = compact(&w, &mut f);
         let pauses = flaky::pauses(&dir);
+        // the reads the window made of the shards that fail their checks (two each: the read and the one from the
+        // device): the window stops at the first one past the cap, it does not read on to its end (X-DELTA-NODE6-4)
+        let fired: u32 = planted.iter().map(flaky::Planted::fired).sum();
+        let counted = w.job.failed_checks.load(Ordering::Relaxed);
         drop(planted);
         s.store.attach(&spec).unwrap();
         let held = s
@@ -2082,10 +2090,23 @@ async fn x_delta_node5_3_a_window_with_more_shards_failing_their_checks_than_the
             let why = outcome.expect_err(&format!(
                 "{what}: the window went on past more shards than the take-out cap"
             ));
+            // the window stops at the first shard past the cap: it counts the 129th, however many more there are
             assert!(
-                why.contains(&format!("{taken} shards of the window")),
+                why.contains(&format!("{} shards of the window", taken.min(cap + 1))),
                 "{what}: {why}"
             );
+            assert_eq!(
+                counted,
+                u64::try_from(taken.min(cap + 1)).unwrap(),
+                "{what}: the weekly count of bad needles is told the shards of the window that was given up"
+            );
+            if flipped == needles.len() {
+                assert_eq!(
+                    fired,
+                    u32::try_from(2 * (cap + 1)).unwrap(),
+                    "{what}: the window read on past the 129th shard that failed its checks"
+                );
+            }
             assert!(why.contains("more than the 128"), "{what}: {why}");
             assert!(why.contains("the one past the cap"), "{what}: {why}");
             assert!(why.contains("no old volume is deleted"), "{what}: {why}");
@@ -2105,6 +2126,10 @@ async fn x_delta_node5_3_a_window_with_more_shards_failing_their_checks_than_the
             assert_eq!(listed, needles.len(), "{what}: a shard lost its row");
             assert!(f.window.is_none(), "{what}: the window is still named");
         } else {
+            assert_eq!(
+                counted, 0,
+                "{what}: a finished window told the weekly count nothing of its own (the commit does)"
+            );
             assert_eq!(
                 outcome,
                 Ok(Status::Done),
@@ -2326,4 +2351,195 @@ async fn x_delta_node5_9_a_window_that_meets_a_shortage_of_the_server_is_given_u
         assert!(s.store.has_disk(disk), "back in service as it was");
         every_live_shard_reads(&s, &live, disk, "after the failed window").await;
     }
+}
+
+/// X-DELTA-NODE6-3: the window's own pair of reads. A needle whose FIRST read fails with an I/O error and whose read from
+/// the device then comes back WRONG was taken out with its row and its old file deleted on that one wrong read, where the
+/// scrub needs two wrong reads from the device before it voids and NODE5-3 made the policy's own arm ask once more. A
+/// cable that fails one read and flips a bit in the next is a disk that is not itself: it is a doubt for the policy's look
+/// now (one pause), read again from the device like one that read whole, and MOVED when the look reads it whole - nothing
+/// is taken out, every live shard reads. RED by the old arm: `bad` is 1, there is no pause and the shard is gone.
+#[tokio::test]
+async fn x_delta_node6_3_a_needle_whose_first_read_fails_and_whose_read_from_the_device_is_wrong_is_a_doubt_and_moved_when_the_look_reads_it_whole(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (_, _, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let size = usize::try_from(shard_needle_size(len)).unwrap();
+    // the window's first read of the whole needle fails; its second read, from the device, comes back with a bit
+    // flipped (the walk's header read is a smaller read and passes; so does the policy's look, another size)
+    let failed = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Eio, Some(1));
+    let flipped = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Flip, Some(1));
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done", "{end:?}");
+    assert_eq!(
+        (failed.fired(), flipped.fired()),
+        (1, 1),
+        "the window's first read failed and its second came back wrong"
+    );
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        flaky::pauses(&dir),
+        vec![volume::UNREAD_GAP],
+        "a doubt: the policy made its one look after one pause"
+    );
+    assert_eq!(
+        load(&dir).unwrap().unwrap().bad,
+        0,
+        "a shard that read wrong at ONE read after an error was taken out"
+    );
+    drop((failed, flipped));
+    every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
+/// X-DELTA-NODE6-3, the other arm: the needle that failed once and read wrong once reads wrong at the policy's look too and
+/// at both reads of the second round - wrong reads that all returned bytes, which is the disk's word - and is taken out with
+/// the old volume's rows as a shard that fails its checks twice always was: counted, its row gone, its group rebuilds it.
+#[tokio::test]
+async fn x_delta_node6_3_a_needle_that_reads_wrong_at_every_look_after_the_error_is_taken_out_with_the_bad_ones(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let size = usize::try_from(shard_needle_size(len)).unwrap();
+    let failed = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Eio, Some(1));
+    // every read of the whole needle that comes back is wrong: the window's second read, and the second round's two
+    let wrong = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Flip, None);
+    // and the policy's look at the payload
+    let from = offset + shard_payload_at(len);
+    let at_the_look = flaky::plant(
+        &path,
+        from,
+        from + u64::from(len),
+        flaky::Hit::Flip,
+        Some(1),
+    );
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert_eq!(end.status, "done", "{end:?}");
+    assert_eq!(failed.fired(), 1);
+    assert_eq!(
+        wrong.fired(),
+        3,
+        "the window's second read and the second round's two"
+    );
+    assert_eq!(at_the_look.fired(), 1);
+    drop((failed, wrong, at_the_look));
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(load(&dir).unwrap().unwrap().bad, 1, "taken out");
+    let held = s.store.peek(disk, vec![skey(&live[i], pos)]).await.unwrap();
+    assert_eq!(held[0], Held::Absent, "its row went with the old volume's");
+    assert_eq!(read(&s, disk, &live[i], pos).await, None);
+    let r = s.pass(NOW).await;
+    let rebuilt: u64 = r
+        .healed
+        .iter()
+        .filter(|(pg, _)| *pg == live[i].pg)
+        .map(|(_, h)| h.rebuilt)
+        .sum();
+    assert_eq!(rebuilt, 1, "{:?}", r.healed);
+    every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
+/// X-DELTA-NODE6-4: a controller that corrupts what it hands over made a window of up to 200,000 shards fail its checks;
+/// the window read them ALL (twice each) before it looked at the count, was given up with an Info event nobody reads, and
+/// came back every night. The loop stops at the 129th shard that fails (its reads are counted in the cap test above), the
+/// shards that failed count toward the disk's weekly count of bad needles (the drain rule sees a disk that corrupts), and
+/// the SECOND night in a row the window is given up it is paged: a `disk_attention` event (class Paged), refreshed
+/// every night after. Through the engine: two jobs of one disk, the plants of every volume file of the disk flip every read
+/// of it (the walk's header reads end the walk, every row is read whole and fails its checks), and the job's file carries
+/// the count of nights across them. RED by the old loop: no count of the weekly tally, no `abandoned`, no page.
+#[tokio::test]
+async fn x_delta_node6_4_a_window_given_up_on_two_nights_in_a_row_is_counted_for_the_weekly_tally_and_paged(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    for c in &chunks(360) {
+        write(&s, c, &[]).await;
+    }
+    let disk = busiest(&s).await;
+    let (dir, _) = s.store.paths(disk).unwrap();
+    let numbers = volume_numbers(&dir).unwrap();
+    assert!(numbers.len() >= 3, "setup: volumes to compact: {numbers:?}");
+    // every read of the disk's volumes comes back with a bit flipped
+    let planted: Vec<flaky::Planted> = numbers
+        .iter()
+        .map(|n| flaky::plant(&volume_path(&dir, *n), 0, u64::MAX, flaky::Hit::Flip, None))
+        .collect();
+    let night = |at: i64| {
+        let s = &s;
+        async move {
+            let r = s.pass(at).await;
+            assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+            crate::util::logging::tap();
+            s.engine
+                .start_compaction(s.store.clone(), &s.map, 1, disk, at)
+                .unwrap();
+            let end = wait_end(s, disk).await;
+            (end, crate::util::logging::tapped())
+        }
+    };
+    let paged = |events: &[crate::util::logging::Event]| {
+        events.iter().filter(|e| e.kind == "disk_attention").count()
+    };
+    assert_eq!(
+        s.engine.scrub.take_bad(disk),
+        0,
+        "setup: nothing counted yet"
+    );
+    // night one: given up, counted once, not paged (a failed night is the schedule's to retry)
+    let (end, events) = night(NOW).await;
+    assert!(
+        end.status.starts_with("failed") && end.status.contains("more than the 128"),
+        "{end:?}"
+    );
+    let file = load(&dir).unwrap().unwrap();
+    assert_eq!((file.abandoned, file.bad), (1, 0), "{file:?}");
+    assert_eq!(paged(&events), 0, "one night is no page: {events:?}");
+    assert_eq!(
+        s.engine.scrub.take_bad(disk),
+        u64::from(volume::TAKE_OUT_MAX) + 1,
+        "the shards of the window that was given up count toward the weekly tally"
+    );
+    // night two: the same window again - paged
+    let (end, events) = night(NOW + 86_400).await;
+    assert!(end.status.starts_with("failed"), "{end:?}");
+    let file = load(&dir).unwrap().unwrap();
+    assert_eq!(file.abandoned, 2, "{file:?}");
+    assert_eq!(
+        paged(&events),
+        1,
+        "the second night in a row is paged: {events:?}"
+    );
+    let said = events
+        .iter()
+        .find(|e| e.kind == "disk_attention")
+        .expect("the event");
+    assert_eq!(said.level, log::Level::Error);
+    assert!(
+        said.message.contains("2 nights in a row"),
+        "{}",
+        said.message
+    );
+    drop(planted);
+    // the disk is back in service as it was, and a finished window ends the run of nights
+    assert!(s.store.has_disk(disk));
+    let (end, events) = night(NOW + 2 * 86_400).await;
+    assert_eq!(end.status, "done", "{end:?}");
+    assert_eq!(
+        load(&dir).unwrap().unwrap().abandoned,
+        0,
+        "a finished job ends the nights"
+    );
+    assert_eq!(paged(&events), 0);
 }

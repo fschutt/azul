@@ -55,6 +55,8 @@ async fn r02_an_index_restored_from_a_copy_older_than_a_compaction_still_reads_e
         abort: AtomicBool::new(false),
         status: Mutex::new((Status::Running, None)),
         taken_out: AtomicU64::new(0),
+        failed_checks: AtomicU64::new(0),
+        over_cap: AtomicBool::new(false),
     });
     let work = Work {
         disk: 1,
@@ -75,6 +77,7 @@ async fn r02_an_index_restored_from_a_copy_older_than_a_compaction_still_reads_e
         window: None,
         ended_at: None,
         why: None,
+        abandoned: 0,
     };
     let done = tokio::task::spawn_blocking(move || compact(&work, &mut file))
         .await

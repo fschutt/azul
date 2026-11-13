@@ -205,6 +205,11 @@ pub struct JobFile {
     pub ended_at: Option<i64>,
     /// Why it failed or was aborted.
     pub why: Option<String>,
+    /// How many nights in a row a window of this disk was given up for more shards failing their checks or
+    /// unread than one window may take out (X-DELTA-NODE6-4): carried from job to job, ended by a finished one. The
+    /// second night is paged (a `disk_attention` event).
+    #[serde(default)]
+    pub abandoned: u32,
 }
 
 /// A running job as the engine sees it.
@@ -219,6 +224,12 @@ pub struct Job {
     /// checks and shards the disk would not hand over in any look. What the scrub's loop tells the
     /// disk's weekly count of bad needles when the job ends (X-NODE3-L-2).
     pub taken_out: AtomicU64,
+    /// The shards of a window given up over the take-out cap that failed their checks or would not read when it was
+    /// given up: they were not taken out, but a controller that corrupts what it hands over is what the disk's weekly
+    /// count of bad needles is for. Told with [`Job::taken_out`] when the job ends (X-DELTA-NODE6-4).
+    pub failed_checks: AtomicU64,
+    /// A window was given up over the take-out cap: the job's file counts the night ([`JobFile::abandoned`]).
+    pub over_cap: AtomicBool,
 }
 
 impl Job {
@@ -537,6 +548,44 @@ fn abandon_window(w: &Work, f: &mut JobFile, cur: Option<Volume>) -> Result<(), 
     save(&w.shard_dir, f).map_err(|e| e.to_string())
 }
 
+/// Gives up a window with more shards failing their checks or unread than the cap: the old volumes stay as they were
+/// (`abandon_window`), the job tells the disk's weekly count of bad needles how many failed ([`Job::failed_checks`]) and
+/// notes the night ([`Job::over_cap`]), and the error names the first file and the one past the cap (X-DELTA-NODE3-2,
+/// X-DELTA-NODE5-3, X-DELTA-NODE6-4). `taking` is the number counted when it was given up: the 129th.
+#[allow(clippy::too_many_arguments)]
+fn over_cap(
+    w: &Work,
+    f: &mut JobFile,
+    cur: Option<Volume>,
+    volumes: (u32, u32),
+    limit: usize,
+    taking: usize,
+    bad_at: &[String],
+    unread: &[Doubt],
+) -> Result<String, String> {
+    let (lo, hi) = volumes;
+    let names: Vec<String> = bad_at
+        .iter()
+        .cloned()
+        .chain(
+            unread
+                .iter()
+                .map(|d| named(&w.shard_dir, d.volume, d.offset, &d.why)),
+        )
+        .collect();
+    let first = names.first().map_or("", String::as_str);
+    let past = names.get(limit).map_or("", String::as_str);
+    let why = format!(
+        "{taking} shards of the window of volumes {lo}..={hi} fail their checks or cannot be read - more than the {limit} one window may take out - the first {first}, the one past the cap {past}: the window is left as it was and no old volume is deleted"
+    );
+    w.job
+        .failed_checks
+        .fetch_add(u64::try_from(taking).unwrap_or(u64::MAX), Ordering::Relaxed);
+    w.job.over_cap.store(true, Ordering::Relaxed);
+    abandon_window(w, f, cur)?;
+    Ok(why)
+}
+
 /// The job's blocking part: window after window until every volume up to `stop_at` is
 /// rewritten or the job is aborted.
 pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
@@ -651,6 +700,22 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                     abandon_window(w, f, cur.take())?;
                     return Ok(Status::Aborted);
                 }
+                // the 129th shard that failed its checks or would not read gave the window up: the rest of it is
+                // not read (the loop used to read a window to its end, up to 200,000 shards and 64 GiB, before it
+                // looked at the count) (X-DELTA-NODE6-4)
+                let taking = bad.len().saturating_add(unread.len());
+                if taking > cap {
+                    return Err(over_cap(
+                        w,
+                        f,
+                        cur.take(),
+                        (lo, hi),
+                        cap,
+                        taking,
+                        &bad_at,
+                        &unread,
+                    )?);
+                }
                 // One read is not the disk's word: a shard that fails its read - an error, a wrong
                 // byte - is read again from the device. Only bytes that fail their checks there too
                 // are bad (taken out, the old file deleted with them, and rebuilt from the others);
@@ -667,6 +732,25 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                                 it.offset
                             );
                             n
+                        }
+                        // an error at the first read and ONE wrong read from the device are not two wrong reads: a cable
+                        // that fails a read and flips a bit in the next is a disk that is not itself, and the window
+                        // used to take the shard out and delete its old file on that one wrong read, where the scrub
+                        // asks for a second wrong read from the device before it voids. It is a doubt for one more
+                        // look, as the policy's `Bad` is: the looks decide, and it is taken out only on two wrong
+                        // reads that both returned bytes (the second round, `again`) (X-DELTA-NODE6-3)
+                        Err(Flaw::Bytes(why)) if !again && matches!(first, Flaw::Io(_)) => {
+                            unread.push(Doubt {
+                                key: it.key,
+                                volume: it.volume,
+                                offset: it.offset,
+                                len: it.len,
+                                blake3: it.blake3,
+                                why: format!(
+                                    "the first read failed ({first:?}) and the read from the device came back with wrong bytes ({why})"
+                                ),
+                            });
+                            continue;
                         }
                         Err(Flaw::Bytes(why)) => {
                             crate::event!(
@@ -766,23 +850,18 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                 // or its cable or controller is: nothing is taken out wholesale - the window is given
                 // up with every old volume as it was, and the schedule leaves the disk for a day
                 // (X-DELTA-NODE3-2; the bytes that fail their checks count as the ones that do not read,
-                // X-DELTA-NODE5-3). The scrub's own cap takes such shards out a window at a time
-                let names: Vec<String> = bad_at
-                    .iter()
-                    .cloned()
-                    .chain(
-                        unread
-                            .iter()
-                            .map(|d| named(&w.shard_dir, d.volume, d.offset, &d.why)),
-                    )
-                    .collect();
-                let first = names.first().map_or("", String::as_str);
-                let past = names.get(cap).map_or("", String::as_str);
-                let why = format!(
-                    "{taking} shards of the window of volumes {lo}..={hi} fail their checks or cannot be read - more than the {cap} one window may take out - the first {first}, the one past the cap {past}: the window is left as it was and no old volume is deleted"
-                );
-                abandon_window(w, f, cur.take())?;
-                return Err(why);
+                // X-DELTA-NODE5-3). The scrub's own cap takes such shards out a window at a time. The
+                // loop stops at the 129th already; the verdicts of the policy can add to the count here
+                return Err(over_cap(
+                    w,
+                    f,
+                    cur.take(),
+                    (lo, hi),
+                    cap,
+                    taking,
+                    &bad_at,
+                    &unread,
+                )?);
             }
             if unread.is_empty() {
                 break;
@@ -1019,6 +1098,8 @@ impl PgEngine {
                 "{why}: the place of a compaction does not read; no new one starts over its window"
             )
         })?;
+        // the nights in a row a window of this disk was given up over the cap go on from the last job's file
+        let abandoned = kept.as_ref().map_or(0, |f| f.abandoned);
         if let Some(file) = kept.filter(|f| f.status == Status::Running) {
             return Ok(self.launch(run, store, spec, shard_dir, index_path, file, partners));
         }
@@ -1039,6 +1120,7 @@ impl PgEngine {
             window: None,
             ended_at: None,
             why: None,
+            abandoned,
         };
         save(&shard_dir, &file).map_err(|e| e.to_string())?;
         Ok(self.launch(run, store, spec, shard_dir, index_path, file, partners))
@@ -1124,6 +1206,8 @@ impl PgEngine {
             abort: AtomicBool::new(false),
             status: Mutex::new((Status::Running, None)),
             taken_out: AtomicU64::new(0),
+            failed_checks: AtomicU64::new(0),
+            over_cap: AtomicBool::new(false),
         });
         let disk = spec.id;
         self.compactions
@@ -1222,6 +1306,16 @@ impl PgEngine {
             Ok(s) => (s, None),
             Err(e) => (Status::Failed, Some(e)),
         };
+        // the nights in a row a window of this disk was given up over the take-out cap: a finished job ends the
+        // run of them, a job that failed or stopped for another reason leaves the count where it was
+        // (X-DELTA-NODE6-4)
+        let over = job.over_cap.load(Ordering::Relaxed);
+        file.abandoned = match (over, status) {
+            (true, _) => file.abandoned.saturating_add(1),
+            (false, Status::Done) => 0,
+            (false, _) => file.abandoned,
+        };
+        let nights = file.abandoned;
         file.status = status;
         file.ended_at = Some(t);
         file.why = why.clone();
@@ -1244,8 +1338,14 @@ impl PgEngine {
         // the shards its windows took out count toward the disk's weekly count of bad needles, which
         // the scrub's loop tells the disk's repair signal; whatever way the job ended: a window that
         // committed before a later one failed took its shards out for good (X-NODE3-L-2)
-        self.scrub
-            .note_bad(disk, job.taken_out.load(Ordering::Relaxed));
+        // ... and so do the shards of a window that was given up over the cap: they failed their checks, though none
+        // was taken out - a controller that corrupts what it hands over is what the count is for (X-DELTA-NODE6-4)
+        self.scrub.note_bad(
+            disk,
+            job.taken_out
+                .load(Ordering::Relaxed)
+                .saturating_add(job.failed_checks.load(Ordering::Relaxed)),
+        );
         // the job is over for whoever looks: the place is free as its status turns, not after the
         // events below
         drop(run);
@@ -1274,6 +1374,17 @@ impl PgEngine {
                 status.as_str(),
                 why.map(|w| format!(": {w}")).unwrap_or_default()
             ),
+        }
+        // the second night in a row a window of this disk is given up over the cap: nothing else tells the operator
+        // that the disk's dead bytes are never reclaimed (the `compaction` event is Info, the retry is nightly and
+        // the deep scrub clears 128 a ten-minute step), so this one is paged: a `disk_attention` event, the class
+        // of "a data disk needs the operator", refreshed every night it goes on (X-DELTA-NODE6-4)
+        if over && nights >= 2 {
+            crate::event!(
+                log::Level::Error,
+                "disk_attention",
+                "disk {disk}: the compaction's window was given up on {nights} nights in a row for more shards failing their checks or unread than one window may take out: the disk's dead bytes are not reclaimed and it fills; its cable or controller is the first suspect (`azctl disk life`), the deep scrub removes them a few at a time"
+            );
         }
         self.kick.notify_one();
     }
@@ -1352,6 +1463,7 @@ impl JobFile {
             window: None,
             ended_at: None,
             why: None,
+            abandoned: 0,
         })
     }
 }
