@@ -1089,10 +1089,10 @@ pub static RULES: [Rule; 61] = [
         severity: Severity::Warning,
         subject: SubjectKind::None,
         title: "a customer's money arrived after its checkout closed and nothing was handed out for it",
-        cleared: "every late payment is answered by a refund",
-        todo: "The money was taken and nothing was handed out: a payment for a checkout that had expired or been declined, a month of a plan its reversal or its mandate's stop had ended, or a second payment of a checkout paid already. `azctl payments list --kind paid` shows them: their action says refund it. Refund each at its provider (`azctl payments refund <event>`, for cash by post `azctl payments cash refund`): the provider's webhook books the refund and the page resolves on the next run. No age closes it: only a reversal booked for the money does.",
-        when: "a paid payment event whose action says it arrived late (a closed checkout's payment, a month of a reversed or stopped plan, a second payment) is not answered yet: the reversals of its checkout booked since its first late event (a refund, a SEPA return, a chargeback that no restore undid) do not come to the late money; a payment table that cannot be read leaves an open page open and is a problem of the run",
-        dedup_secs: Secs::hours(24),
+        cleared: "every late payment is answered: refunded, or kept by the operator",
+        todo: "The money was taken and nothing was handed out: a payment for a checkout that had expired or been declined, a month of a plan its reversal or its mandate's stop had ended, or a second payment of a checkout paid already. The notice says how many wait and how long the oldest has waited, and it is told again when another one arrives. `azctl payments list --kind paid` shows them: their action says refund it. Refund each at its provider (`azctl payments refund <event>`, for cash by post `azctl payments cash refund`): the provider's webhook books the refund. A customer the operator served by hand, or money kept on purpose, is decided with `azctl payments keep <event>`. The page resolves on the next run once every late payment is refunded or kept. No age closes it.",
+        when: "a paid payment event whose action says it arrived late (a closed checkout's payment, a month of a reversed or stopped plan, a second payment) is not answered yet: the reversals of its checkout booked since its first late event (a refund, a SEPA return, a chargeback that no restore undid) do not come to the late money and the operator has not decided on it (`azctl payments keep`); a payment table that cannot be read leaves an open page open and is a problem of the run; a late payment booked since the last run tells an open page again",
+        dedup_secs: Secs::ZERO,
         clear_secs: Secs::ZERO,
         event: false,
     },
@@ -1642,6 +1642,15 @@ pub struct ServiceFacts {
     /// none when the count could not be read: that is no evidence of none, so the class is blind
     /// ([`Facts::blind`]) and an open page stays.
     pub late_payments: Option<i64>,
+    /// The day the OLDEST unanswered late payment was booked (the payment side's own stamp: the Worker's clock);
+    /// none when no count was read or none waits. The notice says how long it has waited (X-DELTA-NODE6-9).
+    pub late_oldest: Option<crate::units::UnixSecs<crate::units::WorkerClock>>,
+    /// The id of the NEWEST unanswered late payment: it rises with each one booked, so a run that sees a higher
+    /// one than the last run's ([`advance_marks`]) knows a new late payment came; none as for `late_oldest`.
+    pub late_newest: Option<i64>,
+    /// A late payment was booked since the last run ([`advance_marks`], X-DELTA-NODE6-9): a page of the
+    /// class that was told already is told again with the new count.
+    pub late_newer: bool,
     /// When the control database last went off site (the newest info `backup_export` event of an
     /// export node, [`crate::watcher::turso_export_at`]); 0 when none is on record, none while no
     /// node is named to export it.
@@ -1787,6 +1796,9 @@ pub const MORE_MARK: &str = "more";
 pub const PROBE_MARK: &str = "probe:b";
 /// The key of the token server's outside-in probe mark (M40).
 pub const TOKEN_PROBE_MARK: &str = "probe:token";
+/// The key of the mark that remembers the newest unanswered late payment the last run saw (its event id, the
+/// mark's `value`): a higher one is a late payment booked since, and tells the open page again (X-DELTA-NODE6-9).
+pub const LATE_MARK: &str = "late-payment";
 /// A block address that has not answered the watcher this long pages (`endpoint-unreachable`):
 /// two runs in a row of the 5-minute cron, so one lost request pages nobody.
 pub const PROBE_FAIL_SECS: crate::units::Secs = crate::units::Secs::mins(4);
@@ -1803,9 +1815,32 @@ pub fn advance_marks(facts: &mut Facts, marks: &[Mark]) -> Vec<Mark> {
                 && !m.key.starts_with(REPAIR_MARK)
                 && !m.key.starts_with(PROBE_MARK)
                 && m.key != TOKEN_PROBE_MARK
+                && m.key != LATE_MARK
         })
         .cloned()
         .collect();
+    // X-DELTA-NODE6-9: the newest late payment this run sees against the last run's: a higher id is a late
+    // payment booked since, however the count moved meanwhile (one answered, one booked: the count is the
+    // same). A count nobody read says nothing (the mark stays as it was); none waiting forgets the mark.
+    let late_prev = find(LATE_MARK);
+    match (facts.service.late_payments, facts.service.late_newest) {
+        (Some(n), Some(newest)) if n > 0 => {
+            let rose = late_prev.is_some_and(|p| newest > p.value);
+            facts.service.late_newer = rose;
+            out.push(Mark {
+                key: LATE_MARK.to_string(),
+                tag: String::new(),
+                value: newest,
+                at: if rose {
+                    now
+                } else {
+                    late_prev.map_or(now, |p| p.at)
+                },
+            });
+        }
+        (None, _) => out.extend(late_prev.cloned()),
+        (Some(_), _) => {}
+    }
     // the outside-in probes (M40): since when one fails; an answer ends it, no probe keeps it
     let mut probed = |key: String, probe: Option<bool>| -> Option<i64> {
         let prev = find(&key);
@@ -2671,6 +2706,9 @@ pub struct PageRow {
     pub resolved_sent_at: Option<i64>,
     /// Since when its condition is gone; it resolves once that lasts the class's clear time.
     pub clear_since: Option<i64>,
+    /// What the notice of its class counts, from THIS run's facts ([`tally_of`]); never stored. None for a
+    /// class that does not count.
+    pub tally: Option<Tally>,
 }
 
 /// A change [`reconcile`] makes to the page rows.
@@ -2853,6 +2891,68 @@ impl Matcher {
     /// `label=value`, as `parse` reads it.
     pub fn text(&self) -> String {
         format!("{}={}", self.label, self.value)
+    }
+}
+
+/// What the notice of a class that counts says besides its ids (X-DELTA-NODE6-9): how many wait, and how long the
+/// oldest has waited. The watcher builds it from the run's facts ([`tally_of`]) and the page rows carry it to the
+/// notice ([`PageRow::tally`]); it is no stored fact, so a notice that waited for a channel says the count of the run
+/// that sends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tally {
+    /// How many wait.
+    pub count: u32,
+    /// How long the oldest has waited; none when its age is not known.
+    pub oldest: Option<Secs>,
+}
+
+impl Tally {
+    /// `3 late payments, the oldest 2 days`: the count of `noun` and the age of the oldest, in whole days.
+    fn words(&self, noun: &str) -> String {
+        let plural = if self.count == 1 { "" } else { "s" };
+        let age = match self.oldest.map(|a| a.get() / 86_400) {
+            None => String::new(),
+            Some(0) => ", the oldest under a day".to_string(),
+            Some(1) => ", the oldest 1 day".to_string(),
+            Some(days) => format!(", the oldest {days} days"),
+        };
+        format!("{} {noun}{plural}{age}", self.count)
+    }
+}
+
+/// The tally the notice of `class` carries in a run of `f`: the late payments that wait for the operator, how many
+/// and since when; none for a class that does not count, or when none waits or the count was not read.
+pub fn tally_of(class: Class, f: &Facts) -> Option<Tally> {
+    match class {
+        Class::LatePayment => {
+            let count = f.service.late_payments.filter(|n| *n > 0)?;
+            let now = crate::units::UnixSecs::<crate::units::WorkerClock>::new(f.now);
+            Some(Tally {
+                count: u32::try_from(count).unwrap_or(u32::MAX),
+                oldest: f.service.late_oldest.and_then(|at| now.since(at)),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The notice of the opening of a page of `class` about `node` / `block`, with its `tally` when the class counts:
+/// `Azlin warning: 3 late payments, the oldest 2 days: refund or serve them. Open AzCtl.` Any other class, and a
+/// class without a tally, reads as [`render`] has it.
+pub fn render_tallied(
+    class: Class,
+    node: Option<i64>,
+    block: Option<i64>,
+    tally: Option<Tally>,
+) -> String {
+    match (class, tally) {
+        (Class::LatePayment, Some(t)) => format!(
+            "Azlin {}: {}: refund or serve {}. Open AzCtl.",
+            class.rule().severity.as_str(),
+            t.words("late payment"),
+            if t.count == 1 { "it" } else { "them" }
+        ),
+        _ => render(class, node, block, false),
     }
 }
 
@@ -3097,7 +3197,12 @@ pub fn due_notices_with(
         node: r.node,
         block: r.block,
         resolved,
-        text: render(class, r.node, r.block, resolved),
+        // the opening of a class that counts says how many wait (X-DELTA-NODE6-9)
+        text: if resolved {
+            render(class, r.node, r.block, true)
+        } else {
+            render_tallied(class, r.node, r.block, r.tally)
+        },
     };
     let mut due: Vec<((Severity, bool, i64, i64), Notice)> = Vec::new();
     for r in rows {

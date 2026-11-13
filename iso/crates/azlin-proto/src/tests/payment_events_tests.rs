@@ -60,3 +60,49 @@ fn x_ar3_m1_the_reading_of_a_reversal_that_stands_is_the_one_the_token_crate_had
     );
     assert_eq!(REVERSALS, ["sepa_return", "chargeback", "refund"]);
 }
+
+/// X-DELTA-NODE6-9: the operator's decision on one late payment writes a word that is none of the three the
+/// count looks for (so the event is no late payment any more), with the note after it; the statement binds the
+/// late words it guards on (only an event that is still late takes it) and splices none; the count's row answers the
+/// oldest day and the newest id beside `n`.
+#[test]
+fn x_delta_node6_9_the_kept_word_is_no_late_word_and_the_decision_takes_only_a_late_event() {
+    assert_eq!(
+        Late::parse(LATE_KEPT),
+        None,
+        "the decision would decide nothing"
+    );
+    assert!(LATE_KEPT.is_ascii() && !LATE_KEPT.contains('\''));
+    let with = keep_stmt(7, Some("  served by hand on the phone "));
+    assert_eq!(
+        with.args.first(),
+        Some(&crate::hrana::Value::Text(format!(
+            "{LATE_KEPT}; served by hand on the phone"
+        )))
+    );
+    assert_eq!(
+        keep_stmt(7, None).args.first(),
+        Some(&crate::hrana::Value::Text(LATE_KEPT.to_string()))
+    );
+    assert_eq!(
+        keep_stmt(7, Some("   ")).args.first(),
+        Some(&crate::hrana::Value::Text(LATE_KEPT.to_string())),
+        "a blank note is none"
+    );
+    assert_eq!(with.args.get(1), Some(&crate::hrana::Value::Integer(7)));
+    assert_eq!(with.args.len(), 5);
+    for l in Late::ALL {
+        assert!(!with.sql.contains(l.as_str()), "{l:?} is spliced");
+    }
+    assert!(
+        with.sql.contains("kind = 'paid'") && with.sql.contains("action in (?3, ?4, ?5)"),
+        "only a late paid event takes the decision: {}",
+        with.sql
+    );
+    let count = unhandled_late_stmt();
+    assert!(
+        count.sql.contains("min(p.at) as oldest_at") && count.sql.contains("max(p.id) as newest"),
+        "{}",
+        count.sql
+    );
+}

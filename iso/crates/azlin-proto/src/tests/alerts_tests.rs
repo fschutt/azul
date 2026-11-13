@@ -84,6 +84,9 @@ fn healthy(k: u32, m: u32) -> Facts {
             ct_unknown: Some(0),
             open_reversals: Some(0),
             late_payments: Some(0),
+            late_oldest: None,
+            late_newest: None,
+            late_newer: false,
             turso_export_at: Some(NOW - 3 * HOUR),
             operator_credential_at: None,
             daily_report_at: None,
@@ -375,6 +378,9 @@ fn everything_wrong() -> Facts {
         ct_unknown: Some(0),
         open_reversals: Some(0),
         late_payments: Some(0),
+        late_oldest: None,
+        late_newest: None,
+        late_newer: false,
         turso_export_at: Some(NOW - 2 * DAY),
         operator_credential_at: Some(NOW - 600),
         daily_report_at: None,
@@ -3048,6 +3054,191 @@ fn x_ar3_nd2_a_reporting_node_without_a_failed_disk_list_is_blind_for_disk_faile
     silent.nodes[1].reported_at = Some(NOW - HOUR);
     assert!(evaluate_all(&silent).unreported_disks.is_empty());
 }
+
+// ---- X-DELTA-NODE6-9: late money carries a count, tells the page again, and has a decision --------------
+
+/// Late payments as the run's facts hold them: `count` wait, the oldest booked `oldest_days` days ago, the newest
+/// is the event `newest`.
+fn late_facts(count: i64, oldest_days: i64, newest: i64) -> Facts {
+    let mut f = healthy(2, 1);
+    f.service.late_payments = Some(count);
+    f.service.late_oldest = Some(UnixSecs::<crate::units::WorkerClock>::new(
+        NOW - oldest_days * DAY,
+    ));
+    f.service.late_newest = Some(newest);
+    f
+}
+
+/// X-DELTA-NODE6-9: `late-payment` was one page without a number: the first late payment hid every later one.
+/// The notice says how many wait and how long the oldest has waited, from the run's own facts and through the
+/// page row, which is what the run sends.
+#[test]
+fn x_delta_node6_9_the_late_payment_notice_says_how_many_wait_and_how_long_the_oldest_has() {
+    let f = late_facts(3, 2, 30);
+    let tally = tally_of(Class::LatePayment, &f).expect("late payments wait");
+    assert_eq!(
+        tally,
+        Tally {
+            count: 3,
+            oldest: Some(Secs::new(2 * DAY as u64))
+        }
+    );
+    let said =
+        "Azlin warning: 3 late payments, the oldest 2 days: refund or serve them. Open AzCtl.";
+    assert_eq!(
+        render_tallied(Class::LatePayment, None, None, Some(tally)),
+        said
+    );
+    for (count, days, words) in [
+        (
+            1,
+            0,
+            "1 late payment, the oldest under a day: refund or serve it",
+        ),
+        (1, 1, "1 late payment, the oldest 1 day: refund or serve it"),
+        (
+            2,
+            9,
+            "2 late payments, the oldest 9 days: refund or serve them",
+        ),
+    ] {
+        let t = tally_of(Class::LatePayment, &late_facts(count, days, 5)).expect("a tally");
+        assert_eq!(
+            render_tallied(Class::LatePayment, None, None, Some(t)),
+            format!("Azlin warning: {words}. Open AzCtl.")
+        );
+    }
+    // none waiting, or the count not read: no tally; no other class counts
+    let mut none = late_facts(0, 0, 5);
+    assert_eq!(tally_of(Class::LatePayment, &none), None);
+    none.service.late_payments = None;
+    assert_eq!(tally_of(Class::LatePayment, &none), None);
+    assert_eq!(tally_of(Class::NodeDown, &f), None);
+    // an age nobody knows is left out of the words
+    let mut unknown_age = late_facts(2, 1, 5);
+    unknown_age.service.late_oldest = None;
+    assert_eq!(
+        render_tallied(
+            Class::LatePayment,
+            None,
+            None,
+            tally_of(Class::LatePayment, &unknown_age)
+        ),
+        "Azlin warning: 2 late payments: refund or serve them. Open AzCtl."
+    );
+    // a class without a tally reads as the table has it
+    assert_eq!(
+        render_tallied(Class::NodeDown, Some(7), Some(2), None),
+        render(Class::NodeDown, Some(7), Some(2), false)
+    );
+    // through the page row, which the run sends: the opening notice carries the words
+    let row = PageRow {
+        id: 7,
+        key: "late-payment".into(),
+        class: PageClass::Known(Class::LatePayment),
+        opened_at: NOW - 60,
+        tally: Some(tally),
+        ..Default::default()
+    };
+    let due = due_notices(&[row.clone()], &[], NOW, None);
+    assert_eq!(due.notices.len(), 1, "{due:?}");
+    assert_eq!(due.notices[0].text, said);
+    // the all-clear is the table's
+    let done = PageRow {
+        resolved_at: Some(NOW - 30),
+        delivered_at: Some(NOW - 3600),
+        tally: Some(tally),
+        ..row
+    };
+    let clear = due_notices(&[done], &[], NOW, None);
+    assert_eq!(
+        clear.notices[0].text,
+        "Azlin resolved: every late payment is answered: refunded, or kept by the operator."
+    );
+}
+
+/// X-DELTA-NODE6-9: a late payment booked since the last run is told, though the page was told already. The newest
+/// event id is what a run compares, so a late payment that came while another was answered (the count is the same)
+/// is not lost; the first look only remembers; an unread count leaves the mark; none waiting forgets it.
+#[test]
+fn x_delta_node6_9_a_higher_newest_late_payment_than_the_last_run_saw_is_a_new_one_whatever_the_count(
+) {
+    let mark_of = |marks: &[Mark]| {
+        marks
+            .iter()
+            .find(|m| m.key == LATE_MARK)
+            .map(|m| (m.value, m.at))
+    };
+    let mut first = late_facts(1, 3, 20);
+    let marks = advance_marks(&mut first, &[]);
+    assert!(!first.service.late_newer, "the first look only remembers");
+    assert_eq!(mark_of(&marks), Some((20, NOW)));
+    // the same newest again: nothing new, and the mark keeps its time
+    let mut same = late_facts(1, 3, 20);
+    same.now = NOW + 300;
+    let marks = advance_marks(&mut same, &marks);
+    assert!(!same.service.late_newer);
+    assert_eq!(mark_of(&marks), Some((20, NOW)));
+    // one answered and one booked: the count is the same, the newest is higher
+    let mut booked = late_facts(1, 3, 21);
+    booked.now = NOW + 600;
+    let marks = advance_marks(&mut booked, &marks);
+    assert!(booked.service.late_newer, "a late payment booked since");
+    assert_eq!(mark_of(&marks), Some((21, NOW + 600)));
+    // the newest was answered: the count and the mark go down, and that is nothing new
+    let mut down = late_facts(1, 3, 12);
+    down.now = NOW + 900;
+    let marks = advance_marks(&mut down, &marks);
+    assert!(!down.service.late_newer);
+    assert_eq!(mark_of(&marks).map(|m| m.0), Some(12));
+    // a late payment after that is new again, though 15 is below the 21 the mark once held
+    let mut later = late_facts(2, 3, 15);
+    later.now = NOW + 1200;
+    let marks = advance_marks(&mut later, &marks);
+    assert!(later.service.late_newer);
+    // a count nobody read leaves the mark as it was; none waiting forgets it
+    let mut unread = late_facts(1, 3, 99);
+    unread.service.late_payments = None;
+    let kept = advance_marks(&mut unread, &marks);
+    assert!(!unread.service.late_newer);
+    assert_eq!(mark_of(&kept).map(|m| m.0), Some(15));
+    let mut none = late_facts(0, 0, 0);
+    none.service.late_newest = None;
+    none.service.late_oldest = None;
+    assert_eq!(mark_of(&advance_marks(&mut none, &marks)), None);
+}
+
+/// X-DELTA-NODE6-9: the page of the first late payment, answered and resolved yesterday, held the next one's
+/// notice back for 24 hours after the first one's delivery (the dedup window across rows). Money is the class
+/// where the first row must not hide the next: no window holds it (an answered page needs a human to open again).
+#[test]
+fn x_delta_node6_9_a_second_late_payment_is_not_held_back_behind_the_first_ones_delivery() {
+    assert_eq!(Class::LatePayment.rule().dedup_secs, Secs::ZERO);
+    let first = PageRow {
+        id: 1,
+        key: "late-payment".into(),
+        class: PageClass::Known(Class::LatePayment),
+        opened_at: NOW - 30 * HOUR,
+        delivered_at: Some(NOW - 20 * HOUR),
+        resolved_at: Some(NOW - 10 * HOUR),
+        resolved_sent_at: Some(NOW - 10 * HOUR),
+        ..Default::default()
+    };
+    let second = PageRow {
+        id: 2,
+        key: "late-payment".into(),
+        class: PageClass::Known(Class::LatePayment),
+        opened_at: NOW - 60,
+        ..Default::default()
+    };
+    let due = due_notices(&[first, second], &[], NOW, None);
+    assert_eq!(
+        due.notices.iter().map(|n| n.page).collect::<Vec<_>>(),
+        vec![Some(2)],
+        "the new late payment waits for no window"
+    );
+}
+
 // ---- X-DELTA-NODE6-6: a boot proof is bound to the node whose facts hold it ---------------------------------
 
 /// X-DELTA-NODE6-6: `VerifiedBoot` was bound to its node where it is made and nowhere it is used: a loop that pairs

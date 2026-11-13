@@ -1816,6 +1816,18 @@ pub enum PaymentsCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Record that a late payment was served by hand, or is kept on purpose: it no longer counts for the
+    /// `late-payment` page, which resolves once none is left. No refund is asked.
+    Keep {
+        /// The late `paid` event (`payments list --kind paid`).
+        id: i64,
+        /// Why (kept with the decision).
+        #[arg(long)]
+        note: Option<String>,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2).
     StopMandate {
         id: i64,
@@ -8630,6 +8642,11 @@ async fn run(
                 PaymentsCmd::Accept { id, note, dry_run } => {
                     live_guard_unless(&cfg, dry_run, &e, yes).await?;
                     let a = payments::accept(&ctl, id, note.as_deref(), yes, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
+                }
+                // a `money` row of the command table: it asks and writes the audit row first (no arm of its own guard)
+                PaymentsCmd::Keep { id, note, dry_run } => {
+                    let a = payments::keep(&ctl, id, note.as_deref(), yes, dry_run).await?;
                     out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 PaymentsCmd::StopMandate { id, dry_run } => {

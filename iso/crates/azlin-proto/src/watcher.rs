@@ -316,8 +316,9 @@ pub struct Tables {
     pub ct: Rows,
     /// `n`: the SEPA returns and chargebacks of the last 30 days without a decision.
     pub reversals: Rows,
-    /// `n`: the late payments no refund has answered ([`crate::payment_events::unhandled_late_stmt`]);
-    /// one row whenever the table reads, none when it did not (a problem of the run).
+    /// `n, oldest_at, newest`: the late payments no refund or decision has answered, the day the oldest was booked and
+    /// the id of the newest ([`crate::payment_events::unhandled_late_stmt`]); one row whenever the table reads, none
+    /// when it did not (a problem of the run).
     pub late: Rows,
     /// `at`: the newest daily export of the control database that went off site (an info
     /// `backup_export` event of an export node).
@@ -760,6 +761,15 @@ pub fn facts_from(
             ct_unknown: t.ct.first().map(|r| r.i64("n")),
             open_reversals: t.reversals.first().map(|r| r.i64("n")),
             late_payments: t.late.first().map(|r| r.i64("n")),
+            // the payment side's own stamp of the day (the Worker's clock) and the newest id (X-DELTA-NODE6-9)
+            late_oldest: t
+                .late
+                .first()
+                .and_then(|r| r.opt_i64("oldest_at"))
+                .map(crate::units::UnixSecs::<crate::units::WorkerClock>::new),
+            late_newest: t.late.first().and_then(|r| r.opt_i64("newest")),
+            // `advance_marks` says it, from the mark of the last run
+            late_newer: false,
             turso_export_at: turso_export_at(
                 t.export_nodes.first().map(|r| r.str("value")).as_deref(),
                 t.exported.first().and_then(|r| r.opt_i64("at")),
@@ -846,8 +856,18 @@ pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
             resolved_at: r.opt_i64("resolved_at"),
             resolved_sent_at: r.opt_i64("resolved_sent_at"),
             clear_since: r.opt_i64("clear_since"),
+            tally: None,
         })
         .collect()
+}
+
+/// The statement that tells page `id` again: its notice is due as it was before it was delivered (a new count of what
+/// it stands on, X-DELTA-NODE6-9). Only an open page is touched.
+pub fn retell_stmt(id: i64) -> Stmt {
+    Stmt::new(
+        "update pages set delivered = 0, delivered_at = null where id = ? and resolved_at is null",
+        args![id],
+    )
 }
 
 /// The open pages whose class this build does not know (X-AR3-ND1): each is a problem of the run, so the
@@ -1173,6 +1193,19 @@ pub async fn run_once_probed<H: HttpPost>(
         .map(|r| r.id)
         .collect();
     let mut stmts = Vec::new();
+    // a late payment booked since the last run tells the page of the class again, though it was told already: a
+    // delivered, still-open page never notifies on its own, and the first late payment must not hide the next
+    // (X-DELTA-NODE6-9; `advance_marks` says it). The count of the notice is this run's.
+    if facts.service.late_newer {
+        for r in rows.iter_mut().filter(|r| {
+            r.resolved_at.is_none()
+                && r.delivered_at.is_some()
+                && r.class.known() == Some(alerts::Class::LatePayment)
+        }) {
+            stmts.push(retell_stmt(r.id));
+            r.delivered_at = None;
+        }
+    }
     // a class this run could not look at keeps its open page (X-AR3-M1)
     let steps = alerts::keep_unread(
         alerts::reconcile(&rows, &wanted, now),
@@ -1266,6 +1299,10 @@ pub async fn run_once_probed<H: HttpPost>(
         .iter()
         .find(|m| m.key == alerts::MORE_MARK)
         .map(|m| m.at);
+    // what the notice of a class that counts says besides its ids is this run's count (X-DELTA-NODE6-9)
+    for r in rows.iter_mut() {
+        r.tally = r.class.known().and_then(|c| alerts::tally_of(c, &facts));
+    }
     let due = alerts::due_notices_with(&rows, &silences, &sites, now, last_more);
     out.notices = due.notices;
     out.held = due.held;

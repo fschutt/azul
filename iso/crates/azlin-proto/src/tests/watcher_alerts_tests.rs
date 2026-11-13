@@ -829,3 +829,105 @@ fn x_delta_node6_1_a_mute_or_silence_of_a_newer_azctl_is_a_note_and_a_failed_upk
     );
     assert!(!out.healthy(out.notices.len()));
 }
+// ---- X-DELTA-NODE6-9: the late-payment page carries the count and is told again for a new late payment ------
+
+/// The statement's answer for `n` late payments, the oldest booked on the day `oldest` and the newest event
+/// `newest`.
+fn late(n: i64, oldest: i64, newest: i64) -> Say {
+    Say::Rows(
+        vec!["n", "oldest_at", "newest"],
+        vec![vec![int(n), int(oldest), int(newest)]],
+    )
+}
+
+/// The memory of the last run: the newest late payment it saw.
+fn late_mark(newest: i64) -> (&'static str, Say) {
+    (
+        "from alert_marks",
+        Say::Rows(
+            vec!["key", "tag", "value", "at"],
+            vec![vec![
+                text(crate::alerts::LATE_MARK),
+                text(""),
+                int(newest),
+                int(NOW - 600),
+            ]],
+        ),
+    )
+}
+
+/// X-DELTA-NODE6-9 through the run: the page of the first late payment is open and was told. The run that finds a
+/// late payment booked since (a higher newest id than the mark of the last run) tells the page again - the page is
+/// set back to undelivered, and the notice carries the count and the age of the oldest - and the same newest
+/// tells nothing. The first late payment hid every later one: a delivered, open page never notifies again.
+#[test]
+fn x_delta_node6_9_the_run_tells_a_delivered_open_page_again_for_a_new_late_payment_with_the_count()
+{
+    let page = (
+        PAGES,
+        Say::Rows(
+            PAGE_COLS.to_vec(),
+            vec![open_page(7, "late-payment", Some("late-payment"))],
+        ),
+    );
+    let retold = |db: &Scripted| {
+        db.statements()
+            .iter()
+            .any(|s| s.starts_with("update pages set delivered = 0"))
+    };
+    // the same newest as the last run saw: nothing to tell, the page stays as it was
+    let db = Scripted::new(vec![
+        (LATE, late(2, NOW - 2 * DAY, 20)),
+        late_mark(20),
+        page.clone(),
+    ]);
+    let quiet = run(&db);
+    assert!(quiet.notices.is_empty(), "{:?}", quiet.notices);
+    assert!(!retold(&db), "{:?}", db.statements());
+    // a higher one: told again, with the count and the age
+    let db = Scripted::new(vec![
+        (LATE, late(2, NOW - 2 * DAY, 21)),
+        late_mark(20),
+        page.clone(),
+    ]);
+    let out = run(&db);
+    assert!(retold(&db), "{:?}", db.statements());
+    assert_eq!(out.notices.len(), 1, "{:?}", out.notices);
+    assert_eq!(
+        out.notices[0].text,
+        "Azlin warning: 2 late payments, the oldest 2 days: refund or serve them. Open AzCtl."
+    );
+    assert_eq!(out.notices[0].page, Some(7));
+    assert!(out.resolved.is_empty() && out.opened.is_empty());
+    // the mark moves on with the run, so the next one does not tell it a third time
+    assert!(
+        db.statements()
+            .iter()
+            .any(|s| s.starts_with("insert or replace into alert_marks")),
+        "{:?}",
+        db.statements()
+    );
+    // the first look (no mark yet) only remembers
+    let db = Scripted::new(vec![(LATE, late(2, NOW - 2 * DAY, 21)), page]);
+    let first = run(&db);
+    assert!(first.notices.is_empty() && !retold(&db));
+}
+
+/// X-DELTA-NODE6-9: a page that is not open yet opens with the count in its first notice, too.
+#[test]
+fn x_delta_node6_9_the_opening_notice_of_the_page_carries_the_count() {
+    let out = run(&Scripted::new(vec![(LATE, late(3, NOW - 3 * DAY, 30))]));
+    assert_eq!(keys(&out.opened), vec!["late-payment".to_string()]);
+    let said: Vec<&str> = out
+        .notices
+        .iter()
+        .filter(|n| n.class == Class::LatePayment)
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(
+        said,
+        vec![
+            "Azlin warning: 3 late payments, the oldest 3 days: refund or serve them. Open AzCtl."
+        ]
+    );
+}

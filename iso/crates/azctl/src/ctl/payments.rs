@@ -6,6 +6,7 @@
 use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, Row, Stmt};
 use azlin_proto::outcome::{Outcome, Undoable};
+use azlin_proto::payment_events::Late;
 use azlin_tax::money::{totals, Money};
 use azlin_token::payments::{
     answered_sql, restore_approval, restore_ref, stopping_sql, Approval, Restored, ACCEPTED,
@@ -181,7 +182,22 @@ pub fn actions_for(event: &EventRow, mandate: Option<&MandateRow>) -> Vec<String
     if reversal && mandate.is_some_and(|m| !m.stopped) {
         out.push("stop-mandate".to_string());
     }
+    // a late payment that nothing answered: the customer served by hand, or the money kept on purpose
+    // (X-DELTA-NODE6-9)
+    if is_late(event) {
+        out.push("keep".to_string());
+    }
     out
+}
+
+/// Whether `event` is a late payment nobody decided on: a `paid` event whose action is one of the late words
+/// (booked for the operator to refund, [`Late`]).
+pub fn is_late(event: &EventRow) -> bool {
+    event.kind == "paid"
+        && event
+            .action
+            .as_deref()
+            .is_some_and(|a| Late::parse(a).is_some())
 }
 
 /// The plan's rules for the operator, as sentences.
@@ -510,6 +526,71 @@ pub async fn accept(
     }
     let detail = format!("#{id} {}", e.kind);
     ctl.log_done("ctl", "payments-accept", Some(&detail)).await;
+    a.finish(json!({ "action": action }));
+    Ok(a)
+}
+
+/// `payments keep <id> [--note ..]`: a late payment the operator served by hand, or keeps on purpose, is decided: its
+/// event no longer counts for the `late-payment` page, which resolves once none is left (X-DELTA-NODE6-9). No refund is
+/// asked (that is the provider's). Only a late `paid` event nobody decided on takes it, and the statement says so
+/// again when it runs: a decision made meanwhile is a refusal, never an overwrite.
+pub async fn keep(
+    ctl: &Ctl,
+    id: i64,
+    note: Option<&str>,
+    yes: bool,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
+    let doc = show_doc(ctl, id).await?;
+    let e = &doc.event;
+    if !is_late(e) {
+        let why = match &e.action {
+            Some(a) if e.kind == "paid" => {
+                format!("payment event {id} carries a decision already: {a}")
+            }
+            _ => format!(
+                "payment event {id} is no late payment (a {}): `payments list --kind paid` shows the late ones",
+                e.kind
+            ),
+        };
+        return Err(out::err(out::REFUSED, why));
+    }
+    let action = azlin_proto::payment_events::keep_action(note);
+    let amount = money(e.amount_cents, &e.currency);
+    let summary = format!(
+        "Keep the late payment #{id} ({amount}, checkout {}): served by hand or kept on purpose",
+        e.checkout_id
+    );
+    let mut a = Action::new("payments keep", dry_run, summary);
+    a.steps
+        .push(format!("record on payment event #{id}: \"{action}\""));
+    a.steps.push(
+        "no refund is asked (that is the provider's); the `late-payment` page stops counting this payment and resolves once none is left".into(),
+    );
+    a.details = json!({
+        "id": id,
+        "checkout_id": e.checkout_id,
+        "amount_cents": e.amount_cents,
+        "currency": e.currency,
+        "action": action,
+    });
+    if dry_run {
+        return Ok(a);
+    }
+    let question = format!("keep the late payment #{id} ({amount}): no refund?");
+    anyhow::ensure!(config::confirm(&question, yes)?, "cancelled");
+    let stmt = azlin_proto::payment_events::keep_stmt(id, note);
+    let n = ctl.client.execute(&stmt.sql, stmt.args).await?;
+    if n == 0 {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "payment event {id} was decided or answered meanwhile: `payments show {id}` again"
+            ),
+        ));
+    }
+    let detail = format!("#{id} {}", e.checkout_id);
+    ctl.log_done("ctl", "payments-keep", Some(&detail)).await;
     a.finish(json!({ "action": action }));
     Ok(a)
 }

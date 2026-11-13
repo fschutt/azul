@@ -1162,3 +1162,83 @@ fn x_delta_ops_cmd_32_the_stop_mandate_plan_names_the_mandate() {
         );
     });
 }
+
+/// X-DELTA-NODE6-9: a late payment the operator served by hand had no decision that ended its page (`accept` takes a
+/// reversal, `stop-mandate` a mandate; the one remedy of a late payment was the refund). `payments keep` records it on
+/// the event - the word is none of the late words, so the watcher's count drops it - with the note, and an audit row.
+/// Only a late `paid` event nobody decided on takes it: a payment nobody flagged, one decided already and a reversal
+/// are refused and changed in nothing. The plan changes nothing; `show` offers the action for a late event only.
+#[test]
+fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let late = Late::Payment.as_str();
+        let kept_before = azlin_proto::payment_events::keep_action(Some("the first"));
+        seed_mandate(
+            &ctl,
+            &[
+                (1, "paid", Some(late)),
+                (2, "paid", None),
+                (3, "paid", Some(kept_before.as_str())),
+                (4, "sepa_return", None),
+            ],
+        )
+        .await;
+        let offers = |id: i64| {
+            let ctl = &ctl;
+            async move { show_doc(ctl, id).await.unwrap().actions }
+        };
+        assert!(offers(1).await.contains(&"keep".to_string()));
+        for id in [2, 3, 4] {
+            assert!(
+                !offers(id).await.contains(&"keep".to_string()),
+                "event {id}"
+            );
+        }
+        // the plan
+        let plan = keep(&ctl, 1, Some("served by hand"), true, true)
+            .await
+            .unwrap();
+        assert!(
+            plan.dry_run && plan.steps.iter().any(|s| s.contains("kept")),
+            "{plan:?}"
+        );
+        assert_eq!(
+            action_of(&ctl, 1).await.as_deref(),
+            Some(late),
+            "a plan changes nothing"
+        );
+        // the decision
+        let done = keep(&ctl, 1, Some("served by hand"), true, false)
+            .await
+            .unwrap();
+        let said = azlin_proto::payment_events::keep_action(Some("served by hand"));
+        assert_eq!(action_of(&ctl, 1).await.as_deref(), Some(said.as_str()));
+        assert_eq!(done.result["action"], said.as_str());
+        assert!(!offers(1).await.contains(&"keep".to_string()), "decided");
+        let audit = ctl
+            .client
+            .query(
+                "select detail from rollout_log where action = 'payments-keep'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(audit.len(), 1, "one audit row");
+        // refused, and nothing changes: decided already, not flagged, a reversal
+        for id in [1, 2, 3, 4] {
+            let before = action_of(&ctl, id).await;
+            let refused = keep(&ctl, id, None, true, false)
+                .await
+                .expect_err("refused");
+            assert!(
+                format!("{refused:#}").contains(&format!("payment event {id}")),
+                "{refused:#}"
+            );
+            assert_eq!(action_of(&ctl, id).await, before, "event {id}");
+        }
+        // the shared statement, run against a decided event, changes no row (the race of two operators)
+        let stmt = azlin_proto::payment_events::keep_stmt(1, None);
+        assert_eq!(ctl.client.execute(&stmt.sql, stmt.args).await.unwrap(), 0);
+    });
+}

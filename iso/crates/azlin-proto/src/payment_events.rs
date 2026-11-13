@@ -76,6 +76,41 @@ impl Late {
     }
 }
 
+/// The action the operator's `azctl payments keep` writes on a late payment's event: the customer was
+/// served by hand (or the money is kept on purpose), so no refund is owed for it. It is none of
+/// [`Late`]'s words, so [`unhandled_late_stmt`] no longer counts the event: the decision that clears one
+/// late payment of the `late-payment` page by hand, as `accept` clears a reversal (X-DELTA-NODE6-9). A note
+/// of the operator may follow it after `"; "`.
+pub const LATE_KEPT: &str = "kept: the late payment was served by hand or is kept on purpose";
+
+/// The action a decision on a late payment writes: [`LATE_KEPT`], and the `note` after `"; "` when there is one.
+#[must_use]
+pub fn keep_action(note: Option<&str>) -> String {
+    match note.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => format!("{LATE_KEPT}; {n}"),
+        None => LATE_KEPT.to_string(),
+    }
+}
+
+/// The statement that records the operator's decision on the late payment `id` ([`LATE_KEPT`], then the
+/// `note` when there is one): only an event that is still late and unanswered takes it - the guard is in
+/// the statement, so a decision made meanwhile, a refund-answered event or an event that is no late payment
+/// changes nothing (its rows-changed count is 0). The late words are bound, not spliced.
+#[must_use]
+pub fn keep_stmt(id: i64, note: Option<&str>) -> Stmt {
+    let action = keep_action(note);
+    Stmt::new(
+        "update payment_events set action = ?1 where id = ?2 and kind = 'paid' and action in (?3, ?4, ?5)",
+        args![
+            action,
+            id,
+            Late::Payment.as_str(),
+            Late::Period.as_str(),
+            Late::SecondPayment.as_str()
+        ],
+    )
+}
+
 /// SQL, `r` an alias of `payment_events`: the reversal `r` has a correction - a `paid` event of its
 /// checkout whose provider reference names it (`azlin_token::payments::restore_ref`) - so it did not
 /// stand. The one reading of "a correction answers it" every reader of the books shares (MONEY3-4,
@@ -106,17 +141,23 @@ pub fn standing_sql(r: &str) -> String {
 /// order they were booked. A late event is answered once the reversals that stand (a refund, a SEPA
 /// return, a chargeback no correction answers) booked AFTER the checkout's first late event come to
 /// at least the late money booked up to it; one refund answers one payment's worth, however many
-/// late events the checkout holds. There is no age in it: only the refund, or the reversal, closes
-/// it, never a clock. A reversal booked BEFORE the late money is another money's (the sale the
-/// customer took back) and answers nothing of it. The three words are bound, not spliced: one of
-/// them holds an apostrophe.
+/// late events the checkout holds. An event the operator decided on ([`keep_stmt`]) is no late event
+/// any more. There is no age in it: only the refund, the decision or the reversal closes it, never a
+/// clock. A reversal booked BEFORE the late money is another money's (the sale the customer took back)
+/// and answers nothing of it. The three words are bound, not spliced: one of them holds an apostrophe.
+///
+/// The one row answers three columns: `n`, the day the OLDEST of them was booked (`oldest_at`, the
+/// payment side's own stamp: the Worker's clock, a day's start) and the id of the NEWEST (`newest`,
+/// which rises with every late payment booked and so tells a new one from the count that went down and
+/// up again: the watcher tells the page again for it, X-DELTA-NODE6-9). `oldest_at` and `newest` are null
+/// when `n` is 0.
 #[must_use]
 pub fn unhandled_late_stmt() -> Stmt {
     let late = "p.action in (?1, ?2, ?3)";
     let first_late = "f.action in (?1, ?2, ?3)";
     let up_to = "l.action in (?1, ?2, ?3)";
     let sql = format!(
-        "select count(*) as n from payment_events p \
+        "select count(*) as n, min(p.at) as oldest_at, max(p.id) as newest from payment_events p \
          where p.kind = 'paid' and {late} \
          and (select coalesce(sum(r.amount_cents), 0) from payment_events r \
               where r.checkout_id = p.checkout_id and {standing} \

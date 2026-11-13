@@ -7609,3 +7609,113 @@ fn x_ar3_m1_two_late_months_need_two_refunds() {
     let two = watcher_run(&svc, T0 + 1100);
     assert_eq!(two.resolved, vec!["late-payment".to_string()]);
 }
+
+/// X-DELTA-NODE6-9: the first unanswered late payment hid every later one (the notice had no number, a delivered open
+/// page never notified again, and a decision that clears one by hand did not exist). The REAL webhook books a late
+/// month, the REAL watcher over the same SQLite opens `late-payment` with the count in its notice; a second late month
+/// the next day tells the page again (it was delivered): "2 late payments, the oldest 1 day"; the operator's decision on
+/// the first (`keep_stmt`, what `azctl payments keep` runs) leaves the page open for the second, and a refund booked for
+/// the second closes it as before.
+#[test]
+fn x_delta_node6_9_two_late_payments_on_two_days_are_told_with_their_count_a_decision_clears_one_and_a_refund_the_other(
+) {
+    let (svc, db) = sqlite_server();
+    plan_with_stopped_mandate(&db, "reversed");
+    let mut first_month = invoice();
+    first_month["id"] = json!("in_1");
+    let r = ready(svc.handle(stripe_event("evt_a", "invoice.paid", first_month), T0));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let deliver = |out: &azlin_proto::watcher::Outcome, at: i64| {
+        ready(azlin_proto::watcher::mark_sent(&svc.db, &out.notices, at)).expect("marked sent");
+    };
+    let late_ids = || -> Vec<i64> {
+        ready(svc.db.query(
+            "select id from payment_events where kind = 'paid' and action = ? order by id",
+            azlin_proto::args![Late::Period.as_str()],
+        ))
+        .expect("the late events read")
+        .iter()
+        .map(|r| r.i64("id"))
+        .collect()
+    };
+    // day 0: the page opens and its notice says how many wait
+    let day0 = watcher_run(&svc, T0 + 300);
+    assert_eq!(
+        opened(&day0),
+        vec!["late-payment".to_string()],
+        "{:?}",
+        day0.problems
+    );
+    let said: Vec<&str> = day0.notices.iter().map(|n| n.text.as_str()).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("Azlin warning: 1 late payment, the oldest ")
+            && said[0].ends_with(": refund or serve it. Open AzCtl."),
+        "{said:?}"
+    );
+    deliver(&day0, T0 + 301);
+    // nothing new: the delivered page is not told again
+    let quiet = watcher_run(&svc, T0 + 600);
+    assert!(quiet.notices.is_empty(), "{:?}", quiet.notices);
+    // day 1: a second late month (the same checkout, booked the next day: the books stamp a day)
+    db.exec(&format!(
+        "insert into payment_events(at, checkout_id, kind, amount_cents, action) values({}, 'ck_routes', 'paid', 599, '{}')",
+        azlin_proto::time::day_start(T0) + 86_400,
+        Late::Period.as_str().replace('\'', "''")
+    ));
+    let ids = late_ids();
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    let day1 = watcher_run(&svc, T0 + 86_400 + 300);
+    assert!(
+        day1.opened.is_empty() && day1.resolved.is_empty(),
+        "{day1:?}"
+    );
+    assert_eq!(day1.notices.len(), 1, "told again: {:?}", day1.notices);
+    assert!(
+        day1.notices[0]
+            .text
+            .starts_with("Azlin warning: 2 late payments, the oldest 1 day")
+            && day1.notices[0]
+                .text
+                .ends_with(": refund or serve them. Open AzCtl."),
+        "{:?}",
+        day1.notices
+    );
+    deliver(&day1, T0 + 86_400 + 301);
+    // the operator served the first customer by hand: `keep` clears that one event, not the page
+    let kept = azlin_proto::payment_events::keep_stmt(ids[0], Some("served by hand"));
+    let changed = ready(svc.db.execute(&kept.sql, kept.args.clone())).expect("the decision");
+    assert_eq!(changed, 1, "only a late event takes the decision");
+    assert_eq!(
+        ready(svc.db.execute(&kept.sql, kept.args)).expect("again"),
+        0,
+        "a decision made already changes nothing"
+    );
+    let after = watcher_run(&svc, T0 + 86_400 + 600);
+    assert!(
+        after.resolved.is_empty(),
+        "the second is still late: {after:?}"
+    );
+    assert_eq!(
+        after.open.iter().map(|a| a.key()).collect::<Vec<_>>(),
+        vec!["late-payment".to_string()]
+    );
+    assert!(
+        after.notices.is_empty(),
+        "a decision tells nothing: {:?}",
+        after.notices
+    );
+    assert_eq!(
+        late_ids(),
+        vec![ids[1]],
+        "the kept event is no late payment"
+    );
+    // a refund of the second month closes the page, as a reversal always did
+    let r = ready(svc.handle(
+        stripe_event("evt_r2", "refund.created", refund_of("re_m2", 599)),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    let done = watcher_run(&svc, T0 + 86_400 + 900);
+    assert_eq!(done.resolved, vec!["late-payment".to_string()], "{done:?}");
+}
