@@ -803,7 +803,7 @@ fn b4_5_the_grace_and_its_ceiling_are_the_days_the_design_doc_names() {
     // the restore paragraph itself names it (the doc names the days on three lines: a test of
     // "anywhere" could not fail), and the check fails on a paragraph that does not
     assert!(
-        restore_paragraph_names_the_grace(&doc, grace),
+        restore_paragraph_names_the_grace(doc, grace),
         "the restore paragraph names the grace"
     );
     assert!(
