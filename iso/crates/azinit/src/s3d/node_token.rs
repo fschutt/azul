@@ -22,7 +22,9 @@
 
 use std::sync::Arc;
 
+use azlin_proto::hrana::{Client, HranaError, HttpPost};
 use azlin_proto::keys::BoxKey;
+use azlin_proto::units::UnixSecs;
 
 use super::admin::ConfigRequest;
 use super::Node;
@@ -94,38 +96,63 @@ pub async fn persist_pending(
     }
 }
 
+/// Why a look read nothing it could act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unread {
+    /// The control database lacks `node_tokens` or one of its columns: its schema is behind this
+    /// release (`azctl schema apply`). It is no "nothing to renew from" (the arm that read it so, by
+    /// SQLite's English, said nothing at all): a node cannot take a renewed token from a table that is
+    /// not there, and its own token ends on schedule - so it pages, as `schema_behind`
+    /// ([`one_look`]), instead of waiting in silence (X-AR3-N6, class A).
+    Behind(String),
+    /// Any other failure: said once, and asked again at the next look.
+    Failed(String),
+}
+
+impl Unread {
+    /// What a failed statement is, by the database layer's classification and never by a search of its
+    /// English ([`HranaError::is_schema_gap`]).
+    fn of(e: &HranaError) -> Unread {
+        if e.is_schema_gap() {
+            Unread::Behind(e.to_string())
+        } else {
+            Unread::Failed(e.to_string())
+        }
+    }
+}
+
+/// What a look that switched reports: when the new token ends, and the token itself when node.toml
+/// did not take it.
+type Switched = (Option<i64>, Option<String>);
+
 /// One look: the newest row, taken when it lasts longer and answers. `Ok(Some((exp, pending)))`
-/// when the node switched; `pending` is the token when node.toml did not take it.
-async fn look(node: &Node) -> Result<Option<(Option<i64>, Option<String>)>, String> {
-    let Some(client) = node.control.client() else {
-        return Ok(None);
-    };
+/// when the node switched; `pending` is the token when node.toml did not take it; `Ok(None)` when
+/// the table holds nothing newer for this node. A table or a column the database lacks is
+/// [`Unread::Behind`], never `Ok(None)`.
+async fn look<H: HttpPost + Clone>(
+    client: &Client<H>,
+    node_id: i64,
+    box_secret: &BoxKey,
+    persist: &super::admin::Persist,
+) -> Result<Option<Switched>, Unread> {
     let current = client.token().unwrap_or_default();
     let rows = client
         .query(
             "select sealed, not_after from node_tokens where node_id = ? order by not_after desc limit 1",
-            azlin_proto::args![node.node_id as i64],
+            azlin_proto::args![node_id],
         )
-        .await;
-    let rows = match rows {
-        Ok(rows) => rows,
-        // a database before `schema apply` made the table: nothing to renew from
-        Err(azlin_proto::hrana::HranaError::Stmt(msg, _)) if msg.contains("no such table") => {
-            return Ok(None)
-        }
-        Err(e) => return Err(e.to_string()),
-    };
+        .await
+        .map_err(|e| Unread::of(&e))?;
     let Some(row) = rows.first() else {
         return Ok(None);
     };
-    let box_secret = BoxKey(node.cfg.seed.box_secret());
-    let candidate = unseal(&row.str("sealed"), &box_secret)?;
+    let candidate = unseal(&row.str("sealed"), box_secret).map_err(Unread::Failed)?;
     let exp = azlin_proto::hrana::jwt_exp(&candidate);
     if candidate == current || !takes(&current, exp) {
         return Ok(None);
     }
     // it must answer before the node relies on it
-    let probe = azlin_proto::hrana::Client::new(
+    let probe = Client::new(
         client.http().clone(),
         client.base_url(),
         Some(candidate.clone()),
@@ -133,10 +160,75 @@ async fn look(node: &Node) -> Result<Option<(Option<i64>, Option<String>)>, Stri
     probe
         .query("select 1", vec![])
         .await
-        .map_err(|e| format!("the renewed token does not answer: {e}"))?;
+        .map_err(|e| Unread::Failed(format!("the renewed token does not answer: {e}")))?;
     client.set_token(Some(candidate.clone()));
-    let pending = persist_pending(&node.admin.persist, Some(candidate)).await;
+    let pending = persist_pending(persist, Some(candidate)).await;
     Ok(Some((exp, pending)))
+}
+
+/// What the loop remembers between two looks.
+#[derive(Debug, Default)]
+pub struct Memory {
+    /// A renewed token in use that node.toml did not take yet.
+    pending: Option<String>,
+    /// The failure the last look said, so the same one is said once.
+    last_error: Option<String>,
+    /// When `schema_behind` was last said in this spell (this node's clock; none: the table read
+    /// since, or it was never said): the page closes a day after the last notice, so it is said again
+    /// every [`super::offsite::NOTICE_EVERY`] while the database stays behind, and at once when a new
+    /// spell begins.
+    behind_said: Option<UnixSecs>,
+}
+
+/// One pass of the loop's look at `t` (this node's clock): store what node.toml did not take, look,
+/// and say what the look says - a renewal, a failure (once), or a schema that is behind (an event
+/// that pages, at most once an hour). [`token_loop`] calls this and nothing else about a look.
+pub(crate) async fn one_look<H: HttpPost + Clone>(
+    client: Option<&Client<H>>,
+    node_id: i64,
+    box_secret: &BoxKey,
+    persist: &super::admin::Persist,
+    memory: &mut Memory,
+    t: i64,
+) {
+    memory.pending = persist_pending(persist, memory.pending.take()).await;
+    let looked = match client {
+        Some(client) => look(client, node_id, box_secret, persist).await,
+        None => Ok(None),
+    };
+    match looked {
+        Ok(Some((exp, unstored))) => {
+            let until = exp.map(azlin_proto::time::rfc3339).unwrap_or_default();
+            log::warn!(target: "azlin::control_token", "renewed Turso token in use, until {until}");
+            // a newer token supersedes an older one still waiting for node.toml
+            memory.pending = unstored;
+            memory.last_error = None;
+            memory.behind_said = None;
+        }
+        Ok(None) => {
+            memory.last_error = None;
+            // the table reads: a spell of a schema that was behind is over, and the next absence says so
+            // at once
+            memory.behind_said = None;
+        }
+        Err(Unread::Behind(why)) => {
+            if super::offsite::notice_due(UnixSecs::new(t), memory.behind_said) {
+                crate::event!(
+                    log::Level::Error,
+                    "schema_behind",
+                    "the control database lacks a table or a column the node's token renewal reads (node_tokens): this node cannot take a renewed Turso token until `azctl schema apply` has brought the database to the schema of this release, and its token ends on schedule; it says so again in an hour"
+                );
+                memory.behind_said = Some(UnixSecs::new(t));
+            }
+            memory.last_error = Some(why);
+        }
+        Err(Unread::Failed(e)) => {
+            if memory.last_error.as_deref() != Some(e.as_str()) {
+                log::warn!(target: "azlin::control_token", "{e}");
+            }
+            memory.last_error = Some(e);
+        }
+    }
 }
 
 /// Whether a token the operator hands this node directly ([`give`]) checks: `sig` (base64) is a
@@ -262,28 +354,19 @@ where
 /// The node's loop (spawned by `s3d::start` when it has a control plane).
 pub async fn token_loop(node: Arc<Node>) {
     let mut warned_day = -1;
-    let mut last_error: Option<String> = None;
-    // a renewed token in use that node.toml did not take yet
-    let mut pending: Option<String> = None;
+    let mut memory = Memory::default();
     loop {
-        pending = persist_pending(&node.admin.persist, pending.take()).await;
-        match look(&node).await {
-            Ok(Some((exp, unstored))) => {
-                let until = exp.map(azlin_proto::time::rfc3339).unwrap_or_default();
-                log::warn!(target: "azlin::control_token", "renewed Turso token in use, until {until}");
-                // a newer token supersedes an older one still waiting for node.toml
-                pending = unstored;
-                last_error = None;
-            }
-            Ok(None) => last_error = None,
-            Err(e) => {
-                if last_error.as_deref() != Some(e.as_str()) {
-                    log::warn!(target: "azlin::control_token", "{e}");
-                }
-                last_error = Some(e);
-            }
-        }
         let now = crate::util::now();
+        let box_secret = BoxKey(node.cfg.seed.box_secret());
+        one_look(
+            node.control.client(),
+            node.node_id as i64,
+            &box_secret,
+            &node.admin.persist,
+            &mut memory,
+            now,
+        )
+        .await;
         let ends = node
             .control
             .client()
@@ -459,6 +542,95 @@ mod tests {
         assert!(text.contains(&renewed), "{text}");
         assert!(!text.contains("\"old\""), "{text}");
         assert_eq!(persist_pending(&target, None).await, None);
+    }
+
+    /// X-AR3-N6 (class A, the arm of this file): a node whose control database lacks `node_tokens` -
+    /// or a column of it - read "a database before `schema apply` made the table: nothing to renew
+    /// from" as `Ok(None)`: no event, no line, and the node's Turso token ended on schedule a week
+    /// later with the node dark and nothing said. Through the loop's own look over a database that
+    /// lacks the table: the node says so as `schema_behind` (a paged kind) at its first look and then
+    /// every hour, not at every look; a database that is down is a plain failure and no page; the
+    /// table back ends the spell, and the next absence says so at once. On the old code the look is
+    /// silent: "told at the first look and an hour later: [] left: 0 right: 2".
+    #[tokio::test]
+    async fn x_ar3_n6_a_node_whose_control_database_lacks_its_token_table_says_so_and_pages() {
+        use crate::util::http::control_double::{Control, Mode};
+        use azlin_proto::events::{EventClass, EventKind};
+        let said = || -> Vec<crate::util::logging::Event> {
+            crate::util::logging::tapped()
+                .into_iter()
+                .filter(|e| e.kind == "schema_behind")
+                .collect()
+        };
+        let db = Control::new(Mode::LacksTable("node_tokens"));
+        let client = db.client(Some(jwt(Some(2_000_000_000))));
+        let persist = crate::s3d::admin::Persist::Nowhere("a test".into());
+        let secret = BoxKey::generate();
+        let mut memory = Memory::default();
+        let t0 = 1_800_000_000;
+        crate::util::logging::tap();
+        // every ten minutes for an hour and ten: the first look says it, and the one an hour on
+        for i in 0..8 {
+            one_look(
+                Some(&client),
+                7,
+                &secret,
+                &persist,
+                &mut memory,
+                t0 + i * 600,
+            )
+            .await;
+        }
+        let told = said();
+        assert_eq!(
+            told.len(),
+            2,
+            "told at the first look and an hour later, never at every look: {told:?}"
+        );
+        assert!(
+            told[0].message.contains("node_tokens")
+                && told[0].message.contains("azctl schema apply"),
+            "{told:?}"
+        );
+        let kind = EventKind::parse("schema_behind").expect("the kind exists");
+        assert_eq!(kind.class(), EventClass::Paged, "it pages");
+        // a database that is down is a failure said once, and no page of the schema
+        db.set(Mode::Down);
+        crate::util::logging::tap();
+        one_look(Some(&client), 7, &secret, &persist, &mut memory, t0 + 9_000).await;
+        assert!(said().is_empty(), "a 503 is no schema gap");
+        // the table is back: the spell is over, and nothing was kept as "none"
+        db.set(Mode::Whole);
+        one_look(Some(&client), 7, &secret, &persist, &mut memory, t0 + 9_600).await;
+        // a new spell (a column this time) says so at once, an hour or not
+        db.set(Mode::LacksColumn("sealed"));
+        crate::util::logging::tap();
+        one_look(
+            Some(&client),
+            7,
+            &secret,
+            &persist,
+            &mut memory,
+            t0 + 10_200,
+        )
+        .await;
+        assert_eq!(said().len(), 1, "a new spell says so at once");
+        assert!(db.asked() >= 10, "every look asked the database");
+    }
+
+    /// One cadence, two spellings (X-AR3-N6): the leader's restore loop counts rounds
+    /// (`SCHEMA_SAY_EVERY` of `RESTORE_ROUND`), the loops that count seconds say `schema_behind` every
+    /// `NOTICE_EVERY`. The page closes a day after the last notice, so both are the hour, and a change
+    /// of one that leaves the other behind is red here.
+    #[test]
+    fn x_ar3_n6_the_schema_behind_notice_is_said_every_hour_by_the_round_and_by_the_second() {
+        let by_rounds = crate::s3d::repair::RESTORE_ROUND.as_secs()
+            * u64::from(crate::s3d::repair::SCHEMA_SAY_EVERY);
+        assert_eq!(
+            by_rounds,
+            super::super::offsite::NOTICE_EVERY.get(),
+            "the restore loop and the node's other loops tell the schema's gap at one pace"
+        );
     }
 
     #[test]

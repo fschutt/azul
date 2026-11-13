@@ -456,3 +456,93 @@ mod tests {
         }
     }
 }
+
+/// A control database for the tests of a node's loops: it answers every statement as a database
+/// does that is whole (no rows), that lacks what the statement names (`no such table`, `no such
+/// column`) or that is down (HTTP 503), and its mode can change between two calls - the schema
+/// applied between two reads, a replica that has not caught up.
+#[cfg(test)]
+pub(crate) mod control_double {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use azlin_proto::hrana::{Client, HttpPost};
+
+    /// How the database answers.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Mode {
+        /// Every statement reads: no rows.
+        Whole,
+        /// Every statement names a table the database lacks.
+        LacksTable(&'static str),
+        /// Every statement names a column the database lacks.
+        LacksColumn(&'static str),
+        /// The database's front answers 503.
+        Down,
+    }
+
+    /// The database, shared by its clients.
+    #[derive(Clone)]
+    pub struct Control {
+        mode: Arc<Mutex<Mode>>,
+        asked: Arc<AtomicUsize>,
+    }
+
+    impl Control {
+        pub fn new(mode: Mode) -> Control {
+            Control {
+                mode: Arc::new(Mutex::new(mode)),
+                asked: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        /// From the next request on, the database answers as `mode` says.
+        pub fn set(&self, mode: Mode) {
+            *self.mode.lock().unwrap_or_else(|p| p.into_inner()) = mode;
+        }
+
+        /// How many requests it was sent.
+        pub fn asked(&self) -> usize {
+            self.asked.load(Ordering::SeqCst)
+        }
+
+        /// A client of it with the bearer `token`.
+        pub fn client(&self, token: Option<String>) -> Client<Control> {
+            Client::new(self.clone(), "http://127.0.0.1:8080", token)
+        }
+    }
+
+    impl HttpPost for Control {
+        fn post_json<'a>(
+            &'a self,
+            _url: &'a str,
+            _bearer: Option<&'a str>,
+            _body: Vec<u8>,
+        ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let mode = *self.mode.lock().unwrap_or_else(|p| p.into_inner());
+            let close = r#"{"type":"ok","response":{"type":"close"}}"#;
+            let answer = match mode {
+                Mode::Whole => (
+                    200,
+                    format!(
+                        r#"{{"results":[{{"type":"ok","response":{{"type":"execute","result":{{"cols":[],"rows":[]}}}}}},{close}]}}"#
+                    ),
+                ),
+                Mode::LacksTable(t) => (200, error_answer(&format!("no such table: {t}"), close)),
+                Mode::LacksColumn(c) => (200, error_answer(&format!("no such column: {c}"), close)),
+                Mode::Down => (503, "unavailable".to_string()),
+            };
+            Box::pin(async move { Ok((answer.0, answer.1.into_bytes())) })
+        }
+    }
+
+    /// A pipeline whose one statement failed with SQLite's `message`.
+    fn error_answer(message: &str, close: &str) -> String {
+        format!(
+            r#"{{"results":[{{"type":"error","error":{{"message":"SQLite error: {message}","code":"SQLITE_ERROR"}}}},{close}]}}"#
+        )
+    }
+}
