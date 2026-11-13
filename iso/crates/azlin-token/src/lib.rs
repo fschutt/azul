@@ -317,6 +317,15 @@ pub mod kept {
         azlin_proto::units::Secs::new(30 * 86_400);
     /// Finished `restore_requests` (done, failed, refused).
     pub const RESTORES_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(30 * 86_400);
+    /// Waiting `restore_requests` (queued, running): the age after which the leader refuses a request
+    /// (`azlin_proto::order::RESTORE_MAX_AGE`, repair.rs `restore_rows`) and a day more, so a leader
+    /// that is there has refused a queued one a day before it goes (X-DELTA-OFFSITE4-5).
+    pub const RESTORES_WAITING_SECS: azlin_proto::units::Secs =
+        azlin_proto::order::RESTORE_MAX_AGE.saturating_add(azlin_proto::units::Secs::hours(24));
+    /// A waiting `restore_requests` row without a signature of the shape this server writes goes this long
+    /// after it was written: the leader refuses a queued one within seconds and has told it by then
+    /// (X-DELTA-OFFSITE4-5).
+    pub const RESTORES_UNSIGNED_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(1);
     /// Checkouts that moved no money (pending, expired or declined: no sale) with their tax
     /// evidence, their failed attempts and their provider objects (RC9), and every failed attempt
     /// (`declined` payment events, no money). 90 days: a late bank transfer's webhook must still
@@ -375,6 +384,18 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             azlin_proto::restore_status::DROP_FINISHED_SQL,
             args![now - kept::RESTORES_SECS.to_i64()],
         ),
+        // the requests that still wait, once the leader would refuse them anyway, and the rows a node token
+        // wrote whose stamp is none the token server writes: a `running` row has no other end, and 103 of them
+        // shut a drive's cap of restores for good (X-DELTA-OFFSITE4-5)
+        Stmt::new(
+            azlin_proto::restore_status::drop_waiting_sql(),
+            args![now - kept::RESTORES_WAITING_SECS.to_i64()],
+        ),
+        Stmt::new(
+            azlin_proto::restore_status::drop_unsigned_waiting_sql(),
+            args![now - kept::RESTORES_UNSIGNED_SECS.to_i64()],
+        ),
+        Stmt::new(azlin_proto::restore_status::drop_unshaped_sql(), args![now]),
         // checkouts that moved no money (RC9): their evidence, attempts and objects while the
         // checkout still names them, then the checkout
         Stmt::new(

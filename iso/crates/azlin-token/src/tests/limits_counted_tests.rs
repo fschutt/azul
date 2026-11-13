@@ -150,6 +150,155 @@ fn x_offsite2_1_rows_a_node_token_wrote_do_not_use_up_the_cap() {
     );
 }
 
+// ---- X-DELTA-OFFSITE4-5: rows a node token left that no leader writes or refuses ------------------
+
+/// A row a node token wrote into `d-x`'s queue as `running` with the stamp `stamp` (SQL: a number,
+/// `'z'`): no signature, and no leader writes or refuses the word.
+fn forged_running(id: &str, stamp: &str) -> String {
+    format!(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values('{id}', 'd-x', 'old/', 1, {stamp}, 'running')"
+    )
+}
+
+/// [`forged_running`] with a `sig` of the length of a signature and no signature in it: a node token that
+/// knows the shape the token server writes (SQL cannot tell it from a real one).
+fn forged_running_shaped(id: &str, stamp: &str) -> String {
+    let sig = "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN);
+    format!(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, {stamp}, 'running', '{sig}')"
+    )
+}
+
+/// A request the token server signed, made at `at`, in the word `status` (`running` is the word a
+/// leader that marks its work would write).
+fn signed_row(id: &str, status: &str, at: i64) -> String {
+    let sig = master().sign_row(&rowsig::restore_msg(id, "d-x", "old/", 1, at));
+    format!(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, {at}, '{status}', '{sig}')"
+    )
+}
+
+/// The tick's retention over the stand-in, as `Service::tick` runs it: one `execute_many` of
+/// `retention(now)`.
+fn run_the_tick(svc: &Service<Sqlite>, now: i64) {
+    let sweep = ready(svc.db.execute_many(&crate::retention(now)));
+    assert!(sweep.is_ok(), "{:?}", sweep.err());
+}
+
+/// X-DELTA-OFFSITE4-5: 103 `running` rows a node token wrote shut a drive's cap for good. The cap reads
+/// the oldest 100 waiting rows and leaves the unsigned ones out; the three it did not read count with
+/// the new request (3 + 1 > 3). Nothing wrote or refused a `running` row (the leader's queue and its
+/// refusals take `queued`) and the tick dropped finished rows only, so the cap stayed shut. Now the tick
+/// drops a waiting row once the leader would refuse it anyway and any row whose stamp has no shape the
+/// token server writes. Through the route and the tick, for each such stamp: the cap refuses (429), the
+/// tick runs, the next request is accepted. On the old code the tick leaves the 103 rows and the next
+/// request is refused again (first failing assertion: the rows the tick dropped, 103 left of 0).
+#[test]
+fn x_delta_offsite4_5_103_forged_running_rows_shut_the_cap_until_the_tick_drops_them() {
+    let restore = || {
+        let body = json!({"prefix": "docs/", "as_of": T - 3600}).to_string();
+        call("POST", "/v1/drives/d_x/restore", &body)
+    };
+    let past = T - (crate::kept::RESTORES_WAITING_SECS.to_i64() + 3_600);
+    // each rule on its own: a row with the shape of a signature (SQL cannot tell it from a real one) and a
+    // stamp that fails one rule, and a row with no signature at all and a stamp as young as a real one
+    for (what, stamp, shaped) in [
+        (
+            "older than the leader would refuse them",
+            past.to_string(),
+            true,
+        ),
+        ("a text stamp", "'z'".to_string(), true),
+        (
+            "a stamp in the far future",
+            "9000000000000".to_string(),
+            true,
+        ),
+        (
+            "a stamp ten minutes ahead of the tick's clock",
+            (T + 600).to_string(),
+            true,
+        ),
+        (
+            "no signature and a stamp of two hours ago",
+            (T - 2 * 3_600).to_string(),
+            false,
+        ),
+    ] {
+        let (svc, db) = paid_drive();
+        for i in 0..103 {
+            let id = format!("f_{i:03}");
+            db.exec(&if shaped {
+                forged_running_shaped(&id, &stamp)
+            } else {
+                forged_running(&id, &stamp)
+            });
+        }
+        let r = ask(&svc, restore(), T);
+        assert_eq!(
+            r.status,
+            429,
+            "{what}: 103 rows of a node's own shut the cap: {}",
+            body_of(&r)
+        );
+        assert_eq!(body_of(&r)["error"], "too_many_restores", "{what}");
+        run_the_tick(&svc, T);
+        assert_eq!(
+            db.count("from restore_requests"),
+            0,
+            "{what}: the tick drops the rows"
+        );
+        let r = ask(&svc, restore(), T);
+        assert_eq!(
+            r.status,
+            202,
+            "{what}: the next request is accepted: {}",
+            body_of(&r)
+        );
+    }
+}
+
+/// The controls of the test above, at the same size: what the leader still works and what the cap
+/// counts stays. A signed `running` row of the leader, young; signed queued rows (an hour old, and a
+/// day inside the age the tick drops at); a finished one. The signed queued row just past that age goes
+/// (a leader that is there refused it a day before), and so do the unsigned forged rows past their hour
+/// and the one of that age. What SQL cannot tell from the leader's own stays: a forged row younger than
+/// an hour (the leader refuses a queued one by then), and one with a signature's length of garbage, which
+/// ends at the age the leader would refuse it (a node token that keeps writing such rows is ended by
+/// rotating its token: X-AR2-A3 holds the verbs).
+#[test]
+fn x_delta_offsite4_5_the_tick_keeps_what_the_leader_still_works_and_what_the_cap_counts() {
+    let (svc, db) = paid_drive();
+    let waiting = crate::kept::RESTORES_WAITING_SECS.to_i64();
+    db.exec(&signed_row("r_running", "running", T - 60));
+    db.exec(&signed_row("r_queued", "queued", T - 3_600));
+    db.exec(&signed_row("r_inside", "queued", T - (waiting - 3_600)));
+    db.exec(&signed_row("r_outside", "queued", T - (waiting + 3_600)));
+    db.exec(&signed_row("r_done", "done", T - 3_600));
+    db.exec(&forged_running("f_young", &(T - 60).to_string()));
+    db.exec(&forged_running(
+        "f_old",
+        &(T - (waiting + 3_600)).to_string(),
+    ));
+    db.exec(&forged_running("f_unsigned", &(T - 2 * 3_600).to_string()));
+    db.exec(&forged_running_shaped(
+        "f_garbage",
+        &(T - 2 * 3_600).to_string(),
+    ));
+    run_the_tick(&svc, T);
+    let mut ids: Vec<String> = db
+        .column("select id from restore_requests")
+        .into_iter()
+        .flatten()
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["f_garbage", "f_young", "r_done", "r_inside", "r_queued", "r_running"],
+        "the leader's rows and the young ones stay; the ones past the leader's refusal and the unsigned ones past their hour go"
+    );
+}
+
 // ---- the poll of a restore request: what a node token can edit (X-DELTA-NODE5-1) ---------------
 
 /// The request `id` of `d-x` as the token server queues it: signed over its five columns by the

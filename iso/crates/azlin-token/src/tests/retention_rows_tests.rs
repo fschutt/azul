@@ -116,15 +116,25 @@ fn t1_ts3_retention_run_over_rows_deletes_what_it_says_and_nothing_else() {
             T - ended
         ));
     }
-    // restores: finished ones after a month, a queued one never
-    for (id, status, ago) in [
-        ("r_done_old", "done", 40 * DAY),
-        ("r_queued_old", "queued", 40 * DAY),
-        ("r_done_new", "done", 5 * DAY),
+    // restores: finished ones after a month; a waiting one once the leader would refuse it anyway (a
+    // week: the max age and a day), a young one never; one that carries no signature goes an hour after
+    // it was written (X-DELTA-OFFSITE4-5). The rows the token server wrote carry a signature's length of
+    // text here: retention cannot verify it, it holds the shape
+    let sig = "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN);
+    for (id, status, ago, signed) in [
+        ("r_done_old", "done", 40 * DAY, true),
+        ("r_queued_old", "queued", 40 * DAY, true),
+        ("r_running_old", "running", 8 * DAY, true),
+        ("r_done_new", "done", 5 * DAY, true),
+        ("r_queued_new", "queued", 5 * DAY, true),
+        ("r_running_new", "running", 60, true),
+        ("r_forged_hours", "running", 2 * 3_600, false),
+        ("r_forged_young", "running", 60, false),
     ] {
         db.exec(&format!(
-            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values('{id}', 'd-x', '', 1, {}, '{status}')",
-            T - ago
+            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', '', 1, {}, '{status}', {})",
+            T - ago,
+            if signed { format!("'{sig}'") } else { "null".to_string() }
         ));
     }
     // checkouts that moved no money go after 90 days with their evidence; a sale stays 10 years
@@ -209,8 +219,8 @@ fn t1_ts3_retention_run_over_rows_deletes_what_it_says_and_nothing_else() {
     assert_eq!(left(&db, "access_keys", "id"), ["AK_NEW"]);
     assert_eq!(
         left(&db, "restore_requests", "id"),
-        ["r_done_new", "r_queued_old"],
-        "a finished restore goes after a month, a queued one stays whatever its age"
+        ["r_done_new", "r_forged_young", "r_queued_new", "r_running_new"],
+        "a finished restore goes after a month, a waiting one once the leader would refuse it anyway, an unsigned one an hour on"
     );
     assert_eq!(
         left(&db, "checkouts", "id"),

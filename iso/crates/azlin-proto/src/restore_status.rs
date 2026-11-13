@@ -142,8 +142,14 @@ pub const FINISH_SQL: &str =
 pub const WAITING_ROWS_SQL: &str = "select id, bucket, prefix, as_of, requested_at, sig from restore_requests where bucket = ? and status in ('queued', 'running') order by requested_at limit ?";
 
 /// The most waiting rows one count reads. Rows past it are not seen, so the guard below counts them
-/// whatever their signature says: a drive with more than this many unsigned rows waiting is refused
-/// (a denial that needs that many node-token writes per bucket, until the leader refuses them).
+/// whatever their signature says: a drive with more than this many unsigned rows waiting is refused,
+/// which takes that many node-token writes per bucket. Nothing writes or refuses a `running` row (the
+/// leader's queue and its refusals take `queued`), so such a row ends when the token server's tick drops
+/// it ([`drop_waiting_sql`], [`drop_unsigned_waiting_sql`], [`drop_unshaped_sql`]): once it is older than
+/// the leader would refuse a request anyway, an hour after it was written when it carries no signature
+/// of the shape the token server writes, or at once when its stamp has no shape. A node token that keeps
+/// writing rows with a signature's length of garbage and a plausible stamp keeps the denial up for as long
+/// as the first drop takes, and ends with the rotation of its token (X-DELTA-OFFSITE4-5).
 pub const WAITING_ROWS_MAX: i64 = 100;
 
 /// The same count as a guard of the queueing transaction, after the new request is in it: the rows
@@ -156,6 +162,56 @@ pub const WAITING_LIMIT_SQL: &str = "select 1 where (select count(*) from restor
 /// The token server's drop of the requests that ended ([`RestoreStatus::finished`]) once they are
 /// old. The words are held to the enum's by a test.
 pub const DROP_FINISHED_SQL: &str = "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?";
+
+/// The token server's drop of the requests that still wait ([`RestoreStatus::waiting`]) once they are
+/// older than the age after which the leader refuses a request (repair.rs `restore_rows`: a queued one
+/// older than `RESTORE_MAX_AGE` gets `refused`, a row with any other word is left alone). The one
+/// argument is the stamp before which a row goes. A `running` row nobody writes or refuses stayed for
+/// ever, and a hundred forged ones shut a drive's cap of restores for good (X-DELTA-OFFSITE4-5). The
+/// words are the enum's, built from it.
+#[must_use]
+pub fn drop_waiting_sql() -> String {
+    let waiting = RestoreStatus::ALL
+        .iter()
+        .filter(|s| s.waiting())
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("delete from restore_requests where status in ({waiting}) and requested_at < ?")
+}
+
+/// The token server's drop of the requests that still wait and carry no `sig` of the shape the token
+/// server writes ([`sig_shape_sql`]: none, a short one, a blob), once they are older than the stamp its
+/// one argument names. The token server writes a request with its signature in the same insert, so a
+/// waiting row without one is a node token's, whatever its stamp: the leader refuses a queued one within
+/// seconds, nobody touches a `running` one, and a hundred of them shut a drive's cap of restores for as long
+/// as they stay (X-DELTA-OFFSITE4-5). The grace lets the leader tell a queued one first.
+#[must_use]
+pub fn drop_unsigned_waiting_sql() -> String {
+    let waiting = RestoreStatus::ALL
+        .iter()
+        .filter(|s| s.waiting())
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "delete from restore_requests where status in ({waiting}) and requested_at < ? and not {}",
+        sig_shape_sql("sig")
+    )
+}
+
+/// The token server's drop of the rows whose `requested_at` has no shape the token server writes
+/// ([`stamp_shape_sql`]: a text stamp, or one after `now` plus [`STAMP_AHEAD`]), whatever their word:
+/// such a row orders before every real request of a newest-first read, and no other drop reaches it (a
+/// text stamp is never below a number, a stamp in the far future never below a cutoff). The one
+/// argument is `now`, the clock the token server stamps a request with.
+#[must_use]
+pub fn drop_unshaped_sql() -> String {
+    format!(
+        "delete from restore_requests where not {}",
+        stamp_shape_sql("requested_at", "?")
+    )
+}
 
 /// How far the leader's own replica got with a request: the answers kept under the request ids of
 /// its pages, read from the first page on.
@@ -368,5 +424,10 @@ mod tests {
         assert_eq!(words_of(WAITING_ROWS_SQL), named(|s| s.waiting()));
         assert_eq!(words_of(WAITING_LIMIT_SQL), named(|s| s.waiting()));
         assert_eq!(words_of(DROP_FINISHED_SQL), named(|s| s.finished()));
+        assert_eq!(words_of(&drop_waiting_sql()), named(|s| s.waiting()));
+        assert_eq!(
+            words_of(&drop_unsigned_waiting_sql()),
+            named(|s| s.waiting())
+        );
     }
 }
