@@ -892,16 +892,18 @@ pub async fn resolve(ctl: &Ctl, key: &str, dry_run: bool) -> anyhow::Result<Acti
     if dry_run {
         return Ok(a);
     }
-    let stmts: Vec<azlin_proto::hrana::Stmt> = pages
-        .iter()
-        .map(|p| {
-            watcher::resolve_by_hand_stmt(
-                p.id,
-                azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now),
-            )
-        })
-        .collect();
-    ctl.client.execute_many(&stmts).await.map_err(schema_hint)?;
+    // one statement per page, each guarded by `resolved_at is null`: a failure in the middle leaves the rest open and the
+    // same command finishes them. No `execute_many`: that is a counted list of the statements that are one request
+    for p in &pages {
+        let stmt = watcher::resolve_by_hand_stmt(
+            p.id,
+            azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now),
+        );
+        ctl.client
+            .execute(&stmt.sql, stmt.args)
+            .await
+            .map_err(schema_hint)?;
+    }
     let detail = format!("{key} ({class})");
     ctl.log_done("ctl", "alerts-resolve", Some(&detail)).await;
     a.finish(json!({ "key": key, "resolved": ids.len() }));
