@@ -331,6 +331,115 @@ fn ar3_1_no_second_classifier() {
     );
 }
 
+// ---- X-AR3-N6: a schema gap is read from its kind, never from SQLite's English ---------------------
+
+/// The words SQLite uses for a table or a column the database lacks (lowercased: a search of
+/// `msg.to_ascii_lowercase()` names the same words).
+const SCHEMA_GAP_WORDS: [&str; 3] = ["no such table", "no such column", "has no column named"];
+
+/// A string literal of code that names a schema gap's English: a search of an error's text for it
+/// (`contains`, `find`, `starts_with`, `matches!`). The typed ask is `HranaError::is_schema_gap` or
+/// `kind()` (`StmtKind::NoSuchTable`), or `hrana::optional_table`; the one place that reads the
+/// words is `StmtKind::of_message` (azlin-proto's hrana.rs).
+fn schema_gap_english(code: &str) -> Vec<usize> {
+    tokens(code)
+        .into_iter()
+        .filter_map(|(t, line)| match t {
+            Tok::Str(s) => {
+                let s = s.to_ascii_lowercase();
+                SCHEMA_GAP_WORDS
+                    .iter()
+                    .any(|w| s.contains(w))
+                    .then_some(line)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn schema_gap_needles() -> Vec<Needle> {
+    let planted = |s: &str| vec![s.to_string()];
+    vec![Needle::spanning(
+        "a schema gap's English searched for",
+        schema_gap_english,
+        &[
+            r#"Err(HranaError::Stmt(msg, _)) if msg.contains("no such table") => Ok(Vec::new()),"#
+                .to_string(),
+            r#"let gap = e.to_string().to_ascii_lowercase().contains("no such column");"#
+                .to_string(),
+            r#"let gap = msg.contains("table drives has no column named ban_mac");"#.to_string(),
+        ],
+        &planted(r#"Err(e) if e.is_schema_gap() => Ok(Vec::new()),"#),
+    )]
+}
+
+/// The one file that reads a database's words for what is missing: `StmtKind::of_message`, which
+/// every other file asks through [`HranaError::kind`](crate::hrana::HranaError::kind) and
+/// [`HranaError::is_schema_gap`](crate::hrana::HranaError::is_schema_gap).
+const SCHEMA_GAP_CLASSIFIER: &[Allow] = &[Allow::file(
+    "iso/crates/azlin-proto/src/hrana.rs",
+    "the one classifier of an error by its text: StmtKind::of_message",
+)];
+
+/// A file as a gate reads it, from source text (a fixture: the gate's own cases, not the tree's).
+fn fixture(rel: &str, source: &str) -> Code {
+    Code {
+        rel: rel.to_string(),
+        path: std::path::PathBuf::from(rel),
+        source: source.to_string(),
+        text: gate::code(source),
+    }
+}
+
+/// X-AR3-N6: no code outside the classifier searches an error for "no such table" or "no such
+/// column". The sweep found fifty-one such arms; each was an error sorted by its English and a
+/// missing table taken for "no rows" (a guard off, a count of 0, an empty journal); the arms are
+/// gone and this keeps them gone, with no allowance but the classifier's own file and no counted
+/// table - the ratchet is the tree. The needle's own cases run through the lexer (a planted case
+/// found in code, never in a test module or a comment); the fixtures show the gate itself: a planted
+/// violation fails it, a clean file and a test module pass, the classifier's file is allowed.
+#[test]
+fn x_ar3_n6_no_code_outside_the_classifier_searches_an_error_for_a_missing_table_or_column() {
+    let needles = schema_gap_needles();
+    gate::self_test(&needles);
+    // the fixtures
+    let planted = fixture(
+        "iso/crates/azctl/src/ctl/planted.rs",
+        "fn read(r: R) {\n    match r {\n        Err(HranaError::Stmt(msg, _)) if msg.contains(\"no such table\") => Ok(Vec::new()),\n        Err(e) => Err(e),\n    }\n}\n",
+    );
+    let clean = fixture(
+        "iso/crates/azctl/src/ctl/clean.rs",
+        "fn read(r: R) {\n    match r {\n        Err(e) if e.is_schema_gap() => Ok(Vec::new()),\n        Err(e) => Err(e),\n    }\n}\n// the old arm said \"no such table\" in a comment\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = \"no such column: x\"; }\n}\n",
+    );
+    let found = gate::hits(std::slice::from_ref(&planted), &needles);
+    assert_eq!(found.len(), 1, "the planted violation is found: {found:?}");
+    assert_eq!(found[0].line, 3, "at its line: {found:?}");
+    let wrong = gate::judge(&found, &[]);
+    assert_eq!(wrong.len(), 1, "and it fails the gate: {wrong:?}");
+    assert!(
+        gate::hits(&[clean], &needles).is_empty(),
+        "a clean file, a comment and a test module pass"
+    );
+    // the classifier's own file may name the words
+    let classifier = fixture(
+        "iso/crates/azlin-proto/src/hrana.rs",
+        "fn of_message(m: &str) -> K {\n    if m.contains(\"no such table\") { K::T } else { K::O }\n}\n",
+    );
+    let found = gate::hits(&[classifier], &needles);
+    assert_eq!(found.len(), 1);
+    assert!(gate::judge(&found, SCHEMA_GAP_CLASSIFIER).is_empty());
+    // the tree
+    let files = gate::files(&ALL);
+    let found = gate::hits(&files, &needles);
+    let wrong = gate::judge(&found, SCHEMA_GAP_CLASSIFIER);
+    assert!(
+        wrong.is_empty(),
+        "x_ar3_n6: {} finding(s) - ask `HranaError::is_schema_gap()` or `kind()`, never the engine's English:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 // ---- RF14 step 7: no decision read is defaulted -------------------------------------------------
 
 /// What reads something that can fail: an await, a file, a keychain, a database.

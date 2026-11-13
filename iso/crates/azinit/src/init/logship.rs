@@ -814,14 +814,16 @@ fn host_ip(v: &str) -> Option<std::net::IpAddr> {
 /// The block's node addresses for init's scrubber, in logship's directory.
 pub const ALLOW_FILE: &str = "allow";
 
+/// A Turso error as the line logship says it (class C, display only, X-AR3-N6): a database that
+/// lacks a table or a column logship uses is told with the way out. The round fails either way - the
+/// cursor stays where it was and the backoff doubles, so nothing is shipped as "no rows" - and this
+/// only words the line. The database layer says what the error is ([`HranaError::is_schema_gap`], a
+/// pipeline's failed statement seen through its [`HranaError::Partial`]); the English is not searched.
 fn turso_error(e: HranaError) -> String {
-    match e {
-        HranaError::Stmt(msg, _) if msg.contains("no such table") => {
-            "the control database has no node_logs / node_boot tables yet (azctl schema apply)"
-                .into()
-        }
-        e => format!("Turso: {e}"),
+    if e.is_schema_gap() {
+        return "the control database lacks a table or a column logship uses (node_logs, node_boot, nodes: azctl schema apply)".into();
     }
+    format!("Turso: {e}")
 }
 
 /// The node.toml `azinit logship` reads: `--node-toml <path>`, else init's copy.
@@ -864,6 +866,39 @@ mod tests {
             level,
             message: "m".repeat(len),
         }
+    }
+
+    /// X-AR3-N6, class C (display only): a statement that names a table or a column the database lacks
+    /// - alone, or the failed statement of a batch - is told with `azctl schema apply`; any other error
+    /// keeps its own words. The round fails either way ([`Shipper::run`] backs off and keeps the cursor).
+    #[test]
+    fn x_ar3_n6_logship_words_a_schema_gap_by_its_kind_and_any_other_error_as_it_is() {
+        let stmt = |m: &str| HranaError::Stmt(m.into(), "select 1".into());
+        for gap in [
+            "SQLite error: no such table: node_logs",
+            "SQLite error: no such column: last_seq",
+            "table node_boot has no column named status",
+        ] {
+            let said = turso_error(stmt(gap));
+            assert!(said.contains("azctl schema apply"), "{gap}: {said}");
+            let partial = HranaError::Partial {
+                at: 1,
+                of: 2,
+                cause: Box::new(stmt(gap)),
+            };
+            assert!(
+                turso_error(partial).contains("azctl schema apply"),
+                "{gap}: a batch's failed statement"
+            );
+        }
+        for other in ["database is locked", "near \"selct\": syntax error"] {
+            let said = turso_error(stmt(other));
+            assert!(
+                said.starts_with("Turso: ") && !said.contains("schema apply"),
+                "{other}: {said}"
+            );
+        }
+        assert!(turso_error(HranaError::Http(503, "x".into())).starts_with("Turso: "));
     }
 
     #[test]
