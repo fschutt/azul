@@ -3464,6 +3464,27 @@ fn x_delta_node6_8_a_retired_class_id_resolves_quietly_and_only_retired_and_unkn
     assert!(!PageClass::Legacy.resolvable_by_hand());
 }
 
+/// X-DELTA-NODE8-7: the three severity words have ONE parser, `Severity::from_text`, beside `as_str`: the stored
+/// `pages.severity` and a silence's `severity=` matcher read the same list, so a word added to the enum is in both or
+/// in neither.
+#[test]
+fn x_delta_node8_7_every_severity_round_trips_through_its_one_parser() {
+    for s in [Severity::Critical, Severity::Warning, Severity::Notice] {
+        assert_eq!(Severity::from_text(s.as_str()), Some(s), "{s:?}");
+        let matcher = Matcher::parse(&format!("severity={}", s.as_str()))
+            .expect("the matcher reads the word");
+        assert_eq!(matcher.value, s.as_str());
+    }
+    assert_eq!(Severity::from_text("urgent"), None);
+    assert_eq!(Severity::from_text(""), None);
+    assert_eq!(
+        Severity::from_text("Critical"),
+        None,
+        "the words are lower case"
+    );
+    assert!(Matcher::parse("severity=urgent").is_err());
+}
+
 /// X-DELTA-NODE6-8: nothing pinned class ids as append-only. The ids of the last release (`class_ids_released.txt`)
 /// must each be in `Class::ALL` or in `RETIRED`: a release that drops a class without retiring its id fails here,
 /// instead of leaving its open pages for ever as pages of an unknown class.

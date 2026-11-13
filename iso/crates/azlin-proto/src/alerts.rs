@@ -41,6 +41,15 @@ impl Severity {
             Severity::Notice => "notice",
         }
     }
+
+    /// The severity a word names (the stored `pages.severity`, a silence's `severity=` matcher); none for any other
+    /// text. The one parser of the three words (X-DELTA-NODE8-7).
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Severity> {
+        [Severity::Critical, Severity::Warning, Severity::Notice]
+            .into_iter()
+            .find(|s| s.as_str() == text)
+    }
 }
 
 /// What an alert of a class is about, and so what its key names.
@@ -2926,9 +2935,7 @@ impl Matcher {
                     .map_err(|_| format!("`{value}`: a {label} is named by its id"))?
             }
             "site" if !value.is_empty() => value.to_string(),
-            "severity" => [Severity::Critical, Severity::Warning, Severity::Notice]
-                .iter()
-                .find(|s| s.as_str() == value)
+            "severity" => Severity::from_text(value)
                 .map(|s| s.as_str().to_string())
                 .ok_or_else(|| format!("no severity `{value}` (critical, warning, notice)"))?,
             _ => {

@@ -862,20 +862,11 @@ pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
             // the words and the weight the opener stored (X-DELTA-NODE6-8): a class this build does not know is
             // told by them
             message: r.opt_str("message"),
-            severity: r.opt_str("severity").and_then(|s| severity_of(&s)),
+            severity: r
+                .opt_str("severity")
+                .and_then(|s| alerts::Severity::from_text(&s)),
         })
         .collect()
-}
-
-/// The severity a `pages.severity` text names; none for any other text.
-fn severity_of(text: &str) -> Option<alerts::Severity> {
-    [
-        alerts::Severity::Critical,
-        alerts::Severity::Warning,
-        alerts::Severity::Notice,
-    ]
-    .into_iter()
-    .find(|s| s.as_str() == text)
 }
 
 /// The statement that resolves page `id` at `at`: the one place a page row gets its `resolved_at`. It touches only a
