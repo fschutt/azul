@@ -1145,7 +1145,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                 if book {
                     crate::tax::post_booked(
                         &svc.db,
-                        &svc.providers.registry,
+                        &svc.providers,
                         azlin_proto::units::UnixSecs::new(now),
                     )
                     .await;

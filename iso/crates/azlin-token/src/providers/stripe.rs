@@ -294,6 +294,12 @@ struct PaymentError {
     message: Option<String>,
 }
 
+/// The payment method types whose events carry the instrument's country: the two [`MethodDetails`] has a field for
+/// (`payment_method_details.card` and `.sepa_debit`; [`event_of`] reads the country from those and nowhere else).
+/// [`Stripe::reports_instrument_country`] answers by this list; azlin-token's `x_delta_money6_8_*` test drives the
+/// producer with every type Stripe has and the answer with the same ones.
+const COUNTRY_METHODS: [&str; 2] = ["card", "sepa_debit"];
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct MethodDetails {
@@ -830,6 +836,11 @@ impl ProviderAdapter for Stripe {
     /// are two sessions that were paid.
     fn payments_among<'a>(&self, objects: &'a [String]) -> Vec<&'a String> {
         objects.iter().filter(|o| o.starts_with("pi_")).collect()
+    }
+
+    /// A card's and a SEPA debit's events ([`COUNTRY_METHODS`]); no other type's event carries a country here.
+    fn reports_instrument_country(&self, method: &str) -> bool {
+        COUNTRY_METHODS.contains(&method)
     }
 
     fn verify_webhook(

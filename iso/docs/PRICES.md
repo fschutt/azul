@@ -3745,8 +3745,9 @@ lines):
 - `tick`: posts every `paid` and reversal event not yet in the journal (gapless `seq`, the chain), so the
   books are at most a tick behind (GoBD's "zeitgerecht"). An approval posts right after its own sale
   (`tax::post_booked`, the same posting, MONEY2-3) when the sale's country can no longer move - cash by
-  post, a voucher or a bank transfer (no instrument), or a payment whose `instrument` evidence is on
-  record: the app polls every three seconds and records its paid record from the answer of the first poll
+  post, a payment whose provider's adapter never sends the instrument's country (every method but Stripe's
+  `card` and `sepa_debit`: `ProviderAdapter::reports_instrument_country`, MONEY6-8), or a payment whose
+  `instrument` evidence is on record: the app polls every three seconds and records its paid record from the answer of the first poll
   that says `approved`, long before the next 5-minute tick. That posting stops before the first sale, in the
   journal's order, that still waits for its card's country - whoever's approval it is (MONEY5-2): it posts
   nothing at or past it, because the next run starts after the highest event booked and an event posted past

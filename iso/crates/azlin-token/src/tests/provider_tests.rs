@@ -1781,3 +1781,43 @@ fn k6_a_provider_call_is_sorted_by_the_one_outcome_type() {
         assert!(matches!(o, Outcome::Unknown(_)), "K6: {o:?}");
     }
 }
+
+/// X-DELTA-MONEY6-8: the capability the tax posting asks and the producer it speaks for agree on every payment method
+/// type Stripe has: an event of that type carries the instrument's country exactly when the adapter says it can. A
+/// type the producer reads a country from and the capability does not name would book that sale on the fallback country
+/// (the posting would not wait for it); a type the capability names and the producer never reads would hold the posting
+/// for a country that never comes. The adapters that read no country say none.
+#[test]
+fn x_delta_money6_8_stripe_reports_a_country_exactly_for_the_types_whose_events_carry_one() {
+    let a = stripe();
+    for t in [
+        "card",
+        "sepa_debit",
+        "ideal",
+        "klarna",
+        "bancontact",
+        "link",
+        "us_bank_account",
+        "wechat_pay",
+        "customer_balance",
+        "multibanco",
+        "p24",
+        "paypal",
+        "eps",
+        "blik",
+        "revolut_pay",
+        "twint",
+    ] {
+        let charge = json!({"id": "ch_1", "object": "charge", "amount": 4990, "currency": "eur",
+                            "payment_intent": "pi_3Q1",
+                            "payment_method_details": {"type": t, t: {"country": "AT"}}});
+        let sent = stripe_outcome("charge.succeeded", charge).is_some_and(|o| o.country.is_some());
+        assert_eq!(a.reports_instrument_country(t), sent, "{t}");
+    }
+    for t in ["card", "sepa_debit", "ideal", "klarna"] {
+        assert!(
+            !gc().reports_instrument_country(t),
+            "GoCardless sends no country: {t}"
+        );
+    }
+}

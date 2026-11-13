@@ -13,9 +13,9 @@ use azlin_tax::foreign::{self, Policy};
 use azlin_tax::journal::{self, Charged, Entry, Kind, Scheme, GENESIS};
 use azlin_tax::threshold::YearTotals;
 use azlin_tax::{Country, Day, Month, Quarter};
-use azul_pay_methods::{Family, Registry};
 use serde_json::{json, Value as Json};
 
+use crate::providers::Providers;
 use crate::{db_err, log_err, Request, Response};
 
 /// The tax tables (`iso/schema/tax.sql`), applied after `control.sql`.
@@ -530,12 +530,12 @@ pub async fn post<H: HttpPost>(db: &Client<H>, now: i64) -> Result<usize, HranaE
 }
 
 /// [`post`] on the Worker's clock. `hold`: the run is an approval's ([`post_booked`]) and ENDS before the
-/// first sale that still waits for the country of its payment instrument ([`waits_for_instrument`], read
-/// in this registry); none: it posts everything, as the tick and `azctl finance post` do.
+/// first sale that still waits for the country of its payment instrument ([`waits_for_instrument`], which
+/// asks the adapters of these providers); none: it posts everything, as the tick and `azctl finance post` do.
 async fn run<H: HttpPost>(
     db: &Client<H>,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
-    hold: Option<&Registry>,
+    hold: Option<&Providers>,
 ) -> Result<usize, HranaError> {
     // the table of payments in other currencies, on a database `schema apply` has not reached
     db.execute(&crate::schema_table("payment_fx"), vec![])
@@ -645,7 +645,7 @@ async fn draft_of<H: HttpPost>(
     ev: Row<'_>,
     totals: &mut BTreeMap<i64, YearTotals>,
     at: (Option<Day>, &[(Country, u32)]),
-    hold: Option<&Registry>,
+    hold: Option<&Providers>,
 ) -> Result<Draft, HranaError> {
     let (oss_since, registered) = at;
     let eur = ev.opt_i64("fx_eur_cents");
@@ -660,7 +660,7 @@ async fn draft_of<H: HttpPost>(
     };
     if ev.str("kind") == "paid" {
         let input = sale_input(db, ev, day).await?;
-        if hold.is_some_and(|registry| waits_for_instrument(&ev, &input.evidence, registry)) {
+        if hold.is_some_and(|providers| waits_for_instrument(&ev, &input.evidence, providers)) {
             return Ok(Draft::Held);
         }
         return Ok(Draft::Entry(booking::book_sale_with(
@@ -775,18 +775,18 @@ async fn unbooked_old<H: HttpPost>(db: &Client<H>, now: i64) -> Result<i64, Hran
 /// loser fail on the key). A failure is logged and never the approval's: the tick posts it later,
 /// and the approval stands.
 ///
-/// It posts nothing at or past a sale whose country can still move ([`waits_for_instrument`], read in
-/// `registry`): the entry is fixed by the evidence at its posting, and the guard that held for the
+/// It posts nothing at or past a sale whose country can still move ([`waits_for_instrument`], asked of the
+/// adapters in `providers`): the entry is fixed by the evidence at its posting, and the guard that held for the
 /// approval's own sale alone (MONEY3-3) let every other approval's run book such a sale too, on the
 /// fallback country of the evidence it had (MONEY5-2). The run ENDS there and does not skip: the next
 /// run starts after the highest event booked, so an event posted past a sale left behind would never
 /// be booked. What it leaves, the tick posts ([`tick`]: every unbooked event, as before).
 pub async fn post_booked<H: HttpPost>(
     db: &Client<H>,
-    registry: &Registry,
+    providers: &Providers,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) {
-    if let Err(e) = run(db, now, Some(registry)).await {
+    if let Err(e) = run(db, now, Some(providers)).await {
         log_err(&format!(
             "tax journal: the sale of an approval was not posted at once (the tick posts it): {e}"
         ));
@@ -800,20 +800,34 @@ pub async fn post_booked<H: HttpPost>(
 /// moment later, in no guaranteed order; posted before it, a buyer whose declared country and ip disagree
 /// and whose card agrees with one of them was booked on the fallback ("needs review") - another country,
 /// VAT rate and receipt than all the evidence gives. So a sale does not wait where there is nothing to wait
-/// for: cash by post, a voucher or a bank transfer (no instrument), or an instrument already on record
-/// (`evidence`). A method the registry does not know is read as one with an instrument: it waits, and the
-/// tick posts it. The one derivation of the approval's guard.
-fn waits_for_instrument(ev: &Row<'_>, evidence: &Evidence, registry: &Registry) -> bool {
-    if ev.opt_str("method").as_deref() == Some(crate::cash::METHOD) {
+/// for: an instrument already on record (`evidence`), cash by post (no instrument), and every method whose
+/// ADAPTER cannot send a country ([`crate::providers::ProviderAdapter::reports_instrument_country`]): it
+/// waited on the method's family before, so a Stripe iDEAL or Klarna sale and every GoCardless, KOMOJU, EBANX
+/// and dLocal sale held every other approval's posting back by a tick for a country that could never come
+/// (X-DELTA-MONEY6-8). A checkout of a provider this server has no adapter for, or of no method, cannot
+/// have an event that brings one: it does not wait. The one derivation of the approval's guard.
+///
+/// What stays open (X-MONEY5B-1): the TICK posts every unbooked event, so a card sale approved in the seconds before
+/// its `charge.succeeded` is still booked on the fallback country when a tick runs inside that window. A grace
+/// measured on the approving event's receipt would close it, but the payment side keeps no stamp finer than a day for
+/// an approval (`payment_events.at`, `checkouts.approved_at` and `webhook_events.day` are days, D37) and control.sql is
+/// pinned at its version: the follow-up for the next schema batch is a seconds-resolution receipt stamp on the
+/// approving `payment_events` row (to be weighed against D37), or the approval reading the PaymentIntent's charge
+/// itself so the country is on record before the posting.
+fn waits_for_instrument(ev: &Row<'_>, evidence: &Evidence, providers: &Providers) -> bool {
+    if evidence.instrument.is_some() || ev.opt_str("method").as_deref() == Some(crate::cash::METHOD)
+    {
         return false;
     }
-    let family = ev
-        .opt_str("provider_method")
-        .and_then(|m| registry.method(&m).map(|m| m.family));
-    if matches!(family, Some(Family::Voucher | Family::BankTransfer)) {
+    let (Some(provider), Some(method)) = (
+        ev.opt_str("checkout_provider"),
+        ev.opt_str("provider_method"),
+    ) else {
         return false;
-    }
-    evidence.instrument.is_none()
+    };
+    providers
+        .get(&provider)
+        .is_some_and(|p| p.adapter.reports_instrument_country(&method))
 }
 
 /// The tick's part of the books: [`post`], and the check that nothing was left behind. What is

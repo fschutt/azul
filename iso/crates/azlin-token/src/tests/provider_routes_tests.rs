@@ -8160,3 +8160,74 @@ fn x_delta_money6_7_the_server_keeps_a_hand_over_exactly_as_long_as_the_contract
         "the day after it"
     );
 }
+
+/// An approving webhook for the pending prepaid checkout `ck_routes` of `provider`: Stripe's
+/// `checkout.session.completed`, or GoCardless's `payments.confirmed`.
+fn approve_by_webhook(svc: &Service<crate::sqlite_db::Sqlite>, provider: &str) {
+    let r = if provider == "gocardless" {
+        let created = azlin_proto::time::rfc3339(T0 - 5);
+        let body = serde_json::to_vec(&json!({"events": [{
+            "id": "EV_PM1", "created_at": created, "resource_type": "payments", "action": "confirmed",
+            "links": {"payment": "PM1"}, "resource_metadata": {"provider_ref": REF}}]}))
+        .unwrap();
+        let hook = Request {
+            headers: vec![(
+                "Webhook-Signature".into(),
+                gocardless::sign("gc-routes", &body),
+            )],
+            body,
+            ..post("/v1/webhook/gocardless", "")
+        };
+        ready(svc.handle(hook, T0))
+    } else {
+        ready(svc.handle(
+            stripe_event("evt_paid", "checkout.session.completed", completed()),
+            T0,
+        ))
+    };
+    assert_eq!(r.status, 200, "{provider}: {}", body_of(&r));
+}
+
+/// X-DELTA-MONEY6-8, through the webhook route and the approval's own posting: the posting an approval makes
+/// stops before a sale that still waits for the country of its payment instrument - and since 3ee6b77f3 it did so for
+/// every method that is not cash, a voucher or a bank transfer, so a Stripe iDEAL or Klarna sale (Stripe sends a country
+/// for `card` and `sepa_debit` only) and every GoCardless, KOMOJU, EBANX and dLocal sale was held for a country that
+/// could never come, and delayed every OTHER approval's posting, and the client's receipt, by a tick. The hold asks the
+/// ADAPTER whether the method's events can carry the country: a sale whose adapter cannot send the evidence posts at its
+/// approval; a Stripe card and a Stripe SEPA debit still wait for `charge.succeeded`. On the old code the first
+/// assertion fails: the iDEAL sale is not in the journal.
+#[test]
+fn x_delta_money6_8_a_sale_whose_adapter_cannot_send_a_country_posts_at_its_approval_and_a_card_still_waits(
+) {
+    let posted = |provider: &str, method: &str| -> i64 {
+        let (svc, db) = sqlite_server();
+        checkout_at(&db, provider, method, "pending", false);
+        pool_slot(&db);
+        approve_by_webhook(&svc, provider);
+        assert_eq!(
+            status_of(&db).as_deref(),
+            Some("approved"),
+            "{provider} {method}: setup"
+        );
+        db.count("from tax_journal")
+    };
+    for (provider, method) in [
+        ("stripe", "ideal"),
+        ("stripe", "klarna"),
+        ("stripe", "multibanco"),
+        ("gocardless", "sepa_debit"),
+    ] {
+        assert_eq!(
+            posted(provider, method),
+            1,
+            "{provider} {method}: its adapter sends no country, so the sale posts at its approval"
+        );
+    }
+    for (provider, method) in [("stripe", "card"), ("stripe", "sepa_debit")] {
+        assert_eq!(
+            posted(provider, method),
+            0,
+            "{provider} {method}: the country can still come with charge.succeeded"
+        );
+    }
+}

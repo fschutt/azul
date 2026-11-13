@@ -1385,6 +1385,14 @@ pub trait ProviderAdapter: Shared {
     fn payments_among<'a>(&self, _objects: &'a [String]) -> Vec<&'a String> {
         Vec::new()
     }
+    /// Whether an event of a payment made by `method` (the registry's id: `card`, `sepa_debit`) can ever carry the
+    /// country of the payment instrument. The tax journal's posting at an approval waits for that country only where
+    /// the adapter can send it ([`crate::tax::post_booked`], X-DELTA-MONEY6-8): a sale whose adapter never sends the
+    /// evidence is booked at its approval, not held for a country that does not come. Default: none - the adapter's
+    /// events carry no instrument country.
+    fn reports_instrument_country(&self, _method: &str) -> bool {
+        false
+    }
     /// Ends a session nobody may pay any more (the popover closed before paying). `now` is the
     /// host's clock, for a provider whose requests are signed with the time.
     fn expire_session<'a>(
