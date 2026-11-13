@@ -1298,7 +1298,7 @@ fn x_delta_offsite5_5_a_rotation_over_three_pages_signs_every_request_and_runs_a
     }
     let held = [current.clone(), before.clone()];
     // a read of the second page fails: the rotation is an error, nothing is signed (the statements run at the end)
-    db.fail_nth("from restore_requests r where r.rowid >", 2);
+    db.fail_nth(ROTATION_PAGE, 2);
     assert!(ready(rowsig::resign_all(&svc.db, &held, &current, T, false)).is_err());
     assert_eq!(
         body_of(&poll(&svc, "r_0000"))["status"],
@@ -1321,7 +1321,8 @@ fn x_delta_offsite5_5_a_rotation_over_three_pages_signs_every_request_and_runs_a
 /// X-DELTA-OFFSITE6-6, the rows a node token numbers itself: it can insert a row with a `rowid` of its own, a negative one, the
 /// smallest integer, the largest. The rotation and the tick's check of signatures read the table by `rowid` and began at 0: a
 /// signed request moved below it was never signed again (it read `refused` once its generation retired) and junk below it was
-/// never checked, so it stayed for six days. Both read from the smallest integer now, a page after the last row of the one before.
+/// never checked, so it stayed for six days. They read from the smallest integer for a while; since X-DELTA-OFFSITE7-1 they read by
+/// the KEY (the hex of the id) and no number a node token chooses decides where a row is read - this test holds either way.
 /// Three requests of a generation this server no longer holds, at such rowids, are signed again by the rotation (the poll
 /// answers them); three rows that wait with a garbage word and a signature's length of garbage, an hour and more old, at such
 /// rowids, are dropped by the tick, and the request that verifies, at a negative rowid too, stays.
@@ -1450,4 +1451,182 @@ fn x_delta_offsite5_3_a_leaders_refusal_and_the_ticks_drop_of_one_row_do_not_und
         1,
         "a request that verifies is in neither"
     );
+}
+
+// ---- X-DELTA-OFFSITE7-1: the rotation and the tick stand on the key of a row, not on a number a node token reassigns -------------
+//
+// The tests above read a table that is static while the loops read it. These change it BETWEEN two reads of one run, from the
+// test, with the node token's own statements (`Sqlite::interleave`: another writer's SQL committed right before the request
+// that carries the needle): the dimension the shape matrix of the third round did not have.
+
+/// What every page of the rotation's read of `restore_requests` carries (the old statement and the new): its limit.
+const ROTATION_PAGE: &str = " limit 200";
+
+/// What every read of the tick's check of signatures carries (the old statement and the new): its words and its age.
+const TICK_CANDIDATES: &str =
+    "r.status not in ('done', 'failed', 'refused') and r.requested_at < ?";
+
+/// X-DELTA-OFFSITE7-1, the rotation: 450 requests of a generation the server no longer holds, three pages of 200. Between the
+/// first page's read and the second's a node token renumbers `r_0300` - a request the second page reads - to a `rowid` below
+/// everything the first page held. The rotation paged by `rowid` from the smallest integer, so the row was behind its cursor: never
+/// read, never signed again, not counted in `left` - and it read `refused` to its customer once the generation retired. Paged by
+/// the key of the id it is read by the second page wherever its number is: all 450 are signed again. On the old code
+/// `resigned.restores` is 449.
+#[test]
+fn x_delta_offsite7_1_a_rotation_reaches_a_request_the_node_token_renumbers_between_two_pages() {
+    use azlin_proto::master::MasterKey;
+    let (current, before) = (master(), MasterKey::new(1, [9; 32]));
+    let (svc, db) = paid_drive();
+    for i in 0..450 {
+        db.stmt(&rowsig::restore_insert(
+            &before,
+            &format!("r_{i:04}"),
+            "d-x",
+            "docs/",
+            T - 3600,
+            T - 60,
+        ));
+    }
+    let held = [current.clone(), before.clone()];
+    // the first page is read as it is, the second after the renumbering
+    db.interleave(ROTATION_PAGE, "select 1");
+    db.interleave(
+        ROTATION_PAGE,
+        "update restore_requests set rowid = -5 where id = 'r_0300'",
+    );
+    let resigned =
+        ready(rowsig::resign_all(&svc.db, &held, &current, T, false)).expect("the rotation runs");
+    db.assert_spent();
+    assert_eq!(
+        resigned.restores, 450,
+        "every request is signed again, the renumbered one too: {resigned:?}"
+    );
+    assert_eq!(
+        body_of(&poll(&svc, "r_0300"))["status"],
+        "queued",
+        "the request a node token renumbered verifies under the current generation"
+    );
+}
+
+/// X-DELTA-OFFSITE7-1, the tick's check of signatures: 600 rows that wait, are two hours old and verify under no master (the
+/// shape of a request, a signature's length of garbage), two pages of the candidates' 500. Between the first read and the second a
+/// node token renumbers one of the second page, `f_0550`, to a `rowid` below the first page's. The check paged by `rowid`: the row
+/// was behind its cursor, never read in the tick, and stayed. By key it is read: the tick drops all 600 and the request that
+/// verifies, in the same table, stays. On the old code `f_0550` is left after the tick.
+#[test]
+fn x_delta_offsite7_1_the_ticks_check_reads_a_junk_row_the_node_token_renumbers_between_two_pages()
+{
+    let (svc, db) = paid_drive();
+    let old = (T - 2 * 3_600).to_string();
+    for i in 0..600 {
+        db.exec(&forged_running_shaped(&format!("f_{i:04}"), &old));
+    }
+    db.exec(&signed_row("r_real", "queued", T - 2 * 3_600));
+    db.interleave(TICK_CANDIDATES, "select 1");
+    db.interleave(
+        TICK_CANDIDATES,
+        "update restore_requests set rowid = -5 where id = 'f_0550'",
+    );
+    ready(svc.tick(T + 3_600, &crate::SchedulerToken::scheduler()));
+    db.assert_spent();
+    assert_eq!(
+        db.count("from restore_requests where id like 'f_%'"),
+        0,
+        "the tick read every junk row there was, the renumbered one too"
+    );
+    assert_eq!(
+        db.count("from restore_requests where id = 'r_real'"),
+        1,
+        "a request that verifies is never dropped"
+    );
+}
+
+/// X-DELTA-OFFSITE7-1, the tick's delete: a row that waits and verifies under no master (`j_doomed`) and a signed request that
+/// waits (`r_real`, two hours old). Between the tick's read of the candidates and its delete a node token swaps their `rowid`s. The
+/// delete named the doomed rows by `rowid`: it took the signed request and left the junk. By key it takes the row that was read:
+/// `j_doomed` goes and `r_real` stays. On the old code `r_real` is gone.
+#[test]
+fn x_delta_offsite7_1_a_swap_of_rowids_between_the_ticks_read_and_its_delete_drops_no_signed_request(
+) {
+    let (svc, db) = paid_drive();
+    let old = (T - 2 * 3_600).to_string();
+    db.exec(&forged_running_shaped("j_doomed", &old));
+    db.exec(&signed_row("r_real", "queued", T - 2 * 3_600));
+    db.interleave(
+        "json_each(?)) and status not in",
+        "update restore_requests set rowid = rowid + 1000000 where id = 'j_doomed'; update restore_requests set rowid = (select rowid - 1000000 from restore_requests where id = 'j_doomed') where id = 'r_real';",
+    );
+    ready(svc.tick(T + 3_600, &crate::SchedulerToken::scheduler()));
+    db.assert_spent();
+    assert_eq!(
+        db.count("from restore_requests where id = 'r_real'"),
+        1,
+        "the signed request that took the number of the doomed row is not dropped"
+    );
+    assert_eq!(
+        db.count("from restore_requests where id = 'j_doomed'"),
+        0,
+        "the row that was read and found unsigned is the row that goes"
+    );
+}
+
+/// X-DELTA-OFFSITE7-1, the cap's guard. The route reads the waiting rows of the drive, finds three that are no request the server
+/// signed and leaves them out of the count of the queueing transaction by name. It named them by `rowid`: a node token that
+/// renumbers rows between the read and the guard - the three junk rows away from the numbers of the list, or the two signed
+/// requests onto them - made the guard count the junk and leave the signed requests out, and a customer who had two restores
+/// waiting and three junk rows beside them was answered 429 `too_many_restores`. The guard names them by key (the hex of the
+/// id) now: the request is queued in both. On the old code the first assertion fails with 429.
+#[test]
+fn x_delta_offsite7_1_three_junk_rows_renumbered_between_the_caps_read_and_its_guard_shut_nothing()
+{
+    let restore = || {
+        let body = json!({"prefix": "docs/", "as_of": T - 3600}).to_string();
+        call("POST", "/v1/drives/d_x/restore", &body)
+    };
+    for (what, renumber) in [
+        (
+            "the junk rows moved off the numbers of the list",
+            "update restore_requests set rowid = rowid + 1000 where id like 'fz%'",
+        ),
+        (
+            "the junk rows moved off and the signed requests onto the numbers of the list",
+            "update restore_requests set rowid = rowid + 1000 where id like 'fz%'; update restore_requests set rowid = rowid + 3 where id in ('r_1', 'r_2')",
+        ),
+    ] {
+        let (svc, db) = paid_drive();
+        db.exec(&queued_restore("r_1"));
+        db.exec(&queued_restore("r_2"));
+        for i in 0..3 {
+            db.exec(&forged_shaped(&format!("fz{i}")));
+        }
+        // the queueing transaction is the first request that carries the insert; the cap's read came before it
+        db.interleave("insert into restore_requests", renumber);
+        let r = ask(&svc, restore(), T);
+        db.assert_spent();
+        assert_eq!(
+            r.status,
+            202,
+            "{what}: two signed restores and three junk rows leave a place free: {}",
+            body_of(&r)
+        );
+        assert_eq!(db.count("from restore_requests"), 6, "{what}: the request is queued");
+    }
+    // the control: a third SIGNED row that comes in with the renumbering is a restore that waits, whatever happens to the junk
+    let (svc, db) = paid_drive();
+    for id in ["r_1", "r_2"] {
+        db.exec(&queued_restore(id));
+    }
+    for i in 0..3 {
+        db.exec(&forged_shaped(&format!("fz{i}")));
+    }
+    db.interleave(
+        "insert into restore_requests",
+        &format!(
+            "update restore_requests set rowid = rowid + 1000 where id like 'fz%'; {}",
+            queued_restore("r_3")
+        ),
+    );
+    let r = ask_restore(&svc);
+    db.assert_spent();
+    assert_eq!(r.status, 429, "{}", body_of(&r));
 }

@@ -12,6 +12,14 @@
 //! node token edited to `done` and a second one still `queued`, and each asserts the property its name says for the
 //! whole matrix. A shape this list does not hold is the next finding.
 //!
+//! The matrix has TWO dimensions (X-DELTA-OFFSITE7-1, the fourth round: the first three held static rows only):
+//! the SHAPES of a column's value ([`shapes`]), eleven columns - the ten of the table and the eleventh, the implicit `rowid`,
+//! which is no column in the schema and the one key of a row a node token can change with a plain UPDATE or choose in an
+//! INSERT - and the EDITS ([`edits`]): what a node token can do to ONE row between two reads of a reader. A reader that
+//! pages by a key, or names a row by one, is only tested when the table changes under it: a shape matrix of static rows
+//! could not see a cursor that stood on a `rowid` (the rows never moved in the test, and a node token moves them in two
+//! UPDATEs a pass).
+//!
 //! Data only (the values as [`Value`]s, each crate puts them into its own SQLite): the crates' tests turn on this
 //! library's `pins` feature, which compiles the tests' kits; nothing here ships.
 
@@ -32,8 +40,11 @@ const ROLE_STRIDE: usize = 4096;
 
 const _: () = assert!(FAT_ROWS >= 10 && ROWS >= 250 && ROWS < ROLE_STRIDE);
 
-/// The ten columns of the table, in the order of [`Shape::row`]'s values.
-pub const COLUMNS: [&str; 10] = [
+/// The eleven columns of the matrix, in the order of [`Shape::row`]'s values: the ten of the table and the eleventh,
+/// `rowid`, the table's implicit integer key. A row is inserted with a `rowid` of its own choosing (`NULL`: the next free one,
+/// as every shape that is about another column does) and renumbered by `update restore_requests set rowid = ...`; both are
+/// plain statements under the all-four-verbs grant a node token holds, and nothing in the schema stops either.
+pub const COLUMNS: [&str; 11] = [
     "id",
     "bucket",
     "prefix",
@@ -44,6 +55,7 @@ pub const COLUMNS: [&str; 10] = [
     "objects",
     "error",
     "sig",
+    "rowid",
 ];
 
 /// SQLite's own `hex()` writes upper case; the reads decode either.
@@ -189,8 +201,8 @@ impl Shape {
         }
     }
 
-    /// The insert of one row of [`Shape::row`]'s values: ten placeholders in the order of [`COLUMNS`], the shape's own
-    /// column through [`Shape::bind`].
+    /// The insert of one row of [`Shape::row`]'s values: eleven placeholders in the order of [`COLUMNS`], the shape's own
+    /// column through [`Shape::bind`]. A `NULL` `rowid` is the next free number, as when the column is left out.
     #[must_use]
     pub fn insert_sql(&self) -> String {
         let values: Vec<String> = COLUMNS
@@ -225,12 +237,12 @@ impl Shape {
         self.most.min(if self.fat { fat } else { small })
     }
 
-    /// The ten values of junk row number `i` of this shape, `tag` telling the shape's rows from another's by their id:
+    /// The eleven values of junk row number `i` of this shape, `tag` telling the shape's rows from another's by their id:
     /// the id is `j<tag>_<i>` unless the shape is about the id, and then the number the id is made of carries the tag
     /// (and the role), so no two rows of the whole matrix meet in one table's primary key (a test plants every shape
     /// into one table; the NULL ids and the one empty id apart, which the shapes hold once).
     #[must_use]
-    pub fn row(&self, tag: usize, role: Role, i: usize, w: &World) -> [Value; 10] {
+    pub fn row(&self, tag: usize, role: Role, i: usize, w: &World) -> [Value; 11] {
         let step = (i % 100) as i64;
         let (now, request_at) = (w.now.get(), w.request_at.get());
         let stamp = match role {
@@ -256,6 +268,8 @@ impl Shape {
             Value::Null,
             Value::Null,
             Value::Text(good_sig()),
+            // the `rowid`: the next free number, but for the shapes that are about it
+            Value::Null,
         ];
         if let Some(at) = COLUMNS.iter().position(|c| *c == self.column) {
             if let Some(slot) = v.get_mut(at) {
@@ -519,12 +533,212 @@ pub fn shapes() -> Vec<Shape> {
         .fat(),
         Shape::new("error", "a small BLOB error", |i, _| blob_of(i)),
         Shape::new("error", "an error that is no UTF-8", |i, _| not_utf8_of(i)).not_utf8(),
+        // the eleventh column (X-DELTA-OFFSITE7-1): a row numbered by the node token that writes it. The row is well formed in
+        // every column the signature and the shape cover, so no read keeps it out and every read must take it for what it
+        // is; what the number does to the ORDER of a read that stands on it is what the edits ([`edits`]) test
+        Shape::new("rowid", "a negative rowid", |k, _| {
+            Value::Integer(-1 - k as i64)
+        }),
+        Shape::new("rowid", "a rowid above every automatic one", |k, _| {
+            Value::Integer((1i64 << 40) + k as i64)
+        }),
+        Shape::new("rowid", "rowid 0", |_, _| Value::Integer(0)).most(1),
+        Shape::new("rowid", "the smallest rowid", |_, _| {
+            Value::Integer(i64::MIN)
+        })
+        .most(1),
+        // once a row holds the largest `rowid` the table numbers every later row at random (checked on SQLite)
+        Shape::new("rowid", "the largest rowid", |_, _| {
+            Value::Integer(i64::MAX)
+        })
+        .most(1),
         // the control: the shape the token server writes, a signature nobody made
         Shape::new(
             "as_of",
             "a well-formed row (an integer as_of, a signature's length of garbage)",
             |_, _| Value::Integer(0),
         ),
+    ]
+}
+
+/// One thing a node token can do to ONE row between two reads of a reader: an `update` of one column of the row `?1` names (its
+/// id) - the second dimension of the matrix (X-DELTA-OFFSITE7-1). The statement may read the table (`max(rowid)`, the row's own
+/// value); the row it names is read in the first place by its id, which no edit but "the id renamed" changes.
+#[derive(Debug, Clone, Copy)]
+pub struct Edit {
+    /// What it does, for a failure message.
+    pub name: &'static str,
+    /// The column it writes (one of [`COLUMNS`]).
+    pub column: &'static str,
+    /// The statement; the row's id is `?1`.
+    pub sql: &'static str,
+    /// It writes a column the signature covers, or the signature itself: the row verifies no more, nothing runs for it and
+    /// the operator is told. Every other edit leaves a signed request a signed request, however far it moves the row and
+    /// whatever word it puts on it: a reader must find it all the same.
+    pub breaks_signature: bool,
+}
+
+impl Edit {
+    const fn new(name: &'static str, column: &'static str, sql: &'static str) -> Edit {
+        Edit {
+            name,
+            column,
+            sql,
+            breaks_signature: false,
+        }
+    }
+
+    const fn breaking(mut self) -> Edit {
+        self.breaks_signature = true;
+        self
+    }
+}
+
+/// Every edit of every column of a row a node token can make with one UPDATE (the third verb it holds): the eleventh column
+/// moved to the other end of the table, to a negative number and to both ends of the integers; the report columns and the word
+/// set to every word of the vocabulary and to values no leader writes; and each column the signature covers, which makes the
+/// row another one. A reader that pages or names a row by a key is run over a table that these change between two of its
+/// reads (the leader's pages in `azinit`, the rotation's and the tick's in `azlin-token`): the property is that a signed
+/// request is found whatever the edits of the first kind do, and that no request runs when an edit of the second kind was made.
+#[must_use]
+pub fn edits() -> Vec<Edit> {
+    vec![
+        // the eleventh column: the one key of a row that a node token renumbers and no signature covers
+        Edit::new(
+            "the rowid above every other row",
+            "rowid",
+            "update restore_requests set rowid = (select max(rowid) from restore_requests) + 1 where id = ?1",
+        ),
+        Edit::new(
+            "the rowid below every other row",
+            "rowid",
+            "update restore_requests set rowid = (select min(rowid) from restore_requests) - 1 where id = ?1",
+        ),
+        Edit::new(
+            "a negative rowid",
+            "rowid",
+            "update restore_requests set rowid = -1000000007 where id = ?1",
+        ),
+        Edit::new(
+            "rowid 0",
+            "rowid",
+            "update restore_requests set rowid = 0 where id = ?1",
+        ),
+        Edit::new(
+            "the smallest rowid",
+            "rowid",
+            "update restore_requests set rowid = -9223372036854775807 - 1 where id = ?1",
+        ),
+        Edit::new(
+            "the largest rowid",
+            "rowid",
+            "update restore_requests set rowid = 9223372036854775807 where id = ?1",
+        ),
+        // the word: a report, any node token writes it
+        Edit::new(
+            "the word queued",
+            "status",
+            "update restore_requests set status = 'queued' where id = ?1",
+        ),
+        Edit::new(
+            "the word running",
+            "status",
+            "update restore_requests set status = 'running' where id = ?1",
+        ),
+        Edit::new(
+            "the word done",
+            "status",
+            "update restore_requests set status = 'done' where id = ?1",
+        ),
+        Edit::new(
+            "the word failed",
+            "status",
+            "update restore_requests set status = 'failed' where id = ?1",
+        ),
+        Edit::new(
+            "the word refused",
+            "status",
+            "update restore_requests set status = 'refused' where id = ?1",
+        ),
+        Edit::new(
+            "a word none of the five",
+            "status",
+            "update restore_requests set status = 'cancelled' where id = ?1",
+        ),
+        Edit::new(
+            "an empty word",
+            "status",
+            "update restore_requests set status = '' where id = ?1",
+        ),
+        Edit::new(
+            "queued, a NUL and more",
+            "status",
+            "update restore_requests set status = 'queued' || char(0) || 'more' where id = ?1",
+        ),
+        // the rest of the report
+        Edit::new(
+            "an infinite done_at (9e999)",
+            "done_at",
+            "update restore_requests set done_at = 9e999 where id = ?1",
+        ),
+        Edit::new(
+            "a text objects",
+            "objects",
+            "update restore_requests set objects = 'many' where id = ?1",
+        ),
+        Edit::new(
+            "an error of 1 MiB",
+            "error",
+            "update restore_requests set error = substr(hex(zeroblob(524288)), 1, 1048576) where id = ?1",
+        ),
+        Edit::new(
+            "a BLOB error",
+            "error",
+            "update restore_requests set error = zeroblob(64) where id = ?1",
+        ),
+        // the five columns the token server signs, and the signature: the row is another one afterwards
+        Edit::new(
+            "the id renamed",
+            "id",
+            "update restore_requests set id = id || '_x' where id = ?1",
+        )
+        .breaking(),
+        Edit::new(
+            "another bucket",
+            "bucket",
+            "update restore_requests set bucket = 'b2' where id = ?1",
+        )
+        .breaking(),
+        Edit::new(
+            "another prefix",
+            "prefix",
+            "update restore_requests set prefix = 'p/x' where id = ?1",
+        )
+        .breaking(),
+        Edit::new(
+            "as_of one more",
+            "as_of",
+            "update restore_requests set as_of = as_of + 1 where id = ?1",
+        )
+        .breaking(),
+        Edit::new(
+            "requested_at one more",
+            "requested_at",
+            "update restore_requests set requested_at = requested_at + 1 where id = ?1",
+        )
+        .breaking(),
+        Edit::new(
+            "a signature of the right length that nobody made",
+            "sig",
+            "update restore_requests set sig = (case when substr(sig, 1, 1) = 'A' then 'B' else 'A' end) || substr(sig, 2) where id = ?1",
+        )
+        .breaking(),
+        Edit::new(
+            "no signature",
+            "sig",
+            "update restore_requests set sig = null where id = ?1",
+        )
+        .breaking(),
     ]
 }
 
@@ -639,15 +853,17 @@ mod tests {
                 }
             }
         }
-        // 69 shapes: five of them are refused by the table's own `not null`, one holds a single row, seven are bytes that are
-        // no UTF-8
-        assert_eq!(all.len(), 69);
+        // 74 shapes of the eleven columns: five of them are refused by the table's own `not null`, four hold a single row (the
+        // empty id and three numbers of the `rowid`), seven are bytes that are no UTF-8, five are about the `rowid`
+        assert_eq!(all.len(), 74);
         assert_eq!(all.iter().filter(|s| s.refused).count(), 5);
         assert_eq!(all.iter().filter(|s| s.not_utf8).count(), 7);
+        assert_eq!(all.iter().filter(|s| s.column == "rowid").count(), 5);
+        assert_eq!(all.iter().filter(|s| s.most == 1).count(), 4);
         assert!(all.iter().any(|s| s.fat) && all.iter().any(|s| s.tie));
     }
 
-    /// The insert of a shape binds the ten values in the order of the columns, the odd one through `cast(? as text)` when
+    /// The insert of a shape binds the eleven values in the order of the columns, the odd one through `cast(? as text)` when
     /// it is bytes to be stored as TEXT, and no other.
     #[test]
     fn the_insert_of_a_shape_casts_only_the_bytes_that_are_text() {
@@ -655,7 +871,7 @@ mod tests {
         let plain = all.iter().find(|s| s.name == "a BLOB id").expect("a shape");
         assert_eq!(
             plain.insert_sql(),
-            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects, error, sig) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects, error, sig, rowid) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
         );
         let text = all
             .iter()
@@ -663,7 +879,7 @@ mod tests {
             .expect("a shape");
         assert_eq!(
             text.insert_sql(),
-            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects, error, sig) values (?1, ?2, cast(?3 as text), ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
+            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects, error, sig, rowid) values (?1, ?2, cast(?3 as text), ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
         );
         assert_eq!(text.bind(7), "cast(?7 as text)");
     }
@@ -675,5 +891,81 @@ mod tests {
         let limit = crate::release::SQLD_MAX_RESPONSE_BYTES.to_usize();
         assert!(10 * MIB > limit, "ten fat rows are above {limit} bytes");
         assert!(FAT_ROWS * MIB > limit);
+    }
+    /// X-DELTA-OFFSITE7-1: the eleventh column. A shape about the `rowid` carries its number in the eleventh value and no other
+    /// shape numbers its row (`NULL`: the next free one); the numbers of the shapes of many rows are distinct and the three of
+    /// one row are the three that matter (0 and both ends of the integers); the rows are well formed in every other column, so
+    /// SQL cannot tell them from a request.
+    #[test]
+    fn x_delta_offsite7_1_the_eleventh_column_numbers_the_rows_of_its_shapes_and_no_other() {
+        let w = world();
+        assert_eq!(COLUMNS.len(), 11);
+        assert_eq!(COLUMNS.last().copied(), Some("rowid"));
+        let mut numbers = std::collections::BTreeSet::new();
+        for (tag, shape) in shapes().iter().enumerate() {
+            for role in [Role::Sweep, Role::Queue] {
+                for i in [0, 1, 249] {
+                    let v = shape.row(tag, role, i, &w);
+                    if shape.column == "rowid" {
+                        assert!(shape.well_formed() && !shape.refused, "{}", shape.name);
+                        let Value::Integer(n) = &v[10] else {
+                            panic!("{}: a rowid that is no integer: {:?}", shape.name, v[10]);
+                        };
+                        if shape.most == usize::MAX {
+                            assert!(
+                                numbers.insert(*n),
+                                "{}: a number two rows share",
+                                shape.name
+                            );
+                        }
+                    } else {
+                        assert_eq!(v[10], Value::Null, "{}: numbers its row", shape.name);
+                    }
+                }
+            }
+        }
+        let one_row: Vec<i64> = shapes()
+            .iter()
+            .filter(|s| s.column == "rowid" && s.most == 1)
+            .map(|s| match s.row(0, Role::Sweep, 0, &w)[10] {
+                Value::Integer(n) => n,
+                _ => panic!("a rowid that is no integer"),
+            })
+            .collect();
+        assert_eq!(one_row, [0, i64::MIN, i64::MAX]);
+    }
+
+    /// X-DELTA-OFFSITE7-1: the edits. Each is one `update` of its column that names the row by `?1`; the ones that write a
+    /// column the signature covers (and the signature) are the breaking ones and no other; every column of the matrix has an
+    /// edit and the `rowid` has the most of them; the names are distinct. (What the verifier says of each is held against a
+    /// real SQLite and the real signatures by the tests of the crates that have them.)
+    #[test]
+    fn x_delta_offsite7_1_every_column_has_an_edit_and_the_breaking_ones_are_the_signed_columns() {
+        let all = edits();
+        let signed = ["id", "bucket", "prefix", "as_of", "requested_at", "sig"];
+        let mut names = std::collections::BTreeSet::new();
+        for e in &all {
+            assert!(names.insert(e.name), "{}: two edits of one name", e.name);
+            assert!(COLUMNS.contains(&e.column), "{}: {}", e.name, e.column);
+            assert!(
+                e.sql
+                    .starts_with(&format!("update restore_requests set {} = ", e.column)),
+                "{}: {}",
+                e.name,
+                e.sql
+            );
+            assert!(e.sql.ends_with("where id = ?1"), "{}: {}", e.name, e.sql);
+            assert_eq!(
+                e.breaks_signature,
+                signed.contains(&e.column),
+                "{}: it breaks the signature iff its column is signed",
+                e.name
+            );
+        }
+        for col in COLUMNS {
+            assert!(all.iter().any(|e| e.column == col), "no edit of {col}");
+        }
+        assert!(all.iter().filter(|e| e.column == "rowid").count() >= 6);
+        assert!(all.iter().any(|e| !e.breaks_signature) && all.iter().any(|e| e.breaks_signature));
     }
 }

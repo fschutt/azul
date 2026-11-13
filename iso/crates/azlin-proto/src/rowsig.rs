@@ -1641,26 +1641,38 @@ pub async fn resign_all<H: HttpPost>(
     // is adopted only while it waits: a finished row is the leader's report, and no adoption turns a row a
     // node wrote into a signed one.
     //
-    // Read in pages by `rowid`, the columns the message needs and the word and the signature, each bounded in SQL
-    // (X-DELTA-OFFSITE5-5): `select *` of the whole table made one row the control database cannot answer (ten of a
-    // megabyte against its answer limit) or the client does not read stop the rotation for good, before a single row
-    // was signed. A row that does not read as a request is counted in `left` and passed over, never an abort.
+    // Read in pages by KEY, the hex of the id ([`crate::restore_status::key_sql`]): the columns the message needs and the
+    // word and the signature, each bounded in SQL (X-DELTA-OFFSITE5-5): `select *` of the whole table made one row the control
+    // database cannot answer (ten of a megabyte against its answer limit) or the client does not read stop the rotation for good,
+    // before a single row was signed. A row that does not read as a request is counted in `left` and passed over, never an
+    // abort. The pages went by `rowid` (X-DELTA-OFFSITE7-1), the one key of a row a node token can change with a plain UPDATE: a
+    // signed request it renumbered behind the page being read was never read, never signed again and never counted - and read
+    // `refused` to its customer once its generation retired. The key is a function of the id, which is signed: the order of the
+    // rows of the id shape (a text of 1 to 64 bytes, unique) is total and no write of a node token moves a row across a page
+    // boundary, so every row there was when the loop began is read once. A row of no id shape (a BLOB or NULL id, an id of
+    // a megabyte) has no key and no request to sign: it is counted in `left` by one count, never read.
+    let key = crate::restore_status::key_sql("r");
+    let shaped = crate::restore_status::id_shape_sql("r.id");
     let sql = format!(
-        "select r.rowid as rid, {} from restore_requests r where r.rowid >= ? order by r.rowid limit {RESIGN_PAGE_ROWS}",
+        "select {} from restore_requests r where {shaped} and {key} > ? order by {key} limit {RESIGN_PAGE_ROWS}",
         crate::restore_status::leader_columns_sql("r")
     );
-    // from the smallest `rowid` there is: a node token can insert a row with a `rowid` of its own, a negative one too
-    let mut from = i64::MIN;
+    // from the empty key: every key of a row of the shape has bytes, so it is below them all
+    let mut from = String::new();
+    let mut table = true;
     loop {
-        let rows = match db.query(&sql, args![from]).await {
+        let rows = match db.query(&sql, args![from.as_str()]).await {
             Ok(rows) => rows,
             // no table, no request ever queued: nothing to sign (a rotation re-signs what exists)
-            Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => break,
+            Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {
+                table = false;
+                break;
+            }
             Err(e) => return Err(e),
         };
-        let mut last = from;
+        let mut last = None;
         for r in rows.iter() {
-            last = last.max(r.i64("rid"));
+            last = crate::restore_status::key_of(&r).ok();
             let Some(request) = crate::restore_status::Request::of_row(&r) else {
                 out.left += 1;
                 continue;
@@ -1687,11 +1699,31 @@ pub async fn resign_all<H: HttpPost>(
         if rows.len() < RESIGN_PAGE_ROWS {
             break;
         }
-        // the next page starts after the last row of this one (its largest `rowid`): no row is read twice or left out
-        match last.checked_add(1) {
+        // the next page starts after the last row of this one: no row is read twice or left out. A key that does not advance
+        // ends the loop (a page of rows whose key does not read cannot be paged past)
+        match last {
             Some(next) if next > from => from = next,
             _ => break,
         }
+    }
+    if table {
+        let unshaped = db
+            .query(
+                &format!("select count(*) as n from restore_requests r where not {shaped}"),
+                vec![],
+            )
+            .await?;
+        let n = unshaped
+            .first()
+            .map(|r| r.int("n"))
+            .transpose()
+            .map_err(|e| {
+                HranaError::Protocol(format!(
+                    "the count of restore requests of no id shape does not read: {e}"
+                ))
+            })?
+            .unwrap_or(0);
+        out.left += usize::try_from(n).unwrap_or(0);
     }
     // shares (S14): a grant a node takes only signed; made by the token server on its first share
     match db.query("select * from share_grants", vec![]).await {

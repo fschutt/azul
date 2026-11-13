@@ -39,6 +39,19 @@
 //! its type, or a text that is no UTF-8, reads as no request, never as a default that a signature could match, such as
 //! `""` or `0`). The two are one definition, the Rust one stricter for exactly the UTF-8 that SQL cannot state: a test
 //! holds them together over every shape a node token can store (`restore_matrix`).
+//!
+//! # The key of a row (X-DELTA-OFFSITE7-1)
+//!
+//! The shape closes what a node token can WRITE into a row; the key closes what it can DO to one between two reads. Every value of
+//! every row can change (an UPDATE), rows come and go (an INSERT, a DELETE), and the `rowid` - no column of the schema, covered by no
+//! signature - can be chosen at an insert and reassigned by an update. A reader that pages, orders or names a row by a value the node
+//! token controls loses a signed request the moment the token moves it across the reader's cursor, page or list: the fourth review
+//! round found the sweep's cursor on the `rowid` (1,000 junk rows and two UPDATEs a pass kept a request out of an hour of sweeps).
+//! So no statement over the table does: [`key_sql`] is the hex of the id's bytes, which the token server signs and the primary key
+//! makes unique, and every statement that orders, pages or names a row across two reads stands on it. The matrix tests it as a
+//! second dimension (`restore_matrix::edits`: every UPDATE of every column, the rowid included, applied between two reads of a
+//! reader) and a source gate reads the whole backend for a statement over the table that names a `rowid`
+//! (`tests/restore_keys_gate_tests.rs`).
 
 use crate::hrana::{Row, Value};
 
@@ -437,6 +450,46 @@ pub fn sig_of(r: &Row<'_>) -> Option<String> {
     text_of(r, "sig", 0, crate::keys::ed::SIG_B64_LEN)
 }
 
+/// SQL for the KEY of a row: the hex of its id's bytes (`hex(cast(r.id as blob))`, upper case, ASCII whatever the id holds).
+/// The one key every reader of the table orders, pages and names a row by (X-DELTA-OFFSITE7-1). It is a function of the
+/// `id`, which the token server signs, so a node token cannot change it without making the row a different, unverifiable one;
+/// the `rowid`, which the first fix of this class used, is the one key of a row a node token CAN change with a plain UPDATE.
+/// Over the rows of the shape ([`signed_shape_sql`]: a TEXT id of 1 to [`ID_MAX`] bytes) it is injective - a text is its
+/// bytes, and `id` is the primary key - so the order it makes is TOTAL: a row's place against a cursor on it is fixed by its
+/// signed columns, whatever a node token writes into the others, however often it does. (A BLOB `id` with the same bytes has
+/// the same hex; the shape keeps it out.) `alias` names the table in the statement.
+#[must_use]
+pub fn key_sql(alias: &str) -> String {
+    format!("hex(cast({} as blob))", col_of(alias, "id"))
+}
+
+/// The key of a row (its `id` column as a select list of this module makes it: [`key_sql`]'s hex, which [`Col::Id`]
+/// selects) as the text the next page binds. An error for a NULL (an id that is no text of the shape), for a text that is no hex
+/// and for one that holds no bytes or more than [`ID_MAX`]: a row whose key does not read is never a position.
+pub fn key_of(r: &Row<'_>) -> Result<String, crate::hrana::ColumnError> {
+    let bad = |found: &'static str| crate::hrana::ColumnError::Type {
+        col: "id".into(),
+        want: "the hex of an id of 1 to 64 bytes",
+        found,
+    };
+    match r.column("id")? {
+        Value::Text(hex) => match crate::hex_decode(hex) {
+            Some(b) if (1..=ID_MAX).contains(&b.len()) => Ok(hex.to_ascii_uppercase()),
+            _ => Err(bad("text that is no such hex")),
+        },
+        Value::Null => Err(crate::hrana::ColumnError::Null("id".into())),
+        other => Err(bad(other.kind_name())),
+    }
+}
+
+/// The BYTES of the id of a row of one of this module's select lists (the hex [`Col::Id`] selects, decoded): none for a NULL, a
+/// text that is no hex and a length outside the shape. It names a row whose id is no UTF-8 text, which no `String` can hold
+/// ([`REFUSE_BYTES_SQL`]).
+#[must_use]
+pub fn id_bytes_of(r: &Row<'_>) -> Option<Vec<u8>> {
+    bytes_of(r, "id").filter(|b| (1..=ID_MAX).contains(&b.len()))
+}
+
 /// The word a row says, as a reader gets it: a text of at most [`STATUS_MAX`] bytes that is UTF-8 and has no NUL in it,
 /// whole; any other status - a megabyte, a BLOB, a NUL in it, bytes that are no UTF-8, none - is [`NOT_A_WORD`], never a
 /// prefix of the stored text (which could be a word of the vocabulary: `queued`, a NUL and more).
@@ -467,11 +520,14 @@ pub fn error_of(r: &Row<'_>) -> Option<String> {
 pub const REFUSE_SQL: &str =
     "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
 
-/// The leader's refusal of a queued row by its `rowid`: for a row that is no request (a text that is no UTF-8 in a column
-/// SQL cannot tell it for), which has no id a statement could name. Its two arguments are the reason and the `rowid`; written only
-/// while the row still says `queued`, so a refusal never overwrites an end (X-DELTA-OFFSITE6-6).
-pub const REFUSE_ROWID_SQL: &str =
-    "update restore_requests set status = 'refused', error = ? where rowid = ? and status = 'queued'";
+/// The leader's refusal of a queued row that is no request by the BYTES of its id: a row with a text that is no UTF-8 in a
+/// column SQL cannot tell it for (X-DELTA-OFFSITE6-6), which may be the id itself, so no `String` names it. Its two arguments are
+/// the reason and the id's bytes as a BLOB ([`id_bytes_of`]); `cast(? as text)` makes the text the row holds, so the primary key
+/// finds it and no other. Written only while the row still says `queued`, so a refusal never overwrites an end. It named the row
+/// by its `rowid` before (X-DELTA-OFFSITE7-1): a number a node token reassigns between the leader's read and this write, so the
+/// refusal could land on the row that held it by then - a signed request - and the id is the one name of a row that is signed.
+pub const REFUSE_BYTES_SQL: &str =
+    "update restore_requests set status = 'refused', error = ? where id = cast(? as text) and status = 'queued'";
 
 /// The leader's refusal of a request that does not verify and says a word nobody ends a request with (`running`, or
 /// no word at all): its three arguments are the reason, the id and the word it read. Written only while the row
@@ -489,14 +545,14 @@ pub const FINISH_SQL: &str =
 /// write rows of its own, and an unsigned `queued` row used up a drive's cap of three: X-OFFSITE2-1). Only
 /// rows of the shape the token server writes ([`request_shape_sql`]) are read, and only the columns the check
 /// needs, typed, bounded and lossless ([`leader_columns_sql`]): a row with a BLOB id or a 1 MiB prefix is no request and
-/// neither fails the read nor counts. The rows come with their `rid` (the `rowid`), which is how the guard below
-/// leaves out the ones found unsigned: a row whose id is no text SQL could name in a list (a text that is no UTF-8)
-/// is listed by its `rowid` all the same (X-DELTA-OFFSITE6-6). The second argument is [`WAITING_ROWS_MAX`], the most rows one
-/// count reads. The words are [`RestoreStatus::waiting`]'s, held to them by a test.
+/// neither fails the read nor counts. The rows come with their id as the hex of its bytes ([`key_of`]), which is how the guard
+/// below leaves out the ones found unsigned: a text that is no UTF-8 is listed by its key all the same (X-DELTA-OFFSITE6-6), and
+/// a key no UPDATE of a node token moves from one row to another (the `rowid` it replaces, X-DELTA-OFFSITE7-1). The second argument
+/// is [`WAITING_ROWS_MAX`], the most rows one count reads. The words are [`RestoreStatus::waiting`]'s, held to them by a test.
 #[must_use]
 pub fn waiting_rows_sql() -> String {
     format!(
-        "select r.rowid as rid, {} from restore_requests r where r.bucket = ? and r.status in ({}) and {} order by r.requested_at limit ?",
+        "select {} from restore_requests r where r.bucket = ? and r.status in ({}) and {} order by r.requested_at limit ?",
         leader_columns_sql("r"),
         waiting_words_sql(),
         request_shape_sql("r")
@@ -516,16 +572,19 @@ pub const WAITING_ROWS_MAX: i64 = 100;
 
 /// The same count as a guard of the queueing transaction, after the new request is in it: the rows
 /// that wait and have the shape of a request ([`request_shape_sql`]), less the ones the token server read and found
-/// unsigned (`json_each` of their `rowid`s, a JSON array of integers: an id can be a text no JSON array holds). A
-/// concurrent request's row is signed and is not in the list, so it counts and two requests sent at once never both
+/// unsigned (`json_each` of their keys, a JSON array of the hex texts [`key_sql`] makes: ASCII whatever an id holds, so a text
+/// that is no UTF-8 is in the list as any other). The list named the rows by their `rowid` once (X-DELTA-OFFSITE7-1): three
+/// junk rows renumbered between the read and this guard put three other rows in the list's places, and the guard counted the
+/// junk. A concurrent request's row is signed and is not in the list, so it counts and two requests sent at once never both
 /// pass; a row a node token writes after the read counts until the next request reads it. A row of another shape never
 /// counts.
 #[must_use]
 pub fn waiting_limit_sql() -> String {
     format!(
-        "select 1 where (select count(*) from restore_requests r where r.bucket = ? and r.status in ({}) and {} and r.rowid not in (select value from json_each(?))) <= ?",
+        "select 1 where (select count(*) from restore_requests r where r.bucket = ? and r.status in ({}) and {} and {} not in (select value from json_each(?))) <= ?",
         waiting_words_sql(),
-        request_shape_sql("r")
+        request_shape_sql("r"),
+        key_sql("r")
     )
 }
 
@@ -613,17 +672,20 @@ pub fn drop_unshaped_sql() -> String {
     ))
 }
 
-/// The rows of the tick's own check of signatures: the requests that have not ended, from the `rowid` the first
-/// argument names (a row's `rowid` may be any integer a node token chose, a negative one too) and older than the stamp the
-/// second names, whose columns have the shape of a request
-/// ([`request_shape_sql`], so a signature can be checked at all), [`CANDIDATES_ROWS`] at a time. The tick verifies each under the
-/// masters it holds and drops the ones that do not verify: such a row costs the leader a check in every sweep for six
-/// days and nothing else removes it before the tick's last drop (X-DELTA-OFFSITE5-3). A signed request is never
-/// among the rows dropped: it is the one the leader still has to run.
+/// The rows of the tick's own check of signatures: the requests that have not ended, after the KEY the first argument names
+/// (the hex of an id, [`key_sql`]; the empty text for the first page: every key has bytes) and older than the stamp the
+/// second names, whose columns have the shape of a request ([`request_shape_sql`], so a signature can be checked at all), in
+/// the order of their keys, [`CANDIDATES_ROWS`] at a time. The tick verifies each under the masters it holds and drops the ones
+/// that do not verify: such a row costs the leader a check in every sweep for six days and nothing else removes it before the
+/// tick's last drop (X-DELTA-OFFSITE5-3). A signed request is never among the rows dropped: it is the one the leader still has
+/// to run. The pages went by `rowid` (X-DELTA-OFFSITE7-1): a row a node token renumbers behind the page that is being read is
+/// never read in that tick. The key is a function of the signed id, so the pages are a total order no UPDATE of a node token
+/// changes, and every row there was when the tick began is read once.
 #[must_use]
 pub fn unverified_candidates_sql() -> String {
+    let key = key_sql("r");
     format!(
-        "select r.rowid as rid, {} from restore_requests r where r.rowid >= ? and r.status not in ({}) and r.requested_at < ? and {} order by r.rowid limit {CANDIDATES_ROWS}",
+        "select {} from restore_requests r where {key} > ? and r.status not in ({}) and r.requested_at < ? and {} order by {key} limit {CANDIDATES_ROWS}",
         leader_columns_sql("r"),
         ended_words_sql(),
         request_shape_sql("r")
@@ -633,13 +695,16 @@ pub fn unverified_candidates_sql() -> String {
 /// How many rows one read of [`unverified_candidates_sql`] returns.
 pub const CANDIDATES_ROWS: usize = 500;
 
-/// The delete of the rows [`unverified_candidates_sql`] found that do not verify: one argument, a JSON array of their
-/// `rowid`s. Only rows that still have the word of a request that has not ended are taken, so a request the leader
-/// finished meanwhile is never dropped.
+/// The delete of the rows [`unverified_candidates_sql`] found that do not verify: one argument, a JSON array of their keys
+/// (the hex texts of [`key_sql`]). Only rows that still have the word of a request that has not ended are taken, so a request
+/// the leader finished meanwhile is never dropped. It named them by their `rowid` (X-DELTA-OFFSITE7-1): a node token that
+/// swapped the `rowid` of a doomed row with the one of a signed request that waits, between the tick's read and this delete,
+/// made the delete take the request. The key is the id's: the row it names is the row that was read.
 #[must_use]
-pub fn drop_rowids_sql() -> String {
+pub fn drop_keys_sql() -> String {
     format!(
-        "delete from restore_requests where rowid in (select value from json_each(?)) and status not in ({})",
+        "delete from restore_requests where typeof(id) = 'text' and {} in (select value from json_each(?)) and status not in ({})",
+        key_sql(""),
         ended_words_sql()
     )
 }
@@ -932,14 +997,21 @@ mod tests {
             assert!(sql.contains(&request_shape_sql("r")), "{sql}");
         }
         assert!(waiting_rows_sql().ends_with("order by r.requested_at limit ?"));
-        // the cap names the rows it found unsigned by their `rowid`: an id can be a text no JSON array holds
+        // the cap names the rows it found unsigned by their KEY, the hex of the id: an id can be a text no JSON array holds, and
+        // no number a node token reassigns names a row (X-DELTA-OFFSITE7-1)
         assert!(
-            waiting_rows_sql().starts_with("select r.rowid as rid, "),
+            waiting_rows_sql().contains("then hex(cast(r.id as blob)) end as id, "),
             "{}",
             waiting_rows_sql()
         );
-        assert!(waiting_limit_sql().contains("r.rowid not in (select value from json_each(?))"));
+        assert!(waiting_limit_sql().contains(&format!(
+            "{} not in (select value from json_each(?))",
+            key_sql("r")
+        )));
         assert!(!waiting_limit_sql().contains("r.id not in"));
+        for sql in [waiting_rows_sql(), waiting_limit_sql()] {
+            assert!(!sql.contains("rowid"), "{sql}");
+        }
     }
 
     /// X-DELTA-OFFSITE6-6: the strict readers take the hex a select list makes and nothing else. A column that is no hex,
@@ -1125,7 +1197,7 @@ mod tests {
                 "{sql}"
             );
         }
-        for sql in [unverified_candidates_sql(), drop_rowids_sql()] {
+        for sql in [unverified_candidates_sql(), drop_keys_sql()] {
             assert_eq!(
                 words_of(&sql, "status not in ("),
                 named(|s| s.finished()),
@@ -1164,5 +1236,73 @@ mod tests {
         }
         assert_eq!(drop_unsigned_waiting_sql().matches('?').count(), 1);
         const { assert!(DROP_BATCHES >= 1 && DROP_BATCH_ROWS >= 100) };
+    }
+    /// X-DELTA-OFFSITE7-1: the key. It is the hex of the id's bytes and the one expression every statement that orders, pages or
+    /// names a row of the token server's side uses; the tick's check pages after it and orders by it, its delete takes the rows
+    /// by it, and none of them names the `rowid` (the in-statement batches of the drops select and delete in ONE statement).
+    #[test]
+    fn x_delta_offsite7_1_the_key_is_the_hex_of_the_id_and_the_token_servers_statements_stand_on_it(
+    ) {
+        assert_eq!(key_sql("r"), "hex(cast(r.id as blob))");
+        assert_eq!(key_sql(""), "hex(cast(id as blob))");
+        let key = key_sql("r");
+        let read = unverified_candidates_sql();
+        assert!(
+            read.contains(&format!("where {key} > ? and r.status not in (")),
+            "{read}"
+        );
+        assert!(
+            read.contains(&format!("order by {key} limit {CANDIDATES_ROWS}")),
+            "{read}"
+        );
+        let drop = drop_keys_sql();
+        assert!(
+            drop.contains(&format!(
+                "typeof(id) = 'text' and {} in (select value from json_each(?))",
+                key_sql("")
+            )),
+            "{drop}"
+        );
+        for sql in [read, drop] {
+            assert!(!sql.contains("rowid"), "{sql}");
+        }
+        // the refusal by the bytes of the id: the primary key, no number
+        assert!(REFUSE_BYTES_SQL.contains("where id = cast(? as text) and status = 'queued'"));
+        assert!(!REFUSE_BYTES_SQL.contains("rowid"));
+        // a key reads from the select list's hex, and nothing else: no NULL, no text that is no hex, no length outside the shape
+        let cols = vec!["id".to_string()];
+        let one = |v: Value| {
+            let values = [v];
+            let r = Row {
+                cols: &cols,
+                values: &values,
+            };
+            (key_of(&r).ok(), id_bytes_of(&r))
+        };
+        assert_eq!(
+            one(Value::Text("72".into())),
+            (Some("72".into()), Some(vec![0x72]))
+        );
+        assert_eq!(
+            one(Value::Text("ab".into())),
+            (Some("AB".into()), Some(vec![0xAB])),
+            "upper case, as SQLite writes it: a cursor binds what the order compares"
+        );
+        for bad in [
+            Value::Null,
+            Value::Text(String::new()),
+            Value::Text("zz".into()),
+            Value::Text("7".into()),
+            Value::Text("00".repeat(ID_MAX + 1)),
+            Value::Integer(7),
+            Value::Blob(vec![1]),
+        ] {
+            assert_eq!(one(bad.clone()), (None, None), "{bad:?}");
+        }
+        assert_eq!(
+            one(Value::Text("00".repeat(ID_MAX))).0.map(|k| k.len()),
+            Some(2 * ID_MAX),
+            "an id of the longest length is a key"
+        );
     }
 }

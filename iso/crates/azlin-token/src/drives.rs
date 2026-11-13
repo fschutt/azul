@@ -3255,14 +3255,16 @@ pub async fn restore<H: HttpPost>(
         )
         .await
         .map_err(db_err)?;
-    let (mut queued, mut unsigned) = (0i64, Vec::<i64>::new());
+    let (mut queued, mut unsigned) = (0i64, Vec::<String>::new());
     for r in waiting.iter() {
         if rowsig::restore_signed(&masters, &r) {
             queued += 1;
-        } else if let Ok(rid) = r.int("rid") {
-            // listed by its `rowid`, which every row has: an id can be a BLOB, a NULL or a text that is no UTF-8 and no JSON
-            // array holds (X-DELTA-OFFSITE5-1, X-DELTA-OFFSITE6-6); a row whose `rowid` does not read stays in the guard's count
-            unsigned.push(rid);
+        } else if let Ok(key) = azlin_proto::restore_status::key_of(&r) {
+            // listed by its KEY, the hex of its id: ASCII whatever the id holds, so a text that is no UTF-8 is in a JSON array as
+            // any other (X-DELTA-OFFSITE6-6), and no UPDATE of a node token moves it from one row to another - the `rowid` it was
+            // listed by before (X-DELTA-OFFSITE7-1): three junk rows renumbered between this read and the guard put three other
+            // rows in the list's places and shut the cap. A row whose key does not read stays in the guard's count
+            unsigned.push(key);
         }
     }
     let too_many = || {
@@ -3379,7 +3381,7 @@ pub async fn restore_status<H: HttpPost>(
 /// it: the leader reads such a row for six days (it must, a signed request a node edited to `running` still has to run) and
 /// nothing cleared it, so one batch outlasted the sweep's budget. SQL cannot tell it from a request; the token server can,
 /// the cap and the poll verify with the same masters ([`rowsig::restore_signed`]). A request that verifies is never among
-/// them. Read in pages of [`azlin_proto::restore_status::CANDIDATES_ROWS`] by `rowid`, at most
+/// them. Read in pages of [`azlin_proto::restore_status::CANDIDATES_ROWS`] by KEY (the hex of the id), at most
 /// [`azlin_proto::restore_status::DROP_BATCHES`] a tick (the rest waits for the next tick), the columns bounded in SQL;
 /// the problems it returns are what the tick says: the rows dropped, counted.
 pub(crate) async fn drop_unverified_restores<H: HttpPost>(
@@ -3392,12 +3394,15 @@ pub(crate) async fn drop_unverified_restores<H: HttpPost>(
         // nothing to verify with: every row would look forged, and none is dropped
         return vec!["restore_requests: this server holds no token master, so the signatures of the requests that wait cannot be checked and none is dropped".to_string()];
     }
-    let (read, drop) = (rs::unverified_candidates_sql(), rs::drop_rowids_sql());
+    let (read, drop) = (rs::unverified_candidates_sql(), rs::drop_keys_sql());
     let older_than = now.get() - crate::kept::RESTORES_UNSIGNED_SECS.to_i64();
-    // from the smallest `rowid` there is: a node token can insert a row with a `rowid` of its own, a negative one too
-    let (mut from, mut dropped) = (i64::MIN, 0u64);
+    // from the empty key: every key has bytes, so it is below them all. The pages and the delete stand on the KEY, a function
+    // of the signed id, and on no `rowid`: a node token renumbers a row behind the page that is being read (it was never read
+    // in this tick), and one that swaps the numbers of a doomed row and a signed request between the read and the delete made the
+    // delete take the request (X-DELTA-OFFSITE7-1)
+    let (mut from, mut dropped) = (String::new(), 0u64);
     for _ in 0..rs::DROP_BATCHES {
-        let page = match svc.db.query(&read, args![from, older_than]).await {
+        let page = match svc.db.query(&read, args![from.as_str(), older_than]).await {
             Ok(page) => page,
             // no table, no request: nothing to drop (the schema gap is the tick's to say)
             Err(e) if e.is_schema_gap() => return Vec::new(),
@@ -3407,14 +3412,18 @@ pub(crate) async fn drop_unverified_restores<H: HttpPost>(
                 )]
             }
         };
-        let mut doomed: Vec<i64> = Vec::new();
-        let mut last = from;
+        let mut doomed: Vec<String> = Vec::new();
+        let mut last = None;
         for r in page.iter() {
-            let rid = r.i64("rid");
-            last = last.max(rid);
+            // a row of the shape has a key; one whose key does not read is neither paged past nor dropped
+            let Ok(key) = rs::key_of(&r) else {
+                last = None;
+                continue;
+            };
             if !rowsig::restore_signed(&masters, &r) {
-                doomed.push(rid);
+                doomed.push(key.clone());
             }
+            last = Some(key);
         }
         if !doomed.is_empty() {
             match svc
@@ -3433,8 +3442,8 @@ pub(crate) async fn drop_unverified_restores<H: HttpPost>(
         if page.len() < rs::CANDIDATES_ROWS {
             break;
         }
-        // the next page starts after the last row of this one (its largest `rowid`)
-        match last.checked_add(1) {
+        // the next page starts after the last row of this one (its largest key); a key that does not advance ends the loop
+        match last {
             Some(next) if next > from => from = next,
             _ => break,
         }

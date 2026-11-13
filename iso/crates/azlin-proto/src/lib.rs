@@ -133,6 +133,9 @@ mod boundary_tests;
 #[path = "tests/contract_tests.rs"]
 mod contract_tests;
 #[cfg(test)]
+#[path = "tests/restore_keys_gate_tests.rs"]
+mod restore_keys_gate_tests;
+#[cfg(test)]
 #[path = "tests/revocation_gate_tests.rs"]
 mod revocation_gate_tests;
 #[cfg(test)]

@@ -538,15 +538,13 @@ fn a_refresh_without_a_token_hands_nothing_over() {
 #[test]
 fn a_fourth_restore_waits_for_the_others_and_one_as_of_the_future_is_refused() {
     // three restores wait: rows the token server signed (the cap counts only those, X-OFFSITE2-1), as the cap's select makes
-    // them: the text columns are the hex of their bytes, and the row comes with its `rid` (X-DELTA-OFFSITE6-6)
+    // them: the text columns are the hex of their bytes (X-DELTA-OFFSITE6-6)
     let hex = |s: &str| json!(azlin_proto::hex(s.as_bytes()).to_uppercase());
     let busy: Vec<Row> = ["r_1", "r_2", "r_3"]
         .iter()
-        .enumerate()
-        .map(|(n, id)| {
+        .map(|id| {
             let sig = master().sign_row(&azlin_proto::rowsig::restore_msg(id, "d-x", "a/", 1, 1));
             vec![
-                ("rid", json!(n + 1)),
                 ("id", hex(id)),
                 ("bucket", hex("d-x")),
                 ("prefix", hex("a/")),
