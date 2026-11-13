@@ -1,12 +1,13 @@
+# row: X-DELTA-OPS-CMD-9
+# why: `Walls::of` hands the script `Labelled::Wipe` whatever the flags asked: every server's disks that carry a node's label are formatted
+# killers: azctl:ctl::fleet::labelled_tests::x_delta_ops_cmd_9_the_walls_carry_the_label_wall_the_flags_ask_for
+#   azctl:ctl::fleet::labelled_tests::c2_4_c_flash_hands_the_script_wipe_labelled_only_when_the_server_may_lose_its_nodes_disks
+#   azctl:ctl::servers::serials_tests::x_delta_ops_cmd_9_the_walls_read_the_other_nodes_disks_and_lift_the_label_wall_for_the_nodes_own_server
+# replay: iso/scripts/mutants.sh --patch iso/mutants/flash_label_wall_hard_wipe.patch   (apply: git apply from the repository root; undo: git apply -R)
 # mutant: flash_label_wall_hard_wipe
 # guard: the label wall the script is run with is what the command's flags asked for, lifted only for the server
 #   a node of the command sits on (`Walls::of`: asked.on(claim)); with the guard off every server's disks that
 #   carry a node's label are formatted (X-DELTA-OPS-CMD-9: `Labelled::Wipe` hard-coded)
-# killers:
-#   test azctl::ctl::fleet::labelled_tests::x_delta_ops_cmd_9_the_walls_carry_the_label_wall_the_flags_ask_for
-#   test azctl::ctl::fleet::labelled_tests::c2_4_c_flash_hands_the_script_wipe_labelled_only_when_the_server_may_lose_its_nodes_disks
-#   test azctl::ctl::servers::serials_tests::x_delta_ops_cmd_9_the_walls_read_the_other_nodes_disks_and_lift_the_label_wall_for_the_nodes_own_server
-# apply: git apply iso/mutants/flash_label_wall_hard_wipe.patch   (from the repository root; undo with git apply -R)
 --- a/iso/crates/azctl/src/ctl/fleet.rs
 +++ b/iso/crates/azctl/src/ctl/fleet.rs
 @@ -333,8 +333,9 @@

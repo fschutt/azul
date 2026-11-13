@@ -1,11 +1,12 @@
+# row: X-DELTA-OPS-CMD-9
+# why: the run-time refusal of `claim_server` is deleted (three lines): a server another node sits on, or a provider list that stopped reading between the plan and the run, is claimed
+# killers: azctl:ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_another_nodes_server_at_run_time
+#   azctl:ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_when_the_providers_list_cannot_be_read
+# replay: iso/scripts/mutants.sh --patch iso/mutants/claim_server_refusal_deleted.patch   (apply: git apply from the repository root; undo: git apply -R)
 # mutant: claim_server_refusal_deleted
 # guard: the run-time refusal of `claim_server` (the question may have waited for hours: a server that became
 #   another node's, or a provider list that stopped reading, between the plan and the run); with the guard off
 #   a server another node sits on is claimed (X-DELTA-OPS-CMD-9: the three lines of the refusal deleted)
-# killers:
-#   test azctl::ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_another_nodes_server_at_run_time
-#   test azctl::ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_when_the_providers_list_cannot_be_read
-# apply: git apply iso/mutants/claim_server_refusal_deleted.patch   (from the repository root; undo with git apply -R)
 --- a/iso/crates/azctl/src/ctl/target.rs
 +++ b/iso/crates/azctl/src/ctl/target.rs
 @@ -398,12 +398,6 @@

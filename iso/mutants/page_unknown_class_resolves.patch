@@ -1,12 +1,13 @@
+# row: X-AR3-ND1
+# why: `reconcile` resolves a page of a class this build does not know instead of leaving it open: a rolled-back Worker closes live pages of newer classes without a notice
+# killers: azlin-proto:alerts::tests::x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_resolved
+#   azlin-proto:watcher::alerts_run_tests::x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_so
+# replay: iso/scripts/mutants.sh --patch iso/mutants/page_unknown_class_resolves.patch   (apply: git apply from the repository root; undo: git apply -R)
 # mutant: page_unknown_class_resolves
 # guard: a page whose class this build does not know (a newer watcher or azctl wrote it) stays open: `reconcile` leaves it
 #   alone and the run says so; with the guard off it is resolved at once like a page from before the alerts, so a Worker
 #   rolled back (it is deployed apart from azctl) closes live pages of newer classes without a notice (X-AR3-ND1: the
 #   `PageClass::Unknown(_) => continue` arm becomes a Resolve)
-# killers:
-#   test azlin_proto::alerts::tests::x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_resolved
-#   test azlin_proto::watcher::alerts_run_tests::x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_so
-# apply: git apply iso/mutants/page_unknown_class_resolves.patch   (from the repository root; undo with git apply -R)
 --- a/iso/crates/azlin-proto/src/alerts.rs
 +++ b/iso/crates/azlin-proto/src/alerts.rs
 @@ -2226,7 +2226,10 @@

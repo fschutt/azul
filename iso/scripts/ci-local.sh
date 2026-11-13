@@ -266,6 +266,9 @@ fi
 if [ "$tests" = 1 ]; then
   step "the baselines of the source gates only fall (iso/scripts/gates_ratchet.py)"
   within "$ISO" "gates_ratchet.py's own tests" python3 -m unittest scripts/test_gates_ratchet.py
+  # the patch mutants' replay (ARCH31-1, CI: iso.yml jobs check and mutants): its own tests on a fake cargo; they end with
+  # "every iso/mutants/*.patch still applies to HEAD", so a refactor that moves a patch's lines is seen before its commit
+  within "$ISO" "mutants.py's own tests (a fake cargo; every patch still applies to HEAD)" python3 -m unittest scripts/test_mutants.py
   allow=()
   for p in "${allow_new[@]+"${allow_new[@]}"}"; do allow+=(--allow-new "$p"); done
   green="$(git -C "$ROOT" tag -l 'gates-green-*' | sort | tail -1)"

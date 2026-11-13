@@ -1,31 +1,51 @@
 #!/usr/bin/env bash
-# mutants.sh - the mutation runner (ARCH28 RF16, AR3-4): for every guard in azlin-proto's MUTANTS registry, turn the
-# guard off (AZLIN_MUTANT=<id>) and run the tests that must fail without it (its killers); each killer also runs
-# WITHOUT the variable as the control and must pass. A killer that passes with the guard off is a SURVIVOR: the guard
-# is not held by that test, and the round fails.
+# mutants.sh - the mutation runner. Two kinds of mutant, one entry:
 #
-#   iso/scripts/mutants.sh                   every mutant, every killer
+# PATCH mutants (ARCH31-1, arch29/ARCH29.md 9.10.3; the evidence of every MAJOR or BLOCKER closure): `iso/mutants/<row id>.patch`
+# turns the fix's guard OFF; its killers must go RED with the patch and GREEN without it. Replayed by mutants.py (this
+# script forwards every option below to it; `python3 iso/scripts/mutants.py --help` has the header format, the exit codes
+# and the RESULT lines):
+#
+#   iso/scripts/mutants.sh --patch FILE     replay one patch (the Mac: inside ONE `cg` lock hold, one patch at a time)
+#   iso/scripts/mutants.sh --range A..B     replay every patch added or changed in A..B (Linux CI)
+#   iso/scripts/mutants.sh --all            replay every patch of iso/mutants (Linux CI)
+#   iso/scripts/mutants.sh --ci SPEC        the workflow's call: SPEC is `all` or `A..B`; the apply check of EVERY patch first
+#   iso/scripts/mutants.sh --patches        list the patches with their rows and killers
+#   iso/scripts/mutants.sh --recover        undo the patch an interrupted replay (SIGKILL, reboot) left in the tree, from its journal
+#   ... --dry-run                           the apply check against HEAD only: no build, the tree is not touched
+#
+# REGISTRY mutants (ARCH28 RF16, AR3-4): for every guard in azlin-proto's MUTANTS registry (empty today: the patch kind
+# replaced `mutant!()` lines in product code), turn the guard off (AZLIN_MUTANT=<id>) and run its killers; each killer also
+# runs WITHOUT the variable as the control and must pass. A killer that passes with the guard off is a SURVIVOR.
+#
+#   iso/scripts/mutants.sh                   every registry mutant, every killer
 #   iso/scripts/mutants.sh --only ID         one mutant
 #   iso/scripts/mutants.sh --list            print the rows (id <TAB> kind <TAB> spec) and exit
 #   iso/scripts/mutants.sh --dry-run         print what would run, run nothing
 #   iso/scripts/mutants.sh --from FILE       read the rows from FILE (the --list format) instead of the registry
-#                                            (for trying this script; the registry is empty until B30-MUTANTS places lines)
 #
-# A row is a killer: kind `test` (spec `crate::module::path::test_name`, crate azinit, azctl, azlin_proto or
+# A registry row is a killer: kind `test` (spec `crate::module::path::test_name`, crate azinit, azctl, azlin_proto or
 # azlin_token), `gate` (spec: the name of a test of azlin-proto), or `chaos` (spec: a scenario of `azctl test chaos`;
 # it needs the dev stack, so this script lists it as NOT RUN and the coordinator runs it).
-#
-# Run it in the TEST ROUND, not per commit (blind mode: check-compile per unit, tests after the refactors). It builds
-# each package's test binary once with the feature on; the image is built WITHOUT it (`ar3_4_no_shipped_build_has_mutants`).
-# The last lines are the RESULT block. Exit status 1 when a mutant survived or a control failed.
+# The registry mode builds each package's test binary once with the feature on; the image is built WITHOUT it
+# (`ar3_4_no_shipped_build_has_mutants`). The last lines are the RESULT block. Exit status 1 when a mutant survived or a
+# control failed. The job count is cargo's own `CARGO_BUILD_JOBS` (the build lock `cg` sets 1), else 3.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ISO="$(cd "$HERE/.." && pwd)"
 
+# the patch kind lives in mutants.py: any of its modes forwards the whole command line (the registry mode has no --patch,
+# --range, --all, --ci or --patches)
+for a in "$@"; do
+  case "$a" in
+    --patch|--patch=*|--range|--range=*|--all|--ci|--ci=*|--patches|--recover) exec python3 "$HERE/mutants.py" "$@" ;;
+  esac
+done
+
 export AZ_KEYRING="${AZ_KEYRING:-memory}" AZLIN_KEYCHAIN="${AZLIN_KEYCHAIN:-file}" AZLIN_KEYCHAIN_PASSPHRASE="${AZLIN_KEYCHAIN_PASSPHRASE:-test}" CARGO_INCREMENTAL=0
 CARGO=(nice -n 10 cargo)
-JOBS=(-j 3)
+JOBS=(-j "${CARGO_BUILD_JOBS:-3}")
 
 only="" list=0 dry=0 from=""
 while [ $# -gt 0 ]; do
@@ -34,7 +54,7 @@ while [ $# -gt 0 ]; do
     --list) list=1 ;;
     --dry-run) dry=1 ;;
     --from) from="${2:?--from FILE}"; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^#/ { print substr($0, 3) } NR > 1 && !/^#/ { exit }' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
