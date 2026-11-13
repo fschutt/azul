@@ -2,7 +2,9 @@
 # this id, and a build that no longer has the id leaves the page open for ever as one of an unknown class: a release
 # that removes or renames a class puts the old id in `alerts::RETIRED` (the test
 # `x_delta_node6_8_no_class_id_of_the_last_release_is_lost_without_a_retirement` fails otherwise). When a release goes
-# out, append the ids of the classes it added; never delete a line.
+# out, append the ids of the classes it added and raise the `# ids:` line below by the same number; never delete a line
+# (a deletion would be an edit of two lines: the id's and the count).
+# ids: 59
 block-down
 block-second-fault
 node-down

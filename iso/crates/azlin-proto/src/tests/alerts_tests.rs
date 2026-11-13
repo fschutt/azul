@@ -3496,7 +3496,19 @@ fn x_delta_node6_8_no_class_id_of_the_last_release_is_lost_without_a_retirement(
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    assert!(ids.len() >= 59, "{}", ids.len());
+    // the file names how many ids it holds, so that a release that deletes one (a rename that drops the old line) edits
+    // two lines and says so: a floor of the count of the day the file was made does not rise with the appends
+    // (X-DELTA-NODE8-9)
+    let said: usize = released
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("# ids:"))
+        .and_then(|n| n.trim().parse().ok())
+        .expect("the file names the number of its ids on a `# ids: N` line");
+    assert_eq!(
+        said,
+        ids.len(),
+        "the `# ids:` line and the ids listed differ: a deleted line, or an appended one without the count"
+    );
     for id in &ids {
         assert!(
             Class::from_id(id).is_some() || RETIRED.contains(id),
