@@ -2989,7 +2989,7 @@ async fn x_delta_node6_5_a_torn_tail_needle_that_meets_a_shortage_at_the_second_
             "policy {at_policy}"
         );
         assert!(
-            shortage.fired() >= 1 + u32::from(at_policy),
+            shortage.fired() > u32::from(at_policy),
             "policy {at_policy}: the shortage did not fire where the second look is made"
         );
         drop((shortage, eio));
