@@ -38,8 +38,8 @@ use azlin_proto::args;
 use azlin_proto::disklife::burnin::{may_start, Progress, StartFacts};
 use azlin_proto::disklife::health::{admit_on_node, DiskHealth};
 use azlin_proto::disklife::monitor::{
-    self, bound_server, findings, verdict, Faults, Finding, Level, Limits, Sample, ServerDisk,
-    Symptom,
+    self, bound_server, findings, verdict, Assessment, Faults, Finding, Level, Limits, Sample,
+    ServerDisk, Symptom,
 };
 use azlin_proto::disklife::{lifecycle, DiskRow, LifeFacts, Lifecycle, SignedRow};
 use azlin_proto::hrana::Stmt;
@@ -708,6 +708,88 @@ struct Look<'a> {
     /// This disk's mean read time since the last look, and the siblings' median.
     own: Option<u32>,
     siblings: Option<u32>,
+}
+
+/// What one look says of one disk before the admission and the v1 store come into it: what [`say`] takes.
+struct Told<'a> {
+    /// The disk's map id and state, when the map holds it.
+    map: Option<(u32, DiskState)>,
+    /// A burn-in runs on it now.
+    running: bool,
+    /// Its last burn-in failed.
+    burnin_failed: bool,
+    /// Its burn-in marker is there and the node's own.
+    marker_ok: bool,
+    /// The live bytes on it.
+    live: u64,
+    /// What the rules found about the disk alone (after the bound across the server's disks).
+    found: Vec<Finding>,
+    /// The newest sample, for the verdict's weight and heat.
+    newest: Option<&'a Sample>,
+}
+
+/// What [`say`] made of a look: the verdict, the lifecycle it moves to, and what it saw (the node's record of it).
+struct Said {
+    a: Assessment,
+    life: Lifecycle,
+    seen: Seen,
+}
+
+/// What one look says of one disk: the verdict of its findings, the lifecycle it moves to, the events of the change
+/// ([`transitions`], pushed to `events`), and - TR27-T5 - the repeat of "this disk has no SMART reading", which the node
+/// tells again every [`NO_READING_AGAIN`] while it lasts, because the page that follows an event closes a day after the
+/// last one and the condition does not end by age. The finding is read before the verdict consumes the findings, and the
+/// level change counts as the first telling. `e` is the disk's record: its `seen` is NOT replaced here ([`look`] does it
+/// after the admission and the v1 store, as before). `look` and the TR27-T5 test both call it, so a change that drops or
+/// reorders the telling turns that test red (X-DELTA-NODE6-7: the test kept a copy of these lines of its own).
+fn say(
+    e: &mut Watch,
+    d: &DataDisk,
+    told: Told<'_>,
+    t: i64,
+    events: &mut Vec<(log::Level, String)>,
+) -> Said {
+    // TR27-T5: the finding that the disk has no SMART reading, before the verdict consumes it
+    let unread = told
+        .found
+        .iter()
+        .find(|f| f.symptom == Symptom::NoReading)
+        .map(|f| f.reason.clone());
+    let a = verdict(told.found, told.newest, &Limits::default());
+    let facts = LifeFacts {
+        map_state: told.map.map(|m| m.1),
+        burnin_running: told.running,
+        burnin_failed: told.burnin_failed,
+        marker_ok: told.marker_ok,
+        level: Some(a.level),
+        live: Some(told.live),
+    };
+    let life = lifecycle(&facts);
+    let seen = Seen {
+        lifecycle: life,
+        level: a.level,
+        hot: a.hot,
+    };
+    events.extend(transitions(
+        &d.label,
+        &d.tag,
+        &d.slot,
+        e.seen.as_ref(),
+        &seen,
+        &a.reasons,
+    ));
+    // a disk whose SMART cannot be read is told again while it lasts: the page that follows an
+    // event closes a day after the last one, and the condition does not end by age (TR27-T5)
+    let told_now = events.iter().any(|(l, _)| *l <= log::Level::Warn);
+    if e.unread_due(unread.is_some(), told_now, t) {
+        if let Some(why) = &unread {
+            events.push((
+                log::Level::Warn,
+                format!("{} (disk {}): {why}", d.label, d.tag),
+            ));
+        }
+    }
+    Said { a, life, seen }
 }
 
 /// What [`DiskLife::judge`] found about a disk at a look.
@@ -1610,47 +1692,25 @@ async fn look(node: &Arc<Node>, disks: &[DataDisk]) {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let e = w.entry(d.label.clone()).or_default();
-            // TR27-T5: the finding that the disk has no SMART reading, before the verdict consumes it
-            let unread = found
-                .iter()
-                .find(|f| f.symptom == Symptom::NoReading)
-                .map(|f| f.reason.clone());
-            let a = verdict(found, newest.as_ref(), &Limits::default());
-            let facts = LifeFacts {
-                map_state: map.map(|m| m.1),
-                burnin_running: running,
-                burnin_failed: last_run
-                    .as_ref()
-                    .is_some_and(|p| p.result == Some(BurnInResult::Failed)),
-                marker_ok: raw.marker.is_none(),
-                level: Some(a.level),
-                live: Some(live),
-            };
-            let life = lifecycle(&facts);
-            let seen = Seen {
-                lifecycle: life,
-                level: a.level,
-                hot: a.hot,
-            };
-            events.extend(transitions(
-                &d.label,
-                &d.tag,
-                &d.slot,
-                e.seen.as_ref(),
-                &seen,
-                &a.reasons,
-            ));
-            // a disk whose SMART cannot be read is told again while it lasts: the page that follows an
-            // event closes a day after the last one, and the condition does not end by age (TR27-T5)
-            let told_now = events.iter().any(|(l, _)| *l <= log::Level::Warn);
-            if e.unread_due(unread.is_some(), told_now, t) {
-                if let Some(why) = &unread {
-                    events.push((
-                        log::Level::Warn,
-                        format!("{} (disk {}): {why}", d.label, d.tag),
-                    ));
-                }
-            }
+            // what the findings come to, the change they make and the repeat of "no SMART reading": the one
+            // function the TR27-T5 test enters too (X-DELTA-NODE6-7)
+            let Said { a, life, seen } = say(
+                e,
+                d,
+                Told {
+                    map,
+                    running,
+                    burnin_failed: last_run
+                        .as_ref()
+                        .is_some_and(|p| p.result == Some(BurnInResult::Failed)),
+                    marker_ok: raw.marker.is_none(),
+                    live,
+                    found,
+                    newest: newest.as_ref(),
+                },
+                t,
+                &mut events,
+            );
             // the map lets in a disk this node never burned in: it takes no shards
             if map.is_some_and(|m| m.1 == DiskState::In) && gate != e.gate {
                 if let Some(why) = &gate {

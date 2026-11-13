@@ -1024,25 +1024,37 @@ fn tr27_t5_a_node_whose_smart_read_fails_for_eight_days_keeps_the_disk_attention
         )
     };
     let told: std::cell::RefCell<Vec<i64>> = std::cell::RefCell::new(Vec::new());
-    let was_unread = std::cell::Cell::new(false);
+    let node = disk("azlin-data2", "ZL0002", "t2");
+    // `look`'s own step per disk: the findings, then `say` (the verdict, the change of the level and the repeat of
+    // "no SMART reading"), over the record the node keeps of the disk; every Warn or Error event of it is a
+    // `disk_attention` event the watcher pages (X-DELTA-NODE6-7: this test kept a copy of those lines of its own)
     let look = |t: i64, health: Option<&DiskHealth>| {
         let judged = look_at(t, health);
         let unread = judged.found.iter().any(|f| f.symptom == Symptom::NoReading);
-        // `look`: the level changing is told by `transitions`, then the repeat
-        let told_now = unread && !was_unread.get();
-        if told_now {
-            told.borrow_mut().push(t);
-        }
-        let due = {
+        let mut events: Vec<(log::Level, String)> = Vec::new();
+        {
             let mut w = life.watch.lock().unwrap_or_else(|p| p.into_inner());
-            w.entry("azlin-data2".to_string())
-                .or_default()
-                .unread_due(unread, told_now, t)
-        };
-        if due {
+            let e = w.entry("azlin-data2".to_string()).or_default();
+            let said = say(
+                e,
+                &node,
+                Told {
+                    map: Some((2, DiskState::In)),
+                    running: false,
+                    burnin_failed: false,
+                    marker_ok: true,
+                    live: 100,
+                    found: judged.found,
+                    newest: judged.newest.as_ref(),
+                },
+                t,
+                &mut events,
+            );
+            e.seen = Some(said.seen);
+        }
+        if events.iter().any(|(l, _)| *l <= log::Level::Warn) {
             told.borrow_mut().push(t);
         }
-        was_unread.set(unread);
         unread
     };
     // day 0: init's reading is fresh; then it is never renewed (the same health file, ever older)
