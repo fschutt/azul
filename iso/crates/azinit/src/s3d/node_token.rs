@@ -180,16 +180,17 @@ pub struct Memory {
     behind_said: Option<UnixSecs>,
 }
 
-/// One pass of the loop's look at `t` (this node's clock): store what node.toml did not take, look,
-/// and say what the look says - a renewal, a failure (once), or a schema that is behind (an event
-/// that pages, at most once an hour). [`token_loop`] calls this and nothing else about a look.
+/// One pass of the loop's look at `t` (this node's clock, [`crate::util::now`]): store what node.toml
+/// did not take, look, and say what the look says - a renewal, a failure (once), or a schema that is
+/// behind (an event that pages, at most once an hour). [`token_loop`] calls this and nothing else
+/// about a look.
 pub(crate) async fn one_look<H: HttpPost + Clone>(
     client: Option<&Client<H>>,
     node_id: i64,
     box_secret: &BoxKey,
     persist: &super::admin::Persist,
     memory: &mut Memory,
-    t: i64,
+    t: UnixSecs,
 ) {
     memory.pending = persist_pending(persist, memory.pending.take()).await;
     let looked = match client {
@@ -212,13 +213,13 @@ pub(crate) async fn one_look<H: HttpPost + Clone>(
             memory.behind_said = None;
         }
         Err(Unread::Behind(why)) => {
-            if super::offsite::notice_due(UnixSecs::new(t), memory.behind_said) {
+            if super::offsite::notice_due(t, memory.behind_said) {
                 crate::event!(
                     log::Level::Error,
                     "schema_behind",
                     "the control database lacks a table or a column the node's token renewal reads (node_tokens): this node cannot take a renewed Turso token until `azctl schema apply` has brought the database to the schema of this release, and its token ends on schedule; it says so again in an hour"
                 );
-                memory.behind_said = Some(UnixSecs::new(t));
+                memory.behind_said = Some(t);
             }
             memory.last_error = Some(why);
         }
@@ -364,7 +365,7 @@ pub async fn token_loop(node: Arc<Node>) {
             &box_secret,
             &node.admin.persist,
             &mut memory,
-            now,
+            UnixSecs::new(now),
         )
         .await;
         let ends = node
@@ -577,7 +578,7 @@ mod tests {
                 &secret,
                 &persist,
                 &mut memory,
-                t0 + i * 600,
+                UnixSecs::new(t0 + i * 600),
             )
             .await;
         }
@@ -597,11 +598,27 @@ mod tests {
         // a database that is down is a failure said once, and no page of the schema
         db.set(Mode::Down);
         crate::util::logging::tap();
-        one_look(Some(&client), 7, &secret, &persist, &mut memory, t0 + 9_000).await;
+        one_look(
+            Some(&client),
+            7,
+            &secret,
+            &persist,
+            &mut memory,
+            UnixSecs::new(t0 + 9_000),
+        )
+        .await;
         assert!(said().is_empty(), "a 503 is no schema gap");
         // the table is back: the spell is over, and nothing was kept as "none"
         db.set(Mode::Whole);
-        one_look(Some(&client), 7, &secret, &persist, &mut memory, t0 + 9_600).await;
+        one_look(
+            Some(&client),
+            7,
+            &secret,
+            &persist,
+            &mut memory,
+            UnixSecs::new(t0 + 9_600),
+        )
+        .await;
         // a new spell (a column this time) says so at once, an hour or not
         db.set(Mode::LacksColumn("sealed"));
         crate::util::logging::tap();
@@ -611,7 +628,7 @@ mod tests {
             &secret,
             &persist,
             &mut memory,
-            t0 + 10_200,
+            UnixSecs::new(t0 + 10_200),
         )
         .await;
         assert_eq!(said().len(), 1, "a new spell says so at once");

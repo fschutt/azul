@@ -868,9 +868,10 @@ mod tests {
         }
     }
 
-    /// X-AR3-N6, class C (display only): a statement that names a table or a column the database lacks
-    /// - alone, or the failed statement of a batch - is told with `azctl schema apply`; any other error
-    /// keeps its own words. The round fails either way ([`Shipper::run`] backs off and keeps the cursor).
+    /// X-AR3-N6, class C (display only): a statement that names a table or a column the database
+    /// lacks (alone, or as the failed statement of a batch) is told with `azctl schema apply`; any
+    /// other error keeps its own words. The round fails either way ([`Shipper::run`] backs off and
+    /// keeps the cursor).
     #[test]
     fn x_ar3_n6_logship_words_a_schema_gap_by_its_kind_and_any_other_error_as_it_is() {
         let stmt = |m: &str| HranaError::Stmt(m.into(), "select 1".into());

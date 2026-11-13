@@ -531,8 +531,8 @@ fn error(message: impl Into<String>) -> Json {
     json!({ "message": message.into() })
 }
 
-/// SQLite's error as Hrana names it: SQLite's own words (the callers look for "no such table",
-/// "UNIQUE", "duplicate column") and its code.
+/// SQLite's error as Hrana names it: SQLite's own words (the callers ask `HranaError::kind`, which
+/// reads "no such table", "UNIQUE" and "duplicate column" from them in one place) and its code.
 fn sql_error(e: &rusqlite::Error) -> Json {
     let code = match e.sqlite_error_code() {
         Some(rusqlite::ErrorCode::ConstraintViolation) => "SQLITE_CONSTRAINT",
