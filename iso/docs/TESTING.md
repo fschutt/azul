@@ -375,14 +375,18 @@ comparison with the committed file alone, with no cargo. `--lints --self-test` p
 crate: a call must fail with the lint named, the same call under `#[expect]` must pass, an `#[expect]` with nothing under it
 must fail with `unfulfilled_lint_expectations`, and an entry with no case fails the self-test. `UnixSecs::on` is also in
 `iso/clippy.toml`, the clippy every lane runs, with an `#[expect(.., reason = "X-ARCH30-1")]` at each of its uses: a new
-one is a build error. The stat family is not in that file yet (ARCH30-3): every production call was judged by one
-question, what does the code do when the stat FAILS?, and a decision that acts on "no" takes a typed look instead
-(`azinit::util::present`, azctl's `ctl::look`: found, not there, could not look). What stands - a display line, a PATH
-search, a refusal that follows, the safe side - is counted in `iso/lints/baseline.tsv` and will say why in an
-`#[expect(clippy::disallowed_methods, reason = "..")]`. That cannot land before the entries are in `iso/clippy.toml` (an
-expectation nothing fulfils is an error under `-D warnings`), nor while the Linux-only code of `init/`, which a Mac run does
-not compile, has not been judged by a Linux run: the expects, the entries and this paragraph's "not in that file yet" are ONE
-change (X-ARCH30-3A-16). The code of the tests is excused ONCE per test target, and this is the one place the allowance
+one is a build error. So is the stat family (ARCH30-3, X-ARCH30-3A-16): `Path::exists` / `is_file` / `is_dir` /
+`is_symlink` are in `iso/clippy.toml` too, and every `cargo clippy -D warnings` - a lane's, ci-local's, CI's - fails on a new
+one, on the host and on Linux (`cargo-zigbuild clippy --target x86_64-unknown-linux-gnu -p azinit --features dev --
+-D warnings` builds azinit's `init/`, which a Mac run does not compile, and CI's Linux clippy builds it too). Every
+production call was judged by one question, what does the code do when the stat FAILS?: a decision that acts on "no" takes a
+typed look (`azinit::util::present`, azctl's `ctl::look`: found, not there, could not look), and a site that stands - a
+display line, a PATH search, a refusal that follows, the safe side - carries `#[expect(clippy::disallowed_methods, reason =
+"<register id> <class>: why 'no' is harmless here")]`; an `#[expect]` that nothing fulfils is an error under `-D warnings`
+too, so converting a site takes its expect away in the same commit. `iso/lints/baseline.tsv` counts what the lint run finds
+beside those expects: nothing, no row is left, and a row appears only for a crate that enters the table. What no lint
+names - `unwrap_or(false)` or `is_ok_and` on a stat that can fail - is judged by hand: the reason is a comment at the
+site. The code of the tests is excused ONCE per test target, and this is the one place the allowance
 lives: `#![cfg_attr(test, allow(clippy::disallowed_methods, reason = ".."))]` at the root of each crate's unit tests
 (`lib.rs`) and of each `tests/*.rs` that stats a path - a test asks the file system it just built, and a failed stat fails
 its assertion. It does not reach production code (the lib built without `cfg(test)` still reports it), which `lints.py

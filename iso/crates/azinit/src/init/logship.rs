@@ -387,6 +387,10 @@ pub fn ring_roots() -> Vec<PathBuf> {
 pub(crate) fn ring_roots_in(tmp: &Path, data: &Path) -> Vec<PathBuf> {
     let mut roots = vec![tmp.to_path_buf()];
     if let Ok(rd) = std::fs::read_dir(data) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "X-ARCH30-3A-17 B a disk's log ring whose folder cannot be looked at is left out of this round's list: the list is only read to ship lines, nothing is deleted or marked shipped for it, and the next round looks again"
+        )]
         let mut disks: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path().join(super::ring::DISK_DIR))

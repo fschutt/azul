@@ -156,6 +156,10 @@ fn xml_escape(text: &str) -> String {
 }
 
 /// Every file under `dir`, sorted by its path.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+)]
 fn files_under(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -273,6 +277,10 @@ impl Dav {
     }
 
     /// The answer to one WebDAV request; `headers` by their names in lowercase.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     pub fn handle(
         &self,
         method: &str,
@@ -326,6 +334,10 @@ impl Dav {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     fn put(&self, target: &str, body: &[u8]) -> Reply {
         let Some(path) = self.local(target).filter(|p| *p != self.root) else {
             return Reply::text(403, "outside the root\n");
@@ -372,6 +384,10 @@ impl Dav {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     fn get(&self, target: &str, headers: &[(String, String)]) -> Reply {
         let Some(path) = self.local(target).filter(|p| p.is_file()) else {
             return Reply::text(404, "not found\n");
@@ -396,6 +412,10 @@ impl Dav {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     fn delete(&self, target: &str) -> Reply {
         let Some(path) = self.local(target).filter(|p| *p != self.root && p.exists()) else {
             return Reply::text(404, "not found\n");
@@ -411,6 +431,10 @@ impl Dav {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     fn mkcol(&self, target: &str, body: &[u8]) -> Reply {
         if !body.is_empty() {
             // RFC 4918 9.3: a MKCOL body this server does not understand
@@ -428,6 +452,10 @@ impl Dav {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     fn move_to(&self, target: &str, destination: &str) -> Reply {
         let (Some(src), Some(dst)) = (self.local(target), self.local(destination)) else {
             return Reply::text(404, "not found\n");
@@ -445,6 +473,10 @@ impl Dav {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     fn propfind(&self, target: &str, depth: Option<&str>) -> Reply {
         let Some(path) = self.local(target).filter(|p| p.exists()) else {
             return Reply::text(404, "not found\n");
@@ -547,6 +579,10 @@ impl Dav {
     }
 
     /// Deletes or flips a byte of stored files, or only finds them: the paths of those it touched.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C a stand-in for the off-site WebDAV target of the local stack, under its own root: a stat that fails answers as a missing file (404/409) and touches nothing else"
+    )]
     fn damage(&self, v: &Value) -> Vec<String> {
         let targets: Vec<PathBuf> = match v.get("path").and_then(Value::as_str) {
             Some(p) => self.local(p).into_iter().collect(),

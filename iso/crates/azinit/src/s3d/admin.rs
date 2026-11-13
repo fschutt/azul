@@ -222,10 +222,18 @@ async fn ask_init(dir: &Path, req: &ConfigRequest) -> Result<(), AdminError> {
         }
     };
     loop {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "X-DELTA-INTEGRITY3-12 B loud at the deadline: init's answer file that cannot be looked at is 'not answered yet' and the wait goes on to its deadline, where it fails with its own error"
+        )]
         if done.exists() {
             tidy(&done);
             return Ok(());
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "X-DELTA-INTEGRITY3-12 B loud at the deadline: the same wait; a failure answer that cannot be looked at is read at the deadline's error"
+        )]
         if failed.exists() {
             let why = crate::util::safe_fs::read_regular_string(&failed, SMALL_FILE)
                 .unwrap_or_else(|e| format!("(the answer does not read: {e})"));

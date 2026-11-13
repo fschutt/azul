@@ -737,6 +737,10 @@ pub fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
 }
 
 /// `release key status`: the dev key, the compiled-in keys, the Keychain.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C display only: `release key status` says whether the dev key's files are there; replacing a key asks the entry three-way (look::entry)"
+)]
 pub fn status(state: &Path) -> serde_json::Value {
     let compiled: Vec<String> = super::release::RELEASE_PUBKEYS
         .map(|s| {

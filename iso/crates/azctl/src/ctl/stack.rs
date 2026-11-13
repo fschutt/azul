@@ -277,6 +277,10 @@ pub fn found_here(local: &LocalConfig) -> Found {
 }
 
 /// The checkout the Workers' sources are in (AzCtl or azctl runs from it).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 B the plan refuses: no checkout found is a plan problem that names what to change"
+)]
 fn checkout() -> Option<PathBuf> {
     dev::workspace_root().filter(|r| Worker::Token.dir(r).join("wrangler.toml").is_file())
 }

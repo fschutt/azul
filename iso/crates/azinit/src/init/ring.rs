@@ -329,6 +329,10 @@ impl Store {
             self.tree.sub(Path::new(&self.boot_dir))?.sync()?;
         }
         let status = other.join(STATUS_FILE);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "X-ARCH30-3A-17 B nothing is deleted or replaced on a failed stat: the status of the earlier tmpfs ring is not adopted and stays where it is, and the ring writes a fresh boot.json right after (Cmd::Attach calls maybe_status)"
+        )]
         if status.exists() {
             let body = safe_fs::read_regular(&status, STATUS_CAP)?;
             self.tree

@@ -321,6 +321,10 @@ impl ShardDisk {
             Opened::Kept
         };
         let copy_path = shard_dir.join(INDEX_COPY);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "X-DELTA-INTEGRITY3-12 B: a stat that fails skips the index COPY and the index is rebuilt from the volumes, which are the truth (slower, not different)"
+        )]
         if rebuild && copy_path != index_path && copy_path.is_file() {
             let (restored, usable) = from_copy(ix, &copy_path, &index_path, icfg, &label)?;
             ix = restored;

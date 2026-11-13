@@ -659,6 +659,10 @@ pub async fn status_doc(cfg: &CtlConfig, env: &str, ctl: &Ctl) -> anyhow::Result
         None => None,
     };
     let served = served_by_own(&nodes, &own, &domain, now());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C display only: `cert status` says whether the daily renewal is installed; a stat that fails reads as 'not installed (`azctl cert schedule`)', which only installs it again"
+    )]
     let schedule = crate::ctx::var("HOME")
         .ok()
         .map(|home| schedule_state(&home, env, cfg!(target_os = "macos"), Path::exists));

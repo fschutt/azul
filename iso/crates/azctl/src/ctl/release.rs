@@ -34,6 +34,10 @@ pub fn trusted_pubkeys() -> Vec<String> {
     let mut dev: Vec<String> = Vec::new();
     if dev_build {
         dev.extend(super::relkey::dev_public_key(&state));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ARCH30-3 B fails closed: a run key that cannot be looked at is left out of the trusted keys (dev builds only), and an image it signed is refused"
+        )]
         if state.join(super::relkey::RUN_KEY).exists() {
             dev.extend(
                 super::relkey::run_key(&state)

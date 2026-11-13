@@ -203,6 +203,10 @@ pub fn search_dirs(p: Program) -> Vec<PathBuf> {
 }
 
 /// Where `p` is: the run's PATH first, then its usual places.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 B tool discovery: a program that cannot be looked at is 'not installed', and `tools::missing` says what to install"
+)]
 pub fn find(p: Program) -> Option<PathBuf> {
     find_in(
         &p.file_name(),

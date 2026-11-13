@@ -126,6 +126,10 @@ pub(crate) fn block_disk(
     let discard: u64 = sysfs(&format!("{base}/queue/discard_max_bytes"))
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-DELTA-INTEGRITY3-12 C a hardware report line: a stat that fails reads as sata; nothing decides on it"
+    )]
     let transport = if name.starts_with("nvme") {
         "nvme"
     } else if name.starts_with("vd") {
@@ -369,6 +373,10 @@ pub fn collect(node: &Node) -> (Inventory, BTreeMap<String, String>) {
     }
     disks.truncate(MAX_INV_DISKS);
     let (firewall_failed, time_failed) = super::netops::init_conditions();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-DELTA-INTEGRITY3-12 C the report's ECC line: a stat that fails leaves it unknown (None), which the hardware check reads as 'not confirmed' (a warning)"
+    )]
     let inv = Inventory {
         node_id: node.node_id,
         reported_at: now(),

@@ -1421,6 +1421,10 @@ pub fn newest_staged(root: &Path) -> Option<(String, String, PathBuf)> {
 
 /// The prepared image staged in `dir`, its steps from the files there; `images` says whether
 /// Turso has it, `active` is its line's active manifest (the differences).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C display only: `signed` in the prepared-image document; false asks for a signature, it releases nothing"
+)]
 pub fn prepared_of(
     dir: &Path,
     image_slug: &str,

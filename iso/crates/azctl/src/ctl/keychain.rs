@@ -437,6 +437,10 @@ pub fn describe() -> String {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C probe: a PATH search skips what it cannot look at, as a shell does; no `secret-tool` found falls back to the encrypted file and `keychain describe` says which"
+)]
 fn which(bin: &str) -> bool {
     crate::ctx::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))

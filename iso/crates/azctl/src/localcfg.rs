@@ -1012,9 +1012,17 @@ pub trait Look {
 pub struct OnDisk;
 
 impl Look for OnDisk {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 B tool discovery over the disk: a path that cannot be looked at is 'not there', so the next candidate is tried, and a chosen path that is missing is a problem `check_paths` names (a refusal, never a replacement)"
+    )]
     fn is_file(&self, p: &Path) -> bool {
         p.is_file()
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 B tool discovery over the disk: a folder that cannot be looked at is 'not there', so the next candidate is tried, and a chosen folder that is missing is a problem `check_paths` names (a refusal, never a replacement)"
+    )]
     fn is_dir(&self, p: &Path) -> bool {
         p.is_dir()
     }

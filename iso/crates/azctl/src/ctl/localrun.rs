@@ -210,6 +210,10 @@ pub fn report_text(r: &LocalReport) -> String {
 
 /// What `path`, a `tool`, says of its version: a program's first line of `--version` (it may
 /// take 3 s, then it is stopped), a built image's manifest.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C display only: the version line of an image folder in a report; a stat that fails reads the path as the manifest's folder and the read after it fails to none"
+)]
 fn version_of(tool: Tool, path: &Path) -> Option<String> {
     match tool {
         Tool::VmImage => {

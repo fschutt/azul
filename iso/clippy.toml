@@ -11,4 +11,13 @@ disallowed-methods = [
     # (EDGE2-1, MONEY3-6). Its uses that stand carry #[expect(clippy::disallowed_methods, reason = "X-ARCH30-1: ..")], which is why
     # THIS entry lives in the file `cargo clippy` reads: an #[expect] that nothing fulfils is an error under -D warnings.
     { path = "azlin_proto::units::UnixSecs::on", reason = "re-stamps a time with another clock on the caller's word (EDGE2-1, MONEY3-6): stamp a time on the clock that read it, with a typed constructor at its source (the decoded column, the heartbeat); a use that stands carries #[expect(clippy::disallowed_methods, reason = \"X-ARCH30-1\")]", allow-invalid = true },
+
+    # ---- a failed stat reads as false (894bee5ef found eight decisions in azinit that acted on one; e2a5e6ea3 had swept one
+    # file by `rg` and written "the other uses are tests"): the answer to "is it there" has three values, found, absent and
+    # could not look. azinit::util::present::{present, dir, lstat} (or Path::try_exists) keep the third. A site that stands
+    # says why: #[expect(clippy::disallowed_methods, reason = "<register id>")] ----
+    { path = "std::path::Path::exists", reason = "a failed stat (EIO, EACCES, ENOTDIR) reads as false, and a decision then acts on a disk's silence: ask azinit::util::present::present / Path::try_exists and keep the error (X-DELTA-INTEGRITY3-12)" },
+    { path = "std::path::Path::is_file", reason = "a failed stat reads as false: look with fs::metadata / azinit::util::present::lstat and keep the error, never read it as 'no file'" },
+    { path = "std::path::Path::is_dir", reason = "a failed stat reads as false: azinit::util::present::dir keeps the error, never read it as 'no directory'" },
+    { path = "std::path::Path::is_symlink", reason = "a failed stat reads as false: azinit::util::present::lstat keeps the error, never read it as 'not a link'" },
 ]

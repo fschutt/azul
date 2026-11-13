@@ -372,6 +372,10 @@ pub fn container_runtime() -> Option<String> {
         .map(|s| s.to_string())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C probe: a PATH search skips what it cannot look at, as a shell does; no container runtime found is said and the build goes on without one"
+)]
 fn which(bin: &str) -> bool {
     crate::ctx::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))

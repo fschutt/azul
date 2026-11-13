@@ -1,9 +1,9 @@
-# The compiler's sweep (ARCH29 section 9.4 A7 and A8; ARCH30-2). THIS FILE IS NOT READ BY `cargo clippy`: that reads
-# iso/clippy.toml. Only `iso/scripts/ci-local.sh --lints` (scripts/lints.py) points CLIPPY_CONF_DIR at this directory,
-# so no lane's `cargo clippy -D warnings` turns red at the sites that are not converted yet. The run counts the sites
-# per crate, compares them with iso/lints/baseline.tsv (which only falls) and fails on a rise. When ARCH30-3 has put
-# an #[expect(clippy::disallowed_methods, reason = "<register id>")] at every old site, the entries move into
-# iso/clippy.toml and this directory goes.
+# The compiler's sweep (ARCH29 section 9.4 A7 and A8; ARCH30-2, ARCH30-3). THIS FILE IS NOT READ BY `cargo clippy`: that reads
+# iso/clippy.toml, which has the stat family and `UnixSecs::on` too since ARCH30-3 (every site of the four iso crates is
+# converted or carries an #[expect(clippy::disallowed_methods, reason = "<register id> ..")], so every `cargo clippy -D
+# warnings` enforces them). Only `iso/scripts/ci-local.sh --lints` (scripts/lints.py) points CLIPPY_CONF_DIR at this directory:
+# its counting line (`-W`, so a crate with sites is counted whole) and its self-test; the azul crates' sweep (ARCH30-3C) will
+# count against iso/lints/baseline.tsv again, which only falls. It stays a superset of iso/clippy.toml.
 #
 # A clippy config is read INSTEAD of the one a crate would find, not on top of it: the entries of iso/clippy.toml are
 # copied here (scripts/lints.py --self-test fails when iso/clippy.toml names a path this file lacks), so the lint run

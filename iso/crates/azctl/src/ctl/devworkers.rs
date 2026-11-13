@@ -115,6 +115,10 @@ impl Runner {
 
     /// The runner of this computer: the run's PATH, then the usual places (Homebrew's folders:
     /// AzCtl started from Finder has a PATH without them), as [`tools::find`] looks.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 B tool discovery: a runner that cannot be looked at is 'not installed', and the command says what to install"
+    )]
     pub fn find() -> Option<Runner> {
         // wrangler and npx are looked for in the same places (Node.js's)
         Runner::find_in(

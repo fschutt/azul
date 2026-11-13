@@ -900,6 +900,10 @@ fn schedule_path(env: &str) -> Option<std::path::PathBuf> {
 
 /// The daily export's state on this computer.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C display only: `backup status` says the daily export is installed or not; a stat that fails reads as 'not installed', a hint to install it again (idempotent)"
+)]
 pub fn schedule_state(cfg: &super::config::CtlConfig, env: &str) -> ScheduleState {
     let (h, m) = cfg.backup_at(env);
     ScheduleState {

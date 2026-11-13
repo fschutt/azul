@@ -356,6 +356,10 @@ pub fn build_tree() -> PathBuf {
 
 /// The first checkout (a folder with `iso/PLAN.md`) at or above one of `candidates`, in their
 /// order.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 B the next step refuses: a checkout that cannot be looked at is 'no checkout', and the command that needs one says so"
+)]
 pub fn root_of(candidates: &[PathBuf]) -> Option<PathBuf> {
     for start in candidates {
         let mut p = Some(start.as_path());
@@ -2654,6 +2658,10 @@ pub fn spawn_proxy(dir: &Path, dev: &DevJson) -> anyhow::Result<()> {
 
 /// Copies every `*.log` under `dir` into `to`, named by its path below `root` (`nodes_n1_s3d.log`).
 /// A copy that fails is said and skipped: the logs are for reading after a failed test.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C display only: logs are copied for reading after a failed test; a folder that cannot be looked at is skipped and a copy that fails is said"
+)]
 fn keep_logs(root: &Path, dir: &Path, to: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;

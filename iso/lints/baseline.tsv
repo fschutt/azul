@@ -1,12 +1,8 @@
 # What the compiler's sweep finds today (ARCH30-2; iso/scripts/lints.py, `ci-local.sh --lints`). `all` counts every target
 # (tests included), `prod` the lib and bin targets; a row that is absent is 0. It only falls: a count above a row fails the
 # run, and the file may not rise above the committed one. Never edit a number up: fix or `#[expect(.., reason = "<id>")]` a
-# site and run `python3 scripts/lints.py --write-baseline` (ARCH30-3 drives every row to zero).
+# site and run `python3 scripts/lints.py --write-baseline`. ARCH30-3 drove every row of the four iso crates to zero (every
+# stat-family site is converted or carries its #[expect], and the entries are in iso/clippy.toml: any `cargo clippy -D
+# warnings` fails on a new one), so no row is left; a row appears only for a crate that enters the table (--allow-new).
 # host: darwin
 crate	entry	all	prod
-azinit	std::path::Path::exists	5	5
-azinit	std::path::Path::is_dir	4	4
-azinit	std::path::Path::is_file	1	1
-azctl	std::path::Path::exists	13	13
-azctl	std::path::Path::is_dir	11	11
-azctl	std::path::Path::is_file	15	15

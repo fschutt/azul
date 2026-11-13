@@ -762,8 +762,8 @@ class Selection(unittest.TestCase):
         for c in lt.CRATES + lt.AZUL_CRATES_PENDING:
             self.assertTrue(c.path.startswith("crates/" if c.repo == "iso" else "examples/"), c)
 
-    def test_every_crate_the_run_walks_has_a_row_or_is_clean_so_a_run_is_not_red_by_construction(self):
-        # a crate of CRATES with sites and no row fails at its first site: the committed rows are the crates the table holds
+    def test_the_committed_baseline_names_only_crates_the_run_walks(self):
+        # X-DELTA-STRUCT4-9: a row of a crate outside CRATES (an azul crate before its sweep) would be a number nobody compares
         rows = lt.parse_baseline(lt.BASELINE.read_text(encoding="utf-8")) if lt.BASELINE.exists() else {}
         self.assertEqual({c for (c, _) in rows} - set(lt.CRATE_NAMES), set(), "a row of a crate the run does not walk")
 

@@ -177,6 +177,10 @@ impl Target {
 }
 
 /// `kvm` on Linux with /dev/kvm, `hvf` on macOS for the native target, else `tcg`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 B the same result slower: /dev/kvm not seen means the VM runs under TCG instead of KVM"
+)]
 pub fn accel(t: &Target) -> &'static str {
     let native = Arch::of_this_build() == Some(t.arch);
     if cfg!(target_os = "linux") && native && Path::new("/dev/kvm").exists() {

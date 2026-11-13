@@ -656,6 +656,10 @@ impl Control {
         let Some(p) = &self.cache_path else {
             return Ok(false);
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "X-DELTA-INTEGRITY3-12 C the control cache is fetched again from the control database: a cache that cannot be looked at starts cold, as one that does not read does"
+        )]
         if !p.exists() {
             return Ok(false);
         }

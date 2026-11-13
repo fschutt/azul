@@ -282,6 +282,10 @@ pub fn config_of(cfg: &CtlConfig, env: &str, worker: Worker) -> anyhow::Result<W
 
 /// Where its build lands in a checkout of the source (`worker-build`'s output folder), when
 /// AzCtl runs from one; elsewhere the operator picks the folder of a build.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 B the operator picks: no default build folder is asked for, and a bundle is never made from a folder that cannot be looked at (bundle_modules)"
+)]
 pub fn default_bundle(worker: Worker) -> Option<PathBuf> {
     super::build::iso_dir()
         .ok()

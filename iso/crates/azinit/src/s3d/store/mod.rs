@@ -245,6 +245,10 @@ pub fn sibling_data_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
         let Ok(rd) = std::fs::read_dir(&root) else {
             continue;
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "X-DELTA-INTEGRITY3-12 B: a hot-added disk's folder that cannot be looked at is not opened this time and is looked at again at the next rescan"
+        )]
         let mut more: Vec<PathBuf> = rd
             .flatten()
             .map(|e| e.path())

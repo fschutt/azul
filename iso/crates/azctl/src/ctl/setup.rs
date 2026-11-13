@@ -1281,6 +1281,10 @@ fn age_sealed(data: &[u8]) -> bool {
 }
 
 /// The environment's files in the secrets store: how many are age-encrypted, of how many.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 C display only: the Setup page's count of sealed files of the secrets store"
+)]
 fn store_files(cfg: &CtlConfig, env: &str) -> (u64, u64) {
     let Ok(repo) = super::secrets::repo(cfg, false) else {
         return (0, 0);
@@ -1597,6 +1601,10 @@ pub async fn release_keys(cfg: &CtlConfig, env: &str) -> ReleaseKeysDoc {
                 .collect()
         })
         .unwrap_or_default();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C display only: the dev key's id on the release-keys page is shown only when its sealed file is there"
+    )]
     let mut d = ReleaseKeysDoc {
         dev_key: super::relkey::dev_public_key(&state)
             .filter(|_| state.join(super::relkey::DEV_SEALED).exists())

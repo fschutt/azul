@@ -500,6 +500,10 @@ pub async fn rescan(node: &Node) -> Result<Rescanned, String> {
     // disk can go before init mounts the disk that came back
     let candidates = failed_placed(node);
     release_failed(node, &candidates).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-DELTA-INTEGRITY3-12 B: init's request folder is on tmpfs; a stat that fails skips the ask to init, the rescan reports what is mounted and the operator asks again"
+    )]
     if Path::new(REQUEST_DIR).is_dir() {
         init_rescan().await;
     }
@@ -896,6 +900,10 @@ pub(crate) fn send_to_init(req: &InitRequest) -> Result<(), String> {
 /// [`send_to_init`] into the request directory `dir` (the tests' own).
 pub(crate) fn send_to_init_in(dir: &Path, req: &InitRequest) -> Result<(), String> {
     let what = req.file_name();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "X-DELTA-INTEGRITY3-12 B refuses: a stat that fails is answered 'no init here' and nothing is written"
+    )]
     if !dir.is_dir() {
         return Err(format!(
             "asking init for {what}: no {} (no init here)",

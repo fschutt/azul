@@ -437,6 +437,10 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
 /// Whether `label` names one of this node's data disks: the block store's or the shard store's,
 /// or a directory beside them the stores let go of (a pulled or failed disk). A test fault on
 /// any other label is refused (404): it would act on nothing and prove nothing.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "X-DELTA-INTEGRITY3-12 B refuses: 'no such disk' to an admin request, nothing is done"
+)]
 fn known_disk(node: &Node, label: &str) -> bool {
     if node.store.disk(label).is_some() {
         return true;

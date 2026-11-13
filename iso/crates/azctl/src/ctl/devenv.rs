@@ -1084,6 +1084,10 @@ pub fn apps_config_of(
 pub fn apps_config() -> AppsConfig {
     let path = config_path_now();
     let text = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "ARCH30-3 C display only: the apps-config document says whether `dev use-local` kept a copy; `use-default` reads the copy itself (NotFound alone is 'none')"
+    )]
     let backup = path.as_ref().is_some_and(|p| backup_path(p).exists());
     apps_config_of(path.as_deref(), text.as_deref(), backup, &local_token_url())
 }

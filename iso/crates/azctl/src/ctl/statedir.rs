@@ -111,6 +111,10 @@ impl StateDir {
 }
 
 /// Whether the folder `canon` holds the stack's marker or one of the files only azctl writes.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "ARCH30-3 B the safe side: 'does not prove' refuses the stamp and the wipe (nothing is changed), it never permits one"
+)]
 fn proves(canon: &Path) -> bool {
     canon.join(MARKER).is_file() || KNOWN.iter().any(|k| canon.join(k).is_file())
 }

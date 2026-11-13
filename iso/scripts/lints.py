@@ -279,7 +279,9 @@ PREAMBLE = (
     "# What the compiler's sweep finds today (ARCH30-2; iso/scripts/lints.py, `ci-local.sh --lints`). `all` counts every target\n"
     "# (tests included), `prod` the lib and bin targets; a row that is absent is 0. It only falls: a count above a row fails the\n"
     "# run, and the file may not rise above the committed one. Never edit a number up: fix or `#[expect(.., reason = \"<id>\")]` a\n"
-    "# site and run `python3 scripts/lints.py --write-baseline` (ARCH30-3 drives every row to zero).\n"
+    "# site and run `python3 scripts/lints.py --write-baseline`. ARCH30-3 drove every row of the four iso crates to zero (every\n"
+    "# stat-family site is converted or carries its #[expect], and the entries are in iso/clippy.toml: any `cargo clippy -D\n"
+    "# warnings` fails on a new one), so no row is left; a row appears only for a crate that enters the table (--allow-new).\n"
 )
 
 
