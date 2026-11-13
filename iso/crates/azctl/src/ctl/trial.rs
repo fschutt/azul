@@ -375,20 +375,42 @@ async fn item4(ctl: &Ctl) -> TrialItem {
     }
 }
 
+/// The newest rows of `restore_requests` that say `done` item 5 reads: the report is a node's to write
+/// (Turso grants a node's token its verbs per table), so a row counts only when the token server signed it
+/// (X-DELTA-OFFSITE4-6).
+const ITEM5_RESTORES_SQL: &str =
+    "select * from restore_requests where status = 'done' order by requested_at desc limit 200";
+
 async fn item5(ctl: &Ctl) -> TrialItem {
-    let restores = count(
-        ctl,
-        "select count(*) as n from restore_requests where status = 'done'",
-        vec![],
-    )
-    .await;
+    let restores = super::incident::restores_read(ctl, ITEM5_RESTORES_SQL, vec![])
+        .await
+        .map_err(|e| format!("{e:#}"));
     let lockdowns = count(ctl, "select count(*) as n from lockdown_log", vec![]).await;
     match (restores, lockdowns) {
-        (Ok(r), Ok(l)) => item(
-            held(r > 0 && l > 0),
-            ITEM5,
-            format!("{r} restores done, {l} lockdown events"),
-        ),
+        (Ok((_, standing)), Ok(l)) => {
+            // a request nobody could check is no evidence either way: the item is unread
+            if let Some(super::incident::Standing::Unchecked(why)) = standing
+                .iter()
+                .find(|s| matches!(s, super::incident::Standing::Unchecked(_)))
+            {
+                return unread(ITEM5, why);
+            }
+            let signed = standing
+                .iter()
+                .filter(|s| **s == super::incident::Standing::Signed)
+                .count();
+            let altered = standing.len() - signed;
+            let note = if altered > 0 {
+                format!("; {altered} row(s) say done and do not verify (altered: not counted)")
+            } else {
+                String::new()
+            };
+            item(
+                held(signed > 0 && l > 0),
+                ITEM5,
+                format!("{signed} restores done, {l} lockdown events{note}"),
+            )
+        }
         (Err(e), _) | (_, Err(e)) => unread(ITEM5, &e),
     }
 }

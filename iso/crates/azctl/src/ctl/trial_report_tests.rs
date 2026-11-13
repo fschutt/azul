@@ -10,6 +10,28 @@ use super::*;
 
 const DAYS: i64 = 86_400;
 
+/// The token master of the run's keychain: the generation that signs the restore request the green database
+/// holds, and the one item 5 checks it by.
+fn token_master() -> azlin_proto::master::MasterKey {
+    azlin_proto::master::MasterKey::new(0, [5; 32])
+}
+
+/// [`super::super::schema::tests::with_db`] as `env`, with [`token_master`] in the run's keychain
+/// (`AZLIN_SECRET_<ENV>_TOKEN_MASTER` stands in for the entry).
+fn with_master_db<F, Fut>(state: &std::path::Path, env: &str, f: F)
+where
+    F: FnOnce(Ctl) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let var = format!("AZLIN_SECRET_{}_TOKEN_MASTER", env.to_ascii_uppercase());
+    super::super::schema::tests::with_db_vars(
+        state,
+        env,
+        &[(var.as_str(), token_master().entry())],
+        f,
+    );
+}
+
 // ---- the rows, written by their producers and read by the report ---------------------------------
 
 fn report_of(objects: u64, records: u64) -> verify::Report {
@@ -336,7 +358,10 @@ async fn green(ctl: &Ctl, leave_out: &[&str]) {
         }
     }
     if has("restore") {
-        let sql = "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values('r1', 'b1', '', 0, 0, 'done')";
+        // the token server's request, signed, and finished by the leader
+        let signed = azlin_proto::rowsig::restore_insert(&token_master(), "r1", "b1", "", 0, 0);
+        ctl.client.execute(&signed.sql, signed.args).await.unwrap();
+        let sql = "update restore_requests set status = 'done' where id = 'r1'";
         ctl.client.execute(sql, vec![]).await.unwrap();
     }
     if has("lockdown") {
@@ -357,6 +382,8 @@ enum Extra {
     Page,
     /// A table gone: its query fails.
     DropTable(&'static str),
+    /// A `done` row a node token wrote: no signature, a count of objects of its own (X-DELTA-OFFSITE4-6).
+    ForgedRestore,
 }
 
 /// The report over the green database without `leave_out`, with `extra` added. The database is the
@@ -366,7 +393,7 @@ fn run_report(leave_out: &'static [&'static str], extra: Vec<Extra>) -> TrialDoc
     let dir = tempfile::tempdir().unwrap();
     let out = std::sync::Arc::new(std::sync::Mutex::new(None));
     let slot = out.clone();
-    super::super::schema::tests::with_db(dir.path(), env::DEV, |ctl| async move {
+    with_master_db(dir.path(), env::DEV, |ctl| async move {
         green(&ctl, leave_out).await;
         let t = azinit::util::now();
         for x in extra {
@@ -386,6 +413,10 @@ fn run_report(leave_out: &'static [&'static str], extra: Vec<Extra>) -> TrialDoc
                 Extra::DropTable(table) => {
                     let sql = format!("drop table {table}");
                     ctl.client.execute(&sql, vec![]).await.unwrap();
+                }
+                Extra::ForgedRestore => {
+                    let sql = "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_forged', 'b1', '', 0, 0, 'done', 1, 99)";
+                    ctl.client.execute(sql, vec![]).await.unwrap();
                 }
             }
         }
@@ -481,6 +512,35 @@ fn x_ar3_ne7_each_item_turns_red_when_a_row_says_it_went_badly() {
     }
 }
 
+/// X-DELTA-OFFSITE4-6: item 5 ("a restore ran") counted the rows that say `done`, and a node token can
+/// write one: one INSERT ticked the evidence a go-live rests on. Now only a request the token server signed
+/// counts. A forged row alone leaves the item open and says why; beside the one the token server signed it
+/// is not counted and said. On the old code the forged row ticks the item (first failing assertion: the
+/// item is held).
+#[test]
+fn x_delta_offsite4_6_a_done_row_a_node_token_wrote_does_not_tick_item_5() {
+    let doc = run_report(&["restore"], vec![Extra::ForgedRestore]);
+    assert!(!doc.ready, "{doc:#?}");
+    assert_eq!(not_held(&doc), vec![5], "{doc:#?}");
+    let five = &doc.items[4];
+    assert_eq!(five.state, State::NotHeld, "{five:?}");
+    assert!(
+        five.evidence.contains("0 restores done") && five.evidence.contains("altered"),
+        "{five:?}"
+    );
+    // the control: beside a request the token server signed, the forged row is said and not counted
+    let doc = run_report(&[], vec![Extra::ForgedRestore]);
+    let five = &doc.items[4];
+    assert_eq!(five.state, State::Held, "{five:?}");
+    assert!(
+        five.evidence.contains("1 restores done")
+            && five
+                .evidence
+                .contains("1 row(s) say done and do not verify"),
+        "{five:?}"
+    );
+}
+
 /// A query that fails is an item nobody could read, not "0 restores done".
 #[test]
 fn x_ar3_ne7_an_item_whose_evidence_cannot_be_read_is_unread_and_the_report_is_not_ready() {
@@ -538,7 +598,7 @@ fn x_delta_money_apps_9_the_report_of_the_trial_counts_the_suites_the_local_stac
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().to_path_buf();
     let inner = state.clone();
-    super::super::schema::tests::with_db(&state, "trial", |trial| async move {
+    with_master_db(&state, "trial", |trial| async move {
         // everything the trial's database holds, but a suite's row
         green(&trial, &["suite"]).await;
         let stack = a_local_stack(&inner).await;
@@ -608,7 +668,7 @@ fn x_delta_money_apps_9_the_report_of_the_trial_counts_the_suites_the_local_stac
 #[test]
 fn x_delta_money_apps_9_without_a_local_stack_the_trial_s_item_1_is_unread_and_says_why() {
     let dir = tempfile::tempdir().unwrap();
-    super::super::schema::tests::with_db(dir.path(), "trial", |trial| async move {
+    with_master_db(dir.path(), "trial", |trial| async move {
         green(&trial, &[]).await;
         let doc = report(&trial).await.unwrap();
         let one = &doc.items[0];

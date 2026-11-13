@@ -257,16 +257,100 @@ pub struct EventRow {
     pub count: i64,
 }
 
-fn restore_row(r: &Row) -> RestoreRow {
+/// How far a `restore_requests` row can be trusted (X-DELTA-OFFSITE4-6). The token server signs the
+/// request (id, bucket, prefix, as_of, requested_at); the report beside it (status, done_at, objects, error)
+/// is the leader's, and Turso grants a node's token its verbs per table and never per column, so any node
+/// token can write a row of its own or edit one. The token server's poll answers `refused` and
+/// [`azlin_proto::restore_status::ALTERED`] for a row it cannot verify; the operator's views say `altered`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// A token-master generation `azctl` holds signed the request as the row stands.
+    Signed,
+    /// No generation did: a node token wrote the row, or edited a signed column or the signature.
+    Altered,
+    /// No row could be checked: the token master could not be read (why).
+    Unchecked(String),
+}
+
+impl Standing {
+    /// The standing of `r`, a `select *` row of `restore_requests`, by the generations `masters` holds.
+    pub(crate) fn of(
+        masters: &Result<Vec<MasterKey>, String>,
+        r: &azlin_proto::hrana::Row<'_>,
+    ) -> Standing {
+        match masters {
+            Ok(held) if !held.is_empty() => {
+                if rowsig::restore_signed(held, r) {
+                    Standing::Signed
+                } else {
+                    Standing::Altered
+                }
+            }
+            Ok(_) => Standing::Unchecked("no token-master generation is held".into()),
+            Err(why) => Standing::Unchecked(why.clone()),
+        }
+    }
+
+    /// The word to show for a row whose stored `status` is `stored`: what the row says only when the token
+    /// server signed it.
+    fn status(&self, stored: String) -> String {
+        match self {
+            Standing::Signed => stored,
+            Standing::Altered => "altered".into(),
+            Standing::Unchecked(_) => format!("{stored} (unchecked)"),
+        }
+    }
+
+    /// Whether the report beside the request (done_at, objects, error) may be shown.
+    fn shows_report(&self) -> bool {
+        !matches!(self, Standing::Altered)
+    }
+
+    /// The error to show: the stored one for a request the token server signed, a sentence for one it
+    /// did not (never a node's text).
+    fn error(&self, stored: Option<String>) -> Option<String> {
+        match self {
+            Standing::Altered => Some(
+                "the row does not verify under any token-master generation: a node token wrote it or edited a signed column (the token server's poll answers refused)".into(),
+            ),
+            Standing::Unchecked(why) => Some(format!("not checked: {why}")),
+            Standing::Signed => stored,
+        }
+    }
+}
+
+/// The restore requests `sql` reads (a `select *` over `restore_requests`), with the standing of each by
+/// the token-master generations `azctl` holds. A table the database lacks has no request: the token server
+/// makes it with the first restore. Any other failure is an error, never an empty list (a failed read
+/// printed "restores (0)", X-DELTA-OFFSITE4-6).
+pub(crate) async fn restores_read(
+    ctl: &Ctl,
+    sql: &str,
+    args: Vec<azlin_proto::hrana::Value>,
+) -> anyhow::Result<(azlin_proto::hrana::Rows, Vec<Standing>)> {
+    let rows = match ctl.client.query(sql, args).await {
+        Ok(rows) => rows,
+        Err(e) if e.is_schema_gap() => {
+            return Ok((azlin_proto::hrana::Rows::default(), Vec::new()))
+        }
+        Err(e) => return Err(anyhow::anyhow!("the restore requests do not read: {e}")),
+    };
+    let masters = ctl.token_masters().map_err(|e| format!("{e:#}"));
+    let standing = rows.iter().map(|r| Standing::of(&masters, &r)).collect();
+    Ok((rows, standing))
+}
+
+fn restore_row(r: &azlin_proto::hrana::Row<'_>, standing: &Standing) -> RestoreRow {
+    let report = standing.shows_report();
     RestoreRow {
-        id: int(r, "id"),
-        prefix: col(r, "prefix"),
-        as_of: opt_int(r, "as_of"),
-        requested_at: int(r, "requested_at"),
-        status: col(r, "status"),
-        done_at: opt_int(r, "done_at"),
-        objects: opt_int(r, "objects"),
-        error: opt_str(r, "error"),
+        id: r.i64("id"),
+        prefix: r.str("prefix"),
+        as_of: r.opt_i64("as_of"),
+        requested_at: r.i64("requested_at"),
+        status: standing.status(r.str("status")),
+        done_at: r.opt_i64("done_at").filter(|_| report),
+        objects: r.opt_i64("objects").filter(|_| report),
+        error: standing.error(r.opt_str("error")),
     }
 }
 
@@ -315,13 +399,12 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
             args![id],
         )
         .await?;
-    let restores = ctl
-        .rows(
-            "select id, prefix, as_of, requested_at, status, done_at, objects, error from restore_requests where bucket = ? order by requested_at desc limit 20",
-            args![bucket.clone()],
-        )
-        .await
-        .unwrap_or_default();
+    let (restores, restore_standing) = restores_read(
+        ctl,
+        "select * from restore_requests where bucket = ? order by requested_at desc limit 20",
+        args![bucket.clone()],
+    )
+    .await?;
     // an older database without these tables shows none of them
     let announcements = ctl
         .client
@@ -400,7 +483,11 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
                 reason: col(r, "revoked_reason"),
             })
             .collect(),
-        restores: restores.iter().map(restore_row).collect(),
+        restores: restores
+            .iter()
+            .zip(&restore_standing)
+            .map(|(r, s)| restore_row(&r, s))
+            .collect(),
         restore_announcements: announcement_rows(&announcements, &masters),
         shares: share_rows(&shares, &masters),
         events: events
@@ -639,13 +726,12 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
             args![since],
         )
         .await?;
-    let restores = ctl
-        .rows(
-            "select id, bucket, status, requested_at, done_at, error from restore_requests where requested_at >= ? order by requested_at desc limit 200",
-            args![since],
-        )
-        .await
-        .unwrap_or_default();
+    let (restores, restore_standing) = restores_read(
+        ctl,
+        "select * from restore_requests where requested_at >= ? order by requested_at desc limit 200",
+        args![since],
+    )
+    .await?;
     let reuse = ctl
         .rows(
             "select drive, member, revoked_at, revoked_reason from drive_tokens where revoked_at >= ? order by revoked_at desc limit 200",
@@ -681,13 +767,14 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
             .collect(),
         restores: restores
             .iter()
-            .map(|r| BucketRestoreRow {
-                id: int(r, "id"),
-                bucket: col(r, "bucket"),
-                status: col(r, "status"),
-                requested_at: int(r, "requested_at"),
-                done_at: opt_int(r, "done_at"),
-                error: opt_str(r, "error"),
+            .zip(&restore_standing)
+            .map(|(r, s)| BucketRestoreRow {
+                id: r.i64("id"),
+                bucket: r.str("bucket"),
+                status: s.status(r.str("status")),
+                requested_at: r.i64("requested_at"),
+                done_at: r.opt_i64("done_at").filter(|_| s.shows_report()),
+                error: s.error(r.opt_str("error")),
             })
             .collect(),
         token_reuse: reuse
@@ -1280,6 +1367,122 @@ mod revoke_tests {
     }
 
     const LIVE_KEYS: &str = "from access_keys where bucket = 'd-x' and revoked_at is null";
+
+    /// Three restore requests of `d-x`: one the token server signed and the leader finished (7 objects), one
+    /// a node token wrote itself (`done`, 99 objects, no signature), and one the token server signed whose
+    /// prefix a node token then edited together with the word `done`.
+    async fn three_requests(ctl: &Ctl) {
+        let at = now() - 600;
+        let signed = |id: &str, prefix: &str, as_of: i64, requested: i64| {
+            rowsig::restore_insert(&master(), id, "d-x", prefix, as_of, requested)
+        };
+        for ins in [
+            signed("r_ok", "docs/", at - 30, at),
+            signed("r_edited", "docs/", at - 30, at - 5),
+        ] {
+            ctl.client.execute(&ins.sql, ins.args).await.unwrap();
+        }
+        for sql in [
+            format!("update restore_requests set status = 'done', done_at = {}, objects = 7 where id = 'r_ok'", at + 5),
+            format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_forged', 'd-x', 'docs/', 1, {}, 'done', {}, 99)", at + 1, at + 6),
+            "update restore_requests set prefix = 'other/', status = 'done', objects = 50 where id = 'r_edited'".to_string(),
+        ] {
+            ctl.client.execute(&sql, vec![]).await.unwrap();
+        }
+    }
+
+    /// X-DELTA-OFFSITE4-6: `incident drive` and `incident list` showed the stored word of every row, so a
+    /// request a node token made up (or edited) read `done` with a count of objects of its own, while the
+    /// customer's poll answered `refused`. Now only a request the token server signed keeps what its row
+    /// says; the others say `altered` and show no report. On the old code the forged row reads `done`
+    /// (first failing assertion: the count of `altered` rows, 0 of 2).
+    #[test]
+    fn x_delta_offsite4_6_incident_says_altered_for_a_request_the_token_server_did_not_sign() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            three_requests(&ctl).await;
+            let drive = drive_doc(&ctl, "d_x").await.unwrap();
+            let altered: Vec<_> = drive
+                .restores
+                .iter()
+                .filter(|r| r.status == "altered")
+                .collect();
+            assert_eq!(altered.len(), 2, "{:?}", drive.restores);
+            assert!(
+                altered
+                    .iter()
+                    .all(|r| r.objects.is_none() && r.done_at.is_none()),
+                "a node's count and time are not shown: {altered:?}"
+            );
+            assert!(
+                altered.iter().all(|r| r
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("does not verify"))),
+                "{altered:?}"
+            );
+            let done: Vec<_> = drive
+                .restores
+                .iter()
+                .filter(|r| r.status == "done")
+                .collect();
+            assert_eq!(done.len(), 1, "{:?}", drive.restores);
+            assert_eq!(done[0].objects, Some(7), "{:?}", done[0]);
+            let text = drive_text(&drive);
+            assert!(
+                text.contains("altered")
+                    && !text.contains("(99 objects)")
+                    && text.contains("(7 objects)"),
+                "{text}"
+            );
+            // the list across drives says the same
+            let list = list_doc(&ctl, azlin_proto::units::Days::new(7))
+                .await
+                .unwrap();
+            let words: Vec<&str> = list.restores.iter().map(|r| r.status.as_str()).collect();
+            assert_eq!(
+                words.iter().filter(|w| **w == "altered").count(),
+                2,
+                "{words:?}"
+            );
+            assert_eq!(
+                words.iter().filter(|w| **w == "done").count(),
+                1,
+                "{words:?}"
+            );
+        });
+    }
+
+    /// A read of the restore requests that fails is an error the operator sees, not "restores (0)": the
+    /// old `unwrap_or_default()` listed nothing for a database that did not answer.
+    #[test]
+    fn x_delta_offsite4_6_a_restore_read_that_fails_is_an_error_and_no_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master().entry())];
+        super::super::faulty_db_tests::with_faulty_db(
+            dir.path(),
+            "trial",
+            &vars,
+            super::super::faulty_db_tests::fail_from("from restore_requests", 0),
+            |ctl| async move {
+                seed(&ctl).await;
+                let e = drive_doc(&ctl, "d_x")
+                    .await
+                    .expect_err("the restore requests did not read");
+                assert!(
+                    format!("{e:#}").contains("restore requests do not read"),
+                    "{e:#}"
+                );
+                let e = list_doc(&ctl, azlin_proto::units::Days::new(7))
+                    .await
+                    .expect_err("the restore requests did not read");
+                assert!(
+                    format!("{e:#}").contains("restore requests do not read"),
+                    "{e:#}"
+                );
+            },
+        );
+    }
 
     /// TESTREVIEW27 (incident.rs:776): `revoke --member` cuts that member alone - one signed
     /// revocation naming it, the drive's long-lived keys untouched - and `--dry-run` writes
