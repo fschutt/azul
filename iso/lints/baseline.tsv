@@ -4,16 +4,9 @@
 # site and run `python3 scripts/lints.py --write-baseline` (ARCH30-3 drives every row to zero).
 # host: darwin
 crate	entry	all	prod
-azlin-proto	std::path::Path::exists	3	0
-azlin-proto	std::path::Path::is_dir	6	0
-azlin-proto	std::path::Path::is_file	9	0
-azlin-token	std::path::Path::exists	3	1
-azlin-token	std::path::Path::is_dir	2	0
-azinit	azlin_proto::units::UnixSecs::on	1	1
-azinit	clippy::unimplemented	1	0
-azinit	std::path::Path::exists	74	6
-azinit	std::path::Path::is_dir	9	6
+azinit	std::path::Path::exists	5	5
+azinit	std::path::Path::is_dir	4	4
 azinit	std::path::Path::is_file	1	1
-azctl	std::path::Path::exists	118	78
-azctl	std::path::Path::is_dir	26	17
-azctl	std::path::Path::is_file	30	20
+azctl	std::path::Path::exists	13	13
+azctl	std::path::Path::is_dir	11	11
+azctl	std::path::Path::is_file	15	15
