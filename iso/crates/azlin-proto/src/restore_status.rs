@@ -23,6 +23,24 @@
 //! (`repair::RestoreMemory`). What the executor reports (status, objects, error, done_at) is
 //! still an unsigned report in a row any node token may write: its cure, the report in a
 //! node-signed row, is RF19's and B30-T-SCHEMA's (X-DELTA-NODE5-1).
+//!
+//! # The shape of a row (X-DELTA-OFFSITE5-1, -2, X-DELTA-OFFSITE6-6)
+//!
+//! Turso grants the same node token every verb on the table, and SQLite keeps any value in any
+//! column (a BLOB or a NULL in `id`, which is no `not null`, a 1 MiB text in `prefix`, `9e999` in an
+//! integer column, a text that is no UTF-8). Three rounds of review found a hole each in a different shape of one row, so the
+//! class is closed here, once: EVERY read of this table - the leader's queue and sweep, the token
+//! server's cap, poll and tick, the key rotation, `azctl` - selects only columns that are TYPED, BOUNDED and LOSSLESS
+//! IN SQL ([`leader_columns_sql`], [`report_columns_sql`]: a value out of shape reads as NULL, and a text column is
+//! selected as the HEX of its bytes, so an answer holds nothing the control database could fail to write as JSON - no NUL,
+//! no control character, no byte that is not UTF-8, which SQL cannot tell from a text that is), keeps out the rows whose
+//! signed columns are not of the shape the token server writes ([`signed_shape_sql`], [`request_shape_sql`]) and
+//! has a limit; the same shape is read in Rust, strictly ([`Request::of_row`]: a column that is not of
+//! its type, or a text that is no UTF-8, reads as no request, never as a default that a signature could match, such as
+//! `""` or `0`). The two are one definition, the Rust one stricter for exactly the UTF-8 that SQL cannot state: a test
+//! holds them together over every shape a node token can store (`restore_matrix`).
+
+use crate::hrana::{Row, Value};
 
 /// A status word the leader or the token server writes. Anything else in the column is somebody's
 /// garbage and reads as no word ([`RestoreStatus::parse`]).
@@ -82,6 +100,29 @@ impl RestoreStatus {
     }
 }
 
+/// The words of the status column that satisfy `keep`, as an SQL list (`'done', 'failed', ...`): the
+/// one place a statement gets its words from, so none carries a hand-typed list.
+fn words_sql(keep: fn(&RestoreStatus) -> bool) -> String {
+    RestoreStatus::ALL
+        .iter()
+        .filter(|s| keep(s))
+        .map(|s| format!("'{}'", s.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The words of a request that ended ([`RestoreStatus::finished`]) as an SQL list.
+#[must_use]
+pub fn ended_words_sql() -> String {
+    words_sql(|s| s.finished())
+}
+
+/// The words of a request that waits ([`RestoreStatus::waiting`]) as an SQL list.
+#[must_use]
+pub fn waiting_words_sql() -> String {
+    words_sql(|s| s.waiting())
+}
+
 /// What the token server's poll of a restore request answers (as the `error` of a `refused`
 /// request, the shape the drive already reads) when the row does not verify under any token-master
 /// generation the server holds: a signed column (id, bucket, prefix, as_of, requested_at) or the
@@ -101,6 +142,57 @@ pub const ALTERED: &str =
 /// ([`stamp_shape_sql`]).
 pub const STAMP_AHEAD: crate::units::Secs = crate::units::Secs::mins(5);
 
+/// The longest `id` of a request, in bytes: the token server makes `r_` and 26 characters
+/// (`random_id`), and an id this wide is a row nobody can address, name or page by.
+pub const ID_MAX: usize = 64;
+/// The longest bucket name a request names, in bytes (S3's 63, and the token server's own `d-` and 26
+/// characters).
+pub const BUCKET_MAX: usize = 64;
+/// The longest prefix a restore request names, in bytes: an S3 key's. The token server refuses a longer
+/// one; every reader of the table holds a row to it (moved here from the token server's route:
+/// X-DELTA-OFFSITE5-2).
+pub const PREFIX_MAX: usize = 1_024;
+/// The most bytes of a status a reader takes: the longest word is `refused`. A text that is longer, one with a NUL in it
+/// (`queued`, a NUL and more must never read as the word `queued`), one that is no UTF-8 or none at all reads as
+/// [`NOT_A_WORD`] ([`status_of`]), never as a prefix that could be a word of the vocabulary. The row is still selected:
+/// the word is a report that cancels nothing, so a row must not drop out of a read for it (X-DELTA-OFFSITE5-2).
+pub const STATUS_MAX: usize = 16;
+/// The most BYTES of the `error` text the poll answers.
+pub const ERROR_MAX: usize = 512;
+/// What a status that is no clean word reads as (a BLOB, a text past [`STATUS_MAX`] bytes, a text with a NUL in it, a text
+/// that is no UTF-8).
+pub const NOT_A_WORD: &str = "(not a word)";
+
+/// `name` of the table as a statement names it: `alias.name`, or `name` alone for no alias.
+fn col_of(alias: &str, name: &str) -> String {
+    if alias.is_empty() {
+        name.to_string()
+    } else {
+        format!("{alias}.{name}")
+    }
+}
+
+/// SQL for "`col` is TEXT of `min` to `max` BYTES". The length is counted over the value cast to a blob:
+/// `length` of a text stops at the first NUL, so a text of 88 characters, a NUL and a megabyte beyond it
+/// would pass a character count and be selected whole.
+#[must_use]
+pub fn text_shape_sql(col: &str, min: usize, max: usize) -> String {
+    format!("(typeof({col}) = 'text' and length(cast({col} as blob)) between {min} and {max})")
+}
+
+/// SQL for "this `id` is one a reader can address": text of one to [`ID_MAX`] bytes (never a BLOB or a NULL, which
+/// [`Row::str`] reads as `""`, and never a megabyte): X-DELTA-OFFSITE5-1.
+#[must_use]
+pub fn id_shape_sql(col: &str) -> String {
+    text_shape_sql(col, 1, ID_MAX)
+}
+
+/// SQL for "`col` is an integer" (the storage class: a REAL, a text or a NULL in an integer column is not one).
+#[must_use]
+pub fn int_shape_sql(col: &str) -> String {
+    format!("typeof({col}) = 'integer'")
+}
+
 /// SQL for "this `requested_at` has the shape the token server writes": an integer (a node token may
 /// store any text in the INTEGER column, SQLite keeps what is not a number and sorts it after every
 /// number) not after `now` plus [`STAMP_AHEAD`]. `col` is the column as the statement names it, `now` an
@@ -118,15 +210,256 @@ pub fn stamp_shape_sql(col: &str, now: &str) -> String {
 }
 
 /// SQL for "this `sig` has the shape the token server writes": text of the length of a signature
-/// ([`crate::keys::ed::SIG_B64_LEN`]). A row without one (a node token's insert that skips the column,
-/// or writes a short text, or a blob) is no signed request whatever the leader's check would say, and
-/// costs the leader nothing if SQL keeps it out of the sweep.
+/// ([`crate::keys::ed::SIG_B64_LEN`], counted in bytes: [`text_shape_sql`]). A row without one (a node token's
+/// insert that skips the column, or writes a short text, or a blob) is no signed request whatever the leader's
+/// check would say, and costs the leader nothing if SQL keeps it out of the sweep.
 #[must_use]
 pub fn sig_shape_sql(col: &str) -> String {
-    format!(
-        "(typeof({col}) = 'text' and length({col}) = {})",
-        crate::keys::ed::SIG_B64_LEN
+    text_shape_sql(
+        col,
+        crate::keys::ed::SIG_B64_LEN,
+        crate::keys::ed::SIG_B64_LEN,
     )
+}
+
+/// SQL for "the five columns the token server signs (id, bucket, prefix, as_of, requested_at) have the
+/// shape it writes": the ids and the texts of the lengths above, the two numbers integers. `alias` names the
+/// table in the statement (none: the columns alone). A row that has not is no request: nothing can address it
+/// and no signature of the token server covers it, and what is selected of it must never reach a reader.
+#[must_use]
+pub fn signed_shape_sql(alias: &str) -> String {
+    let c = |name: &str| col_of(alias, name);
+    format!(
+        "({} and {} and {} and {} and {})",
+        id_shape_sql(&c("id")),
+        text_shape_sql(&c("bucket"), 1, BUCKET_MAX),
+        text_shape_sql(&c("prefix"), 0, PREFIX_MAX),
+        int_shape_sql(&c("as_of")),
+        int_shape_sql(&c("requested_at")),
+    )
+}
+
+/// [`signed_shape_sql`] and a `sig` of the shape of a signature ([`sig_shape_sql`]): a row SQL cannot tell from a
+/// request the token server made, and the only kind a reader has to check. Clock free; the sweep and the tick add
+/// [`stamp_shape_sql`].
+#[must_use]
+pub fn request_shape_sql(alias: &str) -> String {
+    format!(
+        "({} and {})",
+        signed_shape_sql(alias),
+        sig_shape_sql(&col_of(alias, "sig"))
+    )
+}
+
+/// A column of `restore_requests`, for the lists the statements select.
+#[derive(Clone, Copy)]
+enum Col {
+    Id,
+    Bucket,
+    Prefix,
+    AsOf,
+    RequestedAt,
+    Status,
+    DoneAt,
+    Objects,
+    Error,
+    Sig,
+}
+
+/// The seven columns the leader uses of a row.
+const LEADER_COLS: [Col; 7] = [
+    Col::Id,
+    Col::Bucket,
+    Col::Prefix,
+    Col::AsOf,
+    Col::RequestedAt,
+    Col::Status,
+    Col::Sig,
+];
+
+/// Every column, for the readers that show the report too (the poll, `azctl`).
+const REPORT_COLS: [Col; 10] = [
+    Col::Id,
+    Col::Bucket,
+    Col::Prefix,
+    Col::AsOf,
+    Col::RequestedAt,
+    Col::Status,
+    Col::DoneAt,
+    Col::Objects,
+    Col::Error,
+    Col::Sig,
+];
+
+impl Col {
+    fn name(self) -> &'static str {
+        match self {
+            Col::Id => "id",
+            Col::Bucket => "bucket",
+            Col::Prefix => "prefix",
+            Col::AsOf => "as_of",
+            Col::RequestedAt => "requested_at",
+            Col::Status => "status",
+            Col::DoneAt => "done_at",
+            Col::Objects => "objects",
+            Col::Error => "error",
+            Col::Sig => "sig",
+        }
+    }
+
+    /// The column as a read takes it: its value when that is of the column's type and size, else NULL. A text column is the
+    /// HEX of its bytes (`hex(cast(c as blob))`, decoded by [`text_of`], [`status_of`], [`error_of`]): what comes back is
+    /// ASCII whatever the text holds, so a NUL, a control character or a byte that is no UTF-8 never reaches the control
+    /// database's JSON, which may refuse an answer it cannot write (X-DELTA-OFFSITE6-6: nobody can say how the pinned sqld
+    /// does it, and SQL cannot say whether a text is UTF-8). An error is cut to its first [`ERROR_MAX`] BYTES. Whatever a
+    /// node token stored, the value that comes back is small, of the type the code reads and at most twice the bytes
+    /// of the shape.
+    fn bounded_sql(self, alias: &str) -> String {
+        let c = col_of(alias, self.name());
+        let text = |max: usize| {
+            format!(
+                "case when typeof({c}) = 'text' and length(cast({c} as blob)) <= {max} then hex(cast({c} as blob)) end"
+            )
+        };
+        let int = || format!("case when typeof({c}) = 'integer' then {c} end");
+        match self {
+            Col::Id => text(ID_MAX),
+            Col::Bucket => text(BUCKET_MAX),
+            Col::Prefix => text(PREFIX_MAX),
+            Col::Status => text(STATUS_MAX),
+            Col::Sig => text(crate::keys::ed::SIG_B64_LEN),
+            Col::AsOf | Col::RequestedAt | Col::DoneAt | Col::Objects => int(),
+            Col::Error => format!(
+                "case when typeof({c}) = 'text' then hex(substr(cast({c} as blob), 1, {ERROR_MAX})) end"
+            ),
+        }
+    }
+}
+
+/// The select list of `cols`, each bounded ([`Col::bounded_sql`]) and named as the column.
+fn list_sql(alias: &str, cols: &[Col]) -> String {
+    cols.iter()
+        .map(|c| format!("{} as {}", c.bounded_sql(alias), c.name()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What the leader selects of a request row: `id, bucket, prefix, as_of, requested_at, status, sig` and nothing
+/// else, each typed, bounded and lossless in SQL ([`Col::bounded_sql`]: a text is the hex of its bytes). A page of 200
+/// such rows is about 115 KB for requests of the usual size and at most about 0.53 MB whatever the table holds (every
+/// text as long as the shape lets it be: two characters a byte, whatever the byte is), against the 10,000,000 bytes the
+/// control database answers, so no column the leader does not use (the report) can fail it, and no value of a shape the
+/// code does not read ever reaches it. `alias` names `restore_requests` in the statement.
+#[must_use]
+pub fn leader_columns_sql(alias: &str) -> String {
+    list_sql(alias, &LEADER_COLS)
+}
+
+/// Every column of a request row, each typed and bounded in SQL: what the poll and `azctl` show.
+#[must_use]
+pub fn report_columns_sql(alias: &str) -> String {
+    list_sql(alias, &REPORT_COLS)
+}
+
+/// A restore request as the token server wrote it: the five columns its signature covers, each read as the
+/// type and size it has when the token server writes it (X-DELTA-OFFSITE5-1). The one reading of a row for the
+/// leader's check, the token server's poll and cap, the key rotation and `azctl`: [`Request::of_row`] is none
+/// for a row with a column of another type or a size beyond the shape, and the lenient reads of [`Row::str`] and
+/// [`Row::i64`] are never used for these columns (a BLOB id read as `""` skipped every later row of its stamp in
+/// the sweep's cursor; a BLOB prefix read as `""` could match the signature of a whole-drive request that the
+/// leader's SQL had kept out).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub id: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub as_of: i64,
+    /// When the token server queued it, on its clock (a Worker's).
+    pub requested_at: crate::units::UnixSecs<crate::units::WorkerClock>,
+}
+
+/// The bytes of a text column of a row one of this module's select lists made: the hex it carries ([`Col::bounded_sql`])
+/// decoded. None for NULL (a column that was no text, or longer than its bound) and for anything that is not hex, such
+/// as the plain text of a column some reader selected as it is: that is never taken for the bytes of one.
+fn bytes_of(r: &Row<'_>, name: &str) -> Option<Vec<u8>> {
+    match r.column(name) {
+        Ok(Value::Text(hex)) => crate::hex_decode(hex),
+        _ => None,
+    }
+}
+
+/// A text column of `min` to `max` BYTES that is UTF-8, strictly: none for NULL, for a length outside the shape and for
+/// bytes that are no UTF-8 (SQL cannot state the last, so this is where it is held).
+fn text_of(r: &Row<'_>, name: &str, min: usize, max: usize) -> Option<String> {
+    let bytes = bytes_of(r, name)?;
+    if !(min..=max).contains(&bytes.len()) {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+impl Request {
+    /// The request `r` holds: none when a signed column is not of the shape of [`signed_shape_sql`] (the same
+    /// definition in Rust: the storage class, the byte lengths) or is a text that is no UTF-8, or the row lacks the
+    /// column.
+    #[must_use]
+    pub fn of_row(r: &Row<'_>) -> Option<Request> {
+        let int = |name: &str| match r.column(name) {
+            Ok(Value::Integer(i)) => Some(*i),
+            _ => None,
+        };
+        Some(Request {
+            id: text_of(r, "id", 1, ID_MAX)?,
+            bucket: text_of(r, "bucket", 1, BUCKET_MAX)?,
+            prefix: text_of(r, "prefix", 0, PREFIX_MAX)?,
+            as_of: int("as_of")?,
+            requested_at: crate::units::UnixSecs::new(int("requested_at")?),
+        })
+    }
+
+    /// What the token server signed for this request ([`crate::rowsig::restore_msg`]).
+    #[must_use]
+    pub fn msg(&self) -> Vec<u8> {
+        crate::rowsig::restore_msg(
+            &self.id,
+            &self.bucket,
+            &self.prefix,
+            self.as_of,
+            self.requested_at.get(),
+        )
+    }
+}
+
+/// The signature of a row, strictly: its text, and none for a NULL, a BLOB (whose base64 [`Row::opt_str`] read
+/// as a signature), bytes that are no UTF-8 or a column the row lacks.
+#[must_use]
+pub fn sig_of(r: &Row<'_>) -> Option<String> {
+    text_of(r, "sig", 0, crate::keys::ed::SIG_B64_LEN)
+}
+
+/// The word a row says, as a reader gets it: a text of at most [`STATUS_MAX`] bytes that is UTF-8 and has no NUL in it,
+/// whole; any other status - a megabyte, a BLOB, a NUL in it, bytes that are no UTF-8, none - is [`NOT_A_WORD`], never a
+/// prefix of the stored text (which could be a word of the vocabulary: `queued`, a NUL and more).
+#[must_use]
+pub fn status_of(r: &Row<'_>) -> String {
+    match bytes_of(r, "status").map(String::from_utf8) {
+        Some(Ok(word)) if !word.contains('\0') => word,
+        _ => NOT_A_WORD.to_string(),
+    }
+}
+
+/// A text column of a row for a reader that only SHOWS it (`azctl`, the poll's `error`): its bytes read lossily, a byte
+/// that is no UTF-8 shown as U+FFFD; none for NULL. Never for a column that is signed or acted on: those are read strictly
+/// ([`Request::of_row`]).
+#[must_use]
+pub fn lossy_of(r: &Row<'_>, name: &str) -> Option<String> {
+    bytes_of(r, name).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The report's `error` of a row, for a reader that shows it ([`lossy_of`]): its first [`ERROR_MAX`] bytes.
+#[must_use]
+pub fn error_of(r: &Row<'_>) -> Option<String> {
+    lossy_of(r, "error")
 }
 
 /// The leader's refusal of a queued request (not signed, or older than the answers' memory): only
@@ -134,57 +467,122 @@ pub fn sig_shape_sql(col: &str) -> String {
 pub const REFUSE_SQL: &str =
     "update restore_requests set status = 'refused', error = ? where id = ? and status = 'queued'";
 
+/// The leader's refusal of a queued row by its `rowid`: for a row that is no request (a text that is no UTF-8 in a column
+/// SQL cannot tell it for), which has no id a statement could name. Its two arguments are the reason and the `rowid`; written only
+/// while the row still says `queued`, so a refusal never overwrites an end (X-DELTA-OFFSITE6-6).
+pub const REFUSE_ROWID_SQL: &str =
+    "update restore_requests set status = 'refused', error = ? where rowid = ? and status = 'queued'";
+
+/// The leader's refusal of a request that does not verify and says a word nobody ends a request with (`running`, or
+/// no word at all): its three arguments are the reason, the id and the word it read. Written only while the row
+/// still says that word, and never over an end ([`ended_words_sql`] kept out in SQL as well), so a node's
+/// word-edit cannot be turned into a lost report. The row then ends as `refused` and leaves the six days the sweep
+/// reads such a word for, for the one hour and the 30 days of an ended request (X-DELTA-OFFSITE5-3).
+pub const REFUSE_ODD_SQL: &str = "update restore_requests set status = 'refused', error = ? where id = ? and status = ? and status not in ('done', 'failed', 'refused') and status <> 'queued'";
+
 /// The leader's word of how a request ended: status, when, how many objects, and why not.
 pub const FINISH_SQL: &str =
     "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
 
 /// The restores of a bucket that wait (queued or running), as the token server reads them before it
 /// queues another: it verifies each row's signature and counts the ones it signed (a node token can
-/// write rows of its own, and an unsigned `queued` row used up a drive's cap of three: X-OFFSITE2-1).
-/// The words are [`RestoreStatus::waiting`]'s, held to them by a test; the second argument is
-/// [`WAITING_ROWS_MAX`], the most rows one count reads.
-pub const WAITING_ROWS_SQL: &str = "select id, bucket, prefix, as_of, requested_at, sig from restore_requests where bucket = ? and status in ('queued', 'running') order by requested_at limit ?";
+/// write rows of its own, and an unsigned `queued` row used up a drive's cap of three: X-OFFSITE2-1). Only
+/// rows of the shape the token server writes ([`request_shape_sql`]) are read, and only the columns the check
+/// needs, typed, bounded and lossless ([`leader_columns_sql`]): a row with a BLOB id or a 1 MiB prefix is no request and
+/// neither fails the read nor counts. The rows come with their `rid` (the `rowid`), which is how the guard below
+/// leaves out the ones found unsigned: a row whose id is no text SQL could name in a list (a text that is no UTF-8)
+/// is listed by its `rowid` all the same (X-DELTA-OFFSITE6-6). The second argument is [`WAITING_ROWS_MAX`], the most rows one
+/// count reads. The words are [`RestoreStatus::waiting`]'s, held to them by a test.
+#[must_use]
+pub fn waiting_rows_sql() -> String {
+    format!(
+        "select r.rowid as rid, {} from restore_requests r where r.bucket = ? and r.status in ({}) and {} order by r.requested_at limit ?",
+        leader_columns_sql("r"),
+        waiting_words_sql(),
+        request_shape_sql("r")
+    )
+}
 
 /// The most waiting rows one count reads. Rows past it are not seen, so the guard below counts them
-/// whatever their signature says: a drive with more than this many unsigned rows waiting is refused,
-/// which takes that many node-token writes per bucket. Nothing writes or refuses a `running` row (the
-/// leader's queue and its refusals take `queued`), so such a row ends when the token server's tick drops
-/// it ([`drop_waiting_sql`], [`drop_unsigned_waiting_sql`], [`drop_unshaped_sql`]): once it is older than
-/// the leader would refuse a request anyway, an hour after it was written when it carries no signature
-/// of the shape the token server writes, or at once when its stamp has no shape. A node token that keeps
-/// writing rows with a signature's length of garbage and a plausible stamp keeps the denial up for as long
-/// as the first drop takes, and ends with the rotation of its token (X-DELTA-OFFSITE4-5).
+/// whatever their signature says: a drive with more than this many unsigned rows waiting is refused, which
+/// takes that many node-token writes per bucket of the shape the token server writes (a row of another shape is
+/// neither read nor counted). Nothing writes or refuses a `running` row (the leader's queue and its
+/// refusals take `queued`), so such a row ends when the token server's tick drops it
+/// ([`drop_waiting_sql`], [`drop_unsigned_waiting_sql`], [`drop_unshaped_sql`], and the tick's own check of the
+/// signature): once it is older than the leader would refuse a request anyway, an hour after it was written when
+/// it carries no signature of the shape the token server writes or one that does not verify, or at once when its
+/// columns have no shape (X-DELTA-OFFSITE4-5, X-DELTA-OFFSITE5-3).
 pub const WAITING_ROWS_MAX: i64 = 100;
 
 /// The same count as a guard of the queueing transaction, after the new request is in it: the rows
-/// that wait, less the ones the token server read and found unsigned (`json_each` of their ids, a
-/// JSON array of text). A concurrent request's row is signed and is not in the list, so it counts and
-/// two requests sent at once never both pass; a row a node token writes after the read counts until
-/// the next request reads it.
-pub const WAITING_LIMIT_SQL: &str = "select 1 where (select count(*) from restore_requests where bucket = ? and status in ('queued', 'running') and id not in (select value from json_each(?))) <= ?";
-
-/// The token server's drop of the requests that ended ([`RestoreStatus::finished`]) once they are
-/// old. The words are held to the enum's by a test.
-pub const DROP_FINISHED_SQL: &str = "delete from restore_requests where status in ('done', 'failed', 'refused') and requested_at < ?";
-
-/// The token server's drop of the requests that still wait ([`RestoreStatus::waiting`]) once they are
-/// older than the age after which the leader refuses a request (repair.rs `restore_rows`: a queued one
-/// older than `RESTORE_MAX_AGE` gets `refused`, a row with any other word is left alone). The one
-/// argument is the stamp before which a row goes. A `running` row nobody writes or refuses stayed for
-/// ever, and a hundred forged ones shut a drive's cap of restores for good (X-DELTA-OFFSITE4-5). The
-/// words are the enum's, built from it.
+/// that wait and have the shape of a request ([`request_shape_sql`]), less the ones the token server read and found
+/// unsigned (`json_each` of their `rowid`s, a JSON array of integers: an id can be a text no JSON array holds). A
+/// concurrent request's row is signed and is not in the list, so it counts and two requests sent at once never both
+/// pass; a row a node token writes after the read counts until the next request reads it. A row of another shape never
+/// counts.
 #[must_use]
-pub fn drop_waiting_sql() -> String {
-    let waiting = RestoreStatus::ALL
-        .iter()
-        .filter(|s| s.waiting())
-        .map(|s| format!("'{}'", s.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("delete from restore_requests where status in ({waiting}) and requested_at < ?")
+pub fn waiting_limit_sql() -> String {
+    format!(
+        "select 1 where (select count(*) from restore_requests r where r.bucket = ? and r.status in ({}) and {} and r.rowid not in (select value from json_each(?))) <= ?",
+        waiting_words_sql(),
+        request_shape_sql("r")
+    )
 }
 
-/// The token server's drop of the requests that still wait and carry no `sig` of the shape the token
+/// The token server's read of one request for the poll: every column, each typed and bounded
+/// ([`report_columns_sql`]), by id and bucket. A column a node token filled with a megabyte or a BLOB reads as NULL,
+/// the row then does not verify ([`Request::of_row`]) and the poll answers [`ALTERED`], where `select *` answered
+/// an error for the one row that is too large (X-DELTA-OFFSITE5-2).
+#[must_use]
+pub fn poll_sql() -> String {
+    format!(
+        "select {} from restore_requests r where r.id = ? and r.bucket = ?",
+        report_columns_sql("r")
+    )
+}
+
+/// How many rows one delete of the tick takes at most: a flood of N rows is N / this many statements over several
+/// ticks, never one delete of N rows under the control database's write lock (X-DELTA-OFFSITE5-6).
+pub const DROP_BATCH_ROWS: usize = 1_000;
+
+/// How many such deletes of each kind one tick runs; what is left waits for the next tick and is told
+/// ([`DROP_BATCH_ROWS`]).
+pub const DROP_BATCHES: usize = 5;
+
+/// A `delete` of at most [`DROP_BATCH_ROWS`] rows that satisfy `pred`.
+fn drop_batch_sql(pred: &str) -> String {
+    format!(
+        "delete from restore_requests where rowid in (select rowid from restore_requests where {pred} limit {DROP_BATCH_ROWS})"
+    )
+}
+
+/// The token server's drop of the requests that ended ([`RestoreStatus::finished`]) once they are
+/// old, [`DROP_BATCH_ROWS`] at a time. The one argument is the stamp before which a row goes. The words are held
+/// to the enum's by a test.
+#[must_use]
+pub fn drop_finished_sql() -> String {
+    drop_batch_sql(&format!(
+        "status in ({}) and requested_at < ?",
+        ended_words_sql()
+    ))
+}
+
+/// The token server's drop of the requests that have not ended - `queued`, `running` and any other word, which
+/// the leader reads for the six days of [`crate::order::RESTORE_MAX_AGE`] too - once they are
+/// older than the age after which the leader refuses a request (repair.rs `restore_rows`: a queued one older than
+/// `RESTORE_MAX_AGE` gets `refused`, a row with any other word is left alone). The one argument is the stamp
+/// before which a row goes. A `running` row nobody writes or refuses stayed for ever, and a hundred forged ones
+/// shut a drive's cap of restores for good (X-DELTA-OFFSITE4-5); a row with a word none of the five stayed for ever
+/// as well (X-DELTA-OFFSITE5-3). The words are the enum's, built from it.
+#[must_use]
+pub fn drop_waiting_sql() -> String {
+    drop_batch_sql(&format!(
+        "status not in ({}) and requested_at < ?",
+        ended_words_sql()
+    ))
+}
+
+/// The token server's drop of the requests that have not ended and carry no `sig` of the shape the token
 /// server writes ([`sig_shape_sql`]: none, a short one, a blob), once they are older than the stamp its
 /// one argument names. The token server writes a request with its signature in the same insert, so a
 /// waiting row without one is a node token's, whatever its stamp: the leader refuses a queued one within
@@ -192,28 +590,57 @@ pub fn drop_waiting_sql() -> String {
 /// as they stay (X-DELTA-OFFSITE4-5). The grace lets the leader tell a queued one first.
 #[must_use]
 pub fn drop_unsigned_waiting_sql() -> String {
-    let waiting = RestoreStatus::ALL
-        .iter()
-        .filter(|s| s.waiting())
-        .map(|s| format!("'{}'", s.as_str()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "delete from restore_requests where status in ({waiting}) and requested_at < ? and not {}",
+    drop_batch_sql(&format!(
+        "status not in ({}) and requested_at < ? and not {}",
+        ended_words_sql(),
         sig_shape_sql("sig")
+    ))
+}
+
+/// The token server's drop of the rows whose signed columns have no shape the token server writes
+/// ([`signed_shape_sql`]: a BLOB or NULL id, a megabyte of prefix, a text stamp) or whose `requested_at` lies after
+/// `now` plus [`STAMP_AHEAD`], whatever their word: such a row orders before every real request of a newest-first
+/// read, cannot be addressed by its id, and no other drop reaches it (a text stamp is never below a number, a
+/// stamp in the far future never below a cutoff). The one argument is `now`, the clock the stamp is read against:
+/// the tick passes the clock AT THE DELETE, not the one it started with, so a request queued while the earlier
+/// steps of a long tick ran is no row from the future (X-DELTA-OFFSITE5-6).
+#[must_use]
+pub fn drop_unshaped_sql() -> String {
+    drop_batch_sql(&format!(
+        "not ({} and {})",
+        signed_shape_sql(""),
+        stamp_shape_sql("requested_at", "?")
+    ))
+}
+
+/// The rows of the tick's own check of signatures: the requests that have not ended, from the `rowid` the first
+/// argument names (a row's `rowid` may be any integer a node token chose, a negative one too) and older than the stamp the
+/// second names, whose columns have the shape of a request
+/// ([`request_shape_sql`], so a signature can be checked at all), [`CANDIDATES_ROWS`] at a time. The tick verifies each under the
+/// masters it holds and drops the ones that do not verify: such a row costs the leader a check in every sweep for six
+/// days and nothing else removes it before the tick's last drop (X-DELTA-OFFSITE5-3). A signed request is never
+/// among the rows dropped: it is the one the leader still has to run.
+#[must_use]
+pub fn unverified_candidates_sql() -> String {
+    format!(
+        "select r.rowid as rid, {} from restore_requests r where r.rowid >= ? and r.status not in ({}) and r.requested_at < ? and {} order by r.rowid limit {CANDIDATES_ROWS}",
+        leader_columns_sql("r"),
+        ended_words_sql(),
+        request_shape_sql("r")
     )
 }
 
-/// The token server's drop of the rows whose `requested_at` has no shape the token server writes
-/// ([`stamp_shape_sql`]: a text stamp, or one after `now` plus [`STAMP_AHEAD`]), whatever their word:
-/// such a row orders before every real request of a newest-first read, and no other drop reaches it (a
-/// text stamp is never below a number, a stamp in the far future never below a cutoff). The one
-/// argument is `now`, the clock the token server stamps a request with.
+/// How many rows one read of [`unverified_candidates_sql`] returns.
+pub const CANDIDATES_ROWS: usize = 500;
+
+/// The delete of the rows [`unverified_candidates_sql`] found that do not verify: one argument, a JSON array of their
+/// `rowid`s. Only rows that still have the word of a request that has not ended are taken, so a request the leader
+/// finished meanwhile is never dropped.
 #[must_use]
-pub fn drop_unshaped_sql() -> String {
+pub fn drop_rowids_sql() -> String {
     format!(
-        "delete from restore_requests where not {}",
-        stamp_shape_sql("requested_at", "?")
+        "delete from restore_requests where rowid in (select value from json_each(?)) and status not in ({})",
+        ended_words_sql()
     )
 }
 
@@ -372,18 +799,35 @@ mod tests {
         assert_eq!(waiting, ["queued", "running"]);
     }
 
-    /// The two statements the leader writes with carry the words of the vocabulary and no other.
+    /// The statements the leader writes with carry the words of the vocabulary and no other.
     #[test]
     fn the_leaders_statements_name_the_vocabulary() {
         assert!(REFUSE_SQL.contains(&format!("'{}'", RestoreStatus::Refused.as_str())));
         assert!(REFUSE_SQL.contains(&format!("status = '{}'", RestoreStatus::Queued.as_str())));
         assert!(FINISH_SQL.starts_with("update restore_requests set status = ?"));
+        // the refusal of an odd word takes a row only while it still says the word read, and never an end: the words
+        // of its list are the enum's finished ones
+        assert!(REFUSE_ODD_SQL.contains("status = ?"), "{REFUSE_ODD_SQL}");
+        assert!(
+            REFUSE_ODD_SQL.contains(&format!("status not in ({})", ended_words_sql())),
+            "{REFUSE_ODD_SQL}"
+        );
+        assert!(
+            REFUSE_ODD_SQL.contains(&format!("status <> '{}'", RestoreStatus::Queued.as_str())),
+            "{REFUSE_ODD_SQL}"
+        );
+        assert_eq!(
+            REFUSE_ODD_SQL.matches('?').count(),
+            3,
+            "the reason, the id, the word"
+        );
     }
 
     /// X-DELTA-OFFSITE4-1: the shape the leader's sweep keeps and the token server's tick holds rows to
     /// is ONE definition, built from the signature's length (`keys::ed::SIG_B64_LEN`, held to a real
     /// signature in keys.rs) and the stamp's reach ([`STAMP_AHEAD`]); a reader names the column and the
-    /// clock it reads against and nothing else.
+    /// clock it reads against and nothing else. X-DELTA-OFFSITE5-1, -2: the id and the other texts are held to
+    /// their byte lengths, counted over the value as a blob (a NUL cuts `length` of a text short).
     #[test]
     fn the_shape_sql_is_built_from_the_one_length_and_the_one_reach() {
         let stamp = stamp_shape_sql("r.requested_at", "?");
@@ -397,22 +841,259 @@ mod tests {
         );
         let sig = sig_shape_sql("r.sig");
         assert!(sig.contains("typeof(r.sig) = 'text'"), "{sig}");
+        let len = crate::keys::ed::SIG_B64_LEN;
         assert!(
-            sig.contains(&format!("length(r.sig) = {}", crate::keys::ed::SIG_B64_LEN)),
+            sig.contains(&format!(
+                "length(cast(r.sig as blob)) between {len} and {len}"
+            )),
             "{sig}"
+        );
+        let id = id_shape_sql("r.id");
+        assert!(id.contains("typeof(r.id) = 'text'"), "{id}");
+        assert!(
+            id.contains(&format!(
+                "length(cast(r.id as blob)) between 1 and {ID_MAX}"
+            )),
+            "{id}"
+        );
+        // the five signed columns, then the signature: every part of a request row is named once
+        let signed = signed_shape_sql("r");
+        for col in ["id", "bucket", "prefix", "as_of", "requested_at"] {
+            assert!(signed.contains(&format!("r.{col}")), "{col}: {signed}");
+        }
+        assert!(!signed.contains("r.sig"), "{signed}");
+        assert!(
+            request_shape_sql("r").contains(&sig),
+            "the whole shape holds the signature's"
         );
         // a stamp may lie minutes ahead of the clock it is read against, not hours
         assert!(STAMP_AHEAD.get() >= 60 && STAMP_AHEAD.get() <= 600);
+        // no alias: the columns alone
+        assert!(
+            !signed_shape_sql("").contains('.'),
+            "{}",
+            signed_shape_sql("")
+        );
     }
 
-    /// The token server's three statements (the cap's count and its guard, the drop of ended
-    /// requests) carry exactly the words of the enum: the waiting ones in the first two, the
-    /// finished ones in the third - the token server and the node read one vocabulary.
+    /// X-DELTA-OFFSITE5-2: what a reader selects of a row is the columns it uses, each bounded: a page of 200 rows
+    /// of the leader's seven columns is small whatever a node token stored (the report columns are not selected at
+    /// all), and the poll's and `azctl`'s ten are bounded too. A status is its whole word or reads as no word (a text with
+    /// a NUL is none: `substr` would cut it at the NUL); nothing selects `*`.
+    #[test]
+    fn the_leaders_select_list_is_seven_bounded_columns_and_the_poll_s_ten() {
+        let leader = leader_columns_sql("r");
+        for col in [
+            "id",
+            "bucket",
+            "prefix",
+            "as_of",
+            "requested_at",
+            "status",
+            "sig",
+        ] {
+            assert!(leader.contains(&format!(" as {col}")), "{col}: {leader}");
+        }
+        for col in ["done_at", "objects", "error"] {
+            assert!(!leader.contains(col), "the leader reads no {col}: {leader}");
+        }
+        assert!(
+            leader.contains(&format!("length(cast(r.status as blob)) <= {STATUS_MAX}")),
+            "{leader}"
+        );
+        assert!(
+            leader.contains(&format!("length(cast(r.prefix as blob)) <= {PREFIX_MAX}")),
+            "{leader}"
+        );
+        // every text column comes back as the hex of its bytes: nothing the control database could fail to write as JSON, and
+        // no cut by `substr`, which stops at a NUL (X-DELTA-OFFSITE6-6)
+        for col in ["id", "bucket", "prefix", "status", "sig"] {
+            assert!(
+                leader.contains(&format!("then hex(cast(r.{col} as blob)) end as {col}")),
+                "{col}: {leader}"
+            );
+        }
+        assert!(!leader.contains("substr(r.status"), "{leader}");
+        assert!(!leader.contains('*'), "{leader}");
+        let report = report_columns_sql("r");
+        for col in ["done_at", "objects", "error"] {
+            assert!(report.contains(&format!(" as {col}")), "{col}: {report}");
+        }
+        assert!(
+            report.contains(&format!(
+                "then hex(substr(cast(r.error as blob), 1, {ERROR_MAX})) end as error"
+            )),
+            "{report}"
+        );
+        assert!(!report.contains('*'), "{report}");
+        // the poll reads one row by id and bucket, and every statement of the cap carries the shape
+        assert!(poll_sql().ends_with("where r.id = ? and r.bucket = ?"));
+        for sql in [waiting_rows_sql(), waiting_limit_sql()] {
+            assert!(sql.contains(&request_shape_sql("r")), "{sql}");
+        }
+        assert!(waiting_rows_sql().ends_with("order by r.requested_at limit ?"));
+        // the cap names the rows it found unsigned by their `rowid`: an id can be a text no JSON array holds
+        assert!(
+            waiting_rows_sql().starts_with("select r.rowid as rid, "),
+            "{}",
+            waiting_rows_sql()
+        );
+        assert!(waiting_limit_sql().contains("r.rowid not in (select value from json_each(?))"));
+        assert!(!waiting_limit_sql().contains("r.id not in"));
+    }
+
+    /// X-DELTA-OFFSITE6-6: the strict readers take the hex a select list makes and nothing else. A column that is no hex,
+    /// no UTF-8, too long or NULL reads as no request; a status of that kind, or with a NUL in it, is no word (never
+    /// the prefix of the stored text); a text that is the plain text of a column some reader selected as it is - which
+    /// can also be valid hex - is never taken for the bytes of one.
+    #[test]
+    fn x_delta_offsite6_6_the_readers_take_the_hex_of_a_select_and_nothing_else() {
+        let cols: Vec<String> = [
+            "id",
+            "bucket",
+            "prefix",
+            "as_of",
+            "requested_at",
+            "status",
+            "sig",
+            "error",
+        ]
+        .map(String::from)
+        .to_vec();
+        // SQLite's hex() is upper case
+        let hex = |b: &[u8]| Value::Text(crate::hex(b).to_uppercase());
+        let sig = [b'A'; crate::keys::ed::SIG_B64_LEN];
+        let row = |id: Value, prefix: Value, status: Value, sig: Value, error: Value| {
+            vec![
+                id,
+                hex(b"d-x"),
+                prefix,
+                Value::Integer(1),
+                Value::Integer(2),
+                status,
+                sig,
+                error,
+            ]
+        };
+        let ok = row(
+            hex(b"r_1"),
+            hex(b"docs/"),
+            hex(b"queued"),
+            hex(&sig),
+            hex(b"nope"),
+        );
+        let read = |values: &[Value]| {
+            let r = Row {
+                cols: &cols,
+                values,
+            };
+            (Request::of_row(&r), status_of(&r), sig_of(&r), error_of(&r))
+        };
+        let (request, word, signature, error) = read(&ok);
+        let request = request.expect("a request as the select makes it");
+        assert_eq!(
+            (request.id.as_str(), request.prefix.as_str(), word.as_str()),
+            ("r_1", "docs/", "queued")
+        );
+        assert_eq!(signature.map(|s| s.len()), Some(sig.len()));
+        assert_eq!(error.as_deref(), Some("nope"));
+        // the empty prefix of a whole-drive request is a text of no bytes: SQL's hex of it is the empty text
+        let whole = row(
+            hex(b"r_1"),
+            Value::Text(String::new()),
+            hex(b"queued"),
+            hex(&sig),
+            Value::Null,
+        );
+        let (request, _, _, error) = read(&whole);
+        assert_eq!(request.map(|q| q.prefix), Some(String::new()));
+        assert_eq!(error, None);
+        // bytes that are no UTF-8, in each column that is read as a text
+        let bad: &[u8] = &[0xFF, 0xFE, b'x'];
+        let (request, _, _, _) = read(&row(
+            hex(bad),
+            hex(b"p/"),
+            hex(b"queued"),
+            hex(&sig),
+            Value::Null,
+        ));
+        assert!(request.is_none(), "an id that is no UTF-8");
+        let (request, _, _, _) = read(&row(
+            hex(b"r_1"),
+            hex(bad),
+            hex(b"queued"),
+            hex(&sig),
+            Value::Null,
+        ));
+        assert!(request.is_none(), "a prefix that is no UTF-8");
+        let (_, word, signature, error) =
+            read(&row(hex(b"r_1"), hex(b"p/"), hex(bad), hex(bad), hex(bad)));
+        assert_eq!(word, NOT_A_WORD, "a status that is no UTF-8");
+        assert_eq!(signature, None, "a signature that is no UTF-8");
+        assert_eq!(
+            error.as_deref(),
+            Some("\u{FFFD}\u{FFFD}x"),
+            "an error that is shown, lossily"
+        );
+        // a status with a NUL in it is no word, never the prefix `queued`; the empty status is a word of no letters
+        let (_, word, _, _) = read(&row(
+            hex(b"r_1"),
+            hex(b"p/"),
+            hex(b"queued\0more"),
+            hex(&sig),
+            Value::Null,
+        ));
+        assert_eq!(word, NOT_A_WORD);
+        let (_, word, _, _) = read(&row(
+            hex(b"r_1"),
+            hex(b"p/"),
+            Value::Text(String::new()),
+            hex(&sig),
+            Value::Null,
+        ));
+        assert_eq!(word, "");
+        // NULL (a column that was no text or too long) and the plain text of a column nobody hexed
+        let (request, word, signature, _) = read(&row(
+            Value::Null,
+            hex(b"p/"),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ));
+        assert!((request.is_none(), word.as_str(), signature) == (true, NOT_A_WORD, None));
+        for plain in ["r_1", "ab", "zz", "0"] {
+            let (request, _, _, _) = read(&row(
+                Value::Text(plain.into()),
+                hex(b"p/"),
+                hex(b"queued"),
+                hex(&sig),
+                Value::Null,
+            ));
+            assert!(
+                request.is_none(),
+                "{plain:?}: plain text is not the hex of a column"
+            );
+        }
+        // too long for the shape: the select returns NULL for it, and a longer hex (a reader that bypassed the bound) is none too
+        let long = vec![b'i'; ID_MAX + 1];
+        let (request, _, _, _) = read(&row(
+            hex(&long),
+            hex(b"p/"),
+            hex(b"queued"),
+            hex(&sig),
+            Value::Null,
+        ));
+        assert!(request.is_none());
+    }
+
+    /// The token server's statements (the cap's count and its guard, the drops) carry exactly the words of the
+    /// enum: the waiting ones in the first two, the finished ones in the drop of finished requests, the ones that
+    /// have not ended (`not in` the finished) in the drops of what waits - the token server and the node read one
+    /// vocabulary.
     #[test]
     fn the_token_servers_statements_name_the_words_the_enum_says() {
-        let words_of = |sql: &str| -> Vec<String> {
-            let open = "status in (";
-            let at = sql.find(open).expect("a status list") + open.len();
+        let words_of = |sql: &str, open: &str| -> Vec<String> {
+            let at = sql.find(open).unwrap_or_else(|| panic!("{open} in {sql}")) + open.len();
             let list = &sql[at..at + sql[at..].find(')').expect("its end")];
             list.split(',')
                 .map(|w| w.trim().trim_matches('\'').to_string())
@@ -425,13 +1106,63 @@ mod tests {
                 .map(|s| s.as_str().to_string())
                 .collect()
         };
-        assert_eq!(words_of(WAITING_ROWS_SQL), named(|s| s.waiting()));
-        assert_eq!(words_of(WAITING_LIMIT_SQL), named(|s| s.waiting()));
-        assert_eq!(words_of(DROP_FINISHED_SQL), named(|s| s.finished()));
-        assert_eq!(words_of(&drop_waiting_sql()), named(|s| s.waiting()));
         assert_eq!(
-            words_of(&drop_unsigned_waiting_sql()),
+            words_of(&waiting_rows_sql(), "status in ("),
             named(|s| s.waiting())
         );
+        assert_eq!(
+            words_of(&waiting_limit_sql(), "status in ("),
+            named(|s| s.waiting())
+        );
+        assert_eq!(
+            words_of(&drop_finished_sql(), "status in ("),
+            named(|s| s.finished())
+        );
+        for sql in [drop_waiting_sql(), drop_unsigned_waiting_sql()] {
+            assert_eq!(
+                words_of(&sql, "status not in ("),
+                named(|s| s.finished()),
+                "{sql}"
+            );
+        }
+        for sql in [unverified_candidates_sql(), drop_rowids_sql()] {
+            assert_eq!(
+                words_of(&sql, "status not in ("),
+                named(|s| s.finished()),
+                "{sql}"
+            );
+        }
+        assert_eq!(
+            ended_words_sql(),
+            "'done', 'failed', 'refused'",
+            "the enum's finished words, in the order of the lifecycle"
+        );
+        assert_eq!(waiting_words_sql(), "'queued', 'running'");
+    }
+
+    /// X-DELTA-OFFSITE5-6: every drop of the tick deletes at most [`DROP_BATCH_ROWS`] rows, by `rowid`, so a flood is
+    /// several statements and never one delete of the whole table; the first argument of each is unchanged (the stamp
+    /// before which a row goes) and the unshaped drop takes the clock it is read against.
+    #[test]
+    fn every_drop_of_the_tick_is_a_batch_of_at_most_a_thousand_rows() {
+        let limit = format!("limit {DROP_BATCH_ROWS})");
+        for sql in [
+            drop_finished_sql(),
+            drop_waiting_sql(),
+            drop_unsigned_waiting_sql(),
+            drop_unshaped_sql(),
+        ] {
+            assert!(
+                sql.starts_with("delete from restore_requests where rowid in (select rowid from restore_requests where "),
+                "{sql}"
+            );
+            assert!(sql.ends_with(&limit), "{sql}");
+        }
+        // one `?` in each: the stamp, or the clock
+        for sql in [drop_finished_sql(), drop_waiting_sql(), drop_unshaped_sql()] {
+            assert_eq!(sql.matches('?').count(), 1, "{sql}");
+        }
+        assert_eq!(drop_unsigned_waiting_sql().matches('?').count(), 1);
+        assert!(DROP_BATCHES >= 1 && DROP_BATCH_ROWS >= 100);
     }
 }

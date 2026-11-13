@@ -88,6 +88,10 @@ pub mod profile;
 pub mod raft;
 pub mod receipt;
 pub mod release;
+// the shape matrix of `restore_requests` (X-DELTA-OFFSITE5): data for the tests of the crates that read the table,
+// compiled in with the feature `pins` as the other tests' kit is, never in a build that ships
+#[cfg(any(test, feature = "pins"))]
+pub mod restore_matrix;
 pub mod restore_status;
 pub mod retry;
 pub mod rowsig;

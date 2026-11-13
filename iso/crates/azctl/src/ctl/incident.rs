@@ -273,7 +273,7 @@ pub(crate) enum Standing {
 }
 
 impl Standing {
-    /// The standing of `r`, a `select *` row of `restore_requests`, by the generations `masters` holds.
+    /// The standing of `r`, a row of `restore_requests` as [`restores_read`] selects it, by the generations `masters` holds.
     pub(crate) fn of(
         masters: &Result<Vec<MasterKey>, String>,
         r: &azlin_proto::hrana::Row<'_>,
@@ -319,7 +319,8 @@ impl Standing {
     }
 }
 
-/// The restore requests `sql` reads (a `select *` over `restore_requests`), with the standing of each by
+/// The restore requests `sql` reads (`azlin_proto::restore_status::report_columns_sql` over `restore_requests`: every column typed and
+/// bounded in SQL, never `select *`), with the standing of each by
 /// the token-master generations `azctl` holds. A table the database lacks has no request: the token server
 /// makes it with the first restore. Any other failure is an error, never an empty list (a failed read
 /// printed "restores (0)", X-DELTA-OFFSITE4-6).
@@ -344,13 +345,14 @@ fn restore_row(r: &azlin_proto::hrana::Row<'_>, standing: &Standing) -> RestoreR
     let report = standing.shows_report();
     RestoreRow {
         id: r.i64("id"),
-        prefix: r.str("prefix"),
+        // the text columns are the hex of their bytes (`report_columns_sql`): shown lossily, never acted on
+        prefix: azlin_proto::restore_status::lossy_of(r, "prefix").unwrap_or_default(),
         as_of: r.opt_i64("as_of"),
         requested_at: r.i64("requested_at"),
-        status: standing.status(r.str("status")),
+        status: standing.status(azlin_proto::restore_status::status_of(r)),
         done_at: r.opt_i64("done_at").filter(|_| report),
         objects: r.opt_i64("objects").filter(|_| report),
-        error: standing.error(r.opt_str("error")),
+        error: standing.error(azlin_proto::restore_status::error_of(r)),
     }
 }
 
@@ -399,9 +401,14 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
             args![id],
         )
         .await?;
+    // the columns bounded and typed in SQL (X-DELTA-OFFSITE5-2): a row a node token filled with a megabyte or a BLOB
+    // reads as NULL and is shown as `altered`, never an error of the command
     let (restores, restore_standing) = restores_read(
         ctl,
-        "select * from restore_requests where bucket = ? order by requested_at desc limit 20",
+        &format!(
+            "select {} from restore_requests r where r.bucket = ? order by r.requested_at desc limit 20",
+            azlin_proto::restore_status::report_columns_sql("r")
+        ),
         args![bucket.clone()],
     )
     .await?;
@@ -728,7 +735,11 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
         .await?;
     let (restores, restore_standing) = restores_read(
         ctl,
-        "select * from restore_requests where requested_at >= ? order by requested_at desc limit 200",
+        &format!(
+            "select {} from restore_requests r where {} and r.requested_at >= ? order by r.requested_at desc limit 200",
+            azlin_proto::restore_status::report_columns_sql("r"),
+            azlin_proto::restore_status::int_shape_sql("r.requested_at")
+        ),
         args![since],
     )
     .await?;
@@ -770,11 +781,11 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
             .zip(&restore_standing)
             .map(|(r, s)| BucketRestoreRow {
                 id: r.i64("id"),
-                bucket: r.str("bucket"),
-                status: s.status(r.str("status")),
+                bucket: azlin_proto::restore_status::lossy_of(&r, "bucket").unwrap_or_default(),
+                status: s.status(azlin_proto::restore_status::status_of(&r)),
                 requested_at: r.i64("requested_at"),
                 done_at: r.opt_i64("done_at").filter(|_| s.shows_report()),
-                error: s.error(r.opt_str("error")),
+                error: s.error(azlin_proto::restore_status::error_of(&r)),
             })
             .collect(),
         token_reuse: reuse
@@ -1482,6 +1493,112 @@ mod revoke_tests {
                 );
             },
         );
+    }
+
+    /// X-DELTA-OFFSITE5-2: `azctl incident drive` and `incident list` died on the rows they exist to show. They read
+    /// `select *` of the table, so one row a node token filled with a megabyte, ten of them above the control database's
+    /// answer limit, or a value the client refuses made the command an error. For a junk row of every shape the stand-in
+    /// database takes (the ones that need a REAL infinity cannot cross the Hrana wire and are left to the loop's and the token
+    /// server's tests): the drive's view and the list answer, show the signed request the leader finished as it is and every
+    /// junk row as `altered`, with none of its report.
+    #[test]
+    fn x_delta_offsite5_2_incident_reads_through_junk_of_every_shape() {
+        use azlin_proto::restore_matrix as matrix;
+        for (tag, shape) in matrix::shapes().iter().enumerate() {
+            if shape.refused || shape.name.contains("9e999") {
+                continue;
+            }
+            let shape = *shape;
+            with_db(|ctl| async move {
+                seed(&ctl).await;
+                three_requests(&ctl).await;
+                let w = matrix::World {
+                    bucket: "d-x".into(),
+                    now: azlin_proto::units::UnixSecs::new(now()),
+                    request_at: azlin_proto::units::UnixSecs::new(now() - 7_200),
+                };
+                // few enough (with the three requests) that the newest twenty of a drive's view hold them all, whatever stamp a junk row has
+                for i in 0..shape.count(10, 3) {
+                    let mut v = shape.row(tag, matrix::Role::Sweep, i, &w).to_vec();
+                    // what a node token writes to be shown: the word `done`, a count of objects of its own
+                    if shape.column != "status" {
+                        if let Some(word) = v.get_mut(5) {
+                            *word = azlin_proto::hrana::Value::Text("done".into());
+                        }
+                    }
+                    ctl.client
+                        .execute(&shape.insert_sql(), v)
+                        .await
+                        .unwrap_or_else(|e| {
+                            panic!("{}: the stand-in refused a row: {e}", shape.name)
+                        });
+                }
+                let drive = drive_doc(&ctl, "d_x")
+                    .await
+                    .unwrap_or_else(|e| panic!("{}: the drive's view died: {e:#}", shape.name));
+                let ok: Vec<_> = drive
+                    .restores
+                    .iter()
+                    .filter(|r| r.status == "done")
+                    .collect();
+                assert_eq!(ok.len(), 1, "{}: {:?}", shape.name, drive.restores);
+                assert_eq!(ok[0].objects, Some(7), "{}", shape.name);
+                assert!(
+                    drive
+                        .restores
+                        .iter()
+                        .all(|r| r.status == "done" || r.status == "altered"),
+                    "{}: a junk row is shown as altered: {:?}",
+                    shape.name,
+                    drive.restores
+                );
+                let list = list_doc(&ctl, azlin_proto::units::Days::new(7))
+                    .await
+                    .unwrap_or_else(|e| panic!("{}: the list died: {e:#}", shape.name));
+                assert!(
+                    list.restores.iter().any(|r| r.status == "done"),
+                    "{}: {:?}",
+                    shape.name,
+                    list.restores
+                );
+            });
+        }
+    }
+
+    /// X-DELTA-OFFSITE5-2, the value the client refuses: a REAL infinity in an integer column (`9e999`, which only SQL text can
+    /// store through this stand-in: JSON has no infinity, the control database writes it as `null`). `select *` of the table
+    /// made ONE such row an error of `incident drive` and `incident list` ("a value that does not read"): they died on the rows they
+    /// exist to show. The report columns are bounded in SQL (a REAL is no integer: it reads as NULL) and a stamp that is no
+    /// integer is not listed. On the old code the first assertion fails with the client's error.
+    #[test]
+    fn x_delta_offsite5_2_a_value_the_client_refuses_does_not_kill_the_incident_views() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            three_requests(&ctl).await;
+            let at = now();
+            for sql in [
+                "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_inf1', 'd-x', 'docs/', 1, 9e999, 'done', 1, 1)".to_string(),
+                format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_inf2', 'd-x', 'docs/', 1, {}, 'done', 9e999, 9e999)", at - 700),
+            ] {
+                ctl.client.execute(&sql, vec![]).await.unwrap();
+            }
+            let drive = drive_doc(&ctl, "d_x").await.unwrap_or_else(|e| {
+                panic!("the drive's view died on a value the client refuses: {e:#}")
+            });
+            assert!(
+                drive.restores.iter().any(|r| r.status == "done"),
+                "{:?}",
+                drive.restores
+            );
+            let list = list_doc(&ctl, azlin_proto::units::Days::new(7))
+                .await
+                .unwrap_or_else(|e| panic!("the list died on a value the client refuses: {e:#}"));
+            assert!(
+                list.restores.iter().any(|r| r.status == "done"),
+                "{:?}",
+                list.restores
+            );
+        });
     }
 
     /// TESTREVIEW27 (incident.rs:776): `revoke --member` cuts that member alone - one signed

@@ -377,12 +377,19 @@ async fn item4(ctl: &Ctl) -> TrialItem {
 
 /// The newest rows of `restore_requests` that say `done` item 5 reads: the report is a node's to write
 /// (Turso grants a node's token its verbs per table), so a row counts only when the token server signed it
-/// (X-DELTA-OFFSITE4-6).
-const ITEM5_RESTORES_SQL: &str =
-    "select * from restore_requests where status = 'done' order by requested_at desc limit 200";
+/// (X-DELTA-OFFSITE4-6). The seven columns the check needs, typed and bounded in SQL, and only rows whose stamp is an
+/// integer (the order means something): a row a node token filled with a megabyte or a BLOB reads as `altered`, it never
+/// makes the item unread (X-DELTA-OFFSITE5-2).
+fn item5_restores_sql() -> String {
+    format!(
+        "select {} from restore_requests r where r.status = 'done' and {} order by r.requested_at desc limit 200",
+        azlin_proto::restore_status::leader_columns_sql("r"),
+        azlin_proto::restore_status::int_shape_sql("r.requested_at")
+    )
+}
 
 async fn item5(ctl: &Ctl) -> TrialItem {
-    let restores = super::incident::restores_read(ctl, ITEM5_RESTORES_SQL, vec![])
+    let restores = super::incident::restores_read(ctl, &item5_restores_sql(), vec![])
         .await
         .map_err(|e| format!("{e:#}"));
     let lockdowns = count(ctl, "select count(*) as n from lockdown_log", vec![]).await;

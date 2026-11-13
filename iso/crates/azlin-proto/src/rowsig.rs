@@ -203,26 +203,25 @@ pub fn restore_msg(id: &str, bucket: &str, prefix: &str, as_of: i64, requested_a
 
 /// [`restore_msg`] of a `restore_requests` row as a reader holds it: the one place the five signed
 /// columns are picked out of a row, for the leader's check, the re-signing of a rotation and the
-/// token server's poll and cap. A column that does not read (a node token may store text in an
-/// integer column) reads as its default, so the message differs from the signed one and the row
-/// does not verify.
-pub fn restore_row_msg(r: &Row) -> Vec<u8> {
-    restore_msg(
-        &r.str("id"),
-        &r.str("bucket"),
-        &r.str("prefix"),
-        r.i64("as_of"),
-        r.i64("requested_at"),
-    )
+/// token server's poll and cap. A column that is not of the type and size the token server writes (a node
+/// token may store a BLOB, a NULL, a REAL or a megabyte in any column) makes the row no request: none, never a
+/// default. The lenient reads read a BLOB `prefix` as `""`, which is the signed value of a whole-drive request, and
+/// a BLOB `id` as `""` (X-DELTA-OFFSITE5-1: [`crate::restore_status::Request::of_row`]); a text that is no UTF-8 is
+/// none as well (X-DELTA-OFFSITE6-6). The row is one the select lists of [`crate::restore_status`] made: their text
+/// columns are the hex of the bytes.
+pub fn restore_row_msg(r: &Row) -> Option<Vec<u8>> {
+    crate::restore_status::Request::of_row(r).map(|q| q.msg())
 }
 
 /// Whether a `restore_requests` row carries the signature of one of `masters` over its five signed
 /// columns: the token server asks it of a row it is about to report or to count. A row a node
 /// token edited in a signed column, or in `sig`, or inserted without one, is not signed (the
 /// columns the leader reports in, status, done_at, objects and error, are not covered: editing
-/// those keeps the row signed).
+/// those keeps the row signed). A `sig` that is no text is no signature, whatever its base64 would say.
 pub fn restore_signed(masters: &[MasterKey], r: &Row) -> bool {
-    signed_by_any(masters, &restore_row_msg(r), r.opt_str("sig").as_deref())
+    restore_row_msg(r).is_some_and(|msg| {
+        signed_by_any(masters, &msg, crate::restore_status::sig_of(r).as_deref())
+    })
 }
 
 /// A `tls_certs` row at `version` (RCONTROL17 RC25): the block, the SHA-256 of the chain and of
@@ -1433,6 +1432,10 @@ pub fn restore_insert(
     )
 }
 
+/// How many rows of `restore_requests` one read of [`resign_all`] takes: a page of the seven bounded columns is
+/// about 115 KB for requests of the usual size and 0.53 MB at the very most, whatever the table holds.
+pub const RESIGN_PAGE_ROWS: usize = 200;
+
 /// What [`resign_all`] signed.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Resigned {
@@ -1637,32 +1640,58 @@ pub async fn resign_all<H: HttpPost>(
     // only if a held generation signed it as it stands (a node's edit is no row to sign), and an unsigned one
     // is adopted only while it waits: a finished row is the leader's report, and no adoption turns a row a
     // node wrote into a signed one.
-    let sql = "select * from restore_requests";
-    match db.query(sql, vec![]).await {
-        Ok(rows) => {
-            for r in rows.iter() {
-                let msg = restore_row_msg(&r);
-                let waiting = crate::restore_status::RestoreStatus::parse(&r.str("status"))
+    //
+    // Read in pages by `rowid`, the columns the message needs and the word and the signature, each bounded in SQL
+    // (X-DELTA-OFFSITE5-5): `select *` of the whole table made one row the control database cannot answer (ten of a
+    // megabyte against its answer limit) or the client does not read stop the rotation for good, before a single row
+    // was signed. A row that does not read as a request is counted in `left` and passed over, never an abort.
+    let sql = format!(
+        "select r.rowid as rid, {} from restore_requests r where r.rowid >= ? order by r.rowid limit {RESIGN_PAGE_ROWS}",
+        crate::restore_status::leader_columns_sql("r")
+    );
+    // from the smallest `rowid` there is: a node token can insert a row with a `rowid` of its own, a negative one too
+    let mut from = i64::MIN;
+    loop {
+        let rows = match db.query(&sql, args![from]).await {
+            Ok(rows) => rows,
+            // no table, no request ever queued: nothing to sign (a rotation re-signs what exists)
+            Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => break,
+            Err(e) => return Err(e),
+        };
+        let mut last = from;
+        for r in rows.iter() {
+            last = last.max(r.i64("rid"));
+            let Some(request) = crate::restore_status::Request::of_row(&r) else {
+                out.left += 1;
+                continue;
+            };
+            let msg = request.msg();
+            let waiting =
+                crate::restore_status::RestoreStatus::parse(&crate::restore_status::status_of(&r))
                     .is_some_and(crate::restore_status::RestoreStatus::waiting);
-                let old = r.opt_str("sig");
-                let taken = if waiting {
-                    take(&msg, old)
-                } else {
-                    resign_ok(held, &msg, old.as_deref(), false)
-                };
-                if !taken {
-                    out.left += 1;
-                    continue;
-                }
-                let sig = master.sign_row(&msg);
-                let update = "update restore_requests set sig = ? where id = ?";
-                stmts.push(Stmt::new(update, args![sig, r.str("id")]));
-                out.restores += 1;
+            let old = crate::restore_status::sig_of(&r);
+            let taken = if waiting {
+                take(&msg, old)
+            } else {
+                resign_ok(held, &msg, old.as_deref(), false)
+            };
+            if !taken {
+                out.left += 1;
+                continue;
             }
+            let sig = master.sign_row(&msg);
+            let update = "update restore_requests set sig = ? where id = ?";
+            stmts.push(Stmt::new(update, args![sig, request.id]));
+            out.restores += 1;
         }
-        // no table, no request ever queued: nothing to sign (a rotation re-signs what exists)
-        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {}
-        Err(e) => return Err(e),
+        if rows.len() < RESIGN_PAGE_ROWS {
+            break;
+        }
+        // the next page starts after the last row of this one (its largest `rowid`): no row is read twice or left out
+        match last.checked_add(1) {
+            Some(next) if next > from => from = next,
+            _ => break,
+        }
     }
     // shares (S14): a grant a node takes only signed; made by the token server on its first share
     match db.query("select * from share_grants", vec![]).await {
@@ -2631,15 +2660,20 @@ mod tests {
         .map(String::from)
         .to_vec();
         let queued: Stmt = restore_insert(&master, "r_1", "d-x", "docs/", 100, 200);
-        let sig = queued.args.last().cloned().expect("the signature");
+        // the rows as the select lists of the readers make them: the text columns are the hex of their bytes
+        let t = crate::restore_matrix::selected_text;
+        let sig = match queued.args.last() {
+            Some(Value::Text(sig)) => t(sig),
+            other => panic!("the signature: {other:?}"),
+        };
         let row_of = |edit: &dyn Fn(&mut Vec<Value>)| {
             let mut values = vec![
-                Value::Text("r_1".into()),
-                Value::Text("d-x".into()),
-                Value::Text("docs/".into()),
+                t("r_1"),
+                t("d-x"),
+                t("docs/"),
                 Value::Integer(100),
                 Value::Integer(200),
-                Value::Text("queued".into()),
+                t("queued"),
                 Value::Null,
                 Value::Null,
                 Value::Null,
@@ -2664,7 +2698,7 @@ mod tests {
                 cols: &cols,
                 values: &whole
             }),
-            restore_msg("r_1", "d-x", "docs/", 100, 200),
+            Some(restore_msg("r_1", "d-x", "docs/", 100, 200)),
             "the five columns, as the server signed them"
         );
         let held = [master.clone()];
@@ -2678,10 +2712,10 @@ mod tests {
         assert!(!verifies(&[other], &row_of(&|_| {})));
         // the report columns are a node's to write and no signature covers them
         for (col, value) in [
-            (5, Value::Text("done".into())),
+            (5, t("done")),
             (6, Value::Integer(250)),
             (7, Value::Integer(9)),
-            (8, Value::Text("boom".into())),
+            (8, t("boom")),
         ] {
             assert!(
                 verifies(&held, &row_of(&|v| v[col] = value.clone())),
@@ -2690,12 +2724,12 @@ mod tests {
         }
         // every signed column, and the signature, breaks it
         for (col, value) in [
-            (0, Value::Text("r_2".into())),
-            (1, Value::Text("d-y".into())),
-            (2, Value::Text("other/".into())),
+            (0, t("r_2")),
+            (1, t("d-y")),
+            (2, t("other/")),
             (3, Value::Integer(101)),
             (4, Value::Integer(201)),
-            (9, Value::Text("AAAA".into())),
+            (9, t("AAAA")),
             (9, Value::Null),
         ] {
             assert!(

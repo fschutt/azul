@@ -3180,16 +3180,17 @@ async fn end_notice<H: HttpPost>(
     ))
 }
 
-/// The longest restore prefix (an S3 key is at most 1024 bytes).
-pub const RESTORE_PREFIX_MAX: usize = 1024;
 /// How many restores of one drive may be queued or running at once (RCONTROL17 RC17).
 pub const RESTORES_AT_ONCE: i64 = 3;
-/// The restores of a bucket queued or running now, read to count the ones this server signed (the
-/// words are `azlin_proto::restore_status`'s; X-OFFSITE2-1).
-const RESTORES_QUEUED_SQL: &str = azlin_proto::restore_status::WAITING_ROWS_SQL;
 /// The same count as a guard of the queueing transaction, after the new restore is in it:
-/// at most [`RESTORES_AT_ONCE`] with the one just queued.
-const RESTORES_LIMIT_SQL: &str = azlin_proto::restore_status::WAITING_LIMIT_SQL;
+/// at most [`RESTORES_AT_ONCE`] with the one just queued. The words and the shape are
+/// `azlin_proto::restore_status`'s (X-OFFSITE2-1, X-DELTA-OFFSITE5-1); built once, the guard wants a `'static`
+/// text.
+fn restores_limit_sql() -> &'static str {
+    static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SQL.get_or_init(azlin_proto::restore_status::waiting_limit_sql)
+        .as_str()
+}
 
 /// `POST /v1/drives/{id}/restore {prefix|key, as_of}` (D38): queued for the block's leader, which applies
 /// it through Raft; `GET .../restore/{req}` polls the result.
@@ -3217,9 +3218,11 @@ pub async fn restore<H: HttpPost>(
             .ok_or_else(|| Response::error(400, "bad_request", "as_of must be RFC 3339"))?,
         _ => return Err(Response::error(400, "bad_request", "as_of required")),
     };
-    // bounded (RCONTROL17 RC17): a key's length, a moment that has been, a few at a time
-    if prefix.len() > RESTORE_PREFIX_MAX {
-        let why = format!("prefix: at most {RESTORE_PREFIX_MAX} bytes");
+    // bounded (RCONTROL17 RC17): a key's length (the one every reader of the table holds a row to), a moment that has
+    // been, a few at a time
+    let prefix_max = azlin_proto::restore_status::PREFIX_MAX;
+    if prefix.len() > prefix_max {
+        let why = format!("prefix: at most {prefix_max} bytes");
         return Err(Response::error(400, "bad_request", why));
     }
     // five minutes for the client's clock (the conformance suite restores "as of now")
@@ -3238,10 +3241,13 @@ pub async fn restore<H: HttpPost>(
     // count: a node token can write rows of its own, and an unsigned `queued` one used up the cap of
     // three (X-OFFSITE2-1). The ones read and found unsigned are left out of the guard as well.
     let masters = svc.config().masters();
+    // only rows of the shape the token server writes are read, and of each the columns the check needs, bounded in SQL
+    // (X-DELTA-OFFSITE5-1, -2): a row with a BLOB id or a megabyte of prefix is no request, fails nothing and counts
+    // for nothing
     let waiting = svc
         .db
         .query(
-            RESTORES_QUEUED_SQL,
+            &azlin_proto::restore_status::waiting_rows_sql(),
             args![
                 drive.bucket.clone(),
                 azlin_proto::restore_status::WAITING_ROWS_MAX
@@ -3249,12 +3255,14 @@ pub async fn restore<H: HttpPost>(
         )
         .await
         .map_err(db_err)?;
-    let (mut queued, mut unsigned) = (0i64, Vec::new());
+    let (mut queued, mut unsigned) = (0i64, Vec::<i64>::new());
     for r in waiting.iter() {
         if rowsig::restore_signed(&masters, &r) {
             queued += 1;
-        } else {
-            unsigned.push(r.str("id"));
+        } else if let Ok(rid) = r.int("rid") {
+            // listed by its `rowid`, which every row has: an id can be a BLOB, a NULL or a text that is no UTF-8 and no JSON
+            // array holds (X-DELTA-OFFSITE5-1, X-DELTA-OFFSITE6-6); a row whose `rowid` does not read stays in the guard's count
+            unsigned.push(rid);
         }
     }
     let too_many = || {
@@ -3293,7 +3301,7 @@ pub async fn restore<H: HttpPost>(
     // the limit counted with the insert: the restore just queued is one of the count, so a
     // fourth in a race finds four and is refused whole, with its kept answer
     let limit = Guard::Exists(
-        RESTORES_LIMIT_SQL,
+        restores_limit_sql(),
         args![
             drive.bucket.clone(),
             json!(unsigned).to_string(),
@@ -3317,10 +3325,14 @@ pub async fn restore_status<H: HttpPost>(
     let drive = load_drive(svc, id).await?;
     let (_, member) = authenticate_read(svc, id, req, now).await?;
     not_pending(&drive, &member)?;
+    // every column bounded, typed and lossless in SQL (a text is the hex of its bytes): a report a node token filled with a
+    // megabyte, a BLOB or bytes that are no UTF-8 reads as NULL, no word or a lossy text, so the answer to ONE request cannot
+    // fail for the size or the bytes of a column (X-DELTA-OFFSITE5-2, X-DELTA-OFFSITE6-6), and a
+    // signed column that is not of its type makes the row unverifiable ([`rowsig::restore_signed`]), not a default
     let r = svc
         .db
         .query(
-            "select * from restore_requests where id = ? and bucket = ?",
+            &azlin_proto::restore_status::poll_sql(),
             args![rid, drive.bucket],
         )
         .await
@@ -3337,9 +3349,9 @@ pub async fn restore_status<H: HttpPost>(
     let (status, objects, error, done_at) = if rowsig::restore_signed(&svc.config().masters(), &row)
     {
         (
-            row.str("status"),
+            azlin_proto::restore_status::status_of(&row),
             row.opt_i64("objects"),
-            row.opt_str("error"),
+            azlin_proto::restore_status::error_of(&row),
             row.opt_i64("done_at").map(azlin_proto::time::rfc3339),
         )
     } else {
@@ -3359,6 +3371,80 @@ pub async fn restore_status<H: HttpPost>(
         200,
         json!({"request_id": rid, "status": status, "objects": objects, "error": error, "done_at": done_at}),
     ))
+}
+
+/// The tick's own check of the requests that wait (X-DELTA-OFFSITE5-3): the ones older than an hour whose columns have the
+/// shape of a request and that no token master this server holds signed are dropped. A garbage word, `running` or `queued`
+/// on a row with a signature's length of text nobody made is what a node token writes to hide a customer's request behind
+/// it: the leader reads such a row for six days (it must, a signed request a node edited to `running` still has to run) and
+/// nothing cleared it, so one batch outlasted the sweep's budget. SQL cannot tell it from a request; the token server can,
+/// the cap and the poll verify with the same masters ([`rowsig::restore_signed`]). A request that verifies is never among
+/// them. Read in pages of [`azlin_proto::restore_status::CANDIDATES_ROWS`] by `rowid`, at most
+/// [`azlin_proto::restore_status::DROP_BATCHES`] a tick (the rest waits for the next tick), the columns bounded in SQL;
+/// the problems it returns are what the tick says: the rows dropped, counted.
+pub(crate) async fn drop_unverified_restores<H: HttpPost>(
+    svc: &Service<H>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Vec<String> {
+    use azlin_proto::restore_status as rs;
+    let masters = svc.config().masters();
+    if masters.is_empty() {
+        // nothing to verify with: every row would look forged, and none is dropped
+        return vec!["restore_requests: this server holds no token master, so the signatures of the requests that wait cannot be checked and none is dropped".to_string()];
+    }
+    let (read, drop) = (rs::unverified_candidates_sql(), rs::drop_rowids_sql());
+    let older_than = now.get() - crate::kept::RESTORES_UNSIGNED_SECS.to_i64();
+    // from the smallest `rowid` there is: a node token can insert a row with a `rowid` of its own, a negative one too
+    let (mut from, mut dropped) = (i64::MIN, 0u64);
+    for _ in 0..rs::DROP_BATCHES {
+        let page = match svc.db.query(&read, args![from, older_than]).await {
+            Ok(page) => page,
+            // no table, no request: nothing to drop (the schema gap is the tick's to say)
+            Err(e) if e.is_schema_gap() => return Vec::new(),
+            Err(e) => {
+                return vec![format!(
+                    "restore_requests: the requests that wait and may not verify could not be read: {e}"
+                )]
+            }
+        };
+        let mut doomed: Vec<i64> = Vec::new();
+        let mut last = from;
+        for r in page.iter() {
+            let rid = r.i64("rid");
+            last = last.max(rid);
+            if !rowsig::restore_signed(&masters, &r) {
+                doomed.push(rid);
+            }
+        }
+        if !doomed.is_empty() {
+            match svc
+                .db
+                .execute(&drop, args![json!(doomed).to_string()])
+                .await
+            {
+                Ok(n) => dropped += n,
+                Err(e) => {
+                    return vec![format!(
+                        "restore_requests: the requests that wait and do not verify could not be dropped: {e}"
+                    )]
+                }
+            }
+        }
+        if page.len() < rs::CANDIDATES_ROWS {
+            break;
+        }
+        // the next page starts after the last row of this one (its largest `rowid`)
+        match last.checked_add(1) {
+            Some(next) if next > from => from = next,
+            _ => break,
+        }
+    }
+    if dropped == 0 {
+        return Vec::new();
+    }
+    vec![format!(
+        "restore_requests: {dropped} request row(s) that wait carried a signature's length of text that no token master this server holds made (a node token's rows): dropped; a compromised node token writes rows into the table, rotate it"
+    )]
 }
 
 /// `POST /v1/drives/{id}/read_only {"on"}` (dev only): simulates an unpaid period.

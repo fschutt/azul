@@ -52,6 +52,9 @@ pub(crate) struct Sqlite {
     cut: Arc<Mutex<Option<(usize, How)>>>,
     /// The cuts that fired, in order: a matrix that cut nothing proves nothing.
     fired: Arc<Mutex<Vec<How>>>,
+    /// The size of the largest answer the database gave, in bytes of JSON, since it was made or since
+    /// [`Sqlite::reset_largest`] (X-DELTA-OFFSITE5-2: the shape matrix asserts every read is small).
+    largest: Arc<Mutex<usize>>,
 }
 
 /// How a request of an operation is cut by [`Sqlite::cut_request`] (RF16, AR1-8): the three
@@ -99,7 +102,45 @@ impl Sqlite {
             requests: Arc::default(),
             cut: Arc::default(),
             fired: Arc::default(),
+            largest: Arc::default(),
         }
+    }
+
+    /// Runs `sql` with `values` bound as SQLite stores them: a REAL infinity stays one, a BLOB a BLOB, a text with a NUL its
+    /// NUL (the JSON of [`Sqlite::stmt`] makes an infinity a NULL). A test's own rows, written as a node token writes them:
+    /// the table's refusal (a `not null`, a unique key) is the error.
+    pub(crate) fn exec_values(
+        &self,
+        sql: &str,
+        values: &[azlin_proto::hrana::Value],
+    ) -> Result<(), String> {
+        use azlin_proto::hrana::Value;
+        let params: Vec<SqlValue> = values
+            .iter()
+            .map(|v| match v {
+                Value::Null => SqlValue::Null,
+                Value::Integer(i) => SqlValue::Integer(*i),
+                Value::Float(f) => SqlValue::Real(*f),
+                Value::Text(t) => SqlValue::Text(t.clone()),
+                Value::Blob(b) => SqlValue::Blob(b.clone()),
+            })
+            .collect();
+        self.conn
+            .lock()
+            .unwrap()
+            .execute(sql, rusqlite::params_from_iter(params))
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The largest answer the database gave since it was made (or since [`Sqlite::reset_largest`]), in bytes of JSON.
+    pub(crate) fn largest_answer(&self) -> usize {
+        *self.largest.lock().unwrap()
+    }
+
+    /// Forgets the largest answer so far.
+    pub(crate) fn reset_largest(&self) {
+        *self.largest.lock().unwrap() = 0;
     }
 
     /// How many requests the database was sent since it was made.
@@ -358,7 +399,14 @@ impl Sqlite {
             while let Some(row) = rows.next().map_err(error)? {
                 let mut values = Vec::with_capacity(cols.len());
                 for i in 0..cols.len() {
-                    values.push(to_json(row.get_ref(i).map_err(error)?));
+                    let value = row.get_ref(i).map_err(error)?;
+                    // what the pinned sqld answers for a text that is no UTF-8 is not known (an error, a replacement
+                    // character, a panic): the stand-in refuses the statement, the harshest of them, so a read that selects such
+                    // a column as it is fails here (X-DELTA-OFFSITE6-6)
+                    if matches!(value, ValueRef::Text(t) if std::str::from_utf8(t).is_err()) {
+                        return Err(json!({"message": "a text that is no UTF-8 in the answer"}));
+                    }
+                    values.push(to_json(value));
                 }
                 out.push(J::Array(values));
             }
@@ -615,6 +663,17 @@ impl HttpPost for Sqlite {
             None => {}
         }
         let answer = serde_json::to_vec(&self.pipeline(&body, false)).unwrap_or_default();
+        {
+            let mut largest = self.largest.lock().unwrap();
+            *largest = (*largest).max(answer.len());
+        }
+        // sqld refuses an answer above its limit, as the pinned one does (`--max-response-size`): ten rows of a megabyte
+        // are an error of the whole read (X-DELTA-OFFSITE5-2)
+        if answer.len() > azlin_proto::release::SQLD_MAX_RESPONSE_BYTES.to_usize() {
+            return Box::pin(async {
+                Ok((500, br#"{"message":"Response is too large"}"#.to_vec()))
+            });
+        }
         Box::pin(async move { Ok((200, answer)) })
     }
 }

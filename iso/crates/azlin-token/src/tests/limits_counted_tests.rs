@@ -30,6 +30,15 @@ fn forged_restore(id: &str) -> String {
     )
 }
 
+/// A row a node token writes that has the shape the token server writes: a signature's length of text no generation made,
+/// the word `queued`. SQL cannot tell it from a request; the cap reads it and finds it unsigned.
+fn forged_shaped(id: &str) -> String {
+    let sig = "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN);
+    format!(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, 1, 'queued', '{sig}')"
+    )
+}
+
 /// REVIEW28 T1-4: a drive's restores at once are counted in the insert that queues them. The
 /// count was a read before the write: requests sent together, each under its own idempotency
 /// key, all read two and all queued one, and the leader got as many whole-drive restores as the
@@ -129,7 +138,7 @@ fn x_offsite2_1_rows_a_node_token_wrote_do_not_use_up_the_cap() {
     let (svc, db) = paid_drive();
     db.exec(&queued_restore("r_1"));
     db.exec(&queued_restore("r_2"));
-    db.interleave("insert into restore_requests", &forged_restore("f_late"));
+    db.interleave("insert into restore_requests", &forged_shaped("f_late"));
     assert_eq!(ask(&svc, restore(), T).status, 429, "the window of one try");
     db.assert_spent();
     assert_eq!(
@@ -137,6 +146,18 @@ fn x_offsite2_1_rows_a_node_token_wrote_do_not_use_up_the_cap() {
         202,
         "and the next one is queued"
     );
+    // a row that is of no shape (no signature of a signature's length) is neither read nor counted: it denies not even
+    // that one try (X-DELTA-OFFSITE5-1)
+    let (svc, db) = paid_drive();
+    db.exec(&queued_restore("r_1"));
+    db.exec(&queued_restore("r_2"));
+    db.interleave("insert into restore_requests", &forged_restore("f_late"));
+    assert_eq!(
+        ask(&svc, restore(), T).status,
+        202,
+        "a row of no shape counts for nothing"
+    );
+    db.assert_spent();
     // the most rows one count reads: that many forged rows are all left out
     let (svc, db) = paid_drive();
     for i in 0..azlin_proto::restore_status::WAITING_ROWS_MAX {
@@ -201,27 +222,33 @@ fn x_delta_offsite4_5_103_forged_running_rows_shut_the_cap_until_the_tick_drops_
     };
     let past = T - (crate::kept::RESTORES_WAITING_SECS.to_i64() + 3_600);
     // each rule on its own: a row with the shape of a signature (SQL cannot tell it from a real one) and a
-    // stamp that fails one rule, and a row with no signature at all and a stamp as young as a real one
-    for (what, stamp, shaped) in [
+    // stamp that fails one rule, and a row with no signature at all and a stamp as young as a real one. A row of no
+    // shape - a text stamp, no signature - is neither read nor counted by the cap any more (X-DELTA-OFFSITE5-1), so it
+    // shuts nothing; the rest of the rules shut the cap until the tick drops the rows
+    for (what, stamp, shaped, shuts) in [
         (
             "older than the leader would refuse them",
             past.to_string(),
             true,
+            true,
         ),
-        ("a text stamp", "'z'".to_string(), true),
+        ("a text stamp", "'z'".to_string(), true, false),
         (
             "a stamp in the far future",
             "9000000000000".to_string(),
+            true,
             true,
         ),
         (
             "a stamp ten minutes ahead of the tick's clock",
             (T + 600).to_string(),
             true,
+            true,
         ),
         (
             "no signature and a stamp of two hours ago",
             (T - 2 * 3_600).to_string(),
+            false,
             false,
         ),
     ] {
@@ -235,13 +262,20 @@ fn x_delta_offsite4_5_103_forged_running_rows_shut_the_cap_until_the_tick_drops_
             });
         }
         let r = ask(&svc, restore(), T);
-        assert_eq!(
-            r.status,
-            429,
-            "{what}: 103 rows of a node's own shut the cap: {}",
-            body_of(&r)
-        );
-        assert_eq!(body_of(&r)["error"], "too_many_restores", "{what}");
+        if shuts {
+            assert_eq!(
+                r.status,
+                429,
+                "{what}: 103 rows of a node's own shut the cap: {}",
+                body_of(&r)
+            );
+            assert_eq!(body_of(&r)["error"], "too_many_restores", "{what}");
+        } else {
+            // a row of no shape counts for nothing, so the request it left room for is queued; that request's row is
+            // taken out again, so the drop below is judged on the junk alone
+            assert_eq!(r.status, 202, "{what}: {}", body_of(&r));
+            db.exec("delete from restore_requests where id like 'r_%'");
+        }
         run_the_tick(&svc, T);
         assert_eq!(
             db.count("from restore_requests"),
@@ -264,8 +298,9 @@ fn x_delta_offsite4_5_103_forged_running_rows_shut_the_cap_until_the_tick_drops_
 /// (a leader that is there refused it a day before), and so do the unsigned forged rows past their hour
 /// and the one of that age. What SQL cannot tell from the leader's own stays: a forged row younger than
 /// an hour (the leader refuses a queued one by then), and one with a signature's length of garbage, which
-/// ends at the age the leader would refuse it (a node token that keeps writing such rows is ended by
-/// rotating its token: X-AR2-A3 holds the verbs).
+/// these statements cannot tell from a real one (the tick's own check of the signature drops it once it is an
+/// hour old and no master this server holds made it: `drop_unverified_restores`, X-DELTA-OFFSITE5-3, a step of the
+/// tick and not a statement of `retention`, which this test runs).
 #[test]
 fn x_delta_offsite4_5_the_tick_keeps_what_the_leader_still_works_and_what_the_cap_counts() {
     let (svc, db) = paid_drive();
@@ -784,4 +819,635 @@ fn x_ar1_14_a_locked_drives_proof_and_its_line_are_one_write() {
     assert_eq!(r.status, 200, "{}", body_of(&r));
     assert!(proof_at(&db).is_some());
     assert_eq!(logged(&db, "archive_proof"), 1);
+}
+
+// ---- X-DELTA-OFFSITE5: the adversarial shape matrix through the token server ------------------------------
+
+use azlin_proto::restore_matrix as matrix;
+
+/// The most bytes any one answer of the control database may hold for these reads of the matrix's junk, which is of the
+/// usual size or a little more (a page of 100 rows of the seven bounded columns is about 60 KB; a rotation's page of
+/// 200 about 115 KB; the worst text the shape allows is measured in azinit's `x_delta_offsite5_2_the_largest_page_*`).
+const ANSWER_MAX: usize = 400_000;
+
+/// Plants the junk rows of `shape` into `d-x`'s queue as a node token writes them (`small` of a shape of small
+/// values, `fat` of a fat one, in the roles the shape allows), through SQLite's own storage rules: how many rows the
+/// table took. A shape its `not null` refuses plants none (asserted).
+fn plant(
+    db: &Sqlite,
+    shape: &matrix::Shape,
+    tag: usize,
+    w: &matrix::World,
+    small: usize,
+    fat: usize,
+) -> usize {
+    let roles: &[matrix::Role] = if shape.most == usize::MAX {
+        &[matrix::Role::Sweep, matrix::Role::Queue]
+    } else {
+        &[matrix::Role::Sweep]
+    };
+    let mut planted = 0;
+    for role in roles {
+        for i in 0..shape.count(small, fat) {
+            match db.exec_values(&shape.insert_sql(), &shape.row(tag, *role, i, w)) {
+                Ok(()) => planted += 1,
+                Err(e) => {
+                    assert!(
+                        shape.refused,
+                        "{}: the table refused a row it should keep: {e}",
+                        shape.name
+                    );
+                    return planted;
+                }
+            }
+        }
+    }
+    assert!(
+        !shape.refused,
+        "{}: the table's `not null` must refuse this shape",
+        shape.name
+    );
+    planted
+}
+
+/// The world the junk of these tests is made in: `d-x`, the clock [`T`], and a request of ten minutes ago.
+fn world() -> matrix::World {
+    matrix::World {
+        bucket: "d-x".into(),
+        now: azlin_proto::units::UnixSecs::new(T),
+        request_at: azlin_proto::units::UnixSecs::new(T - 600),
+    }
+}
+
+/// `POST /v1/drives/d_x/restore` as the drive's owner asks it.
+fn ask_restore(svc: &Service<Sqlite>) -> Response {
+    let body = json!({"prefix": "docs/", "as_of": T - 3600}).to_string();
+    ask(svc, call("POST", "/v1/drives/d_x/restore", &body), T)
+}
+
+/// X-DELTA-OFFSITE5-1 (c), -2 (d): the cap of three restores at once is shut by no junk row of any storage shape - a BLOB
+/// or a NULL id, a megabyte of prefix, a signature of 88 bytes and a megabyte behind a NUL - and no read of it is large
+/// or fails. Three rows of each shape in each role (the queue's and the sweep's) beside the request: it is queued (202). The
+/// read took the id of a row with `Row::str`, which reads a BLOB or a NULL as `""`, and the guard's "ids read as unsigned"
+/// list held `""` for it, so the guard counted the row: three such rows shut a drive's restores for good. And a page of
+/// fat rows is an answer the control database refuses. The control, at the same size: three SIGNED rows beside the junk
+/// still shut the cap.
+#[test]
+fn x_delta_offsite5_1_the_cap_is_shut_by_no_junk_row_of_any_shape_and_no_read_is_large() {
+    let w = world();
+    for (tag, shape) in matrix::shapes().iter().enumerate() {
+        let (svc, db) = paid_drive();
+        let planted = plant(&db, shape, tag, &w, 3, 3);
+        db.reset_largest();
+        let r = ask_restore(&svc);
+        assert_eq!(
+            r.status,
+            202,
+            "{}: {planted} junk rows of this shape shut a drive's restores: {}",
+            shape.name,
+            body_of(&r)
+        );
+        assert!(
+            db.largest_answer() <= ANSWER_MAX,
+            "{}: an answer of {} bytes",
+            shape.name,
+            db.largest_answer()
+        );
+        // the control: three signed rows still count, whatever lies beside them
+        let (svc, db) = paid_drive();
+        plant(&db, shape, tag, &w, 3, 3);
+        for id in ["r_1", "r_2", "r_3"] {
+            db.exec(&queued_restore(id));
+        }
+        let r = ask_restore(&svc);
+        assert_eq!(
+            r.status,
+            429,
+            "{}: three signed rows are three restores: {}",
+            shape.name,
+            body_of(&r)
+        );
+    }
+}
+
+/// X-DELTA-OFFSITE5-1 (c), the review's scenario: three waiting rows with a BLOB id and a signature's length of
+/// text. The guard's list of ids read as unsigned held `""` for each, the guard counted all three (4 against 3 with the new
+/// request) and every restore of the drive answered 429. Through the route.
+#[test]
+fn x_delta_offsite5_1_three_blob_id_waiting_rows_do_not_shut_the_cap() {
+    let all = matrix::shapes();
+    let at = all
+        .iter()
+        .position(|s| s.name == "a BLOB id")
+        .expect("the shape");
+    let shape = *all.get(at).expect("the shape");
+    let (svc, db) = paid_drive();
+    // three rows that wait: the queue's role of the shape (the word queued), a signature's length of text
+    for i in 0..3 {
+        db.exec_values(
+            &shape.insert_sql(),
+            &shape.row(at, matrix::Role::Queue, i, &world()),
+        )
+        .expect("the row");
+    }
+    assert_eq!(db.count("from restore_requests where status = 'queued'"), 3);
+    let r = ask_restore(&svc);
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+}
+
+/// X-DELTA-OFFSITE5-1: the poll reads no column of a row as a default. A whole-drive request signs the empty prefix, which
+/// the lenient read gave a BLOB (and a NULL): a node token that edited the prefix to a BLOB and wrote `done` made the
+/// poll verify the row and answer `done`, while the leader (which keeps the row out) never ran it. For every shape of every
+/// column the poll can reach (the id and the bucket are what it asks by): the answer is 200; an edit of a signed column or of
+/// the signature - the empty prefix written as itself excepted - answers `refused` and the sentence that says the row could not
+/// be verified; an edit of the report (the word, the time, the count, the error) answers what the row says, a word that is no
+/// clean word (a megabyte, a BLOB, a NUL in it) as no word. No answer is large, whatever a node put in a column.
+#[test]
+fn x_delta_offsite5_1_the_poll_reads_no_column_of_a_row_as_a_default() {
+    let w = world();
+    for (tag, shape) in matrix::shapes().iter().enumerate() {
+        if shape.refused || matches!(shape.column, "id" | "bucket") {
+            continue;
+        }
+        let (svc, db) = paid_drive();
+        // a whole-drive request, as the token server signs it: the empty prefix is the value a lenient read gives a BLOB
+        db.stmt(&rowsig::restore_insert(
+            &master(),
+            "r_1",
+            "d-x",
+            "",
+            T - 3600,
+            T - 60,
+        ));
+        let at = matrix::COLUMNS
+            .iter()
+            .position(|c| *c == shape.column)
+            .expect("a column");
+        let odd = shape.row(tag, matrix::Role::Sweep, 0, &w)[at].clone();
+        // a node token's edit: the shape's value into the shape's column, and the word `done` beside it
+        db.exec("update restore_requests set status = 'done' where id = 'r_1'");
+        db.exec_values(
+            &format!(
+                "update restore_requests set {} = {} where id = 'r_1'",
+                shape.column,
+                shape.bind(1)
+            ),
+            &[odd.clone()],
+        )
+        .expect("the edit");
+        db.reset_largest();
+        let r = poll(&svc, "r_1");
+        let body = body_of(&r);
+        assert_eq!(r.status, 200, "{}: {body}", shape.name);
+        let signed_edit = matches!(shape.column, "prefix" | "as_of" | "requested_at" | "sig")
+            && odd != azlin_proto::hrana::Value::Text(String::new());
+        if signed_edit {
+            assert_eq!(
+                body["status"], "refused",
+                "{}: an edited signed column never reads done: {body}",
+                shape.name
+            );
+            assert_eq!(
+                body["error"],
+                azlin_proto::restore_status::ALTERED,
+                "{}",
+                shape.name
+            );
+        } else {
+            let word = body["status"].as_str().unwrap_or_default();
+            assert!(
+                word.chars().count() <= azlin_proto::restore_status::STATUS_MAX,
+                "{}: a whole word of at most STATUS_MAX bytes, or no word: {word:?}",
+                shape.name
+            );
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_none_or(|e| e.chars().count() <= azlin_proto::restore_status::ERROR_MAX),
+                "{}",
+                shape.name
+            );
+            if shape.column == "status" {
+                // a word of the table reads as itself; a megabyte, a BLOB and a text with a NUL in it (SQL's `substr` would
+                // have cut `queued`, a NUL and more to the word `queued`) read as no word, never as a prefix of one
+                let expected = match &odd {
+                    azlin_proto::hrana::Value::Text(t)
+                        if t.len() <= azlin_proto::restore_status::STATUS_MAX
+                            && !t.contains('\0') =>
+                    {
+                        t.clone()
+                    }
+                    _ => azlin_proto::restore_status::NOT_A_WORD.to_string(),
+                };
+                assert_eq!(word, expected, "{}: the word the poll answers", shape.name);
+            }
+        }
+        assert!(
+            db.largest_answer() <= ANSWER_MAX,
+            "{}: an answer of {} bytes",
+            shape.name,
+            db.largest_answer()
+        );
+    }
+}
+
+/// X-DELTA-OFFSITE5-3, -6 through the tick: what the token server's tick drops of a table a node token wrote into, run as the
+/// scheduler runs it (`Service::tick`), for every shape. Four signed requests that wait, one in each word a leader may still
+/// have to run (`queued`, `running`, a word of a node's own) and one that ended, beside the matrix. At the clock of the
+/// junk, the rows whose signed columns have no shape (a BLOB or NULL id, a megabyte, a text stamp) or a stamp past the clock
+/// by more than five minutes go at once and the rest of the young junk stays; two hours on, every row that waits and no
+/// token master this server holds signed goes - a signature's length of garbage which no statement can tell from a real one
+/// is checked by the server that made the real ones - and what stays is the four requests and the junk that says it ended
+/// (the 30 days of an ended request). The four requests are never dropped, and the drops are told, by their number.
+#[test]
+fn x_delta_offsite5_3_the_tick_drops_every_junk_shape_it_can_tell_and_no_request_that_verifies() {
+    let w = world();
+    let (svc, db) = paid_drive();
+    let legit = [
+        ("r_queued", "queued"),
+        ("r_running", "running"),
+        ("r_odd", "cancelled"),
+        ("r_done", "done"),
+    ];
+    for (id, word) in legit {
+        db.exec(&signed_row(id, word, T - 600));
+    }
+    for (tag, shape) in matrix::shapes().iter().enumerate() {
+        plant(&db, shape, tag, &w, 6, 1);
+    }
+    let all = db.count("from restore_requests");
+    assert!(all > 500, "{all} rows");
+    let signed_shape = azlin_proto::restore_status::signed_shape_sql("");
+    db.reset_largest();
+    // phase 1, the clock of the junk: the rows no signature can cover go, the young rest stays
+    for i in 0..3 {
+        ready(svc.tick(T + 60 * i, &crate::SchedulerToken::scheduler()));
+    }
+    assert_eq!(
+        db.count(&format!("from restore_requests where not {signed_shape}")),
+        0,
+        "no row whose signed columns have no shape is left"
+    );
+    assert_eq!(
+        db.count(&format!(
+            "from restore_requests where requested_at > {}",
+            T + 300 + 120
+        )),
+        0,
+        "no row from the future is left"
+    );
+    for (id, _) in legit {
+        assert_eq!(
+            db.count(&format!("from restore_requests where id = '{id}'")),
+            1,
+            "{id}"
+        );
+    }
+    assert!(
+        db.count("from restore_requests") > legit.len() as i64 + 50,
+        "the young junk of a shape a statement cannot tell stays an hour"
+    );
+    // phase 2, two hours on
+    for i in 0..3 {
+        ready(svc.tick(T + 7_200 + 60 * i, &crate::SchedulerToken::scheduler()));
+    }
+    for (id, _) in legit {
+        assert_eq!(
+            db.count(&format!("from restore_requests where id = '{id}'")),
+            1,
+            "{id} verifies and waits for its leader: never dropped"
+        );
+    }
+    assert_eq!(
+        db.count(
+            "from restore_requests where id not in ('r_queued', 'r_running', 'r_odd', 'r_done') and status not in ('done', 'failed', 'refused')"
+        ),
+        0,
+        "every junk row that waits and does not verify is gone: only what says it ended stays (and is dropped at 30 days)"
+    );
+    assert!(
+        db.largest_answer() <= ANSWER_MAX,
+        "an answer of {} bytes",
+        db.largest_answer()
+    );
+    // told, by a count
+    assert!(
+        db.count("from node_events where node_id = 0 and message like 'restore_requests: %row(s) a node token wrote%'") >= 1,
+        "the junk is told, by its number"
+    );
+    assert!(
+        db.count("from node_events where node_id = 0 and message like 'restore_requests: %request row(s) that wait carried%'") >= 1,
+        "so is the junk the server checked the signature of"
+    );
+}
+
+/// X-DELTA-OFFSITE5-6: a flood is dropped in batches. 100,000 rows with a BLOB id (no row a leader can address): the tick's
+/// statements delete at most [`azlin_proto::restore_status::DROP_BATCH_ROWS`] rows each, five batches of a kind a tick, so
+/// one tick leaves 95,000 and says that rows over their retention remain; twenty ticks clear the table and the last says
+/// nothing of a backlog. The old drop was ONE delete of the whole table under the control database's write lock while the
+/// payments' webhooks write.
+#[test]
+fn x_delta_offsite5_6_a_flood_of_a_hundred_thousand_rows_is_dropped_in_batches_and_the_rest_is_said(
+) {
+    let (svc, db) = paid_drive();
+    db.exec(&format!(
+        "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000) \
+         insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) \
+         select cast('b' || i as blob), 'd-x', '', 1, {}, 'queued' from n",
+        T - 60
+    ));
+    assert_eq!(db.count("from restore_requests"), 100_000);
+    let batch = azlin_proto::restore_status::DROP_BATCH_ROWS as u64;
+    let rounds = azlin_proto::restore_status::DROP_BATCHES as i64;
+    let mut left = 100_000i64;
+    let mut backlog_said = 0;
+    for tick in 1..=21 {
+        let stmts = crate::retention_at(
+            azlin_proto::units::UnixSecs::new(T),
+            azlin_proto::units::UnixSecs::new(T),
+        );
+        let results = ready(svc.db.execute_many(&stmts)).expect("the drops run");
+        let drops: Vec<u64> = stmts
+            .iter()
+            .zip(&results)
+            .filter(|(s, _)| s.sql.starts_with("delete from restore_requests "))
+            .map(|(_, r)| r.affected_rows)
+            .collect();
+        assert!(
+            drops.iter().all(|n| *n <= batch),
+            "tick {tick}: a delete took more than a batch: {drops:?}"
+        );
+        left = (left - rounds * batch as i64).max(0);
+        assert_eq!(db.count("from restore_requests"), left, "tick {tick}");
+        let said = crate::restore_report(&stmts, &results);
+        let backlog = said
+            .iter()
+            .any(|m| m.contains("may remain after this tick"));
+        if left > 0 {
+            assert!(backlog, "tick {tick}: the rest is said: {said:?}");
+            backlog_said += 1;
+        } else if tick == 21 {
+            assert!(
+                !backlog,
+                "a tick that finds nothing says nothing of a backlog: {said:?}"
+            );
+        }
+    }
+    assert_eq!(left, 0, "twenty ticks of five batches clear 100,000 rows");
+    assert_eq!(backlog_said, 19, "every tick that left rows said so");
+}
+
+/// X-DELTA-OFFSITE5-6: the bound of the stamps no request has yet is the clock AT THE DELETE, not the tick's start. A
+/// tick whose earlier steps took ten minutes bound `requested_at <= now + 300` with `now` the start: a request a customer
+/// queued 500 seconds after it was a row from the future, dropped, and the poll answered 404 for a restore the devices had
+/// already been told was queued. The host's clock at the delete is a Worker's `Date.now()`: here ten minutes after the
+/// tick's start. The request queued at start + 500 stays; a row stamped past the clock at the delete by more than five
+/// minutes still goes.
+#[test]
+fn x_delta_offsite5_6_a_request_queued_after_the_ticks_start_survives_the_tick() {
+    let (svc, db) = paid_drive();
+    db.exec(&signed_row("r_late", "queued", T + 500));
+    db.exec(&signed_row("r_future", "queued", T + 600 + 400));
+    let svc = svc.with_clock(Box::new(|| T + 600));
+    ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
+    assert_eq!(
+        db.count("from restore_requests where id = 'r_late'"),
+        1,
+        "a request queued after the tick began is no row from the future"
+    );
+    assert_eq!(
+        db.count("from restore_requests where id = 'r_future'"),
+        0,
+        "a stamp past the clock at the delete by more than five minutes still goes"
+    );
+}
+
+/// X-DELTA-OFFSITE5-5 (K27/K19): the key rotation reads the table in pages of bounded columns and aborts for no row. `resign_all`
+/// read `select *` of the whole table: ten rows of a megabyte, or one value the client refuses, made the control database's
+/// answer an error and stopped the rotation before it signed a single row. With 250 junk rows of each shape (twelve of a fat
+/// one) beside a queued request and a finished one that a generation signed which this server no longer holds: the rotation
+/// runs, signs the two requests again (the poll answers them) and counts what it left as `left`; no answer is large. On
+/// the old code the first fat shape fails it: "an id of 1 MiB".
+#[test]
+fn x_delta_offsite5_5_a_rotation_signs_what_reads_and_aborts_for_no_row() {
+    use azlin_proto::master::MasterKey;
+    let w = world();
+    let (current, before) = (master(), MasterKey::new(1, [9; 32]));
+    for (tag, shape) in matrix::shapes().iter().enumerate() {
+        let (svc, db) = paid_drive();
+        for id in ["r_queued", "r_done"] {
+            db.stmt(&rowsig::restore_insert(
+                &before,
+                id,
+                "d-x",
+                "docs/",
+                T - 3600,
+                T - 60,
+            ));
+        }
+        db.exec("update restore_requests set status = 'done' where id = 'r_done'");
+        plant(&db, shape, tag, &w, matrix::ROWS, matrix::FAT_ROWS);
+        assert_eq!(
+            body_of(&poll(&svc, "r_done"))["status"],
+            "refused",
+            "{}: the setup: the server holds no generation that signed the requests",
+            shape.name
+        );
+        db.reset_largest();
+        let held = [current.clone(), before.clone()];
+        let resigned = ready(rowsig::resign_all(&svc.db, &held, &current, T, false))
+            .unwrap_or_else(|e| panic!("{}: the rotation aborted: {e}", shape.name));
+        assert_eq!(
+            resigned.restores, 2,
+            "{}: the two requests are signed again, and no junk row: {resigned:?}",
+            shape.name
+        );
+        for (id, word) in [("r_queued", "queued"), ("r_done", "done")] {
+            assert_eq!(
+                body_of(&poll(&svc, id))["status"],
+                word,
+                "{}: {id} verifies under the current generation",
+                shape.name
+            );
+        }
+        assert!(
+            db.largest_answer() <= ANSWER_MAX,
+            "{}: an answer of {} bytes",
+            shape.name,
+            db.largest_answer()
+        );
+    }
+}
+
+/// The rotation resumes: it stops after the first page (a control database that fails the second read) and runs again over
+/// the same rows, which it signs without double counting (X-DELTA-OFFSITE5-5). Rows made of 450 requests across three pages.
+#[test]
+fn x_delta_offsite5_5_a_rotation_over_three_pages_signs_every_request_and_runs_again() {
+    use azlin_proto::master::MasterKey;
+    let (current, before) = (master(), MasterKey::new(1, [9; 32]));
+    let (svc, db) = paid_drive();
+    for i in 0..450 {
+        db.stmt(&rowsig::restore_insert(
+            &before,
+            &format!("r_{i:04}"),
+            "d-x",
+            "docs/",
+            T - 3600,
+            T - 60,
+        ));
+    }
+    let held = [current.clone(), before.clone()];
+    // a read of the second page fails: the rotation is an error, nothing is signed (the statements run at the end)
+    db.fail_nth("from restore_requests r where r.rowid >", 2);
+    assert!(ready(rowsig::resign_all(&svc.db, &held, &current, T, false)).is_err());
+    assert_eq!(
+        body_of(&poll(&svc, "r_0000"))["status"],
+        "refused",
+        "nothing was signed by the run that failed"
+    );
+    // run again: every request, once
+    let resigned =
+        ready(rowsig::resign_all(&svc.db, &held, &current, T, false)).expect("the rotation runs");
+    assert_eq!(resigned.restores, 450, "{resigned:?}");
+    for i in [0, 199, 200, 399, 400, 449] {
+        assert_eq!(
+            body_of(&poll(&svc, &format!("r_{i:04}")))["status"],
+            "queued",
+            "r_{i:04}"
+        );
+    }
+}
+
+/// X-DELTA-OFFSITE6-6, the rows a node token numbers itself: it can insert a row with a `rowid` of its own, a negative one, the
+/// smallest integer, the largest. The rotation and the tick's check of signatures read the table by `rowid` and began at 0: a
+/// signed request moved below it was never signed again (it read `refused` once its generation retired) and junk below it was
+/// never checked, so it stayed for six days. Both read from the smallest integer now, a page after the last row of the one before.
+/// Three requests of a generation this server no longer holds, at such rowids, are signed again by the rotation (the poll
+/// answers them); three rows that wait with a garbage word and a signature's length of garbage, an hour and more old, at such
+/// rowids, are dropped by the tick, and the request that verifies, at a negative rowid too, stays.
+#[test]
+fn x_delta_offsite6_6_the_rotation_and_the_tick_reach_rows_numbered_by_the_node_token() {
+    use azlin_proto::master::MasterKey;
+    let (current, before) = (master(), MasterKey::new(1, [9; 32]));
+    let (svc, db) = paid_drive();
+    for (id, rowid) in [("r_neg", -7i64), ("r_min", i64::MIN), ("r_max", i64::MAX)] {
+        db.stmt(&rowsig::restore_insert(
+            &before,
+            id,
+            "d-x",
+            "docs/",
+            T - 3600,
+            T - 60,
+        ));
+        db.exec(&format!(
+            "update restore_requests set rowid = {rowid} where id = '{id}'"
+        ));
+    }
+    let old = (T - 2 * 3_600).to_string();
+    for (id, rowid) in [
+        ("j_neg", -9i64),
+        ("j_min", i64::MIN + 1),
+        ("j_max", i64::MAX - 1),
+    ] {
+        db.exec(&forged_running_shaped(id, &old));
+        db.exec(&format!(
+            "update restore_requests set rowid = {rowid} where id = '{id}'"
+        ));
+    }
+    // the rotation: a generation of the server's own signs what a generation it no longer holds signed
+    let held = [current.clone(), before.clone()];
+    let resigned =
+        ready(rowsig::resign_all(&svc.db, &held, &current, T, false)).expect("the rotation runs");
+    assert_eq!(
+        resigned.restores, 3,
+        "the three requests are signed again, wherever their rowid is: {resigned:?}"
+    );
+    for id in ["r_neg", "r_min", "r_max"] {
+        assert_eq!(
+            body_of(&poll(&svc, id))["status"],
+            "queued",
+            "{id} verifies under the current generation"
+        );
+    }
+    // the tick, two hours on: the junk that waits and verifies under no master goes, the requests stay
+    for i in 0..3 {
+        ready(svc.tick(T + 7_200 + 60 * i, &crate::SchedulerToken::scheduler()));
+    }
+    for id in ["j_neg", "j_min", "j_max"] {
+        assert_eq!(
+            db.count(&format!("from restore_requests where id = '{id}'")),
+            0,
+            "{id}: a row numbered by the node token is checked and dropped like any other"
+        );
+    }
+    for id in ["r_neg", "r_min", "r_max"] {
+        assert_eq!(
+            db.count(&format!("from restore_requests where id = '{id}'")),
+            1,
+            "{id}: a request that verifies is never dropped"
+        );
+    }
+}
+
+/// X-DELTA-OFFSITE5-3, the race the brief names: the token server's tick and the leader write the same row. A row that waits
+/// with a word of a node's own and a signature's length of garbage: (1) the leader refuses it first - `REFUSE_ODD_SQL`, written
+/// only while the row says that word - and the tick, which drops what waits and does not verify, leaves the row that ended
+/// alone; (2) the tick drops it first, and the leader's write, which arrives after, changes no row and writes nothing back. Neither
+/// undoes the other, and a request that verifies is never in either.
+#[test]
+fn x_delta_offsite5_3_a_leaders_refusal_and_the_ticks_drop_of_one_row_do_not_undo_each_other() {
+    let (svc, db) = paid_drive();
+    let old = (T - 2 * 3_600).to_string();
+    for id in ["f_first", "f_second"] {
+        db.exec(&forged_running_shaped(id, &old));
+        db.exec(&format!(
+            "update restore_requests set status = 'cancelled' where id = '{id}'"
+        ));
+    }
+    db.exec(&signed_row("r_real", "cancelled", T - 2 * 3_600));
+    let refuse = |id: &str| {
+        ready(svc.db.execute(
+            azlin_proto::restore_status::REFUSE_ODD_SQL,
+            azlin_proto::args!["refused: x", id, "cancelled"],
+        ))
+        .expect("the leader's write")
+    };
+    // (1) the leader first
+    assert_eq!(
+        refuse("f_first"),
+        1,
+        "the row still says the word it was read with"
+    );
+    assert_eq!(
+        refuse("f_first"),
+        0,
+        "and it is written once: the row says refused now"
+    );
+    ready(svc.tick(T + 3_600, &crate::SchedulerToken::scheduler()));
+    assert_eq!(
+        db.column("select status from restore_requests where id = 'f_first'"),
+        [Some("refused".to_string())],
+        "the tick leaves a row that ended to its 30 days"
+    );
+    // (2) the tick first
+    assert_eq!(
+        db.count("from restore_requests where id = 'f_second'"),
+        0,
+        "the tick dropped the row that waits and does not verify"
+    );
+    assert_eq!(
+        refuse("f_second"),
+        0,
+        "a write that arrives after the drop changes no row"
+    );
+    assert_eq!(
+        db.count("from restore_requests where id = 'f_second'"),
+        0,
+        "and brings nothing back"
+    );
+    assert_eq!(
+        db.count("from restore_requests where id = 'r_real'"),
+        1,
+        "a request that verifies is in neither"
+    );
 }

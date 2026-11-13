@@ -384,6 +384,11 @@ enum Extra {
     DropTable(&'static str),
     /// A `done` row a node token wrote: no signature, a count of objects of its own (X-DELTA-OFFSITE4-6).
     ForgedRestore,
+    /// Junk rows of shape number `n` of the matrix (X-DELTA-OFFSITE5), each saying `done`.
+    Junk(usize),
+    /// A `done` row whose report is a REAL infinity (`9e999`, stored through SQL text: JSON has no infinity), a value the
+    /// control database's client refuses to read (X-DELTA-OFFSITE5-2).
+    InfiniteRestore,
 }
 
 /// The report over the green database without `leave_out`, with `extra` added. The database is the
@@ -417,6 +422,34 @@ fn run_report(leave_out: &'static [&'static str], extra: Vec<Extra>) -> TrialDoc
                 Extra::ForgedRestore => {
                     let sql = "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_forged', 'b1', '', 0, 0, 'done', 1, 99)";
                     ctl.client.execute(sql, vec![]).await.unwrap();
+                }
+                Extra::InfiniteRestore => {
+                    let sql = format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_inf', 'b1', '', 0, {t}, 'done', 9e999, 9e999)");
+                    ctl.client.execute(&sql, vec![]).await.unwrap();
+                }
+                Extra::Junk(n) => {
+                    use azlin_proto::restore_matrix as matrix;
+                    let shapes = matrix::shapes();
+                    let shape = shapes.get(n).expect("a shape");
+                    let w = matrix::World {
+                        bucket: "b1".into(),
+                        now: azlin_proto::units::UnixSecs::new(t),
+                        request_at: azlin_proto::units::UnixSecs::new(t - 7_200),
+                    };
+                    for i in 0..shape.count(10, 3) {
+                        let mut v = shape.row(n, matrix::Role::Sweep, i, &w).to_vec();
+                        if shape.column != "status" {
+                            if let Some(word) = v.get_mut(5) {
+                                *word = azlin_proto::hrana::Value::Text("done".into());
+                            }
+                        }
+                        ctl.client
+                            .execute(&shape.insert_sql(), v)
+                            .await
+                            .unwrap_or_else(|e| {
+                                panic!("{}: the stand-in refused: {e}", shape.name)
+                            });
+                    }
                 }
             }
         }
@@ -685,4 +718,50 @@ fn x_delta_money_apps_9_without_a_local_stack_the_trial_s_item_1_is_unread_and_s
             .expect_err("there is no stack to record in");
         assert!(format!("{err:#}").contains("azctl dev up"), "{err:#}");
     });
+}
+
+/// X-DELTA-OFFSITE5-2: item 5 reads the newest 200 `done` rows with the seven bounded columns and counts the ones the token
+/// server signed. `select *` made ten rows of a megabyte, or a value the client refuses, an error: the item went unread and
+/// the trial could not be called ready for want of a read the junk made fail. With rows of every shape the stand-in takes,
+/// each saying `done`: the item is held, counts the one signed request and says the rest do not verify.
+#[test]
+fn x_delta_offsite5_2_trial_item_5_reads_through_junk_of_every_shape() {
+    use azlin_proto::restore_matrix as matrix;
+    for (n, shape) in matrix::shapes().iter().enumerate() {
+        if shape.refused || shape.name.contains("9e999") {
+            continue;
+        }
+        let doc = run_report(&[], vec![Extra::Junk(n)]);
+        let item = &doc.items[4];
+        assert!(
+            item.ok && item.state == State::Held,
+            "{}: item 5 is held through the junk: {item:?}",
+            shape.name
+        );
+        assert!(
+            item.evidence.starts_with("1 restores done"),
+            "{}: only the request the token server signed counts: {}",
+            shape.name,
+            item.evidence
+        );
+    }
+}
+
+/// X-DELTA-OFFSITE5-2, the value the client refuses: a `done` row whose report is `9e999`. `select *` carried it to the
+/// client, which refuses a value that does not read: the whole read failed and item 5 went unread. The seven columns the item uses
+/// are bounded in SQL and do not hold the report: the item is held and counts the one signed request. On the old code the item
+/// is not held (it is unread, with the client's words).
+#[test]
+fn x_delta_offsite5_2_a_value_the_client_refuses_does_not_make_item_5_unread() {
+    let doc = run_report(&[], vec![Extra::InfiniteRestore]);
+    let item = &doc.items[4];
+    assert!(
+        item.ok && item.state == State::Held,
+        "item 5 is held: {item:?}"
+    );
+    assert!(
+        item.evidence.starts_with("1 restores done"),
+        "{}",
+        item.evidence
+    );
 }

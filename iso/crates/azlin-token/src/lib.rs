@@ -346,11 +346,101 @@ pub mod kept {
 }
 
 /// The deletes of the token server's retention at `now` (RCONTROL17 RC12): every table that only
-/// grows and that no node compacts. Run by the tick.
+/// grows and that no node compacts. Run by the tick, which gives [`retention_at`] the clock it reads at the delete.
 pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
+    let now = azlin_proto::units::UnixSecs::new(now);
+    retention_at(now, now)
+}
+
+/// The drops of `restore_requests` at `now`, in batches ([`azlin_proto::restore_status::DROP_BATCH_ROWS`] rows a
+/// statement, [`azlin_proto::restore_status::DROP_BATCHES`] statements of each kind): a flood of N rows is no
+/// longer one delete of N rows under the control database's write lock while the payments' webhooks write
+/// (X-DELTA-OFFSITE5-6). What the batches leave is dropped by the next tick and said ([`restore_report`]). `at` is the
+/// clock AT THE DELETE, which bounds the stamps no request has yet: the tick's own start is older than the delete by
+/// everything the steps before it took, and a request a customer queued meanwhile is no row from the future.
+fn restore_drops(
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    at: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Vec<azlin_proto::hrana::Stmt> {
     use azlin_proto::hrana::Stmt;
+    use azlin_proto::restore_status as rs;
+    let (now, at) = (now.get(), at.get());
+    let kinds = [
+        (rs::drop_finished_sql(), now - kept::RESTORES_SECS.to_i64()),
+        // the requests that still wait, once the leader would refuse them anyway, and the rows a node token wrote whose
+        // stamp is none the token server writes: a `running` row has no other end, and 103 of them shut a drive's cap of
+        // restores for good (X-DELTA-OFFSITE4-5)
+        (
+            rs::drop_waiting_sql(),
+            now - kept::RESTORES_WAITING_SECS.to_i64(),
+        ),
+        (
+            rs::drop_unsigned_waiting_sql(),
+            now - kept::RESTORES_UNSIGNED_SECS.to_i64(),
+        ),
+        (rs::drop_unshaped_sql(), at),
+    ];
+    let mut out = Vec::with_capacity(kinds.len() * rs::DROP_BATCHES);
+    for (sql, arg) in kinds {
+        for _ in 0..rs::DROP_BATCHES {
+            out.push(Stmt::new(sql.clone(), args![arg]));
+        }
+    }
+    out
+}
+
+/// What the tick's batched drops of `restore_requests` say, from the answers of the statements [`retention_at`] made
+/// (`results` answers `stmts`, one each): a problem for the rows a node token wrote that were dropped (no signature of the
+/// shape the token server writes, or a shape no request has: counted, never silent), and one when the last batch of a
+/// kind took its full [`azlin_proto::restore_status::DROP_BATCH_ROWS`] and rows over their retention are left for the
+/// next tick (X-DELTA-OFFSITE5-6).
+pub fn restore_report(
+    stmts: &[azlin_proto::hrana::Stmt],
+    results: &[azlin_proto::hrana::Rows],
+) -> Vec<String> {
+    use azlin_proto::restore_status as rs;
+    let mut dropped: std::collections::BTreeMap<&str, (u64, u64)> = Default::default();
+    for (s, r) in stmts.iter().zip(results) {
+        if s.sql.starts_with("delete from restore_requests ") {
+            let e = dropped.entry(s.sql.as_str()).or_default();
+            e.0 += r.affected_rows;
+            e.1 = r.affected_rows;
+        }
+    }
+    let junk = [rs::drop_unsigned_waiting_sql(), rs::drop_unshaped_sql()];
+    let mut out = Vec::new();
+    let wrote: u64 = junk
+        .iter()
+        .filter_map(|j| dropped.get(j.as_str()))
+        .map(|(all, _)| *all)
+        .sum();
+    if wrote > 0 {
+        out.push(format!(
+            "restore_requests: {wrote} row(s) a node token wrote were dropped (no signature of the shape this server writes, or a shape no request has): a compromised node token writes rows into the table; rotate it"
+        ));
+    }
+    let full = rs::DROP_BATCH_ROWS as u64;
+    let behind = dropped.values().filter(|(_, last)| *last >= full).count();
+    if behind > 0 {
+        out.push(format!(
+            "restore_requests: {behind} kind(s) of row over their retention may remain after this tick's {} batches of {} rows (the last batch of each was full: a flood of rows): the next tick goes on",
+            rs::DROP_BATCHES,
+            rs::DROP_BATCH_ROWS
+        ));
+    }
+    out
+}
+
+/// [`retention`] with the clock `at` the restore drops read the stamps against: the tick passes the clock at the delete.
+pub fn retention_at(
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    at: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Vec<azlin_proto::hrana::Stmt> {
+    use azlin_proto::hrana::Stmt;
+    let (stamp, at_delete) = (now, at);
+    let now = now.get();
     let rollup_day = azlin_proto::time::ymd(now - kept::ERROR_ROLLUPS_DAYS.secs().to_i64());
-    vec![
+    let mut out = vec![
         Stmt::new(
             "delete from revocations where created_at < ?",
             args![now - kept::REVOCATIONS_SECS.to_i64()],
@@ -380,22 +470,10 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from access_keys where expires_at < ?",
             args![now - kept::EXPIRED_KEYS_SECS.to_i64()],
         ),
-        Stmt::new(
-            azlin_proto::restore_status::DROP_FINISHED_SQL,
-            args![now - kept::RESTORES_SECS.to_i64()],
-        ),
-        // the requests that still wait, once the leader would refuse them anyway, and the rows a node token
-        // wrote whose stamp is none the token server writes: a `running` row has no other end, and 103 of them
-        // shut a drive's cap of restores for good (X-DELTA-OFFSITE4-5)
-        Stmt::new(
-            azlin_proto::restore_status::drop_waiting_sql(),
-            args![now - kept::RESTORES_WAITING_SECS.to_i64()],
-        ),
-        Stmt::new(
-            azlin_proto::restore_status::drop_unsigned_waiting_sql(),
-            args![now - kept::RESTORES_UNSIGNED_SECS.to_i64()],
-        ),
-        Stmt::new(azlin_proto::restore_status::drop_unshaped_sql(), args![now]),
+    ];
+    // the restore requests, in batches
+    out.extend(restore_drops(stamp, at_delete));
+    out.extend([
         // checkouts that moved no money (RC9): their evidence, attempts and objects while the
         // checkout still names them, then the checkout
         Stmt::new(
@@ -441,7 +519,8 @@ pub fn retention(now: i64) -> Vec<azlin_proto::hrana::Stmt> {
             "delete from capacity_refusals where day < ?",
             args![(now - kept::CAPACITY_HISTORY_SECS.to_i64()).div_euclid(86_400)],
         ),
-    ]
+    ]);
+    out
 }
 
 /// A checkout that moved no money and is older than the argument: pending, expired or declined,
@@ -1740,13 +1819,26 @@ impl<H: HttpPost> Service<H> {
         }
         // what only grows (RCONTROL17 RC12); each on its own, a table an older database lacks
         // fails alone
-        let kept = retention(now);
+        // the restore drops read the stamps against the clock at the delete, not the tick's start (X-DELTA-OFFSITE5-6)
+        let at = self.clock_after(azlin_proto::units::UnixSecs::new(now));
+        let kept = retention_at(azlin_proto::units::UnixSecs::new(now), at);
         match self.db.execute_many(&kept).await {
-            Ok(_) => {}
+            Ok(results) => {
+                for what in restore_report(&kept, &results) {
+                    fail(what);
+                }
+            }
             // what only grows, swept: a table the database lacks has nothing to sweep, and the
             // statements around it ran (the schema gap itself is the tick's to say)
             Err(e) if e.is_schema_gap() => {}
             Err(e) => fail(format!("retention: {e}")),
+        }
+        // the requests that wait and do not verify under any master this server holds: a node token's rows with a
+        // signature's length of garbage, which no statement can tell from a real one (X-DELTA-OFFSITE5-3)
+        for what in
+            drives::drop_unverified_restores(self, azlin_proto::units::UnixSecs::new(now)).await
+        {
+            fail(what);
         }
         // the price view, the capacity gate, the growth and fill alerts (capacity_status)
         problems.extend(tiers::report(self, now).await);
