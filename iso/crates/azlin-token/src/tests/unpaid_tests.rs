@@ -13,8 +13,9 @@ use crate::drives::pending_tests::{
 use crate::tests::{ready, scripted_sent, Row};
 
 const DAY: i64 = 86_400;
-/// The tick's query for the unpaid drives past their grace.
-const DUE: &str = "and d.lockdown_pending_until is null";
+/// The tick's query for the unpaid drives past their grace, by the words only its select has (the lock's and the ban's selects
+/// name other statuses): no unsigned column of the drive is in the select any more (X-DELTA-SCHEMA-MONEY2-2).
+const DUE: &str = "(d.status = 'read_only' and b.read_only = 0)";
 
 /// Unpaid since 15 days: one day past its 14-day grace.
 const PERIOD: i64 = T - 15 * DAY;

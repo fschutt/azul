@@ -790,3 +790,204 @@ fn wo_1_the_lock_is_a_signed_step_and_a_forged_row_is_not_locked() {
     );
     assert_eq!(bucket_state(&db).0, "1", "held unpaid meanwhile");
 }
+
+// ---- X-DELTA-SCHEMA-MONEY2-2: two unsigned columns decide nothing a tick or a reader looks at -----------------
+
+/// The two columns the MAC does not cover that a writer could plant on a signed, lapsed drive: `deleted_at` (a time) and
+/// `lockdown_pending_until` (far ahead), as the SQL of the plant.
+fn plants() -> [(&'static str, String); 2] {
+    [
+        (
+            "deleted_at",
+            "update drives set deleted_at = 1 where id = 'd_x'".to_string(),
+        ),
+        (
+            "lockdown_pending_until",
+            format!("update drives set lockdown_pending_until = {FAR} where id = 'd_x'"),
+        ),
+    ]
+}
+
+/// X-DELTA-SCHEMA-MONEY2-2, the unpaid hold: the MAC covers a drive's id, bucket, tier, quota, status, period and version, not
+/// `deleted_at` and not `lockdown_pending_until`, and the select of the hold excluded a drive by both: `update drives set
+/// deleted_at = 1` hid a signed lapsed drive from the hold (the sweep of the MACs skipped deleted rows as well), and a far
+/// `lockdown_pending_until` took it out of the select - the bucket never got the signed unpaid hold, free storage by one UPDATE.
+/// Each column planted on a signed lapsed drive: the tick steps the drive (a signed write at the next version) and holds its
+/// bucket, as it does for a drive nobody touched. A drive whose recovery lockdown is pending takes the unpaid hold beside the
+/// lockdown's own.
+#[test]
+fn x_delta_schema_money2_2_a_column_a_writer_plants_on_a_signed_lapsed_drive_does_not_hide_it_from_the_unpaid_hold(
+) {
+    for (what, plant) in plants() {
+        let (svc, db) = signed("active", T - 20 * DAY);
+        db.exec(&plant);
+        assert_eq!(
+            bucket_state(&db).0,
+            "0",
+            "{what}: setup: the bucket takes writes"
+        );
+        ready(crate::drives::read_only_lapsed(&svc, T)).expect("the tick");
+        let row = row_of(&db);
+        assert_eq!(
+            (row.fields.status.as_str(), row.version, trust(&db)),
+            ("read_only", 2, DriveTrust::Signed),
+            "{what}: the step is a signed write at the next version"
+        );
+        assert_eq!(
+            bucket_state(&db),
+            ("1".to_string(), Some("unpaid".to_string())),
+            "{what}: the bucket is held unpaid"
+        );
+    }
+}
+
+/// X-DELTA-SCHEMA-MONEY2-2, the lock: the select of the lock at the end of the read-only time excluded a drive by `deleted_at`,
+/// so a planted column kept a drive past day 104 writable on its credentials for good. Each column planted on a signed drive
+/// past its read-only time: the tick locks it (its status `archived`).
+#[test]
+fn x_delta_schema_money2_2_a_column_a_writer_plants_on_a_signed_drive_past_its_read_only_time_does_not_hide_it_from_the_lock(
+) {
+    for (what, plant) in plants() {
+        let (svc, db) = signed("read_only", T - 105 * DAY);
+        db.exec(&plant);
+        ready(crate::archive::lock_lapsed(&svc, T)).expect("the tick");
+        assert_eq!(
+            row_of(&db).fields.status,
+            "archived",
+            "{what}: the drive is locked"
+        );
+    }
+}
+
+/// X-DELTA-SCHEMA-MONEY2-2, the reader: `find_drive` (and the share peer's loader, its twin) answered 404 for a drive whose
+/// unsigned `deleted_at` was set, so no device refreshed and the owner's drive was gone to the token server while its row
+/// verified. A planted column is no deletion: the signed drive answers. What the pool's retirement leaves - status `retired`,
+/// MAC'd, and `deleted_at` - is gone to both, as it always was.
+#[test]
+fn x_delta_schema_money2_2_a_drive_a_writer_marked_deleted_still_answers_and_a_retired_one_is_gone()
+{
+    let (svc, db) = signed("active", T + 30 * DAY);
+    db.exec("update drives set deleted_at = 1 where id = 'd_x'");
+    assert!(
+        ready(super::find_drive(&svc, "d_x"))
+            .expect("the read")
+            .is_some(),
+        "a column nobody signed deletes nothing"
+    );
+    let r = info(&svc);
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    // the retirement: gone, whichever column says so
+    let (svc, db) = signed("retired", T - 20 * DAY);
+    db.exec("update drives set deleted_at = 5 where id = 'd_x'");
+    assert!(
+        ready(super::find_drive(&svc, "d_x"))
+            .expect("the read")
+            .is_none(),
+        "a retired drive is gone"
+    );
+}
+
+/// X-DELTA-SCHEMA-MONEY2-2, the sweep: the tick's read of the whole table against the MACs skipped deleted rows (and
+/// `remac_token_rows` with it), so a row a writer marked deleted was the one place a forgery could sit unseen. It reads every
+/// row now: a retired row that verifies - what the pool leaves - is no failure and is held by no tick; one a writer changed is
+/// found, and its bucket takes the unpaid hold.
+#[test]
+fn x_delta_schema_money2_2_the_sweep_reads_deleted_rows_and_a_retired_drive_is_no_failure() {
+    let (svc, db) = signed("retired", T - 20 * DAY);
+    db.exec("update drives set deleted_at = 5 where id = 'd_x'");
+    ready(crate::drives::read_only_lapsed(&svc, T))
+        .expect("the tick: a retired drive is nothing to hold");
+    assert_eq!(
+        bucket_state(&db).0,
+        "0",
+        "nothing is held for a retired drive"
+    );
+    let mut out = crate::drives::Sweep::default();
+    ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("read");
+    assert!(
+        out.end().is_ok(),
+        "a retired row that verifies is no failure"
+    );
+    // a writer changes the deleted row: the sweep that skipped it finds it now
+    db.exec("update drives set quota_bytes = quota_bytes * 1000 where id = 'd_x'");
+    let mut out = crate::drives::Sweep::default();
+    ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("read");
+    assert!(
+        out.end().is_err(),
+        "a deleted row that does not verify is found"
+    );
+    assert_eq!(bucket_state(&db).0, "1", "its bucket is held");
+    // the re-signing run MACs the deleted row again too (a rotation would leave its MAC under a retired generation)
+    let (svc, db) = signed("retired", T - 20 * DAY);
+    db.exec("update drives set deleted_at = 5 where id = 'd_x'");
+    let (m, held) = (master(), vec![master()]);
+    let out = ready(rowsig::remac_token_rows(&svc.db, &held, &m, false)).expect("a run");
+    assert_eq!(
+        (out.drives, out.drives_left, out.drives_ready),
+        (1, 0, true),
+        "the deleted row is MAC'd again with the rest: {out:?}"
+    );
+}
+
+/// X-DELTA-SCHEMA-MONEY2-2, the share peer's loader (find_drive's twin): a peer a writer marked deleted - a column nobody
+/// signed - still takes a share; a peer the pool retired (status `retired`, MAC'd, `deleted_at` set with it) is no drive to
+/// share with.
+#[test]
+fn x_delta_schema_money2_2_a_peer_a_writer_marked_deleted_still_takes_a_share_and_a_retired_one_does_not(
+) {
+    for (what, status, want) in [
+        ("a column a writer planted", "active", 201),
+        ("the pool's retirement", "retired", 404),
+    ] {
+        let (svc, db) = sqlite_service();
+        seed_drive(&db, "active", T + 30 * DAY, T);
+        seed_second_drive(&db, "active", T + 30 * DAY, T);
+        let mut peer = seeded(status, T + 30 * DAY);
+        peer.id = "d_y".into();
+        peer.bucket = "d-y".into();
+        db.exec(&signed_drive_sql(&peer, 1));
+        db.exec("update drives set deleted_at = 1 where id = 'd_y'");
+        let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "ro"}).to_string();
+        let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares", &body), T));
+        assert_eq!(r.status, want, "{what}: {}", body_of(&r));
+        assert_eq!(
+            db.count("from share_grants"),
+            i64::from(want == 201),
+            "{what}: the grant"
+        );
+    }
+}
+
+/// X-DELTA-SCHEMA-MONEY2-2, the checked read every writer, the idle expiry and the lockdown's end take the drive through
+/// (`entitlement::check`) and the write that goes with it: a column a writer planted deletes nothing - the signed drive reads
+/// as it is - and a retired drive (the pool's retirement) is gone to both, a write finds no drive to change.
+#[test]
+fn x_delta_schema_money2_2_the_checked_read_and_write_take_a_retired_drive_for_gone_and_a_planted_column_for_nothing(
+) {
+    let (svc, db) = signed("active", T + 30 * DAY);
+    db.exec("update drives set deleted_at = 1 where id = 'd_x'");
+    let checked = ready(entitlement::check(&svc, "d_x", entitlement::day(T))).expect("the read");
+    assert!(
+        matches!(checked, entitlement::Checked::Verified(_)),
+        "a column nobody signed deletes nothing"
+    );
+    let (svc, db) = signed("retired", T - 20 * DAY);
+    db.exec("update drives set deleted_at = 5 where id = 'd_x'");
+    let checked = ready(entitlement::check(&svc, "d_x", entitlement::day(T))).expect("the read");
+    assert!(
+        matches!(checked, entitlement::Checked::Gone),
+        "a retired drive is gone"
+    );
+    let planted = stored(&db);
+    let done = ready(entitlement::change(&svc, entitlement::day(T), "d_x", |f| {
+        f.status = "active".into();
+        true
+    }))
+    .expect("the write");
+    assert!(matches!(done, rowsig::DriveWrite::NoDrive), "{done:?}");
+    assert_eq!(
+        stored(&db),
+        planted,
+        "nothing is written to a retired drive"
+    );
+}

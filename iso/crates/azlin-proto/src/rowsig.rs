@@ -2223,10 +2223,7 @@ pub async fn remac_token_rows<H: HttpPost>(
     // the drives' entitlement (WO-1): MAC'd again with the rows above, or adopted once; a database
     // before the columns has none to MAC
     let mut drives_have_columns = true;
-    match db
-        .query("select * from drives where deleted_at is null", vec![])
-        .await
-    {
+    match db.query("select * from drives", vec![]).await {
         Ok(rows) => {
             for r in rows.iter() {
                 let Ok(row) = DriveRow::of(&r) else {
@@ -2538,14 +2535,15 @@ impl DriveRead {
     }
 }
 
-/// The drive `id` (not deleted) with the rollout's knob, in one read; none when there is no such
-/// drive. `held` are the generations that count for the knob's signature.
+/// The drive `id` with the rollout's knob, in one read; none when there is no such drive. A retired drive (the pool's
+/// retirement) is read like any other: whether it is gone is the verified status's to say, never the unsigned
+/// `deleted_at`'s (X-DELTA-SCHEMA-MONEY2-2). `held` are the generations that count for the knob's signature.
 pub async fn read_drive<H: HttpPost>(
     db: &Client<H>,
     held: &[MasterKey],
     id: &str,
 ) -> Result<Option<DriveRead>, HranaError> {
-    let sql = "select d.*, (select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig from drives d where d.id = ?2 and d.deleted_at is null";
+    let sql = "select d.*, (select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig from drives d where d.id = ?2";
     let rows = db.query(sql, args![DRIVE_MAC_REQUIRED_KEY, id]).await?;
     let Some(r) = rows.first() else {
         return Ok(None);
@@ -2608,6 +2606,10 @@ pub async fn update_drive_in<H: HttpPost>(
         let trust = read.row.trust(held);
         if !trust.allows(read.required) {
             return Ok(DriveWrite::Unverified(trust));
+        }
+        // a retired drive is gone: its MAC'd status says so, the unsigned `deleted_at` is no witness
+        if read.row.fields.status == "retired" {
+            return Ok(DriveWrite::NoDrive);
         }
         let mut wanted = true;
         let (fields, stmt) = read.row.step(master, |f| wanted = change(f));

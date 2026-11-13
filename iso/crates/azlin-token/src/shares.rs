@@ -105,7 +105,7 @@ fn may_share(drive: &Drive, member: &str) -> Result<(), Response> {
 /// its bucket and block, its quota, whether it writes. Its bucket is its own by name, as for
 /// every drive the token server serves.
 async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Response> {
-    let sql = format!("select d.id, d.bucket, d.tier, d.quota_bytes, d.status, d.period_until, d.version, d.mac, d.ban_reason, d.ban_until, d.ban_mac, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2 and d.deleted_at is null", drives::entitlement::KNOB_COLUMNS);
+    let sql = format!("select d.id, d.bucket, d.tier, d.quota_bytes, d.status, d.period_until, d.version, d.mac, d.ban_reason, d.ban_until, d.ban_mac, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2", drives::entitlement::KNOB_COLUMNS);
     let rows = svc
         .db
         .query(&sql, args![azlin_proto::rowsig::DRIVE_MAC_REQUIRED_KEY, id])
@@ -128,6 +128,10 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
     // the entitlement only as its MAC vouches for it (WO-1): a peer's far `period_until` or `active`
     // status a writer set decides nothing here either
     let entitled = drives::entitlement::verified(svc, &row, id)?;
+    // a retired drive is gone, as its MAC vouches for; the unsigned `deleted_at` says nothing (X-DELTA-SCHEMA-MONEY2-2)
+    if entitled.fields.status == "retired" {
+        return Err(Response::error(404, "no_such_drive", "unknown drive"));
+    }
     Ok(Drive {
         id: row.text("id").map_err(crate::row_err)?,
         bucket,

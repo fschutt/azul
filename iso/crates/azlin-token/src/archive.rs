@@ -163,7 +163,7 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
 /// select only names the candidates.
 pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - LOCK_AFTER_SECS;
-    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
+    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     // one drive that cannot be locked does not hold the others back (MONEY-APPS-14)
     let mut sweep = drives::Sweep::default();

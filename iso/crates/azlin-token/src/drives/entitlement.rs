@@ -92,6 +92,11 @@ pub(crate) async fn check<H: HttpPost>(
         return Ok(Checked::Gone);
     };
     let trust = read.row.trust(&held);
+    // gone is what the pool's retirement made the drive - its status `retired`, as the MAC vouches for it - and never
+    // what the unsigned `deleted_at` says (X-DELTA-SCHEMA-MONEY2-2)
+    if trust.allows(read.required) && read.row.fields.status == "retired" {
+        return Ok(Checked::Gone);
+    }
     Ok(if trust.allows(read.required) {
         Checked::Verified(read)
     } else {
@@ -279,7 +284,9 @@ pub(crate) fn slice_bounds(n: i64, of: i64) -> (Option<String>, Option<String>) 
 /// row checked against its MAC. A row that does not verify takes the unpaid hold on its bucket
 /// ([`hold_unverified`]) and is the tick's failure, once per row; rows with no MAC while MACs are
 /// not required yet are counted in one line. A plant that moves a lapsed drive's period out or makes
-/// it active hides the drive from the selects of the unpaid hold and the lock; the MAC does not hide it.
+/// it active hides the drive from the selects of the unpaid hold and the lock; the MAC does not hide it. Every row
+/// is read, the retired ones the pool leaves too: a row a writer marked deleted is no row the sweep may skip
+/// (X-DELTA-SCHEMA-MONEY2-2), and a signed retired row is simply one more that verifies.
 /// Failures go into `out`; an error is a read that did not run.
 pub(crate) async fn sweep<H: HttpPost>(
     svc: &Service<H>,
@@ -298,10 +305,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
 ) -> Result<(), Response> {
     let total = svc
         .db
-        .query(
-            "select count(*) as n from drives where deleted_at is null",
-            vec![],
-        )
+        .query("select count(*) as n from drives", vec![])
         .await
         .map_err(db_err)?
         .first()
@@ -315,7 +319,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
         .await
         .map_err(db_err)?;
     // the slice's bounds are arguments, an end that is none is no bound
-    let sql = "select * from drives where deleted_at is null and (?1 is null or id >= ?1) and (?2 is null or id < ?2) order by id limit 5000";
+    let sql = "select * from drives where (?1 is null or id >= ?1) and (?2 is null or id < ?2) order by id limit 5000";
     let rows = svc
         .db
         .query(sql, azlin_proto::args![from, to])

@@ -122,7 +122,7 @@ pub(crate) async fn find_drive<H: HttpPost>(
     id: &str,
 ) -> Result<Option<Drive>, Response> {
     // the rollout's knob in the same read (WO-1): whether a drive row must carry its MAC
-    let sql = format!("select d.*, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2 and d.deleted_at is null", entitlement::KNOB_COLUMNS);
+    let sql = format!("select d.*, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2", entitlement::KNOB_COLUMNS);
     let r = svc
         .db
         .query(&sql, args![rowsig::DRIVE_MAC_REQUIRED_KEY, id])
@@ -147,6 +147,12 @@ pub(crate) async fn find_drive<H: HttpPost>(
     // columns is version 0 with no MAC), as the share peer's loader takes them - never read a
     // second time here by another rule
     let entitled = entitlement::verified(svc, &row, id)?;
+    // gone is what the pool's retirement made the drive - its status `retired`, as the MAC vouches for it - and never what
+    // the unsigned `deleted_at` says: a writer set it to hide a lapsed, signed drive from every reader and from the tick
+    // (X-DELTA-SCHEMA-MONEY2-2)
+    if entitled.fields.status == "retired" {
+        return Ok(None);
+    }
     // the columns the schema says are not null are read as what they are: a drive whose status or
     // quota does not read is an error, never an empty status or a quota of 0 (REVIEW28 X-AR3-N7)
     Ok(Some(Drive {
@@ -2247,15 +2253,18 @@ const KEYS_FULL: &str = "the drive's long-lived keys are full";
 /// one transaction (K2-18). The hold is the unpaid period's own (K1-1): a bucket an operator froze
 /// takes it beneath the operator's, which keeps naming the row. One read-only drive whose bucket
 /// is writable (an older build lifted it) takes the hold on a later tick. A drive whose recovery
-/// lockdown is pending is left to the lockdown's end. Nothing is deleted or revoked. Run by the
-/// tick, a hundred at a time.
+/// lockdown is pending takes it beside the lockdown's own hold (the lockdown's end leaves the hold where the drive's
+/// signed status says, [`entitlement::standing`]). No unsigned column of the drive - `deleted_at`,
+/// `lockdown_pending_until` - decides what this selects: a writer set one to hide a lapsed, signed drive from the
+/// hold (X-DELTA-SCHEMA-MONEY2-2); the bucket's own signed deletion (`b.deleted_at`) and the drive's signed status do
+/// the work. Nothing is deleted or revoked. Run by the tick, a hundred at a time.
 ///
 /// The drive's entitlement is MAC'd (WO-1): each drive is acted on as its MAC vouches for it, and
 /// the tick reads a slice of the whole table beside the selects below ([`entitlement::sweep`]) -
 /// a plant that moved a lapsed drive's period out hides it from the selects, not from the MAC.
 pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - READ_ONLY_GRACE_SECS.to_i64();
-    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where d.deleted_at is null and b.deleted_at is null and d.period_until is not null and d.lockdown_pending_until is null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) order by d.id limit 100";
+    let sql = "select d.id from drives d join buckets b on b.name = d.bucket where b.deleted_at is null and d.period_until is not null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) order by d.id limit 100";
     let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
     // one drive that cannot be written does not hold the others back (MONEY-APPS-14)
     let mut sweep = Sweep::default();
