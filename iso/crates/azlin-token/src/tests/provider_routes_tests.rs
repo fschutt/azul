@@ -4913,6 +4913,171 @@ fn x_delta_node8_1_a_second_payment_cannot_be_kept_so_its_refund_leaves_the_sale
     );
 }
 
+/// A Stripe refund `id` of the whole price of payment `pi` of [`REF`]'s checkout.
+fn refund_of_payment(id: &str, pi: &str) -> Value {
+    json!({"id": id, "object": "refund", "amount": 5999, "currency": "eur",
+           "payment_intent": pi, "metadata": {"provider_ref": REF}, "status": "succeeded"})
+}
+
+/// The refunds booked for `ck_routes`.
+fn refund_rows(db: &crate::sqlite_db::Sqlite) -> i64 {
+    db.count("from payment_events where checkout_id = 'ck_routes' and kind = 'refund'")
+}
+
+/// X-DELTA-NODE9-3, through the real webhook, in the order X-DELTA-NODE8-1 did not cover: the payer paid
+/// twice (`pi_1` the sale, `pi_2` extra); `pi_2`'s own event failed its first delivery (the server answers 5xx
+/// while it cannot read `pi_1`, or there is an outage) and the provider will send it again hours later; the
+/// operator refunds `pi_2` in the dashboard and its `refund.created` comes FIRST. The books judge a refund
+/// against what the checkout was paid for - the price and the second payments booked so far - and no second
+/// payment was booked: the refund of 5999 reached the base of 5999 and the sale the payer paid once and was
+/// served was reversed, its months stopped; `pi_2`'s retried event then found a reversed checkout, booked
+/// nothing, and its money was on no row. The refund waits now: 503 and nothing booked (its id is not noted,
+/// so the provider's retry is taken), the retried event of `pi_2` is booked as the second payment, and the
+/// refund sent again is booked against both payments and leaves the sale. On the old code the first
+/// assertion fails: the refund answers 200 and reverses the checkout.
+#[test]
+fn x_delta_node9_3_a_refund_of_the_extra_payment_that_comes_before_its_own_event_waits_and_the_sale_stands(
+) {
+    let (svc, db, _) = paid_once("succeeded");
+    let refund = refund_of_payment("re_2", "pi_2");
+    let held = ready(svc.handle(
+        stripe_event("evt_re_2", "refund.created", refund.clone()),
+        T0 + 60,
+    ));
+    assert_eq!(
+        held.status,
+        503,
+        "the refund waits for its payment's event: {}",
+        body_of(&held)
+    );
+    assert_eq!(body_of(&held)["error"], "payment_not_booked");
+    assert_eq!(refund_rows(&db), 0, "no refund is booked while it waits");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "the sale the payer paid once stands"
+    );
+    assert_eq!(
+        db.count("from webhook_events where event_id = 'stripe:evt_re_2'"),
+        0,
+        "its id is not noted: the provider's retry is taken"
+    );
+    // the extra payment's own event, retried: booked as the second payment
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0 + 120);
+    assert_eq!(
+        paid_rows(&db),
+        [
+            (None, None),
+            (
+                Some("pi_2".to_string()),
+                Some(crate::payments::LATE_SECOND_PAYMENT.to_string())
+            ),
+        ],
+        "the extra payment is on a row of its own"
+    );
+    // the provider sends the refund again: booked against what was paid in all, the sale stands
+    let again = ready(svc.handle(stripe_event("evt_re_2", "refund.created", refund), T0 + 180));
+    assert_eq!(again.status, 200, "{}", body_of(&again));
+    assert_eq!(
+        refund_rows(&db),
+        1,
+        "the refund is booked once its payment is"
+    );
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "5999 of the 11998 paid went back: the sale stands"
+    );
+    // the control: the refund of the SALE payment, once the extra one is booked, books at once and leaves the
+    // checkout as well - nothing else waits
+    let sale = ready(svc.handle(
+        stripe_event(
+            "evt_re_1",
+            "refund.created",
+            refund_of_payment("re_1", "pi_1"),
+        ),
+        T0 + 240,
+    ));
+    assert_eq!(sale.status, 200, "{}", body_of(&sale));
+    assert_eq!(refund_rows(&db), 2);
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("reversed"),
+        "both payments are back: the checkout is reversed"
+    );
+}
+
+/// X-DELTA-NODE9-3, the controls: a refund waits for a payment's event only when the payment is one of two that
+/// succeeded. The refund of the checkout's ONE payment reverses it at once (nothing else is linked), as it
+/// always did; and a refund whose other payment never succeeded (an attempt that did not go through) is no refund
+/// of one of two.
+#[test]
+fn x_delta_node9_3_a_refund_of_the_only_payment_and_one_whose_other_payment_never_succeeded_book_at_once(
+) {
+    // the checkout's one payment
+    let (svc, db, seen) = paid_once("succeeded");
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_re_1",
+            "refund.created",
+            refund_of_payment("re_1", "pi_1"),
+        ),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(refund_rows(&db), 1);
+    assert_eq!(status_of(&db).as_deref(), Some("reversed"));
+    assert!(
+        calls(&seen).is_empty(),
+        "nothing to read back for one payment: {:?}",
+        calls(&seen)
+    );
+    // a payment that never succeeded beside it
+    let (svc, db, seen) = paid_once("requires_payment_method");
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_re_2",
+            "refund.created",
+            refund_of_payment("re_2", "pi_2"),
+        ),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(refund_rows(&db), 1, "no second payment, no waiting");
+    assert_eq!(
+        calls(&seen).len(),
+        1,
+        "the other payment was read back: {:?}",
+        calls(&seen)
+    );
+}
+
+/// X-DELTA-NODE9-3, the read-failure cell: the other payment cannot be read back (the provider answers 5xx) -
+/// the refund is NOT booked on a guess that it is the only payment: the event fails for the provider's retry
+/// and nothing is written, no note either.
+#[test]
+fn x_delta_node9_3_a_refund_whose_other_payment_cannot_be_read_fails_for_a_retry_and_books_nothing()
+{
+    let (_, db, _) = paid_once("succeeded");
+    let (svc, _) = spied_server(&db, vec![("payment_intents/pi_1", 503, json!({}))]);
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_re_2",
+            "refund.created",
+            refund_of_payment("re_2", "pi_2"),
+        ),
+        T0 + 60,
+    ));
+    assert!(r.status >= 500, "{}", body_of(&r));
+    assert_eq!(refund_rows(&db), 0, "nothing booked by a guess");
+    assert_eq!(status_of(&db).as_deref(), Some("approved"));
+    assert_eq!(
+        db.count("from webhook_events where event_id = 'stripe:evt_re_2'"),
+        0,
+        "not noted: the retry is taken"
+    );
+}
+
 /// An approved plan of [`REF`] on mandate `MD1`, whose mandate was stopped by a reversal of
 /// another checkout of it (`other`).
 fn plan_with_stopped_mandate(db: &crate::sqlite_db::Sqlite, status: &str) {

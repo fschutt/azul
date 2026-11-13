@@ -1569,6 +1569,11 @@ pub(crate) async fn apply<H: HttpPost>(
             })
         }
         OutcomeKind::Reversal(r) => {
+            // a refund of an extra payment whose own event is not booked yet waits for it, so the books
+            // judge the refund against what the payer paid in all (X-DELTA-NODE9-3)
+            if *r == super::Reversal::Refund {
+                refund_waits_for_its_payment(svc, p, &c, &o, now).await?;
+            }
             reverse(svc, &c, *r, amount, o.key.clone(), eur, now, note).await
         }
         OutcomeKind::Restore => {
@@ -2021,18 +2026,7 @@ async fn second_payment<H: HttpPost>(
     if payments.len() < 2 || !payments.iter().any(|o| o.as_str() == payment) {
         return Ok(false);
     }
-    let booked = svc
-        .db
-        .query(
-            SECOND_PAYMENTS_BOOKED,
-            args![c.id.clone(), payments::LATE_SECOND_PAYMENT],
-        )
-        .await
-        .map_err(db_err)?;
-    let booked: Vec<String> = booked
-        .iter()
-        .filter_map(|r| r.opt_str("provider_ref"))
-        .collect();
+    let booked = second_payments_booked(svc, c).await?;
     let others = payments
         .iter()
         .filter(|o| o.as_str() != payment && !booked.contains(o))
@@ -2058,6 +2052,76 @@ async fn second_payment<H: HttpPost>(
         }
     }
     Ok(false)
+}
+
+/// The payments of `c` already booked as second payments ([`payments::LATE_SECOND_PAYMENT`]), by the
+/// provider's id of each: the money the books count into what the checkout was paid for
+/// ([`payments::refund_books`]'s `paid`). A failed read is the caller's error, never "none booked".
+async fn second_payments_booked<H: HttpPost>(
+    svc: &Service<H>,
+    c: &Stored,
+) -> Result<Vec<String>, Response> {
+    let rows = svc
+        .db
+        .query(
+            SECOND_PAYMENTS_BOOKED,
+            args![c.id.clone(), payments::LATE_SECOND_PAYMENT],
+        )
+        .await
+        .map_err(db_err)?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| r.opt_str("provider_ref"))
+        .collect())
+}
+
+/// A refund of a payment of the approved prepaid checkout `c` that is one of two the payer made, and
+/// whose own event is not booked yet, waits: it answers 503 and books nothing, so the provider sends
+/// it again once that payment's event is booked (X-DELTA-NODE9-3). The books judge a refund against
+/// what the checkout was paid for ([`payments::refund_books`]): its price and the second payments
+/// booked so far. The extra payment's money is booked by ITS event, and a refund of it that arrives
+/// first (the event failed its first delivery, the provider retried it hours later, and the operator
+/// refunded the payer meanwhile) met a base one payment short: the refunds that stand reached it, the
+/// checkout was reversed (the months the payer paid once stopped) and the extra payment's own event
+/// then found a reversed checkout, which books no second payment: its money was on no row.
+///
+/// Not held: a refund of a payment already booked as a second payment (its money is in the base), of
+/// a payment with no other unbooked payment that succeeded ([`second_payment`] reads the others back: a
+/// refund of the checkout's one payment, or of the sale payment once the extra one is booked, books at
+/// once), a refund that names no payment of the adapter's, and a checkout that is not an approved
+/// prepaid one. A read that may work later fails the event, as it does for a payment's own event.
+async fn refund_waits_for_its_payment<H: HttpPost>(
+    svc: &Service<H>,
+    p: &Provider,
+    c: &Stored,
+    o: &Outcome,
+    now: i64,
+) -> Result<(), Response> {
+    if c.status != "approved" || c.recurring {
+        return Ok(());
+    }
+    let named: Vec<&String> = p.adapter.payments_among(&o.objects);
+    if named.is_empty() {
+        return Ok(());
+    }
+    let booked = second_payments_booked(svc, c).await?;
+    for payment in named {
+        if booked.contains(payment) {
+            continue;
+        }
+        if second_payment(svc, p, c, payment, now).await? {
+            log_err(&format!(
+                "{}: a refund of one of two payments of a checkout waits until that payment's own event is booked",
+                p.keys.id
+            ));
+            return Err(Response::error(
+                503,
+                "payment_not_booked",
+                "this refund names a payment of a checkout that was paid twice and whose own event is not booked yet; the provider sends the refund again",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A reversal of `c`, once per provider key, through the payment side's reversal path; in
