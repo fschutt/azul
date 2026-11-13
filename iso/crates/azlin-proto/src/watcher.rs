@@ -498,18 +498,20 @@ pub fn turso_export_at(export_nodes: Option<&str>, newest: Option<i64>) -> Optio
     named.then(|| newest.unwrap_or(0))
 }
 
-/// The nodes whose reported conditions do not read (K5): each is a blind problem of the run, so the
-/// dead-man switch hears "failed" instead of the node's firewall, time, DNS and control-age rules
-/// looking at nothing (a conditions text that is no JSON object or is over its bound is a broken or a
-/// hostile row, not a release the watcher is older than: the reader skips unknown fields).
+/// The nodes whose reported conditions do not read (K5): each is a NOTE of the run, never a `/fail`. The text is the
+/// NODE's: any node token can write any node's row, so a hostile or a broken text must not hold the dead-man switch at
+/// `/fail` for as long as it likes, which would announce nothing of a watcher that dies later (X-DELTA-NODE8-3). The
+/// node's firewall, time, DNS and control-age rules look at its default conditions meanwhile, as `facts_from` does. A
+/// conditions text that is no JSON object or is over its bound is a broken or a hostile row, not a release the watcher
+/// is older than: the reader skips unknown fields. Only a table the watcher cannot read is blind.
 pub fn conditions_problems(t: &Tables) -> Vec<Problem> {
     t.status
         .iter()
         .filter_map(|r| {
             let text = r.opt_str("conditions")?;
             match alerts::NodeConditions::parse(&text) {
-                crate::outcome::Read::Failed(e) => Some(Problem::blind(format!(
-                    "node {}: its conditions do not read ({e}): its condition rules are blind",
+                crate::outcome::Read::Failed(e) => Some(Problem::note(format!(
+                    "node {}: its conditions do not read ({e}): its condition rules look at its default conditions",
                     r.i64("node_id")
                 ))),
                 crate::outcome::Read::Found(_) | crate::outcome::Read::Absent => None,

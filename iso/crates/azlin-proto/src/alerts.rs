@@ -1971,8 +1971,9 @@ pub enum ProblemKind {
     Blind,
     /// A state a working cluster stays in for days, which the watcher sees and pages by other means (a
     /// silent node is `node-down`) or which only says that a node or a row is of another release: a
-    /// boot row nothing vouches for, a node that reports no count, a mute or a silence of a newer
-    /// azctl. A line in the Worker's log and in `azctl watch`, never a `/fail`.
+    /// boot row nothing vouches for, a node that reports no count, a conditions text of a node that does
+    /// not read (the node's own word: any node token can write it), a mute or a silence of a newer azctl. A line in
+    /// the Worker's log and in `azctl watch`, never a `/fail`.
     Note,
 }
 

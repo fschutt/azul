@@ -714,8 +714,8 @@ fn x_delta_node6_1_a_reporting_node_without_its_counts_is_a_note_and_no_fail() {
 
 /// X-DELTA-NODE6-1, the other half: what the watcher could not LOOK at stays a `/fail`, notes beside it
 /// or not. A missing payment table (and a count that answered no row, and a table of the other reads),
-/// the watcher's own bookkeeping that did not write, a node's conditions that do not read. The control
-/// of the test above: a fix that made every problem a note would pass that one and fail this.
+/// the watcher's own bookkeeping that did not write. The control of the test above: a fix that made every problem a
+/// note would pass that one and fail this.
 #[test]
 fn x_delta_node6_1_what_the_run_could_not_look_at_is_blind_and_a_fail_beside_the_notes() {
     // a note (the unsigned stuck boot of a silent node) and a table the rules read that is not there
@@ -745,7 +745,15 @@ fn x_delta_node6_1_what_the_run_could_not_look_at_is_blind_and_a_fail_beside_the
         out.problems
     );
     assert!(!out.healthy(out.notices.len()));
-    // the node's conditions that do not read: its firewall, time and DNS rules look at nothing
+}
+
+/// X-DELTA-NODE8-3: a conditions text a NODE wrote that does not read is a note, never a `/fail`: any node token can write
+/// any node's row, so a hostile or a broken text held the dead-man switch at `/fail` for as long as it liked, and a
+/// watcher that died later was announced by nothing. The line names the node; its firewall, time and DNS rules look at
+/// its default conditions meanwhile.
+#[test]
+fn x_delta_node8_3_a_node_written_conditions_text_that_does_not_read_is_a_note_and_no_fail() {
+    // the node's conditions that do not read: its firewall, time and DNS rules look at its default conditions
     let mut script = cluster(&[], int(0), text(""));
     script.retain(|(needle, _)| *needle != "as db_now from node_status");
     script.push((
@@ -779,11 +787,15 @@ fn x_delta_node6_1_what_the_run_could_not_look_at_is_blind_and_a_fail_beside_the
     assert!(
         out.problems
             .iter()
-            .any(|p| p.is_blind() && p.text.contains("node 2: its conditions do not read")),
+            .any(|p| !p.is_blind() && p.text.contains("node 2: its conditions do not read")),
         "{:?}",
         out.problems
     );
-    assert!(!out.healthy(out.notices.len()));
+    assert!(
+        out.healthy(out.notices.len()),
+        "a node's own text cannot hold the dead-man at /fail: {:?}",
+        out.problems
+    );
 }
 
 /// X-DELTA-NODE6-1: the mutes and silences this build cannot read (a label of a newer azctl) hold back
