@@ -1836,8 +1836,11 @@ async fn b4_2_a_torn_newest_snapshot_is_passed_over_and_the_report_names_it() {
     let line = report
         .passes()
         .expect("a fall back to the snapshot before loses no object");
+    // the bound names its base, the copy's last round (the copier's round at 200 here, as `copy_with_two_snapshots`
+    // ran it), and says that the deletions made after that round come back too (X-DELTA-OFFSITE4-2)
+    assert_eq!(report.last_round, Some(UnixSecs::new(200)), "{report:?}");
     assert!(
-        line.contains("deletions made since the copy's snapshot (up to 48 h) come back"),
+        line.contains("deletions made since the copy's snapshot come back: up to 48 h before the copy's last round at 1970-01-01T00:03:20Z, and every deletion the server made after that round"),
         "{line}"
     );
     let left: Vec<_> = std::fs::read_dir(dir.path())

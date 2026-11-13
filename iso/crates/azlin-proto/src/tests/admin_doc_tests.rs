@@ -56,7 +56,7 @@ fn x_delta_node5_7_a_whole_restore_says_what_comes_back() {
     let line = RestoreState::Done(report(2, 2, 0, &[])).passes().unwrap();
     assert_eq!(
         line,
-        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot (up to 48 h) come back"
+        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot come back: up to 48 h before the copy's last round, and every deletion the server made after that round"
     );
     assert_eq!(SNAPSHOT_STALE.get(), 48 * 3_600);
     let why = RestoreState::Done(report(1, 2, 0, &[]))
@@ -66,6 +66,43 @@ fn x_delta_node5_7_a_whole_restore_says_what_comes_back() {
         !why.contains("come back"),
         "a restore that is not whole says why: {why}"
     );
+}
+
+/// X-DELTA-OFFSITE4-2: the "up to 48 h" of the whole line is measured to the copy's last CHANGED round,
+/// not to the loss: a copier that could not reach its target for three days leaves that round three days
+/// before it, and every deletion of those days comes back too. The line names the round and says so; the
+/// round is on the wire only when it is known (a report from before the field reads None, and its line
+/// still names the base). On the old line the bound read as the age of the loss: its first assertion
+/// fails ("(up to 48 h) come back" with no round and no "after that round").
+#[test]
+fn x_delta_offsite4_2_the_whole_line_names_the_copy_s_last_round_and_what_came_after_it() {
+    let last = UnixSecs::<crate::units::NodeClock>::new(1_791_255_600);
+    let known = RestoreReport {
+        last_round: Some(last),
+        ..report(2, 2, 0, &[])
+    };
+    let line = RestoreState::Done(known.clone()).passes().unwrap();
+    assert_eq!(
+        line,
+        "2 of 2 objects written back, 0 kept as newer; deletions made since the copy's snapshot come back: up to 48 h before the copy's last round at 2026-10-06T03:00:00Z, and every deletion the server made after that round"
+    );
+    // on the wire: the round is a number, additive, and absent when unknown
+    let wire = serde_json::to_value(&known).unwrap();
+    assert_eq!(wire["last_round"], json!(1_791_255_600));
+    let back: RestoreReport = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, known);
+    let unknown = serde_json::to_value(report(2, 2, 0, &[])).unwrap();
+    assert!(unknown.get("last_round").is_none(), "{unknown}");
+    let old: RestoreReport = serde_json::from_value(unknown).unwrap();
+    assert_eq!(old.last_round, None);
+    // a restore that is not whole says why and names no round (it brings back what it says it does not)
+    let why = RestoreState::Done(RestoreReport {
+        last_round: Some(last),
+        ..report(1, 2, 0, &[])
+    })
+    .passes()
+    .unwrap_err();
+    assert!(!why.contains("last round"), "{why}");
 }
 
 /// A restore passes only when it ran to its end, nothing failed, and every live object of the

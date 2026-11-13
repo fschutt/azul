@@ -4343,6 +4343,9 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
     let mut passed_over: Vec<String> = Vec::new();
     // what the restore could not put back or verify, by kind and group (RF34; REVIEW28 B4-4)
     let mut shortfalls: Vec<Shortfall> = Vec::new();
+    // the earliest last round of the groups that hold objects: what the report's "whole" line measures its
+    // bound from (X-DELTA-OFFSITE4-2)
+    let mut last_round: Option<i64> = None;
     for (i, g) in groups.iter().enumerate() {
         let dav = root.at(&g.dir);
         let local = local_dir.join(format!("restore-snapshot-{i}.db"));
@@ -4359,6 +4362,9 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         // what the copy says of its own last round and snapshot: a snapshot the copy names and
         // does not list, or one far behind its last round, is not a snapshot to trust
         let copy = load_remote_state(&dav).await?;
+        if let (Some(c), false) = (copy.as_ref(), listed.is_empty()) {
+            last_round = Some(last_round.map_or(c.updated_at, |r| r.min(c.updated_at)));
+        }
         let verdict = restore_verdict(
             group,
             &look,
@@ -4592,6 +4598,7 @@ pub(crate) async fn restore_with<T: RestoreTarget>(
         unverified,
         passed_over,
         shortfalls,
+        last_round: last_round.map(UnixSecs::new),
         // `failed_total` stays 0: `failed` lists every failure here
         ..Default::default()
     };

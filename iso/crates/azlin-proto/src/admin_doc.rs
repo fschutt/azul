@@ -162,6 +162,14 @@ pub struct RestoreReport {
     /// [`RestoreReport::failed_count`] reads both.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub failed_total: u64,
+    /// The copy's last round that changed anything, by the node's clock: the earliest of the groups that
+    /// hold objects. The deletions the copy's snapshot records stop there, and a deletion the server made
+    /// after it is in no sidecar and no snapshot, so it comes back whatever the snapshot's age says: the
+    /// "whole" line of [`RestoreReport::passes`] measures its bound from this round and names it
+    /// (X-DELTA-OFFSITE4-2). None in a report from before the field and in one of a copy that lists no
+    /// object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_round: Option<UnixSecs<crate::units::NodeClock>>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -384,8 +392,9 @@ impl AuditPass {
 /// How much older than the copy's last round the snapshot a restore takes its deletions from may be
 /// before the report may not call the restore whole: twice the daily refresh the copier keeps the
 /// copy's snapshot at while the node applies entries (azinit offsite `SNAPSHOT_EVERY`). A restore that
-/// IS called whole still brings back the deletions made since that snapshot, up to this long
-/// ([`RestoreReport::passes`] says so; X-DELTA-NODE5-7).
+/// IS called whole still brings back the deletions made since that snapshot: up to this long before the
+/// copy's last round, and every deletion the server made after that round
+/// ([`RestoreReport::passes`] says so and names the round; X-DELTA-NODE5-7, X-DELTA-OFFSITE4-2).
 pub const SNAPSHOT_STALE: Secs = Secs::hours(48);
 
 impl RestoreReport {
@@ -405,9 +414,20 @@ impl RestoreReport {
             .collect();
         let failed = self.failed_count();
         if failed == 0 && here == self.total && why.is_empty() {
-            // whole, and what whole means: the deletions the copy's snapshot does not record come back
+            // Whole, and what whole means: the deletions the copy's snapshot does not record come back. The
+            // bound names its base. The snapshot is at most SNAPSHOT_STALE older than the copy's LAST round,
+            // which moves only when a round changed something: a copier that could not reach its target for
+            // days leaves it days before the loss, and every deletion the server made after it is in no
+            // sidecar and no snapshot, so it comes back too (X-DELTA-OFFSITE4-2).
+            let round = match self.last_round {
+                Some(at) => format!(
+                    "the copy's last round at {}",
+                    crate::time::rfc3339(at.get())
+                ),
+                None => "the copy's last round".to_string(),
+            };
             return Ok(format!(
-                "{} of {} objects written back, {} kept as newer; deletions made since the copy's snapshot (up to {} h) come back",
+                "{} of {} objects written back, {} kept as newer; deletions made since the copy's snapshot come back: up to {} h before {round}, and every deletion the server made after that round",
                 self.done,
                 self.total,
                 self.kept,
@@ -510,9 +530,9 @@ pub struct OffsiteStatus {
     #[serde(default)]
     pub snapshot_age_secs: Option<Secs>,
     /// Whether a restore now would take its deletions from a snapshot too old to call it whole:
-    /// older than the stale limit while the node applied entries since, or none after asks that
-    /// failed for that long. The node's judgement, which the page and the drill read as well; none
-    /// before the copier's first round.
+    /// older than the stale limit while the node applied entries since, or none for that long
+    /// (whatever the node answered the copier's asks). The node's judgement, which the page and the
+    /// drill read as well; none before the copier's first round.
     #[serde(default)]
     pub snapshot_stale: Option<bool>,
     /// What the node answered the copier's last ask for a snapshot, while asks fail.

@@ -223,11 +223,17 @@ bytes do not match its hash is damaged, which is another word: it is passed over
 and named in the report. What a snapshot records as deleted stays deleted; its age only decides
 whether the report may call the restore whole (more than 48 hours older than the copy's last round:
 it may not). A restore that IS called whole still brings back the deletions made since the snapshot
-it took its deletions from: up to 48 hours of them (the copy's snapshot is at most a day old while
-the node applies entries, and a restore whose newest snapshot was torn by a server that died
-uploading it falls back to the one before), and its line says so: "deletions made since the copy's
-snapshot (up to 48 h) come back". It is not called whole when the age of the snapshot cannot be
-told: the copy's own state does not read, the snapshot has no time in its `.json` or one after the
+it took its deletions from: up to 48 hours before the copy's LAST ROUND (the copy's snapshot is at
+most a day old while the node applies entries, and a restore whose newest snapshot was torn by a
+server that died uploading it falls back to the one before), and every deletion the server made
+after that round, which is in no sidecar and no snapshot. The copy's last round moves only when a
+round changed something, so a copier that could not reach its target for three days leaves it three
+days before the loss, and the deletions of those three days come back too. The line says so and
+names the round: "deletions made since the copy's snapshot come back: up to 48 h before the copy's
+last round at 2026-11-10T03:14:00Z, and every deletion the server made after that round". A late
+round does not make the restore "not whole": that is a rule of the owner's to make (`offsite_lag`
+pages the copier that falls behind); the line tells the operator how far back to look. It is not
+called whole when the age of the snapshot cannot be told: the copy's own state does not read, the snapshot has no time in its `.json` or one after the
 copy's last round, or the copy's cursor names a newer snapshot than the one that checks.
 
 A restore ends with a report that is whole only when it lacks nothing it could know about. Besides
