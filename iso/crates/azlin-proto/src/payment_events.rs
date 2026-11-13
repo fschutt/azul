@@ -59,6 +59,20 @@ impl Late {
     /// Every kind.
     pub const ALL: [Late; 3] = [Late::Payment, Late::Period, Late::SecondPayment];
 
+    /// The kinds the operator may decide on by hand (`azctl payments keep`): the payment of a closed checkout and a
+    /// month of an ended plan. NOT [`Late::SecondPayment`]: its word is DATA that the books read elsewhere (what a
+    /// checkout was paid for, `azlin_token::payments::base_sql`; which payments are booked as second payments,
+    /// `azlin_token::providers::routes::second_payment`), so a decision written over it makes the refund of the extra
+    /// payment reverse the checkout the payer paid once, and a late event of the sale payment book as a second
+    /// payment (X-DELTA-NODE8-1). The remedy of a second payment is the refund.
+    pub const KEEPABLE: [Late; 2] = [Late::Payment, Late::Period];
+
+    /// Whether the operator may keep a late payment of this kind ([`Late::KEEPABLE`]).
+    #[must_use]
+    pub fn keepable(self) -> bool {
+        Late::KEEPABLE.contains(&self)
+    }
+
     /// The word the booking carries as its action.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -93,21 +107,18 @@ pub fn keep_action(note: Option<&str>) -> String {
 }
 
 /// The statement that records the operator's decision on the late payment `id` ([`LATE_KEPT`], then the
-/// `note` when there is one): only an event that is still late and unanswered takes it - the guard is in
-/// the statement, so a decision made meanwhile, a refund-answered event or an event that is no late payment
-/// changes nothing (its rows-changed count is 0). The late words are bound, not spliced.
+/// `note` when there is one): only an event that is still late and unanswered takes it, and only of a kind
+/// the operator may keep ([`Late::KEEPABLE`]: a second payment's word is read as data by the books, so the
+/// statement leaves it as it is, X-DELTA-NODE8-1) - the guard is in the statement, so a decision made
+/// meanwhile, a refund-answered event, a second payment or an event that is no late payment changes nothing
+/// (its rows-changed count is 0). The late words are bound, not spliced.
 #[must_use]
 pub fn keep_stmt(id: i64, note: Option<&str>) -> Stmt {
     let action = keep_action(note);
+    let [first, second] = Late::KEEPABLE;
     Stmt::new(
-        "update payment_events set action = ?1 where id = ?2 and kind = 'paid' and action in (?3, ?4, ?5)",
-        args![
-            action,
-            id,
-            Late::Payment.as_str(),
-            Late::Period.as_str(),
-            Late::SecondPayment.as_str()
-        ],
+        "update payment_events set action = ?1 where id = ?2 and kind = 'paid' and action in (?3, ?4)",
+        args![action, id, first.as_str(), second.as_str()],
     )
 }
 

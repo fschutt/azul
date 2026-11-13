@@ -183,21 +183,32 @@ pub fn actions_for(event: &EventRow, mandate: Option<&MandateRow>) -> Vec<String
         out.push("stop-mandate".to_string());
     }
     // a late payment that nothing answered: the customer served by hand, or the money kept on purpose
-    // (X-DELTA-NODE6-9)
-    if is_late(event) {
+    // (X-DELTA-NODE6-9) - not a second payment of a paid checkout, whose remedy is the refund (X-DELTA-NODE8-1)
+    if is_keepable(event) {
         out.push("keep".to_string());
     }
     out
 }
 
-/// Whether `event` is a late payment nobody decided on: a `paid` event whose action is one of the late words
-/// (booked for the operator to refund, [`Late`]).
+/// The late word `event` carries: a `paid` event whose action is one of the late words (booked for the operator to
+/// refund, [`Late`]); none for any other event, and for one the operator decided on.
+fn late_of(event: &EventRow) -> Option<Late> {
+    if event.kind != "paid" {
+        return None;
+    }
+    event.action.as_deref().and_then(Late::parse)
+}
+
+/// Whether `event` is a late payment nobody decided on.
 pub fn is_late(event: &EventRow) -> bool {
-    event.kind == "paid"
-        && event
-            .action
-            .as_deref()
-            .is_some_and(|a| Late::parse(a).is_some())
+    late_of(event).is_some()
+}
+
+/// Whether the operator may decide on `event` by hand: a late payment of a kind [`Late::keepable`]. A second payment
+/// of a checkout that was paid already is not: its word is what the books read it by, and the refund is its remedy
+/// (X-DELTA-NODE8-1).
+pub fn is_keepable(event: &EventRow) -> bool {
+    late_of(event).is_some_and(Late::keepable)
 }
 
 /// The plan's rules for the operator, as sentences.
@@ -554,6 +565,14 @@ pub async fn keep(
             ),
         };
         return Err(out::err(out::REFUSED, why));
+    }
+    if !is_keepable(e) {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "payment event {id} is a second payment of a checkout that was paid already: it is refunded (`azctl payments refund {id}`), never kept - its word is what the books read the checkout's paid money by, and a refund of the extra payment must leave the sale"
+            ),
+        ));
     }
     let action = azlin_proto::payment_events::keep_action(note);
     let amount = money(e.amount_cents, &e.currency);

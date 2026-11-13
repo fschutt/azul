@@ -4852,6 +4852,67 @@ fn x_delta_money_apps_6_refunding_the_second_payment_leaves_the_checkout_approve
     assert_eq!(status_of(&db).as_deref(), Some("reversed"));
 }
 
+/// X-DELTA-NODE8-1, through the real webhook: a second payment cannot be kept. `payments keep` wrote its decision over
+/// the late word of a second payment, and that word is data the books read: `base_sql` (what the checkout was paid for:
+/// the sale and the second payments) and `second_payment` (which payments are booked as second). After a keep the
+/// provider's refund of the extra payment reversed the whole checkout, and a delayed event of the sale payment booked
+/// the sale as a second payment. The statement now leaves a second payment alone; the refund of it leaves the checkout
+/// approved and the sale payment's late event books nothing.
+#[test]
+fn x_delta_node8_1_a_second_payment_cannot_be_kept_so_its_refund_leaves_the_sale_and_the_sale_payment_books_nothing(
+) {
+    let (svc, db, _) = paid_once("succeeded");
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0);
+    let second_id: i64 = db
+        .column("select id from payment_events where checkout_id = 'ck_routes' and provider_ref = 'pi_2'")
+        .first()
+        .and_then(Option::as_ref)
+        .and_then(|id| id.parse().ok())
+        .expect("the second payment's event");
+    assert_eq!(
+        paid_rows(&db),
+        [
+            (None, None),
+            (
+                Some("pi_2".to_string()),
+                Some(crate::payments::LATE_SECOND_PAYMENT.to_string())
+            ),
+        ],
+        "the second payment is booked for the refund"
+    );
+    // the operator tries to keep it: the statement changes no row and the word stays
+    let kept = azlin_proto::payment_events::keep_stmt(second_id, Some("served by hand"));
+    assert_eq!(
+        ready(svc.db.execute(&kept.sql, kept.args)).expect("the statement runs"),
+        0,
+        "a second payment takes no decision"
+    );
+    assert_eq!(
+        paid_rows(&db)[1].1.as_deref(),
+        Some(crate::payments::LATE_SECOND_PAYMENT),
+        "its word stays: the books read it"
+    );
+    // the provider's refund of the extra payment leaves the checkout the payer paid once
+    let refund = json!({"id": "re_2", "object": "refund", "amount": 5999, "currency": "eur",
+                        "payment_intent": "pi_2", "metadata": {"provider_ref": REF}, "status": "succeeded"});
+    let r = ready(svc.handle(stripe_event("evt_re_2", "refund.created", refund), T0 + 60));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(db.count("from payment_events where kind = 'refund'"), 1);
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "the sale stands: the refund of the second payment does not reverse it"
+    );
+    // a delayed event of the sale payment books nothing (the second payment's word still says it is the second)
+    intent_paid(&svc, "evt_pi_1_late", "pi_1", T0 + 120);
+    assert_eq!(
+        paid_rows(&db).len(),
+        2,
+        "the sale payment is not booked as a second payment: {:?}",
+        paid_rows(&db)
+    );
+}
+
 /// An approved plan of [`REF`] on mandate `MD1`, whose mandate was stopped by a reversal of
 /// another checkout of it (`other`).
 fn plan_with_stopped_mandate(db: &crate::sqlite_db::Sqlite, status: &str) {

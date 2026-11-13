@@ -90,14 +90,24 @@ fn x_delta_node6_9_the_kept_word_is_no_late_word_and_the_decision_takes_only_a_l
         "a blank note is none"
     );
     assert_eq!(with.args.get(1), Some(&crate::hrana::Value::Integer(7)));
-    assert_eq!(with.args.len(), 5);
+    assert_eq!(with.args.len(), 4);
     for l in Late::ALL {
         assert!(!with.sql.contains(l.as_str()), "{l:?} is spliced");
     }
     assert!(
-        with.sql.contains("kind = 'paid'") && with.sql.contains("action in (?3, ?4, ?5)"),
+        with.sql.contains("kind = 'paid'") && with.sql.contains("action in (?3, ?4)"),
         "only a late paid event takes the decision: {}",
         with.sql
+    );
+    // X-DELTA-NODE8-1: not a second payment: its word is data the books read (what a checkout was paid for, which
+    // payments are booked as second), so the statement binds the two kinds the operator may keep and no more
+    assert!(Late::Payment.keepable() && Late::Period.keepable() && !Late::SecondPayment.keepable());
+    assert!(
+        !with.args.contains(&crate::hrana::Value::Text(
+            Late::SecondPayment.as_str().to_string()
+        )),
+        "a decision must not take a second payment: {:?}",
+        with.args
     );
     let count = unhandled_late_stmt();
     assert!(

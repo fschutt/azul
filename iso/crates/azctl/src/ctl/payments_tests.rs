@@ -1173,6 +1173,7 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
     let dir = tempfile::tempdir().unwrap();
     super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
         let late = Late::Payment.as_str();
+        let second = Late::SecondPayment.as_str();
         let kept_before = azlin_proto::payment_events::keep_action(Some("the first"));
         seed_mandate(
             &ctl,
@@ -1181,6 +1182,7 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
                 (2, "paid", None),
                 (3, "paid", Some(kept_before.as_str())),
                 (4, "sepa_return", None),
+                (5, "paid", Some(second)),
             ],
         )
         .await;
@@ -1189,7 +1191,7 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
             async move { show_doc(ctl, id).await.unwrap().actions }
         };
         assert!(offers(1).await.contains(&"keep".to_string()));
-        for id in [2, 3, 4] {
+        for id in [2, 3, 4, 5] {
             assert!(
                 !offers(id).await.contains(&"keep".to_string()),
                 "event {id}"
@@ -1225,8 +1227,9 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
             .await
             .unwrap();
         assert_eq!(audit.len(), 1, "one audit row");
-        // refused, and nothing changes: decided already, not flagged, a reversal
-        for id in [1, 2, 3, 4] {
+        // refused, and nothing changes: decided already, not flagged, a reversal, a second payment (X-DELTA-NODE8-1: its
+        // word is what the books read the checkout's paid money by; the refund is its remedy)
+        for id in [1, 2, 3, 4, 5] {
             let before = action_of(&ctl, id).await;
             let refused = keep(&ctl, id, None, true, false)
                 .await
@@ -1237,8 +1240,20 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
             );
             assert_eq!(action_of(&ctl, id).await, before, "event {id}");
         }
-        // the shared statement, run against a decided event, changes no row (the race of two operators)
-        let stmt = azlin_proto::payment_events::keep_stmt(1, None);
-        assert_eq!(ctl.client.execute(&stmt.sql, stmt.args).await.unwrap(), 0);
+        let second_refused = keep(&ctl, 5, None, true, false)
+            .await
+            .expect_err("a second payment is refunded, never kept");
+        assert!(
+            format!("{second_refused:#}").contains("second payment")
+                && format!("{second_refused:#}").contains("payments refund 5"),
+            "{second_refused:#}"
+        );
+        assert_eq!(action_of(&ctl, 5).await.as_deref(), Some(second));
+        // the shared statement, run against a decided event or a second payment, changes no row (the race of two
+        // operators; the word the books read)
+        for id in [1, 5] {
+            let stmt = azlin_proto::payment_events::keep_stmt(id, None);
+            assert_eq!(ctl.client.execute(&stmt.sql, stmt.args).await.unwrap(), 0);
+        }
     });
 }
