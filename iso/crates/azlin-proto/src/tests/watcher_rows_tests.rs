@@ -411,6 +411,28 @@ fn x_delta_node_data_1_set_aside_and_purge_burst_events_reach_the_facts_and_page
     );
 }
 
+/// X-AR3-N6: the node's `schema_behind` event reaches its facts through the watcher's reader and opens
+/// its page, and the watcher's query asks for the kind.
+#[test]
+fn x_ar3_n6_the_schema_behind_event_reaches_the_facts_and_pages() {
+    let mut t = fixture();
+    t.events.rows.push(args![2i64, "schema_behind", NOW - HOUR]);
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+    let at = |id: i64| {
+        f.nodes
+            .iter()
+            .find(|n| n.id == id)
+            .and_then(|n| n.schema_behind_at)
+            .map(|t| t.get())
+    };
+    assert_eq!(at(2), Some(NOW - HOUR));
+    assert_eq!(at(1), None);
+    let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    assert!(keys.iter().any(|x| x == "schema-behind:n2"), "{keys:?}");
+    assert!(!keys.iter().any(|x| x == "schema-behind:n1"), "{keys:?}");
+    assert!(events_sql().contains("'schema_behind'"), "{}", events_sql());
+}
+
 /// The bucket moves' freeze knobs reach their blocks' facts: one that names another block than its
 /// bucket's row is a sweep pending onto the row's block (the oldest counts), one that names the
 /// row's own block a move in its freeze there; a knob that does not parse says nothing.
@@ -529,7 +551,7 @@ fn every_event_kind_the_facts_read_is_in_events_sql() {
 /// The fact of a node each paged event kind sets: the whole mapping, one row per kind (REVIEW28 P2-TS2).
 type EventFact = fn(&alerts::NodeFacts) -> Option<i64>;
 
-const EVENT_FACTS: [(&str, EventFact); 16] = [
+const EVENT_FACTS: [(&str, EventFact); 17] = [
     ("tls_expired", |n| n.tls_expired_at),
     ("piece_lost", |n| n.piece_lost_at),
     ("map_refused", |n| n.map_refused_at),
@@ -546,6 +568,9 @@ const EVENT_FACTS: [(&str, EventFact); 16] = [
     }),
     ("offsite_purge_burst", |n| {
         n.offsite_purge_burst_at.map(crate::units::UnixSecs::get)
+    }),
+    ("schema_behind", |n| {
+        n.schema_behind_at.map(crate::units::UnixSecs::get)
     }),
     ("events_dropped", |n| n.events_dropped_at),
     ("tls_pin", |n| n.tls_pin_at),

@@ -175,6 +175,8 @@ event_kinds! {
     RequestError = "request_error" => EventClass::Info, Origin::Node;
     Restore = "restore" => EventClass::Info, Origin::Node;
     Retention = "retention" => EventClass::Info, Origin::Node;
+    // a table or column this release reads is missing from the control database (`azctl schema apply`): the work that reads it waits (X-AR3-N6)
+    SchemaBehind = "schema_behind" => EventClass::Paged, Origin::Node;
     Scrub = "scrub" => EventClass::Info, Origin::Node;
     ScrubFinding = "scrub_finding" => EventClass::Info, Origin::Node;
     ShardCorrupt = "shard_corrupt" => EventClass::Info, Origin::Node;

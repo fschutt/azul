@@ -1064,7 +1064,8 @@ async fn set_restore_status(
 /// `HranaError::is_schema_gap`, the one classifier - the earlier `msg.contains("no such table")`
 /// was an error sorted by its text, X-AR3-N6); any other failure is `Failed` (K5, ARCH27 PATTERN
 /// repair.rs:731: every error read as "no table", so a request that could not be read waited
-/// without a word). `Absent` is no empty queue: the leader works no request while it lasts.
+/// without a word). `Absent` is no empty queue: the leader works no request while it lasts, and says
+/// so as a paged event ([`RestoreMemory::say_behind`]).
 fn queued_restores(
     answer: Result<azlin_proto::hrana::Rows, azlin_proto::hrana::HranaError>,
 ) -> Read<azlin_proto::hrana::Rows> {
@@ -1160,7 +1161,15 @@ pub struct RestoreMemory {
     /// each, never one a minute for the hour the sweep finds it (X-DELTA-NODE5-1). A request the
     /// sweep no longer finds is forgotten ([`RestoreMemory::keep_seen`]).
     told: BTreeSet<String>,
+    /// Rounds since the control database was first found behind this release in this spell (a table
+    /// or a column the restore statements name is not there), none while it reads: the page's event
+    /// is said at the first and then every [`SCHEMA_SAY_EVERY`] rounds (X-AR3-N6).
+    behind: Option<u32>,
 }
+
+/// How many rounds (3 s each: about an hour) pass between two `schema_behind` events of one spell:
+/// the page closes a day after the last notice, so a database that stays behind keeps it open.
+pub const SCHEMA_SAY_EVERY: u32 = 1_200;
 
 /// The most request ids [`RestoreMemory`] keeps. A memory cleared at every sweep holds at most the
 /// sweep's [`RESTORE_SWEEP_ROWS`] and what the queue's rounds refused since, so it never gets here;
@@ -1182,6 +1191,21 @@ impl RestoreMemory {
     /// A sweep read exactly the requests of `seen`: a request that left the window is forgotten.
     fn keep_seen(&mut self, seen: &BTreeSet<String>) {
         self.told.retain(|id| seen.contains(id));
+    }
+
+    /// The restore statements met a database whose schema is behind this release: this leader works
+    /// no customer's restore. Said as a `schema_behind` event (a paged kind: the watcher opens the
+    /// page) at the first round of the spell and then every [`SCHEMA_SAY_EVERY`] rounds.
+    fn say_behind(&mut self) {
+        let round = self.behind.map_or(0, |r| r.wrapping_add(1));
+        self.behind = Some(round);
+        if round.is_multiple_of(SCHEMA_SAY_EVERY) {
+            crate::event!(
+                log::Level::Error,
+                "schema_behind",
+                "the control database lacks a table or a column the restore queue reads (restore_requests): this leader works no customer's restore until `azctl schema apply` has brought the database to the schema of this release; it says so again in an hour"
+            );
+        }
     }
 }
 
@@ -1307,7 +1331,11 @@ pub async fn restore_pass<'a, Q, QF, R, RF, P, F, S, G, A, AF>(
                     None => rows = Some(r),
                 }
             }
-            Read::Absent => return,
+            // the schema is behind: no empty queue, an event that pages and a round without work
+            Read::Absent => {
+                memory.say_behind();
+                return;
+            }
             // said, and tried again on the next round: never "nothing queued" without a word
             Read::Failed(e) if n == 0 => {
                 log::warn!(target: "azlin::restore", "{e}; tried again on the next round");
@@ -1319,6 +1347,8 @@ pub async fn restore_pass<'a, Q, QF, R, RF, P, F, S, G, A, AF>(
             }
         }
     }
+    // both statements read: the database has what this release needs, a spell is over
+    memory.behind = None;
     let Some(rows) = rows else {
         return;
     };
@@ -2707,7 +2737,17 @@ mod tests {
         db: &rusqlite::Connection,
         stmt: &azlin_proto::hrana::Stmt,
     ) -> azlin_proto::hrana::Rows {
-        use azlin_proto::hrana::Value;
+        control_query(db, stmt).expect("the statement reads")
+    }
+
+    /// [`control_rows`] with the database's refusal as the Hrana error the node would get (a
+    /// statement over a table the database lacks says `no such table`).
+    fn control_query(
+        db: &rusqlite::Connection,
+        stmt: &azlin_proto::hrana::Stmt,
+    ) -> Result<azlin_proto::hrana::Rows, azlin_proto::hrana::HranaError> {
+        use azlin_proto::hrana::{HranaError, Value};
+        let refused = |e: rusqlite::Error| HranaError::Stmt(e.to_string(), stmt.sql.clone());
         let params: Vec<rusqlite::types::Value> = stmt
             .args
             .iter()
@@ -2716,7 +2756,7 @@ mod tests {
                 other => panic!("an argument of {other:?}"),
             })
             .collect();
-        let mut q = db.prepare(&stmt.sql).unwrap();
+        let mut q = db.prepare(&stmt.sql).map_err(refused)?;
         let cols: Vec<String> = q.column_names().iter().map(|c| c.to_string()).collect();
         let rows = q
             .query_map(rusqlite::params_from_iter(params), |r| {
@@ -2732,14 +2772,14 @@ mod tests {
                     })
                     .collect::<rusqlite::Result<Vec<Value>>>()
             })
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-        azlin_proto::hrana::Rows {
+            .map_err(refused)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(refused)?;
+        Ok(azlin_proto::hrana::Rows {
             cols,
             rows,
             ..Default::default()
-        }
+        })
     }
 
     /// A control database holding the bucket `b` (block 1) and the signed requests `rows` as
@@ -3149,7 +3189,7 @@ mod tests {
                 plan,
                 &[1],
                 clock,
-                |stmt| std::future::ready(Ok(control_rows(control, &stmt))),
+                |stmt| std::future::ready(control_query(control, &stmt)),
                 || {
                     std::future::ready(RestoreRound {
                         buckets: &buckets,
@@ -3360,6 +3400,144 @@ mod tests {
             all.iter().all(|e| !e.contains("does not verify")),
             "a row that verifies is no altered one: {all:?}"
         );
+    }
+
+    // ---- X-AR3-N6: a leader whose control database lacks the restore queue's table --------------------
+
+    /// X-AR3-N6: the leader read a missing `restore_requests` table as "nothing queued" with
+    /// `msg.contains("no such table")` and said nothing, so customers' restores went unrun with no page.
+    /// Through the production pass over a control database without the table: no request is worked and
+    /// nothing is written (a missing table is no empty queue), and the leader says so as a PAGED event
+    /// (`schema_behind`) at its first round and again every [`SCHEMA_SAY_EVERY`] rounds - not every three
+    /// seconds; the REAL consumer (`watcher::facts_from`, `alerts::evaluate`) opens `schema-behind:n1` from
+    /// the event the pass produced; when the table is back the spell is over and the next absence says so
+    /// at once. On the old code the pass is silent: the first assertion about the events fails (0 of 2).
+    #[tokio::test]
+    async fn x_ar3_n6_a_leader_whose_control_database_lacks_the_restore_table_says_so_and_pages() {
+        use azlin_proto::alerts::{evaluate, Alert};
+        use azlin_proto::events::{EventClass, EventKind};
+        use azlin_proto::hrana::{Rows, Value};
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        queue_signed(&control, &bed, "waits", "p/", 30);
+        control
+            .execute_batch("alter table restore_requests rename to restore_requests_gone;")
+            .unwrap();
+        crate::util::logging::tap();
+        let mut restores = RestoreLoop::default();
+        for _ in 0..=SCHEMA_SAY_EVERY {
+            let plan = restores.begin(true).expect("a leader works");
+            let run = bed.pass(&control, plan, bed.t).await;
+            assert!(
+                run.ids.is_empty() && run.writes.is_empty(),
+                "a missing table is no empty queue and nothing is worked: {:?} {:?}",
+                run.ids,
+                run.writes
+            );
+        }
+        let said: Vec<_> = crate::util::logging::tapped()
+            .into_iter()
+            .filter(|e| e.kind == "schema_behind")
+            .collect();
+        assert_eq!(
+            said.len(),
+            2,
+            "told at the first round and an hour later, never every round: {said:?}"
+        );
+        assert!(
+            said[0].message.contains("restore_requests")
+                && said[0].message.contains("azctl schema apply"),
+            "{said:?}"
+        );
+        // a paged kind, and the watcher's reader opens a page from what the pass produced
+        let kind = EventKind::parse("schema_behind").expect("the kind exists");
+        assert_eq!(kind.class(), EventClass::Paged);
+        let now = bed.t;
+        let rows = |cols: &[&str], data: Vec<Vec<Value>>| Rows {
+            cols: cols.iter().map(|c| c.to_string()).collect(),
+            rows: data,
+            ..Default::default()
+        };
+        let tables = azlin_proto::watcher::Tables {
+            blocks: rows(
+                &[
+                    "id",
+                    "name",
+                    "endpoint",
+                    "box_pubkey",
+                    "k",
+                    "m",
+                    "created_at",
+                ],
+                vec![azlin_proto::args![
+                    1i64,
+                    "b1",
+                    "https://b1.example",
+                    "pk",
+                    2i64,
+                    1i64,
+                    now - 90 * 86_400
+                ]],
+            ),
+            nodes: rows(
+                &[
+                    "id",
+                    "block_id",
+                    "slot",
+                    "name",
+                    "cluster_addr",
+                    "datacenter",
+                    "created_at",
+                ],
+                vec![azlin_proto::args![
+                    1i64,
+                    1i64,
+                    0i64,
+                    "n1",
+                    "203.0.113.9:7000",
+                    "DC-A",
+                    now - 30 * 86_400
+                ]],
+            ),
+            events: rows(
+                &["node_id", "kind", "at"],
+                vec![azlin_proto::args![1i64, kind.as_str(), now - 600]],
+            ),
+            ..Default::default()
+        };
+        let facts = azlin_proto::watcher::facts_from(
+            &tables,
+            now,
+            azlin_proto::units::Secs::new(120),
+            Some(now + 3 * 86_400),
+        );
+        let pages: Vec<String> = evaluate(&facts).iter().map(Alert::key).collect();
+        assert!(
+            pages.contains(&"schema-behind:n1".to_string()),
+            "the event pages: {pages:?}"
+        );
+        // the table is back: the request is worked, and the next absence says so at once
+        control
+            .execute_batch("alter table restore_requests_gone rename to restore_requests;")
+            .unwrap();
+        let plan = restores.begin(true).expect("a leader works");
+        let run = bed.pass(&control, plan, bed.t).await;
+        assert!(
+            run.ids.contains(&RestoreBed::first_page("waits")),
+            "{:?}",
+            run.ids
+        );
+        control
+            .execute_batch("alter table restore_requests rename to restore_requests_gone;")
+            .unwrap();
+        crate::util::logging::tap();
+        let plan = restores.begin(true).expect("a leader works");
+        bed.pass(&control, plan, bed.t).await;
+        let again: Vec<_> = crate::util::logging::tapped()
+            .into_iter()
+            .filter(|e| e.kind == "schema_behind")
+            .collect();
+        assert_eq!(again.len(), 1, "a new spell says so at once: {again:?}");
     }
 
     // ---- X-DELTA-NODE5-13 (a): the loop's query phase and cadence, entered through the loop ------------

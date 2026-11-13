@@ -239,6 +239,7 @@ fn class_all_is_exhaustive() {
         OffsiteUnreadable,
         OffsitePurgeBurst,
         LatePayment,
+        SchemaBehind,
     ];
     assert_eq!(
         every.len(),
@@ -1906,6 +1907,27 @@ fn a_burst_of_purges_waiting_to_leave_the_off_site_copy_pages_the_operator() {
     assert!(keys(&f).is_empty(), "an event: it closes after its window");
 }
 
+/// X-AR3-N6: a leader that cannot find the table of the restore queue says so, and the watcher
+/// pages: customers' restores wait while the database is behind the release. It closes after its
+/// window like its siblings.
+#[test]
+fn a_control_database_behind_the_nodes_release_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].schema_behind_at = Some(UnixSecs::new(NOW - HOUR));
+    assert_eq!(keys(&f), strings(&["schema-behind:n2"]));
+    let rule = Class::SchemaBehind.rule();
+    assert_eq!(rule.id, "schema-behind");
+    assert_eq!(rule.severity, Severity::Critical);
+    assert!(rule.event && rule.cleared.is_empty());
+    assert!(
+        rule.todo.contains("azctl schema apply"),
+        "the page says what to run: {}",
+        rule.todo
+    );
+    f.nodes[1].schema_behind_at = Some(UnixSecs::new(NOW - 25 * HOUR));
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the
 /// one sign of a mis-issued certificate anything in the stack would see.
 #[test]
@@ -2713,6 +2735,10 @@ fn fixtures_of_the_quiet_classes() -> Vec<(Class, Facts)> {
         (
             Class::OffsitePurgeBurst,
             wrong(|f| f.nodes[0].offsite_purge_burst_at = db(NOW - HOUR)),
+        ),
+        (
+            Class::SchemaBehind,
+            wrong(|f| f.nodes[0].schema_behind_at = db(NOW - HOUR)),
         ),
         (Class::CapacityGrowth, capacity(true, false, 0)),
         (Class::TierFill, capacity(false, true, 0)),

@@ -114,11 +114,12 @@ pub enum Class {
     OffsiteUnreadable,
     OffsitePurgeBurst,
     LatePayment,
+    SchemaBehind,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 59] = [
+    pub const ALL: [Class; 60] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -178,6 +179,7 @@ impl Class {
         Class::OffsiteUnreadable,
         Class::OffsitePurgeBurst,
         Class::LatePayment,
+        Class::SchemaBehind,
     ];
 
     /// The class's entry in the text table.
@@ -324,7 +326,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 59] = [
+pub static RULES: [Rule; 60] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1092,6 +1094,19 @@ pub static RULES: [Rule; 59] = [
         clear_secs: Secs::ZERO,
         event: false,
     },
+    Rule {
+        class: Class::SchemaBehind,
+        id: "schema-behind",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): the control database is behind this release and work waits for it",
+        cleared: "",
+        todo: "A table or a column this node's release reads is not in the control database, so what reads it waits: the event names the work (a leader that cannot read the restore queue runs no customer's point-in-time restore, and the token server's poll keeps saying queued). The database was not brought to the schema of this release, or an older backup was restored into it: run `azctl schema apply`, and the node goes on at its next round. The page closes a day after the last notice.",
+        when: "the node reported in the last 24 hours that the control database lacks a table or a column its release reads (it says so every hour while that lasts)",
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
+        event: true,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1450,6 +1465,10 @@ pub struct NodeFacts {
     /// The node's newest `offsite_purge_burst` event: more purged versions wait to leave the
     /// copy than the node allows. When the control database took it, by its own clock.
     pub offsite_purge_burst_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
+    /// The node's newest `schema_behind` event: the control database lacks a table or column its
+    /// release reads, so the work that reads it waits (X-AR3-N6). When the control database took it,
+    /// by its own clock.
+    pub schema_behind_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// The node's newest `tls_pin` event: a far end it pins (Turso, an encrypted DNS server)
@@ -2318,6 +2337,12 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         EVENT_WINDOW_SECS.to_i64(),
     ) {
         out.push(alert(Class::OffsitePurgeBurst));
+    }
+    if within(
+        n.schema_behind_at.map(crate::units::UnixSecs::get),
+        EVENT_WINDOW_SECS.to_i64(),
+    ) {
+        out.push(alert(Class::SchemaBehind));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS.to_i64())
