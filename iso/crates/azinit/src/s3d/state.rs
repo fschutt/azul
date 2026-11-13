@@ -705,8 +705,15 @@ pub fn settle(
             .map(|f| d.join(f.name()))
             .chain(std::iter::once(d.join(MARKER)));
         for p in files {
-            if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file()) {
-                continue;
+            match holds_file(&p) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                // a copy that cannot be looked at is not "gone": it stays on that disk, acted on again or winning when
+                // the home flips. Said, like a copy that cannot be removed; the next start tries again (ARCH30-3)
+                Err(e) => {
+                    s.problems.push(e);
+                    continue;
+                }
             }
             match DurableFile::new(&p).remove() {
                 Ok(()) => s.removed.push(p),

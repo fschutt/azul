@@ -1457,3 +1457,48 @@ fn ar6_g3_every_registry_row_has_a_writer_that_writes_its_file_and_nothing_else(
         );
     }
 }
+
+/// ARCH30-3, a blind spot of the sweep (`symlink_metadata(..).is_ok_and(..)` asks what `exists()` asks, and no
+/// entry of the lint names it): the last step of the settling removes the copies a set left on the other disks
+/// ("moved, not copied"). A copy that cannot be looked at was skipped as "not a file": the stale copy stayed,
+/// unsaid, to be acted on again or to win when the home flips. Now it is a problem naming the copy, and the next
+/// start removes it. (RED by `is_ok_and`, the old read: the planted failure is never made and the copy is removed.)
+#[test]
+fn x_arch30_3_a_stale_copy_that_cannot_be_looked_at_is_a_problem_not_a_file_that_is_gone() {
+    let ssd = tempfile::tempdir().unwrap();
+    let d1 = tempfile::tempdir().unwrap();
+    mark(ssd.path(), 300);
+    put(ssd.path(), StateFile::ControlSticky, "mine");
+    mark(d1.path(), 200);
+    put(d1.path(), StateFile::EventsUnsent, "stale events");
+    let home = StateHome::at(ssd.path());
+    let copy = d1.path().join(StateFile::EventsUnsent.name());
+    let planted = crate::util::present::fault::plant(&copy);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(400));
+    assert_eq!(
+        planted.fired(),
+        1,
+        "the removal asked about the copy (it read the failure as 'not a file')"
+    );
+    assert!(
+        s.problems
+            .iter()
+            .any(|p| p.contains(StateFile::EventsUnsent.name())),
+        "{:?}",
+        s.problems
+    );
+    assert!(
+        !s.removed.contains(&copy),
+        "removed what it could not look at"
+    );
+    assert_eq!(
+        get(d1.path(), StateFile::EventsUnsent).as_deref(),
+        Some("stale events"),
+        "a copy that could not be looked at is left where it is"
+    );
+    // the disk answers again: the next settling removes it
+    drop(planted);
+    let s = settle(&home, &[d1.path().to_path_buf()], UnixSecs::new(500));
+    assert_eq!(s.problems, Vec::<String>::new());
+    assert_eq!(get(d1.path(), StateFile::EventsUnsent), None);
+}
