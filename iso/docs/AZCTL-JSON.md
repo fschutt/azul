@@ -1203,12 +1203,20 @@ A failed drill is a finding (exit 1).
 ```json
 {"contract":1,"command":"offsite status","env":"dev","at":1759900000,
  "target":"http://127.0.0.1:8797/","lag_secs":0,"waiting":false,"last_error":null,"copied_objects":42,
- "copied_bytes":104857600,"snapshot_index":1200,"updated_at":1759899990,
+ "copied_bytes":104857600,"snapshot_index":1200,"snapshot_age_secs":7200,"snapshot_stale":false,
+ "snapshot_ask_error":null,"updated_at":1759899990,
  "audit":{"running":false,"checked":0,"last":{"started_at":1759890000,"done_at":1759890060,"checked":42,
    "read_back":1,"read_bytes":2500000,"found":1,"rewritten":1,
    "gaps":[{"path":"objects/00ab.../00000000000000000017-1f2e3d4c5b6a7980.obj","version":17,"kind":"Missing","rewritten":true}]}},
  "restore":{"state":"done","done":40,"total":40,"bytes":104000000,"failed":[],"buckets":[{"bucket":"d-x","as_of":1759800000}]}}
 ```
+
+`snapshot_age_secs` is how long ago the copy's newest Raft snapshot went up by the node's own clock (null when
+there is none, it carries no time, or its time is ahead of the clock), `snapshot_stale` whether a restore now
+would take its deletions from a snapshot too old (over 48 hours, with entries applied since) to be called whole,
+`snapshot_ask_error` what the node answered the copier's last ask for a fresh one while the asks fail (the text
+`offsite status` prints says it as "snapshot N, up H h ago"). A node on an older release says none of the
+three: they read null.
 
 `audit` is the copy's audit: whether a pass is running and the last finished one; each gap's `kind` is
 `"Missing"`, `"NoSidecar"` or `{"Damaged": "<why>"}`, and `rewritten` says it was written again from the
