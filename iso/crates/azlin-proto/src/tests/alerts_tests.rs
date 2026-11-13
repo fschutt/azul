@@ -244,6 +244,7 @@ fn class_all_is_exhaustive() {
         LatePayment,
         SchemaBehind,
         OffsiteSnapshotStale,
+        RestoreAltered,
     ];
     assert_eq!(
         every.len(),
@@ -1957,6 +1958,28 @@ fn an_off_site_snapshot_too_old_for_a_restore_pages_the_operator() {
     assert!(keys(&f).is_empty(), "an event: it closes after its window");
 }
 
+/// X-DELTA-OFFSITE4-7: a node token that edits customers' restore requests left an Info event no rule
+/// read; the first sign of a compromised node token was a customer's complaint. The leader's telling of a
+/// row that does not verify is a paged kind of its own now, and pages like its siblings: critical (a
+/// customer's restore may not have run), closing after its window, and the page says what to do.
+#[test]
+fn a_restore_request_row_that_does_not_verify_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].restore_altered_at = Some(UnixSecs::new(NOW - HOUR));
+    assert_eq!(keys(&f), strings(&["restore-altered:n2"]));
+    let rule = Class::RestoreAltered.rule();
+    assert_eq!(rule.id, "restore-altered");
+    assert_eq!(rule.severity, Severity::Critical);
+    assert!(rule.event && rule.cleared.is_empty());
+    assert!(
+        rule.todo.contains("node token") && rule.todo.contains("have the customer ask again"),
+        "the page says what happened and what to do: {}",
+        rule.todo
+    );
+    f.nodes[1].restore_altered_at = Some(UnixSecs::new(NOW - 25 * HOUR));
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the
 /// one sign of a mis-issued certificate anything in the stack would see.
 #[test]
@@ -2775,6 +2798,10 @@ fn fixtures_of_the_quiet_classes() -> Vec<(Class, Facts)> {
         (
             Class::OffsiteSnapshotStale,
             wrong(|f| f.nodes[0].offsite_snapshot_stale_at = db(NOW - HOUR)),
+        ),
+        (
+            Class::RestoreAltered,
+            wrong(|f| f.nodes[0].restore_altered_at = db(NOW - HOUR)),
         ),
         (Class::CapacityGrowth, capacity(true, false, 0)),
         (Class::TierFill, capacity(false, true, 0)),

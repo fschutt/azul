@@ -1333,7 +1333,7 @@ impl RestoreMemory {
         }
         crate::event!(
             log::Level::Warn,
-            "restore",
+            "restore_altered",
             "restore: {n} more rows of the window do not verify and are not told one by one (at most {RESTORE_TELL_MAX} a round): a node token wrote rows of its own into restore_requests, or edited customers' requests; nothing is run for them and nothing is written, and a restore a customer asked for may not have run: look at who wrote them, rotate that node's token, and have the customers ask again"
         );
     }
@@ -1648,15 +1648,19 @@ pub async fn restore_rows<P, F, S, G, A, AF>(
                 .await;
                 // the refusal is the telling: the sweep finds this row again as `refused`
                 memory.remember(&id);
-                log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
+                // a node token's write, or a generation this node does not trust: the paged kind (X-DELTA-OFFSITE4-7)
+                log::warn!(target: "azlin::restore_altered", "restore {id}: refused ({why})");
             } else if memory.first_telling(&id) {
                 // A node token edited a signed column (or the signature) of a request together
                 // with a word, or made a row of its own: nothing is run for it and nothing is
                 // written, so the operator is told - once, not every sweep (X-DELTA-NODE5-1). The
                 // token server's poll refuses the same row when it does not verify there either.
+                // the paged kind: the first sign of a compromised node token was a customer's complaint
+                // (X-DELTA-OFFSITE4-7); `restore` keeps the completions and the node's word over a request
+                // nothing applied
                 crate::event!(
                     log::Level::Warn,
-                    "restore",
+                    "restore_altered",
                     "restore {id}: its row says {word:?} and does not verify ({why}): a column the token server signed, or the signature, was edited after the request was queued, another writer made the row, or the generation that signed it has retired; nothing is run for it and nothing is written, and a restore a customer asked for may not have run: look at who wrote it, and have the customer ask again"
                 );
             }
@@ -3668,7 +3672,10 @@ mod tests {
     fn told(id: &str) -> Vec<String> {
         crate::util::logging::tapped()
             .into_iter()
-            .filter(|e| e.kind == "restore" && e.message.contains(&format!("restore {id}:")))
+            .filter(|e| {
+                (e.kind == "restore" || e.kind == "restore_altered")
+                    && e.message.contains(&format!("restore {id}:"))
+            })
             .map(|e| e.message)
             .collect()
     }
@@ -3846,6 +3853,128 @@ mod tests {
             all.iter().all(|e| !e.contains("does not verify")),
             "a row that verifies is no altered one: {all:?}"
         );
+    }
+
+    // ---- X-DELTA-OFFSITE4-7: the telling of an altered row is a page ------------------------------------
+
+    /// The pages the REAL watcher opens from one event of `kind` told by node 1 an hour ago.
+    fn pages_of(kind: &str) -> Vec<String> {
+        use azlin_proto::alerts::{evaluate, Alert};
+        use azlin_proto::hrana::{Rows, Value};
+        let now = 1_800_000_000i64;
+        let rows = |cols: &[&str], data: Vec<Vec<Value>>| Rows {
+            cols: cols.iter().map(|c| c.to_string()).collect(),
+            rows: data,
+            ..Default::default()
+        };
+        let tables = azlin_proto::watcher::Tables {
+            blocks: rows(
+                &[
+                    "id",
+                    "name",
+                    "endpoint",
+                    "box_pubkey",
+                    "k",
+                    "m",
+                    "created_at",
+                ],
+                vec![azlin_proto::args![
+                    1i64,
+                    "b1",
+                    "https://b1.example",
+                    "pk",
+                    2i64,
+                    1i64,
+                    now - 90 * 86_400
+                ]],
+            ),
+            nodes: rows(
+                &[
+                    "id",
+                    "block_id",
+                    "slot",
+                    "name",
+                    "cluster_addr",
+                    "datacenter",
+                    "created_at",
+                ],
+                vec![azlin_proto::args![
+                    1i64,
+                    1i64,
+                    0i64,
+                    "n1",
+                    "203.0.113.9:7000",
+                    "DC-A",
+                    now - 30 * 86_400
+                ]],
+            ),
+            events: rows(
+                &["node_id", "kind", "at"],
+                vec![azlin_proto::args![1i64, kind, now - 600]],
+            ),
+            ..Default::default()
+        };
+        let facts = azlin_proto::watcher::facts_from(
+            &tables,
+            now,
+            azlin_proto::units::Secs::new(120),
+            Some(now + 3 * 86_400),
+        );
+        evaluate(&facts).iter().map(Alert::key).collect()
+    }
+
+    /// X-DELTA-OFFSITE4-7: a compromised storage node edits fifty customers' pending requests; the leader
+    /// found each row not to verify and said so as an Info event no rule read, among the completions, and
+    /// nobody was paged. Through `RestoreLoop::begin` + `restore_pass` over a control database where a node
+    /// token edited a signed request: the leader's telling is the paged kind `restore_altered` (the one a
+    /// queued row's refusal and a finished row's telling both use) and the REAL watcher opens
+    /// `restore-altered:n1` from it; a completion stays an Info event of the kind `restore`, which opens
+    /// nothing. On the old code the telling is of the kind `restore`: the first assertion (the kind of the
+    /// telling) fails.
+    #[tokio::test]
+    async fn x_delta_offsite4_7_a_node_tokens_edit_of_a_customers_request_opens_a_page() {
+        use azlin_proto::events::{EventClass, EventKind};
+        // a word on a row the signature covers differently, and the signature only: the finished row's telling and
+        // the queued row's refusal
+        for (what, tamper) in [TAMPERS[0], TAMPERS[1]] {
+            let bed = RestoreBed::new();
+            let control = two_signed_requests(&bed);
+            control.execute(tamper, []).unwrap();
+            crate::util::logging::tap();
+            let mut restores = RestoreLoop::default();
+            let plan = restores.begin(true).expect("a leader works");
+            bed.pass(&control, plan, bed.t).await;
+            let said = crate::util::logging::tapped();
+            let told: Vec<_> = said
+                .iter()
+                .filter(|e| e.message.contains("restore r1:"))
+                .collect();
+            assert!(
+                !told.is_empty() && told.iter().all(|e| e.kind == "restore_altered"),
+                "{what}: the telling of an altered row is the paged kind: {told:?}"
+            );
+            let kind = EventKind::parse("restore_altered").expect("the kind exists");
+            assert_eq!(kind.class(), EventClass::Paged);
+            assert!(
+                pages_of(&told[0].kind).contains(&"restore-altered:n1".to_string()),
+                "{what}: the real watcher opens the page from what the loop wrote"
+            );
+            // the honest request beside it ran: its completion is an Info event and opens no page
+            let done: Vec<_> = said
+                .iter()
+                .filter(|e| e.message.contains("restore ok:"))
+                .collect();
+            assert!(
+                !done.is_empty() && done.iter().all(|e| e.kind == "restore"),
+                "{what}: a completion keeps the kind `restore`: {done:?}"
+            );
+            assert!(
+                !pages_of("restore")
+                    .iter()
+                    .any(|k| k.starts_with("restore-altered")),
+                "{what}: a completion opens no altered-row page"
+            );
+        }
     }
 
     // ---- X-AR3-N6: a leader whose control database lacks the restore queue's table --------------------
@@ -4333,7 +4462,7 @@ mod tests {
         let said = crate::util::logging::tapped();
         let single = said
             .iter()
-            .filter(|e| e.kind == "restore" && e.message.starts_with("restore junk6_"))
+            .filter(|e| e.kind == "restore_altered" && e.message.starts_with("restore junk6_"))
             .count();
         assert_eq!(
             single, RESTORE_TELL_MAX,
@@ -4341,7 +4470,7 @@ mod tests {
         );
         let summary: Vec<&str> = said
             .iter()
-            .filter(|e| e.kind == "restore" && e.message.starts_with("restore: "))
+            .filter(|e| e.kind == "restore_altered" && e.message.starts_with("restore: "))
             .map(|e| e.message.as_str())
             .collect();
         assert_eq!(summary.len(), 1, "and the rest in one event: {summary:?}");
@@ -4625,13 +4754,15 @@ mod tests {
             let said = crate::util::logging::tapped();
             named.push(
                 said.iter()
-                    .filter(|e| e.kind == "restore" && e.message.starts_with("restore junk6_"))
+                    .filter(|e| {
+                        e.kind == "restore_altered" && e.message.starts_with("restore junk6_")
+                    })
                     .map(|e| e.message.split(':').next().unwrap_or("").to_string())
                     .collect(),
             );
             summaries.push(
                 said.iter()
-                    .filter(|e| e.kind == "restore" && e.message.starts_with("restore: "))
+                    .filter(|e| e.kind == "restore_altered" && e.message.starts_with("restore: "))
                     .count(),
             );
         }

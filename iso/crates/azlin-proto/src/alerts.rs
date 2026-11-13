@@ -116,11 +116,12 @@ pub enum Class {
     LatePayment,
     SchemaBehind,
     OffsiteSnapshotStale,
+    RestoreAltered,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 61] = [
+    pub const ALL: [Class; 62] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -182,6 +183,7 @@ impl Class {
         Class::LatePayment,
         Class::SchemaBehind,
         Class::OffsiteSnapshotStale,
+        Class::RestoreAltered,
     ];
 
     /// The class's entry in the text table.
@@ -328,7 +330,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 61] = [
+pub static RULES: [Rule; 62] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1122,6 +1124,19 @@ pub static RULES: [Rule; 61] = [
         clear_secs: Secs::ZERO,
         event: true,
     },
+    Rule {
+        class: Class::RestoreAltered,
+        id: "restore-altered",
+        severity: Severity::Critical,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): a restore request row does not verify and no restore ran for it",
+        cleared: "",
+        todo: "The leader of this node's block found a row of `restore_requests` that the token server's signature does not cover: a node token wrote it or edited a signed column (a node's Turso token can write that table), or the token server signed it with a generation this node no longer trusts. Nothing was run for it and nothing was written, so a customer's point-in-time restore may not have run, and the poll says so (refused). The event names the request and what the row says; the leader that told it is this node, not the writer. Look at who wrote the row (`azctl incident list` shows it as altered), replace the Turso token of the node you suspect (`azctl node token give <node>`, then revoke the old one at Turso), and have the customer ask again. The page closes a day after the last notice.",
+        when: "the node reported in the last 24 hours that a restore request row does not verify (it says so once per row and, for a window of such rows, once a sweep)",
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
+        event: true,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1526,6 +1541,9 @@ pub struct NodeFacts {
     /// restore may call whole while the node applies entries (X-DELTA-NODE5-12). When the control
     /// database took it, by its own clock.
     pub offsite_snapshot_stale_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
+    /// The node's newest `restore_altered` event: its restore loop found a request row that does not verify,
+    /// a node token's write or edit (X-DELTA-OFFSITE4-7). When the control database took it, by its own clock.
+    pub restore_altered_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// The node's newest `tls_pin` event: a far end it pins (Turso, an encrypted DNS server)
@@ -2525,6 +2543,12 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         EVENT_WINDOW_SECS.to_i64(),
     ) {
         out.push(alert(Class::OffsiteSnapshotStale));
+    }
+    if within(
+        n.restore_altered_at.map(crate::units::UnixSecs::get),
+        EVENT_WINDOW_SECS.to_i64(),
+    ) {
+        out.push(alert(Class::RestoreAltered));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS.to_i64())
