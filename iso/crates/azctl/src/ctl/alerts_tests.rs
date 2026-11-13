@@ -349,3 +349,146 @@ fn x_ar3_nd1_a_page_of_a_class_this_azctl_does_not_know_is_listed_open() {
         "a page from before the alerts is still left out"
     );
 }
+
+/// X-DELTA-NODE6-8: a page of a class this AzCtl does not know had no way out (nothing resolved it, and azctl had no
+/// command). `azctl alerts resolve <key>` closes it, with an audit row, and closes ONLY such a page: the page of a class
+/// this AzCtl knows is the watcher's, one from before the alerts closes by itself, and a key that is not open is a
+/// usage error. A plan changes nothing. Through the real SQLite stand-in of the control database.
+#[test]
+fn x_delta_node6_8_alerts_resolve_closes_only_an_unknown_page_and_writes_an_audit_row() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let insert = "insert into pages(block_id, kind, message, sent_at, class, node_id, severity) values(0, ?, ?, ?, ?, ?, ?)";
+        for (key, class, node) in [
+            ("zz-newer:n7", Some("zz-newer"), Some(7i64)),
+            ("node-down:n3", Some("node-down"), Some(3)),
+            ("block:b1:down", None, None),
+        ] {
+            ctl.client
+                .execute(
+                    insert,
+                    azlin_proto::args![
+                        key,
+                        "Azlin critical: x. Open AzCtl.",
+                        NOW,
+                        class.map(String::from),
+                        node,
+                        "critical"
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+        let open = |key: &'static str| {
+            let ctl = &ctl;
+            async move {
+                ctl.client
+                    .query(
+                        "select count(*) as n from pages where kind = ? and resolved_at is null",
+                        azlin_proto::args![key],
+                    )
+                    .await
+                    .unwrap()
+                    .first()
+                    .map(|r| r.i64("n"))
+                    .unwrap_or(-1)
+            }
+        };
+        // a plan changes nothing
+        let plan = resolve(&ctl, "zz-newer:n7", true).await.unwrap();
+        assert!(plan.dry_run, "{plan:?}");
+        assert_eq!(open("zz-newer:n7").await, 1);
+        // a page of a class this AzCtl knows is the watcher's; one from before the alerts closes by itself
+        for key in ["node-down:n3", "block:b1:down"] {
+            let refused = resolve(&ctl, key, false).await.expect_err("refused");
+            let said = format!("{refused:#}");
+            assert!(said.contains("closed by hand"), "{key}: {said}");
+        }
+        assert_eq!(open("node-down:n3").await, 1);
+        assert_eq!(open("block:b1:down").await, 1);
+        // a key that is not open
+        let none = resolve(&ctl, "nothing:n1", false)
+            .await
+            .expect_err("no page");
+        assert!(format!("{none:#}").contains("no open page"));
+        // the page of the unknown class closes, and only it
+        let done = resolve(&ctl, "zz-newer:n7", false).await.unwrap();
+        assert_eq!(done.result["resolved"], 1, "{done:?}");
+        assert_eq!(open("zz-newer:n7").await, 0);
+        assert_eq!(
+            (open("node-down:n3").await, open("block:b1:down").await),
+            (1, 1)
+        );
+        let audit = ctl
+            .client
+            .query(
+                "select detail from rollout_log where action = 'alerts-resolve'",
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(audit.len(), 1, "one audit row for the action");
+        assert!(
+            audit
+                .first()
+                .is_some_and(|r| r.str("detail").contains("zz-newer:n7")),
+            "{:?}",
+            audit.first().map(|r| r.str("detail"))
+        );
+        // it is not open any more
+        let again = resolve(&ctl, "zz-newer:n7", false)
+            .await
+            .expect_err("closed");
+        assert!(format!("{again:#}").contains("no open page"));
+    });
+}
+
+/// X-DELTA-NODE6-8: the list shows the words and the severity a page of an unknown class stores, not a sentence about
+/// a class: the operator reads what the newer watcher said, at its weight.
+#[test]
+fn x_delta_node6_8_the_list_shows_the_stored_words_and_severity_of_an_unknown_page() {
+    let mut rows = pages();
+    rows.push(PageRow {
+        id: 9,
+        key: "zz-newer:n7".into(),
+        class: PageClass::Unknown("zz-newer".into()),
+        node: Some(7),
+        opened_at: NOW - 60,
+        message: Some("Azlin critical: node 7 lost its controller. Open AzCtl.".into()),
+        severity: Some(azlin_proto::alerts::Severity::Critical),
+        ..Default::default()
+    });
+    let d = alerts_doc(&rows, &[], Some(NOW - 120), ChannelsDoc::default(), NOW);
+    let listed = d
+        .open
+        .iter()
+        .find(|r| r.key == "zz-newer:n7")
+        .expect("listed");
+    assert_eq!(listed.severity, "critical");
+    assert!(
+        listed
+            .text
+            .starts_with("Azlin critical: node 7 lost its controller."),
+        "{}",
+        listed.text
+    );
+    assert!(
+        listed.todo.contains("azctl alerts resolve"),
+        "{}",
+        listed.todo
+    );
+    // at its stored weight: with the critical block-down page (the older of the two first) and before the warning
+    let keys: Vec<&str> = d.open.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, vec!["block-down:b1", "zz-newer:n7", "node-down:n7"]);
+    // a retired page is left out like one from before the alerts (the watcher closes it)
+    let retired = PageRow {
+        id: 10,
+        key: "zz-old:n1".into(),
+        class: PageClass::Retired("zz-old".into()),
+        opened_at: NOW - 60,
+        ..Default::default()
+    };
+    let d = alerts_doc(&[retired], &[], None, ChannelsDoc::default(), NOW);
+    assert!(d.open.is_empty() && d.history.is_empty());
+}

@@ -1319,6 +1319,14 @@ Action documents, done at once (none asks first): `alerts test`'s result
 `alerts unmute`'s `{"class","node","block"}`. An unknown class is a `usage` error naming the
 classes; a missing table or column is `not_configured` (`azctl schema apply`).
 
+### `alerts resolve <key> [--dry-run]`
+
+Closes an open page by hand: only a page of a class this azctl does not know (a newer watcher wrote it) or one a
+release retired (`alerts::RETIRED`); the page of a class it knows is `refused` (its rule closes it when its condition
+is gone), and no open page of the key is a `usage` error. The plan `{"key","class","pages":[<page ids>]}`, the result
+`{"key","resolved":n}`; the action writes the audit row `alerts-resolve`. A missing table or column is
+`not_configured` (`azctl schema apply`).
+
 ### `alert silence add --match L=V ... --for D --reason R [--author A]` / `alert silence list` / `alert silence expire <id>`
 
 `alerts` and `alert` are the same command. `silence list`:

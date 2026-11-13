@@ -1459,6 +1459,7 @@ fn p2_ts3_no_address_or_token_planted_in_the_rows_reaches_a_notice() {
                 block: a.block,
                 resolved,
                 text: render(a.class, a.node, a.block, resolved),
+                foreign: None,
             };
             let all = format!(
                 "{} {} {} {:?}",

@@ -465,6 +465,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     change("alerts test").on(ALERTS),
     change("alerts mute").on(ALERTS),
     change("alerts unmute").on(ALERTS),
+    change("alerts resolve").on(ALERTS).plan(),
     read("alerts rules"),
     change("alerts silence add").on(ALERTS),
     read("alerts silence list"),

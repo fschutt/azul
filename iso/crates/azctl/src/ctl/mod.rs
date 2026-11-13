@@ -689,6 +689,15 @@ pub enum AlertsCmd {
         #[arg(long)]
         block: Option<i64>,
     },
+    /// Close an open page by hand, with an audit row: only a page of a class this AzCtl does not know (a newer
+    /// watcher wrote it) or one a release retired; a page of a known class is closed by its rule.
+    Resolve {
+        /// The page's key, as `alerts list` shows it (`node-down:n7`).
+        key: String,
+        /// Show the plan; change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Every alert class: its severity, when it opens, its notice and what to do.
     Rules,
     /// Silences: alerts matching labels open and show as silenced, but page nobody until the
@@ -9281,6 +9290,11 @@ async fn run(
                     let ctl = ctl_for(&cfg, &e).await?;
                     let a = alerts::unmute(&ctl, &class, node, block).await?;
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
+                AlertsCmd::Resolve { key, dry_run } => {
+                    let ctl = ctl_for(&cfg, &e).await?;
+                    let a = alerts::resolve(&ctl, &key, dry_run).await?;
+                    out::emit(&a, |a| action_text(a, out::done_line))?;
                 }
                 AlertsCmd::Silence { cmd } => {
                     let ctl = ctl_for(&cfg, &e).await?;

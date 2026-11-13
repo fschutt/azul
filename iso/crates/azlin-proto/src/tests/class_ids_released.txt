@@ -1,0 +1,64 @@
+# The alert class ids of the last released watcher (X-DELTA-NODE6-8), one per line. A page row names its class by
+# this id, and a build that no longer has the id leaves the page open for ever as one of an unknown class: a release
+# that removes or renames a class puts the old id in `alerts::RETIRED` (the test
+# `x_delta_node6_8_no_class_id_of_the_last_release_is_lost_without_a_retirement` fails otherwise). When a release goes
+# out, append the ids of the classes it added; never delete a line.
+block-down
+block-second-fault
+node-down
+upgrade-stuck
+upgrade-rolled-back
+crash-loop-rollback
+boot-stuck
+time-sync
+firewall
+dns-fallback
+dns-stale
+cert-expiring
+cert-expired
+node-cert-expiring
+cert-renewal-failing
+dc-loss
+repair-stuck
+chunks-lost
+pg-at-risk
+map-refused
+disk-failed
+disk-attention
+disks-server-wide
+meta-corrupt
+offsite-lag
+offsite-missing
+offsite-gap
+control-stale
+token-server-errors
+token-server-stalled
+node-token-ending
+token-server-token-ending
+watcher-token-ending
+secrets-ending
+logs-dropped
+capacity-growth
+tier-fill
+tier-closed
+payment-reversal
+test
+more
+daily-report
+canary-failed
+canary-stalled
+cert-unknown
+backup-stale
+tls-pin
+meta-disk-full
+operator-credential
+move-sweep-pending
+move-frozen
+disks-missing
+s3-errors
+s3-latency
+endpoint-unreachable
+token-server-unreachable
+offsite-unreadable
+offsite-purge-burst
+late-payment

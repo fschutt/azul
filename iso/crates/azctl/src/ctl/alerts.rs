@@ -352,14 +352,16 @@ pub fn alerts_doc_with(
     for p in pages {
         let class = match &p.class {
             alerts::PageClass::Known(class) => *class,
-            // a page from before the alerts has no class: it is left out
-            alerts::PageClass::Legacy => continue,
+            // a page from before the alerts has no class: it is left out, and so is one of a class a release
+            // retired (the watcher closes it on its next run)
+            alerts::PageClass::Legacy | alerts::PageClass::Retired(_) => continue,
             // a class this AzCtl does not know (X-AR3-ND1): the watcher that opened it is newer. It is
-            // listed all the same, by its key, never taken for a page from before the alerts
+            // listed all the same, by its key and with the words and the severity its row stores, never taken
+            // for a page from before the alerts
             alerts::PageClass::Unknown(id) => {
                 let row = unknown_class_row(p, id);
                 match p.resolved_at {
-                    None => open.push((alerts::Severity::Warning, row)),
+                    None => open.push((p.severity.unwrap_or(alerts::Severity::Warning), row)),
                     Some(_) => history.push(row),
                 }
                 continue;
@@ -396,18 +398,27 @@ pub fn alerts_doc_with(
     }
 }
 
-/// The row of a page whose class this AzCtl does not know: its key, a warning, and the words that say
-/// why it reads so.
+/// The row of a page whose class this AzCtl does not know: its key, the severity and the words its row stores (a
+/// warning and a sentence when it stores none), and what to do.
 fn unknown_class_row(p: &PageRow, class: &str) -> AlertRow {
+    let sentence =
+        || format!("an alert of the class {class}, which this AzCtl does not know, is open");
     AlertRow {
         id: p.id,
         key: p.key.clone(),
         class: class.to_string(),
-        severity: alerts::Severity::Warning.as_str().to_string(),
+        severity: p
+            .severity
+            .unwrap_or(alerts::Severity::Warning)
+            .as_str()
+            .to_string(),
         node: p.node,
         block: p.block,
-        text: format!("an alert of the class {class}, which this AzCtl does not know, is open"),
-        todo: "Update AzCtl to the release of the watcher that opened it: until then it is listed by its key only.".to_string(),
+        text: match alerts::foreign_words(p.message.as_deref()) {
+            Some(words) => format!("{words} (class {class}, which this AzCtl does not know)"),
+            None => sentence(),
+        },
+        todo: "A newer watcher or azctl wrote this page and this AzCtl has no rule for it. Update AzCtl to that release to see its rule; once its cause is gone, `azctl alerts resolve <key>` closes it.".to_string(),
         opened_at: p.opened_at,
         delivered_at: p.delivered_at,
         resolved_at: p.resolved_at,
@@ -825,6 +836,75 @@ pub async fn test(
     if direct && sent_here != Some(true) {
         a = a.degraded();
     }
+    Ok(a)
+}
+
+/// `azctl alerts resolve <key> [--dry-run]`: closes the open page `key` by hand (X-DELTA-NODE6-8). Only a page of a class
+/// this AzCtl does not know - a newer watcher wrote it, or a release retired its class - is closed this way: nothing
+/// else resolves it, and a page of a class it knows is the watcher's, which closes it when its condition is gone. The
+/// action writes its audit row.
+pub async fn resolve(ctl: &Ctl, key: &str, dry_run: bool) -> anyhow::Result<Action> {
+    let now = azinit::util::now();
+    let rows = rows_or_none(
+        ctl,
+        "select * from pages where kind = ? and resolved_at is null order by id",
+        args![key],
+    )
+    .await?;
+    let pages = watcher::page_rows(&rows);
+    if pages.is_empty() {
+        return Err(out::err(
+            out::USAGE,
+            format!("no open page `{key}` (`azctl alerts list` shows the open ones)"),
+        ));
+    }
+    if let Some(p) = pages.iter().find(|p| !p.class.resolvable_by_hand()) {
+        let what = match &p.class {
+            alerts::PageClass::Known(c) => format!(
+                "of the class `{}`, which this AzCtl knows: its rule closes it when its condition is gone",
+                c.id()
+            ),
+            _ => "from before the alerts: the watcher closes it on its next run".to_string(),
+        };
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "the page `{key}` is {what}; only a page of a class this AzCtl does not know, or one a release retired, is closed by hand"
+            ),
+        ));
+    }
+    let class = match pages.first().map(|p| &p.class) {
+        Some(alerts::PageClass::Unknown(c) | alerts::PageClass::Retired(c)) => {
+            alerts::foreign_class(c)
+        }
+        _ => "unreadable".to_string(),
+    };
+    let ids: Vec<i64> = pages.iter().map(|p| p.id).collect();
+    let summary =
+        format!("Close the page `{key}` (class {class}) by hand: no rule of this build judges it");
+    let mut a = Action::new("alerts resolve", dry_run, summary);
+    a.steps.push(format!(
+        "mark the page resolved now ({} row{}): nobody is told, and a newer watcher that still sees the condition opens a page again",
+        ids.len(),
+        if ids.len() == 1 { "" } else { "s" }
+    ));
+    a.details = json!({ "key": key, "class": class, "pages": ids });
+    if dry_run {
+        return Ok(a);
+    }
+    let stmts: Vec<azlin_proto::hrana::Stmt> = pages
+        .iter()
+        .map(|p| {
+            watcher::resolve_by_hand_stmt(
+                p.id,
+                azlin_proto::units::UnixSecs::<azlin_proto::units::OperatorClock>::new(now),
+            )
+        })
+        .collect();
+    ctl.client.execute_many(&stmts).await.map_err(schema_hint)?;
+    let detail = format!("{key} ({class})");
+    ctl.log_done("ctl", "alerts-resolve", Some(&detail)).await;
+    a.finish(json!({ "key": key, "resolved": ids.len() }));
     Ok(a)
 }
 

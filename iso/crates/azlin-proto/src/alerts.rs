@@ -2655,18 +2655,36 @@ pub enum PageClass {
     #[default]
     Legacy,
     /// A class this build does not know (a newer watcher or azctl wrote the page): nothing says its
-    /// condition is gone, so it stays open and every run says so ([`crate::watcher::page_problems`]).
+    /// condition is gone, so it stays open and every run says so ([`crate::watcher::page_problems`]). The page
+    /// row carries its own words and severity, and the run tells it by them ([`Foreign`], X-DELTA-NODE6-8);
+    /// `azctl alerts resolve` closes it.
     Unknown(String),
+    /// A class a release removed or renamed ([`RETIRED`]): its condition is no rule of this build any more, so
+    /// the page closes quietly, as one from before the alerts does.
+    Retired(String),
 }
+
+/// The ids of the classes a release removed or renamed: an open page of one resolves quietly instead of staying
+/// open for ever as a page of an unknown class (X-DELTA-NODE6-8). A release that takes a class out of
+/// [`Class::ALL`] puts its id here, and a test fails when an id of the previous release's classes is in
+/// neither list (`tests/class_ids_released.txt`, appended to when a release goes out).
+pub const RETIRED: &[&str] = &[];
 
 impl PageClass {
     /// The class of a `class` column: null (or no such column) is [`PageClass::Legacy`], an id this
-    /// build knows is [`PageClass::Known`], any other text is [`PageClass::Unknown`].
+    /// build knows is [`PageClass::Known`], one a release retired ([`RETIRED`]) is [`PageClass::Retired`],
+    /// any other text is [`PageClass::Unknown`].
     pub fn of_column(column: Option<&str>) -> PageClass {
+        PageClass::of_column_with(column, RETIRED)
+    }
+
+    /// [`PageClass::of_column`] with the retired ids given (a test's own list; production passes [`RETIRED`]).
+    pub fn of_column_with(column: Option<&str>, retired: &[&str]) -> PageClass {
         match column {
             None => PageClass::Legacy,
             Some(id) => match Class::from_id(id) {
                 Some(class) => PageClass::Known(class),
+                None if retired.contains(&id) => PageClass::Retired(id.to_string()),
                 None => PageClass::Unknown(id.to_string()),
             },
         }
@@ -2676,8 +2694,15 @@ impl PageClass {
     pub fn known(&self) -> Option<Class> {
         match self {
             PageClass::Known(class) => Some(*class),
-            PageClass::Legacy | PageClass::Unknown(_) => None,
+            PageClass::Legacy | PageClass::Unknown(_) | PageClass::Retired(_) => None,
         }
+    }
+
+    /// Whether an operator may close a page of this class by hand (`azctl alerts resolve`): only what no rule
+    /// of this build judges, a class it does not know and one a release retired. A page of a class it knows is
+    /// the watcher's: its rule says when the condition is gone.
+    pub fn resolvable_by_hand(&self) -> bool {
+        matches!(self, PageClass::Unknown(_) | PageClass::Retired(_))
     }
 }
 
@@ -2709,6 +2734,12 @@ pub struct PageRow {
     /// What the notice of its class counts, from THIS run's facts ([`tally_of`]); never stored. None for a
     /// class that does not count.
     pub tally: Option<Tally>,
+    /// The words the page row stores (`pages.message`): the text its opener wrote. A page of a class this
+    /// build does not know is told by them ([`Foreign`], X-DELTA-NODE6-8); none when the column is missing.
+    pub message: Option<String>,
+    /// The severity the page row stores (`pages.severity`), as the opener wrote it; none when the column is
+    /// missing or its text is no severity this build knows.
+    pub severity: Option<Severity>,
 }
 
 /// A change [`reconcile`] makes to the page rows.
@@ -2753,8 +2784,9 @@ pub fn reconcile(rows: &[PageRow], wanted: &[Alert], now: i64) -> Vec<Step> {
     for r in &open {
         let class = match &r.class {
             PageClass::Known(class) => *class,
-            // a page from before the alerts has no class to notify with: it closes quietly
-            PageClass::Legacy => {
+            // a page from before the alerts has no class to notify with, and one of a class a release retired
+            // has no rule that could keep it: each closes quietly
+            PageClass::Legacy | PageClass::Retired(_) => {
                 steps.push(Step::Resolve { id: r.id });
                 continue;
             }
@@ -3136,6 +3168,73 @@ pub struct Notice {
     pub resolved: bool,
     /// The message, from [`render`].
     pub text: String,
+    /// Set for the notice of a page of a class this build does not know: `class` is then only a placeholder
+    /// and the words and the weight are the page's own ([`Foreign`], X-DELTA-NODE6-8).
+    pub foreign: Option<Foreign>,
+}
+
+/// What a page of a class this build does not know says about itself (X-DELTA-NODE6-8): a newer watcher opened it and
+/// its channel was down, or the Worker was rolled back before the notice went out. The page row stores the words
+/// (`message`) and the severity, so the notice is told by them: the operator learns what the newer build saw, instead
+/// of nothing at all. The words are cut and cleaned ([`foreign_text`]), the class is the id the row names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreign {
+    /// The class id the row names (a plain id, or "unreadable").
+    pub class: String,
+    /// The severity the row stores; a warning when it stores none this build reads.
+    pub severity: Severity,
+}
+
+/// The most characters of a stored text a notice carries.
+pub const FOREIGN_TEXT_MAX: usize = 300;
+
+/// How long a repeat of a page of an unknown class waits behind the last one told (its own rule is not here).
+pub const FOREIGN_DEDUP_SECS: Secs = Secs::hours(6);
+
+/// The text of a notice for a page of the class `class`, which this build does not know, from the `message` the row
+/// stores: its printable ASCII only (another byte reads as `?`), at most [`FOREIGN_TEXT_MAX`] characters, and the
+/// class named, so the operator knows why this reads unlike every other notice. None when the row stores no words.
+pub fn foreign_text(class: &str, message: Option<&str>) -> Option<String> {
+    let clean = foreign_words(message)?;
+    Some(format!(
+        "{clean} (class {}, which this watcher does not know)",
+        foreign_class(class)
+    ))
+}
+
+/// The words a page row stores, cleaned for a notice or a list: trimmed, printable ASCII only (another byte reads as `?`),
+/// at most [`FOREIGN_TEXT_MAX`] characters; none when the row stores none or only blanks.
+pub fn foreign_words(message: Option<&str>) -> Option<String> {
+    let message = message.map(str::trim).filter(|m| !m.is_empty())?;
+    Some(
+        message
+            .chars()
+            .map(|c| {
+                if c.is_ascii() && !c.is_ascii_control() {
+                    c
+                } else {
+                    '?'
+                }
+            })
+            .take(FOREIGN_TEXT_MAX)
+            .collect(),
+    )
+}
+
+/// The class id of a page row as a notice names it: a plain id as it is, anything else as `unreadable`.
+pub fn foreign_class(class: &str) -> String {
+    plain_id(class, 64).unwrap_or_else(|| "unreadable".to_string())
+}
+
+/// `id` when it is a plain id (lower-case letters, digits and `-`, `_`, `:`, `.`; at most `max` characters), else none:
+/// what a row of the control database may put into a notice besides its words.
+fn plain_id(id: &str, max: usize) -> Option<String> {
+    let plain = !id.is_empty()
+        && id.len() <= max
+        && id.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b':' | b'.')
+        });
+    plain.then(|| id.to_string())
 }
 
 impl Notice {
@@ -3149,11 +3248,24 @@ impl Notice {
             block: alert.block,
             resolved: false,
             text: alert.text(),
+            foreign: None,
         }
     }
 
+    /// How urgent the notice is: its class's, or the page's own for a class this build does not know.
     pub fn severity(&self) -> Severity {
-        self.class.rule().severity
+        match &self.foreign {
+            Some(f) => f.severity,
+            None => self.class.rule().severity,
+        }
+    }
+
+    /// The class id the notice names: the class's, or the id the page row names for one this build does not know.
+    pub fn class_id(&self) -> String {
+        match &self.foreign {
+            Some(f) => f.class.clone(),
+            None => self.class.id().to_string(),
+        }
     }
 }
 
@@ -3203,9 +3315,64 @@ pub fn due_notices_with(
         } else {
             render_tallied(class, r.node, r.block, r.tally)
         },
+        foreign: None,
+    };
+    // The notice a page of the class `id`, which this build does not know, is due, with its place in the order: only an open
+    // page that was never told and whose row stores words, not held back by a silence (one cannot name the class, but one on
+    // the node, the block, the site or the severity holds), and not within `FOREIGN_DEDUP_SECS` of the last notice of the
+    // same key on another row. Its severity is the row's own (X-DELTA-NODE6-8).
+    let foreign_due = |r: &PageRow, id: &str| -> Option<((Severity, bool, i64, i64), Notice)> {
+        if r.resolved_at.is_some() || r.delivered_at.is_some() {
+            return None;
+        }
+        let text = foreign_text(id, r.message.as_deref())?;
+        let severity = r.severity.unwrap_or(Severity::Warning);
+        let labels = Labels {
+            alert: foreign_class(id),
+            node: r.node,
+            block: r.block,
+            site: r.node.and_then(|n| sites.get(&n).cloned()),
+            severity,
+        };
+        if silences.iter().any(|s| s.covers(&labels, now)) {
+            return None;
+        }
+        let last = rows
+            .iter()
+            .filter(|o| o.key == r.key && o.id != r.id)
+            .filter_map(|o| o.delivered_at)
+            .max();
+        if last.is_some_and(|t| now.saturating_sub(t) < FOREIGN_DEDUP_SECS.to_i64()) {
+            return None;
+        }
+        Some((
+            (severity, false, r.opened_at, r.id),
+            Notice {
+                page: Some(r.id),
+                key: r.key.clone(),
+                // a placeholder: the notice names the page's own class and weight (`Notice::foreign`)
+                class: Class::More,
+                node: r.node,
+                block: r.block,
+                resolved: false,
+                text,
+                foreign: Some(Foreign {
+                    class: foreign_class(id),
+                    severity,
+                }),
+            },
+        ))
     };
     let mut due: Vec<((Severity, bool, i64, i64), Notice)> = Vec::new();
     for r in rows {
+        // a page of a class this build does not know is told by its own stored words, at its stored severity
+        // (X-DELTA-NODE6-8); it has no all-clear (the words of one are not stored)
+        if let PageClass::Unknown(id) = &r.class {
+            if let Some(entry) = foreign_due(r, id) {
+                due.push(entry);
+            }
+            continue;
+        }
         let Some(class) = r.class.known() else {
             continue;
         };
@@ -3311,7 +3478,7 @@ pub fn discord_body(n: &Notice) -> Value {
 pub fn webhook_body(n: &Notice) -> Value {
     json!({
         "text": n.text,
-        "class": n.class.id(),
+        "class": n.class_id(),
         "severity": n.severity().as_str(),
         "state": if n.resolved { "resolved" } else { "open" },
         "node": n.node,
@@ -3320,16 +3487,24 @@ pub fn webhook_body(n: &Notice) -> Value {
     })
 }
 
+/// What to do about the page of `n`: the class's text from the table, or for a page of a class this build does not
+/// know the one thing this build can say: where to look and how to close it.
+fn what_to_do(n: &Notice) -> String {
+    match &n.foreign {
+        None => todo(n.class, n.node, n.block),
+        Some(_) => format!(
+            "a newer watcher or azctl than this one wrote this page, so this build can say no more than its notice; `azctl alerts list` shows it, and `azctl alerts resolve {}` closes it once its cause is gone",
+            plain_id(&n.key, 96).unwrap_or_else(|| "<key>".to_string())
+        ),
+    }
+}
+
 /// The e-mail of `n`: the subject is the notice, the body adds what to do from the table.
 pub fn mail(n: &Notice) -> (String, String) {
     let body = if n.resolved {
         format!("{}\n", n.text)
     } else {
-        format!(
-            "{}\n\nWhat to do: {}\n",
-            n.text,
-            todo(n.class, n.node, n.block)
-        )
+        format!("{}\n\nWhat to do: {}\n", n.text, what_to_do(n))
     };
     (n.text.clone(), body)
 }

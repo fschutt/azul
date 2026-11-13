@@ -857,8 +857,46 @@ pub fn page_rows(rows: &Rows) -> Vec<PageRow> {
             resolved_sent_at: r.opt_i64("resolved_sent_at"),
             clear_since: r.opt_i64("clear_since"),
             tally: None,
+            // the words and the weight the opener stored (X-DELTA-NODE6-8): a class this build does not know is
+            // told by them
+            message: r.opt_str("message"),
+            severity: r.opt_str("severity").and_then(|s| severity_of(&s)),
         })
         .collect()
+}
+
+/// The severity a `pages.severity` text names; none for any other text.
+fn severity_of(text: &str) -> Option<alerts::Severity> {
+    [
+        alerts::Severity::Critical,
+        alerts::Severity::Warning,
+        alerts::Severity::Notice,
+    ]
+    .into_iter()
+    .find(|s| s.as_str() == text)
+}
+
+/// The statement that resolves page `id` at `at`: the one place a page row gets its `resolved_at`. It touches only a
+/// page that is still open.
+fn resolve_at<C: crate::units::Clock>(id: i64, at: crate::units::UnixSecs<C>) -> Stmt {
+    Stmt::new(
+        "update pages set resolved_at = ?, clear_since = null where id = ? and resolved_at is null",
+        args![at.get(), id],
+    )
+}
+
+/// The statement of the watcher's own step that resolves page `id` at `now` (its clock is the Worker's).
+pub fn resolve_stmt(id: i64, now: crate::units::UnixSecs<crate::units::WorkerClock>) -> Stmt {
+    resolve_at(id, now)
+}
+
+/// The statement of `azctl alerts resolve`: the operator closes page `id` by hand at `now` (the operator's clock), a
+/// page no rule of the watcher can judge (X-DELTA-NODE6-8).
+pub fn resolve_by_hand_stmt(
+    id: i64,
+    now: crate::units::UnixSecs<crate::units::OperatorClock>,
+) -> Stmt {
+    resolve_at(id, now)
 }
 
 /// The statement that tells page `id` again: its notice is due as it was before it was delivered (a new count of what
@@ -871,17 +909,35 @@ pub fn retell_stmt(id: i64) -> Stmt {
 }
 
 /// The open pages whose class this build does not know (X-AR3-ND1): each is a problem of the run, so the
-/// dead-man switch hears "failed" and the operator reads that a watcher and an azctl of other builds are
-/// at work. They stay open: this build has no rule that could say their condition is gone.
+/// operator reads that a watcher and an azctl of other builds are at work. They stay open: this build has no
+/// rule that could say their condition is gone (`azctl alerts resolve` closes one). A page whose row stores its
+/// words is TOLD by them, at its stored severity ([`alerts::Foreign`], X-DELTA-NODE6-8), so it is a
+/// [`alerts::ProblemKind::Note`]; one whose words do not read cannot be told by anything and is blind: the
+/// dead-man switch hears "failed" for it.
 pub fn page_problems(rows: &[PageRow]) -> Vec<Problem> {
     rows.iter()
         .filter(|r| r.resolved_at.is_none())
         .filter_map(|r| match &r.class {
-            alerts::PageClass::Unknown(class) => Some(Problem::blind(format!(
-                "page {} is of class `{class}`, which this build does not know: it stays open (a newer watcher or azctl wrote it)",
-                r.key
-            ))),
-            alerts::PageClass::Known(_) | alerts::PageClass::Legacy => None,
+            alerts::PageClass::Unknown(class) => {
+                let told =
+                    alerts::foreign_text(class, r.message.as_deref()).is_some();
+                let what = format!(
+                    "page {} is of class `{class}`, which this build does not know: it stays open (a newer watcher or azctl wrote it)",
+                    r.key
+                );
+                Some(if told {
+                    Problem::note(format!(
+                        "{what} and is told by its own words (`azctl alerts resolve` closes it)"
+                    ))
+                } else {
+                    Problem::blind(format!(
+                        "{what}; its words do not read, so nothing tells it"
+                    ))
+                })
+            }
+            alerts::PageClass::Known(_)
+            | alerts::PageClass::Legacy
+            | alerts::PageClass::Retired(_) => None,
         })
         .collect()
 }
@@ -1245,9 +1301,9 @@ pub async fn run_once_probed<H: HttpPost>(
                 }
             }
             Step::Resolve { id } => {
-                stmts.push(Stmt::new(
-                    "update pages set resolved_at = ?, clear_since = null where id = ?",
-                    args![now, id],
+                stmts.push(resolve_stmt(
+                    id,
+                    crate::units::UnixSecs::<crate::units::WorkerClock>::new(now),
                 ));
                 if let Some(r) = rows.iter_mut().find(|r| r.id == id) {
                     r.resolved_at = Some(now);

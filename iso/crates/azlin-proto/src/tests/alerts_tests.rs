@@ -443,6 +443,7 @@ fn no_name_address_release_or_boot_id_of_the_fixture_reaches_a_notice() {
                 block: a.block,
                 resolved,
                 text: render(a.class, a.node, a.block, resolved),
+                foreign: None,
             };
             let all = format!(
                 "{} {} {} {:?}",
@@ -2311,8 +2312,8 @@ fn m40_a_token_server_that_does_not_answer_at_its_address_pages() {
 /// X-AR3-ND1: a page a newer watcher (or azctl) opened with a class this build does not know was a page
 /// "from before the alerts" and `reconcile` resolved it quietly - a Worker rolled back (it is deployed
 /// apart from azctl) closed live pages of newer classes without a word. It stays open now, whatever the
-/// rules of this build want, and is never noticed (no text for it here); a page from before the alerts
-/// still closes, in the same run.
+/// rules of this build want, and a row that stores no words is never noticed (one that stores them is told by
+/// them, X-DELTA-NODE6-8); a page from before the alerts still closes, in the same run.
 #[test]
 fn x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_resolved() {
     let unknown = PageRow {
@@ -2345,7 +2346,7 @@ fn x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_
         reconcile(std::slice::from_ref(&unknown), &[], NOW + 30 * DAY),
         vec![]
     );
-    // no text exists for its class: nothing is sent for it, opening or all-clear
+    // the row stores no words: nothing is sent for it, opening or all-clear
     assert!(due_notices(&[unknown], &[], NOW, None).notices.is_empty());
 }
 
@@ -3237,6 +3238,237 @@ fn x_delta_node6_9_a_second_late_payment_is_not_held_back_behind_the_first_ones_
         vec![Some(2)],
         "the new late payment waits for no window"
     );
+}
+
+// ---- X-DELTA-NODE6-8: a page of a class this build does not know is told by its own words; a retired id closes ---
+
+/// A page of the class `class`, which this build does not know, as its row stores it.
+fn unknown_page(
+    id: i64,
+    key: &str,
+    class: &str,
+    message: Option<&str>,
+    severity: Option<Severity>,
+) -> PageRow {
+    PageRow {
+        id,
+        key: key.into(),
+        class: PageClass::Unknown(class.into()),
+        node: Some(7),
+        opened_at: NOW - 60,
+        message: message.map(String::from),
+        severity,
+        ..Default::default()
+    }
+}
+
+/// X-DELTA-NODE6-8: a newer watcher opens a critical page of a new class and its channel is down; the Worker is rolled
+/// back before the retry. The old build sent nothing ("no text for it") although the row stores the words and the
+/// severity, and the operator was told by `/fail` alone. The notice is the stored text at the stored severity, names
+/// the class, and says how the page closes; it goes out once.
+#[test]
+fn x_delta_node6_8_a_page_of_a_class_this_build_does_not_know_is_told_by_its_stored_words_at_its_stored_severity(
+) {
+    let words = "Azlin critical: node 7 (block 2) lost its disk controller. Open AzCtl.";
+    let page = unknown_page(
+        1,
+        "zz-newer:n7",
+        "zz-newer",
+        Some(words),
+        Some(Severity::Critical),
+    );
+    let due = due_notices(std::slice::from_ref(&page), &[], NOW, None);
+    assert_eq!(due.notices.len(), 1, "{due:?}");
+    let n = &due.notices[0];
+    assert_eq!(
+        n.text,
+        format!("{words} (class zz-newer, which this watcher does not know)")
+    );
+    assert_eq!(n.severity(), Severity::Critical);
+    assert_eq!(n.class_id(), "zz-newer");
+    assert_eq!((n.page, n.resolved), (Some(1), false));
+    assert_eq!(webhook_body(n)["class"], "zz-newer");
+    assert_eq!(webhook_body(n)["severity"], "critical");
+    assert!(
+        mail(n).1.contains("azctl alerts resolve zz-newer:n7"),
+        "{:?}",
+        mail(n)
+    );
+    // it is told once: a delivered page is not told again, a resolved one never
+    let told = PageRow {
+        delivered_at: Some(NOW - 30),
+        ..page.clone()
+    };
+    assert!(due_notices(&[told], &[], NOW, None).notices.is_empty());
+    // a row that stores no words, or only blanks, cannot be told by them
+    for none in [None, Some("   ")] {
+        let page = unknown_page(2, "zz:n1", "zz", none, None);
+        assert!(due_notices(&[page], &[], NOW, None).notices.is_empty());
+    }
+    // a severity this build does not read is a warning; a critical page goes before a warning one
+    let plain = unknown_page(3, "zz-newer:n8", "zz-newer", Some("Azlin notice: x."), None);
+    let due = due_notices(&[plain, page], &[], NOW, None);
+    assert_eq!(
+        due.notices
+            .iter()
+            .map(|n| (n.page, n.severity()))
+            .collect::<Vec<_>>(),
+        vec![(Some(1), Severity::Critical), (Some(3), Severity::Warning)]
+    );
+}
+
+/// X-DELTA-NODE6-8: the stored words come from a row of the control database: cut at [`FOREIGN_TEXT_MAX`], printable
+/// ASCII only, and the class a plain id (anything else reads `unreadable`).
+#[test]
+fn x_delta_node6_8_the_stored_words_are_cut_and_cleaned_and_the_class_is_a_plain_id() {
+    let long = "x".repeat(500);
+    let told = foreign_text("zz-newer", Some(&long)).expect("words");
+    assert!(told.starts_with(&"x".repeat(FOREIGN_TEXT_MAX)));
+    assert!(!told.starts_with(&"x".repeat(FOREIGN_TEXT_MAX + 1)));
+    assert_eq!(
+        foreign_text("zz", Some("a\nb\u{1b}[31m\u{e9}")).expect("words"),
+        "a?b?[31m? (class zz, which this watcher does not know)"
+    );
+    assert_eq!(foreign_text("zz", Some("  ")), None);
+    assert_eq!(foreign_class("zz-newer"), "zz-newer");
+    let long_id = "a".repeat(65);
+    for bad in ["", "Zz", "zz newer", "zz/../x", long_id.as_str()] {
+        assert_eq!(foreign_class(bad), "unreadable", "{bad}");
+    }
+}
+
+/// X-DELTA-NODE6-8: a silence cannot name a class this build does not know, but one on the node or the severity holds
+/// the page back like any other; a repeat of the same key waits six hours behind the last notice and goes after.
+#[test]
+fn x_delta_node6_8_a_silence_by_node_or_severity_holds_an_unknown_page_and_a_repeat_waits_six_hours(
+) {
+    let page = unknown_page(
+        1,
+        "zz-newer:n7",
+        "zz-newer",
+        Some("Azlin critical: x."),
+        Some(Severity::Critical),
+    );
+    let by = |m: &str| {
+        vec![Silence::new(
+            1,
+            vec![Matcher::parse(m).expect("a matcher")],
+            NOW - 60,
+            Secs::new(3600),
+            "r",
+            "a",
+        )
+        .expect("a silence")]
+    };
+    let sites = std::collections::BTreeMap::new();
+    for held in ["severity=critical", "node=7"] {
+        let due = due_notices_with(std::slice::from_ref(&page), &by(held), &sites, NOW, None);
+        assert!(due.notices.is_empty(), "{held}");
+    }
+    let due = due_notices_with(
+        std::slice::from_ref(&page),
+        &by("severity=warning"),
+        &sites,
+        NOW,
+        None,
+    );
+    assert_eq!(due.notices.len(), 1);
+    let prev = |ago: i64| PageRow {
+        id: 9,
+        key: "zz-newer:n7".into(),
+        class: PageClass::Unknown("zz-newer".into()),
+        opened_at: NOW - 30 * HOUR,
+        delivered_at: Some(NOW - ago),
+        resolved_at: Some(NOW - ago + 60),
+        ..Default::default()
+    };
+    assert!(due_notices(&[prev(HOUR), page.clone()], &[], NOW, None)
+        .notices
+        .is_empty());
+    assert_eq!(
+        due_notices(&[prev(7 * HOUR), page], &[], NOW, None)
+            .notices
+            .len(),
+        1
+    );
+}
+
+/// X-DELTA-NODE6-8: a class a release removed or renamed has its id in `RETIRED`: its open page closes quietly, as
+/// one from before the alerts does, where it stayed open for ever. Only such pages and the unknown ones close by
+/// hand; a page of a known class is the watcher's.
+#[test]
+fn x_delta_node6_8_a_retired_class_id_resolves_quietly_and_only_retired_and_unknown_pages_close_by_hand(
+) {
+    let retired = ["zz-old"];
+    let class = PageClass::of_column_with(Some("zz-old"), &retired);
+    assert_eq!(class, PageClass::Retired("zz-old".into()));
+    assert_eq!(
+        PageClass::of_column_with(Some("zz-new"), &retired),
+        PageClass::Unknown("zz-new".into())
+    );
+    assert_eq!(
+        PageClass::of_column_with(Some("node-down"), &["node-down"]),
+        PageClass::Known(Class::NodeDown),
+        "a class this build has is never retired by a stale row"
+    );
+    let page = PageRow {
+        id: 4,
+        key: "zz-old:n3".into(),
+        class,
+        opened_at: NOW - DAY,
+        message: Some("Azlin warning: old.".into()),
+        severity: Some(Severity::Warning),
+        ..Default::default()
+    };
+    assert_eq!(
+        reconcile(std::slice::from_ref(&page), &[], NOW),
+        vec![Step::Resolve { id: 4 }]
+    );
+    assert!(
+        due_notices(std::slice::from_ref(&page), &[], NOW, None)
+            .notices
+            .is_empty(),
+        "a retired page is told nothing"
+    );
+    assert_eq!(page.class.known(), None);
+    assert!(page.class.resolvable_by_hand());
+    assert!(PageClass::Unknown("zz".into()).resolvable_by_hand());
+    assert!(!PageClass::Known(Class::NodeDown).resolvable_by_hand());
+    assert!(!PageClass::Legacy.resolvable_by_hand());
+}
+
+/// X-DELTA-NODE6-8: nothing pinned class ids as append-only. The ids of the last release (`class_ids_released.txt`)
+/// must each be in `Class::ALL` or in `RETIRED`: a release that drops a class without retiring its id fails here,
+/// instead of leaving its open pages for ever as pages of an unknown class.
+#[test]
+fn x_delta_node6_8_no_class_id_of_the_last_release_is_lost_without_a_retirement() {
+    let released = include_str!("class_ids_released.txt");
+    let ids: Vec<&str> = released
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    assert!(ids.len() >= 59, "{}", ids.len());
+    for id in &ids {
+        assert!(
+            Class::from_id(id).is_some() || RETIRED.contains(id),
+            "the class id `{id}` of the last release is in neither Class::ALL nor RETIRED: its open pages would stay \
+             open for ever as pages of an unknown class (put it in alerts::RETIRED)"
+        );
+    }
+    for id in RETIRED {
+        assert!(
+            Class::from_id(id).is_none(),
+            "`{id}` is retired and a class again"
+        );
+    }
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), ids.len(), "an id listed twice");
+    // the guard has teeth: an id nothing holds is lost
+    assert!(Class::from_id("a-class-nothing-has").is_none());
+    assert!(!RETIRED.contains(&"a-class-nothing-has"));
 }
 
 // ---- X-DELTA-NODE6-6: a boot proof is bound to the node whose facts hold it ---------------------------------

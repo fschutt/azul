@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value as J};
 
 use super::*;
-use crate::alerts::Class;
+use crate::alerts::{Class, Severity};
 
 const NOW: i64 = 1_791_590_400;
 
@@ -288,8 +288,9 @@ fn x_ar3_m1_only_the_unread_class_is_left_alone() {
 
 /// X-AR3-ND1: a Worker rolled back to a build that lacks a class a newer one opened. Its page of the
 /// unknown class stays open however the run goes - it is no page from before the alerts - and the run says
-/// so (the dead-man switch hears "failed"); the page from before the alerts, whose class is null, closes in
-/// the same run. Through the run: the page rows are read, reconciled and written as the Worker does.
+/// so; the page from before the alerts, whose class is null, closes in the same run. The page row stores its
+/// words, so the page is TOLD by them and the problem is a note, no `/fail` (X-DELTA-NODE6-8). Through the run:
+/// the page rows are read, reconciled and written as the Worker does.
 #[test]
 fn x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_so() {
     let pages = (
@@ -316,10 +317,17 @@ fn x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_
         "{:?}",
         out.problems
     );
-    assert!(
-        !out.healthy(0),
-        "a page this build cannot judge is a problem"
+    let said = out
+        .problems
+        .iter()
+        .find(|p| p.text.contains("zz-newer:n7"))
+        .expect("the run says it");
+    assert_eq!(
+        said.kind,
+        alerts::ProblemKind::Note,
+        "its words are stored: it is told by them, and no rule was blind"
     );
+    assert!(out.healthy(out.notices.len()), "{:?}", out.problems);
     let resolves = db
         .statements()
         .iter()
@@ -829,6 +837,134 @@ fn x_delta_node6_1_a_mute_or_silence_of_a_newer_azctl_is_a_note_and_a_failed_upk
     );
     assert!(!out.healthy(out.notices.len()));
 }
+
+// ---- X-DELTA-NODE6-8: a page of a class this build does not know, told by its stored words --------------
+
+/// The columns of a page row with its severity.
+const PAGE_COLS_SEV: [&str; 13] = [
+    "id",
+    "block_id",
+    "kind",
+    "message",
+    "sent_at",
+    "resolved_at",
+    "delivered",
+    "class",
+    "node_id",
+    "delivered_at",
+    "resolved_sent_at",
+    "clear_since",
+    "severity",
+];
+
+/// An open page of `class` for node 7 with the words and the severity its opener stored (`delivered_at` when its
+/// notice went out).
+fn stored_page(
+    key: &str,
+    class: &str,
+    message: &str,
+    severity: Option<&str>,
+    delivered_at: Option<i64>,
+) -> Vec<J> {
+    vec![
+        int(7),
+        int(0),
+        text(key),
+        text(message),
+        int(NOW - 3600),
+        null(),
+        int(i64::from(delivered_at.is_some())),
+        text(class),
+        int(7),
+        delivered_at.map_or_else(null, int),
+        null(),
+        null(),
+        severity.map_or_else(null, text),
+    ]
+}
+
+/// X-DELTA-NODE6-8, scenario (b) of the finding: a newer watcher opened a critical page of a new class and its channel
+/// was down; the Worker is rolled back before the retry. The old watcher sent no notice - it believed it had no words
+/// for the class - and the operator heard `/fail` alone. The page row stores the words and the severity: the run
+/// sends the notice with them, at the stored severity, and the dead-man switch hears "fine" once it went out.
+#[test]
+fn x_delta_node6_8_a_rolled_back_watcher_tells_a_critical_page_of_a_new_class_by_its_stored_words()
+{
+    let words = "Azlin critical: node 7 (block 2) lost its disk controller. Open AzCtl.";
+    let page = |delivered_at: Option<i64>| {
+        (
+            PAGES,
+            Say::Rows(
+                PAGE_COLS_SEV.to_vec(),
+                vec![stored_page(
+                    "zz-newer:n7",
+                    "zz-newer",
+                    words,
+                    Some("critical"),
+                    delivered_at,
+                )],
+            ),
+        )
+    };
+    let out = run(&Scripted::new(vec![page(None)]));
+    assert_eq!(out.notices.len(), 1, "{:?}", out.notices);
+    let n = &out.notices[0];
+    assert_eq!(
+        n.text,
+        format!("{words} (class zz-newer, which this watcher does not know)")
+    );
+    assert_eq!(n.severity(), Severity::Critical);
+    assert_eq!(n.page, Some(7));
+    assert!(
+        out.resolved.is_empty(),
+        "an unknown page is never resolved: {:?}",
+        out.resolved
+    );
+    // the page is a note, so what is told is all the run owes: told, fine; not told, a `/fail`
+    assert!(
+        out.problems.iter().all(|p| !p.is_blind()),
+        "{:?}",
+        out.problems
+    );
+    assert!(out.healthy(1));
+    assert!(!out.healthy(0), "a notice no channel took");
+    // once delivered it is not told again
+    let told = run(&Scripted::new(vec![page(Some(NOW - 600))]));
+    assert!(told.notices.is_empty(), "{:?}", told.notices);
+    assert!(told.healthy(0));
+}
+
+/// X-DELTA-NODE6-8: a row of an unknown class whose words do not read (an empty text) cannot be told by anything:
+/// that is a rule that could not look, and the dead-man switch hears it.
+#[test]
+fn x_delta_node6_8_a_page_of_an_unknown_class_whose_words_do_not_read_is_blind_and_a_fail() {
+    for message in ["", "   "] {
+        let page = (
+            PAGES,
+            Say::Rows(
+                PAGE_COLS_SEV.to_vec(),
+                vec![stored_page(
+                    "zz-newer:n7",
+                    "zz-newer",
+                    message,
+                    Some("critical"),
+                    None,
+                )],
+            ),
+        );
+        let out = run(&Scripted::new(vec![page]));
+        assert!(out.notices.is_empty(), "{:?}", out.notices);
+        assert!(
+            out.problems
+                .iter()
+                .any(|p| p.is_blind() && p.text.contains("its words do not read")),
+            "{:?}",
+            out.problems
+        );
+        assert!(!out.healthy(0));
+    }
+}
+
 // ---- X-DELTA-NODE6-9: the late-payment page carries the count and is told again for a new late payment ------
 
 /// The statement's answer for `n` late payments, the oldest booked on the day `oldest` and the newest event
