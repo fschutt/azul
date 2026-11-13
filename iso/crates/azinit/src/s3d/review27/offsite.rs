@@ -747,6 +747,7 @@ async fn r16_a_snapshot_upload_cut_off_leaves_no_torn_snapshot_in_the_copy() {
         path: older,
         index: Some(5),
         blake3: azlin_proto::hex(blake3::hash(&older_bytes).as_bytes()),
+        cut_at: None,
     });
     let mut st = CopyState::default();
     round(&*src, &client(&url), &mut st, 1_000).await.unwrap();
@@ -770,6 +771,7 @@ async fn r16_a_snapshot_upload_cut_off_leaves_no_torn_snapshot_in_the_copy() {
         path: newer,
         index: Some(9),
         blake3: azlin_proto::hex(blake3::hash(&newer_bytes).as_bytes()),
+        cut_at: None,
     });
     let nine = snapshot_path(9);
     dav.lock().unwrap().slow_put = Some(nine.clone());
@@ -851,6 +853,7 @@ async fn r16_a_snapshot_whose_bytes_do_not_match_its_json_is_passed_over() {
             path,
             index: Some(index),
             blake3: azlin_proto::hex(blake3::hash(bytes).as_bytes()),
+            cut_at: None,
         }
     };
     // two snapshots, uploaded whole with their .json

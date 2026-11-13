@@ -188,8 +188,11 @@ Three places say so:
   `offsite-unreadable` (critical, held 24 hours after the last event).
 - `azctl offsite status` prints the snapshot as `snapshot N, up H h ago`, with `(STALE: ...)` when the
   node judges that a restore could not be called whole from it (older than 48 hours while entries were
-  applied since, or none for that long) and, while the node cannot cut a fresh one, `the node could
-  not cut a fresh one: <its answer>`; the restore drill's copy step does not pass on a stale
+  applied since, or none for that long, whatever the node answered the copier's asks) and, while the
+  node cannot cut a fresh one, `the node could not cut a fresh one: <its answer>` (a node that
+  accepts the ask and leaves its snapshot where it was through two asks in a row says so: `the node
+  accepted the ask and cut nothing`); a snapshot is as old as its cut, which the node's info file
+  records, never the moment it went up. The restore drill's copy step does not pass on a stale
   snapshot either. The copier writes an `offsite_snapshot_stale` event, at most once an hour (held
   while the node's clock cannot be trusted), which the watcher pages as `offsite-snapshot-stale`
   (warning, held 24 hours after the last event).

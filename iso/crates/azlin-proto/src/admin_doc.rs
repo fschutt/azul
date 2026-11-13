@@ -524,9 +524,10 @@ pub struct OffsiteStatus {
     pub copied_bytes: Option<ByteSize>,
     /// The newest Raft snapshot in the copy.
     pub snapshot_index: Option<u64>,
-    /// How long ago that snapshot went up, by the node's own clock (a span, not a stamp): none when
-    /// the copy has none, it carries no time, or its time is ahead of the node's clock
-    /// (X-DELTA-NODE5-12).
+    /// How old that snapshot is, by the node's own clock (a span, not a stamp), counted from the time
+    /// the node cut it (from its upload for one that records no cut time): none when the copy has
+    /// none, it carries no time, or its time is ahead of the node's clock (X-DELTA-NODE5-12,
+    /// X-DELTA-OFFSITE4-3).
     #[serde(default)]
     pub snapshot_age_secs: Option<Secs>,
     /// Whether a restore now would take its deletions from a snapshot too old to call it whole:
@@ -535,7 +536,8 @@ pub struct OffsiteStatus {
     /// drill read as well; none before the copier's first round.
     #[serde(default)]
     pub snapshot_stale: Option<bool>,
-    /// What the node answered the copier's last ask for a snapshot, while asks fail.
+    /// What the node answered the copier's last ask for a snapshot, while asks fail: its refusal, or
+    /// that it accepted the ask and cut nothing (X-DELTA-OFFSITE4-3).
     #[serde(default)]
     pub snapshot_ask_error: Option<String>,
     /// Versions the copier set aside because their bytes did not read here or the target

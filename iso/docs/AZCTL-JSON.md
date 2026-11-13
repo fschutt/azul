@@ -1211,10 +1211,12 @@ A failed drill is a finding (exit 1).
  "restore":{"state":"done","done":40,"total":40,"bytes":104000000,"failed":[],"buckets":[{"bucket":"d-x","as_of":1759800000}]}}
 ```
 
-`snapshot_age_secs` is how long ago the copy's newest Raft snapshot went up by the node's own clock (null when
-there is none, it carries no time, or its time is ahead of the clock), `snapshot_stale` whether a restore now
-would take its deletions from a snapshot too old (over 48 hours, with entries applied since) to be called whole,
-`snapshot_ask_error` what the node answered the copier's last ask for a fresh one while the asks fail (the text
+`snapshot_age_secs` is how old the copy's newest Raft snapshot is by the node's own clock, counted from the time
+the node cut it (from its upload for one that records no cut time; null when there is none, it carries no time,
+or its time is ahead of the clock), `snapshot_stale` whether a restore now would take its deletions from a
+snapshot too old (over 48 hours, with entries applied since, or none for that long whatever the node answered the
+asks) to be called whole, `snapshot_ask_error` what the node answered the copier's last ask for a fresh one while
+the asks fail, or that it accepted the ask and cut nothing (the text
 `offsite status` prints says it as "snapshot N, up H h ago"). A node on an older release says none of the
 three: they read null.
 
@@ -1278,10 +1280,12 @@ list`; the name is contract 1's). A node's `target` (`node list`) is its profile
 ### `watch [--dry-run] [--interval N]`
 
 `{"open":[key],"opened":[{"key","message"}],"resolved":[key],"notices":[text],"held":0,
-"problems":[text],"status":{...}}`; with `--interval` one JSON line per run. A key is
+"problems":[{"kind","text"}],"healthy":true,"status":{...}}`; with `--interval` one JSON line per run. A key is
 `<class>:n<node>`, `<class>:b<block>` or `<class>`; `notices` are the texts due this run (sent
-unless `--dry-run`), `held` how many wait for the rate limit, `problems` what failed without
-stopping the run (the watcher's own rows).
+unless `--dry-run`), `held` how many wait for the rate limit, `problems` what the run noticed without
+stopping: `kind` is `blind` (a rule could not look: the dead-man switch hears `/fail`) or `note` (a
+state the watcher says and does not fail on), and `healthy` is false when a problem is blind (a notice
+no channel took fails the ping too: `notices` and the status line show it).
 
 ### `alerts list [--days 7]`
 
@@ -1713,7 +1717,7 @@ Each answers with the action document; `details` and `result` per command:
 | `secrets rotate node-admin <node>` / `--all` | `{"name":"node-admin","nodes":[{"node","admin_url","token":"present" or "missing","pending":bool}]}` | `{"nodes":[{"node","rotated":bool,"verified":bool,"error"}]}`; a node not rotated is a finding (exit 1) |
 | `secrets anchor [<node>]` / `--all` | `{"generation","key_id","nodes":[{"node","admin_url","token"}]}` | `{"nodes":[{"node","anchored":bool,"error"}],"rows_signed":n,"rows_left":n,"token_rows":{"families","recovery_keys","bans","claims","adopted","drives","drives_left","drives_ready","left"}}` (every row the nodes act on is signed by the generation first, and the token server's rows MAC'd again, AZLINSEC17; `rows_left` / `token_rows.left`: rows without a valid signature / MAC, left as they are and refused; `token_rows.drives`: drive entitlements MAC'd again, `drives_left`: drive rows left unsigned or changed after their MAC, `drives_ready`: every drive row carries a valid MAC - then the run sets the signed knob `drive_mac_required` and the token server refuses a drive row without one, WO-1); a node not anchored is a finding (exit 1) |
 | `payments accept <id> [--note ..]` | `{"id","checkout_id","kind","amount_cents","action"}` | `{"action"}` |
-| `payments keep <id> [--note ..]` | `{"id","checkout_id","amount_cents","currency","action"}` (a late `paid` payment nobody decided on only: any other event is `refused`; no refund is asked) | `{"action"}` |
+| `payments keep <id> [--note ..]` | `{"id","checkout_id","amount_cents","currency","action"}` (a late `paid` payment of a closed checkout or of an ended plan, nobody decided on, only: any other event is `refused`, a second payment of a paid checkout too - its remedy is the refund; no refund is asked) | `{"action"}` |
 | `finance post` | `{"pending"}` | `{"posted"}` |
 | `finance invoice add --supplier S --number N --day D --net EUR [--vat EUR] [--treatment T] [--category C] [--from D --to D] [--asset ID] [--paid D] [--note ..]` | `{"invoice":<invoice>}` (a known supplier fills the treatment and category; warnings: what looks wrong, the supplier's note) | `{"seq","hash"}` |
 | `finance invoice storno <seq> --reason R` | `{"cancels","reason"}` | `{"seq"}` |

@@ -605,6 +605,7 @@ impl Source for Mem {
             path,
             index: Some(*self.index.lock().unwrap()),
             blake3,
+            cut_at: None,
         });
         Ok(())
     }
@@ -905,6 +906,7 @@ async fn the_newest_verified_snapshot_goes_off_site_with_its_hash() {
         path: file,
         index: Some(7),
         blake3: azlin_proto::hex(blake3::hash(b"sqlite bytes").as_bytes()),
+        cut_at: None,
     });
     let mut st = CopyState::default();
     round(&src, &c, &mut st, 5000).await.unwrap();
@@ -988,6 +990,7 @@ async fn with_a_key_the_copys_metadata_reaches_the_provider_sealed() {
         path: file.clone(),
         index: Some(7),
         blake3: "ab".into(),
+        cut_at: None,
     });
     let mut st = CopyState::default();
     let done = round(&src, &c, &mut st, 5000).await.unwrap();
@@ -1563,6 +1566,7 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
         path: snap,
         index: Some(index),
         blake3,
+        cut_at: None,
     };
     upload_snapshot(&c, &verified, 7_000).await.unwrap();
     let dst = Mem::new();
@@ -1627,6 +1631,7 @@ async fn copy_with_two_snapshots(
                 path: snap,
                 index: Some(index),
                 blake3,
+                cut_at: None,
             },
             index,
         )
@@ -2410,7 +2415,7 @@ async fn x_delta_node5_12_a_node_that_cannot_cut_a_snapshot_is_seen_by_the_statu
     assert_eq!(notice.kind, EventKind::OffsiteSnapshotStale);
     assert_eq!(notice.kind.class(), azlin_proto::events::EventClass::Paged);
     assert!(
-        notice.text.contains("went up 50 h ago")
+        notice.text.contains("is 50 h old")
             && notice.text.contains("no core running")
             && notice.text.contains("could not call it whole"),
         "{}",
@@ -2438,6 +2443,228 @@ async fn x_delta_node5_12_a_node_that_cannot_cut_a_snapshot_is_seen_by_the_statu
     assert!(st.snapshot_ask_failing.is_none());
     let (age, stale, error) = snapshot_status(&st, src.applied_index().await, at(70));
     assert_eq!((age, stale, error), (Some(Secs::new(0)), Some(false), None));
+}
+
+/// X-DELTA-OFFSITE4-3: a node that ACCEPTS the ask and cuts nothing. The real ask (`trigger().snapshot()`)
+/// returns once the node has the command; a build that fails after (a full disk, a quick check) leaves the
+/// node's snapshot where it was and the node answered Ok all the same. The copy held versions and no
+/// snapshot, no ask ever failed, so it was never stale and nothing paged. Through `round`, with a source
+/// that says Ok and cuts nothing: asks that leave the node's snapshot where it was are counted, two in a row
+/// are a spell of their own (in the state, the status and the notice); the copy that has held versions
+/// without a snapshot for 48 h is stale whatever the asks answered, the notice names its age and the node's
+/// non-answer, and the real watcher opens the page. A copy that holds no version is never stale, and one ask
+/// that left the node where it was is no spell. On the old code the state holds no spell and the copy is
+/// never stale: the first assertion about the spell fails.
+#[tokio::test]
+async fn x_delta_offsite4_3_a_node_that_accepts_the_ask_and_cuts_nothing_is_stale_and_says_so() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let year = 365 * 86_400i64;
+    let (t0, hour) = (20 * year, 3_600i64);
+    let src = Mem::new();
+    let base = std::time::Instant::now();
+    let mono = |minutes: u64| {
+        *src.mono.lock().unwrap() = Some(base + std::time::Duration::from_secs(60 * minutes))
+    };
+    src.put("a", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    // the first round: the copy holds a version and no snapshot, and the first ask is accepted
+    mono(0);
+    round(&src, &c, &mut st, t0).await.unwrap();
+    assert_eq!(st.held_without_snapshot_since, Some(UnixSecs::new(t0)));
+    assert!(st.snapshot_ask_failing.is_none() && st.snapshot_index.is_none());
+    assert_eq!(*src.asks.lock().unwrap(), 1);
+    // one more ask that left the node where it was is no spell
+    mono(20);
+    round(&src, &c, &mut st, t0 + 20 * 60).await.unwrap();
+    assert_eq!(st.snapshot_idle_asks, 1);
+    assert!(st.snapshot_ask_failing.is_none(), "one ask: {st:?}");
+    // two in a row: the node accepts and cuts nothing, and the state says so
+    mono(40);
+    round(&src, &c, &mut st, t0 + 40 * 60).await.unwrap();
+    let spell = st
+        .snapshot_ask_failing
+        .clone()
+        .expect("two asks that cut nothing are a spell of their own");
+    assert!(
+        spell.error.contains("accepted the ask and cut nothing")
+            && spell.error.contains("is still missing"),
+        "{}",
+        spell.error
+    );
+    let applied = src.applied_index().await;
+    let at = |h: i64| UnixSecs::new(t0 + h * hour);
+    // thirty hours on: inside the limit, the spell kept
+    mono(30 * 60);
+    round(&src, &c, &mut st, t0 + 30 * hour).await.unwrap();
+    assert_eq!(
+        st.snapshot_ask_failing.as_ref().map(|f| f.since),
+        Some(UnixSecs::new(t0 + 40 * 60)),
+        "the spell is the first note's"
+    );
+    let (age, stale, _) = snapshot_status(&st, applied, at(30));
+    assert_eq!((age, stale), (None, Some(false)));
+    assert!(snapshot_stale_notice(&st, applied, at(30)).is_none());
+    // fifty hours on, the copy has held versions without a snapshot for longer than 48 h: stale
+    mono(50 * 60);
+    round(&src, &c, &mut st, t0 + 50 * hour).await.unwrap();
+    let (age, stale, error) = snapshot_status(&st, applied, at(50));
+    assert_eq!(
+        (age, stale),
+        (None, Some(true)),
+        "stale after 48 h of no snapshot whatever the asks answered"
+    );
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.contains("accepted the ask and cut nothing")),
+        "{error:?}"
+    );
+    let notice = snapshot_stale_notice(&st, applied, at(50)).expect("a stale copy is told");
+    assert_eq!(notice.kind, EventKind::OffsiteSnapshotStale);
+    assert!(
+        notice.text.contains("no snapshot for 50 h")
+            && notice.text.contains("accepted the ask and cut nothing"),
+        "{}",
+        notice.text
+    );
+    let pages = pages_for(&[notice.kind.as_str()]);
+    assert!(
+        pages.contains(&"offsite-snapshot-stale:n1".to_string()),
+        "{pages:?}"
+    );
+    // the controls: a copy that holds no version is never stale, however long its node cuts nothing
+    let empty = Mem::new();
+    let mut fresh = CopyState::default();
+    mono(0);
+    round(&empty, &c, &mut fresh, t0).await.unwrap();
+    assert_eq!(fresh.held_without_snapshot_since, None);
+    assert!(
+        !snapshot_status(&fresh, empty.applied_index().await, at(100))
+            .1
+            .unwrap()
+    );
+}
+
+/// X-DELTA-OFFSITE4-3, the copy's own want: a copy that holds versions and no snapshot is stale after 48
+/// hours of it whatever the asks answered (the node may accept every ask and cut nothing, so no failed ask
+/// ever starts a clock). The judgement over the state, cell by cell: young, at the limit, long, nothing held,
+/// a clock not started, a stamp ahead of the clock (no age to tell), and a snapshot that ends it. On the old
+/// judgement a copy with no failed ask is never stale: the second assertion fails.
+#[test]
+fn x_delta_offsite4_3_versions_held_without_a_snapshot_for_48_hours_are_stale_whatever_the_asks_answered(
+) {
+    let now = UnixSecs::new(1_000 * 86_400);
+    let hour = 3_600i64;
+    let held = |version: u64, for_hours: Option<i64>| CopyState {
+        cursor: VersionCursor {
+            version,
+            ..VersionCursor::default()
+        },
+        held_without_snapshot_since: for_hours.map(|h| UnixSecs::new(now.get() - h * hour)),
+        ..CopyState::default()
+    };
+    let judge = |st: &CopyState| snapshot_judgement(st, Some(9), now);
+    assert!(!judge(&held(5, Some(47))).stale, "inside the limit");
+    assert!(judge(&held(5, Some(48))).stale, "at the limit");
+    assert!(judge(&held(5, Some(500))).stale, "long");
+    assert!(
+        !judge(&held(0, Some(500))).stale,
+        "nothing held, nothing wanted"
+    );
+    assert!(!judge(&held(5, None)).stale, "the clock is not started");
+    assert!(
+        !judge(&held(5, Some(-1))).stale,
+        "a stamp ahead of the clock has no age to tell (the next round starts it again)"
+    );
+    let with_snapshot = CopyState {
+        snapshot_index: Some(3),
+        snapshot_at: Some(UnixSecs::new(now.get() - hour)),
+        ..held(5, Some(100))
+    };
+    assert!(!judge(&with_snapshot).stale, "a snapshot ends it");
+}
+
+/// X-DELTA-OFFSITE4-3: a snapshot is as old as its CUT, not its upload. The copier uploaded the node's newest
+/// snapshot the first time it saw its index and stamped it with the time of that round: a snapshot cut three
+/// days ago, seen first now (a new leader, a copier that was away), counted as fresh for 48 h, and the `.json`
+/// carried that time for a restore's verdict. The node's info file records the cut now, and the copier stamps
+/// the snapshot with it and keeps the upload time beside it. Through `round` with a node whose newest snapshot
+/// was cut three days ago while entries were applied since: the state's time is the cut, the status reads the
+/// copy as stale at once, and the `.json` carries both times. On the old code the state holds the upload's time
+/// (first failing assertion: `snapshot_at`).
+#[tokio::test]
+async fn x_delta_offsite4_3_a_snapshot_is_as_old_as_its_cut_not_its_upload() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let (t0, day) = (20 * 365 * 86_400i64, 86_400i64);
+    let dir = tempfile::tempdir().unwrap();
+    let src = Mem::new();
+    src.put("a", &payload("a", 3_000), 100);
+    let snap = dir.path().join("snap.db");
+    src.db.lock().unwrap().vacuum_into(&snap).unwrap();
+    let index = *src.index.lock().unwrap();
+    let blake3 = crate::s3d::meta::sm::file_blake3(&snap).unwrap();
+    *src.snapshot.lock().unwrap() = Some(VerifiedSnapshot {
+        path: snap,
+        index: Some(index),
+        blake3,
+        cut_at: Some(UnixSecs::new(t0 - 3 * day)),
+    });
+    // entries applied since the cut
+    src.put("b", &payload("b", 2_000), 200);
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, t0).await.unwrap();
+    assert_eq!(st.snapshot_index, Some(index), "the copier uploaded it");
+    assert_eq!(
+        st.snapshot_at,
+        Some(UnixSecs::new(t0 - 3 * day)),
+        "aged from its cut, not from the round that uploaded it"
+    );
+    let (age, stale, _) = snapshot_status(&st, src.applied_index().await, UnixSecs::new(t0));
+    assert_eq!(
+        (age, stale),
+        (Some(Secs::new(3 * 86_400)), Some(true)),
+        "stale at once"
+    );
+    // the .json carries both: the cut a restore ages its deletions by, and the upload
+    let info = c
+        .get(&sidecar_path(&snapshot_path(index)), None, ByteSize::mib(1))
+        .await
+        .unwrap()
+        .unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&info).unwrap();
+    assert_eq!(info["at"], t0 - 3 * day);
+    assert_eq!(info["uploaded_at"], t0);
+}
+
+/// The new fields of the copy's state are additive: absent from a default state's document, read back
+/// from one that has them, and a document from before them reads as none of them.
+#[test]
+fn x_delta_offsite4_3_the_new_fields_of_the_state_are_additive() {
+    let none = serde_json::to_value(CopyState::default()).unwrap();
+    for key in [
+        "held_without_snapshot_since",
+        "snapshot_asked_index",
+        "snapshot_idle_asks",
+    ] {
+        assert!(none.get(key).is_none(), "{key} in {none}");
+    }
+    let st = CopyState {
+        held_without_snapshot_since: Some(UnixSecs::new(9)),
+        snapshot_asked_index: Some(4),
+        snapshot_idle_asks: 2,
+        ..CopyState::default()
+    };
+    let wire = serde_json::to_value(&st).unwrap();
+    assert_eq!(wire["held_without_snapshot_since"], 9);
+    assert_eq!(wire["snapshot_asked_index"], 4);
+    assert_eq!(wire["snapshot_idle_asks"], 2);
+    let back: CopyState = serde_json::from_value(wire).unwrap();
+    assert_eq!(back, st);
+    let old: CopyState = serde_json::from_value(none).unwrap();
+    assert_eq!(old.held_without_snapshot_since, None);
+    assert_eq!(old.snapshot_idle_asks, 0);
 }
 
 /// The failing spell is kept in the cursor: it reads back, and a cursor from before it (and the
@@ -5691,6 +5918,7 @@ async fn snapshot_of(src: &Mem, c: &DavClient, dir: &std::path::Path, name: &str
         path: snap,
         index: Some(index),
         blake3,
+        cut_at: None,
     };
     upload_snapshot(c, &verified, at).await.unwrap();
     index

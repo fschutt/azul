@@ -256,6 +256,11 @@ struct SnapInfo {
     /// never counted as verified).
     #[serde(default)]
     blake3: Option<String>,
+    /// When this node cut the snapshot, by its clock: what the off-site copy ages it by, never the
+    /// time it went up (X-DELTA-OFFSITE4-3). None for one from before the field and for one
+    /// installed from the leader, whose cut this node did not see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cut_at: Option<azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>>,
 }
 
 /// What an installed snapshot leaves for the copy to the mirror: the file it was kept in and its info.
@@ -295,6 +300,8 @@ pub struct VerifiedSnapshot {
     pub index: Option<u64>,
     /// Hex BLAKE3 of the file.
     pub blake3: String,
+    /// When this node cut it ([`SnapInfo::cut_at`]); none when it did not see the cut.
+    pub cut_at: Option<azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>>,
 }
 
 /// Hex BLAKE3 of a file, read in 1 MiB pieces. Each piece is progress of the start's step, when the
@@ -441,6 +448,7 @@ fn verify_info(snap_dir: &Path, info_file: &str) -> Option<(SnapInfo, VerifiedSn
                 path,
                 index: info.meta.last_log_id.map(|l| l.index),
                 blake3: got,
+                cut_at: info.cut_at,
             },
         )),
         Ok(_) => {
@@ -1025,6 +1033,7 @@ fn build_snapshot_file_in(me: &StateMachine) -> std::io::Result<SnapInfo> {
         meta,
         file,
         blake3: Some(file_blake3(&target)?),
+        cut_at: Some(azlin_proto::units::UnixSecs::new(crate::util::now())),
     };
     rotate_snapshots(&me.snap_dir, &info)?;
     mirror_snapshot(me.snap_mirror.as_deref(), &target, &info, &me.mirror_lock);
@@ -1267,6 +1276,8 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                 meta: meta.clone(),
                 file,
                 blake3: Some(kept_hash),
+                // the leader cut it, some time before it came: this node cannot say when
+                cut_at: None,
             };
             rotate_snapshots(&me.snap_dir, &info)?;
             log::info!(
@@ -2306,6 +2317,38 @@ mod tests {
         );
         assert_eq!(std::fs::read(&on_mirror).unwrap(), good);
         assert!(sm.heal_snapshots().is_empty(), "nothing left to heal");
+    }
+
+    /// X-DELTA-OFFSITE4-3: a snapshot the node cuts carries its cut time in its info file, and the copy
+    /// reads it back through the verified snapshot: the off-site copier ages the snapshot by it. An info
+    /// file from before the field reads as no cut time (additive: an older node reads the new file as well,
+    /// `SnapInfo` has no `deny_unknown_fields`).
+    #[tokio::test]
+    async fn x_delta_offsite4_3_a_snapshot_carries_the_time_it_was_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sm = open(dir.path());
+        sm.apply(vec![entry(1, "k1")]).await.unwrap();
+        let before = crate::util::now();
+        sm.build_snapshot().await.unwrap();
+        let cut = sm
+            .verified_snapshot()
+            .and_then(|v| v.cut_at)
+            .expect("a snapshot this node cut says when");
+        assert!(
+            cut.get() >= before && cut.get() <= crate::util::now(),
+            "cut at {} between {before} and now",
+            cut.get()
+        );
+        // the info file of before the field
+        let info: SnapInfo = read_info(&sm.snap_dir.join(CURRENT)).expect("the info file reads");
+        let mut wire = serde_json::to_value(&info).unwrap();
+        assert!(wire.get("cut_at").is_some(), "{wire}");
+        wire.as_object_mut().unwrap().remove("cut_at");
+        let old: SnapInfo = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            old.cut_at, None,
+            "a file from before the field has no cut time"
+        );
     }
 }
 

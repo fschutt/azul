@@ -88,6 +88,12 @@ pub const SNAPSHOT_EVERY: Secs = Secs::hours(24);
 /// How long the copier waits before it asks the node for a snapshot again: the node builds one in
 /// its own time.
 pub const SNAPSHOT_ASK_EVERY: Secs = Secs::mins(15);
+/// How many asks in a row that left the node's snapshot where it was make the copier say the node
+/// accepts the ask and cuts nothing ([`CopyState::snapshot_idle_asks`], X-DELTA-OFFSITE4-3): the node
+/// answers Ok once it has the command, and a build that fails after (a full disk, a quick check) leaves
+/// its snapshot where it was, so an Ok is no cut. Two asks that left it are at least half an hour of the
+/// node's time, longer than a build of a large meta.db takes.
+pub const SNAPSHOT_IDLE_ASKS: u32 = 2;
 /// The copier's cursor in the copy.
 const CURSOR: &str = "cursor.json";
 /// The copier's state on this server, in the metadata group's directory.
@@ -1351,8 +1357,10 @@ pub struct CopyState {
     pub purge_seq: i64,
     /// The snapshot copied last.
     pub snapshot_index: Option<u64>,
-    /// When that snapshot went up (this server's clock at the round): the evidence a restore takes
-    /// its deletions from is as old as this ([`snapshot_due`], REVIEW28 X-DELTA-NODE-DATA-4).
+    /// When that snapshot was cut: the node's own cut time when its info file says (a snapshot is as old as
+    /// its cut, never its upload: X-DELTA-OFFSITE4-3), else when it went up (this server's clock at the
+    /// round). The evidence a restore takes its deletions from is as old as this ([`snapshot_due`], REVIEW28
+    /// X-DELTA-NODE-DATA-4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_at: Option<UnixSecs>,
     /// When the copier last asked the node to cut a snapshot ([`Source::snapshot_now`]), by this
@@ -1371,6 +1379,18 @@ pub struct CopyState {
     /// else; the status, the page and the drill read this (X-DELTA-NODE5-12).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_ask_failing: Option<AskFailure>,
+    /// Since when the copy holds versions and no snapshot (this server's clock): the want's own age.
+    /// The asks may all be accepted and cut nothing (the real ask returns once the node has the command,
+    /// and a build that fails after is the node's own), so the age of "no snapshot" is the copy's, never
+    /// only the asks' failures (X-DELTA-OFFSITE4-3). A stamp ahead of the clock starts it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_without_snapshot_since: Option<UnixSecs>,
+    /// The node's snapshot index when the copier last asked it for one, and how many asks in a row left
+    /// it where it was ([`SNAPSHOT_IDLE_ASKS`] of them: the node accepts the ask and cuts nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_asked_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "no_asks")]
+    pub snapshot_idle_asks: u32,
     /// Totals since the copy began.
     pub copied_objects: u64,
     pub copied_bytes: ByteSize,
@@ -1404,6 +1424,11 @@ pub struct CopyState {
     /// [`TARGET_TRIES`] it is set aside, so the versions after it are copied.
     #[serde(default)]
     pub refused: Option<Refused>,
+}
+
+/// Whether no ask left the node's snapshot where it was (the document keeps no count then).
+fn no_asks(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A spell of failed asks for a snapshot ([`CopyState::snapshot_ask_failing`]).
@@ -1643,7 +1668,8 @@ pub trait Source: Send + Sync {
     ) -> impl std::future::Future<Output = Result<u64, String>> + Send {
         async { Ok(0) }
     }
-    /// The newest snapshot whose bytes match their hash (hashing it: off the runtime's workers).
+    /// The newest snapshot whose bytes match their hash (hashing it: off the runtime's workers), with
+    /// the time the node cut it when its info file says (the copy ages it by that, X-DELTA-OFFSITE4-3).
     fn snapshot(&self) -> impl std::future::Future<Output = Option<VerifiedSnapshot>> + Send;
     /// The newest snapshot's index without hashing it: a round hashes only a new one.
     fn snapshot_index(&self) -> impl std::future::Future<Output = Option<u64>> + Send {
@@ -2049,36 +2075,72 @@ pub async fn round_within<S: Source + ?Sized>(
         && !src.clock_untrusted().await
         && snapshot_due(st, src.applied_index().await, UnixSecs::new(now), mono)
     {
+        // an ask that left the node's snapshot where the one before it did is counted: the real ask
+        // answers Ok once the node has the command, and a build that fails after cuts nothing
+        // (X-DELTA-OFFSITE4-3)
+        let idle = st.snapshot_asked_at.is_some() && st.snapshot_asked_index == index;
+        st.snapshot_idle_asks = if idle {
+            st.snapshot_idle_asks.saturating_add(1)
+        } else {
+            0
+        };
+        st.snapshot_asked_index = index;
         st.snapshot_asked_at = Some(UnixSecs::new(now));
         st.snapshot_asked = Some(mono);
         match src.snapshot_now().await {
             Ok(()) => {
                 index = src.snapshot_index().await;
-                st.snapshot_ask_failing = None;
+                if st.snapshot_idle_asks >= SNAPSHOT_IDLE_ASKS {
+                    let asks = st.snapshot_idle_asks.saturating_add(1);
+                    let held = index.map_or_else(
+                        || "is still missing".to_string(),
+                        |i| format!("stays at index {i}"),
+                    );
+                    note_ask_failure(
+                        st,
+                        UnixSecs::new(now),
+                        format!(
+                            "the node accepted the ask and cut nothing: its snapshot {held} after {asks} asks"
+                        ),
+                    );
+                } else {
+                    st.snapshot_ask_failing = None;
+                }
             }
             // the copy goes on without it, and the restore says what it lacks; asked again later,
             // and told: the spell and the node's answer are in the state, which the status, the
             // page and the drill read (X-DELTA-NODE5-12)
             Err(e) => {
                 log::warn!(target: "azlin::offsite", "the node could not cut a snapshot for the copy: {e}");
-                let now_at = UnixSecs::new(now);
-                let since = st
-                    .snapshot_ask_failing
-                    .as_ref()
-                    .map(|f| f.since)
-                    .filter(|since| now_at.since(*since).is_some())
-                    .unwrap_or(now_at);
-                st.snapshot_ask_failing = Some(AskFailure { since, error: e });
+                note_ask_failure(st, UnixSecs::new(now), e);
             }
         }
     }
     if !cut && index.is_some() && index != st.snapshot_index {
         if let Some(s) = src.snapshot().await {
+            // aged from its cut, never from this upload: a snapshot first seen now may have been cut
+            // days ago (a new leader, a copier that was away), and stamped with the round it counted as
+            // fresh for 48 hours (X-DELTA-OFFSITE4-3)
+            let at = snapshot_time(&s, UnixSecs::new(now));
             upload_snapshot(dav, &s, now).await?;
             st.snapshot_index = s.index;
-            st.snapshot_at = Some(UnixSecs::new(now));
+            st.snapshot_at = Some(at);
             st.snapshot_ask_failing = None;
+            st.snapshot_idle_asks = 0;
         }
+    }
+    // since when the copy holds versions and no snapshot: its own age, whatever the asks answered. It
+    // starts with a round that had time for the snapshot ([`round_within`]: a round that ran out of time
+    // copying defers it), so the first days of a large copy are no want yet
+    let now_at = UnixSecs::new(now);
+    if st.snapshot_index.is_some() || st.cursor.version == 0 {
+        st.held_without_snapshot_since = None;
+    } else if !cut
+        && st
+            .held_without_snapshot_since
+            .is_none_or(|since| now_at.since(since).is_none())
+    {
+        st.held_without_snapshot_since = Some(now_at);
     }
     let pending = src.versions_after(&st.cursor, 1).await?;
     st.lag = lag(pending.first().map(|r| r.created_at), now);
@@ -2094,6 +2156,9 @@ pub async fn round_within<S: Source + ?Sized>(
         || ok.purge_seq != before.purge_seq
         || ok.snapshot_index != before.snapshot_index
         || ok.snapshot_ask_failing != before.snapshot_ask_failing
+        || ok.held_without_snapshot_since != before.held_without_snapshot_since
+        || ok.snapshot_asked_index != before.snapshot_asked_index
+        || ok.snapshot_idle_asks != before.snapshot_idle_asks
         || ok.unreadable != before.unreadable
         || before.updated_at == 0
         || before.last_error.is_some();
@@ -2103,6 +2168,25 @@ pub async fn round_within<S: Source + ?Sized>(
     }
     *st = ok;
     Ok(done)
+}
+
+/// The spell of asks the node did not deliver a snapshot for goes on or begins: `error` is the node's
+/// answer (a refusal, or that it accepted the ask and cut nothing). The spell keeps the `since` of its
+/// first note; a stamp ahead of the clock starts it again.
+fn note_ask_failure(st: &mut CopyState, now: UnixSecs, error: String) {
+    let since = st
+        .snapshot_ask_failing
+        .as_ref()
+        .map(|f| f.since)
+        .filter(|since| now.since(*since).is_some())
+        .unwrap_or(now);
+    st.snapshot_ask_failing = Some(AskFailure { since, error });
+}
+
+/// The time a snapshot is aged by: its cut, as the node's info file says, else (a snapshot from before
+/// the field, or one the node did not cut itself) `uploaded`, as before (X-DELTA-OFFSITE4-3).
+fn snapshot_time(s: &VerifiedSnapshot, uploaded: UnixSecs) -> UnixSecs {
+    s.cut_at.map_or(uploaded, |c| UnixSecs::new(c.get()))
 }
 
 /// Whether the copier asks the node for a snapshot now (REVIEW28 X-DELTA-NODE-DATA-4), from what
@@ -2152,8 +2236,9 @@ pub fn snapshot_due(
 /// the page alike (X-DELTA-NODE5-12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotJudgement {
-    /// How long ago the newest snapshot went up by this server's clock; none when there is none, it
-    /// carries no time, or its time is ahead of the clock (no age can be had).
+    /// How old the newest snapshot is by this server's clock, from its cut (from its upload for one that
+    /// carries no cut time); none when there is none, it carries no time, or its time is ahead of the
+    /// clock (no age can be had).
     pub age: Option<Secs>,
     /// A restore now would take its deletions from a snapshot too old to call it whole.
     pub stale: bool,
@@ -2165,6 +2250,7 @@ pub struct SnapshotJudgement {
 /// | the copy                                                        | stale |
 /// |-----------------------------------------------------------------|-------|
 /// | holds no version                                                | no    |
+/// | holds versions, no snapshot, for [`SNAPSHOT_STALE`] (whatever the asks answered: the node may accept them and cut nothing, X-DELTA-OFFSITE4-3) | yes |
 /// | holds versions, no snapshot, the asks failing for [`SNAPSHOT_STALE`] | yes |
 /// | holds versions, no snapshot, any other                          | no (its copier takes the first at its next round) |
 /// | a snapshot older than [`SNAPSHOT_STALE`], entries applied since | yes   |
@@ -2183,11 +2269,18 @@ pub fn snapshot_judgement(
         };
     }
     let Some(newest) = st.snapshot_index else {
-        let stale = st
+        let failing = st
             .snapshot_ask_failing
             .as_ref()
             .is_some_and(|f| now.since(f.since).is_some_and(|d| d >= SNAPSHOT_STALE));
-        return SnapshotJudgement { age: None, stale };
+        // the copy's own want: for as long as it holds versions and no snapshot, the asks' answers aside
+        let held = st
+            .held_without_snapshot_since
+            .is_some_and(|f| now.since(f).is_some_and(|d| d >= SNAPSHOT_STALE));
+        return SnapshotJudgement {
+            age: None,
+            stale: failing || held,
+        };
     };
     let age = st.snapshot_at.and_then(|t| now.since(t));
     let old = age.is_none_or(|a| a > SNAPSHOT_STALE);
@@ -2210,13 +2303,19 @@ pub fn snapshot_stale_notice(
     j.stale.then(|| {
         let what = match (st.snapshot_index, j.age) {
             (Some(index), Some(age)) => format!(
-                "the newest snapshot in the off-site copy (index {index}) went up {} h ago",
+                "the newest snapshot in the off-site copy (index {index}) is {} h old",
                 age.get() / 3600
             ),
             (Some(index), None) => format!(
                 "the newest snapshot in the off-site copy (index {index}) has a time this server's clock cannot age"
             ),
-            (None, _) => "the off-site copy holds versions and no snapshot".to_string(),
+            (None, _) => match st.held_without_snapshot_since.and_then(|f| now.since(f)) {
+                Some(held) => format!(
+                    "the off-site copy has held versions and no snapshot for {} h",
+                    held.get() / 3600
+                ),
+                None => "the off-site copy holds versions and no snapshot".to_string(),
+            },
         };
         let ask = st
             .snapshot_ask_failing
@@ -2292,7 +2391,10 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
         }
     }
     sent?;
-    let info = json!({ "index": index, "blake3": s.blake3, "size": plain_size, "at": now });
+    // `at` is when the node cut the snapshot (what a restore ages its deletions by), `uploaded_at` when it
+    // went up (X-DELTA-OFFSITE4-3)
+    let at = snapshot_time(s, UnixSecs::new(now)).get();
+    let info = json!({ "index": index, "blake3": s.blake3, "size": plain_size, "at": at, "uploaded_at": now });
     dav.put_meta(&sidecar_path(&path), info.to_string().as_bytes())
         .await
         .map_err(dav_err)?;
