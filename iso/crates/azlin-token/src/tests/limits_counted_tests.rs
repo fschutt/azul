@@ -14,8 +14,17 @@ use azlin_proto::control::ReadOnlyWhy;
 
 // ---- the restore queue ----------------------------------------------------------------------
 
-/// A restore of `d-x` already queued: what an earlier request left.
+/// A restore of `d-x` already queued: what an earlier request left, signed as the token server signs
+/// it (the cap counts only the rows it signed, X-OFFSITE2-1).
 fn queued_restore(id: &str) -> String {
+    let sig = master().sign_row(&rowsig::restore_msg(id, "d-x", "old/", 1, 1));
+    format!(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, 1, 'queued', '{sig}')"
+    )
+}
+
+/// A row a node token writes: no signature, the word `queued`.
+fn forged_restore(id: &str) -> String {
     format!(
         "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values('{id}', 'd-x', 'old/', 1, 1, 'queued')"
     )
@@ -54,6 +63,91 @@ fn t1_4_restores_sent_at_once_never_pass_their_limit() {
     let r = ask(&svc, restore(), T);
     assert_eq!(r.status, 202, "{}", body_of(&r));
     assert_eq!(db.count("from restore_requests"), 3);
+}
+
+/// X-OFFSITE2-1: the cap of three restores at once counts the rows the token server signed. A node
+/// token that wrote unsigned `queued` rows (with no signature, or one that does not verify) used them
+/// up, and the customer's restore was refused 429 until the leader refused them one round at a time.
+/// Eight such rows, and the customer's restore is queued; the control: three SIGNED rows still refuse
+/// the fourth; and forged rows beside two signed ones leave the third place free. On the old code the
+/// first request answers 429.
+#[test]
+fn x_offsite2_1_rows_a_node_token_wrote_do_not_use_up_the_cap() {
+    let restore = || {
+        let body = json!({"prefix": "docs/", "as_of": T - 3600}).to_string();
+        call("POST", "/v1/drives/d_x/restore", &body)
+    };
+    let (svc, db) = paid_drive();
+    for i in 0..5 {
+        db.exec(&forged_restore(&format!("f_{i}")));
+    }
+    for i in 5..8 {
+        db.exec(&format!(
+            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('f_{i}', 'd-x', 'old/', 1, 1, 'queued', 'AAAA')"
+        ));
+    }
+    let r = ask(&svc, restore(), T);
+    assert_eq!(
+        r.status,
+        202,
+        "eight rows of a node's own and the cap is used up: {}",
+        body_of(&r)
+    );
+    assert_eq!(
+        db.count("from restore_requests"),
+        9,
+        "the request is queued beside them"
+    );
+    // the control: three signed rows are three restores, and the fourth is refused
+    let (svc, db) = paid_drive();
+    for id in ["r_1", "r_2", "r_3"] {
+        db.exec(&queued_restore(id));
+    }
+    db.exec(&forged_restore("f_1"));
+    let r = ask(&svc, restore(), T);
+    assert_eq!(r.status, 429, "{}", body_of(&r));
+    assert_eq!(body_of(&r)["error"], "too_many_restores");
+    // forged rows beside two signed ones leave the third place free
+    let (svc, db) = paid_drive();
+    for id in ["r_1", "r_2"] {
+        db.exec(&queued_restore(id));
+    }
+    db.exec(&forged_restore("f_1"));
+    db.exec(&forged_restore("f_2"));
+    let r = ask(&svc, restore(), T);
+    assert_eq!(r.status, 202, "{}", body_of(&r));
+    // a row that waits as `running` counts the same, signed or not
+    let (svc, db) = paid_drive();
+    for id in ["r_1", "r_2", "r_3"] {
+        db.exec(&queued_restore(id));
+    }
+    db.exec("update restore_requests set status = 'running' where id = 'r_3'");
+    assert_eq!(ask(&svc, restore(), T).status, 429);
+    // the guard counts a signed row that comes in between this request's read and its write (two
+    // requests at once never both pass, t1_4) and a row a node token writes in that window denies
+    // this one try only: the next request reads it and leaves it out
+    let (svc, db) = paid_drive();
+    db.exec(&queued_restore("r_1"));
+    db.exec(&queued_restore("r_2"));
+    db.interleave("insert into restore_requests", &forged_restore("f_late"));
+    assert_eq!(ask(&svc, restore(), T).status, 429, "the window of one try");
+    db.assert_spent();
+    assert_eq!(
+        ask(&svc, restore(), T + 1).status,
+        202,
+        "and the next one is queued"
+    );
+    // the most rows one count reads: that many forged rows are all left out
+    let (svc, db) = paid_drive();
+    for i in 0..azlin_proto::restore_status::WAITING_ROWS_MAX {
+        db.exec(&forged_restore(&format!("f_{i}")));
+    }
+    assert_eq!(
+        ask(&svc, restore(), T).status,
+        202,
+        "{} forged rows",
+        azlin_proto::restore_status::WAITING_ROWS_MAX
+    );
 }
 
 // ---- the poll of a restore request: what a node token can edit (X-DELTA-NODE5-1) ---------------

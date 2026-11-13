@@ -537,7 +537,21 @@ fn a_refresh_without_a_token_hands_nothing_over() {
 
 #[test]
 fn a_fourth_restore_waits_for_the_others_and_one_as_of_the_future_is_refused() {
-    let busy = vec![vec![("n", json!(3))]];
+    // three restores wait: rows the token server signed (the cap counts only those, X-OFFSITE2-1)
+    let busy: Vec<Row> = ["r_1", "r_2", "r_3"]
+        .iter()
+        .map(|id| {
+            let sig = master().sign_row(&azlin_proto::rowsig::restore_msg(id, "d-x", "a/", 1, 1));
+            vec![
+                ("id", json!(id)),
+                ("bucket", json!("d-x")),
+                ("prefix", json!("a/")),
+                ("as_of", json!(1)),
+                ("requested_at", json!(1)),
+                ("sig", json!(sig)),
+            ]
+        })
+        .collect();
     let answers = with(
         rows("owner", false),
         "from restore_requests where bucket",

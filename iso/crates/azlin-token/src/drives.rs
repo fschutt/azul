@@ -3184,8 +3184,9 @@ async fn end_notice<H: HttpPost>(
 pub const RESTORE_PREFIX_MAX: usize = 1024;
 /// How many restores of one drive may be queued or running at once (RCONTROL17 RC17).
 pub const RESTORES_AT_ONCE: i64 = 3;
-/// The restores of a bucket queued or running now (the words are `azlin_proto::restore_status`'s).
-const RESTORES_QUEUED_SQL: &str = azlin_proto::restore_status::WAITING_COUNT_SQL;
+/// The restores of a bucket queued or running now, read to count the ones this server signed (the
+/// words are `azlin_proto::restore_status`'s; X-OFFSITE2-1).
+const RESTORES_QUEUED_SQL: &str = azlin_proto::restore_status::WAITING_ROWS_SQL;
 /// The same count as a guard of the queueing transaction, after the new restore is in it:
 /// at most [`RESTORES_AT_ONCE`] with the one just queued.
 const RESTORES_LIMIT_SQL: &str = azlin_proto::restore_status::WAITING_LIMIT_SQL;
@@ -3233,14 +3234,29 @@ pub async fn restore<H: HttpPost>(
     }
     // The refusal before anything is written: a drive at its limit announces nothing. The limit
     // proper is counted again inside the insert below (REVIEW28 T1-4): restores sent at once under
-    // different keys all read the count before one of them wrote.
-    let queued = svc
+    // different keys all read the count before one of them wrote. Only the rows this server signed
+    // count: a node token can write rows of its own, and an unsigned `queued` one used up the cap of
+    // three (X-OFFSITE2-1). The ones read and found unsigned are left out of the guard as well.
+    let masters = svc.config().masters();
+    let waiting = svc
         .db
-        .query(RESTORES_QUEUED_SQL, args![drive.bucket.clone()])
+        .query(
+            RESTORES_QUEUED_SQL,
+            args![
+                drive.bucket.clone(),
+                azlin_proto::restore_status::WAITING_ROWS_MAX
+            ],
+        )
         .await
-        .map_err(db_err)?
-        .first()
-        .map_or(0, |r| r.i64("n"));
+        .map_err(db_err)?;
+    let (mut queued, mut unsigned) = (0i64, Vec::new());
+    for r in waiting.iter() {
+        if rowsig::restore_signed(&masters, &r) {
+            queued += 1;
+        } else {
+            unsigned.push(r.str("id"));
+        }
+    }
     let too_many = || {
         let why = format!("{RESTORES_AT_ONCE} restores of this drive are queued or running; try again when one is done");
         Response::error(429, "too_many_restores", why)
@@ -3278,7 +3294,11 @@ pub async fn restore<H: HttpPost>(
     // fourth in a race finds four and is refused whole, with its kept answer
     let limit = Guard::Exists(
         RESTORES_LIMIT_SQL,
-        args![drive.bucket.clone(), RESTORES_AT_ONCE],
+        args![
+            drive.bucket.clone(),
+            json!(unsigned).to_string(),
+            RESTORES_AT_ONCE
+        ],
     );
     match once.commit(svc, queue, limit, vec![], &kept, now).await? {
         Committed::Written(_) => Ok(Response::json(202, body)),

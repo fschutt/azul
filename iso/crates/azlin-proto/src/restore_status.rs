@@ -100,12 +100,24 @@ pub const REFUSE_SQL: &str =
 pub const FINISH_SQL: &str =
     "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
 
-/// How many restores of a bucket wait (queued or running): the token server counts them before it
-/// queues another. The words are [`RestoreStatus::waiting`]'s, held to them by a test.
-pub const WAITING_COUNT_SQL: &str = "select count(*) as n from restore_requests where bucket = ? and status in ('queued', 'running')";
+/// The restores of a bucket that wait (queued or running), as the token server reads them before it
+/// queues another: it verifies each row's signature and counts the ones it signed (a node token can
+/// write rows of its own, and an unsigned `queued` row used up a drive's cap of three: X-OFFSITE2-1).
+/// The words are [`RestoreStatus::waiting`]'s, held to them by a test; the second argument is
+/// [`WAITING_ROWS_MAX`], the most rows one count reads.
+pub const WAITING_ROWS_SQL: &str = "select id, bucket, prefix, as_of, requested_at, sig from restore_requests where bucket = ? and status in ('queued', 'running') order by requested_at limit ?";
 
-/// The same count as a guard of the queueing transaction, after the new request is in it.
-pub const WAITING_LIMIT_SQL: &str = "select 1 where (select count(*) from restore_requests where bucket = ? and status in ('queued', 'running')) <= ?";
+/// The most waiting rows one count reads. Rows past it are not seen, so the guard below counts them
+/// whatever their signature says: a drive with more than this many unsigned rows waiting is refused
+/// (a denial that needs that many node-token writes per bucket, until the leader refuses them).
+pub const WAITING_ROWS_MAX: i64 = 100;
+
+/// The same count as a guard of the queueing transaction, after the new request is in it: the rows
+/// that wait, less the ones the token server read and found unsigned (`json_each` of their ids, a
+/// JSON array of text). A concurrent request's row is signed and is not in the list, so it counts and
+/// two requests sent at once never both pass; a row a node token writes after the read counts until
+/// the next request reads it.
+pub const WAITING_LIMIT_SQL: &str = "select 1 where (select count(*) from restore_requests where bucket = ? and status in ('queued', 'running') and id not in (select value from json_each(?))) <= ?";
 
 /// The token server's drop of the requests that ended ([`RestoreStatus::finished`]) once they are
 /// old. The words are held to the enum's by a test.
@@ -294,7 +306,7 @@ mod tests {
                 .map(|s| s.as_str().to_string())
                 .collect()
         };
-        assert_eq!(words_of(WAITING_COUNT_SQL), named(|s| s.waiting()));
+        assert_eq!(words_of(WAITING_ROWS_SQL), named(|s| s.waiting()));
         assert_eq!(words_of(WAITING_LIMIT_SQL), named(|s| s.waiting()));
         assert_eq!(words_of(DROP_FINISHED_SQL), named(|s| s.finished()));
     }
