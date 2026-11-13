@@ -2591,10 +2591,11 @@ async fn x_delta_node5_2_an_index_rebuilt_over_a_header_the_disk_will_not_read_o
             Some(&header_before),
             "last {last}: the needle of the page was touched (its tail cleared, or written over)"
         );
+        // closed to appends but not sealed: the next open reads it from the break again (X-DELTA-NODE6-2)
         let v = store.volumes(1).await.unwrap();
         assert!(
-            v.iter().all(|v| v.sealed),
-            "last {last}: the volume with a page the disk would not read still takes appends: {v:?}"
+            v.iter().all(|v| !v.sealed),
+            "last {last}: the volume with a page the disk would not read was sealed, and no later open reads its tail: {v:?}"
         );
         let c = chunk(163);
         put(&store, 1, c, 0, 1_000).await;
@@ -2854,15 +2855,16 @@ async fn k7_7_the_index_digest_streams_and_never_takes_the_lookup_lock() {
 }
 
 /// X-DELTA-NODE5-9, the recovery scan: a needle the scan's read failed on and that the second look - and every
-/// look the policy would make - could not read because the SERVER was short of file descriptors was LEFT OUT of
-/// the index as one the disk would not hand over: its row was never made, its group rebuilt a copy that was
-/// whole on the disk. A shortage says nothing about the needle: it is indexed as one that read whole, with no
-/// verdict and no pause (the reads and the deep scrub find it if it is bad). The control: the same needle with
-/// EIO on every look is left out. RED by the shortage read as the disk's failing look: the shard has no row
-/// after the rebuild.
+/// look the policy would make - could not read because the SERVER was short of file descriptors was counted as
+/// the disk's failing look: it went through the policy's pauses and its group rebuilt a copy that was whole on
+/// the disk. A shortage says nothing about the disk: no look is made of it and no pause is waited for (the
+/// control: the same needle with EIO on every look waits for the policy). It is no verdict either, and its
+/// first read FAILED its check: it is left out of the index with nothing marked (X-DELTA-NODE6-5; it was
+/// indexed as one that read whole). RED by the shortage read as the disk's failing look: the pauses are made.
 #[tokio::test]
-async fn x_delta_node5_9_a_rebuild_that_meets_a_shortage_of_the_server_keeps_the_shard_indexed() {
-    for (hit, indexed) in [(flaky::Hit::Emfile, true), (flaky::Hit::Eio, false)] {
+async fn x_delta_node5_9_a_rebuild_that_meets_a_shortage_of_the_server_makes_no_look_and_waits_for_nothing(
+) {
+    for (hit, no_pause) in [(flaky::Hit::Emfile, true), (flaky::Hit::Eio, false)] {
         let dir = tempfile::tempdir().unwrap();
         let ssd = tempfile::tempdir().unwrap();
         let open_ssd = || {
@@ -2890,13 +2892,13 @@ async fn x_delta_node5_9_a_rebuild_that_meets_a_shortage_of_the_server_keeps_the
         assert!(planted.fired() >= 1, "{hit:?}: the fault did not fire");
         drop(planted);
         let shard_dir = volume::shard_dir(&dir.path().join("azlin-data1"));
-        for (c, listed) in [(first, true), (middle, indexed), (last, true)] {
+        for (c, listed) in [(first, true), (middle, false), (last, true)] {
             let has = store.has(Some(1), &skey(c, 0)).await.unwrap().is_some();
             assert_eq!(has, listed, "{hit:?}: the shard of chunk {:02x?}", &c[..2]);
         }
         assert_eq!(
             flaky::pauses(&shard_dir).is_empty(),
-            indexed,
+            no_pause,
             "{hit:?}: the policy made looks (and waited) for a needle the server could not look at: {:?}",
             flaky::pauses(&shard_dir)
         );
@@ -2938,4 +2940,291 @@ async fn x_delta_node5_9_a_forget_whose_second_look_meets_a_shortage_of_the_serv
     assert!(!void_at(&path, offset));
     let (_, got) = store.get(Some(1), &key, None).await.unwrap();
     assert_eq!(&got[..], &payload(&c, 0, 5_000)[..]);
+}
+
+/// X-DELTA-NODE6-5: a crash tears the last batch (needles that were written, never indexed, never receipted), and at the
+/// open the server is short of descriptors for the one look that would tell a torn needle from a whole one. The scan's
+/// read of the payload failed its check and the second look could not be made: the needle was indexed "with no verdict",
+/// the client's retry of its put found the row and was answered with a receipt, and the shard stayed torn on this disk
+/// until a read or the deep scrub met it - the chunk at 5 of 6 with the cluster's digest saying 6. It is left out of the
+/// index now, nothing marked on the disk, and the retry writes a fresh needle. Both arms of the old code are entered: the
+/// shortage at the second look (a), and, after an I/O error at the second look, at the policy's looks (b). RED by the old
+/// arms (`intact = true`): the torn shard has a row after the rebuild and the retry writes nothing.
+#[tokio::test]
+async fn x_delta_node6_5_a_torn_tail_needle_that_meets_a_shortage_at_the_second_look_is_not_indexed_and_its_retry_writes_a_fresh_needle(
+) {
+    for at_policy in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ssd = tempfile::tempdir().unwrap();
+        let open_ssd = || {
+            ShardStore::open(
+                on_ssd(dir.path(), ssd.path()),
+                key(),
+                Arc::new(Faults::default()),
+                cfg(),
+            )
+            .unwrap()
+        };
+        let (whole, torn) = (chunk(170), chunk(171));
+        let (path, offset, len) = {
+            let store = open_ssd();
+            put(&store, 1, whole, 0, 9_000).await;
+            put(&store, 1, torn, 0, 9_000).await;
+            store.locate(1, &skey(torn, 0)).await.unwrap()
+        };
+        let (from, to) = payload_span(offset, len);
+        // the batch was torn: one byte of the payload is wrong ON THE DISK
+        flip_byte(&path, from + 100);
+        let header_before = volume::header_at(&path, offset).unwrap().unwrap();
+        lose_ssd(ssd.path());
+        // the scan's read passes through the plans (and finds the wrong byte); the second look meets the shortage
+        // (a), or an I/O error, and then the policy's looks meet the shortage (b)
+        let shortage = flaky::plant_after(&path, from, to, flaky::Hit::Emfile, 1, None);
+        let eio =
+            at_policy.then(|| flaky::plant_after(&path, from, to, flaky::Hit::Eio, 1, Some(1)));
+        let store = open_ssd();
+        assert_eq!(
+            store.stats()[0].opened,
+            Opened::Rebuilt,
+            "policy {at_policy}"
+        );
+        assert!(
+            shortage.fired() >= 1 + u32::from(at_policy),
+            "policy {at_policy}: the shortage did not fire where the second look is made"
+        );
+        drop((shortage, eio));
+        assert!(
+            store.has(Some(1), &skey(whole, 0)).await.unwrap().is_some(),
+            "policy {at_policy}: the whole needle"
+        );
+        assert!(
+            store
+                .has(Some(1), &skey(torn, 0))
+                .await
+                .unwrap()
+                .is_none(),
+            "policy {at_policy}: a needle whose first read failed its check was indexed on no verdict"
+        );
+        // nothing is marked on the disk: its header and bytes stay
+        assert_eq!(
+            volume::header_at(&path, offset).unwrap().as_ref(),
+            Some(&header_before),
+            "policy {at_policy}: the needle was touched"
+        );
+        assert!(!void_at(&path, offset), "policy {at_policy}: voided");
+        // the client's retry of its put: a fresh needle, which reads
+        put(&store, 1, torn, 0, 9_000).await;
+        let (path2, offset2, _) = store.locate(1, &skey(torn, 0)).await.unwrap();
+        assert_ne!(
+            (path2, offset2),
+            (path.clone(), offset),
+            "policy {at_policy}: the retry was answered from the index, nothing was written"
+        );
+        let (_, got) = store.get(Some(1), &skey(torn, 0), None).await.unwrap();
+        assert_eq!(
+            &got[..],
+            &payload(&torn, 0, 9_000)[..],
+            "policy {at_policy}"
+        );
+    }
+}
+
+/// X-DELTA-NODE6-2: the rebuild closed a volume at a header page the disk would not hand over after two looks made at
+/// once, and the needles after it were left out of the index for good (the sealed volume is skipped by every later open),
+/// counted as ONE - for a flaky cable's page that reads a minute later. The opening waits like the policy of the scrubs
+/// and the window (a pause, a walk again; the policy's looks, 30 s apart): a page that reads again is walked on, the tail
+/// is indexed, and the volume stays the one that takes appends. RED by the old end of the walk: the middle and the tail
+/// shard have no row, no pause was made, and a put goes to a new volume.
+#[tokio::test]
+async fn x_delta_node6_2_a_header_page_that_reads_again_after_the_opening_waits_is_walked_on_and_the_tail_is_indexed(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let open_ssd = || {
+        ShardStore::open(
+            on_ssd(dir.path(), ssd.path()),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+        )
+        .unwrap()
+    };
+    let (first, middle, tail) = (chunk(175), chunk(176), chunk(177));
+    let (path, at, _) = {
+        let store = open_ssd();
+        for c in [first, middle, tail] {
+            put(&store, 1, c, 0, 9_000).await;
+        }
+        store.locate(1, &skey(middle, 0)).await.unwrap()
+    };
+    lose_ssd(ssd.path());
+    // the page fails both looks of the first walk and then reads
+    let planted = flaky::plant(&path, at, at + 1, flaky::Hit::Eio, Some(2));
+    let store = open_ssd();
+    assert_eq!(store.stats()[0].opened, Opened::Rebuilt);
+    assert_eq!(planted.fired(), 2, "the page did not fail its two looks");
+    drop(planted);
+    let shard_dir = volume::shard_dir(&dir.path().join("azlin-data1"));
+    assert_eq!(
+        flaky::pauses(&shard_dir),
+        vec![volume::UNREAD_GAP],
+        "one pause, one more walk"
+    );
+    for (c, what) in [(first, "first"), (middle, "middle"), (tail, "tail")] {
+        assert!(
+            store.has(Some(1), &skey(c, 0)).await.unwrap().is_some(),
+            "the {what} shard has no row: the walk ended at the page for good"
+        );
+    }
+    // the volume was not closed: a put goes to it
+    let c = chunk(178);
+    put(&store, 1, c, 0, 1_000).await;
+    let (path2, _, _) = store.locate(1, &skey(c, 0)).await.unwrap();
+    assert_eq!(
+        path2, path,
+        "the volume that read again takes the next shard"
+    );
+}
+
+/// X-DELTA-NODE6-2, the page that stays unread: the opening waits for it twice and ends the walk there, as before, but the
+/// volume is left UNSEALED, so the open after this one reads it from the break again - the sealed volume was skipped for
+/// good and the roughly 30,000 needles behind a 4 KiB page stayed out of the index. The first shard is indexed, the
+/// others are not, no put goes to the volume, and when the page reads again at the next open the tail is indexed.
+#[tokio::test]
+async fn x_delta_node6_2_a_header_page_that_stays_unread_leaves_the_volume_unsealed_and_the_next_open_indexes_the_tail(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let ssd = tempfile::tempdir().unwrap();
+    let open_ssd = || {
+        ShardStore::open(
+            on_ssd(dir.path(), ssd.path()),
+            key(),
+            Arc::new(Faults::default()),
+            cfg(),
+        )
+        .unwrap()
+    };
+    let (first, middle, tail) = (chunk(180), chunk(181), chunk(182));
+    let (path, at, _) = {
+        let store = open_ssd();
+        for c in [first, middle, tail] {
+            put(&store, 1, c, 0, 9_000).await;
+        }
+        store.locate(1, &skey(middle, 0)).await.unwrap()
+    };
+    lose_ssd(ssd.path());
+    let shard_dir = volume::shard_dir(&dir.path().join("azlin-data1"));
+    {
+        let planted = flaky::plant(&path, at, at + 1, flaky::Hit::Eio, None);
+        let store = open_ssd();
+        assert_eq!(store.stats()[0].opened, Opened::Rebuilt);
+        assert!(planted.fired() >= 6, "three walks of two looks each");
+        drop(planted);
+        assert_eq!(
+            flaky::pauses(&shard_dir),
+            vec![volume::UNREAD_GAP, volume::UNREAD_GAP],
+            "the policy's looks: two pauses"
+        );
+        for (c, indexed) in [(first, true), (middle, false), (tail, false)] {
+            assert_eq!(
+                store.has(Some(1), &skey(c, 0)).await.unwrap().is_some(),
+                indexed
+            );
+        }
+        let v = store.volumes(1).await.unwrap();
+        assert!(
+            v.iter().all(|v| !v.sealed),
+            "the volume with the break was sealed: {v:?}"
+        );
+        // closed to appends all the same
+        let c = chunk(183);
+        put(&store, 1, c, 0, 1_000).await;
+        let (path2, _, _) = store.locate(1, &skey(c, 0)).await.unwrap();
+        assert_ne!(
+            path2, path,
+            "a shard was appended to a volume with a page the disk will not read"
+        );
+    }
+    // the page reads again: the next open - the index is the one the first open made - walks the volume from the break
+    let store = open_ssd();
+    assert_eq!(store.stats()[0].opened, Opened::Kept);
+    for c in [first, middle, tail] {
+        assert!(
+            store.has(Some(1), &skey(c, 0)).await.unwrap().is_some(),
+            "a shard behind the break is still out of the index after the page reads again"
+        );
+    }
+    let (_, got) = store.get(Some(1), &skey(tail, 0), None).await.unwrap();
+    assert_eq!(&got[..], &payload(&tail, 0, 9_000)[..]);
+}
+
+/// X-DELTA-NODE6-2, through the function the open calls: the rebuild waits for the page, the writer's catch-up
+/// (`Patience::Never`) never does - its disk's puts wait behind it - and both count the bytes past the break (the file's
+/// length less the break's offset, an upper bound) and leave the volume unsealed.
+#[tokio::test]
+async fn x_delta_node6_2_a_rebuild_waits_for_a_header_page_and_the_catch_up_does_not_and_both_count_the_bytes_past_it(
+) {
+    use super::recover::recover;
+    let dir = tempfile::tempdir().unwrap();
+    let (first, middle, tail) = (chunk(185), chunk(186), chunk(187));
+    let (path, at) = {
+        let store = open(dir.path(), &[1], cfg());
+        for c in [first, middle, tail] {
+            put(&store, 1, c, 0, 9_000).await;
+        }
+        let (path, at, _) = store.locate(1, &skey(middle, 0)).await.unwrap();
+        (path, at)
+    };
+    let shard_dir = volume::shard_dir(&dir.path().join("azlin-data1"));
+    for (patience, pauses) in [
+        (volume::Patience::Waits, 2usize),
+        (volume::Patience::Never, 0),
+    ] {
+        let planted = flaky::plant(&path, at, at + 1, flaky::Hit::Eio, None);
+        let fresh = tempfile::tempdir().unwrap();
+        let (mut ix, _) = super::index::Index::open(
+            &fresh.path().join("ix.db"),
+            super::index::IndexConfig { cache_kib: 1024 },
+        )
+        .unwrap();
+        let before = flaky::pauses(&shard_dir).len();
+        let found = recover(
+            &mut ix,
+            &shard_dir,
+            true,
+            false,
+            cfg().volume_bytes,
+            "disk1",
+            &Faults::default(),
+            patience,
+        )
+        .unwrap();
+        drop(planted);
+        assert_eq!(
+            flaky::pauses(&shard_dir).len() - before,
+            pauses,
+            "{patience:?}"
+        );
+        let length = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(found.unreadable, 1, "{patience:?}");
+        assert_eq!(
+            found.left_out.get(),
+            length - at,
+            "{patience:?}: the bytes past the break are counted"
+        );
+        assert_eq!(found.dirty.len(), 1, "{patience:?}");
+        assert!(ix.live(&skey(first, 0)).unwrap().is_some(), "{patience:?}");
+        assert!(ix.live(&skey(middle, 0)).unwrap().is_none(), "{patience:?}");
+        assert!(ix.live(&skey(tail, 0)).unwrap().is_none(), "{patience:?}");
+        assert!(
+            ix.volumes().unwrap().iter().all(|v| !v.sealed),
+            "{patience:?}: the volume with the break was sealed"
+        );
+        // the note the open writes says it
+        let note = super::recovery_note(true, &found).expect("a note");
+        assert!(
+            note.contains(&format!("up to {} bytes", length - at)) && note.contains("not sealed"),
+            "{note}"
+        );
+    }
 }

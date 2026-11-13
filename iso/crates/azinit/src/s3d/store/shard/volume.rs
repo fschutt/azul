@@ -758,10 +758,11 @@ pub fn settle_unread(dir: &Path, doubts: &[Doubt], patience: Patience) -> Vec<Re
         .collect()
 }
 
-/// The wait between two looks of [`settle_unread`]: a sleep, which its callers can afford (they are
+/// The wait between two looks of [`settle_unread`] and between the walks of the opening at a header page the disk
+/// would not hand over ([`super::recover`], X-DELTA-NODE6-2): a sleep, which its callers can afford (they are
 /// blocking threads of their own). Under test it is noted ([`super::flaky::slept`]) and not made, so
 /// a test sees the gap the policy keeps without waiting for it.
-fn pause(#[cfg_attr(not(test), allow(unused_variables))] dir: &Path, gap: Duration) {
+pub fn pause(#[cfg_attr(not(test), allow(unused_variables))] dir: &Path, gap: Duration) {
     #[cfg(test)]
     super::flaky::slept(dir, gap);
     #[cfg(not(test))]

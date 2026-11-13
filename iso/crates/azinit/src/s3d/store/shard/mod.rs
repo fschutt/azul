@@ -2102,6 +2102,8 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
     if found.needles == 0
         && found.voided == 0
         && found.unreadable == 0
+        && found.short == 0
+        && found.left_out.get() == 0
         && found.dirty.is_empty()
         && !found.torn_tail
         && found.forgotten == 0
@@ -2114,7 +2116,7 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
         "the index caught up with the volumes after an unclean stop"
     };
     Some(format!(
-        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}{}{}",
+        "{what}: {} needles indexed, {} torn ones marked void, {} volumes closed at a break{}{}{}{}{}",
         found.needles,
         found.voided,
         found.dirty.len(),
@@ -2137,6 +2139,27 @@ fn recovery_note(rebuild: bool, found: &recover::Recovered) -> Option<String> {
                 ", {} needles the disk would not hand over left out of the index (their bytes \
                  stay; the placement groups rebuild them)",
                 found.unreadable
+            )
+        } else {
+            String::new()
+        },
+        if found.short > 0 {
+            format!(
+                ", {} needles that failed their first check and that this server was too short of \
+                 file descriptors or memory to look at again left out of the index (nothing is marked \
+                 on the disk: the retry of a put writes a fresh needle, and the placement groups \
+                 rebuild them)",
+                found.short
+            )
+        } else {
+            String::new()
+        },
+        if found.left_out.get() > 0 {
+            format!(
+                ", up to {} bytes of volumes past a header the disk would not hand over are not \
+                 indexed (those volumes are not sealed: the next open reads them from the break \
+                 again)",
+                found.left_out.get()
             )
         } else {
             String::new()
