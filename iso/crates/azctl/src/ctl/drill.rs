@@ -399,6 +399,27 @@ pub fn copy_passes(status: &OffsiteStatus) -> (bool, String) {
                 .to_string(),
         );
     }
+    // the newest snapshot is where a restore takes its deletions from: an index alone is no snapshot
+    // that serves. One too old for the restore to be called whole fails the step, with the node's
+    // word on why it is not newer (X-DELTA-NODE5-12)
+    if error.is_none() && status.snapshot_stale == Some(true) {
+        let age = status
+            .snapshot_age_secs
+            .map(|a| format!("{} h old", a.get() / 3600))
+            .unwrap_or_else(|| "of an age the node cannot tell".to_string());
+        let why = status
+            .snapshot_ask_error
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .map(|e| format!(" (the node answered the copier's ask: {e})"))
+            .unwrap_or_default();
+        return (
+            false,
+            format!(
+                "the copy's newest snapshot is {age} while the node applied entries since: a restore could not be called whole{why}; fix what the node says and try again"
+            ),
+        );
+    }
     match (lag, error) {
         (_, Some(e)) => (false, format!("the copy reports an error: {e}")),
         (Some(l), None) if l < 60 => (true, format!("the copy is {l} seconds behind")),

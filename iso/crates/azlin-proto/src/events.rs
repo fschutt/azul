@@ -151,6 +151,8 @@ event_kinds! {
     // many purged versions wait to leave the copy (REVIEW28 B4-5, X-DELTA-NODE-DATA-1)
     OffsitePurgeBurst = "offsite_purge_burst" => EventClass::Paged, Origin::Node;
     OffsiteRepair = "offsite_repair" => EventClass::Info, Origin::Node;
+    // the copy's newest snapshot is older than a restore may call whole while the node applies entries (X-DELTA-NODE5-12)
+    OffsiteSnapshotStale = "offsite_snapshot_stale" => EventClass::Paged, Origin::Node;
     // versions the copier set aside for hours: the copy lacks them (REVIEW28 B4-3, X-DELTA-NODE-DATA-1)
     OffsiteUnreadable = "offsite_unreadable" => EventClass::Paged, Origin::Node;
     Panic = "panic" => EventClass::Info, Origin::Node;

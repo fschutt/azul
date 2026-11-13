@@ -115,11 +115,12 @@ pub enum Class {
     OffsitePurgeBurst,
     LatePayment,
     SchemaBehind,
+    OffsiteSnapshotStale,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 60] = [
+    pub const ALL: [Class; 61] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -180,6 +181,7 @@ impl Class {
         Class::OffsitePurgeBurst,
         Class::LatePayment,
         Class::SchemaBehind,
+        Class::OffsiteSnapshotStale,
     ];
 
     /// The class's entry in the text table.
@@ -326,7 +328,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 60] = [
+pub static RULES: [Rule; 61] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1107,6 +1109,19 @@ pub static RULES: [Rule; 60] = [
         clear_secs: Secs::ZERO,
         event: true,
     },
+    Rule {
+        class: Class::OffsiteSnapshotStale,
+        id: "offsite-snapshot-stale",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}): the off-site copy's newest snapshot is too old for a restore to call whole",
+        cleared: "",
+        todo: "A restore takes the deletions of the copy from its newest snapshot of the metadata, and that one is older than 48 hours while the node applied entries since (or the copy has none): a restore now would bring back every deletion made since it and its report could not call it whole. The copier asks the node for a fresh one every day and every 15 minutes after a failed ask; the notice names the node's last answer (no Raft core running, the metadata disk full, a clock that cannot be trusted). `azctl offsite status --node {node}` shows the snapshot's age and the last failed ask; fix what the node says, and the next round takes one. The page closes a day after the last notice.",
+        when: "the node reported in the last 24 hours that the copy's newest snapshot is older than 48 hours while entries were applied since, or that the copy holds versions and no snapshot for that long (it says so every hour while that lasts)",
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
+        event: true,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1469,6 +1484,10 @@ pub struct NodeFacts {
     /// release reads, so the work that reads it waits (X-AR3-N6). When the control database took it,
     /// by its own clock.
     pub schema_behind_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
+    /// The node's newest `offsite_snapshot_stale` event: the copy's newest snapshot is older than a
+    /// restore may call whole while the node applies entries (X-DELTA-NODE5-12). When the control
+    /// database took it, by its own clock.
+    pub offsite_snapshot_stale_at: Option<crate::units::UnixSecs<crate::units::DbClock>>,
     /// The node's newest `events_dropped` event.
     pub events_dropped_at: Option<i64>,
     /// The node's newest `tls_pin` event: a far end it pins (Turso, an encrypted DNS server)
@@ -2343,6 +2362,12 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         EVENT_WINDOW_SECS.to_i64(),
     ) {
         out.push(alert(Class::SchemaBehind));
+    }
+    if within(
+        n.offsite_snapshot_stale_at.map(crate::units::UnixSecs::get),
+        EVENT_WINDOW_SECS.to_i64(),
+    ) {
+        out.push(alert(Class::OffsiteSnapshotStale));
     }
     if n.token_until
         .is_some_and(|t| t.saturating_sub(now) < NODE_TOKEN_WARN_SECS.to_i64())

@@ -659,6 +659,8 @@ pub fn facts_from(
                     .map(crate::units::UnixSecs::<crate::units::DbClock>::new),
                 schema_behind_at: event_at(n.id, "schema_behind")
                     .map(crate::units::UnixSecs::<crate::units::DbClock>::new),
+                offsite_snapshot_stale_at: event_at(n.id, "offsite_snapshot_stale")
+                    .map(crate::units::UnixSecs::<crate::units::DbClock>::new),
                 events_dropped_at: event_at(n.id, "events_dropped"),
                 tls_pin_at: event_at(n.id, "tls_pin"),
                 // events_sql reads disk_full at error level only: the metadata disk's

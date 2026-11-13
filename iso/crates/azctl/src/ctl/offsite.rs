@@ -600,6 +600,28 @@ pub fn unreadable_of(docs: &[OffsiteStatus]) -> Option<u64> {
     docs.iter().filter_map(|d| d.unreadable).max()
 }
 
+/// The snapshot's part of `offsite status` (X-DELTA-NODE5-12): its index and how long ago it went up
+/// ("snapshot 40, up 51 h ago"), the node's word when a restore could not call itself whole from it,
+/// and what the node last answered the copier's ask for a fresh one. The age is the node's own
+/// span, never a stamp read against this computer's clock.
+pub fn snapshot_text(v: &OffsiteStatus) -> String {
+    let mut out = match (v.snapshot_index, v.snapshot_age_secs) {
+        (None, _) => "-".to_string(),
+        (Some(index), Some(age)) => format!("{index}, up {} h ago", age.get() / 3600),
+        (Some(index), None) => format!("{index}, its age is not known"),
+    };
+    if v.snapshot_stale == Some(true) {
+        out.push_str(&format!(
+            " (STALE: older than {} h while the node applied entries since, so a restore could not be called whole)",
+            azlin_proto::admin_doc::SNAPSHOT_STALE.get() / 3600
+        ));
+    }
+    if let Some(why) = v.snapshot_ask_error.as_deref().filter(|e| !e.is_empty()) {
+        out.push_str(&format!("\n  the node could not cut a fresh one: {why}"));
+    }
+    out
+}
+
 /// `offsite status`'s text.
 pub fn status_text(v: &OffsiteStatus) -> String {
     fn show<T: std::fmt::Display>(x: &Option<T>) -> String {
@@ -642,7 +664,7 @@ pub fn status_text(v: &OffsiteStatus) -> String {
         show(&v.lag_secs.map(azlin_proto::units::Secs::get)),
         show(&v.copied_objects),
         show(&v.copied_bytes.map(azlin_proto::units::ByteSize::get)),
-        show(&v.snapshot_index),
+        snapshot_text(v),
         show(&v.last_error),
         aside,
         purges,
@@ -764,6 +786,43 @@ pub fn audit_text(a: Option<&OffsiteAudit>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// X-DELTA-NODE5-12: the status line says how old the copy's snapshot is ("snapshot 40, up 51 h
+    /// ago"), that a restore could not be called whole from it when the node says so, and what the node
+    /// last answered the copier's ask for a fresh one. It was "snapshot 40" and nothing else.
+    #[test]
+    fn x_delta_node5_12_the_status_says_how_old_the_snapshot_is_and_why_it_is_not_newer() {
+        use azlin_proto::units::Secs;
+        let fresh = status_text(&OffsiteStatus {
+            snapshot_index: Some(40),
+            snapshot_age_secs: Some(Secs::new(7 * 3_600 + 59)),
+            snapshot_stale: Some(false),
+            ..Default::default()
+        });
+        assert!(fresh.contains("snapshot 40, up 7 h ago\n"), "{fresh}");
+        assert!(!fresh.contains("STALE"), "{fresh}");
+        let stale = status_text(&OffsiteStatus {
+            snapshot_index: Some(40),
+            snapshot_age_secs: Some(Secs::new(51 * 3_600)),
+            snapshot_stale: Some(true),
+            snapshot_ask_error: Some("no core running".into()),
+            ..Default::default()
+        });
+        assert!(
+            stale.contains("snapshot 40, up 51 h ago (STALE: older than 48 h while the node applied entries since, so a restore could not be called whole)\n  the node could not cut a fresh one: no core running\n"),
+            "{stale}"
+        );
+        let unknown = status_text(&OffsiteStatus {
+            snapshot_index: Some(40),
+            ..Default::default()
+        });
+        assert!(
+            unknown.contains("snapshot 40, its age is not known"),
+            "{unknown}"
+        );
+        let none = status_text(&OffsiteStatus::default());
+        assert!(none.contains("snapshot -"), "{none}");
+    }
 
     /// REVIEW28 B4-3: `offsite status` says when the copy lacks versions the copier set aside, however
     /// small the lag is: how many, their bytes, how long the oldest has waited, how many the target

@@ -101,6 +101,38 @@ fn the_copy_passes_under_a_minute_behind_and_without_an_error() {
     );
 }
 
+/// X-DELTA-NODE5-12: the drill checked only that a snapshot INDEX exists, so a copy whose newest
+/// snapshot had aged past what a restore may call whole (the node cannot cut a fresh one) passed the
+/// copy step. It fails now, with the age and the node's last answer; a snapshot the node does not call
+/// stale passes as it did.
+#[test]
+fn x_delta_node5_12_the_drill_fails_on_a_snapshot_too_old_for_a_restore() {
+    use azlin_proto::units::Secs;
+    let copy = |stale: Option<bool>, age: Option<i64>, ask: Option<&str>| OffsiteStatus {
+        lag_secs: Secs::from_i64(3),
+        copied_objects: Some(3),
+        snapshot_index: Some(40),
+        snapshot_stale: stale,
+        snapshot_age_secs: age.and_then(Secs::from_i64),
+        snapshot_ask_error: ask.map(String::from),
+        ..Default::default()
+    };
+    let (ok, why) = copy_passes(&copy(Some(true), Some(51 * 3_600), Some("no core running")));
+    assert!(!ok, "a snapshot of 51 h passed the drill: {why}");
+    assert!(
+        why.contains("51 h old")
+            && why.contains("no core running")
+            && why.contains("not be called whole"),
+        "{why}"
+    );
+    assert!(!copy_passes(&copy(Some(true), None, None)).0);
+    assert!(copy_passes(&copy(Some(false), Some(3_600), None)).0);
+    assert!(
+        copy_passes(&copy(None, None, None)).0,
+        "a node that does not say: the old rule"
+    );
+}
+
 /// REVIEW28 X-DELTA-NODE-DATA-4: a restore of a copy that holds objects and no snapshot stops (it
 /// cannot tell what was deleted), and the copier takes the first snapshot at the round that copies
 /// the first version. The drill's copy step waits for it: a copy with objects and no snapshot yet

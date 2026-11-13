@@ -2133,9 +2133,18 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     // the placement-group engine exists before Raft starts: the snapshots this node sends as leader pay
     // its link budget (X-EDGE-B-1)
     let pg_engine = Arc::new(pg::PgEngine::new(Some(home.dir())));
+    // the snapshot cadence is a node_config knob, read now (the control state is loaded above); a
+    // value that does not read is said and the default stands (X-OFFSITE2-5)
+    let (snapshot_every, refused) = {
+        let st = control.get();
+        raft::snapshot_cadence(st.config(raft::SNAPSHOT_ENTRIES_KEY))
+    };
+    if let Some(why) = refused {
+        crate::event!(log::Level::Warn, "raft_snapshot", "{why}");
+    }
     let raft = RaftNode::start(
         node_id,
-        RaftNode::config(a.fast_raft),
+        RaftNode::config_with(a.fast_raft, snapshot_every),
         raft::network::Factory {
             client: cluster_client.clone(),
             sends: raft::network::SnapshotSends::new(pg_engine.budgets.clone()),

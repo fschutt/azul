@@ -2200,6 +2200,258 @@ async fn x_delta_node5_5_a_snapshot_ask_follows_the_monotonic_clock_and_reads_a_
     assert_eq!(*src.asks.lock().unwrap(), 5, "and again once it is trusted");
 }
 
+// ---- X-DELTA-NODE5-12: a failing ask for a snapshot, and one that ages, are seen ------------------
+
+/// The pages the watcher opens from `node_events` rows of `kinds` on node n1 (the REAL consumer:
+/// `watcher::facts_from`, `alerts::evaluate`).
+fn pages_for(kinds: &[&str]) -> Vec<String> {
+    use azlin_proto::alerts::{evaluate, Alert};
+    use azlin_proto::hrana::{Rows, Value};
+    let now = 1_800_000_000i64;
+    let rows = |cols: &[&str], data: Vec<Vec<Value>>| Rows {
+        cols: cols.iter().map(|c| c.to_string()).collect(),
+        rows: data,
+        ..Default::default()
+    };
+    let tables = azlin_proto::watcher::Tables {
+        blocks: rows(
+            &[
+                "id",
+                "name",
+                "endpoint",
+                "box_pubkey",
+                "k",
+                "m",
+                "created_at",
+            ],
+            vec![azlin_proto::args![
+                1i64,
+                "b1",
+                "https://b1.example",
+                "pk",
+                2i64,
+                1i64,
+                now - 90 * 86_400
+            ]],
+        ),
+        nodes: rows(
+            &[
+                "id",
+                "block_id",
+                "slot",
+                "name",
+                "cluster_addr",
+                "datacenter",
+                "created_at",
+            ],
+            vec![azlin_proto::args![
+                1i64,
+                1i64,
+                0i64,
+                "n1",
+                "203.0.113.9:7000",
+                "DC-A",
+                now - 30 * 86_400
+            ]],
+        ),
+        events: rows(
+            &["node_id", "kind", "at"],
+            kinds
+                .iter()
+                .map(|k| azlin_proto::args![1i64, *k, now - 600])
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    let facts =
+        azlin_proto::watcher::facts_from(&tables, now, Secs::new(120), Some(now + 3 * 86_400));
+    evaluate(&facts).iter().map(Alert::key).collect()
+}
+
+/// `snapshot_judgement`, cell by cell: the node's one reading of the copy's newest snapshot, which
+/// the status, the drill and the page share. Nothing is stale while nothing was copied, while the
+/// node applied nothing after the snapshot (an idle cluster: its snapshot is as current as the
+/// metadata), or while it is no older than the limit; it is stale once it is older than 48 h with
+/// entries applied since (or the node cannot say), when its time cannot be aged (none, or ahead of
+/// the clock), and for a copy with no snapshot once the asks have failed for as long.
+#[test]
+fn x_delta_node5_12_the_newest_snapshot_is_judged_once_for_the_status_the_drill_and_the_page() {
+    let now = UnixSecs::new(1_000 * 86_400);
+    let hour = 3_600i64;
+    let copy =
+        |version: u64, snapshot: Option<u64>, up_ago: Option<i64>, failing_for: Option<i64>| {
+            CopyState {
+                cursor: VersionCursor {
+                    version,
+                    ..VersionCursor::default()
+                },
+                snapshot_index: snapshot,
+                snapshot_at: up_ago.map(|a| UnixSecs::new(now.get() - a)),
+                snapshot_ask_failing: failing_for.map(|a| AskFailure {
+                    since: UnixSecs::new(now.get() - a),
+                    error: "no core running".into(),
+                }),
+                ..CopyState::default()
+            }
+        };
+    let judge = |st: &CopyState, applied: Option<u64>| snapshot_judgement(st, applied, now);
+    // nothing copied: nothing to judge
+    assert!(!judge(&copy(0, None, None, Some(100 * hour)), Some(9)).stale);
+    // a copy with versions and no snapshot: not stale for a young failure, stale at the limit
+    assert!(!judge(&copy(5, None, None, None), Some(9)).stale);
+    assert!(!judge(&copy(5, None, None, Some(47 * hour)), Some(9)).stale);
+    assert!(judge(&copy(5, None, None, Some(48 * hour)), Some(9)).stale);
+    // a snapshot inside the limit: its age, not stale however much was applied since
+    let young = judge(&copy(5, Some(3), Some(30 * hour), None), Some(99));
+    assert_eq!(young.age, Some(Secs::new(30 * 3_600)));
+    assert!(!young.stale);
+    assert!(!judge(&copy(5, Some(3), Some(48 * hour), None), Some(99)).stale);
+    // older than the limit: stale when entries were applied since, or the node cannot say
+    assert!(judge(&copy(5, Some(3), Some(48 * hour + 1), None), Some(4)).stale);
+    assert!(judge(&copy(5, Some(3), Some(100 * hour), None), None).stale);
+    // an idle cluster: nothing applied after the snapshot, so it is as current as the metadata
+    assert!(!judge(&copy(5, Some(3), Some(100 * hour), None), Some(3)).stale);
+    // no time, or a time ahead of the clock: no age, and stale (a future stamp is never fresh)
+    let none = judge(&copy(5, Some(3), None, None), Some(4));
+    assert!(none.age.is_none() && none.stale);
+    let ahead = judge(&copy(5, Some(3), Some(-3_600), None), Some(4));
+    assert!(ahead.age.is_none() && ahead.stale);
+    assert!(!judge(&copy(5, Some(3), Some(-3_600), None), Some(3)).stale);
+}
+
+/// X-DELTA-NODE5-12 through `round`, the function production calls: a node that cannot cut a snapshot
+/// (the ask fails every time) and a copy whose newest snapshot ages past 48 h while entries are
+/// applied. The failed ask is IN THE STATE (it was one log line a quarter of an hour and nothing
+/// else), the status fields read it, the notice says how old the snapshot is and what the node
+/// answered, and the REAL consumer opens `offsite-snapshot-stale:n1` from the kind the producer chose;
+/// a cluster that applied nothing since is not stale however old the snapshot; a snapshot cut at last
+/// ends the spell. On the old code the state holds no failure and nothing is told: the first
+/// assertion (`snapshot_ask_failing`) fails.
+#[tokio::test]
+async fn x_delta_node5_12_a_node_that_cannot_cut_a_snapshot_is_seen_by_the_status_and_the_page() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let year = 365 * 86_400i64;
+    let t0 = 20 * year;
+    let hour = 3_600i64;
+    let src = Mem::new().cutting();
+    let base = std::time::Instant::now();
+    let mono = |minutes: u64| {
+        *src.mono.lock().unwrap() = Some(base + std::time::Duration::from_secs(60 * minutes))
+    };
+    src.put("a", &payload("a", 3_000), 100);
+    let mut st = CopyState::default();
+    mono(0);
+    round(&src, &c, &mut st, t0).await.unwrap();
+    let first = st.snapshot_index.expect("the first snapshot went up");
+    assert!(st.snapshot_ask_failing.is_none());
+    // the node can no longer cut one, and entries are applied
+    *src.ask_error.lock().unwrap() = Some("no core running".into());
+    src.put("b", &payload("b", 2_000), 200);
+    let applied = src.applied_index().await;
+    assert!(applied.is_some_and(|a| a > first));
+    // thirty hours on: asked, refused. The failure is kept; a snapshot of 30 h is inside the limit
+    mono(30);
+    round(&src, &c, &mut st, t0 + 30 * hour).await.unwrap();
+    let failing = st
+        .snapshot_ask_failing
+        .clone()
+        .expect("the failed ask is in the state");
+    assert_eq!(failing.since, UnixSecs::new(t0 + 30 * hour));
+    assert_eq!(failing.error, "no core running");
+    let at = |h: i64| UnixSecs::new(t0 + h * hour);
+    let (age, stale, error) = snapshot_status(&st, applied, at(30));
+    assert_eq!(age, Some(Secs::new(30 * 3_600)));
+    assert_eq!(
+        (stale, error.as_deref()),
+        (Some(false), Some("no core running"))
+    );
+    assert!(snapshot_stale_notice(&st, applied, at(30)).is_none());
+    // fifty hours on: asked again, refused again (the spell started at the first refusal); the
+    // snapshot is older than 48 h and entries were applied since: stale
+    mono(50);
+    round(&src, &c, &mut st, t0 + 50 * hour).await.unwrap();
+    assert_eq!(
+        st.snapshot_ask_failing.as_ref().map(|f| f.since),
+        Some(UnixSecs::new(t0 + 30 * hour)),
+        "the spell is the first failure's"
+    );
+    let (age, stale, error) = snapshot_status(&st, applied, at(50));
+    assert_eq!(age, Some(Secs::new(50 * 3_600)));
+    assert_eq!(
+        (stale, error.as_deref()),
+        (Some(true), Some("no core running"))
+    );
+    let notice = snapshot_stale_notice(&st, applied, at(50)).expect("a stale snapshot is told");
+    assert_eq!(notice.kind, EventKind::OffsiteSnapshotStale);
+    assert_eq!(notice.kind.class(), azlin_proto::events::EventClass::Paged);
+    assert!(
+        notice.text.contains("went up 50 h ago")
+            && notice.text.contains("no core running")
+            && notice.text.contains("could not call it whole"),
+        "{}",
+        notice.text
+    );
+    // the REAL consumer opens the page from the kind the producer chose; a kind nobody reads does not
+    let pages = pages_for(&[notice.kind.as_str()]);
+    assert!(
+        pages.contains(&"offsite-snapshot-stale:n1".to_string()),
+        "{pages:?}"
+    );
+    assert!(
+        !pages_for(&["offsite_error"])
+            .iter()
+            .any(|k| k.starts_with("offsite-snapshot")),
+        "a kind nobody reads opens no snapshot page"
+    );
+    // an idle cluster: nothing was applied after the snapshot, so it is not stale however old
+    let (_, idle, _) = snapshot_status(&st, Some(first), at(200));
+    assert_eq!(idle, Some(false));
+    // the node cuts one at last: the spell is over and the status says so
+    *src.ask_error.lock().unwrap() = None;
+    mono(70);
+    round(&src, &c, &mut st, t0 + 70 * hour).await.unwrap();
+    assert!(st.snapshot_ask_failing.is_none());
+    let (age, stale, error) = snapshot_status(&st, src.applied_index().await, at(70));
+    assert_eq!((age, stale, error), (Some(Secs::new(0)), Some(false), None));
+}
+
+/// The failing spell is kept in the cursor: it reads back, and a cursor from before it (and the
+/// monotonic stamp, which is never kept) reads as no spell.
+#[test]
+fn x_delta_node5_12_the_failing_spell_is_an_additive_field_of_the_cursor() {
+    let st = CopyState {
+        snapshot_ask_failing: Some(AskFailure {
+            since: UnixSecs::new(5),
+            error: "no core running".into(),
+        }),
+        snapshot_asked: Some(std::time::Instant::now()),
+        ..CopyState::default()
+    };
+    let wire = serde_json::to_value(&st).unwrap();
+    assert_eq!(
+        wire["snapshot_ask_failing"],
+        serde_json::json!({"since": 5, "error": "no core running"})
+    );
+    assert!(
+        wire.get("snapshot_asked").is_none(),
+        "the monotonic stamp is no state"
+    );
+    let back: CopyState = serde_json::from_value(wire).unwrap();
+    assert_eq!(back.snapshot_ask_failing, st.snapshot_ask_failing);
+    assert_eq!(back.snapshot_asked, None);
+    // a cursor without the spell is the document of before, and reads as no spell
+    let before = CopyState {
+        snapshot_index: Some(4),
+        copied_objects: 3,
+        ..CopyState::default()
+    };
+    let wire = serde_json::to_value(&before).unwrap();
+    assert!(wire.get("snapshot_ask_failing").is_none(), "{wire}");
+    let old: CopyState = serde_json::from_value(wire).unwrap();
+    assert_eq!(old.snapshot_ask_failing, None);
+}
+
 /// REVIEW28 X-DELTA-NODE-DATA-4: the copier asked the node for nothing, so the copy's only snapshot
 /// came with the node's own cadence, one per 50,000 log entries: weeks at a quiet cluster's traffic.
 /// Through `round`: the first round that copies a version asks for a snapshot and uploads it; a later

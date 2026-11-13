@@ -240,6 +240,7 @@ fn class_all_is_exhaustive() {
         OffsitePurgeBurst,
         LatePayment,
         SchemaBehind,
+        OffsiteSnapshotStale,
     ];
     assert_eq!(
         every.len(),
@@ -1928,6 +1929,27 @@ fn a_control_database_behind_the_nodes_release_pages_the_operator() {
     assert!(keys(&f).is_empty(), "an event: it closes after its window");
 }
 
+/// X-DELTA-NODE5-12: the copy's newest snapshot is where a restore takes its deletions from; one that
+/// ages past the limit while entries are applied (the node cannot cut a new one, nobody looks) pages
+/// before a restore finds out. It closes after its window like its siblings.
+#[test]
+fn an_off_site_snapshot_too_old_for_a_restore_pages_the_operator() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].offsite_snapshot_stale_at = Some(UnixSecs::new(NOW - HOUR));
+    assert_eq!(keys(&f), strings(&["offsite-snapshot-stale:n2"]));
+    let rule = Class::OffsiteSnapshotStale.rule();
+    assert_eq!(rule.id, "offsite-snapshot-stale");
+    assert_eq!(rule.severity, Severity::Warning);
+    assert!(rule.event && rule.cleared.is_empty());
+    assert!(
+        rule.todo.contains("azctl offsite status"),
+        "the page says where to look: {}",
+        rule.todo
+    );
+    f.nodes[1].offsite_snapshot_stale_at = Some(UnixSecs::new(NOW - 25 * HOUR));
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
 /// A certificate for our names that we did not issue, in the CT logs, pages at once: it is the
 /// one sign of a mis-issued certificate anything in the stack would see.
 #[test]
@@ -2739,6 +2761,10 @@ fn fixtures_of_the_quiet_classes() -> Vec<(Class, Facts)> {
         (
             Class::SchemaBehind,
             wrong(|f| f.nodes[0].schema_behind_at = db(NOW - HOUR)),
+        ),
+        (
+            Class::OffsiteSnapshotStale,
+            wrong(|f| f.nodes[0].offsite_snapshot_stale_at = db(NOW - HOUR)),
         ),
         (Class::CapacityGrowth, capacity(true, false, 0)),
         (Class::TierFill, capacity(false, true, 0)),

@@ -186,6 +186,13 @@ Three places say so:
   copier writes an `offsite_unreadable` event, at most once an hour, with the counts, the bytes, the
   first reason and the first version's number (never a key or a bucket); the watcher pages it as
   `offsite-unreadable` (critical, held 24 hours after the last event).
+- `azctl offsite status` prints the snapshot as `snapshot N, up H h ago`, with `(STALE: ...)` when the
+  node judges that a restore could not be called whole from it (older than 48 hours while entries were
+  applied since, or none for that long) and, while the node cannot cut a fresh one, `the node could
+  not cut a fresh one: <its answer>`; the restore drill's copy step does not pass on a stale
+  snapshot either. The copier writes an `offsite_snapshot_stale` event, at most once an hour (held
+  while the node's clock cannot be trusted), which the watcher pages as `offsite-snapshot-stale`
+  (warning, held 24 hours after the last event).
 - A restore says it again (below).
 
 The audit (every 6 hours, node_config `offsite_audit_secs`) checks that the copy lists every
@@ -206,7 +213,9 @@ What a restore takes the deletions from is the copy's newest snapshot of the gro
 a version deleted after it was copied is in no sidecar. The node cuts a snapshot on its own once per
 50,000 log entries (weeks at a quiet cluster's traffic), so the copier asks for one: at the round
 that copies the first version, and again once the copy's newest is a day old and entries were applied
-since. A restore of a group that holds objects and no snapshot that checks stops, saying so, unless
+since. The cadence of the node's own snapshots is the node_config knob `raft_snapshot_every_entries`
+(entries between two, 50000 by default, 1000 to 1000000, read when the node starts). A restore of a
+group that holds objects and no snapshot that checks stops, saying so, unless
 node_config `offsite_accept_unverified_deletions` is true (then every deletion since each object was
 copied comes back and the report says so); a snapshot that could not be fetched (the target did not
 answer, a body broke off) stops it too, and nothing is passed over: run it again. A snapshot whose

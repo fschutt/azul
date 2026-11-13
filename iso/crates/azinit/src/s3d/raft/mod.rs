@@ -631,9 +631,48 @@ pub fn bootstrap_decision(
     }
 }
 
+/// The node_config knob (`azctl node-config raft_snapshot_every_entries 20000`) that sets how many
+/// log entries pass between two snapshots of the metadata (X-OFFSITE2-5). The node reads it when it
+/// starts: openraft's configuration is static, so a changed value takes effect at the next start.
+pub const SNAPSHOT_ENTRIES_KEY: &str = "raft_snapshot_every_entries";
+/// The default of [`SNAPSHOT_ENTRIES_KEY`]: the cadence the node has always had. A snapshot copies
+/// meta.db, so it is not cheap; at a quiet cluster's traffic it is weeks, which is why the off-site
+/// copier asks for a snapshot of its own once a day (offsite.rs `SNAPSHOT_EVERY`).
+pub const SNAPSHOT_ENTRIES: u64 = 50_000;
+/// The fewest entries the knob accepts: a snapshot every few entries would copy meta.db all day.
+pub const SNAPSHOT_ENTRIES_MIN: u64 = 1_000;
+/// The most entries the knob accepts: a log that long fills the metadata disk.
+pub const SNAPSHOT_ENTRIES_MAX: u64 = 1_000_000;
+
+/// The cadence the knob's value says and, when the value is refused, the sentence that says so: none
+/// is the default; a value that is no whole number, or lies outside
+/// [`SNAPSHOT_ENTRIES_MIN`]..=[`SNAPSHOT_ENTRIES_MAX`], is refused and the default stands (a knob is
+/// never half read, and a typo does not stop the node starting).
+pub fn snapshot_cadence(value: Option<&str>) -> (u64, Option<String>) {
+    let Some(raw) = value else {
+        return (SNAPSHOT_ENTRIES, None);
+    };
+    match raw.trim().parse::<u64>() {
+        Ok(n) if (SNAPSHOT_ENTRIES_MIN..=SNAPSHOT_ENTRIES_MAX).contains(&n) => (n, None),
+        _ => (
+            SNAPSHOT_ENTRIES,
+            Some(format!(
+                "node_config {SNAPSHOT_ENTRIES_KEY} is {raw:?}: a whole number from {SNAPSHOT_ENTRIES_MIN} to {SNAPSHOT_ENTRIES_MAX} is read, so the default of {SNAPSHOT_ENTRIES} entries stands"
+            )),
+        ),
+    }
+}
+
 impl RaftNode {
-    /// Election timeout 1.5-3 s, heartbeat 500 ms. Tests may shorten them.
+    /// Election timeout 1.5-3 s, heartbeat 500 ms. Tests may shorten them. A snapshot every
+    /// [`SNAPSHOT_ENTRIES`] entries; [`RaftNode::config_with`] takes the knob's value.
     pub fn config(fast: bool) -> Config {
+        RaftNode::config_with(fast, SNAPSHOT_ENTRIES)
+    }
+
+    /// [`RaftNode::config`] with a snapshot every `snapshot_every` entries ([`snapshot_cadence`] reads
+    /// the knob).
+    pub fn config_with(fast: bool, snapshot_every: u64) -> Config {
         let (hb, min, max) = if fast {
             (150, 450, 900)
         } else {
@@ -653,10 +692,11 @@ impl RaftNode {
             // At most 64 entries of at most MAX_CHUNKS_PER_ENTRY refs per append, so an append
             // fits the cluster's body cap.
             max_payload_entries: 64,
-            // A snapshot every 50k entries, since each one copies meta.db. A follower more than
-            // 100k entries behind gets the snapshot, a nearer one the log.
-            snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(50_000),
-            replication_lag_threshold: 100_000,
+            // A snapshot every 50k entries by default, since each one copies meta.db
+            // ([`SNAPSHOT_ENTRIES_KEY`]). A follower more than twice that behind gets the snapshot
+            // (100k by default), a nearer one the log.
+            snapshot_policy: openraft::SnapshotPolicy::LogsSinceLast(snapshot_every),
+            replication_lag_threshold: snapshot_every.saturating_mul(2).max(100_000),
             max_in_snapshot_log_to_keep: 1000,
             purge_batch_size: 256,
             // openraft's own defaults, written out: its `Default` runs clap's parser, which
@@ -2652,6 +2692,58 @@ mod tests {
         }
         node.shutdown().await;
     }
+}
+
+/// X-OFFSITE2-5: the cadence of the node's own snapshots is a knob; unset it is the constant it always
+/// was (the default did not move), set it changes the cadence of the configuration the node starts
+/// Raft with, and a value that does not read is refused whole (the default stands, with a sentence).
+#[cfg(test)]
+#[test]
+fn x_offsite2_5_the_snapshot_cadence_is_a_knob_and_its_default_is_todays_constant() {
+    let every = |c: &Config| match c.snapshot_policy {
+        openraft::SnapshotPolicy::LogsSinceLast(n) => n,
+        _ => 0,
+    };
+    // the default: 50,000 entries and a lag threshold of 100,000, as before the knob
+    let today = RaftNode::config(false);
+    assert_eq!(every(&today), 50_000);
+    assert_eq!(today.replication_lag_threshold, 100_000);
+    assert_eq!(snapshot_cadence(None), (50_000, None));
+    // a value of the knob changes the cadence the node starts with, and the follower's lag threshold
+    // follows it (never below what it was, never at or under the cadence)
+    let (n, said) = snapshot_cadence(Some(" 20000 "));
+    assert_eq!((n, said), (20_000, None));
+    let tuned = RaftNode::config_with(false, n);
+    assert_eq!(every(&tuned), 20_000);
+    assert!(tuned.replication_lag_threshold > every(&tuned));
+    let wide = RaftNode::config_with(false, 400_000);
+    assert_eq!(wide.replication_lag_threshold, 800_000);
+    for bound in [SNAPSHOT_ENTRIES_MIN, SNAPSHOT_ENTRIES_MAX] {
+        assert!(
+            RaftNode::config_with(true, bound).validate().is_ok(),
+            "openraft takes a cadence of {bound}"
+        );
+    }
+    // a value that does not read, or lies outside the bounds, is refused whole
+    for bad in [
+        "",
+        "often",
+        "12.5",
+        "-3",
+        "999",
+        "1000001",
+        "99999999999999999999",
+    ] {
+        let (n, said) = snapshot_cadence(Some(bad));
+        assert_eq!(n, SNAPSHOT_ENTRIES, "{bad:?}: the default stands");
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains(SNAPSHOT_ENTRIES_KEY) && said.contains("default of 50000"),
+            "{bad:?}: {said}"
+        );
+    }
+    assert_eq!(snapshot_cadence(Some("1000")).0, 1_000);
+    assert_eq!(snapshot_cadence(Some("1000000")).0, 1_000_000);
 }
 
 #[cfg(test)]

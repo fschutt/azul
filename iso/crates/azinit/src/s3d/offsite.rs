@@ -1366,6 +1366,11 @@ pub struct CopyState {
     /// kept: a start of the copier is a new clock, and asks again at its first round.
     #[serde(skip)]
     pub snapshot_asked: Option<std::time::Instant>,
+    /// While the node cannot cut the snapshot the copier asks for: since when (this server's clock)
+    /// and what the node answered last. A failed ask was one log line a quarter of an hour and nothing
+    /// else; the status, the page and the drill read this (X-DELTA-NODE5-12).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_ask_failing: Option<AskFailure>,
     /// Totals since the copy began.
     pub copied_objects: u64,
     pub copied_bytes: ByteSize,
@@ -1399,6 +1404,15 @@ pub struct CopyState {
     /// [`TARGET_TRIES`] it is set aside, so the versions after it are copied.
     #[serde(default)]
     pub refused: Option<Refused>,
+}
+
+/// A spell of failed asks for a snapshot ([`CopyState::snapshot_ask_failing`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskFailure {
+    /// When the first ask of the spell failed (a stamp ahead of the clock starts the spell again).
+    pub since: UnixSecs,
+    /// What the node answered the last ask.
+    pub error: String,
 }
 
 /// A version the target refused, round after round.
@@ -2038,10 +2052,23 @@ pub async fn round_within<S: Source + ?Sized>(
         st.snapshot_asked_at = Some(UnixSecs::new(now));
         st.snapshot_asked = Some(mono);
         match src.snapshot_now().await {
-            Ok(()) => index = src.snapshot_index().await,
-            // the copy goes on without it, and the restore says what it lacks; asked again later
+            Ok(()) => {
+                index = src.snapshot_index().await;
+                st.snapshot_ask_failing = None;
+            }
+            // the copy goes on without it, and the restore says what it lacks; asked again later,
+            // and told: the spell and the node's answer are in the state, which the status, the
+            // page and the drill read (X-DELTA-NODE5-12)
             Err(e) => {
-                log::warn!(target: "azlin::offsite", "the node could not cut a snapshot for the copy: {e}")
+                log::warn!(target: "azlin::offsite", "the node could not cut a snapshot for the copy: {e}");
+                let now_at = UnixSecs::new(now);
+                let since = st
+                    .snapshot_ask_failing
+                    .as_ref()
+                    .map(|f| f.since)
+                    .filter(|since| now_at.since(*since).is_some())
+                    .unwrap_or(now_at);
+                st.snapshot_ask_failing = Some(AskFailure { since, error: e });
             }
         }
     }
@@ -2050,6 +2077,7 @@ pub async fn round_within<S: Source + ?Sized>(
             upload_snapshot(dav, &s, now).await?;
             st.snapshot_index = s.index;
             st.snapshot_at = Some(UnixSecs::new(now));
+            st.snapshot_ask_failing = None;
         }
     }
     let pending = src.versions_after(&st.cursor, 1).await?;
@@ -2065,6 +2093,7 @@ pub async fn round_within<S: Source + ?Sized>(
     let changed = ok.cursor != before.cursor
         || ok.purge_seq != before.purge_seq
         || ok.snapshot_index != before.snapshot_index
+        || ok.snapshot_ask_failing != before.snapshot_ask_failing
         || ok.unreadable != before.unreadable
         || before.updated_at == 0
         || before.last_error.is_some();
@@ -2117,6 +2146,105 @@ pub fn snapshot_due(
         .snapshot_at
         .is_none_or(|t| now.since(t).is_none_or(|age| age >= SNAPSHOT_EVERY));
     old && applied.is_none_or(|a| a > newest)
+}
+
+/// What the copy's newest snapshot is worth now, as the node judges it for the status, the drill and
+/// the page alike (X-DELTA-NODE5-12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotJudgement {
+    /// How long ago the newest snapshot went up by this server's clock; none when there is none, it
+    /// carries no time, or its time is ahead of the clock (no age can be had).
+    pub age: Option<Secs>,
+    /// A restore now would take its deletions from a snapshot too old to call it whole.
+    pub stale: bool,
+}
+
+/// The one judgement of the copy's newest snapshot, from the copy's state, the node's applied index
+/// (`None`: it cannot say, which reads as "entries were applied") and its clock:
+///
+/// | the copy                                                        | stale |
+/// |-----------------------------------------------------------------|-------|
+/// | holds no version                                                | no    |
+/// | holds versions, no snapshot, the asks failing for [`SNAPSHOT_STALE`] | yes |
+/// | holds versions, no snapshot, any other                          | no (its copier takes the first at its next round) |
+/// | a snapshot older than [`SNAPSHOT_STALE`], entries applied since | yes   |
+/// | a snapshot with no time or one ahead of the clock, entries applied since | yes (a future stamp is stale, never fresh) |
+/// | a snapshot, nothing applied since, whatever its age             | no    |
+/// | a snapshot not older than [`SNAPSHOT_STALE`]                    | no    |
+pub fn snapshot_judgement(
+    st: &CopyState,
+    applied: Option<u64>,
+    now: UnixSecs,
+) -> SnapshotJudgement {
+    if st.cursor.version == 0 {
+        return SnapshotJudgement {
+            age: None,
+            stale: false,
+        };
+    }
+    let Some(newest) = st.snapshot_index else {
+        let stale = st
+            .snapshot_ask_failing
+            .as_ref()
+            .is_some_and(|f| now.since(f.since).is_some_and(|d| d >= SNAPSHOT_STALE));
+        return SnapshotJudgement { age: None, stale };
+    };
+    let age = st.snapshot_at.and_then(|t| now.since(t));
+    let old = age.is_none_or(|a| a > SNAPSHOT_STALE);
+    SnapshotJudgement {
+        age,
+        stale: old && applied.is_none_or(|a| a > newest),
+    }
+}
+
+/// What the node says when the copy's newest snapshot is too old for a restore to call whole
+/// ([`snapshot_judgement`]): none while it is not. An [`EventKind::OffsiteSnapshotStale`] notice (the
+/// watcher pages `offsite-snapshot-stale` from it): how old the snapshot is (or that the copy has
+/// none), what the node answered the copier's asks for a fresh one, and what a restore would do.
+pub fn snapshot_stale_notice(
+    st: &CopyState,
+    applied: Option<u64>,
+    now: UnixSecs,
+) -> Option<Notice> {
+    let j = snapshot_judgement(st, applied, now);
+    j.stale.then(|| {
+        let what = match (st.snapshot_index, j.age) {
+            (Some(index), Some(age)) => format!(
+                "the newest snapshot in the off-site copy (index {index}) went up {} h ago",
+                age.get() / 3600
+            ),
+            (Some(index), None) => format!(
+                "the newest snapshot in the off-site copy (index {index}) has a time this server's clock cannot age"
+            ),
+            (None, _) => "the off-site copy holds versions and no snapshot".to_string(),
+        };
+        let ask = st
+            .snapshot_ask_failing
+            .as_ref()
+            .map(|f| format!("; the node could not cut a fresh one: {}", f.error))
+            .unwrap_or_default();
+        Notice {
+            kind: EventKind::OffsiteSnapshotStale,
+            text: format!(
+                "{what} while the node applied entries since{ask}: a restore would bring back every deletion made since it, and its report could not call it whole (`azctl offsite status` shows the snapshot's age and the last failed ask)"
+            ),
+        }
+    })
+}
+
+/// The snapshot's part of the status: its age, whether it is stale, and what the node last answered
+/// the copier's ask ([`snapshot_judgement`]); one place for `status` and a test.
+pub fn snapshot_status(
+    c: &CopyState,
+    applied: Option<u64>,
+    now: UnixSecs,
+) -> (Option<Secs>, Option<bool>, Option<String>) {
+    let j = snapshot_judgement(c, applied, now);
+    (
+        j.age,
+        Some(j.stale),
+        c.snapshot_ask_failing.as_ref().map(|f| f.error.clone()),
+    )
 }
 
 /// Uploads a verified snapshot with its hash and keeps the newest [`KEEP_SNAPSHOTS`].
@@ -2653,6 +2781,7 @@ pub async fn copier_loop(node: Arc<Node>) {
     let mut lag_said = 0i64;
     let mut burst_said = 0i64;
     let mut aside_said = 0i64;
+    let mut snapshot_said = 0i64;
     let mut pause = IDLE;
     loop {
         tokio::time::sleep(pause).await;
@@ -2816,6 +2945,17 @@ pub async fn copier_loop(node: Arc<Node>) {
                 }
             }
         }
+        // the copy's newest snapshot is too old for a restore to call whole while the node applies
+        // entries: an event, at most once an hour (X-DELTA-NODE5-12); held while this clock cannot
+        // be trusted, as the ask for a fresh one is
+        if keep && t.saturating_sub(snapshot_said) >= 3600 && !Source::clock_untrusted(&*node).await
+        {
+            let applied = Source::applied_index(&*node).await;
+            if let Some(n) = snapshot_stale_notice(&state, applied, UnixSecs::new(t)) {
+                say_notice(&n);
+                snapshot_said = t;
+            }
+        }
         if keep {
             save_local(&node, &state);
         }
@@ -2900,6 +3040,10 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         ),
         None => (None, None),
     };
+    let (snapshot_age_secs, snapshot_stale, snapshot_ask_error) = match copy.as_ref() {
+        Some(c) => snapshot_status(c, Source::applied_index(node).await, UnixSecs::new(now())),
+        None => (None, None, None),
+    };
     OffsiteStatus {
         target: node.cfg.offsite.url.as_deref().map(shown_url),
         lag_secs,
@@ -2908,6 +3052,9 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         copied_objects: copy.as_ref().map(|c| c.copied_objects),
         copied_bytes: copy.as_ref().map(|c| c.copied_bytes),
         snapshot_index: copy.as_ref().and_then(|c| c.snapshot_index),
+        snapshot_age_secs,
+        snapshot_stale,
+        snapshot_ask_error,
         unreadable: copy.as_ref().map(|c| c.unreadable.len() as u64),
         unreadable_since: copy
             .as_ref()
