@@ -3141,7 +3141,7 @@ fn x_delta_node6_9_the_late_payment_notice_says_how_many_wait_and_how_long_the_o
         tally: Some(tally),
         ..Default::default()
     };
-    let due = due_notices(&[row.clone()], &[], NOW, None);
+    let due = due_notices(std::slice::from_ref(&row), &[], NOW, None);
     assert_eq!(due.notices.len(), 1, "{due:?}");
     assert_eq!(due.notices[0].text, said);
     // the all-clear is the table's
