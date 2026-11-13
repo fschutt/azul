@@ -91,6 +91,40 @@ impl RestoreStatus {
 /// before two rotations): the poll cannot tell the two apart, and asking again is the safe answer.
 pub const ALTERED: &str = "the request was altered: run the restore again";
 
+/// How far past the clock it is read against a request's `requested_at` may lie. The token server
+/// stamps a request with its own clock (a Worker's) a moment before the insert, and a reader's - the
+/// control database's - is seconds from it, never minutes: a stamp further ahead is no request's
+/// ([`stamp_shape_sql`]).
+pub const STAMP_AHEAD: crate::units::Secs = crate::units::Secs::mins(5);
+
+/// SQL for "this `requested_at` has the shape the token server writes": an integer (a node token may
+/// store any text in the INTEGER column, SQLite keeps what is not a number and sorts it after every
+/// number) not after `now` plus [`STAMP_AHEAD`]. `col` is the column as the statement names it, `now` an
+/// SQL expression for the clock the stamp is read against: the database's own
+/// ([`crate::control::DB_NOW_SQL`]) or a `?` the caller binds. A stamp that has no such shape orders
+/// before every real request in a newest-first read, so the leader's sweep takes only rows that have it
+/// and the token server's tick drops the rows that have not (X-DELTA-OFFSITE4-1, -5): the shape is one
+/// definition for both.
+#[must_use]
+pub fn stamp_shape_sql(col: &str, now: &str) -> String {
+    format!(
+        "(typeof({col}) = 'integer' and {col} <= {now} + {})",
+        STAMP_AHEAD.get()
+    )
+}
+
+/// SQL for "this `sig` has the shape the token server writes": text of the length of a signature
+/// ([`crate::keys::ed::SIG_B64_LEN`]). A row without one (a node token's insert that skips the column,
+/// or writes a short text, or a blob) is no signed request whatever the leader's check would say, and
+/// costs the leader nothing if SQL keeps it out of the sweep.
+#[must_use]
+pub fn sig_shape_sql(col: &str) -> String {
+    format!(
+        "(typeof({col}) = 'text' and length({col}) = {})",
+        crate::keys::ed::SIG_B64_LEN
+    )
+}
+
 /// The leader's refusal of a queued request (not signed, or older than the answers' memory): only
 /// a row that still says `queued` takes it, so a refusal never overwrites an end.
 pub const REFUSE_SQL: &str =
@@ -284,6 +318,31 @@ mod tests {
         assert!(REFUSE_SQL.contains(&format!("'{}'", RestoreStatus::Refused.as_str())));
         assert!(REFUSE_SQL.contains(&format!("status = '{}'", RestoreStatus::Queued.as_str())));
         assert!(FINISH_SQL.starts_with("update restore_requests set status = ?"));
+    }
+
+    /// X-DELTA-OFFSITE4-1: the shape the leader's sweep keeps and the token server's tick holds rows to
+    /// is ONE definition, built from the signature's length (`keys::ed::SIG_B64_LEN`, held to a real
+    /// signature in keys.rs) and the stamp's reach ([`STAMP_AHEAD`]); a reader names the column and the
+    /// clock it reads against and nothing else.
+    #[test]
+    fn the_shape_sql_is_built_from_the_one_length_and_the_one_reach() {
+        let stamp = stamp_shape_sql("r.requested_at", "?");
+        assert!(
+            stamp.contains("typeof(r.requested_at) = 'integer'"),
+            "{stamp}"
+        );
+        assert!(
+            stamp.contains(&format!("r.requested_at <= ? + {}", STAMP_AHEAD.get())),
+            "{stamp}"
+        );
+        let sig = sig_shape_sql("r.sig");
+        assert!(sig.contains("typeof(r.sig) = 'text'"), "{sig}");
+        assert!(
+            sig.contains(&format!("length(r.sig) = {}", crate::keys::ed::SIG_B64_LEN)),
+            "{sig}"
+        );
+        // a stamp may lie minutes ahead of the clock it is read against, not hours
+        assert!(STAMP_AHEAD.get() >= 60 && STAMP_AHEAD.get() <= 600);
     }
 
     /// The token server's three statements (the cap's count and its guard, the drop of ended

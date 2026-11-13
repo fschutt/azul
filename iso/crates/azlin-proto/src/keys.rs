@@ -160,6 +160,12 @@ pub mod ed {
         ed25519_dalek::VerifyingKey::from_bytes(&bytes32(s)?).map_err(|_| KeyError::Encoding)
     }
 
+    /// The length of a signature [`sign_b64`] writes: 64 bytes in standard base64 with padding. A
+    /// reader that wants only rows of the shape a signer writes (the restore sweep's SQL, X-DELTA-OFFSITE4-1)
+    /// takes the length from here, and `a_signature_has_the_length_the_sql_filters_take` holds the two to
+    /// one another.
+    pub const SIG_B64_LEN: usize = 4 * ed25519_dalek::SIGNATURE_LENGTH.div_ceil(3);
+
     pub fn sign_b64(key: &ed25519_dalek::SigningKey, msg: &[u8]) -> String {
         b64(&key.sign(msg).to_bytes())
     }
@@ -320,5 +326,20 @@ mod tests {
         let sig = ed::sign_b64(&seed.identity(), b"hello");
         ed::verify_b64(&seed.public_keys().0, b"hello", &sig).unwrap();
         assert!(ed::verify_b64(&seed.public_keys().0, b"hellO", &sig).is_err());
+    }
+
+    /// X-DELTA-OFFSITE4-1: the restore sweep's SQL keeps only a `sig` of the length a signer writes;
+    /// the length it names is the one `sign_b64` really produces, for any message.
+    #[test]
+    fn a_signature_has_the_length_the_sql_filters_take() {
+        let seed = Seed::generate();
+        for msg in [&b""[..], b"hello", &[7u8; 4096]] {
+            assert_eq!(
+                ed::sign_b64(&seed.identity(), msg).len(),
+                ed::SIG_B64_LEN,
+                "a signature over {} bytes",
+                msg.len()
+            );
+        }
     }
 }

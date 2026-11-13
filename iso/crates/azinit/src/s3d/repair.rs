@@ -18,7 +18,7 @@
     )
 )]
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1059,7 +1059,7 @@ async fn set_restore_status(
 }
 
 /// Restore requests queued by the token server: the leader applies them through Raft.
-/// What one read of them came to ([`restore_selects`]): the rows; `Absent` when the control
+/// What one read of them came to ([`restore_pass`]'s statements): the rows; `Absent` when the control
 /// database's schema is behind this release (a table or a column the statement names is not there:
 /// `HranaError::is_schema_gap`, the one classifier - the earlier `msg.contains("no such table")`
 /// was an error sorted by its text, X-AR3-N6); any other failure is `Failed` (K5, ARCH27 PATTERN
@@ -1110,12 +1110,41 @@ pub fn queued_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
 /// answers it never saw are the only thing that tells the two apart. Cut by the control database's
 /// clock in the statement ([`swept_restores_stmt`]), never by the leader's: a leader an hour ahead
 /// selected nothing and one two days behind a window of 49 hours (X-DELTA-NODE5-6).
+///
+/// The hour is the reach of a leader that has just taken over. One that has led without a break
+/// since its last sweep reaches back an hour from THAT sweep: the hour plus the time since it, up
+/// to [`RESTORE_MAX_AGE`] ([`RestoreMemory::open_pass`]). The loop is sequential, so a leader inside
+/// one large restore (up to 100,000 pages of 500 keys: hours) does not sweep for as long as it
+/// works, and a request a node put to `done` meanwhile would otherwise leave the window unworked
+/// (X-DELTA-OFFSITE4-1). It is never longer than that: an unbroken stint is the only time this
+/// replica is known to hold every answer the group kept, and past [`RESTORE_MAX_AGE`] the answers may
+/// be gone.
 pub const RESTORE_SWEEP_WINDOW: azlin_proto::units::Secs = azlin_proto::units::Secs::hours(1);
-/// The most rows one sweep reads, newest first.
+/// The most rows one page of a sweep reads, newest first.
 pub const RESTORE_SWEEP_ROWS: u32 = 200;
-/// Rounds of [`retention_loop`] (3 s each) between two sweeps: about a minute. A leader that has
-/// just taken over sweeps at once.
+/// The most pages one sweep reads: 5 of [`RESTORE_SWEEP_ROWS`] rows, so a sweep reads and checks at
+/// most 1,000 rows (about 150 KB and a few hundred milliseconds of signature checks at the very
+/// worst, once a minute), whatever a node token wrote into the table (X-DELTA-OFFSITE4-1). An
+/// honest window holds a handful of rows (a customer's restore is rare and a leader ends each within
+/// seconds), so one page was all a sweep ever read until 200 junk rows hid a real request behind
+/// them. Now SQL keeps out the rows that have no shape the token server writes
+/// ([`azlin_proto::restore_status::stamp_shape_sql`], [`azlin_proto::restore_status::sig_shape_sql`]),
+/// and a junk row that has it costs one failed check of the thousand: a pass that does not end in one
+/// sweep goes on from where it stopped at the next ([`SweepPass`]), so every row of the window is
+/// reached, and the work of a sweep never grows. A window that needs more than the hour's 60 sweeps
+/// (60,000 well-formed rows no honest drive writes) outlasts the budget; it is answered by saying so
+/// ([`RestoreMemory::say_unsaid`]), not by more work.
+pub const RESTORE_SWEEP_PAGES: u32 = 5;
+/// How often the leader's restore loop runs a round: it reads the queue every round.
+pub const RESTORE_ROUND: Duration = Duration::from_secs(3);
+/// Rounds of [`retention_loop`] ([`RESTORE_ROUND`] each) between two sweeps: about a minute. A leader
+/// that has just taken over sweeps at once.
 pub const RESTORE_SWEEP_EVERY: u32 = 20;
+/// Twice the time between two sweeps of a loop nothing delays. A longer gap is a delay (one large
+/// restore, a control database that did not answer): the pass in progress is not gone on with, a new
+/// one starts from the top with a longer reach ([`RestoreMemory::open_pass`]).
+const SWEEP_ON_TIME: Duration =
+    Duration::from_secs(RESTORE_SWEEP_EVERY as u64 * RESTORE_ROUND.as_secs() * 2);
 
 /// Whether round number `round` of the leader's loop sweeps (the first one, then every
 /// [`RESTORE_SWEEP_EVERY`]).
@@ -1123,14 +1152,51 @@ pub fn sweeps(round: u32) -> bool {
     round.is_multiple_of(RESTORE_SWEEP_EVERY)
 }
 
-/// The requests of the blocks the leader holds whose row does NOT say `queued`, newest first,
-/// [`RESTORE_SWEEP_ROWS`] at most (the index `restore_requests_window`): what a sweep asks the
-/// replica about, because the word may be a node's (REVIEW28 X-AR2-A4). Two reaches, both cut by
-/// the control database's clock ([`azlin_proto::control::DB_NOW_SQL`], QUALITY rule 7):
+/// Where a pass over the sweep's window stands: the last row of the page read before, in the order the
+/// sweep reads (newest first, the id breaking a tie), so the next page is the rows after it. A
+/// position and no row: a row deleted or edited meanwhile moves nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepCursor {
+    /// The row's `requested_at`: the token server's stamp.
+    stamp: UnixSecs<azlin_proto::units::WorkerClock>,
+    id: String,
+}
+
+impl SweepCursor {
+    /// The position of `row`, a row of [`swept_restores_stmt`].
+    pub fn of(row: azlin_proto::hrana::Row<'_>) -> SweepCursor {
+        SweepCursor {
+            stamp: UnixSecs::new(row.i64("requested_at")),
+            id: row.str("id"),
+        }
+    }
+}
+
+/// A pass over the sweep's window: the rows of the leader's blocks whose word is not `queued`, read
+/// a page at a time from the newest ([`RESTORE_SWEEP_PAGES`] pages a sweep), the cursor wrapping
+/// around when the window has been read to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepPass {
+    /// Where the next page starts; none before the first page.
+    pub cursor: Option<SweepCursor>,
+    /// How far back the pass reaches for a row that says `done`, `failed` or `refused`
+    /// ([`RESTORE_SWEEP_WINDOW`] and, after a stretch the loop did not sweep in, that much more).
+    pub window: azlin_proto::units::Secs,
+}
+
+/// The requests of the blocks the leader holds whose row does NOT say `queued`, newest first, one page
+/// of [`RESTORE_SWEEP_ROWS`] after `after` (the index `restore_requests_window`): what a sweep asks the
+/// replica about, because the word may be a node's (REVIEW28 X-AR2-A4). Only rows of the shape the
+/// token server writes ([`azlin_proto::restore_status::stamp_shape_sql`]: an integer stamp, not after
+/// the database's now plus five minutes; [`azlin_proto::restore_status::sig_shape_sql`]: a `sig` of a
+/// signature's length): a node token's junk row with a text stamp, a far-future one, no `sig` or a
+/// short one sorted before every real request of a newest-first read, and 200 of them hid a real
+/// request for good (X-DELTA-OFFSITE4-1). Two reaches, both cut by the control database's clock
+/// ([`azlin_proto::control::DB_NOW_SQL`], QUALITY rule 7):
 ///
 /// | the row says                                  | selected when it was made            |
 /// |-----------------------------------------------|--------------------------------------|
-/// | anything but `queued`                         | within [`RESTORE_SWEEP_WINDOW`]      |
+/// | anything but `queued`                         | within `window` ([`SweepPass::window`]) |
 /// | a word no leader ends a request with (`running`, garbage) | within [`RESTORE_MAX_AGE`] |
 ///
 /// A leader ends a request with `done`, `failed` or `refused` ([`RestoreStatus::finished`]): such a
@@ -1138,7 +1204,12 @@ pub fn sweeps(round: u32) -> bool {
 /// replica of a group rebuilt from an older snapshot cannot tell them apart. A word none of them
 /// writes was never a leader's end, so a leaderless stretch up to the age after which a request is
 /// refused anyway still gets such a row worked by the next leader (X-OFFSITE2-4, X-DELTA-NODE5-6).
-pub fn swept_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
+pub fn swept_restores_stmt(
+    blocks: &[i64],
+    window: azlin_proto::units::Secs,
+    after: Option<&SweepCursor>,
+) -> azlin_proto::hrana::Stmt {
+    use azlin_proto::hrana::Value;
     let marks = vec!["?"; blocks.len()].join(", ");
     let queued = RestoreStatus::Queued.as_str();
     let ended = RestoreStatus::ALL
@@ -1148,70 +1219,123 @@ pub fn swept_restores_stmt(blocks: &[i64]) -> azlin_proto::hrana::Stmt {
         .collect::<Vec<_>>()
         .join(", ");
     let now = azlin_proto::control::DB_NOW_SQL;
-    let (window, max_age) = (RESTORE_SWEEP_WINDOW.get(), RESTORE_MAX_AGE.get());
+    let (window, max_age) = (window.get(), RESTORE_MAX_AGE.get());
+    let stamp = azlin_proto::restore_status::stamp_shape_sql("r.requested_at", now);
+    let sig = azlin_proto::restore_status::sig_shape_sql("r.sig");
+    let page = if after.is_some() {
+        "and (r.requested_at < ? or (r.requested_at = ? and r.id < ?))"
+    } else {
+        ""
+    };
+    let mut args: Vec<Value> = blocks.iter().map(|b| Value::Integer(*b)).collect();
+    if let Some(c) = after {
+        args.push(Value::Integer(c.stamp.get()));
+        args.push(Value::Integer(c.stamp.get()));
+        args.push(Value::Text(c.id.clone()));
+    }
     azlin_proto::hrana::Stmt::new(
         format!(
             "select r.* from restore_requests r join buckets b on b.name = r.bucket \
-             where r.status <> '{queued}' and b.block_id in ({marks}) \
+             where r.status <> '{queued}' and b.block_id in ({marks}) and {stamp} and {sig} \
              and (r.requested_at >= {now} - {window} \
                   or (r.requested_at >= {now} - {max_age} and r.status not in ({ended}))) \
-             order by r.requested_at desc limit {RESTORE_SWEEP_ROWS}"
+             {page} order by r.requested_at desc, r.id desc limit {RESTORE_SWEEP_ROWS}"
         ),
-        blocks
-            .iter()
-            .map(|b| azlin_proto::hrana::Value::Integer(*b))
-            .collect(),
+        args,
     )
 }
 
-/// The statements one round reads its requests with: the queue every round, and, on a sweep, the
-/// rows whose word says anything else ([`swept_restores_stmt`]).
-pub fn restore_selects(blocks: &[i64], sweep: bool) -> Vec<azlin_proto::hrana::Stmt> {
-    let mut out = vec![queued_restores_stmt(blocks)];
-    if sweep {
-        out.push(swept_restores_stmt(blocks));
-    }
-    out
-}
-
 /// What the leader's restore loop keeps between its rounds, dropped when it stops leading (a leader
-/// that takes over tells again what it finds).
+/// that takes over tells again what it finds, and its reach starts at the hour).
 #[derive(Debug, Default)]
 pub struct RestoreMemory {
     /// The requests whose row did not verify and was told to the operator: one `restore` event
-    /// each, never one a minute for the hour the sweep finds it (X-DELTA-NODE5-1). A request the
-    /// sweep no longer finds is forgotten ([`RestoreMemory::keep_seen`]).
-    told: BTreeSet<String>,
+    /// each, never one a minute for the hour the sweep finds it (X-DELTA-NODE5-1). The flag says the
+    /// pass in progress met the request again; a request a whole pass did not meet has left the
+    /// window and is forgotten ([`RestoreMemory::after_round`]).
+    told: BTreeMap<String, bool>,
     /// Rounds since the control database was first found behind this release in this spell (a table
     /// or a column the restore statements name is not there), none while it reads: the page's event
     /// is said at the first and then every [`SCHEMA_SAY_EVERY`] rounds (X-AR3-N6).
     behind: Option<u32>,
+    /// The pass over the sweep's window in progress: it goes on at the next sweep from where this
+    /// one stopped. None between passes.
+    pass: Option<SweepPass>,
+    /// When this leader's last sweep that read began, on the loop's monotonic clock: none for a
+    /// leader that has just taken over. The time since it is how long the loop did not look
+    /// (X-DELTA-OFFSITE4-1).
+    last_sweep: Option<Instant>,
+    /// Rows told one by one in this round, and rows that did not verify and were left unsaid because
+    /// the round had its [`RESTORE_TELL_MAX`] ([`RestoreMemory::first_telling`]).
+    said: usize,
+    unsaid: usize,
+    /// The sweep of this round read the window to its end: the told requests it did not meet are
+    /// forgotten once the round has met the ones it did ([`RestoreMemory::after_round`]).
+    pass_ended: bool,
 }
+
+/// How many rows of one round are told one by one that do not verify: the rest are counted and told
+/// in one event ([`RestoreMemory::say_unsaid`]). A node token that fills the window with rows of its
+/// own costs the leader a check each and the operator one event, not a thousand a minute that push
+/// out the events the operator needs (the buffer holds [`crate::util::logging::EVENTS_MAX`]).
+pub const RESTORE_TELL_MAX: usize = 20;
 
 /// How many rounds (3 s each: about an hour) pass between two `schema_behind` events of one spell:
 /// the page closes a day after the last notice, so a database that stays behind keeps it open.
 pub const SCHEMA_SAY_EVERY: u32 = 1_200;
 
-/// The most request ids [`RestoreMemory`] keeps. A memory cleared at every sweep holds at most the
-/// sweep's [`RESTORE_SWEEP_ROWS`] and what the queue's rounds refused since, so it never gets here;
-/// if it did, a row is told again rather than not at all.
+/// The most request ids [`RestoreMemory`] keeps. A memory cleared at the end of every pass holds at
+/// most what the window held and what the queue's rounds refused since, so it never gets here; if it
+/// did, a row is told again rather than not at all.
 const TOLD_MAX: usize = 1_000;
 
 impl RestoreMemory {
-    /// Whether `id` is told now: the first time only, and it is remembered.
+    /// A new round: its tellings are counted from nothing.
+    fn begin_round(&mut self) {
+        self.said = 0;
+        self.unsaid = 0;
+    }
+
+    /// Whether `id` is told now: the first time only (it is remembered, and counts as met in this
+    /// pass), and while the round has words left. A row not told for want of them is counted, and
+    /// told in [`RestoreMemory::say_unsaid`]'s one event; it is told one by one once a later round
+    /// has words and still meets it.
     fn first_telling(&mut self, id: &str) -> bool {
-        if self.told.contains(id) {
+        if let Some(met) = self.told.get_mut(id) {
+            *met = true;
             return false;
         }
+        if self.said >= RESTORE_TELL_MAX {
+            self.unsaid += 1;
+            return false;
+        }
+        self.said += 1;
         if self.told.len() < TOLD_MAX {
-            self.told.insert(id.to_string());
+            self.told.insert(id.to_string(), true);
         }
         true
     }
 
-    /// A sweep read exactly the requests of `seen`: a request that left the window is forgotten.
-    fn keep_seen(&mut self, seen: &BTreeSet<String>) {
-        self.told.retain(|id| seen.contains(id));
+    /// `id` was told another way (a refusal is its own telling): remembered, and met in this pass.
+    fn remember(&mut self, id: &str) {
+        if let Some(met) = self.told.get_mut(id) {
+            *met = true;
+        } else if self.told.len() < TOLD_MAX {
+            self.told.insert(id.to_string(), true);
+        }
+    }
+
+    /// The rows that did not verify and were not told one by one in this round, told in one event.
+    fn say_unsaid(&mut self) {
+        let n = std::mem::take(&mut self.unsaid);
+        if n == 0 {
+            return;
+        }
+        crate::event!(
+            log::Level::Warn,
+            "restore",
+            "restore: {n} more rows of the window do not verify and are not told one by one (at most {RESTORE_TELL_MAX} a round): a node token wrote rows of its own into restore_requests, or edited customers' requests; nothing is run for them and nothing is written, and a restore a customer asked for may not have run: look at who wrote them, rotate that node's token, and have the customers ask again"
+        );
     }
 
     /// The restore statements met a database whose schema is behind this release: this leader works
@@ -1228,12 +1352,70 @@ impl RestoreMemory {
             );
         }
     }
+
+    /// The pass this sweep reads, at `now` on the loop's monotonic clock. The one in progress goes on
+    /// where it stopped while the loop swept on schedule. Otherwise a new one starts from the top
+    /// (the cursor wraps around), reaching back the hour plus the time since this leader's last
+    /// sweep, up to [`RESTORE_MAX_AGE`] (X-DELTA-OFFSITE4-1): the rows made since the window of that
+    /// sweep began were all in it, and a leader that led without a break since knows no restore ran
+    /// for them but its own. A leader that has just taken over has no last sweep and reaches back the
+    /// hour. The span is the loop's own monotonic one: no wall clock decides what is selected, and the
+    /// statement's bounds are the database's.
+    fn open_pass(&mut self, now: Instant) -> SweepPass {
+        let gap = self.last_sweep.map(|t| now.saturating_duration_since(t));
+        match (self.pass.take(), gap) {
+            (Some(pass), Some(gap)) if gap <= SWEEP_ON_TIME => pass,
+            (_, gap) => {
+                // a pass given up has met some of the told rows and not the others: it forgets nothing
+                for met in self.told.values_mut() {
+                    *met = false;
+                }
+                let since = azlin_proto::units::Secs::from_duration(gap.unwrap_or_default());
+                SweepPass {
+                    cursor: None,
+                    window: RESTORE_SWEEP_WINDOW
+                        .saturating_add(since)
+                        .min(RESTORE_MAX_AGE),
+                }
+            }
+        }
+    }
+
+    /// The sweep that began at `now` read what it read of `pass`: `read` when at least one page read,
+    /// `done` when the window was read to its end (the cursor wraps around: the next sweep starts a
+    /// new pass), else the pass goes on at the next sweep.
+    fn close_pass(&mut self, now: Instant, pass: SweepPass, done: bool, read: bool) {
+        if read {
+            self.last_sweep = Some(now);
+        }
+        if done {
+            self.pass = None;
+            self.pass_ended = true;
+        } else {
+            self.pass = Some(pass);
+        }
+    }
+
+    /// The round's rows have been met: when the sweep of this round ended a pass, a told request the pass
+    /// did not meet again has left the window and is forgotten, so it is told again if it comes back. After
+    /// the rows, never before: they are what marks a told request as met.
+    fn after_round(&mut self) {
+        if std::mem::take(&mut self.pass_ended) {
+            self.told.retain(|_, met| *met);
+            for met in self.told.values_mut() {
+                *met = false;
+            }
+        }
+    }
 }
 
 /// What one round of the leader's restore loop is to do ([`RestoreLoop::begin`]).
 pub struct RestorePlan<'a> {
     /// Whether the round also sweeps the signed requests whose row does not say `queued`.
     pub sweep: bool,
+    /// When the round began, on the loop's monotonic clock: the time since the last sweep that read
+    /// is how long the loop did not look ([`RestoreMemory::open_pass`]).
+    pub now: Instant,
     /// What the loop remembers.
     pub memory: &'a mut RestoreMemory,
 }
@@ -1249,10 +1431,17 @@ pub struct RestoreLoop {
 }
 
 impl RestoreLoop {
-    /// The next round: none while this node does not lead (what a leader counts and remembers is
-    /// dropped, so one that takes over sweeps at once and says again what it finds); else the round,
-    /// which sweeps the first time and every [`RESTORE_SWEEP_EVERY`]th after it.
+    /// The next round, begun now ([`RestoreLoop::begin_at`]).
     pub fn begin(&mut self, leader: bool) -> Option<RestorePlan<'_>> {
+        self.begin_at(leader, Instant::now())
+    }
+
+    /// The next round, begun at `now` on the loop's monotonic clock: none while this node does not lead
+    /// (what a leader counts and remembers is dropped, so one that takes over sweeps at once, reaches
+    /// back the hour only and says again what it finds); else the round, which sweeps the first time and
+    /// every [`RESTORE_SWEEP_EVERY`]th after it. A test gives the clock: a leader that worked one restore
+    /// for three hours is a `now` three hours on.
+    pub fn begin_at(&mut self, leader: bool, now: Instant) -> Option<RestorePlan<'_>> {
         if !leader {
             *self = RestoreLoop::default();
             return None;
@@ -1261,6 +1450,7 @@ impl RestoreLoop {
         self.rounds = self.rounds.wrapping_add(1);
         Some(RestorePlan {
             sweep,
+            now,
             memory: &mut self.memory,
         })
     }
@@ -1309,10 +1499,11 @@ pub async fn restore_requests(node: &Node, plan: RestorePlan<'_>) {
 
 /// One round over the leader's requests, the node's part given as arguments (a test gives a control
 /// database of its own, X-DELTA-NODE5-13): the queued ones, and on a sweep the signed ones whose
-/// row says anything else (a node's word, REVIEW28 X-AR2-A4). `query` runs one of
-/// [`restore_selects`]' statements against the control database (the sweep's window is cut there,
-/// on that database's clock, never on the leader's), `round` is asked only once a request was found
-/// and says what the rows are decided with.
+/// row says anything else (a node's word, REVIEW28 X-AR2-A4), read a page at a time
+/// ([`RESTORE_SWEEP_PAGES`] pages, then the pass goes on at the next sweep: X-DELTA-OFFSITE4-1).
+/// `query` runs [`queued_restores_stmt`] and the pages of [`swept_restores_stmt`] against the control
+/// database (the sweep's window is cut there, on that database's clock, never on the leader's), `round`
+/// is asked only once a request was found and says what the rows are decided with.
 #[allow(clippy::too_many_arguments)]
 pub async fn restore_pass<'a, Q, QF, R, RF, P, F, S, G, A, AF>(
     plan: RestorePlan<'_>,
@@ -1336,47 +1527,56 @@ pub async fn restore_pass<'a, Q, QF, R, RF, P, F, S, G, A, AF>(
     A: FnMut(String) -> AF,
     AF: std::future::Future<Output = Read<RestoreRan>>,
 {
-    let RestorePlan { sweep, memory } = plan;
-    let mut rows: Option<azlin_proto::hrana::Rows> = None;
-    // whether the sweep's statement read: the window is known only then
-    let mut swept = false;
-    for (n, stmt) in restore_selects(blocks, sweep).into_iter().enumerate() {
-        match queued_restores(query(stmt).await) {
-            Read::Found(r) => {
-                swept |= n > 0;
-                match rows.as_mut() {
-                    Some(all) => all.rows.extend(r.rows),
-                    None => rows = Some(r),
+    let RestorePlan { sweep, now, memory } = plan;
+    memory.begin_round();
+    // the queue, every round: a failure is said and the round tried again, never "nothing queued"
+    let mut rows = match queued_restores(query(queued_restores_stmt(blocks)).await) {
+        Read::Found(rows) => rows,
+        // the schema is behind: no empty queue, an event that pages and a round without work
+        Read::Absent => {
+            memory.say_behind();
+            return;
+        }
+        Read::Failed(e) => {
+            log::warn!(target: "azlin::restore", "{e}; tried again on the next round");
+            return;
+        }
+    };
+    if sweep {
+        // the sweep is a second look: a page that does not read is said and the pass goes on at the
+        // next sweep, the queue is still worked
+        let mut pass = memory.open_pass(now);
+        let (mut pages, mut read, mut done) = (0u32, false, false);
+        while pages < RESTORE_SWEEP_PAGES && !done {
+            pages += 1;
+            let stmt = swept_restores_stmt(blocks, pass.window, pass.cursor.as_ref());
+            match queued_restores(query(stmt).await) {
+                Read::Found(page) => {
+                    read = true;
+                    // a page that is not full is the window's end: the cursor wraps around
+                    done = page.rows.len() < RESTORE_SWEEP_ROWS as usize;
+                    pass.cursor = page.iter().last().map(SweepCursor::of);
+                    rows.rows.extend(page.rows);
+                }
+                // the table or a column is gone: no empty window, and the pass starts again at the
+                // top once the database is back (the pass in hand is dropped)
+                Read::Absent => {
+                    memory.say_behind();
+                    return;
+                }
+                Read::Failed(e) => {
+                    log::warn!(target: "azlin::restore", "the sweep of restore requests: {e}; tried again in a minute");
+                    break;
                 }
             }
-            // the schema is behind: no empty queue, an event that pages and a round without work
-            Read::Absent => {
-                memory.say_behind();
-                return;
-            }
-            // said, and tried again on the next round: never "nothing queued" without a word
-            Read::Failed(e) if n == 0 => {
-                log::warn!(target: "azlin::restore", "{e}; tried again on the next round");
-                return;
-            }
-            // the sweep is a second look: the queue is still worked, the sweep tried again
-            Read::Failed(e) => {
-                log::warn!(target: "azlin::restore", "the sweep of restore requests: {e}; tried again in a minute");
-            }
         }
+        memory.close_pass(now, pass, done, read);
     }
-    // both statements read: the database has what this release needs, a spell is over
+    // every statement read: the database has what this release needs, a spell is over
     memory.behind = None;
-    let Some(rows) = rows else {
-        return;
-    };
-    if swept {
-        // the sweep read the whole window: a request that left it is forgotten
-        let seen: BTreeSet<String> = rows.iter().map(|r| r.str("id")).collect();
-        memory.keep_seen(&seen);
-    }
     let round = round().await;
     restore_rows(&rows, &round, memory, propose, set_status, applied).await;
+    memory.after_round();
 }
 
 /// What a round of restore requests needs besides the rows: this block's buckets, the trust
@@ -1447,7 +1647,7 @@ pub async fn restore_rows<P, F, S, G, A, AF>(
                 )
                 .await;
                 // the refusal is the telling: the sweep finds this row again as `refused`
-                memory.first_telling(&id);
+                memory.remember(&id);
                 log::warn!(target: "azlin::restore", "restore {id}: refused ({why})");
             } else if memory.first_telling(&id) {
                 // A node token edited a signed column (or the signature) of a request together
@@ -1572,6 +1772,8 @@ pub async fn restore_rows<P, F, S, G, A, AF>(
         set_status(FINISH_SQL, values, id.clone()).await;
         log::warn!(target: "azlin::restore", "restore {id}: {status} {}", objects.map(|o| format!("{o} objects")).unwrap_or_default());
     }
+    // the rows that did not verify and had no word left this round, in one event
+    memory.say_unsaid();
 }
 
 /// The leader runs retention hourly and restore requests every few seconds; every node moves its own
@@ -1584,7 +1786,7 @@ pub async fn retention_loop(node: Arc<Node>) {
             .and_then(|v| v.parse().ok())
             .unwrap_or(3600),
     );
-    let restore_every = Duration::from_secs(3);
+    let restore_every = RESTORE_ROUND;
     let mut last_retention = Instant::now();
     // which round the next sweep of restore requests is on and what the leader has told: the
     // first round sweeps (a leader that has just taken over looks at once, REVIEW28 X-AR2-A4)
@@ -2773,6 +2975,7 @@ mod tests {
             .iter()
             .map(|v| match v {
                 Value::Integer(i) => rusqlite::types::Value::Integer(*i),
+                Value::Text(t) => rusqlite::types::Value::Text(t.clone()),
                 other => panic!("an argument of {other:?}"),
             })
             .collect();
@@ -2850,10 +3053,10 @@ mod tests {
 
     /// REVIEW28 X-AR2-A4: a node token set a signed, queued request to `done`; the leader read only
     /// the rows that said `queued`, so the customer's restore never ran and nothing said so. The
-    /// round's own statements (`restore_selects`) over a control database where a node did exactly
-    /// that: the queue alone finds nothing (the old selection), the sweep finds the request, and
-    /// the loop restores the prefix and writes what the replica says. Mutant by hand:
-    /// `restore_selects` returning the queue alone turns the last two assertions red.
+    /// round's own statements (the queue's and the sweep's first page) over a control database where a
+    /// node did exactly that: the queue alone finds nothing (the old selection), the sweep finds the
+    /// request, and the loop restores the prefix and writes what the replica says. Mutant by hand: a
+    /// pass that reads the queue alone turns the last two assertions red.
     #[tokio::test]
     async fn x_ar2_a4_a_signed_request_a_node_token_set_to_done_is_restored_all_the_same() {
         let bed = RestoreBed::new();
@@ -2864,7 +3067,10 @@ mod tests {
             "setup: the queue the old loop worked is empty: {queue:?}"
         );
         let mut rows = azlin_proto::hrana::Rows::default();
-        for stmt in restore_selects(&[1], true) {
+        for stmt in [
+            queued_restores_stmt(&[1]),
+            swept_restores_stmt(&[1], RESTORE_SWEEP_WINDOW, None),
+        ] {
             let got = control_rows(&control, &stmt);
             rows.cols = got.cols;
             rows.rows.extend(got.rows);
@@ -3062,27 +3268,49 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            ids(swept_restores_stmt(&[1])),
+            ids(swept_restores_stmt(&[1], RESTORE_SWEEP_WINDOW, None)),
             ["refused_newer", "done_new", "running_3h", "garbage_5h"],
             "newest first; the hour for every word, the age of a refusal for a word no leader ends with; this block's"
         );
         assert_eq!(ids(queued_restores_stmt(&[1])), ["queued_new"]);
-        // the cap
+        // a page is RESTORE_SWEEP_ROWS: 250 more rows of the shape the token server writes (a signature's
+        // length of garbage: SQL cannot tell it from a signature) fill it, and the next page starts after the
+        // last row of this one, so nothing is read twice and nothing is left out
+        let junk_sig = "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN);
         for i in 0..250 {
             control
                 .execute(
-                    "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values (?1, 'b', '', 0, ?2, 'done')",
-                    rusqlite::params![format!("many{i}"), bed.t - 100 - i],
+                    "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values (?1, 'b', '', 0, ?2, 'done', ?3)",
+                    rusqlite::params![format!("many{i}"), bed.t - 100 - i, junk_sig],
                 )
                 .unwrap();
         }
-        assert_eq!(
-            ids(swept_restores_stmt(&[1])).len(),
-            RESTORE_SWEEP_ROWS as usize
+        let first = ids(swept_restores_stmt(&[1], RESTORE_SWEEP_WINDOW, None));
+        assert_eq!(first.len(), RESTORE_SWEEP_ROWS as usize);
+        let page = control_rows(
+            &control,
+            &swept_restores_stmt(&[1], RESTORE_SWEEP_WINDOW, None),
         );
-        // a round without a sweep reads the queue alone
-        assert_eq!(restore_selects(&[1], false).len(), 1);
-        assert_eq!(restore_selects(&[1], true).len(), 2);
+        let after = SweepCursor::of(page.iter().last().expect("a full page"));
+        let second = ids(swept_restores_stmt(
+            &[1],
+            RESTORE_SWEEP_WINDOW,
+            Some(&after),
+        ));
+        assert_eq!(
+            second.len(),
+            254 - RESTORE_SWEEP_ROWS as usize,
+            "the rest of the window: {second:?}"
+        );
+        assert!(
+            second.iter().all(|id| !first.contains(id)),
+            "no row on both pages: {first:?} {second:?}"
+        );
+        assert_eq!(
+            second.last().map(String::as_str),
+            Some("garbage_5h"),
+            "newest first to the end"
+        );
     }
 
     /// X-DELTA-NODE5-6: the sweep's window is the control database's, not the leader's. A leader
@@ -3362,6 +3590,19 @@ mod tests {
             plan: RestorePlan<'_>,
             clock: i64,
         ) -> RestoreRun {
+            self.pass_counting(control, plan, clock, &std::cell::Cell::new(0))
+                .await
+        }
+
+        /// [`RestoreBed::pass`], adding the rows the control database's answers held to `read`: what a
+        /// round cost the leader to read (X-DELTA-OFFSITE4-1).
+        async fn pass_counting(
+            &self,
+            control: &rusqlite::Connection,
+            plan: RestorePlan<'_>,
+            clock: i64,
+            read: &std::cell::Cell<usize>,
+        ) -> RestoreRun {
             use std::cell::RefCell;
             let buckets = vec!["b".to_string(), "b2".to_string()];
             let ids = RefCell::new(Vec::new());
@@ -3369,7 +3610,13 @@ mod tests {
             restore_pass(
                 plan,
                 &[1],
-                |stmt| std::future::ready(control_query(control, &stmt)),
+                |stmt| {
+                    let answer = control_query(control, &stmt);
+                    if let Ok(rows) = &answer {
+                        read.set(read.get() + rows.rows.len());
+                    }
+                    std::future::ready(answer)
+                },
                 || {
                     std::future::ready(RestoreRound {
                         buckets: &buckets,
@@ -3429,8 +3676,10 @@ mod tests {
     /// What a node token can do to a signed, queued request: each statement is a node's own SQL
     /// (it holds all four verbs on the table). All of them leave the row verifying NOTHING (REVIEW28
     /// X-DELTA-NODE5-1: the signed columns are id, bucket, prefix, as_of and requested_at, and the
-    /// signature), and all but the signature-only edit write a word that makes the row look finished.
-    const TAMPERS: [(&str, &str); 6] = [
+    /// signature), and all but the two signature-only edits write a word that makes the row look finished.
+    /// The signature edited to `AAAA` is of no signature's length: the sweep reads no such row
+    /// (X-DELTA-OFFSITE4-1), the other signature edit keeps the length.
+    const TAMPERS: [(&str, &str); 7] = [
         (
             "as_of and the word",
             "update restore_requests set as_of = as_of + 1, status = 'done' where id = 'r1'",
@@ -3455,6 +3704,10 @@ mod tests {
             "the signature of the other request",
             "update restore_requests set status = 'done', sig = (select sig from restore_requests where id = 'ok') where id = 'r1'",
         ),
+        (
+            "the signature only, of the right length",
+            "update restore_requests set sig = (case when substr(sig, 1, 1) = 'A' then 'B' else 'A' end) || substr(sig, 2) where id = 'r1'",
+        ),
     ];
 
     /// X-DELTA-NODE5-1 through the loop the leader runs: a node token's SQL against a really signed,
@@ -3462,9 +3715,10 @@ mod tests {
     /// more, not for the edited ones - the honest request beside it is, and the operator is told once:
     /// a row that says `done` by an event of the pass that finds it, one that still says `queued`
     /// (only the signature was edited) by the refusal the leader writes, and the sweep that finds
-    /// that refusal again says nothing more; a leader that took over tells again, once. On the old
-    /// code the row is dropped without a word: the first assertion about the events fails (`left`
-    /// is empty) for every tamper that writes a word.
+    /// that refusal again says nothing more; a leader that took over tells again, once, the row its
+    /// sweep reads (a signature of no signature's length is read by none: the refusal told it,
+    /// X-DELTA-OFFSITE4-1). On the old code the row is dropped without a word: the first assertion
+    /// about the events fails (`left` is empty) for every tamper that writes a word.
     #[tokio::test]
     async fn x_delta_node5_1_an_edited_signed_request_is_not_run_and_is_told_once() {
         for (what, tamper) in TAMPERS {
@@ -3509,7 +3763,19 @@ mod tests {
                 more.is_empty(),
                 "{what}: told again by a later sweep: {more:?}"
             );
-            // a leader that took over finds the same row and tells it again, once
+            // a leader that took over finds the same row and tells it again, once - the row the sweep reads.
+            // A signature of no signature's length is read by no sweep (X-DELTA-OFFSITE4-1: junk costs the
+            // leader nothing): the refusal told it, and the customer's poll says it was altered
+            let read: bool = control
+                .query_row(
+                    &format!(
+                        "select {} from restore_requests where id = 'r1'",
+                        azlin_proto::restore_status::sig_shape_sql("sig")
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert!(restores.begin(false).is_none());
             crate::util::logging::tap();
             let plan = restores.begin(true).expect("a leader works");
@@ -3517,8 +3783,8 @@ mod tests {
             let again = told("r1");
             assert_eq!(
                 again.len(),
-                1,
-                "{what}: the new leader tells once: {again:?}"
+                usize::from(read),
+                "{what}: the new leader tells once the row its sweep reads: {again:?}"
             );
             assert_eq!(bed.live("q/x"), 0, "{what}: still not run");
         }
@@ -3837,5 +4103,544 @@ mod tests {
             "{:?}",
             run.ids
         );
+    }
+
+    // ---- X-DELTA-OFFSITE4-1: a sweep a node token cannot blind, and a busy leader's reach ----------------
+
+    /// A row a node token wrote into `restore_requests` (it holds all four verbs on the table): the
+    /// stamp, word and `sig` as the test gives them, SQLite keeps any value in any column. It asks for
+    /// the prefix `q/`, so a restore that ran for it would show: `bed.live("q/x")` is 1 then.
+    fn junk_row(
+        control: &rusqlite::Connection,
+        id: &str,
+        stamp: rusqlite::types::Value,
+        word: &str,
+        sig: rusqlite::types::Value,
+    ) {
+        control
+            .execute(
+                "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values (?1, 'b', 'q/', 0, ?2, ?3, ?4)",
+                rusqlite::params![id, stamp, word, sig],
+            )
+            .unwrap();
+    }
+
+    /// A really signed request `id` (prefix `p/`) made `ago` seconds before the bed's now that a node token
+    /// then put to `done` before any leader worked it: a word edit leaves the five signed columns intact, so
+    /// the row verifies (X-AR2-A4).
+    fn signed_then_done(control: &rusqlite::Connection, bed: &RestoreBed, id: &str, ago: i64) {
+        queue_signed(control, bed, id, "p/", ago);
+        control
+            .execute(
+                "update restore_requests set status = 'done' where id = ?1",
+                [id],
+            )
+            .unwrap();
+    }
+
+    /// A signature's length of text no generation signed.
+    fn junk_sig() -> String {
+        "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN)
+    }
+
+    /// Junk row number `i` of the shape `shape` (the names are [`JUNK_SHAPES`]), made by a node token while
+    /// the bed's now is `t`: a (stamp, signature) that no real request of the token server has. Each of the
+    /// first six sorts before every real request in a newest-first read, or cannot be checked at all.
+    fn junk_of(shape: usize, i: usize, t: i64) -> (rusqlite::types::Value, rusqlite::types::Value) {
+        use rusqlite::types::Value::{Blob, Integer, Null, Text};
+        let newer = Integer(t - 1 - (i as i64 % 100));
+        match shape {
+            0 => (Text("z".into()), Text(junk_sig())),
+            1 => (Integer(9_000_000_000_000), Text(junk_sig())),
+            2 => (newer, Null),
+            3 => (newer, Text(junk_sig()[1..].to_string())),
+            4 => (newer, Blob(vec![0; azlin_proto::keys::ed::SIG_B64_LEN])),
+            5 => (Integer(t + 600), Text(junk_sig())),
+            _ => (newer, Text(junk_sig())),
+        }
+    }
+
+    /// The first six shapes of [`junk_of`] SQL keeps out of the sweep; the seventh has the shape the
+    /// token server writes and SQL cannot tell it from a real row.
+    const JUNK_SHAPES: [&str; 7] = [
+        "a text stamp",
+        "a stamp far in the future",
+        "no signature",
+        "a signature one character short",
+        "a blob of a signature's length",
+        "a stamp ten minutes ahead of the database's clock",
+        "a well-formed row (an integer stamp in the window and a signature's length of garbage)",
+    ];
+
+    /// The control database's rows `junk_of` made, each as the word the review's scenario used.
+    fn plant_junk(control: &rusqlite::Connection, bed: &RestoreBed, shape: usize, n: usize) {
+        for i in 0..n {
+            let (stamp, sig) = junk_of(shape, i, bed.t);
+            junk_row(control, &format!("junk{shape}_{i:05}"), stamp, "x", sig);
+        }
+    }
+
+    /// The rounds of a leader's loop between two sweeps, begun at `now` and not run: nothing is queued.
+    fn skip_to_the_next_sweep(restores: &mut RestoreLoop, now: Instant) {
+        for _ in 1..RESTORE_SWEEP_EVERY {
+            let plan = restores.begin_at(true, now).expect("a leader works");
+            assert!(!plan.sweep);
+        }
+    }
+
+    /// Sweep number `n` of a leader that began leading at `base` and sweeps every minute: the rounds
+    /// before it are skipped (the first sweep is the leader's first round), then its plan.
+    fn sweep_round(restores: &mut RestoreLoop, base: Instant, n: u64) -> RestorePlan<'_> {
+        let at = base + Duration::from_secs(60 * n);
+        if n > 0 {
+            skip_to_the_next_sweep(restores, at);
+        }
+        let plan = restores.begin_at(true, at).expect("a leader works");
+        assert!(plan.sweep);
+        plan
+    }
+
+    /// X-DELTA-OFFSITE4-1 (a): the sweep read the newest 200 rows that do not say `queued`, ordered by a
+    /// stamp a node token writes. A token that inserted 200 rows of the right kind (a text stamp, which
+    /// SQLite sorts after every number; a stamp in the far future; a row without a signature or with a
+    /// short one, newer than any real request) filled the page, and the customer's signed request that
+    /// the same token then put to `done` was never read again: it never ran, and the poll said `done`.
+    /// Through the loop the leader runs, for every shape: the real request under 250 junk rows is worked
+    /// in the first sweep, and no junk row is ever run. On the old statement the first assertion fails
+    /// for the first shape ("a text stamp": the page held 200 junk rows and not the request).
+    #[tokio::test]
+    async fn x_delta_offsite4_1_a_signed_request_edited_to_done_is_worked_under_junk_of_every_shape(
+    ) {
+        for (shape, what) in JUNK_SHAPES.iter().enumerate() {
+            let bed = RestoreBed::new();
+            let control = control_with(&bed, &[]);
+            signed_then_done(&control, &bed, "r_real", 600);
+            plant_junk(&control, &bed, shape, 250);
+            let mut restores = RestoreLoop::default();
+            let plan = restores.begin(true).expect("a leader works");
+            let run = bed.pass(&control, plan, bed.t).await;
+            assert!(
+                run.ids.contains(&RestoreBed::first_page("r_real")),
+                "{what}: the signed request a node put to done under 250 junk rows is worked: {} proposals",
+                run.ids.len()
+            );
+            assert_eq!(bed.live("p/a"), 1, "{what}: the request's prefix is back");
+            assert_eq!(bed.live("q/x"), 0, "{what}: no junk row is ever run");
+        }
+    }
+
+    /// The control of the test above, at the same size: the same 250 junk rows over an UNEDITED signed
+    /// request that waits in the queue. The queue's own statement never read the junk, the request runs,
+    /// and the leader's `leader_next` truth table is untouched: once it ran the row says `done`, and a
+    /// sweep that selects it again - in the window, under the junk - proposes nothing.
+    #[tokio::test]
+    async fn x_delta_offsite4_1_an_unedited_request_under_junk_runs_once_and_is_never_run_again() {
+        for (shape, what) in JUNK_SHAPES.iter().enumerate() {
+            let bed = RestoreBed::new();
+            let control = control_with(&bed, &[]);
+            queue_signed(&control, &bed, "r_real", "p/", 600);
+            plant_junk(&control, &bed, shape, 250);
+            let base = Instant::now();
+            let mut restores = RestoreLoop::default();
+            let first = {
+                let plan = restores.begin_at(true, base).expect("a leader works");
+                bed.pass(&control, plan, bed.t).await
+            };
+            assert!(
+                first.ids.contains(&RestoreBed::first_page("r_real")),
+                "{what}: the queued request runs: {:?}",
+                first.ids
+            );
+            assert_eq!(bed.live("p/a"), 1);
+            // the leader wrote `done`; three more sweeps find that row among the junk and run nothing
+            for n in 1..=3 {
+                skip_to_the_next_sweep(&mut restores, base + Duration::from_secs(60 * n));
+                let plan = restores
+                    .begin_at(true, base + Duration::from_secs(60 * n))
+                    .expect("a leader works");
+                assert!(plan.sweep);
+                let again = bed.pass(&control, plan, bed.t).await;
+                assert!(
+                    again.ids.is_empty(),
+                    "{what}: sweep {n} proposed a request that ran: {:?}",
+                    again.ids
+                );
+            }
+            assert_eq!(bed.live("q/x"), 0, "{what}: no junk row is ever run");
+        }
+    }
+
+    /// X-DELTA-OFFSITE4-1 (a), the statement: only the shape the token server writes is selected. The real
+    /// request, a well-formed junk row and a stamp two minutes ahead (a Worker's clock a little fast: inside
+    /// the five minutes) come back; every other shape does not.
+    #[test]
+    fn x_delta_offsite4_1_the_sweep_selects_only_the_shape_the_token_server_writes() {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        signed_then_done(&control, &bed, "r_real", 600);
+        for (shape, _) in JUNK_SHAPES.iter().enumerate() {
+            plant_junk(&control, &bed, shape, 1);
+        }
+        let near = "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values ('near', 'b', 'q/', 0, ?1, 'done', ?2)";
+        control
+            .execute(near, rusqlite::params![bed.t + 120, junk_sig()])
+            .unwrap();
+        let ids: Vec<String> = control_rows(
+            &control,
+            &swept_restores_stmt(&[1], RESTORE_SWEEP_WINDOW, None),
+        )
+        .iter()
+        .map(|r| r.str("id"))
+        .collect();
+        assert_eq!(
+            ids,
+            ["near", "junk6_00000", "r_real"],
+            "newest first: a stamp a little ahead, the well-formed row, the request"
+        );
+    }
+
+    /// X-DELTA-OFFSITE4-1 (a), the budget: 1,300 well-formed junk rows, all newer than the real request, are
+    /// rows SQL cannot keep out. One sweep reads RESTORE_SWEEP_PAGES pages and no more however many there
+    /// are; the pass goes on from where it stopped at the next sweep and reaches the request (the cursor
+    /// wraps around when the window has been read to its end, so the sweep after starts at the top
+    /// again); and what is said about the junk is a few lines and one event, not 1,000 a sweep. On the
+    /// old statement there is one page: the request is never read (first assertion: 200 rows read, not
+    /// 1,000).
+    #[tokio::test]
+    async fn x_delta_offsite4_1_well_formed_junk_costs_a_bounded_read_a_sweep_and_hides_nothing() {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        signed_then_done(&control, &bed, "r_real", 600);
+        plant_junk(&control, &bed, 6, 1_300);
+        let budget = (RESTORE_SWEEP_PAGES * RESTORE_SWEEP_ROWS) as usize;
+        let base = Instant::now();
+        let mut restores = RestoreLoop::default();
+        // the first sweep: one budget of rows, no more, and the request is not yet reached
+        crate::util::logging::tap();
+        let read = std::cell::Cell::new(0);
+        let plan = sweep_round(&mut restores, base, 0);
+        let one = bed.pass_counting(&control, plan, bed.t, &read).await;
+        assert_eq!(
+            read.get(),
+            budget,
+            "a sweep reads RESTORE_SWEEP_PAGES pages of junk and stops"
+        );
+        assert!(
+            !one.ids.contains(&RestoreBed::first_page("r_real")),
+            "the request is 1,301st: not yet reached"
+        );
+        assert!(restores.memory.pass.is_some(), "the pass goes on");
+        let said = crate::util::logging::tapped();
+        let single = said
+            .iter()
+            .filter(|e| e.kind == "restore" && e.message.starts_with("restore junk6_"))
+            .count();
+        assert_eq!(
+            single, RESTORE_TELL_MAX,
+            "{budget} rows that do not verify are told {RESTORE_TELL_MAX} by name"
+        );
+        let summary: Vec<&str> = said
+            .iter()
+            .filter(|e| e.kind == "restore" && e.message.starts_with("restore: "))
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(summary.len(), 1, "and the rest in one event: {summary:?}");
+        assert!(
+            summary[0].contains(&format!("{} more rows", budget - RESTORE_TELL_MAX)),
+            "{summary:?}"
+        );
+        // the next sweep goes on from the cursor: 300 junk rows and the request, then the window's end
+        read.set(0);
+        let plan = sweep_round(&mut restores, base, 1);
+        let two = bed.pass_counting(&control, plan, bed.t, &read).await;
+        assert_eq!(
+            read.get(),
+            301,
+            "the rest of the window: 300 junk rows and the request"
+        );
+        assert!(
+            two.ids.contains(&RestoreBed::first_page("r_real")),
+            "the second sweep reaches the request: {:?}",
+            two.ids
+        );
+        assert_eq!(bed.live("p/a"), 1);
+        assert_eq!(bed.live("q/x"), 0, "no junk row is ever run");
+        assert!(restores.memory.pass.is_none(), "the pass is over");
+        // the cursor wrapped around: the third sweep reads from the top, and the work does not grow
+        read.set(0);
+        let plan = sweep_round(&mut restores, base, 2);
+        let three = bed.pass_counting(&control, plan, bed.t, &read).await;
+        assert_eq!(
+            read.get(),
+            budget,
+            "a new pass: one budget again, never more"
+        );
+        assert!(three.ids.is_empty(), "{:?}", three.ids);
+    }
+
+    /// X-DELTA-OFFSITE4-1 (b): a leader inside one large restore does not sweep for as long as it
+    /// works. A request a node put to `done` in the first hour of a three-hour restore left the
+    /// one-hour window unworked. The leader that has led without a break since its last sweep reaches
+    /// back the hour plus the time since it, so the same request is found and run. On the old window
+    /// (the hour) it is two hours old and never selected: the first assertion fails.
+    #[tokio::test]
+    async fn x_delta_offsite4_1_a_leader_that_worked_one_restore_for_three_hours_finds_the_row_edited_in_hour_one(
+    ) {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        let base = Instant::now();
+        let mut restores = RestoreLoop::default();
+        let first = restores.begin_at(true, base).expect("a leader works");
+        assert!(first.sweep);
+        bed.pass(&control, first, bed.t).await;
+        // one large restore keeps the loop for three hours; in its first hour a node token put a
+        // customer's signed request to `done`, and it is two hours old when the leader looks again
+        signed_then_done(&control, &bed, "r_hour_one", 2 * 3_600);
+        let after = base + Duration::from_secs(3 * 3_600);
+        for _ in 1..RESTORE_SWEEP_EVERY {
+            let plan = restores.begin_at(true, after).expect("a leader works");
+            assert!(
+                !plan.sweep,
+                "the rounds between sweeps read the queue alone"
+            );
+            let run = bed.pass(&control, plan, bed.t).await;
+            assert!(run.ids.is_empty(), "{:?}", run.ids);
+        }
+        let plan = restores.begin_at(true, after).expect("a leader works");
+        assert!(plan.sweep);
+        let run = bed.pass(&control, plan, bed.t).await;
+        assert!(
+            run.ids.contains(&RestoreBed::first_page("r_hour_one")),
+            "the leader that was busy for three hours finds the request edited in hour one: {:?}",
+            run.ids
+        );
+        assert_eq!(bed.live("p/a"), 1);
+        // and the leader wrote how it ended, once
+        let done: Vec<_> = run.writes.iter().filter(|w| w.0 == "r_hour_one").collect();
+        assert_eq!(done.len(), 1, "{:?}", run.writes);
+    }
+
+    /// X-DELTA-OFFSITE4-1 (b), the controls: a leader that has just taken over, or whose stint was broken,
+    /// reaches back the hour as before. A `done` row of two hours is NOT run: the replica of a group
+    /// rebuilt since cannot tell it from a restore that ran, and running it again rolls the prefix back
+    /// a second time (1d13c6e97). Only an unbroken stint knows it holds every answer.
+    #[tokio::test]
+    async fn x_delta_offsite4_1_a_leader_that_just_took_over_does_not_run_a_done_row_older_than_an_hour(
+    ) {
+        let three_hours = Duration::from_secs(3 * 3_600);
+        for (what, stint) in [
+            ("a leader that has just taken over", false),
+            ("a leader that stopped leading and took over again", true),
+        ] {
+            let bed = RestoreBed::new();
+            let control = control_with(&bed, &[]);
+            let base = Instant::now();
+            let mut restores = RestoreLoop::default();
+            if stint {
+                let first = restores.begin_at(true, base).expect("a leader works");
+                bed.pass(&control, first, bed.t).await;
+                assert!(restores.begin_at(false, base + three_hours / 2).is_none());
+            }
+            signed_then_done(&control, &bed, "r_two_hours", 2 * 3_600);
+            let plan = restores
+                .begin_at(true, base + three_hours)
+                .expect("a leader works");
+            assert!(plan.sweep, "the first round of a leader sweeps");
+            let run = bed.pass(&control, plan, bed.t).await;
+            assert!(
+                run.ids.is_empty() && run.writes.is_empty(),
+                "{what}: a done row of two hours is not run: {:?} {:?}",
+                run.ids,
+                run.writes
+            );
+            assert_eq!(bed.live("p/a"), 0, "{what}");
+        }
+    }
+
+    /// X-DELTA-OFFSITE4-1 (b), the limits of the reach: it stops at RESTORE_MAX_AGE, the age after which a
+    /// request is refused anyway and the replica's answers may be gone, however long the leader was
+    /// away; inside it a request that RAN is never run again, whatever the row says now.
+    #[tokio::test]
+    async fn x_delta_offsite4_1_the_reach_stops_at_the_max_age_and_a_restore_that_ran_is_never_run_again(
+    ) {
+        let hour = 3_600;
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        queue_signed(&control, &bed, "ran_before", "q/", 2 * hour);
+        let base = Instant::now();
+        let mut restores = RestoreLoop::default();
+        // the first round works the queued request, as a leader does
+        let plan = restores.begin_at(true, base).expect("a leader works");
+        let first = bed.pass(&control, plan, bed.t).await;
+        assert!(first.ids.contains(&RestoreBed::first_page("ran_before")));
+        assert_eq!(bed.live("q/x"), 1);
+        // a month later: two requests a node put to done, one just inside the max age and one just
+        // outside it, and the one that ran, whose row says `done` since the leader wrote it
+        signed_then_done(&control, &bed, "inside", RESTORE_MAX_AGE.to_i64() - hour);
+        signed_then_done(&control, &bed, "outside", RESTORE_MAX_AGE.to_i64() + hour);
+        let month = base + Duration::from_secs(30 * 86_400);
+        skip_to_the_next_sweep(&mut restores, month);
+        let plan = restores.begin_at(true, month).expect("a leader works");
+        assert!(plan.sweep);
+        let run = bed.pass(&control, plan, bed.t).await;
+        let ran = |id: &str| run.ids.contains(&RestoreBed::first_page(id));
+        assert!(
+            ran("inside"),
+            "inside the max age the reach is as far as the gap: {:?}",
+            run.ids
+        );
+        assert!(!ran("outside"), "never past the max age: {:?}", run.ids);
+        assert!(
+            !ran("ran_before"),
+            "a restore that ran is never run again: {:?}",
+            run.ids
+        );
+    }
+
+    /// X-DELTA-OFFSITE4-1, the cells: the leader changes in the middle of a pass (its memory goes, the next
+    /// leader starts from the top and at the hour), and a restore that finishes while the sweep reads
+    /// its row is told and not run again.
+    #[tokio::test]
+    async fn x_delta_offsite4_1_a_leader_that_changes_in_the_middle_of_a_pass_starts_the_next_from_the_top(
+    ) {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        signed_then_done(&control, &bed, "r_real", 600);
+        plant_junk(&control, &bed, 6, 1_300);
+        let budget = (RESTORE_SWEEP_PAGES * RESTORE_SWEEP_ROWS) as usize;
+        let base = Instant::now();
+        let mut restores = RestoreLoop::default();
+        let read = std::cell::Cell::new(0);
+        let plan = restores.begin_at(true, base).expect("a leader works");
+        bed.pass_counting(&control, plan, bed.t, &read).await;
+        assert_eq!(read.get(), budget);
+        assert!(restores.memory.pass.is_some(), "mid-pass");
+        // it stops leading: the pass is gone with the memory
+        assert!(restores
+            .begin_at(false, base + Duration::from_secs(30))
+            .is_none());
+        assert!(restores.memory.pass.is_none() && restores.memory.last_sweep.is_none());
+        // the next leader reads from the top: the same 1,000 rows again, not the rest of the window
+        read.set(0);
+        let plan = restores
+            .begin_at(true, base + Duration::from_secs(60))
+            .expect("a leader works");
+        assert!(plan.sweep);
+        let run = bed.pass_counting(&control, plan, bed.t, &read).await;
+        assert_eq!(read.get(), budget, "from the top: one budget again");
+        assert!(
+            !run.ids.contains(&RestoreBed::first_page("r_real")),
+            "a pass that went on from the old cursor would have reached the request"
+        );
+    }
+
+    /// X-DELTA-OFFSITE4-1, the cell: the schema is applied between two sweeps. A leader whose pass stood at
+    /// a cursor finds the table gone (a database behind this release): it works nothing and says so; when
+    /// the table is back after longer than a sweep's pause the pass starts again from the top, with the
+    /// longer reach.
+    #[tokio::test]
+    async fn x_delta_offsite4_1_the_schema_applied_between_two_sweeps_starts_a_new_pass() {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        plant_junk(&control, &bed, 6, 1_300);
+        let budget = (RESTORE_SWEEP_PAGES * RESTORE_SWEEP_ROWS) as usize;
+        let base = Instant::now();
+        let mut restores = RestoreLoop::default();
+        let read = std::cell::Cell::new(0);
+        let plan = restores.begin_at(true, base).expect("a leader works");
+        bed.pass_counting(&control, plan, bed.t, &read).await;
+        assert_eq!(read.get(), budget);
+        control
+            .execute_batch("alter table restore_requests rename to restore_requests_gone;")
+            .unwrap();
+        crate::util::logging::tap();
+        let plan = sweep_round(&mut restores, base, 3);
+        let run = bed.pass(&control, plan, bed.t).await;
+        assert!(run.ids.is_empty() && run.writes.is_empty());
+        let behind = crate::util::logging::tapped()
+            .into_iter()
+            .filter(|e| e.kind == "schema_behind")
+            .count();
+        assert_eq!(behind, 1, "a database behind this release says so");
+        control
+            .execute_batch("alter table restore_requests_gone rename to restore_requests;")
+            .unwrap();
+        read.set(0);
+        let plan = sweep_round(&mut restores, base, 4);
+        bed.pass_counting(&control, plan, bed.t, &read).await;
+        assert_eq!(
+            read.get(),
+            budget,
+            "the pass starts again from the top (the old cursor was a pause of minutes ago)"
+        );
+    }
+
+    /// X-DELTA-OFFSITE4-1, the clock cell: the extended reach is cut on the control database's clock, never
+    /// the leader's. A leader whose own clock is an hour ahead, on time, or two days behind selects the
+    /// same rows: the request of two hours is run, the one of five hours (outside the four-hour reach of
+    /// a three-hour gap) is not.
+    #[tokio::test]
+    async fn x_delta_offsite4_1_the_extended_reach_is_the_databases_whatever_the_leaders_clock_says(
+    ) {
+        let day = 86_400;
+        for (what, offset) in [
+            ("on time", 0),
+            ("an hour ahead", 3_600),
+            ("two days behind", -2 * day),
+        ] {
+            let bed = RestoreBed::new();
+            let control = control_with(&bed, &[]);
+            let base = Instant::now();
+            let mut restores = RestoreLoop::default();
+            let plan = restores.begin_at(true, base).expect("a leader works");
+            bed.pass(&control, plan, bed.t + offset).await;
+            signed_then_done(&control, &bed, "two_hours", 2 * 3_600);
+            signed_then_done(&control, &bed, "five_hours", 5 * 3_600);
+            let after = base + Duration::from_secs(3 * 3_600);
+            skip_to_the_next_sweep(&mut restores, after);
+            let plan = restores.begin_at(true, after).expect("a leader works");
+            let run = bed.pass(&control, plan, bed.t + offset).await;
+            let ran = |id: &str| run.ids.contains(&RestoreBed::first_page(id));
+            assert!(ran("two_hours"), "{what}: {:?}", run.ids);
+            assert!(!ran("five_hours"), "{what}: {:?}", run.ids);
+        }
+    }
+
+    /// X-DELTA-OFFSITE4-1, what is said: a window of junk is told by name only up to RESTORE_TELL_MAX rows
+    /// a round and in one event for the rest, and a row told is not told again by a later sweep (the
+    /// next sweep names the next rows).
+    #[tokio::test]
+    async fn x_delta_offsite4_1_junk_is_told_a_few_by_name_and_the_rest_in_one_event() {
+        let bed = RestoreBed::new();
+        let control = control_with(&bed, &[]);
+        plant_junk(&control, &bed, 6, 300);
+        let base = Instant::now();
+        let mut restores = RestoreLoop::default();
+        let mut named: Vec<Vec<String>> = Vec::new();
+        let mut summaries = Vec::new();
+        for n in 0..2u64 {
+            crate::util::logging::tap();
+            let plan = sweep_round(&mut restores, base, n);
+            bed.pass(&control, plan, bed.t).await;
+            let said = crate::util::logging::tapped();
+            named.push(
+                said.iter()
+                    .filter(|e| e.kind == "restore" && e.message.starts_with("restore junk6_"))
+                    .map(|e| e.message.split(':').next().unwrap_or("").to_string())
+                    .collect(),
+            );
+            summaries.push(
+                said.iter()
+                    .filter(|e| e.kind == "restore" && e.message.starts_with("restore: "))
+                    .count(),
+            );
+        }
+        assert_eq!(named[0].len(), RESTORE_TELL_MAX, "{named:?}");
+        assert_eq!(named[1].len(), RESTORE_TELL_MAX, "{named:?}");
+        assert!(
+            named[1].iter().all(|id| !named[0].contains(id)),
+            "a row told is not told again: {named:?}"
+        );
+        assert_eq!(summaries, [1, 1], "one event for the rest of each sweep");
     }
 }
