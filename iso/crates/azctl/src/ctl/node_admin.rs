@@ -542,7 +542,7 @@ pub async fn anchor(
         a.steps.push(copies.into());
     }
     let first = format!(
-        "every row the nodes act on (blocks, nodes, buckets, node_config, revocations, revoked keys, link blocks, queued restores) signed by generation {gen}"
+        "every row the nodes act on (blocks, nodes, buckets, node_config, revocations, revoked keys, link blocks, restore requests) signed by generation {gen}"
     );
     a.steps.insert(0, first);
     a.warnings.push(format!(

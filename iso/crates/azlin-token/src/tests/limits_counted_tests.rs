@@ -438,6 +438,84 @@ fn x_delta_node5_1_a_deleted_or_moved_request_is_unknown_to_the_poll() {
     assert_eq!(body_of(&poll(&svc, "r_3"))["status"], "queued");
 }
 
+/// X-DELTA-OFFSITE4-4: a finished request keeps the poll's answer through the rotation that retires its
+/// generation. `resign_all` signed again the queued requests only, so a request that ran under an older
+/// generation (`done`, signed by it) was told "run the restore again" once the token server stopped
+/// holding that generation, to a customer whose restore had already run (running it again rolls the
+/// prefix back to its `as_of` and takes every later write with it). The rotation as `azctl` runs it
+/// (adopting, as the root's first publication does), the old generation held by the operator and not by
+/// the server: the finished and the failed request still answer what the leader reported. The controls:
+/// a request a node token edited, and a finished row it wrote without a signature, are signed by no
+/// rotation, an adopting one included, and still answer `refused`. On the old code the poll answers
+/// `refused` for the finished request (first failing assertion: its status).
+#[test]
+fn x_delta_offsite4_4_a_finished_request_survives_the_rotation_that_retires_its_generation() {
+    use azlin_proto::master::MasterKey;
+    let (svc, db) = paid_drive();
+    // the server holds the current generation (the one its drive tokens are made under); the requests
+    // below were signed by the generation before it, which the operator still held at the rotation
+    let (current, before) = (master(), MasterKey::new(1, [9; 32]));
+    for id in ["r_done", "r_failed", "r_edited"] {
+        db.stmt(&rowsig::restore_insert(
+            &before,
+            id,
+            "d-x",
+            "docs/",
+            T - 3600,
+            T - 60,
+        ));
+    }
+    let finish = |id: &str, status: &str, objects: Option<i64>, error: Option<&str>| {
+        db.stmt(&azlin_proto::hrana::Stmt::new(
+            azlin_proto::restore_status::FINISH_SQL,
+            azlin_proto::args![status, T - 5, objects, error.map(String::from), id],
+        ));
+    };
+    finish("r_done", "done", Some(7), None);
+    finish("r_failed", "failed", None, Some("Error(\"x\")"));
+    finish("r_edited", "done", Some(7), None);
+    // before the rotation the server cannot verify them: it does not hold the generation that signed them
+    assert_eq!(
+        body_of(&poll(&svc, "r_done"))["status"],
+        "refused",
+        "the setup: no held generation signed the finished request"
+    );
+    // a node token edits a signed column of one finished request and writes a finished row of its own
+    db.exec("update restore_requests set as_of = as_of + 1 where id = 'r_edited'");
+    db.exec(&format!(
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_forged', 'd-x', 'docs/', 1, {}, 'done', {}, 9)",
+        T - 60,
+        T - 5
+    ));
+    // the rotation signs every row a held generation signed again, with the current one
+    let held = [current.clone(), before.clone()];
+    let resigned =
+        ready(rowsig::resign_all(&svc.db, &held, &current, T, true)).expect("the rotation runs");
+    let done = body_of(&poll(&svc, "r_done"));
+    assert_eq!(
+        done["status"], "done",
+        "a request that ran is not told altered once its generation is gone: {done}"
+    );
+    assert_eq!(done["objects"], 7, "{done}");
+    let failed = body_of(&poll(&svc, "r_failed"));
+    assert_eq!(failed["status"], "failed", "{failed}");
+    assert_eq!(failed["error"], "Error(\"x\")", "{failed}");
+    assert_eq!(
+        resigned.restores, 2,
+        "the two finished requests, and no row a node wrote: {resigned:?}"
+    );
+    // the controls: nothing a node wrote was signed by the rotation
+    for id in ["r_edited", "r_forged"] {
+        let body = body_of(&poll(&svc, id));
+        assert_eq!(body["status"], "refused", "{id}: {body}");
+        assert_eq!(
+            body["error"],
+            azlin_proto::restore_status::ALTERED,
+            "{id}: {body}"
+        );
+    }
+}
+
 // ---- shares ------------------------------------------------------------------------------------
 
 /// A live share of `d_x` already given.

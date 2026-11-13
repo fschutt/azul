@@ -1443,7 +1443,9 @@ pub fn node_signed_by_pins(pins: &[crate::master::Pin], n: &Node, sig: &RowSig) 
 /// is, refused by the nodes, and is counted in `left` (AZLINSEC17 F33). The rows as they stand, at
 /// their versions (compare-and-swap, so a concurrent change keeps its own signature). Revocations
 /// of the last 3 days, revoked keys not expired yet, link blocks unlifted or lifted within 30
-/// days, queued restores.
+/// days, restore requests (every one the poll can still answer, finished ones too: a finished request
+/// signed by a generation the token server later stops holding was told `altered` to a customer whose
+/// restore had run, X-DELTA-OFFSITE4-4; an unsigned one is adopted only while it waits).
 pub async fn resign_all<H: HttpPost>(
     db: &Client<H>,
     held: &[MasterKey],
@@ -1547,13 +1549,27 @@ pub async fn resign_all<H: HttpPost>(
         ));
         out.link_blocks += 1;
     }
-    // created by the token server on its first restore; a database without one has none to sign
-    let sql = "select * from restore_requests where status = 'queued'";
+    // created by the token server on its first restore; a database without one has none to sign. EVERY row,
+    // not the queued ones only (X-DELTA-OFFSITE4-4): the poll re-verifies a request before it answers, so a
+    // finished one signed by a generation that is no longer held at the token server reads `refused` to a
+    // customer whose restore ran. The table is small (finished rows go after 30 days). A row is signed again
+    // only if a held generation signed it as it stands (a node's edit is no row to sign), and an unsigned one
+    // is adopted only while it waits: a finished row is the leader's report, and no adoption turns a row a
+    // node wrote into a signed one.
+    let sql = "select * from restore_requests";
     match db.query(sql, vec![]).await {
         Ok(rows) => {
             for r in rows.iter() {
                 let msg = restore_row_msg(&r);
-                if !take(&msg, r.opt_str("sig")) {
+                let waiting = crate::restore_status::RestoreStatus::parse(&r.str("status"))
+                    .is_some_and(crate::restore_status::RestoreStatus::waiting);
+                let old = r.opt_str("sig");
+                let taken = if waiting {
+                    take(&msg, old)
+                } else {
+                    resign_ok(held, &msg, old.as_deref(), false)
+                };
+                if !taken {
                     out.left += 1;
                     continue;
                 }

@@ -87,9 +87,13 @@ impl RestoreStatus {
 /// generation the server holds: a signed column (id, bucket, prefix, as_of, requested_at) or the
 /// `sig` was edited after the request was queued, or the row was written by someone else. Never
 /// the stored word: a row whose signed columns were edited must not read `done`
-/// (X-DELTA-NODE5-1). Also said when the generation that signed it is no longer held (a row finished
-/// before two rotations): the poll cannot tell the two apart, and asking again is the safe answer.
-pub const ALTERED: &str = "the request was altered: run the restore again";
+/// (X-DELTA-NODE5-1). It says what is known and no more: the poll cannot tell an edit from a generation
+/// the server no longer holds (a rotation signs every row again, so that is a request older than two
+/// rotations), and the request may have RUN. Asking again would roll the prefix back to its `as_of` a
+/// second time and take every later write with it, so the safe answer is to look at the drive first
+/// (X-DELTA-OFFSITE4-4: it said "altered: run the restore again" to a customer whose restore had run).
+pub const ALTERED: &str =
+    "this request could not be verified: look at the drive before you ask again";
 
 /// How far past the clock it is read against a request's `requested_at` may lie. The token server
 /// stamps a request with its own clock (a Worker's) a moment before the insert, and a reader's - the
