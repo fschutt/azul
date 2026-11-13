@@ -444,6 +444,64 @@ fn x_delta_node6_8_alerts_resolve_closes_only_an_unknown_page_and_writes_an_audi
     });
 }
 
+/// X-DELTA-NODE6-8: a key can have more than one open row (two watchers opened it, or a restart opened it again): `alerts
+/// resolve` closes every one of them, each by its own statement - no `execute_many`, which is a counted list - says how
+/// many it closed, and leaves the open page of another key alone.
+#[test]
+fn x_delta_node6_8_alerts_resolve_closes_every_open_row_of_the_key_each_by_its_own_statement() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        let insert = "insert into pages(block_id, kind, message, sent_at, class, node_id, severity) values(0, ?, ?, ?, ?, ?, ?)";
+        for key in ["zz-newer:n7", "zz-newer:n7", "zz-other:n8"] {
+            ctl.client
+                .execute(
+                    insert,
+                    azlin_proto::args![
+                        key,
+                        "Azlin critical: x. Open AzCtl.",
+                        NOW,
+                        Some("zz-newer".to_string()),
+                        Some(7i64),
+                        "critical"
+                    ],
+                )
+                .await
+                .unwrap();
+        }
+        let open = |key: &'static str| {
+            let ctl = &ctl;
+            async move {
+                ctl.client
+                    .query(
+                        "select count(*) as n from pages where kind = ? and resolved_at is null",
+                        azlin_proto::args![key],
+                    )
+                    .await
+                    .unwrap()
+                    .first()
+                    .map(|r| r.i64("n"))
+                    .unwrap_or(-1)
+            }
+        };
+        assert_eq!(
+            (open("zz-newer:n7").await, open("zz-other:n8").await),
+            (2, 1)
+        );
+        let done = resolve(&ctl, "zz-newer:n7", false).await.unwrap();
+        assert_eq!(done.result["resolved"], 2, "{done:?}");
+        assert_eq!(
+            (open("zz-newer:n7").await, open("zz-other:n8").await),
+            (0, 1),
+            "both rows of the key closed, the other key's page stays"
+        );
+        let again = resolve(&ctl, "zz-newer:n7", false)
+            .await
+            .expect_err("nothing left open");
+        assert!(format!("{again:#}").contains("no open page"));
+    });
+}
+
 /// X-DELTA-NODE6-8: the list shows the words and the severity a page of an unknown class stores, not a sentence about
 /// a class: the operator reads what the newer watcher said, at its weight.
 #[test]
