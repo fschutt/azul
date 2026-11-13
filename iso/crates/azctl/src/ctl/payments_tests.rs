@@ -1163,11 +1163,24 @@ fn x_delta_ops_cmd_32_the_stop_mandate_plan_names_the_mandate() {
     });
 }
 
+/// A payment event's `reason`, as the table holds it.
+async fn reason_of(ctl: &Ctl, id: i64) -> Option<String> {
+    let rows = ctl
+        .client
+        .query("select reason from payment_events where id = ?", args![id])
+        .await
+        .unwrap();
+    rows.first().and_then(|r| r.opt_str("reason"))
+}
+
 /// X-DELTA-NODE6-9: a late payment the operator served by hand had no decision that ended its page (`accept` takes a
 /// reversal, `stop-mandate` a mandate; the one remedy of a late payment was the refund). `payments keep` records it on
 /// the event - the word is none of the late words, so the watcher's count drops it - with the note, and an audit row.
-/// Only a late `paid` event nobody decided on takes it: a payment nobody flagged, one decided already and a reversal
+/// Only a late `paid` event that still waits takes it: a payment nobody flagged, one decided already and a reversal
 /// are refused and changed in nothing. The plan changes nothing; `show` offers the action for a late event only.
+/// X-DELTA-NODE9-2: a SECOND payment takes it too, beside its word - the `action` column keeps the word the books
+/// read, the `reason` holds the decision, and every reading of the event (`show`, the checkout's other events) says
+/// the decision in the word's place.
 #[test]
 fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -1178,10 +1191,11 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
         seed_mandate(
             &ctl,
             &[
-                (1, "paid", Some(late)),
-                (2, "paid", None),
-                (3, "paid", Some(kept_before.as_str())),
-                (4, "sepa_return", None),
+                // booked before the late money: another money's, it answers nothing of it
+                (1, "sepa_return", None),
+                (2, "paid", Some(late)),
+                (3, "paid", None),
+                (4, "paid", Some(kept_before.as_str())),
                 (5, "paid", Some(second)),
             ],
         )
@@ -1190,15 +1204,17 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
             let ctl = &ctl;
             async move { show_doc(ctl, id).await.unwrap().actions }
         };
-        assert!(offers(1).await.contains(&"keep".to_string()));
-        for id in [2, 3, 4, 5] {
+        for id in [2, 5] {
+            assert!(offers(id).await.contains(&"keep".to_string()), "event {id}");
+        }
+        for id in [1, 3, 4] {
             assert!(
                 !offers(id).await.contains(&"keep".to_string()),
                 "event {id}"
             );
         }
         // the plan
-        let plan = keep(&ctl, 1, Some("served by hand"), true, true)
+        let plan = keep(&ctl, 2, Some("served by hand"), true, true)
             .await
             .unwrap();
         assert!(
@@ -1206,18 +1222,18 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
             "{plan:?}"
         );
         assert_eq!(
-            action_of(&ctl, 1).await.as_deref(),
+            action_of(&ctl, 2).await.as_deref(),
             Some(late),
             "a plan changes nothing"
         );
         // the decision
-        let done = keep(&ctl, 1, Some("served by hand"), true, false)
+        let done = keep(&ctl, 2, Some("served by hand"), true, false)
             .await
             .unwrap();
         let said = azlin_proto::payment_events::keep_action(Some("served by hand"));
-        assert_eq!(action_of(&ctl, 1).await.as_deref(), Some(said.as_str()));
+        assert_eq!(action_of(&ctl, 2).await.as_deref(), Some(said.as_str()));
         assert_eq!(done.result["action"], said.as_str());
-        assert!(!offers(1).await.contains(&"keep".to_string()), "decided");
+        assert!(!offers(2).await.contains(&"keep".to_string()), "decided");
         let audit = ctl
             .client
             .query(
@@ -1227,9 +1243,8 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
             .await
             .unwrap();
         assert_eq!(audit.len(), 1, "one audit row");
-        // refused, and nothing changes: decided already, not flagged, a reversal, a second payment (X-DELTA-NODE8-1: its
-        // word is what the books read the checkout's paid money by; the refund is its remedy)
-        for id in [1, 2, 3, 4, 5] {
+        // refused, and nothing changes: not a late payment (a reversal, a payment nobody flagged) or decided already
+        for id in [1, 2, 3, 4] {
             let before = action_of(&ctl, id).await;
             let refused = keep(&ctl, id, None, true, false)
                 .await
@@ -1240,20 +1255,190 @@ fn x_delta_node6_9_payments_keep_decides_one_late_payment_and_only_a_late_one() 
             );
             assert_eq!(action_of(&ctl, id).await, before, "event {id}");
         }
-        let second_refused = keep(&ctl, 5, None, true, false)
+        // X-DELTA-NODE9-2: the second payment: the plan says where the decision goes, and a plan changes nothing
+        let plan = keep(&ctl, 5, Some("paid back by bank transfer"), true, true)
             .await
-            .expect_err("a second payment is refunded, never kept");
+            .unwrap();
         assert!(
-            format!("{second_refused:#}").contains("second payment")
-                && format!("{second_refused:#}").contains("payments refund 5"),
-            "{second_refused:#}"
+            plan.steps.iter().any(|s| s.contains("beside its word")),
+            "{plan:?}"
+        );
+        assert_eq!(reason_of(&ctl, 5).await, None, "a plan changes nothing");
+        // the decision is in its reason; the word the books read stays in its action
+        let done = keep(&ctl, 5, Some("paid back by bank transfer"), true, false)
+            .await
+            .unwrap();
+        let said = azlin_proto::payment_events::keep_action(Some("paid back by bank transfer"));
+        assert_eq!(
+            action_of(&ctl, 5).await.as_deref(),
+            Some(second),
+            "the word the books read stays"
+        );
+        assert_eq!(reason_of(&ctl, 5).await.as_deref(), Some(said.as_str()));
+        assert_eq!(done.result["action"], said.as_str());
+        // every reading says the decision in the word's place; the event is no late payment and no keep is offered
+        let shown = show_doc(&ctl, 5).await.unwrap();
+        assert_eq!(shown.event.action.as_deref(), Some(said.as_str()));
+        assert!(!shown.actions.contains(&"keep".to_string()), "decided");
+        assert!(
+            show_text(&shown).contains(&format!("action: {said}")),
+            "{}",
+            show_text(&shown)
+        );
+        assert!(
+            shown
+                .checkout_events
+                .iter()
+                .any(|e| e.id == 5 && e.action.as_deref() == Some(said.as_str())),
+            "the checkout's other events say it too: {:?}",
+            shown.checkout_events
+        );
+        let refused = keep(&ctl, 5, None, true, false)
+            .await
+            .expect_err("decided already");
+        assert!(
+            format!("{refused:#}").contains("carries a decision already"),
+            "{refused:#}"
         );
         assert_eq!(action_of(&ctl, 5).await.as_deref(), Some(second));
-        // the shared statement, run against a decided event or a second payment, changes no row (the race of two
-        // operators; the word the books read)
-        for id in [1, 5] {
+        // the shared statement, run against a decided event, changes no row (the race of two operators)
+        for id in [2, 5] {
             let stmt = azlin_proto::payment_events::keep_stmt(id, None);
             assert_eq!(ctl.client.execute(&stmt.sql, stmt.args).await.unwrap(), 0);
+        }
+    });
+}
+
+/// X-DELTA-NODE9-1: `payments keep` and `payments show` took a late payment that a refund booked after it already
+/// answers. Two late months, the refund of one payment's worth booked after both: it answers the FIRST (a refund
+/// answers one payment's worth, in the order the payments were booked) and the page counts the second. Keeping the
+/// answered first month changed one row, left the second as the only late event, and the same refund then covered
+/// it: the page closed over a month that was neither refunded nor kept. `keep` and `show` read the page's own
+/// reading now: the answered month is refused, in the plan as in the run, and the refusal names the one that waits.
+#[test]
+fn x_delta_node9_1_payments_keep_refuses_a_payment_a_refund_answers_and_names_the_one_that_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let month = Late::Period.as_str();
+        seed_mandate(
+            &ctl,
+            &[
+                (1, "paid", Some(month)),
+                (2, "paid", Some(month)),
+                (3, "refund", None),
+            ],
+        )
+        .await;
+        assert_eq!(
+            waiting_late(&ctl, "ck_1").await.unwrap(),
+            vec![2],
+            "the refund answers the first month, the second waits"
+        );
+        // `show` offers the decision for the month that waits only, and says which one waits for the other
+        let answered = show_doc(&ctl, 1).await.unwrap();
+        assert!(
+            !answered.actions.contains(&"keep".to_string()),
+            "{:?}",
+            answered.actions
+        );
+        assert!(
+            answered
+                .notes
+                .iter()
+                .any(|n| n.contains("answered already") && n.contains("#2")),
+            "{:?}",
+            answered.notes
+        );
+        assert!(show_doc(&ctl, 2)
+            .await
+            .unwrap()
+            .actions
+            .contains(&"keep".to_string()));
+        // the plan and the run both refuse the answered month, and change nothing
+        for dry_run in [true, false] {
+            let refused = keep(&ctl, 1, Some("served by hand"), true, dry_run)
+                .await
+                .expect_err("an answered payment takes no decision");
+            let said = format!("{refused:#}");
+            assert!(
+                said.contains("answered already")
+                    && said.contains("#2 is the one that still waits"),
+                "{said}"
+            );
+            assert_eq!(action_of(&ctl, 1).await.as_deref(), Some(month));
+        }
+        // the statement itself, run on the answered month (the race of two operators), changes no row
+        let stmt = azlin_proto::payment_events::keep_stmt(1, None);
+        assert_eq!(ctl.client.execute(&stmt.sql, stmt.args).await.unwrap(), 0);
+        // the one that waits takes the decision, and then none waits
+        keep(&ctl, 2, Some("served by hand"), true, false)
+            .await
+            .unwrap();
+        assert_eq!(waiting_late(&ctl, "ck_1").await.unwrap(), Vec::<i64>::new());
+        // the answered month again: refused, and there is no payment left to name
+        let refused = keep(&ctl, 1, None, true, false)
+            .await
+            .expect_err("answered");
+        assert!(
+            format!("{refused:#}").contains("no late payment of checkout ck_1 waits"),
+            "{refused:#}"
+        );
+    });
+}
+
+/// X-DELTA-NODE9-2: the decision on a second payment is a prefix of its `reason`, and Rust (`is_late`, which `show` and
+/// `keep` judge by) and SQL (the page's count and `keep`'s statement) read it alike: the same six texts, one late second
+/// payment each, no refund anywhere - the Rust reading and the page's reading agree on every one of them.
+#[test]
+fn x_delta_node9_2_the_decision_in_a_reason_is_read_the_same_in_rust_and_in_sql() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let second = Late::SecondPayment.as_str();
+        let kept = azlin_proto::payment_events::LATE_KEPT;
+        seed_mandate(
+            &ctl,
+            &[
+                (1, "paid", Some(second)),
+                (2, "paid", Some(second)),
+                (3, "paid", Some(second)),
+                (4, "paid", Some(second)),
+                (5, "paid", Some(second)),
+                (6, "paid", Some(second)),
+            ],
+        )
+        .await;
+        let texts: [Option<String>; 6] = [
+            None,
+            Some(String::new()),
+            Some(kept.to_string()),
+            Some(azlin_proto::payment_events::keep_action(Some("a note"))),
+            Some(format!("not {kept}")),
+            Some(kept[..kept.len() - 1].to_string()),
+        ];
+        for (i, text) in texts.iter().enumerate() {
+            ctl.client
+                .execute(
+                    "update payment_events set reason = ? where id = ?",
+                    args![text.clone(), (i + 1) as i64],
+                )
+                .await
+                .unwrap();
+        }
+        let waiting = waiting_late(&ctl, "ck_1").await.unwrap();
+        assert_eq!(waiting, vec![1, 2, 5, 6], "the SQL reading");
+        for (i, text) in texts.iter().enumerate() {
+            let id = (i + 1) as i64;
+            let event = show_doc(&ctl, id).await.unwrap().event;
+            assert_eq!(
+                is_late(&event),
+                waiting.contains(&id),
+                "event {id}, reason {text:?}: Rust and SQL disagree"
+            );
+            assert_eq!(
+                is_late(&event),
+                !azlin_proto::payment_events::kept_in(text.as_deref()),
+                "event {id}, reason {text:?}"
+            );
         }
     });
 }

@@ -51,27 +51,16 @@ pub enum Late {
     /// T1-10; MONEY-APPS-7): the provider goes on charging and `issue` hands out nothing.
     Period,
     /// A second payment of a prepaid checkout that was paid already (the payer paid in the session a
-    /// surface switch replaced as well as in the new one, MONEY-APPS-6).
+    /// surface switch replaced as well as in the new one, MONEY-APPS-6). Its word is DATA the books read
+    /// (what a checkout was paid for, `azlin_token::payments::base_sql`; which payments are booked as second
+    /// payments, `azlin_token::providers::routes::second_payment`), so a decision on it never touches the word:
+    /// it is written beside it, in `reason` ([`keep_stmt`], X-DELTA-NODE8-1, X-DELTA-NODE9-2).
     SecondPayment,
 }
 
 impl Late {
     /// Every kind.
     pub const ALL: [Late; 3] = [Late::Payment, Late::Period, Late::SecondPayment];
-
-    /// The kinds the operator may decide on by hand (`azctl payments keep`): the payment of a closed checkout and a
-    /// month of an ended plan. NOT [`Late::SecondPayment`]: its word is DATA that the books read elsewhere (what a
-    /// checkout was paid for, `azlin_token::payments::base_sql`; which payments are booked as second payments,
-    /// `azlin_token::providers::routes::second_payment`), so a decision written over it makes the refund of the extra
-    /// payment reverse the checkout the payer paid once, and a late event of the sale payment book as a second
-    /// payment (X-DELTA-NODE8-1). The remedy of a second payment is the refund.
-    pub const KEEPABLE: [Late; 2] = [Late::Payment, Late::Period];
-
-    /// Whether the operator may keep a late payment of this kind ([`Late::KEEPABLE`]).
-    #[must_use]
-    pub fn keepable(self) -> bool {
-        Late::KEEPABLE.contains(&self)
-    }
 
     /// The word the booking carries as its action.
     #[must_use]
@@ -90,14 +79,16 @@ impl Late {
     }
 }
 
-/// The action the operator's `azctl payments keep` writes on a late payment's event: the customer was
-/// served by hand (or the money is kept on purpose), so no refund is owed for it. It is none of
-/// [`Late`]'s words, so [`unhandled_late_stmt`] no longer counts the event: the decision that clears one
-/// late payment of the `late-payment` page by hand, as `accept` clears a reversal (X-DELTA-NODE6-9). A note
-/// of the operator may follow it after `"; "`.
+/// What the operator's `azctl payments keep` writes on a late payment's event: the customer was served by hand
+/// (or the money is kept on purpose), so no refund is owed for it. For a payment of a closed checkout or a month of
+/// an ended plan it is the event's `action` (none of [`Late`]'s words, so [`unhandled_late_stmt`] no longer counts
+/// it: the decision that clears one late payment of the `late-payment` page by hand, as `accept` clears a
+/// reversal, X-DELTA-NODE6-9); for a second payment it is the event's `reason`, beside the word (X-DELTA-NODE9-2:
+/// the books read that word as data, so a decision never writes over it). A note of the operator may follow it
+/// after `"; "`. The text starts with this in both places ([`kept_in`]).
 pub const LATE_KEPT: &str = "kept: the late payment was served by hand or is kept on purpose";
 
-/// The action a decision on a late payment writes: [`LATE_KEPT`], and the `note` after `"; "` when there is one.
+/// The text a decision on a late payment writes: [`LATE_KEPT`], and the `note` after `"; "` when there is one.
 #[must_use]
 pub fn keep_action(note: Option<&str>) -> String {
     match note.map(str::trim).filter(|n| !n.is_empty()) {
@@ -106,20 +97,48 @@ pub fn keep_action(note: Option<&str>) -> String {
     }
 }
 
-/// The statement that records the operator's decision on the late payment `id` ([`LATE_KEPT`], then the
-/// `note` when there is one): only an event that is still late and unanswered takes it, and only of a kind
-/// the operator may keep ([`Late::KEEPABLE`]: a second payment's word is read as data by the books, so the
-/// statement leaves it as it is, X-DELTA-NODE8-1) - the guard is in the statement, so a decision made
-/// meanwhile, a refund-answered event, a second payment or an event that is no late payment changes nothing
-/// (its rows-changed count is 0). The late words are bound, not spliced.
+/// Whether `reason` (the `reason` of a late payment's event) records the operator's decision on it
+/// ([`keep_stmt`] writes it there for a second payment): it starts with [`LATE_KEPT`]. The SQL twin is the
+/// decided test of `waiting_sql`, which the watcher's count and the decision share.
+#[must_use]
+pub fn kept_in(reason: Option<&str>) -> bool {
+    reason.is_some_and(|r| r.starts_with(LATE_KEPT))
+}
+
+/// The statement that records the operator's decision on the late payment `id` ([`keep_action`]: [`LATE_KEPT`],
+/// then the `note` when there is one): only an event that still WAITS takes it - one the watcher's page counts
+/// (`waiting_sql`: late, nobody decided on it, and no refund booked after it covers its money). The decision of a
+/// payment of a closed checkout or of a month of an ended plan is its `action`; the decision of a SECOND payment is
+/// its `reason`, and its word stays: the books read it as data (what the checkout was paid for, which payments are
+/// booked as second), so a decision written over it made the refund of the extra payment reverse the checkout the
+/// payer paid once (X-DELTA-NODE8-1) and left a second payment whose refund failed with no decision that closes its
+/// page (X-DELTA-NODE9-2). The guards are in the statement, so a decision made meanwhile, a refund-answered event
+/// (a decision on it would move that refund onto another payment and close the page over one nobody decided on,
+/// X-DELTA-NODE9-1) or an event that is no late payment changes nothing (its rows-changed count is 0). The words are
+/// bound, not spliced: `?1` the decision, `?2` the event, `?3` the word the books read (the second payment's), `?4`..`?7`
+/// the page's reading (the three late words and the decision's mark).
 #[must_use]
 pub fn keep_stmt(id: i64, note: Option<&str>) -> Stmt {
-    let action = keep_action(note);
-    let [first, second] = Late::KEEPABLE;
+    let mut a = args![keep_action(note), id, Late::SecondPayment.as_str()];
+    a.extend(late_args());
     Stmt::new(
-        "update payment_events set action = ?1 where id = ?2 and kind = 'paid' and action in (?3, ?4)",
-        args![action, id, first.as_str(), second.as_str()],
+        format!(
+            "update payment_events set \
+               action = case when action = ?3 then action else ?1 end, \
+               reason = case when action = ?3 then ?1 else reason end \
+             where id = ?2 and id in (select p.id from payment_events p where {})",
+            waiting_sql("p", 4)
+        ),
+        a,
     )
+}
+
+/// What a statement that reads late payments binds as the four parameters `waiting_sql` names: the three late words,
+/// in [`Late::ALL`]'s order, and the mark of a decision ([`LATE_KEPT`]).
+fn late_args() -> Vec<crate::hrana::Value> {
+    let mut a: Vec<crate::hrana::Value> = Late::ALL.iter().map(|l| l.as_str().into()).collect();
+    a.push(LATE_KEPT.into());
+    a
 }
 
 /// SQL, `r` an alias of `payment_events`: the reversal `r` has a correction - a `paid` event of its
@@ -164,27 +183,59 @@ pub fn standing_sql(r: &str) -> String {
 /// when `n` is 0.
 #[must_use]
 pub fn unhandled_late_stmt() -> Stmt {
-    let late = "p.action in (?1, ?2, ?3)";
-    let first_late = "f.action in (?1, ?2, ?3)";
-    let up_to = "l.action in (?1, ?2, ?3)";
     let sql = format!(
-        "select count(*) as n, min(p.at) as oldest_at, max(p.id) as newest from payment_events p \
-         where p.kind = 'paid' and {late} \
-         and (select coalesce(sum(r.amount_cents), 0) from payment_events r \
-              where r.checkout_id = p.checkout_id and {standing} \
-              and r.id > (select min(f.id) from payment_events f \
-                          where f.checkout_id = p.checkout_id and f.kind = 'paid' and {first_late})) \
-             < (select sum(l.amount_cents) from payment_events l \
-                where l.checkout_id = p.checkout_id and l.kind = 'paid' and {up_to} and l.id <= p.id)",
-        standing = standing_sql("r"),
+        "select count(*) as n, min(p.at) as oldest_at, max(p.id) as newest from payment_events p where {}",
+        waiting_sql("p", 1)
     );
+    Stmt::new(sql, late_args())
+}
+
+/// The ids of the late payments of checkout `checkout` that still wait (`?1`; `?2`..`?5` the page's reading), in the
+/// order they were booked: the page's own reading (`waiting_sql`) of one checkout. `azctl payments keep` says by it
+/// which payment is the one to decide on when the one it was asked for is answered already, and `payments show` offers
+/// the decision only for one of them (X-DELTA-NODE9-1).
+#[must_use]
+pub fn waiting_late_stmt(checkout: &str) -> Stmt {
+    let mut a = args![checkout];
+    a.extend(late_args());
     Stmt::new(
-        sql,
-        args![
-            Late::Payment.as_str(),
-            Late::Period.as_str(),
-            Late::SecondPayment.as_str()
-        ],
+        format!(
+            "select p.id as id from payment_events p where p.checkout_id = ?1 and {} order by p.id",
+            waiting_sql("p", 2)
+        ),
+        a,
+    )
+}
+
+/// SQL, `p` an alias of `payment_events`: `p` is a late payment that still WAITS - the one reading the watcher's
+/// `late-payment` count ([`unhandled_late_stmt`]) and `azctl payments keep` ([`keep_stmt`]) share, so the page and the
+/// decision can never disagree on which payment is open (X-DELTA-NODE9-1). The parameters are `?first`, `?first+1`
+/// and `?first+2`, the three late words in [`Late::ALL`]'s order, and `?first+3`, the mark of a decision
+/// ([`late_args`]); none is spliced. A late event is a `paid` event with one of the words that nobody decided on
+/// (its `reason` does not start with the mark: a second payment's decision, [`kept_in`]; the decision on the other
+/// kinds replaced the word). It waits while the reversals that stand booked AFTER the checkout's first late event
+/// do not reach the late money booked up to it; a decided event is in none of the three sets.
+fn waiting_sql(p: &str, first: usize) -> String {
+    let words = format!("?{first}, ?{}, ?{}", first + 1, first + 2);
+    let mark = format!("?{}", first + 3);
+    let late = |a: &str| {
+        format!(
+            "{a}.kind = 'paid' and {a}.action in ({words}) \
+             and coalesce(substr({a}.reason, 1, length({mark})), '') != {mark}"
+        )
+    };
+    format!(
+        "{late_p} \
+         and (select coalesce(sum(r.amount_cents), 0) from payment_events r \
+              where r.checkout_id = {p}.checkout_id and {standing} \
+              and r.id > (select min(f.id) from payment_events f \
+                          where f.checkout_id = {p}.checkout_id and {late_f})) \
+             < (select sum(l.amount_cents) from payment_events l \
+                where l.checkout_id = {p}.checkout_id and {late_l} and l.id <= {p}.id)",
+        late_p = late(p),
+        late_f = late("f"),
+        late_l = late("l"),
+        standing = standing_sql("r"),
     )
 }
 

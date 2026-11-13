@@ -4852,14 +4852,15 @@ fn x_delta_money_apps_6_refunding_the_second_payment_leaves_the_checkout_approve
     assert_eq!(status_of(&db).as_deref(), Some("reversed"));
 }
 
-/// X-DELTA-NODE8-1, through the real webhook: a second payment cannot be kept. `payments keep` wrote its decision over
-/// the late word of a second payment, and that word is data the books read: `base_sql` (what the checkout was paid for:
-/// the sale and the second payments) and `second_payment` (which payments are booked as second). After a keep the
-/// provider's refund of the extra payment reversed the whole checkout, and a delayed event of the sale payment booked
-/// the sale as a second payment. The statement now leaves a second payment alone; the refund of it leaves the checkout
-/// approved and the sale payment's late event books nothing.
+/// X-DELTA-NODE8-1, through the real webhook: a decision on a second payment never writes over its word. `payments keep`
+/// wrote its decision over the late word of a second payment, and that word is data the books read: `base_sql` (what the
+/// checkout was paid for: the sale and the second payments) and `second_payment` (which payments are booked as second).
+/// After a keep the provider's refund of the extra payment reversed the whole checkout, and a delayed event of the sale
+/// payment booked the sale as a second payment. Since X-DELTA-NODE9-2 a second payment CAN be kept - the decision is written
+/// beside its word, in `reason` - and the word stays: the refund of it leaves the checkout approved and the sale payment's
+/// late event books nothing.
 #[test]
-fn x_delta_node8_1_a_second_payment_cannot_be_kept_so_its_refund_leaves_the_sale_and_the_sale_payment_books_nothing(
+fn x_delta_node8_1_a_decision_on_a_second_payment_leaves_its_word_so_its_refund_leaves_the_sale_and_the_sale_payment_books_nothing(
 ) {
     let (svc, db, _) = paid_once("succeeded");
     intent_paid(&svc, "evt_pi_2", "pi_2", T0);
@@ -4880,12 +4881,11 @@ fn x_delta_node8_1_a_second_payment_cannot_be_kept_so_its_refund_leaves_the_sale
         ],
         "the second payment is booked for the refund"
     );
-    // the operator tries to keep it: the statement changes no row and the word stays
-    let kept = azlin_proto::payment_events::keep_stmt(second_id, Some("served by hand"));
+    // the operator decides on it: one row changes, the decision is written beside the word, and the word stays
     assert_eq!(
-        ready(svc.db.execute(&kept.sql, kept.args)).expect("the statement runs"),
-        0,
-        "a second payment takes no decision"
+        keep_rows(&svc, second_id, Some("served by hand")),
+        1,
+        "a second payment takes the decision"
     );
     assert_eq!(
         paid_rows(&db)[1].1.as_deref(),
@@ -7944,4 +7944,185 @@ fn x_delta_node6_9_two_late_payments_on_two_days_are_told_with_their_count_a_dec
     assert_eq!(r.status, 200, "{}", body_of(&r));
     let done = watcher_run(&svc, T0 + 86_400 + 900);
     assert_eq!(done.resolved, vec!["late-payment".to_string()], "{done:?}");
+}
+
+/// How many rows `keep_stmt` changes for event `id` run as `azctl payments keep` runs it.
+fn keep_rows(svc: &Service<crate::sqlite_db::Sqlite>, id: i64, note: Option<&str>) -> u64 {
+    let kept = azlin_proto::payment_events::keep_stmt(id, note);
+    ready(svc.db.execute(&kept.sql, kept.args)).expect("the decision runs")
+}
+
+/// The ids of the `paid` events of `ck_routes` booked as late money of `kind`, oldest first.
+fn late_ids_of(svc: &Service<crate::sqlite_db::Sqlite>, kind: Late) -> Vec<i64> {
+    ready(svc.db.query(
+        "select id from payment_events where checkout_id = 'ck_routes' and kind = 'paid' and action = ? order by id",
+        azlin_proto::args![kind.as_str()],
+    ))
+    .expect("the late events read")
+    .iter()
+    .map(|r| r.i64("id"))
+    .collect()
+}
+
+/// What the watcher's `late-payment` count says: how many late payments still wait.
+fn late_waiting(svc: &Service<crate::sqlite_db::Sqlite>) -> i64 {
+    let stmt = azlin_proto::payment_events::unhandled_late_stmt();
+    ready(svc.db.query(&stmt.sql, stmt.args))
+        .expect("the count reads")
+        .first()
+        .map(|r| r.i64("n"))
+        .expect("a count answers a row")
+}
+
+/// The ids `waiting_late_stmt` says wait on `ck_routes`, which `azctl payments keep` names.
+fn late_waiting_ids(svc: &Service<crate::sqlite_db::Sqlite>) -> Vec<i64> {
+    let stmt = azlin_proto::payment_events::waiting_late_stmt("ck_routes");
+    ready(svc.db.query(&stmt.sql, stmt.args))
+        .expect("the list reads")
+        .iter()
+        .map(|r| r.i64("id"))
+        .collect()
+}
+
+/// X-DELTA-NODE9-1, through the real webhook and the real count: `keep` said a refund-answered late payment "changes
+/// nothing" and had no such guard. Two late months of a reversed plan are booked and the operator refunds ONE payment's
+/// worth at the provider: it answers the FIRST month (a refund answers one payment's worth, in the order the payments
+/// were booked) and the page counts the second. Keeping the refunded first month was accepted - and with it gone from
+/// the late events the same refund, booked after the second month, covered the second month: the page closed over a
+/// month that was neither refunded nor kept. The statement takes only a payment the page counts now: the answered month
+/// changes 0 rows and the page still counts the second, `waiting_late_stmt` names it, and keeping IT closes the page. On
+/// the old code the first assertion after the refund fails: the statement changed one row and the page counted 0.
+#[test]
+fn x_delta_node9_1_keeping_a_refunded_late_month_changes_nothing_and_the_page_stays_for_the_month_that_waits(
+) {
+    let (svc, db) = sqlite_server();
+    plan_with_stopped_mandate(&db, "reversed");
+    for (event, id, at) in [("evt_a", "in_1", T0), ("evt_b", "in_2", T0 + 60)] {
+        let mut month = invoice();
+        month["id"] = json!(id);
+        let r = ready(svc.handle(stripe_event(event, "invoice.paid", month), at));
+        assert_eq!(r.status, 200, "{event}: {}", body_of(&r));
+    }
+    let ids = late_ids_of(&svc, Late::Period);
+    assert_eq!(ids.len(), 2, "two months booked as late money: {ids:?}");
+    assert_eq!(late_waiting(&svc), 2, "setup: both wait");
+    // the operator refunds one month at the provider: it answers the first
+    let r = ready(svc.handle(
+        stripe_event("evt_r1", "refund.created", refund_of("re_m1", 599)),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(late_waiting(&svc), 1, "one refund answers one month");
+    assert_eq!(late_waiting_ids(&svc), vec![ids[1]], "the second waits");
+    // keeping the refunded month changes nothing, and the page still counts the month that waits
+    assert_eq!(
+        keep_rows(&svc, ids[0], Some("served by hand")),
+        0,
+        "a month a refund answers takes no decision"
+    );
+    assert_eq!(late_waiting(&svc), 1, "the page still counts the second");
+    assert_eq!(late_waiting_ids(&svc), vec![ids[1]]);
+    let open = watcher_run(&svc, T0 + 300);
+    assert_eq!(opened(&open), vec!["late-payment".to_string()]);
+    // keeping the month that waits closes it
+    assert_eq!(keep_rows(&svc, ids[1], Some("served by hand")), 1);
+    assert_eq!(late_waiting(&svc), 0);
+    assert!(late_waiting_ids(&svc).is_empty());
+    let done = watcher_run(&svc, T0 + 900);
+    assert_eq!(done.resolved, vec!["late-payment".to_string()], "{done:?}");
+}
+
+/// X-DELTA-NODE9-2, through the real webhook and the real watcher: a second payment whose refund FAILS at the provider
+/// had no decision that closes its page (`keep` refused a second payment since X-DELTA-NODE8-1, `alerts resolve` refuses
+/// a known class, `--retry` is for the day of the ask). The refund of the extra payment is booked and the page resolves;
+/// the refund fails (`refund.updated`, `failed`): its correction is booked, the refund no longer stands and the page opens
+/// again; the operator pays the customer by hand and keeps the payment - one row changes, the decision is in its `reason`,
+/// its word stays (the books read it) and the page resolves. A refund the operator asks later still leaves the sale: the
+/// checkout was paid twice and the word says so. On the old code the keep changes 0 rows: the first assertion after the
+/// failed refund's page fails.
+#[test]
+fn x_delta_node9_2_a_second_payment_whose_refund_failed_is_kept_beside_its_word_and_a_later_refund_leaves_the_sale(
+) {
+    let (svc, db, _) = paid_once("succeeded");
+    intent_paid(&svc, "evt_pi_2", "pi_2", T0);
+    let second_id = late_ids_of(&svc, Late::SecondPayment)
+        .first()
+        .copied()
+        .expect("the second payment is booked");
+    let open = watcher_run(&svc, T0 + 300);
+    assert_eq!(opened(&open), vec!["late-payment".to_string()]);
+    // the operator refunds it; the provider's refund is booked: the page resolves
+    let refund = refund_of_payment("re_2", "pi_2");
+    let r = ready(svc.handle(
+        stripe_event("evt_re_2", "refund.created", refund.clone()),
+        T0 + 60,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(late_waiting(&svc), 0, "the refund answers the payment");
+    assert_eq!(
+        watcher_run(&svc, T0 + 400).resolved,
+        vec!["late-payment".to_string()]
+    );
+    // the refund fails at the provider: its correction is booked and the payment waits again
+    let mut failed = refund;
+    failed["status"] = json!("failed");
+    let r = ready(svc.handle(
+        stripe_event("evt_re_2_failed", "refund.updated", failed),
+        T0 + 120,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(late_waiting(&svc), 1, "the refund did not stand");
+    assert_eq!(
+        opened(&watcher_run(&svc, T0 + 500)),
+        vec!["late-payment".to_string()]
+    );
+    // the operator paid the customer by hand: the decision is taken, beside the word
+    assert_eq!(
+        keep_rows(&svc, second_id, Some("paid back by bank transfer")),
+        1,
+        "a second payment whose refund failed takes the decision"
+    );
+    assert_eq!(
+        paid_rows(&db)[1].1.as_deref(),
+        Some(crate::payments::LATE_SECOND_PAYMENT),
+        "its word stays: the books read it"
+    );
+    let reason = db.column(&format!(
+        "select reason from payment_events where id = {second_id}"
+    ));
+    assert!(
+        azlin_proto::payment_events::kept_in(reason[0].as_deref()),
+        "the decision is in its reason: {reason:?}"
+    );
+    assert_eq!(late_waiting(&svc), 0);
+    assert_eq!(
+        watcher_run(&svc, T0 + 600).resolved,
+        vec!["late-payment".to_string()]
+    );
+    // a refund the operator asks later still leaves the sale: the word the books read is untouched
+    let r = ready(svc.handle(
+        stripe_event(
+            "evt_re_2b",
+            "refund.created",
+            refund_of_payment("re_2b", "pi_2"),
+        ),
+        T0 + 180,
+    ));
+    assert_eq!(r.status, 200, "{}", body_of(&r));
+    assert_eq!(refund_rows(&db), 2, "both refunds are on record");
+    assert_eq!(
+        status_of(&db).as_deref(),
+        Some("approved"),
+        "5999 of the 11998 paid stands refunded: the sale stands"
+    );
+    assert_eq!(
+        late_waiting(&svc),
+        0,
+        "a decided payment is not counted again"
+    );
+    assert_eq!(
+        keep_rows(&svc, second_id, None),
+        0,
+        "the decision is taken once"
+    );
 }

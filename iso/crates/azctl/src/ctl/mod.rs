@@ -1826,7 +1826,8 @@ pub enum PaymentsCmd {
         dry_run: bool,
     },
     /// Record that a late payment was served by hand, or is kept on purpose: it no longer counts for the
-    /// `late-payment` page, which resolves once none is left. No refund is asked.
+    /// `late-payment` page, which resolves once none is left. No refund is asked. Only a payment that still
+    /// waits takes it: one a refund booked after it answers is refused, and the refusal names the one that waits.
     Keep {
         /// The late `paid` event (`payments list --kind paid`).
         id: i64,

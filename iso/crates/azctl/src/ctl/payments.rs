@@ -6,7 +6,7 @@
 use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, Row, Stmt};
 use azlin_proto::outcome::{Outcome, Undoable};
-use azlin_proto::payment_events::Late;
+use azlin_proto::payment_events::{kept_in, Late};
 use azlin_tax::money::{totals, Money};
 use azlin_token::payments::{
     answered_sql, restore_approval, restore_ref, stopping_sql, Approval, Restored, ACCEPTED,
@@ -182,9 +182,9 @@ pub fn actions_for(event: &EventRow, mandate: Option<&MandateRow>) -> Vec<String
     if reversal && mandate.is_some_and(|m| !m.stopped) {
         out.push("stop-mandate".to_string());
     }
-    // a late payment that nothing answered: the customer served by hand, or the money kept on purpose
-    // (X-DELTA-NODE6-9) - not a second payment of a paid checkout, whose remedy is the refund (X-DELTA-NODE8-1)
-    if is_keepable(event) {
+    // a late payment nobody decided on: the customer served by hand, or the money kept on purpose (X-DELTA-NODE6-9);
+    // `show_doc` takes the offer back from one a refund booked after it already answers (X-DELTA-NODE9-1)
+    if is_late(event) {
         out.push("keep".to_string());
     }
     out
@@ -199,16 +199,10 @@ fn late_of(event: &EventRow) -> Option<Late> {
     event.action.as_deref().and_then(Late::parse)
 }
 
-/// Whether `event` is a late payment nobody decided on.
+/// Whether `event` is a late payment nobody decided on. A decision is in the word's place on [`EventRow::action`]
+/// ([`action_shown`]), so an event decided - by its action or, for a second payment, by its reason - is none.
 pub fn is_late(event: &EventRow) -> bool {
     late_of(event).is_some()
-}
-
-/// Whether the operator may decide on `event` by hand: a late payment of a kind [`Late::keepable`]. A second payment
-/// of a checkout that was paid already is not: its word is what the books read it by, and the refund is its remedy
-/// (X-DELTA-NODE8-1).
-pub fn is_keepable(event: &EventRow) -> bool {
-    late_of(event).is_some_and(Late::keepable)
 }
 
 /// The plan's rules for the operator, as sentences.
@@ -233,9 +227,25 @@ pub fn money(minor: i64, currency: &str) -> String {
     Money::new(minor, currency).text()
 }
 
+/// The action of an event as the operator reads it. The decision on a SECOND payment is written in its `reason` and its
+/// word, which the books read, stays in the `action` column (`azlin_proto::payment_events::keep_stmt`,
+/// X-DELTA-NODE9-2): the decision is said in the word's place, so a payment kept is no longer "refund it" to the list,
+/// to `show`, to `keep` itself and to AzCtl.
+fn action_shown(action: Option<String>, reason: Option<&str>) -> Option<String> {
+    if kept_in(reason) {
+        reason.map(String::from)
+    } else {
+        action
+    }
+}
+
 fn event_of(r: Row<'_>) -> EventRow {
     let kind = r.str("kind");
-    let action = r.opt_str("action").filter(|a| !a.is_empty());
+    let reason = r.opt_str("reason");
+    let action = action_shown(
+        r.opt_str("action").filter(|a| !a.is_empty()),
+        reason.as_deref(),
+    );
     EventRow {
         id: r.i64("id"),
         at: r.i64("at"),
@@ -246,7 +256,7 @@ fn event_of(r: Row<'_>) -> EventRow {
         currency: currency_of(&r),
         vat_country: r.opt_str("vat_country"),
         provider_ref: r.opt_str("provider_ref"),
-        reason: r.opt_str("reason"),
+        reason,
         action,
         tier: r.opt_str("tier"),
         method: r.opt_str("method"),
@@ -341,7 +351,7 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
     let others = ctl
         .client
         .query(
-            "select id, at, kind, amount_cents, action from payment_events where checkout_id = ? order by at, id",
+            "select id, at, kind, amount_cents, action, reason from payment_events where checkout_id = ? order by at, id",
             args![event.checkout_id.clone()],
         )
         .await?;
@@ -352,7 +362,10 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
             at: r.i64("at"),
             kind: r.str("kind"),
             amount_cents: r.i64("amount_cents"),
-            action: r.opt_str("action").filter(|a| !a.is_empty()),
+            action: action_shown(
+                r.opt_str("action").filter(|a| !a.is_empty()),
+                r.opt_str("reason").as_deref(),
+            ),
         })
         .collect();
     let mandate_ref = checkout.as_ref().and_then(|c| c.mandate_ref.clone());
@@ -361,6 +374,16 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
         None => None,
     };
     let mut actions = actions_for(&event, mandate.as_ref());
+    let mut lines = notes();
+    // a late payment a refund booked after it answers is no decision to take: the page counts the ones that still wait
+    // (X-DELTA-NODE9-1)
+    if is_late(&event) {
+        let waiting = waiting_late(ctl, &event.checkout_id).await?;
+        if !waiting.contains(&event.id) {
+            actions.retain(|a| a != "keep");
+            lines.push(answered_why(event.id, &event.checkout_id, &waiting));
+        }
+    }
     let provider = c.first().and_then(|r| r.opt_str("provider"));
     let objects: Vec<String> = match &provider {
         Some(p) => ctl
@@ -392,7 +415,7 @@ pub async fn show_doc(ctl: &Ctl, id: i64) -> anyhow::Result<ShowDoc> {
         checkout_events,
         mandate,
         actions,
-        notes: notes(),
+        notes: lines,
     })
 }
 
@@ -541,10 +564,38 @@ pub async fn accept(
     Ok(a)
 }
 
+/// The late payments of `checkout` that still wait, by id, oldest first: the watcher's own reading of them
+/// (`azlin_proto::payment_events::waiting_late_stmt`, X-DELTA-NODE9-1).
+async fn waiting_late(ctl: &Ctl, checkout: &str) -> anyhow::Result<Vec<i64>> {
+    let stmt = azlin_proto::payment_events::waiting_late_stmt(checkout);
+    let rows = ctl.client.query(&stmt.sql, stmt.args).await?;
+    Ok(rows.iter().map(|r| r.i64("id")).collect())
+}
+
+/// Why a late payment that no longer waits takes no decision, and which one does: a refund booked after it covers its
+/// money (one refund answers one payment's worth, in the order the payments were booked), so a decision on it would
+/// only move that refund onto another payment and close the page over one nobody decided on (X-DELTA-NODE9-1).
+fn answered_why(id: i64, checkout: &str, waiting: &[i64]) -> String {
+    let still = match waiting {
+        [] => format!("no late payment of checkout {checkout} waits"),
+        [one] => format!("#{one} is the one that still waits"),
+        many => {
+            let list: Vec<String> = many.iter().map(|n| format!("#{n}")).collect();
+            format!("{} are the ones that still wait", list.join(", "))
+        }
+    };
+    format!(
+        "payment event {id} is answered already: a refund booked after it covers its money (one refund answers one payment's worth, in the order the payments were booked), so a decision on it would only move that refund onto another payment and close the page over one nobody decided on; {still}"
+    )
+}
+
 /// `payments keep <id> [--note ..]`: a late payment the operator served by hand, or keeps on purpose, is decided: its
 /// event no longer counts for the `late-payment` page, which resolves once none is left (X-DELTA-NODE6-9). No refund is
-/// asked (that is the provider's). Only a late `paid` event nobody decided on takes it, and the statement says so
-/// again when it runs: a decision made meanwhile is a refusal, never an overwrite.
+/// asked (that is the provider's). Only a late `paid` event that still WAITS takes it - the page's own reading
+/// (`azlin_proto::payment_events::waiting_late_stmt`): one nobody decided on and no refund booked after it answers
+/// (X-DELTA-NODE9-1) - and the statement says so again when it runs: a decision made meanwhile is a refusal, never an
+/// overwrite. A second payment is decided too: its decision is written in its `reason`, beside the word the books read
+/// (X-DELTA-NODE9-2).
 pub async fn keep(
     ctl: &Ctl,
     id: i64,
@@ -566,12 +617,12 @@ pub async fn keep(
         };
         return Err(out::err(out::REFUSED, why));
     }
-    if !is_keepable(e) {
+    // only a payment the page counts takes a decision: one a refund booked after it answers does not (X-DELTA-NODE9-1)
+    let waiting = waiting_late(ctl, &e.checkout_id).await?;
+    if !waiting.contains(&id) {
         return Err(out::err(
             out::REFUSED,
-            format!(
-                "payment event {id} is a second payment of a checkout that was paid already: it is refunded (`azctl payments refund {id}`), never kept - its word is what the books read the checkout's paid money by, and a refund of the extra payment must leave the sale"
-            ),
+            answered_why(id, &e.checkout_id, &waiting),
         ));
     }
     let action = azlin_proto::payment_events::keep_action(note);
@@ -581,8 +632,15 @@ pub async fn keep(
         e.checkout_id
     );
     let mut a = Action::new("payments keep", dry_run, summary);
-    a.steps
-        .push(format!("record on payment event #{id}: \"{action}\""));
+    // a second payment's decision is written beside its word (the books read the word), the others' in its place
+    let place = if late_of(e) == Some(Late::SecondPayment) {
+        " in its reason, beside its word: the books read the word, so the refund of the extra payment still leaves the sale"
+    } else {
+        ""
+    };
+    a.steps.push(format!(
+        "record on payment event #{id}: \"{action}\"{place}"
+    ));
     a.steps.push(
         "no refund is asked (that is the provider's); the `late-payment` page stops counting this payment and resolves once none is left".into(),
     );
