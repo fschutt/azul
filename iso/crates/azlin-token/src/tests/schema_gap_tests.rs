@@ -170,6 +170,11 @@ fn x_ar3_n6_a_checkout_on_a_database_without_the_tax_tables_is_unavailable_and_m
     assert_eq!(db.count("from checkouts"), 1);
     for table in ["tax_settings", "tax_journal"] {
         let (svc, db) = crate::sqlite_db::priced_sqlite(&[(decided(1, 0), true)]);
+        // a first checkout makes the price view, which reads tax_settings too and is kept for minutes: the
+        // tables the checkout's own tax queries read are then the ones that fail (without it the view
+        // fails first and answers 503 whatever tax.rs does)
+        let warm = ask(&svc, keyed(post("/v1/checkout", &order()), OTHER), T0);
+        assert_eq!(warm.status, 201, "{table}: setup: {}", body_of(&warm));
         db.exec(&format!("drop table {table}"));
         let body = order();
         let r = ask(&svc, keyed(post("/v1/checkout", &body), KEY), T0);
@@ -178,13 +183,17 @@ fn x_ar3_n6_a_checkout_on_a_database_without_the_tax_tables_is_unavailable_and_m
             db.try_exec(&format!("select 1 from {table}")).is_err(),
             "{table}: the request made no table in its way"
         );
-        assert_eq!(db.count("from checkouts"), 0, "{table}: no checkout stored");
+        assert_eq!(
+            db.count("from checkouts"),
+            1,
+            "{table}: only the first checkout is stored"
+        );
         // the schema is applied between two reads: the same order under the same key goes through, so
         // the failed attempt left no answer behind
         ready(crate::tax::ensure_tables(&svc.db)).expect("the tax tables are made");
         let again = ask(&svc, keyed(post("/v1/checkout", &body), KEY), T0);
         assert_eq!(again.status, 201, "{table}: {}", body_of(&again));
-        assert_eq!(db.count("from checkouts"), 1, "{table}: stored once");
+        assert_eq!(db.count("from checkouts"), 2, "{table}: stored once");
     }
 }
 
