@@ -1312,6 +1312,56 @@ async fn x_delta_node5_3_a_needle_that_reads_wrong_again_at_the_one_more_look_is
     every_live_shard_reads(&s, &live, disk, "after the window").await;
 }
 
+/// X-DELTA-NODE8-2: the second round's error-then-wrong. A shard that failed both reads of the first round, read WHOLE at
+/// the policy's look and in the second round fails its first read and reads wrong from the device is a flaky disk, not
+/// two wrong reads: ONE wrong read decides nothing (round one keeps it as a doubt, X-DELTA-NODE6-3), so the window is
+/// given up with every old volume as it was - no shard is taken out, no old file is deleted - and the schedule asks
+/// again. RED by the old arm (taken out on that one wrong read): `bad` is 1 and the shard is gone with the old volume.
+#[tokio::test]
+async fn x_delta_node8_2_an_error_then_one_wrong_read_in_the_second_round_keeps_the_shard_and_gives_the_window_up(
+) {
+    let s = Stage0::with_volume(64 * 1024);
+    let live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let (i, pos, path, offset, len) = a_live_shard_in_a_sealed_volume(&s, &live, disk).await;
+    let size = usize::try_from(shard_needle_size(len)).unwrap();
+    // round one: the walk's header read of the needle passes and both of the window's reads fail; the policy's look reads
+    // the payload whole
+    let first_round = flaky::plant_after(&path, offset, offset + 1, flaky::Hit::Eio, 1, Some(2));
+    // round two: the first read fails, the read from the device comes back wrong
+    let error = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Eio, Some(1));
+    let wrong = flaky::plant_sized(&path, offset, offset + 1, size, flaky::Hit::Flip, Some(1));
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    let end = wait_end(&s, disk).await;
+    assert!(
+        end.status.starts_with("failed") && end.status.contains("was read at a later look"),
+        "{end:?}"
+    );
+    assert_eq!(
+        (first_round.fired(), error.fired(), wrong.fired()),
+        (2, 1, 1),
+        "the plants fired where they were meant to"
+    );
+    drop((first_round, error, wrong));
+    let (dir, _) = s.store.paths(disk).unwrap();
+    assert_eq!(
+        load(&dir).unwrap().unwrap().bad,
+        0,
+        "one wrong read after an error took the shard out"
+    );
+    let held = s.store.peek(disk, vec![skey(&live[i], pos)]).await.unwrap();
+    assert!(
+        !matches!(held[0], Held::Absent),
+        "its row went with the old volume's: {:?}",
+        held[0]
+    );
+    every_live_shard_reads(&s, &live, disk, "after the window").await;
+}
+
 /// X-DELTA-NODE5-3 (b), the one more look does not read at all: wrong bytes at the policy's look and then
 /// an I/O error at both reads of the second round decide nothing - the window stops, naming the file, every
 /// old volume is on the disk as it was (its half-written new ones are gone), no shard is taken out and every

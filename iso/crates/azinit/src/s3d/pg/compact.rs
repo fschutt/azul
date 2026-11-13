@@ -752,6 +752,20 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
                             });
                             continue;
                         }
+                        // the second round, an error then ONE wrong read: the shard read whole at the policy's look a moment
+                        // ago, so this is a flaky disk and not the second wrong read that takes a shard out (the wrong-wrong
+                        // pair below is the take-out): nothing is decided, the window is given up with every old volume as
+                        // it was, and the schedule asks again - as round one keeps it as a doubt (X-DELTA-NODE8-2)
+                        Err(Flaw::Bytes(why)) if again && matches!(first, Flaw::Io(_)) => {
+                            let why = format!(
+                                "{}: the shard of group {} at offset {} was read at a later look (whole) and now fails its first read ({first:?}) and reads wrong from the device ({why}): a flaky disk, and nothing is decided on it: the window of volumes {lo}..={hi} is left as it was and no old volume is deleted",
+                                volume_path(&w.shard_dir, it.volume).display(),
+                                it.key.pg,
+                                it.offset
+                            );
+                            abandon_window(w, f, cur.take())?;
+                            return Err(why);
+                        }
                         Err(Flaw::Bytes(why)) => {
                             crate::event!(
                                 log::Level::Warn,
