@@ -100,6 +100,9 @@ pub fn boot_dirs(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| order_of(p).is_some())
+        // X-ARCH30-3A-17 (B, no lint names `is_ok_and`): a boot folder whose lstat fails is left out of this round's list.
+        // The list is only read (logship ships what it names); nothing is deleted, moved or marked shipped for a folder
+        // that was not listed, and the next round looks again
         .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
         .collect();
     dirs.sort();

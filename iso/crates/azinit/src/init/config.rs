@@ -148,6 +148,8 @@ fn pick_booted(b: &BootedPartition, geometries: &[Option<Geometry>]) -> Booted {
     }
 }
 
+/// The folder the kernel makes when the firmware booted this node through UEFI.
+const EFI_DIR: &str = "/sys/firmware/efi";
 /// efivarfs's mount point.
 const EFIVARS: &str = "/sys/firmware/efi/efivars";
 /// How long the read of the firmware's boot entry may take; a firmware service that hangs costs
@@ -254,14 +256,20 @@ fn read_boot_entry() -> Result<Entry, String> {
     Ok(super::parse::efi_boot_partition(&entry).map_or(Entry::Nothing, Entry::Partition))
 }
 
+/// Whether the firmware booted through UEFI: `dir` (`/sys/firmware/efi`) is there. `Err` when it cannot be looked at.
+fn efi_booted(dir: &std::path::Path) -> Result<bool, String> {
+    crate::util::present::dir(dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
 /// The partition the firmware booted from: `Ok(None)` when there is none to name, `Err` when the
 /// entry could not be read (said by the caller).
 fn booted_partition() -> Result<Option<BootedPartition>, String> {
     if let Some(b) = BOOTED.get() {
         return Ok(Some(*b));
     }
-    // a BIOS boot or a direct kernel boot has no variables
-    if !std::path::Path::new("/sys/firmware/efi").is_dir() {
+    // a BIOS boot or a direct kernel boot has no variables; a stat that FAILS is no such answer (X-ARCH30-3A-17: it was read
+    // as one, "the volume that booted is not known", and the first volume became the main one): `booted_among` looks again
+    if !efi_booted(std::path::Path::new(EFI_DIR))? {
         return Ok(None);
     }
     match super::sys::run_bounded("efivars", "efivars", EFIVARS_LIMIT, read_boot_entry) {
@@ -1986,5 +1994,46 @@ admin = 9100
     /// A minimal node.toml of node 7.
     fn node_toml_for_answer() -> String {
         toml_of(7, 1, "t")
+    }
+
+    /// X-ARCH30-3A-17 (config.rs `booted_partition`; Linux-only like `init/`): `/sys/firmware/efi` was looked at with
+    /// `Path::is_dir`, which reads a stat that FAILS as "no UEFI boot". The firmware's boot entry was then not asked,
+    /// "the volume that booted is not known" was the answer, and with it every volume's node.toml was tried: with the
+    /// booted volume known only it is read, because a node.toml of another disk (an old boot disk moved with
+    /// `node move --keep-data`) is another node's identity (`node_toml_from`). Now the look is three-way: the folder is
+    /// there (UEFI), not there (a BIOS or direct kernel boot: no variables, as before), or cannot be looked at - the
+    /// entry's own failure, which `booted_among` answers with "looked at again before a volume is chosen". RED by
+    /// reasoning: the old look was `Path::is_dir`, which a planted EIO never reaches (`booted_among` answered
+    /// `Ok(Booted::Unknown)`).
+    #[test]
+    fn x_arch30_3a_17_a_failed_look_at_the_efi_folder_is_no_bios_boot_and_the_look_is_made_again() {
+        let d = tempfile::tempdir().unwrap();
+        let efi = d.path().join("efi");
+        assert_eq!(efi_booted(&efi), Ok(false), "no folder: no UEFI boot");
+        std::fs::create_dir(&efi).unwrap();
+        assert_eq!(efi_booted(&efi), Ok(true));
+        let file = d.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(efi_booted(&file), Ok(false), "a file is no efi folder");
+        // below a regular file the stat fails (ENOTDIR, as root too): an error that names the path, no "not UEFI"
+        let below = file.join("efi");
+        let e = efi_booted(&below).expect_err("a stat that fails was read as 'no UEFI boot'");
+        assert!(e.contains(&below.display().to_string()), "{e}");
+        // through the function the config reconciler calls, on the real path with a planted EIO
+        ENTRY_FAILS.store(0, Ordering::Relaxed);
+        let planted = crate::util::present::fault::plant(std::path::Path::new(EFI_DIR));
+        let mut notes = Vec::new();
+        let two = ["/dev/sda2".to_string(), "/dev/sdb2".to_string()];
+        let e = booted_among(&two, &mut notes)
+            .expect_err("a failed look at the efi folder is no 'volume not known'");
+        assert!(e.contains("looked at again"), "{e}");
+        assert!(e.contains(EFI_DIR), "{e}");
+        assert_eq!(
+            planted.fired(),
+            1,
+            "the look did not go through util::present"
+        );
+        drop(planted);
+        ENTRY_FAILS.store(0, Ordering::Relaxed);
     }
 }

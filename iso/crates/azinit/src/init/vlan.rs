@@ -94,8 +94,9 @@ pub fn dellink_msg(name: &str, seq: u32) -> Vec<u8> {
 pub trait Links {
     /// The index of interface `name`.
     fn index(&mut self, name: &str) -> Result<u32, String>;
-    /// Whether a link `name` exists.
-    fn exists(&mut self, name: &str) -> bool;
+    /// Whether a link `name` exists; an error when that cannot be looked at (a failed stat is no "no such link": it was read as
+    /// one, X-ARCH30-3A-17).
+    fn exists(&mut self, name: &str) -> Result<bool, String>;
     /// One rtnetlink message, acknowledged.
     fn send(&mut self, msg: &[u8], seq: u32) -> Result<(), String>;
     /// The link `name` up with `addr/prefix`.
@@ -110,8 +111,9 @@ impl Links for Kernel {
         let index = super::net::ifindex(name).map_err(|e| format!("{name}: {e}"))?;
         u32::try_from(index).map_err(|_| format!("{name}: ifindex {index} is no index"))
     }
-    fn exists(&mut self, name: &str) -> bool {
-        std::path::Path::new(&format!("/sys/class/net/{name}")).exists()
+    fn exists(&mut self, name: &str) -> Result<bool, String> {
+        let path = std::path::Path::new("/sys/class/net").join(name);
+        crate::util::present::present(&path).map_err(|e| format!("{}: {e}", path.display()))
     }
     fn send(&mut self, msg: &[u8], seq: u32) -> Result<(), String> {
         // NETLINK_ROUTE is netlink's protocol 0, which rustix spells `None`.
@@ -196,7 +198,7 @@ impl Vlan {
         };
         let result = plan(&cfg, self.node.as_ref(), interfaces).and_then(|p| {
             self.plan = Some(p.clone());
-            if !links.exists(&p.name) {
+            if !links.exists(&p.name)? {
                 let parent = links.index(&p.uplink)?;
                 let seq = self.next_seq();
                 links.send(&newlink_msg(&p, parent, seq), seq)?;
@@ -232,15 +234,20 @@ impl Vlan {
         }
     }
 
-    /// Removes the link of the current plan (best effort: a link that is not there is fine).
+    /// Removes the link of the current plan (best effort: a link that is not there is fine, and one that cannot be looked
+    /// at is not removed and said).
     fn take_down(&mut self, links: &mut dyn Links) {
         if let Some(p) = self.plan.take() {
-            if links.exists(&p.name) {
-                let seq = self.next_seq();
-                match links.send(&dellink_msg(&p.name, seq), seq) {
-                    Ok(()) => crate::initlog!("vswitch: {} removed", p.name),
-                    Err(e) => crate::initwarn!("vswitch: {} not removed: {e}", p.name),
+            match links.exists(&p.name) {
+                Ok(true) => {
+                    let seq = self.next_seq();
+                    match links.send(&dellink_msg(&p.name, seq), seq) {
+                        Ok(()) => crate::initlog!("vswitch: {} removed", p.name),
+                        Err(e) => crate::initwarn!("vswitch: {} not removed: {e}", p.name),
+                    }
                 }
+                Ok(false) => {}
+                Err(e) => crate::initwarn!("vswitch: {} not removed: {e}", p.name),
             }
         }
         self.up = false;
@@ -444,6 +451,8 @@ mod tests {
         sent: Vec<u16>,
         /// The links brought up and their addresses.
         up: Vec<(String, Ipv4Addr, u8)>,
+        /// Why a look at a link fails while set (the stat of its sysfs entry).
+        unlooked: Option<String>,
     }
 
     impl Links for Fake {
@@ -454,8 +463,11 @@ mod tests {
                 Err(format!("{name}: no such interface"))
             }
         }
-        fn exists(&mut self, name: &str) -> bool {
-            self.links.iter().any(|l| l == name)
+        fn exists(&mut self, name: &str) -> Result<bool, String> {
+            if let Some(why) = &self.unlooked {
+                return Err(why.clone());
+            }
+            Ok(self.links.iter().any(|l| l == name))
         }
         fn send(&mut self, msg: &[u8], _seq: u32) -> Result<(), String> {
             let typ = messages(msg)[0].0;
@@ -540,5 +552,49 @@ mod tests {
         v.reconfigure(None, Some(&n), &ifaces(), &mut k, 3);
         assert_eq!(k.sent.last(), Some(&17), "removed");
         assert_eq!(v.status().state, VlanState::Off);
+    }
+
+    /// X-ARCH30-3A-17 (vlan.rs, `Kernel::exists`; Linux-only like `init/`): the look at a link was `Path::exists`, which
+    /// reads a stat that FAILS as "no such link". The bring-up then made it (RTM_NEWLINK with NLM_F_EXCL: for a link that
+    /// was there, a refusal about a file that exists), and a reconfigure left the old link where it was without a word.
+    /// Now a look that fails is the bring-up's error - nothing is sent for a link that was not looked at, and it is tried
+    /// again at the retry - and a removal that cannot look sends no RTM_DELLINK. RED by reasoning: the old trait has no
+    /// failure arm, a fake could only say "no", and the bring-up would have sent RTM_NEWLINK (`k.sent == [16]`).
+    #[test]
+    fn x_arch30_3a_17_a_link_that_cannot_be_looked_at_is_neither_made_again_nor_taken_as_gone() {
+        let n = node(&["eth0"]);
+        let mut k = Fake {
+            unlooked: Some("/sys/class/net/vlan4000: Input/output error (os error 5)".into()),
+            ..Fake::default()
+        };
+        let mut v = Vlan::boot_with(n.vswitch.as_ref(), Some(&n), &ifaces(), &mut k, 10);
+        assert!(!v.up);
+        assert!(
+            k.sent.is_empty(),
+            "a link that was not looked at was made: {:?}",
+            k.sent
+        );
+        let said = v.status().error.unwrap_or_default();
+        assert!(said.contains("Input/output error"), "{said}");
+        assert_eq!(v.status().state, VlanState::Failed);
+        // the look works at the retry: the link is made then
+        k.unlooked = None;
+        v.tick_with(&ifaces(), &mut k, 10 + RETRY_SECS.get());
+        assert!(v.up, "{:?}", v.error);
+        assert_eq!(k.sent, vec![16], "made once, at the retry");
+        // a removal that cannot look at the old link sends no RTM_DELLINK (it is not known to be there), and the new
+        // plan's own look fails too: not up, nothing sent
+        let mut other = vs(None);
+        other.vlan_id = 4001;
+        other.address = "10.42.1.13/24".into();
+        k.unlooked = Some("EIO".into());
+        v.reconfigure(Some(&other), Some(&n), &ifaces(), &mut k, 5000);
+        assert_eq!(
+            k.sent,
+            vec![16],
+            "a link that was not looked at was deleted or made: {:?}",
+            k.sent
+        );
+        assert_eq!(v.status().state, VlanState::Failed);
     }
 }

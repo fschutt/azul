@@ -523,12 +523,10 @@ fn sysctls() {
         }
     }
     // a kernel built without transparent huge pages has no file to set
-    let thp = crate::s3d::memory::kernel::THP_ENABLED;
-    if std::path::Path::new(thp).exists() {
-        if let Err(e) = sys::write_file(thp, crate::s3d::memory::kernel::THP_POLICY) {
-            initwarn!("{thp}: {e}");
-        }
-    }
+    set_thp(
+        crate::s3d::memory::kernel::THP_ENABLED,
+        crate::s3d::memory::kernel::THP_POLICY,
+    );
     // The kernel's orderly power-off (thermal, hardware protection) asks init (power.rs). Otherwise
     // it would run a /sbin/poweroff the image does not have, and then cut the power unsynced.
     let exe = std::env::current_exe()
@@ -539,6 +537,23 @@ fn sysctls() {
         &format!("{exe} {}", crate::contract::roles::POWEROFF),
     ) {
         initwarn!("sysctl kernel.poweroff_cmd: {e}");
+    }
+}
+
+/// The transparent-huge-pages `policy` into the knob at `path`. A kernel built without them has no knob (NotFound: nothing
+/// to set); a knob that cannot be looked at (the stat fails) is said and left as it is: it was read as "has none" and the
+/// tuning skipped without a word (X-ARCH30-3A-17).
+fn set_thp(path: &str, policy: &str) {
+    match crate::util::present::present(std::path::Path::new(path)) {
+        Ok(true) => {
+            if let Err(e) = sys::write_file(path, policy) {
+                initwarn!("{path}: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => initwarn!(
+            "{path}: cannot be looked at ({e}): the huge-pages policy {policy} is not set"
+        ),
     }
 }
 
@@ -1718,5 +1733,43 @@ admin = 9100
         );
         assert_eq!(next_run_argv("/init", 3), None);
         assert_eq!(next_run_argv("/init", u32::MAX), None);
+    }
+
+    /// X-ARCH30-3A-17 (init/mod.rs, the huge-pages knob; Linux-only like `init/`): the knob was looked at with
+    /// `Path::exists`, which reads a stat that FAILS as "this kernel has no such knob" and skipped the tuning without a
+    /// word. `set_thp` asks `util::present` (found, not there, could not look): a knob that is there is written, a kernel
+    /// without one is left alone (nothing is made in its sysfs), and a knob whose look fails is NOT written - a planted EIO
+    /// on the look (the old `exists` never consulted it, and wrote). RED by reasoning: the old look was `Path::exists`.
+    #[test]
+    fn x_arch30_3a_17_the_huge_pages_knob_is_looked_at_three_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let knob = dir.path().join("enabled");
+        let path = knob.to_str().unwrap();
+        // no such knob: nothing is made
+        set_thp(path, "never");
+        assert!(!knob.exists(), "a knob that is not there was made");
+        // the knob is there: the policy is written
+        std::fs::write(&knob, "always\n").unwrap();
+        set_thp(path, "never");
+        assert_eq!(std::fs::read_to_string(&knob).unwrap(), "never");
+        // the look fails: the knob is left as it is, and the look was the typed one
+        std::fs::write(&knob, "always\n").unwrap();
+        let planted = crate::util::present::fault::plant(&knob);
+        set_thp(path, "never");
+        assert_eq!(
+            planted.fired(),
+            1,
+            "the look did not go through util::present"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&knob).unwrap(),
+            "always\n",
+            "a knob whose look failed was written (a stat that fails is no 'there')"
+        );
+        drop(planted);
+        // a path below a regular file cannot be looked at either (ENOTDIR, as root too): nothing is made there
+        let below = knob.join("deeper");
+        set_thp(below.to_str().unwrap(), "never");
+        assert_eq!(std::fs::read_to_string(&knob).unwrap(), "always\n");
     }
 }

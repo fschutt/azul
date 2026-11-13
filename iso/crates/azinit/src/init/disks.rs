@@ -469,6 +469,9 @@ fn requests_waiting_in(dir: &Path) -> bool {
             rd.flatten().any(|e| {
                 let name = e.file_name().to_string_lossy().to_string();
                 // (`file_type` does not follow a link: a link is no regular file)
+                // X-ARCH30-3A-17 (C, no lint names `is_ok_and`): an entry whose type cannot be read does not wake the job
+                // (waking it for an entry that cannot be settled is X-DELTA-NODE-INIT-11 again: it would run at every
+                // pass); the request folder is on tmpfs, where this does not fail, and the loop looks again
                 e.file_type().is_ok_and(|t| t.is_file())
                     && !crate::s3d::health::is_health_request(&name)
                     && !crate::util::durable::is_staging(&name)

@@ -34,6 +34,20 @@ pub fn dir(path: &Path) -> io::Result<bool> {
     }
 }
 
+/// Whether `path` is a regular file (a final symlink is followed, as `Path::is_file` does): `Ok(false)` when it
+/// is not there or is no file, the error when it cannot be looked at (a failed stat is not "no file here").
+pub fn file(path: &Path) -> io::Result<bool> {
+    #[cfg(test)]
+    if let Some(e) = fault::before(path) {
+        return Err(e);
+    }
+    match std::fs::metadata(path) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The metadata of `path` itself (a final symlink is not followed): none when the file system says it is
 /// not there (NotFound), the error when it cannot be looked at.
 pub fn lstat(path: &Path) -> io::Result<Option<std::fs::Metadata>> {
@@ -143,28 +157,10 @@ mod tests {
             needles,
             allows: &[
                 Allow::exactly(
-                    "iso/crates/azinit/src/init/mod.rs",
-                    ".exists()",
-                    1,
-                    "a sysfs knob (transparent hugepages): a failed stat skips the tuning",
-                ),
-                Allow::exactly(
-                    "iso/crates/azinit/src/init/net.rs",
-                    ".exists()",
-                    1,
-                    "sysfs: whether the interface has a device (a physical NIC): a failed stat is a virtual one",
-                ),
-                Allow::exactly(
                     "iso/crates/azinit/src/init/ring.rs",
                     ".exists()",
                     1,
                     "the status file left by the earlier ring: a failed stat leaves it for the next boot",
-                ),
-                Allow::exactly(
-                    "iso/crates/azinit/src/init/vlan.rs",
-                    ".exists()",
-                    1,
-                    "sysfs: whether the interface is there; a failed stat is read as not there and the interface is made again",
                 ),
                 Allow::exactly(
                     "iso/crates/azinit/src/s3d/admin.rs",
@@ -211,6 +207,38 @@ mod tests {
         drop(planted);
         assert!(
             matches!(present(&file), Ok(true)),
+            "the plan went with its guard"
+        );
+    }
+
+    /// X-ARCH30-3A-17: `Path::is_file` answers false for a stat that FAILS, as `exists` does; [`file`] is its typed
+    /// twin (init's rollback asks it of the other slot's kernel, which a failed look read as "holds no kernel"). A file
+    /// is `Ok(true)`, a folder or a path that is not there is `Ok(false)`, and a path the file system cannot look at -
+    /// below a regular file (ENOTDIR), a planted EIO - is the error, never `Ok(false)`.
+    #[test]
+    fn x_arch30_3a_17_a_file_look_that_fails_is_an_error_and_only_not_there_or_no_file_is_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular = dir.path().join("a-file");
+        std::fs::write(&regular, b"x").unwrap();
+        assert!(matches!(file(&regular), Ok(true)));
+        assert!(matches!(file(dir.path()), Ok(false)), "a folder is no file");
+        assert!(matches!(file(&dir.path().join("none")), Ok(false)));
+        let below = regular.join("kernel");
+        assert!(
+            !below.is_file(),
+            "setup: is_file() calls an ENOTDIR a 'no file'"
+        );
+        assert!(
+            file(&below).is_err(),
+            "a stat that fails was read as 'no file'"
+        );
+        let planted = fault::plant(&regular);
+        let e = file(&regular).expect_err("a planted EIO is an error");
+        assert_eq!(e.raw_os_error(), Some(5));
+        assert_eq!(planted.fired(), 1);
+        drop(planted);
+        assert!(
+            matches!(file(&regular), Ok(true)),
             "the plan went with its guard"
         );
     }

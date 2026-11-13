@@ -466,9 +466,17 @@ pub fn dhcp_order(mut ifaces: Vec<(String, bool, bool)>) -> Vec<String> {
 
 /// Whether `iface` is a device (not a bridge, veth or tunnel) and whether it has a carrier now.
 fn physical_and_carrier(iface: &str) -> (bool, bool) {
-    let base = format!("/sys/class/net/{iface}");
-    let physical = std::path::Path::new(&base).join("device").exists();
-    let carrier = std::fs::read_to_string(format!("{base}/carrier"))
+    physical_and_carrier_in(std::path::Path::new("/sys/class/net"), iface)
+}
+
+/// [`physical_and_carrier`] over the interface class directory `class` (`/sys/class/net`).
+fn physical_and_carrier_in(class: &std::path::Path, iface: &str) -> (bool, bool) {
+    let base = class.join(iface);
+    // A stat that FAILS is no "virtual": only DHCP_TRIES interfaces are tried, in this order, and a physical NIC read as virtual
+    // and pushed past them would leave the node without a network at boot (X-ARCH30-3A-17).
+    // policy: an interface that could not be looked at stays among the first tries (a wrong guess costs a DHCP wait on a bridge)
+    let physical = crate::util::present::present(&base.join("device")).unwrap_or(true);
+    let carrier = std::fs::read_to_string(base.join("carrier"))
         .map(|c| c.trim() == "1")
         .unwrap_or(false);
     (physical, carrier)
@@ -1511,5 +1519,41 @@ mod tests {
         };
         assert!(apply_lease_to(&mut k, "eth0", &cloud).is_err());
         assert_eq!(k.calls.len(), 1, "no route after a refused address");
+    }
+
+    /// X-ARCH30-3A-17 (net.rs `physical_and_carrier`; Linux-only like `init/`): `device` was looked at with `Path::exists`, which
+    /// reads a stat that FAILS as "virtual". With no `[[net]]` only `DHCP_TRIES` interfaces are asked, in the order this sorts
+    /// them, so a physical NIC read as virtual could be pushed past them and the node left without a network at boot. An
+    /// interface that could not be looked at now stays among the first tries (it reads as a device); one that has no `device`
+    /// is virtual as before. `eth1` is a regular file here, so the stat of `eth1/device` fails with ENOTDIR (as root too). RED
+    /// by reasoning: the old look answered `false` for it.
+    #[test]
+    fn x_arch30_3a_17_an_interface_whose_device_cannot_be_looked_at_is_kept_among_the_first_tries()
+    {
+        let class = tempfile::tempdir().unwrap();
+        let eth0 = class.path().join("eth0");
+        std::fs::create_dir_all(eth0.join("device")).unwrap();
+        std::fs::write(eth0.join("carrier"), "1\n").unwrap();
+        std::fs::create_dir(class.path().join("br0")).unwrap();
+        std::fs::write(class.path().join("eth1"), b"x").unwrap();
+        assert_eq!(physical_and_carrier_in(class.path(), "eth0"), (true, true));
+        assert_eq!(physical_and_carrier_in(class.path(), "br0"), (false, false));
+        assert_eq!(
+            physical_and_carrier_in(class.path(), "eth1"),
+            (true, false),
+            "a stat that fails was read as 'virtual'"
+        );
+        assert_eq!(
+            physical_and_carrier_in(class.path(), "gone0"),
+            (false, false),
+            "an interface that is not there is not a device"
+        );
+        // the order DHCP is asked in: a device with a carrier first, then the one that could not be looked at, then the bridge
+        let order = dhcp_order(vec![
+            ("br0".into(), false, false),
+            ("eth1".into(), true, false),
+            ("eth0".into(), true, true),
+        ]);
+        assert_eq!(order, ["eth0", "eth1", "br0"]);
     }
 }

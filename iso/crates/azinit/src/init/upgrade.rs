@@ -84,9 +84,22 @@ fn record_floor_with(esp: &Path, version: &str, rw: &EspRw) -> Result<(), String
         .map_err(|e| e.to_string())
 }
 
-fn esp() -> Option<PathBuf> {
-    let p = Path::new(ESP_MOUNT).join("azlin");
-    p.is_dir().then_some(p)
+/// The ESP's `azlin/` folder, asked three-way: `Found`, `Absent` (no ESP: a direct kernel boot has none) or `Failed`
+/// (the stat fails - EIO on a dying boot disk, ENOTDIR). A failed look is no "no ESP": it was read as one
+/// (`Path::is_dir`), and the hand-over then judged the image against an OPEN floor and kexec'd without recording
+/// the promotion as pending, which is the one thing a rollback goes by (X-ARCH30-3A-17).
+fn esp() -> Read<PathBuf> {
+    esp_in(Path::new(ESP_MOUNT))
+}
+
+/// [`esp`] for the ESP mounted at `mount`.
+fn esp_in(mount: &Path) -> Read<PathBuf> {
+    let p = mount.join("azlin");
+    match crate::util::present::dir(&p) {
+        Ok(true) => Read::Found(p),
+        Ok(false) => Read::Absent,
+        Err(e) => Read::Failed(format!("{}: {e}", p.display())),
+    }
 }
 
 /// How long the ESP's remount or flush may take before the caller goes on without it: a dying boot
@@ -460,7 +473,18 @@ pub fn verify_handover(
 pub fn stage_and_load(version: &str, keys: &[String]) -> Result<(), String> {
     // Read once, with a size cap. The bytes that are checked are the bytes that are staged and
     // loaded, whatever s3d does to its files afterwards.
-    let esp = esp();
+    let esp = match esp() {
+        Read::Found(p) => Some(p),
+        // a direct kernel boot has no ESP: the image goes by kexec without a slot
+        Read::Absent => None,
+        // not "no ESP": the floor the image is judged against and the pending record a rollback goes by are
+        // in that folder, and neither is skipped on a stat that failed (X-ARCH30-3A-17)
+        Read::Failed(why) => {
+            return Err(format!(
+                "the ESP cannot be looked at ({why}): nothing is installed"
+            ))
+        }
+    };
     let evidence = esp_evidence(esp.as_deref())
         .map_err(|e| format!("the ESP's evidence does not read ({e}): nothing is installed"))?;
     if let HandoverFloor::Unreadable(why) = &evidence.floor {
@@ -598,8 +622,9 @@ pub struct SlotFacts<'a> {
     pub pending: Read<&'a str>,
     /// The slot this boot runs.
     pub cur: &'a str,
-    /// Whether the other slot holds a kernel.
-    pub other_bootable: bool,
+    /// The other slot's kernel: found, absent (the slot holds none) or failed (the stat fails: a slot that cannot be
+    /// looked at is no slot without a kernel).
+    pub other_kernel: Read<()>,
     /// Seconds since the last rollback; none: never.
     pub last_rollback_age: Option<u64>,
     /// Seconds since `cur` was promoted; none: no record of it.
@@ -695,10 +720,19 @@ pub fn rollback_decision(f: &SlotFacts<'_>) -> Rollback {
     } else {
         f.promoted_age
     };
-    if !f.other_bootable {
-        return Rollback::Stay(format!(
-            "slot {other} holds no kernel: nothing to roll back to"
-        ));
+    match &f.other_kernel {
+        Read::Found(()) => {}
+        Read::Absent => {
+            return Rollback::Stay(format!(
+                "slot {other} holds no kernel: nothing to roll back to"
+            ))
+        }
+        // X-ARCH30-3A-17: the same stay, with the sentence that is true (it said "holds no kernel" for a stat that failed)
+        Read::Failed(why) => {
+            return Rollback::Stay(format!(
+                "slot {other}'s kernel cannot be looked at ({why}): no automatic switch to it"
+            ))
+        }
     }
     match promoted_age {
         None => {
@@ -799,12 +833,22 @@ fn rollback_age(text: &str, now: UnixSecs<NodeClock>) -> Option<Secs> {
 /// only place the decision's marks are read: the decision itself is pure.
 struct SlotReads {
     pending: Read<String>,
-    other_bootable: bool,
+    other_kernel: Read<()>,
     last_rollback_age: Option<Secs>,
     promoted_age: Option<Secs>,
     other_version: Option<String>,
     default_slot: Option<&'static str>,
     signed_floor: Read<String>,
+}
+
+/// The kernel `slot` holds in the ESP `esp`: `Found`, `Absent` (no such file) or `Failed` (the stat fails).
+fn kernel_in(esp: &Path, slot: &str) -> Read<()> {
+    let p = esp.join(format!("slot-{slot}")).join(SLOT_KERNEL);
+    match crate::util::present::file(&p) {
+        Ok(true) => Read::Found(()),
+        Ok(false) => Read::Absent,
+        Err(e) => Read::Failed(format!("{}: {e}", p.display())),
+    }
 }
 
 impl SlotReads {
@@ -822,10 +866,7 @@ impl SlotReads {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read::Absent,
             Err(e) => Read::Failed(format!("{}/pending: {e}", esp.display())),
         };
-        let other_bootable = esp
-            .join(format!("slot-{other}"))
-            .join(SLOT_KERNEL)
-            .is_file();
+        let other_kernel = kernel_in(esp, other);
         let last_rollback_age = std::fs::read_to_string(esp.join(ROLLBACK_FILE))
             .ok()
             .and_then(|t| rollback_age(&t, now));
@@ -850,7 +891,7 @@ impl SlotReads {
             .and_then(|text| default_slot(&text));
         SlotReads {
             pending,
-            other_bootable,
+            other_kernel,
             last_rollback_age,
             promoted_age: promoted_age(esp, cur, now.get()).map(Secs::new),
             other_version,
@@ -865,7 +906,7 @@ impl SlotReads {
             why,
             pending: self.pending.as_ref().map(String::as_str),
             cur,
-            other_bootable: self.other_bootable,
+            other_kernel: self.other_kernel.clone(),
             last_rollback_age: self.last_rollback_age.map(Secs::get),
             promoted_age: self.promoted_age.map(Secs::get),
             other_version: self.other_version.as_deref(),
@@ -880,11 +921,20 @@ impl SlotReads {
 /// release has not served for its soak by its deadline ([`RollbackWhy`]). Reads the marks
 /// ([`SlotReads`]), decides with [`rollback_decision`] - the one place the decision is made, the
 /// deadline's "is it pending still" included - and returns how to go down, or None to stay; the
-/// reason is logged. Without an ESP (a direct kernel boot) there is nothing to roll back to. When
-/// the node goes down for a rollback, the boot status says `rollback:<release>`.
+/// reason is logged. Without an ESP (a direct kernel boot) there is nothing to roll back to; an ESP
+/// that cannot be looked at is said, and no rollback is made now (the loop asks again). When the node
+/// goes down for a rollback, the boot status says `rollback:<release>`.
 pub fn crash_loop_rollback(why: RollbackWhy) -> Option<sys::Power> {
-    let esp = esp()?;
     let cur = current_slot();
+    let esp = match esp() {
+        Read::Found(p) => p,
+        Read::Absent => return None,
+        // no rollback now, and said: the main loop asks again after `ROLLBACK_RECHECK` (it was `None` without a word)
+        Read::Failed(why_not) => {
+            initwarn!("upgrade: {why} on slot {cur}; no rollback: the ESP cannot be looked at ({why_not})");
+            return None;
+        }
+    };
     let now = crate::util::now();
     let reads = SlotReads::read(&esp, &limine_conf(), &cur, UnixSecs::new(now));
     let decision = rollback_decision(&reads.facts(&cur, why));
@@ -958,6 +1008,9 @@ fn remove_esp_leftovers(esp: &Path, also: &[PathBuf], rw: &EspRw) -> Vec<PathBuf
     use crate::util::durable::{crash_leftovers, remove_crash_leftovers};
     let mut dirs = vec![esp.to_path_buf()];
     dirs.extend_from_slice(also);
+    // X-ARCH30-3A-17 (C, no lint names `is_ok_and`): a folder of the ESP whose file type cannot be read, or an ESP that does
+    // not list, is not searched this boot; the staging files a crash left stay (litter, never read by anything) and the next
+    // boot looks again
     if let Ok(rd) = std::fs::read_dir(esp) {
         dirs.extend(
             rd.flatten()
@@ -1444,7 +1497,7 @@ mod tests {
             why: RollbackWhy::Crashes(5),
             pending: Read::Absent,
             cur: "b",
-            other_bootable: true,
+            other_kernel: Read::Found(()),
             last_rollback_age: None,
             promoted_age: Some(3600),
             other_version: Some("1.2.0"),
@@ -1584,7 +1637,7 @@ mod tests {
         };
         assert!(matches!(rollback_decision(&again), Rollback::Stay(_)));
         let alone = SlotFacts {
-            other_bootable: false,
+            other_kernel: Read::Absent,
             ..facts
         };
         assert!(matches!(rollback_decision(&alone), Rollback::Stay(_)));
@@ -1692,6 +1745,120 @@ mod tests {
             matches!(read_pending_file(d.path()), PendingFile::Unreadable(_)),
             "a pending file that does not read was taken for none"
         );
+    }
+
+    /// X-ARCH30-3A-17 (upgrade.rs `esp()`; Linux-only like `init/`): the ESP's folder was looked at with `Path::is_dir`, which
+    /// reads a stat that FAILS as "no ESP: a direct kernel boot". The hand-over then judged the image against an OPEN floor
+    /// (neither the release floor nor the signed floor) and kexec'd without recording the promotion as pending, the one thing a
+    /// rollback goes by. Now the look is three-way: found, absent (a direct kernel boot, as before), or failed, which refuses
+    /// the hand-over before anything is read or written ("nothing is installed") and is said by a rollback that cannot be made.
+    /// Through the two functions init calls (`stage_and_load`, `crash_loop_rollback`), with a planted EIO on the look of
+    /// `/boot/esp/azlin`. RED by reasoning: the old look was `Path::is_dir`, which no plant reaches, so the hand-over went on
+    /// to read `/run/azlin/next` and failed there with a sentence about a manifest, and the plant never fired.
+    #[test]
+    fn x_arch30_3a_17_an_esp_that_cannot_be_looked_at_refuses_the_handover_and_is_no_direct_boot() {
+        let folder = Path::new(ESP_MOUNT).join("azlin");
+        let planted = crate::util::present::fault::plant(&folder);
+        let e = stage_and_load("9.9.9", &[]).expect_err(
+            "a hand-over whose ESP cannot be looked at was staged as if there were none",
+        );
+        assert!(e.contains("the ESP cannot be looked at"), "{e}");
+        assert!(e.contains("nothing is installed"), "{e}");
+        assert!(e.contains(&folder.display().to_string()), "{e}");
+        assert_eq!(
+            planted.fired(),
+            1,
+            "the hand-over's look did not go through util::present"
+        );
+        // a rollback that cannot look at the ESP makes none, and the look is the typed one
+        assert!(crash_loop_rollback(RollbackWhy::Crashes(5)).is_none());
+        assert_eq!(
+            planted.fired(),
+            2,
+            "the rollback's look did not go through util::present"
+        );
+        drop(planted);
+    }
+
+    /// The three answers of the ESP look ([`esp_in`]) on a folder of its own: no folder is no ESP (a direct kernel boot),
+    /// the folder is found, and a mount point that is a regular file - the stat of `<file>/azlin` fails with ENOTDIR, as root
+    /// too - is a failed look, which names the path.
+    #[test]
+    fn x_arch30_3a_17_the_esp_look_tells_found_absent_and_failed_apart() {
+        let mount = tempfile::tempdir().unwrap();
+        assert_eq!(esp_in(mount.path()), Read::Absent);
+        std::fs::create_dir(mount.path().join("azlin")).unwrap();
+        assert_eq!(
+            esp_in(mount.path()),
+            Read::Found(mount.path().join("azlin"))
+        );
+        let file = mount.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        let Read::Failed(why) = esp_in(&file) else {
+            panic!("a stat that fails was read as 'no ESP'");
+        };
+        assert!(
+            why.contains(&file.join("azlin").display().to_string()),
+            "{why}"
+        );
+    }
+
+    /// X-ARCH30-3A-17 (upgrade.rs, the other slot's kernel; Linux-only like `init/`): `other_bootable` was `is_file()`, which
+    /// reads a stat that FAILS as "the slot holds no kernel", and the rollback stayed with "slot a holds no kernel: nothing to
+    /// roll back to" - a sentence about a slot nobody could look at, which sends the operator to re-flash a slot that may be
+    /// fine. The stay is the same (no switch to a slot that cannot be looked at) and the sentence is true now; a slot with no
+    /// kernel still says the old one and a slot with a kernel is switched to. Through the marks as `crash_loop_rollback` reads
+    /// them (`SlotReads::read`) and decides (`rollback_decision`): a regular file where `slot-a/` should be makes the stat of
+    /// `slot-a/kernel` fail with ENOTDIR, as root too. RED by reasoning: the old field was a bool, so the failed look said
+    /// "holds no kernel".
+    #[test]
+    fn x_arch30_3a_17_a_slot_whose_kernel_cannot_be_looked_at_is_not_a_slot_that_holds_none() {
+        let d = tempfile::tempdir().unwrap();
+        let now = crate::util::now();
+        let conf = d.path().join("limine.conf");
+        std::fs::write(&conf, include_str!("../../../../image/limine.conf")).unwrap();
+        // slot b was promoted ten minutes ago and crash-loops; slot a is where it would go back to
+        std::fs::write(
+            d.path().join(PROMOTED_FILE),
+            format!("{} b 3.0.0\n", now - 600),
+        )
+        .unwrap();
+        let decide = || {
+            let reads = SlotReads::read(d.path(), &conf, "b", UnixSecs::new(now));
+            let decision = rollback_decision(&reads.facts("b", RollbackWhy::Crashes(5)));
+            (reads.other_kernel.clone(), decision)
+        };
+        // no slot-a at all: it holds no kernel (the old sentence, still true)
+        let (kernel, decision) = decide();
+        assert_eq!(kernel, Read::Absent);
+        let Rollback::Stay(why) = decision else {
+            panic!("{decision:?}");
+        };
+        assert!(why.contains("holds no kernel"), "{why}");
+        // a regular file where the folder should be: the stat of slot-a/kernel fails
+        std::fs::write(
+            d.path().join("slot-a"),
+            b"a file where the folder should be",
+        )
+        .unwrap();
+        let (kernel, decision) = decide();
+        assert!(matches!(kernel, Read::Failed(_)), "{kernel:?}");
+        let Rollback::Stay(why) = decision else {
+            panic!("{decision:?}");
+        };
+        assert!(why.contains("cannot be looked at"), "{why}");
+        assert!(
+            !why.contains("holds no kernel"),
+            "a stat that failed was told as 'holds no kernel': {why}"
+        );
+        // control: slot a holds a kernel and its release: the switch is made
+        std::fs::remove_file(d.path().join("slot-a")).unwrap();
+        std::fs::create_dir(d.path().join("slot-a")).unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_KERNEL), b"kernel").unwrap();
+        std::fs::write(d.path().join("slot-a").join(SLOT_VERSION), b"1.2.0\n").unwrap();
+        let (kernel, decision) = decide();
+        assert_eq!(kernel, Read::Found(()));
+        assert_eq!(decision, Rollback::SwitchTo("a".into()));
     }
 
     /// What a cell of the rollback truth table comes to.
@@ -1831,7 +1998,7 @@ mod tests {
                     "{why:?}, {state}, rolled back a minute ago"
                 );
                 let alone = SlotFacts {
-                    other_bootable: false,
+                    other_kernel: Read::Absent,
                     ..base
                 };
                 let want = if state == "pending" {
@@ -2078,7 +2245,7 @@ mod tests {
     #[test]
     fn no_rollback_without_a_kernel_in_the_other_slot_or_right_after_one() {
         let f = SlotFacts {
-            other_bootable: false,
+            other_kernel: Read::Absent,
             ..facts()
         };
         assert!(matches!(rollback_decision(&f), Rollback::Stay(_)));
@@ -2203,7 +2370,7 @@ mod tests {
             pending: Read::Absent,
             default_slot: None,
             cur: "b",
-            other_bootable: true,
+            other_kernel: Read::Found(()),
             last_rollback_age: None,
             promoted_age: promoted_age(dir.path(), "b", 4600),
             other_version: Some("1.2.0"),
