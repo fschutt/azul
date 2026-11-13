@@ -100,6 +100,11 @@ fn probes() -> Vec<Needle> {
             &["    let i = std::path::Path::new(super::admin::CONFIG_DIR).is_dir();"],
             &["    let p = std::path::Path::new(super::admin::CONFIG_DIR).join(\"x\");"],
         ),
+        Needle::text(
+            "present::dir(std::path::Path::new(",
+            &["    let i = crate::util::present::dir(std::path::Path::new(super::admin::CONFIG_DIR));"],
+            &["    let p = std::path::Path::new(super::admin::CONFIG_DIR).join(\"x\");"],
+        ),
     ]
 }
 
@@ -127,7 +132,12 @@ fn k10_platform_grep_gate_no_site_probes_the_platform_itself() {
                 "Decided asks its probe once",
             ),
             Allow::exactly(PLATFORM_RS, "parent_id()", 1, "probe_under_init"),
-            Allow::exactly(PLATFORM_RS, "CONFIG_DIR).is_dir()", 1, "probe_under_init"),
+            Allow::exactly(
+                PLATFORM_RS,
+                "present::dir(std::path::Path::new(",
+                1,
+                "probe_under_init (a typed look: a stat that fails is no 'no init here')",
+            ),
             Allow::exactly(PLATFORM_RS, "process::id() == 1", 1, "this_process_is_init"),
         ],
     }
@@ -138,4 +148,30 @@ fn k10_platform_grep_gate_no_site_probes_the_platform_itself() {
 #[test]
 fn k10_the_platform_gate_finds_each_probe_and_nothing_else() {
     azlin_proto::pins::gate::self_test(&probes());
+}
+
+/// ARCH30-3: the probe's last question. init's folder is the last thing that decides, once for the life of the
+/// process, whether a node under PID 1 is judged by the image's rules (SMART, the enterprise list, the burn-in) or
+/// as a plain process's directories. It was `is_dir()`: false for a stat that fails, so a node whose folder could
+/// not be looked at ran as a plain process for good. Now: there is under init, not there is a process, a stat that
+/// FAILS is under init (the stricter platform). (RED: the old call read the link below as "no init".)
+#[test]
+fn x_arch30_3_a_config_dir_that_cannot_be_looked_at_is_under_init_and_not_a_plain_process() {
+    let d = tempfile::tempdir().unwrap();
+    let here = |p: &std::path::Path| super::config_dir_is_there(crate::util::present::dir(p));
+    assert!(here(d.path()), "a folder is init's");
+    assert!(!here(&d.path().join("none")), "NotFound: no init here");
+    let file = d.path().join("a-file");
+    std::fs::write(&file, b"x").unwrap();
+    assert!(!here(&file), "no folder: no init here");
+    // a link that points at itself: the stat fails (ELOOP), for root too
+    let looped = d.path().join("looped");
+    std::os::unix::fs::symlink("looped", &looped).unwrap();
+    assert!(std::fs::metadata(&looped).is_err(), "setup: the stat fails");
+    assert!(here(&looped), "a stat that fails is no 'no init here'");
+    // below a regular file (ENOTDIR) and a planted EIO say the same
+    assert!(here(&file.join("below")), "ENOTDIR is a stat that fails");
+    let planted = crate::util::present::fault::plant(d.path());
+    assert!(here(d.path()), "a planted EIO");
+    assert_eq!(planted.fired(), 1);
 }

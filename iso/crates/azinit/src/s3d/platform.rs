@@ -111,11 +111,30 @@ fn probe_under_init() -> bool {
     {
         cfg!(target_os = "linux")
             && std::os::unix::process::parent_id() == 1
-            && std::path::Path::new(super::admin::CONFIG_DIR).is_dir()
+            && config_dir_is_there(crate::util::present::dir(std::path::Path::new(
+                super::admin::CONFIG_DIR,
+            )))
     }
     #[cfg(not(unix))]
     {
         false
+    }
+}
+
+/// The probe's last answer from the stat of init's folder: there is under init; not there is a plain process; a
+/// stat that FAILS is neither - the platform is decided ONCE for the life of the process, and a plain process
+/// judges its disks as directories (no SMART, no enterprise list, no burn-in). In doubt a process that Linux
+/// re-parented to PID 1 is under init: the stricter platform, said in the log (ARCH30-3; it was `is_dir()`).
+fn config_dir_is_there(looked: std::io::Result<bool>) -> bool {
+    match looked {
+        Ok(there) => there,
+        Err(e) => {
+            log::warn!(
+                target: "azlin::platform",
+                "init's folder cannot be looked at ({e}): this node is taken to run under init, and judged by the image's rules"
+            );
+            true
+        }
     }
 }
 

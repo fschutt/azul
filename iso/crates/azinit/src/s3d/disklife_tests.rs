@@ -1114,3 +1114,48 @@ fn tr27_t5_a_node_whose_smart_read_fails_for_eight_days_keeps_the_disk_attention
         "nothing is told once a reading is back"
     );
 }
+
+/// ARCH30-3: a disk looks gone from the stat of its directory (process mode) or its sysfs entry. Not there is gone;
+/// a stat that fails with the disk's own error (EIO, ELOOP, ENOTDIR) is gone for this look - an OutNow finding, the
+/// safe side; a shortage of the server's own (EMFILE, ENFILE, ENOMEM, EINTR) is no verdict about the disk
+/// (X-DELTA-NODE5-9's principle: `is_dir()` read it as "vanished" and the monitor advised a drain). Through
+/// `read_raw`, the one place that makes the flag. (The shortage cell is a pin: the old call cannot be planted.)
+#[test]
+fn x_arch30_3_a_shortage_of_the_server_is_not_a_vanished_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = disk("azlin-data3", "ZL0003", "t3");
+    d.dir = dir.path().to_path_buf();
+    assert!(
+        !read_raw(1, "pk", &d, true, None).vanished,
+        "a folder that is there"
+    );
+    d.dir = dir.path().join("none");
+    assert!(
+        read_raw(1, "pk", &d, true, None).vanished,
+        "a folder that is gone"
+    );
+    // a link to itself (ELOOP): the disk does not answer
+    let looped = dir.path().join("looped");
+    std::os::unix::fs::symlink("looped", &looped).unwrap();
+    d.dir = looped;
+    assert!(
+        read_raw(1, "pk", &d, true, None).vanished,
+        "a stat that fails with the disk's own error"
+    );
+    // the server's own shortage: planted on a folder that is there
+    d.dir = dir.path().to_path_buf();
+    for (errno, what) in [(24, "EMFILE"), (23, "ENFILE"), (12, "ENOMEM"), (4, "EINTR")] {
+        let planted = crate::util::present::fault::plant_errno(&d.dir, errno);
+        assert!(
+            !read_raw(1, "pk", &d, true, None).vanished,
+            "{what}: no verdict about the disk"
+        );
+        assert_eq!(planted.fired(), 1, "{what}");
+    }
+    let planted = crate::util::present::fault::plant(&d.dir);
+    assert!(
+        read_raw(1, "pk", &d, true, None).vanished,
+        "EIO is the disk's"
+    );
+    assert_eq!(planted.fired(), 1);
+}

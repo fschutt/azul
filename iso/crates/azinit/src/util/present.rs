@@ -57,7 +57,7 @@ pub(crate) mod fault {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
-    static PLANS: Mutex<Vec<(PathBuf, Arc<AtomicU32>)>> = Mutex::new(Vec::new());
+    static PLANS: Mutex<Vec<(PathBuf, Arc<AtomicU32>, i32)>> = Mutex::new(Vec::new());
 
     /// A planted fault: dropped, it is gone. [`Planted::fired`] says how many stats it failed.
     pub struct Planted {
@@ -77,17 +77,24 @@ pub(crate) mod fault {
             PLANS
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .retain(|(p, f)| !(p == &self.path && Arc::ptr_eq(f, &self.fired)));
+                .retain(|(p, f, _)| !(p == &self.path && Arc::ptr_eq(f, &self.fired)));
         }
     }
 
-    /// Fails every stat made through [`super::present`] of exactly `path`, until the guard drops.
+    /// Fails every stat made through [`super::present`] of exactly `path` with EIO, until the guard drops.
     pub fn plant(path: &Path) -> Planted {
+        plant_errno(path, 5)
+    }
+
+    /// [`plant`] with the errno the stat fails with: a shortage of the server's own (EMFILE 24, ENFILE 23,
+    /// ENOMEM 12) is another answer from a disk that does not answer (EIO 5).
+    pub fn plant_errno(path: &Path, errno: i32) -> Planted {
         let fired = Arc::new(AtomicU32::new(0));
-        PLANS
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push((path.to_path_buf(), fired.clone()));
+        PLANS.lock().unwrap_or_else(|p| p.into_inner()).push((
+            path.to_path_buf(),
+            fired.clone(),
+            errno,
+        ));
         Planted {
             path: path.to_path_buf(),
             fired,
@@ -96,9 +103,9 @@ pub(crate) mod fault {
 
     pub(super) fn before(path: &Path) -> Option<io::Error> {
         let plans = PLANS.lock().unwrap_or_else(|p| p.into_inner());
-        let (_, fired) = plans.iter().find(|(p, _)| p == path)?;
+        let (_, fired, errno) = plans.iter().find(|(p, _, _)| p == path)?;
         fired.fetch_add(1, Ordering::SeqCst);
-        Some(io::Error::from_raw_os_error(5))
+        Some(io::Error::from_raw_os_error(*errno))
     }
 }
 
@@ -170,12 +177,6 @@ mod tests {
                     ".exists()",
                     1,
                     "the control cache, which is fetched again: a cache that cannot be looked at is the same as one that does not read, a warning at the start",
-                ),
-                Allow::exactly(
-                    "iso/crates/azinit/src/s3d/disklife.rs",
-                    ".exists()",
-                    1,
-                    "sysfs /sys/block/<dev> (a disk the kernel does not list is a vanished one)",
                 ),
                 Allow::exactly(
                     "iso/crates/azinit/src/s3d/inventory.rs",

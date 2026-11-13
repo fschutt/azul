@@ -1289,6 +1289,18 @@ struct Raw {
     marker: Option<String>,
 }
 
+/// Whether a disk looks gone from the answer of the stat of its data directory (process mode) or of its sysfs
+/// entry: not there is gone; a stat that fails with the disk's own error (EIO, ESTALE, ENOTDIR: it does not
+/// answer) is gone for this look - an OutNow finding, which pages and advises a drain: the safe side, nothing is
+/// deleted or created; a shortage of the server's own (EMFILE, ENFILE, ENOMEM, a signal) says nothing about the
+/// disk and is no verdict (X-DELTA-NODE5-9), where `is_dir()` / `exists()` read it as "vanished" (ARCH30-3).
+fn gone(looked: std::io::Result<bool>) -> bool {
+    match looked {
+        Ok(there) => !there,
+        Err(e) => !crate::util::ioclass::IoClass::of(&e).is_shortage(),
+    }
+}
+
 fn read_raw(
     node_id: u64,
     sign_pubkey: &str,
@@ -1307,11 +1319,17 @@ fn read_raw(
     };
     let sysfs = |f: &str| std::fs::read_to_string(format!("/sys/block/{}/{f}", d.dev)).ok();
     let (stat, vanished) = if process {
-        (store_reads.as_ref().map(store_stat), !d.dir.is_dir())
+        (
+            store_reads.as_ref().map(store_stat),
+            gone(crate::util::present::dir(&d.dir)),
+        )
     } else {
         (
             sysfs("stat").and_then(|t| BlockStat::parse(&t)),
-            !Path::new(&format!("/sys/block/{}", d.dev)).exists(),
+            gone(crate::util::present::present(Path::new(&format!(
+                "/sys/block/{}",
+                d.dev
+            )))),
         )
     };
     Raw {
