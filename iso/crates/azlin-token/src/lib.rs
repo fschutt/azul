@@ -720,11 +720,31 @@ impl Config {
         long_lived: bool,
         between: &dyn Fn(&std::path::Path),
     ) -> Result<Config, String> {
+        Config::load_or_create_with(dir, masters, dev, long_lived, between, &|from, to| {
+            std::fs::hard_link(from, to)
+        })
+    }
+
+    /// [`Config::load_or_create_at`] with the second seam of the tests: `link` is the hard link that puts the written file
+    /// into place (`std::fs::hard_link`; a file system that refuses it - a VirtualBox shared folder, FAT, some network
+    /// mounts - answers PermissionDenied or Unsupported, which the make answers by creating the file itself).
+    fn load_or_create_with(
+        dir: &std::path::Path,
+        masters: &[MasterKey],
+        dev: bool,
+        long_lived: bool,
+        between: &dyn Fn(&std::path::Path),
+        link: &dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+    ) -> Result<Config, String> {
         let newest = masters
             .iter()
             .max_by_key(|m| m.gen)
             .ok_or("no token master")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        // what a cut start left beside the file (a new name each time): only those names, only here, never token.json
+        for said in remove_state_leftovers(dir) {
+            log_err(&said);
+        }
         let p = dir.join("token.json");
         // ENV27 leftover: an older token.json readable by others is tightened, and said
         if let Some(mode) = tighten_state_file(&p)? {
@@ -750,7 +770,7 @@ impl Config {
                 };
                 fresh.adopt_flags(dir, masters, newest, dev, long_lived);
                 between(&p);
-                if create_state_file(&p, &fresh.state_body()?)? {
+                if create_state_file_with(&p, &fresh.state_body()?, link)? {
                     return Ok(fresh);
                 }
                 // another start made the file between our look and our make: this start reads what
@@ -855,10 +875,19 @@ fn read_state_file(path: &std::path::Path) -> Result<Option<Config>, String> {
             state_file_refusal(
                 path,
                 "is no token server state file",
-                &azlin_proto::scrub::serde_message(&e.to_string()),
+                &format!(
+                    "{}. {CUT_START}",
+                    azlin_proto::scrub::serde_message(&e.to_string())
+                ),
             )
         })
 }
+
+/// What a state file that does not parse may be, said in its refusal (X-DELTA-STRUCT4-10): the file of a first start that was cut
+/// (a kill, a full disk) while it wrote it, on a file system that refuses hard links, is short and is refused like this, never
+/// replaced; and a first start on any other file system leaves `token.json.new.<hex>` when it is cut, which the next start removes
+/// (those names only, never this file).
+const CUT_START: &str = "A first start that was cut while it made this file leaves it short: if it never held a complete state, moving it away on purpose is the fix; the temporary names `token.json.new.*` of a cut start beside it are removed by the next start, this file never";
 
 /// Writes the native server's state file (`token.json`: the token master, the private issuer
 /// keys) whole and readable by its owner only (0600): a temporary file beside it, synced, renamed
@@ -877,14 +906,28 @@ pub fn write_state_file(path: &std::path::Path, body: &[u8]) -> Result<(), Strin
 /// replaced and never touched. The body is written whole, 0600, synced, to a file of its own and
 /// then linked into place: `link` fails where `rename` would replace, so two starts at once on a
 /// missing file cannot both win, and a reader never meets half a file (a file made empty first and
-/// written after would leave one for ever when the run is cut in between).
+/// written after would leave one for ever when the run is cut in between). A file system that
+/// refuses the link gets the file made in place instead ([`create_state_file_with`]).
 pub fn create_state_file(path: &std::path::Path, body: &[u8]) -> Result<bool, String> {
+    create_state_file_with(path, body, &|from, to| std::fs::hard_link(from, to))
+}
+
+/// [`create_state_file`] with the hard link of the tests' own (`link(existing, new)` as `std::fs::hard_link` takes them). A file
+/// system that REFUSES it (PermissionDenied: EPERM, Unsupported:
+/// EOPNOTSUPP - a VirtualBox shared folder, FAT, some network mounts; the old rename worked there) is answered by creating the file
+/// itself: `create_new`, written whole, synced. A cut run then leaves a short `token.json`, which the reader refuses and nothing
+/// replaces (X-DELTA-STRUCT4-10); every other failure of the link is the refusal it was.
+fn create_state_file_with(
+    path: &std::path::Path,
+    body: &[u8],
+    link: &dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> Result<bool, String> {
     let tmp = path.with_extension(format!(
         "json.new.{}",
         azlin_proto::hex(&azlin_proto::random_vec(8))
     ));
     write_private_tmp(&tmp, body, true)?;
-    let linked = std::fs::hard_link(&tmp, path);
+    let linked = link(&tmp, path);
     // our own temporary name has done its work either way; a name that cannot be removed is litter
     // beside the file, never a reason to call the made file unmade
     let removed = std::fs::remove_file(&tmp);
@@ -900,8 +943,129 @@ pub fn create_state_file(path: &std::path::Path, body: &[u8]) -> Result<bool, St
             Ok(true)
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            create_state_file_in_place(path, body).map_err(|in_place| {
+                format!(
+                    "{}: cannot be made: the hard link into place is refused ({e}) and the file cannot be created in place either ({in_place})",
+                    path.display()
+                )
+            })
+        }
         Err(e) => Err(format!("{}: cannot be made ({e})", path.display())),
     }
+}
+
+/// The state file made in place, for a file system that refuses hard links: created NEW (`Ok(false)` where an entry is there
+/// already: it is never replaced, never touched), 0600, written whole and synced, the folder synced. There is no step between
+/// "made" and "whole": a run cut in between, or a write that fails (a full disk), leaves a short file, which [`read_state_file`]
+/// refuses in words that say what it may be, and nothing replaces.
+fn create_state_file_in_place(path: &std::path::Path, body: &[u8]) -> Result<bool, String> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = match o.open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    f.write_all(body).and_then(|()| f.sync_all()).map_err(|e| {
+        format!("the write failed ({e}); the short file stays for the reader to refuse: move it away on purpose and start again")
+    })?;
+    sync_folder_of(path);
+    Ok(true)
+}
+
+/// A start's temporary files of [`create_state_file`], `token.json.new.` and the 16 hex digits of one random name per start (the old
+/// fixed name was written over by the next start; a new one stays where a run was cut): nothing else matches.
+fn is_state_leftover(name: &str) -> bool {
+    name.strip_prefix("token.json.new.").is_some_and(|hex| {
+        hex.len() == 16 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// How old such a file is before a start removes it: a start that is making the file right now has its temporary name for some
+/// milliseconds, and a second start must not take it from under the link.
+const STATE_LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Removes the temporary files a cut start left in the state folder `dir` (X-DELTA-STRUCT4-10: a kill between the write of
+/// `token.json.new.<hex>` and its link left a 0600 copy of the token master under a NEW random name each time). Only those names
+/// ([`is_state_leftover`]), only directly in `dir`, only regular files (a link or a folder of that name is left and said), only
+/// ones older than [`STATE_LEFTOVER_AGE`] - and never `token.json` or `token.json.tmp`, which no such name matches. A name that
+/// was linked to `token.json` before the kill is a second name of the same file: removing it leaves the state where it is. One
+/// sentence per file removed, left or not removable, for the start to say: litter is never a reason to refuse the start.
+fn remove_state_leftovers(dir: &std::path::Path) -> Vec<String> {
+    let mut said = Vec::new();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            said.push(format!(
+                "{}: the temporary files of a cut start cannot be looked for ({e})",
+                dir.display()
+            ));
+            return said;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                said.push(format!(
+                    "{}: a folder entry cannot be read ({e})",
+                    dir.display()
+                ));
+                continue;
+            }
+        };
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str().filter(|n| is_state_leftover(n)) else {
+            continue;
+        };
+        let path = dir.join(name);
+        // the entry itself, not what it points to
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) => {
+                said.push(format!(
+                    "{}: cannot be looked at ({e}): left",
+                    path.display()
+                ));
+                continue;
+            }
+        };
+        if !meta.file_type().is_file() {
+            said.push(format!("{}: is no regular file: left", path.display()));
+            continue;
+        }
+        // an age that cannot be read (no mtime, one in the future) is no old file: it stays
+        let old = match meta
+            .modified()
+            .map(|m| std::time::SystemTime::now().duration_since(m))
+        {
+            Ok(Ok(age)) => age >= STATE_LEFTOVER_AGE,
+            _ => false,
+        };
+        if !old {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => said.push(format!(
+                "{}: the temporary file of a start that was cut, removed",
+                path.display()
+            )),
+            Err(e) => said.push(format!("{}: cannot be removed ({e}): left", path.display())),
+        }
+    }
+    said
 }
 
 /// `tmp` written whole and synced, readable by its owner only. `new`: the file must not exist yet
