@@ -1163,6 +1163,6 @@ mod tests {
             assert_eq!(sql.matches('?').count(), 1, "{sql}");
         }
         assert_eq!(drop_unsigned_waiting_sql().matches('?').count(), 1);
-        assert!(DROP_BATCHES >= 1 && DROP_BATCH_ROWS >= 100);
+        const { assert!(DROP_BATCHES >= 1 && DROP_BATCH_ROWS >= 100) };
     }
 }

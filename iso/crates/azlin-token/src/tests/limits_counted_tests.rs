@@ -992,7 +992,7 @@ fn x_delta_offsite5_1_the_poll_reads_no_column_of_a_row_as_a_default() {
                 shape.column,
                 shape.bind(1)
             ),
-            &[odd.clone()],
+            std::slice::from_ref(&odd),
         )
         .expect("the edit");
         db.reset_largest();
