@@ -8126,3 +8126,37 @@ fn x_delta_node9_2_a_second_payment_whose_refund_failed_is_kept_beside_its_word_
         "the decision is taken once"
     );
 }
+
+/// X-DELTA-MONEY6-7, the server's half: the life of a sealed signup is the CONTRACT's item the client's erase of its
+/// secret reads (`azlin_contract::HANDOVER_KEPT_DAYS` and `CASH_HANDOVER_FACTOR`), not a number written here: a card
+/// payer's is purged after that many days from the approval's day, a cash buyer's after that times the factor. The
+/// server's own 30 and 4 copied the numbers across two repos; a server that kept a hand-over longer than the client
+/// keeps its secret leaves a paid drive nobody can open. The days of this test come from the contract's items, so a
+/// server whose life differs from them fails it.
+#[test]
+fn x_delta_money6_7_the_server_keeps_a_hand_over_exactly_as_long_as_the_contract_says() {
+    let card = i64::from(azlin_contract::HANDOVER_KEPT_DAYS);
+    let cash = card * i64::from(azlin_contract::CASH_HANDOVER_FACTOR);
+    let (svc, _) = approved_at_t0("cash");
+    assert_eq!(
+        poll_after(&svc, cash),
+        ("approved".to_string(), true),
+        "the last day of a cash buyer's hand-over"
+    );
+    assert_eq!(
+        poll_after(&svc, cash + 1),
+        ("approved".to_string(), false),
+        "the day after it"
+    );
+    let (svc, _) = approved_at_t0("card");
+    assert_eq!(
+        poll_after(&svc, card),
+        ("approved".to_string(), true),
+        "the last day of a card payer's hand-over"
+    );
+    assert_eq!(
+        poll_after(&svc, card + 1),
+        ("approved".to_string(), false),
+        "the day after it"
+    );
+}

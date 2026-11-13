@@ -27,16 +27,21 @@ use crate::{
 
 /// How long a sealed signup stays for its app to fetch (CLAIM CONTRACT v1): it is not deleted on
 /// read, so an app that crashed before it saved the drive gets it again; purged this many days
-/// after its `day`. A cash buyer's stays [`CASH_HANDOFF_KEPT_DAYS`] ([`purge_handoffs`]).
-pub const HANDOFF_KEPT_DAYS: azlin_proto::units::Days = azlin_proto::units::Days::new(30);
+/// after its `day`. A cash buyer's stays [`CASH_HANDOFF_KEPT_DAYS`] ([`purge_handoffs`]). The number is the
+/// contract's ([`azlin_contract::HANDOVER_KEPT_DAYS`]), which the client's erase of the hand-over's secret reads
+/// as well: a server that kept a hand-over longer than the client keeps its secret leaves a paid drive nobody can
+/// open (X-DELTA-MONEY6-7).
+pub const HANDOFF_KEPT_DAYS: azlin_proto::units::Days =
+    azlin_proto::units::Days::new(azlin_contract::HANDOVER_KEPT_DAYS);
 
 /// How many times as long a CASH buyer's sealed signup stays as a card payer's (MONEY2-2). A cash
 /// buyer posted the money and went away: the operator activates the checkout when the post is
 /// opened - up to [`cash::EXPIRES_SECS`] (60 days) after the order, whenever that is - and the
 /// buyer's app asks once a day, only while it runs (a holiday, a replaced computer). The approval
 /// nulls the claim key, so the server cannot seal a signup again: a hand-over purged before the app
-/// came for it is a paid drive nobody can open.
-pub const CASH_HANDOFF_FACTOR: u32 = 4;
+/// came for it is a paid drive nobody can open. The factor is the contract's
+/// ([`azlin_contract::CASH_HANDOVER_FACTOR`]), as the days are (X-DELTA-MONEY6-7).
+pub const CASH_HANDOFF_FACTOR: u32 = azlin_contract::CASH_HANDOVER_FACTOR;
 
 /// How long a cash buyer's sealed signup stays, from the day of the approval: 120 days.
 pub const CASH_HANDOFF_KEPT_DAYS: azlin_proto::units::Days =
