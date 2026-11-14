@@ -6,10 +6,19 @@
 //! `execute` requests, or one `batch` whose step conditions make a transaction, ending with
 //! `close`. That is what this server speaks, with `sequence` and `get_autocommit` beside it, and
 //! `GET /health` and `GET /v2` for the checks. A token is checked as sqld checks it with
-//! `--auth-jwt-key-file`: signed by the key (EdDSA), not expired, and `"a": "ro"` only reads.
-//! A token with `fine_grained_permissions` (a node's, from the environment's seed) reaches only
-//! the tables it names, with the actions it names, as Turso holds a node's token to them (M10,
-//! C04): SQLite's authorizer refuses the rest when the statement is prepared.
+//! `--auth-jwt-key-file`: signed by the key (EdDSA), not expired, and `"a": "ro"` only reads - a
+//! pipeline with a statement that writes is refused WHOLE, with HTTP 403 and sqld's own words
+//! ([`FORBIDDEN_WRITE`]), before any of its requests runs. That is everything the open-source sqld
+//! enforces, and so everything this stand-in enforces by default (ARCH31-4a; the pair test
+//! `arch31_4a_the_stand_in_answers_as_sqld_does` sends the same pipelines to both).
+//!
+//! The per-table claim of a node's token (`fine_grained_permissions`, from the environment's seed;
+//! M10, C04) is NOT read by sqld, so a node token is a whole-database read-write token there - DDL,
+//! `drives` and `checkouts` included (X-DELTA-ARCH31-1, run on sqld 0.24.31) - and it is one here.
+//! The claim is the owner's model of what Turso Cloud might enforce, which nobody has seen enforced
+//! (C04's run): `Standin::turso_model` (the flag `--turso-model`) holds a token to its claim with
+//! SQLite's authorizer, labelled the Turso model and off by default. A test that passes because the
+//! model refused a node proves the model, never the provider.
 //!
 //! Where it differs from Turso:
 //! - SQLite underneath, not libSQL: libSQL's own SQL (vector search, `ALTER COLUMN`) is not there;
@@ -17,7 +26,17 @@
 //!   and a transaction it leaves open is rolled back when it ends (as when sqld closes a stream);
 //! - Hrana 2 over JSON only: `/v3` and protobuf answer 404, so a v3 client falls back to v2;
 //! - one pipeline at a time: a pipeline runs whole before the next one starts;
-//! - no stored statements, no `describe`, and no usage counts (`rows_read`, `rows_written` are 0).
+//! - the words of a 401 are its own (`Authentication failed: ..`; sqld's are ``Unauthorized: `The JWT has expired` ``): the status
+//!   is the same, and the words of a refused write are sqld's;
+//! - no stored statements, no `describe`, and no usage counts (`rows_read`, `rows_written` are 0);
+//! - no namespaces: sqld addresses one by the first label of the Host header and reads a `p` claim
+//!   (`{"p": {"ro": {"ns": [..]}}}`), and an unscoped `a: rw` token reaches every namespace there; this
+//!   serves one database per process and reads no `p` claim (ARCH31R finding 11): a self-hosted split of
+//!   the control database is one server and one key per database;
+//! - no file functions: sqld has the shell's `readfile`, `writefile`, `fsdir` and `lsmode` built in and
+//!   answers them to every token, a read-only one included (ARCH31R-1: it reads and writes the server's
+//!   files); this has none, so it is STRICTER than sqld there, and what sqld does is told by
+//!   `ctl/sqld_proof_tests.rs` alone.
 //!
 //! For a test that cuts the requests of an operation (RF16, the cut matrix; test builds only):
 //! `CutPlan` numbers the pipelines the stand-in receives and cuts the one a test names - the
@@ -51,6 +70,13 @@ const LEEWAY_SECS: i64 = 60;
 /// How long a statement waits for another connection's lock on the file (an operator's
 /// `sqlite3` looking at it) before it fails as busy.
 const BUSY_WAIT: Duration = Duration::from_secs(5);
+
+/// What sqld answers a request of a read-only token that would write: HTTP 403 for the whole request
+/// (`{"error": ..}`), whatever else its pipeline holds, with the namespace it names (`default`: the
+/// one sqld serves without `--enable-namespaces`). The words are sqld's, typo included; the Hrana
+/// client reads the status, not the words.
+pub const FORBIDDEN_WRITE: &str =
+    "Authorization forbidden: Current session doesn't not have Write permission to namespace default";
 
 /// One answer: its status, its content type and its body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,6 +303,9 @@ pub struct Standin {
     /// The key a token must be signed with; none: every request is let in, as sqld without a key
     /// file lets them in.
     key: Option<ed25519_dalek::VerifyingKey>,
+    /// The Turso model: a token's `fine_grained_permissions` are read and enforced. Off: they are
+    /// not read at all, as sqld does not read them.
+    turso_model: bool,
 }
 
 impl Standin {
@@ -302,7 +331,18 @@ impl Standin {
         Ok(Standin {
             conn: Mutex::new(conn),
             key,
+            turso_model: false,
         })
+    }
+
+    /// The same stand-in with Turso's per-table claim enforced (`on`): a token with
+    /// `fine_grained_permissions` reaches only the tables it names with the actions it names, and a
+    /// claim that does not read is no token. This is the owner's MODEL of Turso Cloud (C04), not
+    /// what the pinned sqld does; off, the claim is ignored and the stand-in answers as sqld does.
+    #[must_use]
+    pub fn turso_model(mut self, on: bool) -> Standin {
+        self.turso_model = on;
+        self
     }
 
     /// The answer to one HTTP request: `authorization` is the request's header as sent.
@@ -374,15 +414,20 @@ impl Standin {
         let Some(requests) = req.get("requests").and_then(Json::as_array) else {
             return Reply::json(400, &json!({ "error": "a pipeline needs its requests" }));
         };
-        let results = self.pipeline(access, grants, requests, fail_last);
+        // sqld judges a read-only token before it runs anything: one statement that writes refuses
+        // the whole HTTP request, the reads before it unanswered
+        if access == Access::ReadOnly && self.writes_in(requests) {
+            return Reply::json(403, &json!({ "error": FORBIDDEN_WRITE }));
+        }
+        let results = self.pipeline(grants, requests, fail_last);
         Reply::json(
             200,
             &json!({ "baton": null, "base_url": null, "results": results }),
         )
     }
 
-    /// What the request's token allows: reads or writes, and the tables it reaches when it
-    /// names them.
+    /// What the request's token allows: reads or writes, and, in the Turso model only, the tables it
+    /// reaches when it names them.
     fn access(&self, authorization: Option<&str>) -> Result<(Access, Option<Grants>), String> {
         let Some(key) = &self.key else {
             return Ok((Access::ReadWrite, None));
@@ -400,27 +445,66 @@ impl Standin {
                 return Err("Authentication failed: the token has expired".to_string());
             }
         }
-        let grants = claims
-            .get("fine_grained_permissions")
-            .map(Grants::from_claim)
-            .transpose()?;
-        let access = match claims.get("a").and_then(Json::as_str) {
-            Some("ro") => Access::ReadOnly,
-            _ => Access::ReadWrite,
+        // sqld reads no such claim: only the Turso model does
+        let grants = if self.turso_model {
+            claims
+                .get("fine_grained_permissions")
+                .map(Grants::from_claim)
+                .transpose()?
+        } else {
+            None
         };
+        // sqld: `ro` reads; `rw` and NO claim at all are full access (a mint that forgets `a` hands out the
+        // whole database); any other value is no token (it fails closed: 401)
+        let access =
+            match claims.get("a") {
+                None => Access::ReadWrite,
+                Some(a) => match a.as_str() {
+                    Some("ro") => Access::ReadOnly,
+                    Some("rw") => Access::ReadWrite,
+                    _ => return Err(
+                        "Authentication failed: the token's access claim is no value sqld knows"
+                            .to_string(),
+                    ),
+                },
+            };
         Ok((access, grants))
     }
 
-    /// Runs `requests` in order on the connection: one result each. With `grants`, SQLite's
-    /// authorizer holds every statement of the pipeline to them. With `fail_last`, the database
-    /// fails the last statement of the pipeline as a failing database does (`Cut::Fail`).
-    fn pipeline(
-        &self,
-        access: Access,
-        grants: Option<Grants>,
-        requests: &[Json],
-        fail_last: bool,
-    ) -> Vec<Json> {
+    /// Whether a request of `requests` holds a statement that writes: what a read-only token is
+    /// refused (see [`sql_writes`]). Batches count every step whatever its condition, as sqld judges
+    /// the statements and not the run.
+    fn writes_in(&self, requests: &[Json]) -> bool {
+        let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        requests
+            .iter()
+            .any(|r| match r.get("type").and_then(Json::as_str) {
+                Some("execute") => r
+                    .pointer("/stmt/sql")
+                    .and_then(Json::as_str)
+                    .is_some_and(|sql| sql_writes(&conn, sql)),
+                Some("batch") => r
+                    .pointer("/batch/steps")
+                    .and_then(Json::as_array)
+                    .is_some_and(|steps| {
+                        steps.iter().any(|s| {
+                            s.pointer("/stmt/sql")
+                                .and_then(Json::as_str)
+                                .is_some_and(|sql| sql_writes(&conn, sql))
+                        })
+                    }),
+                Some("sequence") => r
+                    .get("sql")
+                    .and_then(Json::as_str)
+                    .is_some_and(|sql| sequence_writes(&conn, sql)),
+                _ => false,
+            })
+    }
+
+    /// Runs `requests` in order on the connection: one result each. With `grants` (the Turso model),
+    /// SQLite's authorizer holds every statement of the pipeline to them. With `fail_last`, the
+    /// database fails the last statement of the pipeline as a failing database does (`Cut::Fail`).
+    fn pipeline(&self, grants: Option<Grants>, requests: &[Json], fail_last: bool) -> Vec<Json> {
         let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         let held = grants.is_some();
         if let Some(g) = grants {
@@ -455,12 +539,10 @@ impl Standin {
         let out = requests
             .iter()
             .enumerate()
-            .map(
-                |(i, r)| match request(&conn, access, r, doomed == Some(i)) {
-                    Ok(response) => json!({ "type": "ok", "response": response }),
-                    Err(error) => json!({ "type": "error", "error": error }),
-                },
-            )
+            .map(|(i, r)| match request(&conn, r, doomed == Some(i)) {
+                Ok(response) => json!({ "type": "ok", "response": response }),
+                Err(error) => json!({ "type": "error", "error": error }),
+            })
             .collect();
         if held {
             // the next pipeline's token is its own
@@ -558,12 +640,7 @@ fn io_failure() -> Json {
 
 /// One request of a pipeline: its response, or its error. With `fail`, its statement - a batch's
 /// last one before its COMMIT - is failed instead of run.
-fn request(
-    conn: &rusqlite::Connection,
-    access: Access,
-    r: &Json,
-    fail: bool,
-) -> Result<Json, Json> {
+fn request(conn: &rusqlite::Connection, r: &Json, fail: bool) -> Result<Json, Json> {
     match r.get("type").and_then(Json::as_str) {
         Some("execute") => {
             let stmt = r
@@ -572,25 +649,20 @@ fn request(
             if fail {
                 return Err(io_failure());
             }
-            Ok(json!({ "type": "execute", "result": execute(conn, access, stmt)? }))
+            Ok(json!({ "type": "execute", "result": execute(conn, stmt)? }))
         }
         Some("batch") => {
             let steps = r
                 .pointer("/batch/steps")
                 .and_then(Json::as_array)
                 .ok_or_else(|| error("a batch request needs its steps"))?;
-            Ok(json!({ "type": "batch", "result": batch(conn, access, steps, fail) }))
+            Ok(json!({ "type": "batch", "result": batch(conn, steps, fail) }))
         }
         Some("sequence") => {
             let sql = r
                 .get("sql")
                 .and_then(Json::as_str)
                 .ok_or_else(|| error("a sequence needs its sql: stored statements are not supported by the local stand-in"))?;
-            if access == Access::ReadOnly {
-                return Err(error(
-                    "Authorization forbidden: a read-only token runs no sequence here",
-                ));
-            }
             conn.execute_batch(sql).map_err(|e| sql_error(&e))?;
             Ok(json!({ "type": "sequence" }))
         }
@@ -619,7 +691,7 @@ fn parameter(st: &rusqlite::Statement<'_>, name: &str) -> Result<Option<usize>, 
 }
 
 /// One statement: its columns, its rows, what it changed.
-fn execute(conn: &rusqlite::Connection, access: Access, stmt: &Json) -> Result<Json, Json> {
+fn execute(conn: &rusqlite::Connection, stmt: &Json) -> Result<Json, Json> {
     let sql = stmt.get("sql").and_then(Json::as_str).ok_or_else(|| {
         error(
             "a statement needs its sql: stored statements are not supported by the local stand-in",
@@ -631,12 +703,6 @@ fn execute(conn: &rusqlite::Connection, access: Access, stmt: &Json) -> Result<J
         .unwrap_or(true);
     let mut st = conn.prepare(sql).map_err(|e| sql_error(&e))?;
     let readonly = st.readonly();
-    if access == Access::ReadOnly && !readonly {
-        return Err(json!({
-            "message": "Authorization forbidden: a read-only token cannot write",
-            "code": "SQLITE_AUTH",
-        }));
-    }
     for (i, a) in stmt
         .get("args")
         .and_then(Json::as_array)
@@ -712,7 +778,7 @@ fn last_statement(steps: &[Json]) -> Option<usize> {
 /// it failed (both null for a step that did not run). With `fail_last`, the step
 /// [`last_statement`] names fails instead of running (`Cut::Fail`): the steps after it that
 /// depend on it are skipped, and the batch's ROLLBACK runs.
-fn batch(conn: &rusqlite::Connection, access: Access, steps: &[Json], fail_last: bool) -> Json {
+fn batch(conn: &rusqlite::Connection, steps: &[Json], fail_last: bool) -> Json {
     let mut results: Vec<Json> = Vec::with_capacity(steps.len());
     let mut errors: Vec<Json> = Vec::with_capacity(steps.len());
     let doomed = fail_last.then(|| last_statement(steps)).flatten();
@@ -724,7 +790,7 @@ fn batch(conn: &rusqlite::Connection, access: Access, steps: &[Json], fail_last:
         let (result, err) = match runs {
             Ok(true) if doomed == Some(i) => (Json::Null, io_failure()),
             Ok(true) => match step.get("stmt") {
-                Some(s) => match execute(conn, access, s) {
+                Some(s) => match execute(conn, s) {
                     Ok(r) => (r, Json::Null),
                     Err(e) => (Json::Null, e),
                 },
@@ -787,6 +853,57 @@ fn condition(
             other.unwrap_or("without a type")
         ))),
     }
+}
+
+/// Whether `sql` writes, as the stand-in judges a read-only token's statement: SQLite's own answer
+/// when it prepares (`sqlite3_stmt_readonly`: `begin`, `commit` and `savepoint` are reads, a
+/// `with .. insert` and a `pragma user_version = 7` are not), else the statement's words - sqld
+/// judges the TEXT before it looks for a table, so an insert into a table that is not there is
+/// refused as a write too (run on sqld 0.24.31).
+fn sql_writes(conn: &rusqlite::Connection, sql: &str) -> bool {
+    match conn.prepare(sql) {
+        Ok(st) => !st.readonly(),
+        Err(_) => words_write(sql),
+    }
+}
+
+/// Whether the words of a statement that does not prepare say it writes: it is a read only when it
+/// starts as one (`select`, `explain`, `values`, a transaction's control) or is a `with` that names
+/// no write verb.
+fn words_write(sql: &str) -> bool {
+    let mut rest = sql;
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--") {
+            rest = after.split_once('\n').map_or("", |(_, r)| r);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, r)| r);
+        } else {
+            break;
+        }
+    }
+    let lower = rest.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    match words.first().copied() {
+        Some("select" | "explain" | "values" | "begin" | "commit" | "end" | "rollback") => false,
+        Some("savepoint" | "release") => false,
+        Some("with") => words
+            .iter()
+            .any(|w| matches!(*w, "insert" | "update" | "delete" | "replace")),
+        // nothing, or a verb that changes data or the schema
+        _ => true,
+    }
+}
+
+/// Whether a `sequence`'s SQL holds a statement that writes: each statement between `;` by itself
+/// (a `;` inside a string cuts it wrong, which only ever refuses more).
+fn sequence_writes(conn: &rusqlite::Connection, sql: &str) -> bool {
+    sql.split(';')
+        .filter(|s| !s.trim().is_empty())
+        .any(|s| sql_writes(conn, s))
 }
 
 /// A Hrana value as SQLite takes it.
@@ -966,16 +1083,24 @@ where
 }
 
 /// `azctl local-db --http-listen-addr 127.0.0.1:8080 (--db-path DIR | --memory)
-/// [--auth-jwt-key-file FILE]`: the stand-in as a process of its own.
+/// [--auth-jwt-key-file FILE [--turso-model]]`: the stand-in as a process of its own.
+/// `--turso-model` (needs the key file: the claims are in the tokens) holds a token to its
+/// `fine_grained_permissions`, the owner's model of Turso Cloud and not what sqld does.
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let mut listen: Option<String> = None;
     let mut dir: Option<std::path::PathBuf> = None;
     let mut memory = false;
+    let mut turso_model = false;
     let mut key_file: Option<std::path::PathBuf> = None;
     let mut i = 0;
     while let Some(flag) = args.get(i) {
         if flag == "--memory" {
             memory = true;
+            i += 1;
+            continue;
+        }
+        if flag == "--turso-model" {
+            turso_model = true;
             i += 1;
             continue;
         }
@@ -996,6 +1121,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         memory != dir.is_some(),
         "local-db: either --db-path <folder> or --memory"
     );
+    anyhow::ensure!(
+        !turso_model || key_file.is_some(),
+        "local-db: --turso-model holds a token to its claims, so it needs --auth-jwt-key-file"
+    );
     azinit::util::logging::init("[local-db] ", azinit::util::logging::level_from_env(), true);
     let key = match &key_file {
         Some(f) => {
@@ -1008,7 +1137,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         }
         None => None,
     };
-    let db = Arc::new(Standin::open(dir.as_deref(), key)?);
+    let db = Arc::new(Standin::open(dir.as_deref(), key)?.turso_model(turso_model));
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .map_err(|e| anyhow::anyhow!("local-db: {listen}: {e}"))?;
@@ -1018,10 +1147,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
             || "in memory".to_string(),
             |d| d.join(DATA_FILE).display().to_string()
         ),
-        if key_file.is_some() {
-            "checked"
-        } else {
-            "not checked"
+        match (key_file.is_some(), turso_model) {
+            (false, _) => "not checked",
+            (true, false) => "checked (the claim of a node's token is not read, as sqld does not)",
+            (true, true) => "checked, held to their claims (the Turso model, not sqld)",
         }
     );
     serve(listener, db).await?;

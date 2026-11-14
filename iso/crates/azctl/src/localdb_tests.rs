@@ -59,6 +59,16 @@ fn standin() -> Arc<Standin> {
     Arc::new(Standin::open(None, Some(key().verifying_key())).unwrap())
 }
 
+/// The stand-in with Turso's per-table claim enforced: the owner's MODEL of Turso Cloud (C04), which the
+/// pinned sqld does not implement (ARCH31-4a). A test that needs it says so by asking for it.
+fn model_standin() -> Arc<Standin> {
+    Arc::new(
+        Standin::open(None, Some(key().verifying_key()))
+            .unwrap()
+            .turso_model(true),
+    )
+}
+
 fn client(db: &Arc<Standin>, token: Option<String>) -> Client<Direct> {
     Client::new(Direct(db.clone()), "http://db.test", token)
 }
@@ -255,17 +265,42 @@ fn a_request_without_a_valid_token_is_refused_as_sqld_refuses_it() {
     assert_eq!(db.handle("GET", "/health", None, b"").status, 200);
 
     let ro = token(&key(), &json!({"a": "ro", "exp": azinit::util::now() + 60}));
-    let (status, v) = pipeline(
-        &db,
-        Some(&ro),
-        json!([exec("select 1 as one"), exec("create table w (x integer)")]),
-    );
+    let (status, v) = pipeline(&db, Some(&ro), json!([exec("select 1 as one")]));
     assert_eq!(status, 200, "{v}");
     assert_eq!(
         v["results"][0]["type"], "ok",
         "a read-only token reads: {v}"
     );
-    assert_eq!(v["results"][1]["type"], "error", "and does not write: {v}");
+    // sqld: a token with NO `a` claim is full access, one whose `a` it does not know is no token (401)
+    let noa = token(&key(), &json!({"exp": azinit::util::now() + 60}));
+    let (status, v) = pipeline(
+        &db,
+        Some(&noa),
+        json!([exec("create table w2 (x integer)")]),
+    );
+    assert_eq!(status, 200, "no `a` claim: {v}");
+    for a in ["bogus", "read-only", "RO", "", "admin"] {
+        let odd = token(&key(), &json!({"a": a, "exp": azinit::util::now() + 60}));
+        assert_eq!(
+            pipeline(&db, Some(&odd), json!([exec("select 1")])).0,
+            401,
+            "a = {a:?}"
+        );
+    }
+    // and does not write: sqld refuses the whole request, HTTP 403, where the stand-in of before
+    // answered 200 with a statement error for the write (ARCH31-4a (b): it is the 403 that sqld
+    // sends and that the nodes' client reads as refused credentials)
+    let (status, v) = pipeline(
+        &db,
+        Some(&ro),
+        json!([exec("select 1 as one"), exec("create table w (x integer)")]),
+    );
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(
+        v,
+        json!({ "error": FORBIDDEN_WRITE }),
+        "no result of the read"
+    );
 }
 
 #[test]
@@ -957,14 +992,17 @@ async fn a_second_request_replaces_the_first() {
     );
 }
 
-/// C04 (M10): a node's token names the tables it reaches, as Turso's Platform API mints it. The
-/// stand-in holds it to them as Turso does: it reads what it may read and writes what it may
-/// write, every other statement is refused when it is prepared (the table named), nothing a
-/// refused statement asked for happened, and the operator's token, in the pipelines after, is
-/// held to none of it.
+/// C04 (M10), THE TURSO MODEL (`Standin::turso_model`, off by default; ARCH31-4a relabelled it): a node's
+/// token names the tables it reaches, as Turso's Platform API mints it, and the model holds it to them
+/// as the owner supposes Turso Cloud does - nobody has seen that enforced, and the pinned sqld does not
+/// do it (X-DELTA-ARCH31-1): it reads what it may read and writes what it may write, every other
+/// statement is refused when it is prepared (the table named), nothing a refused statement asked for
+/// happened, and the operator's token, in the pipelines after, is held to none of it. It proves the
+/// model; `arch31_4a_the_default_stand_in_lets_a_node_token_write_every_table_as_sqld_does` is what
+/// sqld does.
 #[tokio::test]
-async fn c04_a_node_token_reaches_only_the_tables_it_names() {
-    let db = standin();
+async fn c04_model_a_node_token_reaches_only_the_tables_it_names() {
+    let db = model_standin();
     let admin = client(&db, Some(rw()));
     for sql in [
         "create table nodes (id integer primary key, name text)",
@@ -1061,11 +1099,12 @@ async fn c04_a_node_token_reaches_only_the_tables_it_names() {
         .unwrap();
 }
 
-/// A token whose permissions do not read is no token: refused at the door, never taken as one
-/// without limits.
+/// THE TURSO MODEL: a token whose permissions do not read is no token: refused at the door, never taken as one
+/// without limits. (sqld reads no such claim and takes the token: the default stand-in does the same,
+/// `arch31_4a_a_claim_that_does_not_read_is_ignored_by_default_and_refused_in_the_model`.)
 #[test]
-fn c04_a_token_with_permissions_that_do_not_read_is_refused() {
-    let db = standin();
+fn c04_model_a_token_with_permissions_that_do_not_read_is_refused() {
+    let db = model_standin();
     let bad = token(
         &key(),
         &json!({"a": "rw", "exp": azinit::util::now() + 60, "fine_grained_permissions": {"t": "nodes"}}),
@@ -1079,6 +1118,225 @@ fn c04_a_token_with_permissions_that_do_not_read_is_refused() {
             .contains("fine_grained_permissions"),
         "{v}"
     );
+}
+
+/// ARCH31-4a (b), RED on the stand-in of before: the claim of a node's token is not read, as sqld does not
+/// read it, so the cells the model refuses (`c04_model_a_node_token_reaches_only_the_tables_it_names`: a
+/// table the claim does not name, a write where it only reads, DDL) all go through and happen. It
+/// failed on the old code at the first of them, `update nodes ..` ("may not data_update on the table nodes").
+#[tokio::test]
+async fn arch31_4a_the_default_stand_in_lets_a_node_token_write_every_table_as_sqld_does() {
+    let db = standin();
+    let admin = client(&db, Some(rw()));
+    for sql in [
+        "create table nodes (id integer primary key, name text)",
+        "create table node_status (node_id integer primary key, at integer)",
+        "create table checkouts (id text primary key, euros integer)",
+        "insert into nodes(id, name) values(1, 'n1')",
+        "insert into checkouts(id, euros) values('c1', 500)",
+    ] {
+        admin.execute(sql, vec![]).await.unwrap();
+    }
+    let node = token(
+        &key(),
+        &json!({
+            "a": "rw",
+            "exp": azinit::util::now() + 3600,
+            "sub": "n1",
+            "fine_grained_permissions": [
+                {"t": ["nodes"], "a": ["data_read"]},
+                {"t": ["node_status"], "a": ["data_read", "data_add", "data_update", "data_delete"]},
+            ],
+        }),
+    );
+    let n = client(&db, Some(node));
+    let paid = n
+        .query("select euros from checkouts", vec![])
+        .await
+        .expect("a table the claim does not name is read");
+    assert_eq!(paid.first().map(|r| r.i64("euros")), Some(500));
+    assert_eq!(
+        n.execute("update nodes set name = 'x' where id = 1", vec![])
+            .await
+            .expect("a table the claim names to read is updated"),
+        1
+    );
+    n.execute("insert into nodes(id, name) values(2, 'n2')", vec![])
+        .await
+        .expect("inserted");
+    n.execute("delete from checkouts where id = 'c1'", vec![])
+        .await
+        .expect("a table the claim does not name is deleted from");
+    n.execute("create table own (x integer)", vec![])
+        .await
+        .expect("DDL");
+    // and every one of them happened
+    let names = admin
+        .query("select name from nodes order by id", vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        names.iter().map(|r| r.str("name")).collect::<Vec<_>>(),
+        ["x", "n2"]
+    );
+    let left = admin
+        .query("select count(*) as n from checkouts", vec![])
+        .await
+        .unwrap();
+    assert_eq!(left.first().map(|r| r.i64("n")), Some(0));
+    let own = admin
+        .query("select name from sqlite_master where name = 'own'", vec![])
+        .await
+        .unwrap();
+    assert_eq!(own.rows.len(), 1, "the node's table is there");
+}
+
+/// ARCH31-4a (b): a claim that does not read is ignored by default - sqld has no claim to read - and is no
+/// token in the Turso model.
+#[test]
+fn arch31_4a_a_claim_that_does_not_read_is_ignored_by_default_and_refused_in_the_model() {
+    let bad = token(
+        &key(),
+        &json!({"a": "rw", "exp": azinit::util::now() + 60, "fine_grained_permissions": {"t": "nodes"}}),
+    );
+    let (status, v) = pipeline(&standin(), Some(&bad), json!([exec("select 1")]));
+    assert_eq!(status, 200, "ignored, as sqld ignores it: {v}");
+    let (status, _) = pipeline(&model_standin(), Some(&bad), json!([exec("select 1")]));
+    assert_eq!(status, 401, "the model refuses it");
+}
+
+/// ARCH31-4a (b), RED on the stand-in of before (it answered 200 with a statement error for the write): a
+/// token with the whole-database claim `"a": "ro"` is refused a request that would write with HTTP 403 and
+/// sqld's words, WHOLE - the reads of its pipeline are not answered - for every kind of write the review
+/// ran on sqld (ARCH29 9.10.8 (a)); it reads, and the same holds in the Turso model. What it is not
+/// refused: reads, `pragma table_info`, `explain`, a transaction's control, a batch or a sequence of reads.
+#[tokio::test]
+async fn arch31_4a_a_read_only_token_is_refused_a_whole_request_with_403_and_sqlds_words() {
+    let batch = |sqls: &[&str]| json!({"type": "batch", "batch": {"steps": sqls.iter().map(|q| json!({"stmt": {"sql": q, "args": []}})).collect::<Vec<_>>()}});
+    let writes: Vec<(&str, Json)> = vec![
+        (
+            "insert",
+            json!([exec("insert into t(id, v) values (3, 'c')")]),
+        ),
+        ("update", json!([exec("update t set v = 'z'")])),
+        (
+            "update of a rowid",
+            json!([exec("update t set rowid = 99 where id = 1")]),
+        ),
+        ("delete", json!([exec("delete from t")])),
+        (
+            "insert or replace",
+            json!([exec("insert or replace into t(id, v) values (1, 'F')")]),
+        ),
+        (
+            "replace",
+            json!([exec("replace into t(id, v) values (1, 'F')")]),
+        ),
+        (
+            "upsert",
+            json!([exec(
+                "insert into t(id, v) values (1, 'F') on conflict(id) do update set v = 'F'"
+            )]),
+        ),
+        (
+            "with .. insert",
+            json!([exec(
+                "with x as (select 5 as id) insert into t(id, v) select id, 'w' from x"
+            )]),
+        ),
+        ("create table", json!([exec("create table z (x)")])),
+        ("alter table", json!([exec("alter table t add column w")])),
+        (
+            "a pragma that writes",
+            json!([exec("pragma user_version = 7")]),
+        ),
+        (
+            "an insert into a table that is not there",
+            json!([exec("insert into ctl_write_probe(x) values (1)")]),
+        ),
+        (
+            "a write after reads",
+            json!([
+                exec("select 1"),
+                exec("insert into t(id, v) values (3, 'c')"),
+                exec("select 2")
+            ]),
+        ),
+        (
+            "begin, insert, rollback",
+            json!([
+                exec("begin"),
+                exec("insert into t(id, v) values (3, 'c')"),
+                exec("rollback")
+            ]),
+        ),
+        (
+            "a batch with an insert",
+            json!([batch(&[
+                "begin",
+                "insert into t(id, v) values (3, 'c')",
+                "commit"
+            ])]),
+        ),
+        (
+            "a sequence with an insert",
+            json!([{"type": "sequence", "sql": "select 1; insert into t(id, v) values (3, 'c')"}]),
+        ),
+    ];
+    let reads: Vec<(&str, Json)> = vec![
+        ("select", json!([exec("select * from t")])),
+        ("pragma table_info", json!([exec("pragma table_info(t)")])),
+        ("explain", json!([exec("explain select * from t")])),
+        (
+            "begin, select, rollback",
+            json!([exec("begin"), exec("select 1"), exec("rollback")]),
+        ),
+        (
+            "a batch of reads",
+            json!([batch(&["select 1", "select 2"])]),
+        ),
+        (
+            "a sequence of reads",
+            json!([{"type": "sequence", "sql": "select 1; select 2"}]),
+        ),
+    ];
+    for db in [standin(), model_standin()] {
+        let admin = client(&db, Some(rw()));
+        let (_, setup) = pipeline(
+            &db,
+            Some(&rw()),
+            json!([
+                exec("create table t (id integer primary key, v text)"),
+                exec("insert into t(id, v) values (1, 'a'), (2, 'b')")
+            ]),
+        );
+        assert_eq!(setup["results"][0]["type"], "ok", "{setup}");
+        let ro = token(&key(), &json!({"a": "ro", "exp": azinit::util::now() + 60}));
+        for (what, requests) in &writes {
+            let (status, v) = pipeline(&db, Some(&ro), requests.clone());
+            assert_eq!(status, 403, "{what}: {v}");
+            assert_eq!(
+                v,
+                json!({ "error": FORBIDDEN_WRITE }),
+                "{what}: sqld's body, and no result of the reads before it"
+            );
+        }
+        for (what, requests) in &reads {
+            let (status, v) = pipeline(&db, Some(&ro), requests.clone());
+            assert_eq!(status, 200, "{what}: {v}");
+        }
+        // nothing was written: the table is as the operator made it
+        let rows = admin
+            .query("select id, v from t order by id", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.i64("id"), r.str("v")))
+                .collect::<Vec<_>>(),
+            [(1, "a".to_string()), (2, "b".to_string())]
+        );
+    }
 }
 
 /// ARCH27 K2-7 (C36): a node sends its event batch again after a lost answer or a failed
@@ -1175,13 +1433,14 @@ async fn k2_7_a_node_event_batch_sent_again_writes_each_event_once() {
     );
 }
 
-/// ARCH27 C41: the watcher got azctl's full-access token. Its own token names its tables
+/// ARCH27 C41, THE TURSO MODEL: the watcher got azctl's full-access token. Its own token names its tables
 /// (watcher::watcher_permissions), and its whole run goes through on them alone: the rules'
 /// reads, its service row, a page's notice marked sent, the status page's reads and the CT
-/// check's; a write beside them is refused.
+/// check's; a write beside them is refused - by the model (the run's reads and writes pass on sqld too;
+/// the refusal is the model's only).
 #[tokio::test]
-async fn c41_the_watchers_run_goes_through_on_its_own_tables_alone() {
-    let db = standin();
+async fn c41_model_the_watchers_run_goes_through_on_its_own_tables_alone() {
+    let db = model_standin();
     let admin = client(&db, Some(rw()));
     admin
         .apply_schema(include_str!("../../../schema/control.sql"))

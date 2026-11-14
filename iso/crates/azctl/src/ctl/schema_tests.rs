@@ -235,13 +235,15 @@ where
     F: FnOnce(Ctl) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    with_served_db(state, env, vars, None, f)
+    with_served_db(state, env, vars, None, false, f)
 }
 
 /// [`with_db_vars`] with a stand-in that checks tokens as the local stack's does
-/// (`--auth-jwt-key-file`): signed by `seed`'s key, held to the tables a token names (C04). The
-/// `Ctl` has a token of the seed without limits, as `azctl` mints its own.
-pub(crate) fn with_checked_db_vars<F, Fut>(
+/// (`--auth-jwt-key-file`): signed by `seed`'s key, and held to the tables a token names (C04) - the
+/// TURSO MODEL (`Standin::turso_model`), the owner's model of Turso Cloud, which sqld does not
+/// implement (ARCH31-4a, X-DELTA-ARCH31-1): a test that serves its database here proves the model.
+/// The `Ctl` has a token of the seed without limits, as `azctl` mints its own.
+pub(crate) fn with_model_db_vars<F, Fut>(
     state: &Path,
     env: &str,
     vars: &[(&str, String)],
@@ -251,7 +253,7 @@ pub(crate) fn with_checked_db_vars<F, Fut>(
     F: FnOnce(Ctl) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    with_served_db(state, env, vars, Some(seed), f)
+    with_served_db(state, env, vars, Some(seed), true, f)
 }
 
 fn with_served_db<F, Fut>(
@@ -259,6 +261,7 @@ fn with_served_db<F, Fut>(
     env: &str,
     vars: &[(&str, String)],
     seed: Option<&azlin_proto::keys::Seed>,
+    model: bool,
     f: F,
 ) where
     F: FnOnce(Ctl) -> Fut,
@@ -287,7 +290,11 @@ fn with_served_db<F, Fut>(
             super::super::control::mint_jwt(s, "rw", azinit::util::now() + 3600, Some("ctl"))
                 .unwrap()
         });
-        let db = Arc::new(crate::localdb::Standin::open(None, key).unwrap());
+        let db = Arc::new(
+            crate::localdb::Standin::open(None, key)
+                .unwrap()
+                .turso_model(model),
+        );
         tokio::spawn(crate::localdb::serve(listener, db));
         f(Ctl::with_token(
             &format!("libsql://{addr}?tls=0"),

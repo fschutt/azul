@@ -42,6 +42,14 @@ Local testing). Where the stand-in differs from Turso: SQLite rather than libSQL
 search, no `ALTER COLUMN`); no streams between requests (a pipeline's open transaction is rolled
 back at its end); no Hrana 3 or protobuf (a v3 client falls back to v2); one pipeline at a time;
 no stored statements or `describe`; no usage counts. The full-flow round runs once against each.
+It enforces what the pinned sqld enforces and answers as sqld does (ARCH31-4a): a token with
+`"a": "ro"` is refused a write with HTTP 403 for the whole request, and the per-table claim of a
+node's token is NOT read (sqld reads none, so a node token writes every table of the database:
+X-DELTA-ARCH31-1). `azctl local-db --auth-jwt-key-file F --turso-model` holds a token to its claim
+as the owner supposes Turso Cloud does; the tests that need it say so (`c04_model_*`,
+`c41_model_*`) and prove the model, never the provider. `ctl/sqld_proof_tests.rs` asks the real
+sqld and the stand-in the same questions (`AZLIN_SQLD=<sqld> cargo test -p azctl --features dev
+--lib -- --ignored arch31_4a_` for the sqld half).
 
 The full-flow round, by hand (the Mac as processes, the Linux PC also with `--vms`):
 

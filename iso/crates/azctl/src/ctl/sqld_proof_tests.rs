@@ -6,11 +6,15 @@
 //! The facts, as the Hrana client the nodes use sees them: a token with the whole-database claim
 //! `"a": "ro"` is refused every write with HTTP 403; the per-table `fine_grained_permissions` claim
 //! that `mint_node_jwt` puts in every node's token is not read at all, so a node token is a
-//! whole-database read-write token (DDL included). Four tests:
+//! whole-database read-write token (DDL included). Five tests:
 //!
 //! - [`arch31_4a_sqld_refuses_the_read_only_token_every_write_and_ignores_the_per_table_claim`]
 //!   documents that, and passes today: nobody is to believe a per-table grant protects a table on
 //!   a self-hosted sqld.
+//! - [`arch31_4a_the_stand_in_answers_as_sqld_does`] asks the very same questions ([`the_facts`]) of
+//!   `azctl local-db` served on a port, and runs everywhere: the stand-in the local stack and most
+//!   tests run on answers as the sqld it stands for, not stricter (the stand-in of before refused a
+//!   node's write to a table its claim did not name, so no local test could see X-DELTA-ARCH31-1).
 //! - [`arch31_4a_sqld_answers_the_file_functions_to_every_token_the_read_only_one_included`] and
 //!   [`arch31_4a_sqld_reads_a_missing_a_as_full_access_an_unknown_a_as_401_and_p_as_a_namespace_permission`]
 //!   document the rest of what the review of the design found (ARCH31R-1, -1.3): the shell's file
@@ -20,8 +24,8 @@
 //!   PROPERTY the split by writer (ARCH31-4d) makes true; it fails today, and is ignored under the
 //!   register row X-DELTA-ARCH31-1 until then.
 //!
-//! Both start the sqld named by `AZLIN_SQLD` on a loopback port, in a temp folder, with a key made
-//! by the test, and kill it when the test ends, however it ends. A sqld that cannot be run (the
+//! The sqld tests start the sqld named by `AZLIN_SQLD` on a loopback port, in a temp folder, with a
+//! key made by the test, and kill it when the test ends, however it ends. A sqld that cannot be run (the
 //! variable unset, a binary that is not there or not of a version these facts were seen on, a
 //! port that is taken, a process that never answers) is [`NotRun`]: the test says why and FAILS,
 //! because a skip is no outcome a Rust test has and a test that proved nothing must not be green.
@@ -31,12 +35,15 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use azinit::util::http::{control_client, ControlClient};
 use azlin_proto::authority::{self, Role, Verb};
 use azlin_proto::hrana::HranaError;
 use azlin_proto::keys::Seed;
+
+use crate::localdb::{self, Standin};
 
 use super::control::{jwt_public_pem, mint_jwt, mint_node_jwt};
 
@@ -314,34 +321,63 @@ const WIPE: &str = "delete from restore_requests";
 const MAKE_TABLE: &str = "create table evil (x integer)";
 const DROP_TABLE: &str = "drop table evil";
 
-/// A control database on a real sqld with `control.sql` applied, one block, one drive and one
-/// restore request, and the four tokens of this file: the operator's, a node's, a read-only one
-/// and an expired one - all minted by the functions azctl mints them with.
+/// The tokens of this file: the four azctl mints (the operator's, a node's, a read-only one and an expired
+/// one, by the functions azctl mints them with) and the two shapes it never mints, which sqld answers
+/// in ways a mint path that forgets or garbles `a` would meet: no `a` claim at all, and an unknown one.
+struct Tokens {
+    admin: String,
+    node: String,
+    ro: String,
+    expired: String,
+    noa: String,
+    bogus: String,
+}
+
+fn mint_tokens(seed: &Seed) -> Tokens {
+    let now = azinit::util::now();
+    Tokens {
+        admin: mint_jwt(seed, "rw", now + 3600, Some("ctl")).expect("the operator's token"),
+        node: mint_node_jwt(seed, now + 3600, "n1").expect("a node's token"),
+        ro: mint_jwt(seed, "ro", now + 3600, Some("ctl-ro")).expect("a read-only token"),
+        expired: mint_jwt(seed, "rw", now - 3600, Some("ctl")).expect("an expired token"),
+        noa: raw_jwt(seed, &serde_json::json!({ "exp": now + 3600 })),
+        bogus: raw_jwt(
+            seed,
+            &serde_json::json!({ "a": "bogus", "exp": now + 3600 }),
+        ),
+    }
+}
+
+/// A control database on a server that is up, with `control.sql` applied, one block, one drive and one
+/// restore request, and a client for each token of [`Tokens`].
 struct Proof {
-    sqld: Sqld,
+    /// The real sqld, when it is one: killed when dropped. The stand-in is a task of the test's own
+    /// runtime and ends with it.
+    sqld: Option<Sqld>,
     seed: Seed,
     admin: ControlClient,
     node: ControlClient,
     ro: ControlClient,
     expired: ControlClient,
+    noa: ControlClient,
+    bogus: ControlClient,
     node_token: String,
 }
 
-async fn proof() -> Proof {
-    azinit::util::install_crypto_provider();
-    let program = must_run(sqld_program(std::env::var("AZLIN_SQLD").ok().as_deref()));
-    let seed = Seed::generate();
-    let now = azinit::util::now();
-    let admin_token = mint_jwt(&seed, "rw", now + 3600, Some("ctl")).expect("the operator's token");
-    let node_token = mint_node_jwt(&seed, now + 3600, "n1").expect("a node's token");
-    let ro_token = mint_jwt(&seed, "ro", now + 3600, Some("ctl-ro")).expect("a read-only token");
-    let expired_token = mint_jwt(&seed, "rw", now - 3600, Some("ctl")).expect("an expired token");
-    let sqld = must_run(Sqld::start(&program, &seed, &admin_token).await);
-    let admin = sqld.client(&admin_token);
+impl Proof {
+    /// The real sqld of a test that asks one.
+    fn sqld(&self) -> &Sqld {
+        self.sqld.as_ref().expect("a test of the real sqld")
+    }
+}
+
+/// The fixture on the server at `url`.
+async fn provision(sqld: Option<Sqld>, url: &str, seed: Seed, t: Tokens) -> Proof {
+    let admin = control_client(url, Some(t.admin));
     admin
         .apply_schema(CONTROL_SQL)
         .await
-        .expect("control.sql applies on sqld");
+        .expect("control.sql applies");
     for sql in [
         "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'B', 1)",
         "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) values('d1', 'd-1', 1, 'personal', 1, 1)",
@@ -350,14 +386,42 @@ async fn proof() -> Proof {
         admin.execute(sql, vec![]).await.expect("the fixture row");
     }
     Proof {
-        node: sqld.client(&node_token),
-        ro: sqld.client(&ro_token),
-        expired: sqld.client(&expired_token),
+        node: control_client(url, Some(t.node.clone())),
+        ro: control_client(url, Some(t.ro)),
+        expired: control_client(url, Some(t.expired)),
+        noa: control_client(url, Some(t.noa)),
+        bogus: control_client(url, Some(t.bogus)),
         admin,
-        node_token,
+        node_token: t.node,
         seed,
         sqld,
     }
+}
+
+/// The fixture on the real sqld `AZLIN_SQLD` names; a sqld that cannot be run fails the test with why.
+async fn proof() -> Proof {
+    azinit::util::install_crypto_provider();
+    let program = must_run(sqld_program(std::env::var("AZLIN_SQLD").ok().as_deref()));
+    let seed = Seed::generate();
+    let t = mint_tokens(&seed);
+    let sqld = must_run(Sqld::start(&program, &seed, &t.admin).await);
+    let url = url_of(sqld.port);
+    provision(Some(sqld), &url, seed, t).await
+}
+
+/// The fixture on `azctl local-db` (the default stand-in: no Turso model) served on a loopback port.
+async fn proof_on_the_stand_in() -> Proof {
+    azinit::util::install_crypto_provider();
+    let seed = Seed::generate();
+    let t = mint_tokens(&seed);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port");
+    let port = listener.local_addr().expect("its address").port();
+    let db =
+        Arc::new(Standin::open(None, Some(seed.identity().verifying_key())).expect("the stand-in"));
+    tokio::spawn(localdb::serve(listener, db));
+    provision(None, &url_of(port), seed, t).await
 }
 
 /// The statements every kind of write is made of: what a read-only token is refused, and what a
@@ -386,8 +450,24 @@ const WRITES: [(&str, &str); 11] = [
 #[tokio::test]
 #[ignore = "needs sqld: AZLIN_SQLD=<path of the sqld binary>"]
 async fn arch31_4a_sqld_refuses_the_read_only_token_every_write_and_ignores_the_per_table_claim() {
-    let p = proof().await;
+    the_facts(&proof().await).await;
+}
 
+/// The stand-in is no stricter than sqld (ARCH31-4a (b), the pair of the test above, RED on the stand-in
+/// of before): the same questions, the same answers - the read-only token is refused every kind of write
+/// with HTTP 403 and sqld's words, and a node token is refused nothing, whatever its claim names. The
+/// stand-in of before held the node token to its claim with SQLite's authorizer, so this failed at the
+/// node's first write to `drives` ("may not data_update on the table drives"). What it does NOT answer
+/// as sqld does is the server's host (no file functions: ARCH31R-1) and the namespaces (it has none and
+/// reads no `p` claim: finding 11); those facts are sqld's alone.
+#[tokio::test]
+async fn arch31_4a_the_stand_in_answers_as_sqld_does() {
+    the_facts(&proof_on_the_stand_in().await).await;
+}
+
+/// What the tokens azctl mints are and are not refused by the server of `p`: the facts of ARCH29
+/// 9.10.8 (a), the same for the real sqld and for the stand-in that stands for it.
+async fn the_facts(p: &Proof) {
     // the token under test is the node token azctl mints: rw, and a claim that does not name drives
     let claims = claims_of(&p.node_token);
     assert_eq!(claims["a"], "rw", "{claims}");
@@ -523,6 +603,18 @@ async fn arch31_4a_sqld_refuses_the_read_only_token_every_write_and_ignores_the_
     // the expired token is a 401, whatever its rights were
     let said = say(&p.expired, "select 1").await;
     assert!(matches!(said, Said::Refused(401, _)), "{said:?}");
+    // a token with NO `a` claim is full access (only an absent claim fails open: a mint path that forgets
+    // `a` hands out the whole database), and an unknown `a` is a 401 (it fails closed)
+    assert_eq!(
+        say(&p.noa, UPDATE_DRIVE).await,
+        Said::Done(1),
+        "a token with neither claim writes"
+    );
+    let said = say(&p.bogus, "select 1").await;
+    assert!(
+        matches!(said, Said::Refused(401, _)),
+        "an `a` of no known value is no token: {said:?}"
+    );
 }
 
 /// The PROPERTY of the split by writer (ARCH31-4d; ARCH29 9.10.2 B1.1 (a)): a node token is refused
@@ -584,9 +676,9 @@ async fn arch31_4a_sqld_answers_the_file_functions_to_every_token_the_read_only_
     let p = proof().await;
     let now = azinit::util::now();
     let noa = p
-        .sqld
+        .sqld()
         .client(&raw_jwt(&p.seed, &serde_json::json!({ "exp": now + 3600 })));
-    let dir = p.sqld.dir().to_path_buf();
+    let dir = p.sqld().dir().to_path_buf();
     let key_file = dir.join("jwt-key.pem");
     let key_len =
         i64::try_from(std::fs::metadata(&key_file).expect("the key file").len()).expect("a length");
@@ -662,7 +754,7 @@ async fn arch31_4a_sqld_reads_a_missing_a_as_full_access_an_unknown_a_as_401_and
 ) {
     let p = proof().await;
     let now = azinit::util::now();
-    let client = |claims: serde_json::Value| p.sqld.client(&raw_jwt(&p.seed, &claims));
+    let client = |claims: serde_json::Value| p.sqld().client(&raw_jwt(&p.seed, &claims));
     let noa = client(serde_json::json!({ "exp": now + 3600 }));
     assert_eq!(
         say(&noa, UPDATE_DRIVE).await,

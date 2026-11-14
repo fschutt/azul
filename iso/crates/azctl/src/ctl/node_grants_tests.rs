@@ -1,7 +1,10 @@
 //! C04 (M10): on the local stack a node's Turso token comes from the environment's seed. It names
-//! the node's tables, as Turso's Platform API mints a node's token on Turso Cloud, and the
-//! local stand-in holds it to them: the node's control poll runs on its grants alone, and a
-//! statement of the node on a table no grant names fails on the local stack as on Turso.
+//! the node's tables, as Turso's Platform API mints a node's token on Turso Cloud, and the TURSO
+//! MODEL of the local stand-in (`Standin::turso_model`, off by default: ARCH31-4a) holds it to
+//! them: the node's control poll runs on its grants alone, and a statement of the node on a table
+//! no grant names fails in the model as the owner supposes it does on Turso. sqld, which the
+//! default stand-in answers as, reads no such claim (X-DELTA-ARCH31-1): the test below proves the
+//! model, and says so in its name.
 
 use std::time::Duration;
 
@@ -34,14 +37,14 @@ fn c04_a_node_token_from_the_seed_names_the_tables_the_platform_api_grants_a_nod
 }
 
 #[test]
-fn c04_a_nodes_control_poll_runs_on_its_grants_and_nothing_beyond_them() {
+fn c04_model_a_nodes_control_poll_runs_on_its_grants_and_nothing_beyond_them() {
     let dir = tempfile::tempdir().unwrap();
     let master = MasterKey::new(0, [3; 32]);
     let seed = Seed::generate();
     // the database checks with the seed's key; the node's token is minted inside from a copy
     let node_seed = seed.clone();
     let vars = [("AZLIN_SECRET_TRIAL_TOKEN_MASTER", master.entry())];
-    super::super::schema::tests::with_checked_db_vars(
+    super::super::schema::tests::with_model_db_vars(
         dir.path(),
         "trial",
         &vars,
