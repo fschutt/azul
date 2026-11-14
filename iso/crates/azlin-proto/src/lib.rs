@@ -45,6 +45,7 @@ pub mod backup;
 pub mod budget;
 pub mod cadence;
 pub mod claim;
+pub mod contract4;
 pub mod control;
 pub mod creds;
 pub mod ct;

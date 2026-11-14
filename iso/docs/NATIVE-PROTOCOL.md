@@ -1,0 +1,172 @@
+# The native protocol `azlin/1` (contract 4)
+
+This file is a VIEW of the contract, generated from `azlin-contract`'s `native` and `signed` tables by
+`azlin_proto::contract4::native_doc` and checked by a test that regenerates it (`AZ_BLESS=1 cargo test -p
+azlin-proto native_protocol` rewrites it): do not edit it by hand. The authority is
+`planning/architecture.md` section 2.5; the doc-table tests of `azlin-proto` hold the tables below to that
+section, row by row. Where the plan leaves a wire detail open the rule below is the proposal that the code
+implements, with the id of its row in `notes/audits/closeout-2026-11/delta/W1S5.tsv`.
+
+## One operation per stream
+
+One operation per bidirectional QUIC stream: a small binary header, then the raw body. No HTTP, no HPACK, no
+second flow-control layer. All integers are big-endian (X-DELTA-W1S5-3).
+
+- request: `u16 verb | u16 flags | u32 header length | header (deterministic CBOR) | body` (8 fixed bytes before the header);
+- response: `u16 status | u32 header length | header | body` (6 fixed bytes before the header);
+- the body is everything after the header, up to the end of the stream.
+
+**Flags** (a request's `u16 flags`):
+
+| Bit | Mask | Meaning |
+|---|---|---|
+| 0 | `0x0001` | idempotent |
+| 1 | `0x0002` | 0-RTT allowed |
+
+Every other bit is reserved: a request that sets one is answered `bad_request`. The 0-RTT flag is allowed
+only on `shard_put` (a shard is named by (pack id, position) and verified by its BLAKE3 hash, so a repeated write is
+harmless).
+
+## The header and `crit`
+
+The header is deterministic CBOR (RFC 8949 section 4.2): a map with unsigned-integer keys, read by
+`azlin-cbor`. **Unknown header keys are ignored.** Key 0 (`crit`) lists the keys the receiver must
+understand, or refuse: a request whose `crit` (key 0) names a key the receiver does not understand is
+refused `bad_request`. The keys of each verb's header, and of an error answer (the map epoch `map_stale`
+names, the alternatives `overloaded` lists, the delay `retry_after` gives), are the verb's unit's: the plan
+lists none (X-DELTA-W1S5-4).
+
+## Verbs
+
+The only verb table. A verb's number is its range (the high byte) and its position in the range's row of the
+plan's table, counted from 1: 0 is never a verb, so an all-zero frame is no verb (X-DELTA-W1S5-1). A number
+that is not in the table, the reserved range `0x06` included, is answered `unsupported_verb`.
+
+| Number | Verb | Range |
+|---|---|---|
+| `0x0001` | `hello` | `0x00` session |
+| `0x0002` | `ping` | `0x00` session |
+| `0x0003` | `map` | `0x00` session |
+| `0x0004` | `prices` | `0x00` session |
+| `0x0005` | `refresh` | `0x00` session |
+| `0x0006` | `watch` | `0x00` session |
+| `0x0007` | `lockdown` | `0x00` session |
+| `0x0008` | `device_enroll_begin` | `0x00` session |
+| `0x0009` | `device_enroll_finish` | `0x00` session |
+| `0x000a` | `device_remove` | `0x00` session |
+| `0x000b` | `member_assert` | `0x00` session |
+| `0x000c` | `push_register` | `0x00` session |
+| `0x0101` | `pack_put` | `0x01` data |
+| `0x0102` | `shard_put` | `0x01` data |
+| `0x0103` | `shard_forward` | `0x01` data |
+| `0x0104` | `pack_commit` | `0x01` data |
+| `0x0105` | `object_get` | `0x01` data |
+| `0x0106` | `locate` | `0x01` data |
+| `0x0107` | `delete` | `0x01` data |
+| `0x0108` | `cancel` | `0x01` data |
+| `0x0201` | `head_get` | `0x02` space |
+| `0x0202` | `head_cas` | `0x02` space |
+| `0x0203` | `head_history` | `0x02` space |
+| `0x0204` | `restore_as_of` | `0x02` space |
+| `0x0205` | `space_keys_get` | `0x02` space |
+| `0x0206` | `space_create` | `0x02` space |
+| `0x0207` | `space_rekey` | `0x02` space |
+| `0x0208` | `log_append` | `0x02` space |
+| `0x0209` | `log_read` | `0x02` space |
+| `0x020a` | `retention_set` | `0x02` space |
+| `0x0301` | `link_create` | `0x03` sharing |
+| `0x0302` | `link_update` | `0x03` sharing |
+| `0x0303` | `link_revoke` | `0x03` sharing |
+| `0x0304` | `link_list` | `0x03` sharing |
+| `0x0305` | `link_resolve` | `0x03` sharing |
+| `0x0306` | `link_login` | `0x03` sharing |
+| `0x0307` | `grant_add` | `0x03` sharing |
+| `0x0308` | `grant_remove` | `0x03` sharing |
+| `0x0309` | `request_create` | `0x03` sharing |
+| `0x030a` | `request_upload` | `0x03` sharing |
+| `0x030b` | `request_revoke` | `0x03` sharing |
+| `0x030c` | `inbox_list` | `0x03` sharing |
+| `0x0401` | `team_log_append` | `0x04` team |
+| `0x0402` | `team_log_get` | `0x04` team |
+| `0x0403` | `entitlement_put` | `0x04` team |
+| `0x0404` | `audit_config` | `0x04` team |
+| `0x0501` | `verify` | `0x05` durability |
+| `0x0502` | `lock_set` | `0x05` durability |
+| `0x0503` | `lock_get` | `0x05` durability |
+| `0x0504` | `legal_hold` | `0x05` durability |
+| `0x0701` | `replicate_stream` | `0x07` region |
+| `0x0702` | `replica_status` | `0x07` region |
+| `0x0703` | `space_promote` | `0x07` region |
+
+Ranges: `0x00` session, `0x01` data, `0x02` space, `0x03` sharing, `0x04` team, `0x05` durability, `0x07` region; `0x06` is reserved.
+
+## Status codes
+
+Each status has one class (planning/architecture.md 1.4 rule 10): **fatal** (show the problem, do not
+repeat), **retry** (repeat at once, after the fix the code names), **elsewhere** (repeat on another node),
+**after** (repeat after the delay the answer gives). A status's number is its position in the plan's table,
+counted from 0 (X-DELTA-W1S5-2).
+
+| Number | Status | Class |
+|---|---|---|
+| 0 | `ok` | - |
+| 1 | `conflict` | retry |
+| 2 | `map_stale` | retry |
+| 3 | `overloaded` | elsewhere |
+| 4 | `lagging` | elsewhere |
+| 5 | `retry_after` | after |
+| 6 | `not_ready` | after |
+| 7 | `not_found` | fatal |
+| 8 | `forbidden` | fatal |
+| 9 | `unsupported_verb` | fatal |
+| 10 | `bad_request` | fatal |
+| 11 | `not_sealed` | fatal |
+| 12 | `revoked` | fatal |
+| 13 | `quota_exceeded` | fatal |
+| 14 | `locked` | fatal |
+| 15 | `client_too_old` | fatal |
+
+Retries are bounded: 5 attempts (**est.**), with jittered backoff; then the error surfaces. A lost
+connection or a timeout counts as **elsewhere** for verbs flagged idempotent; for the verbs
+`head_cas`, `log_append`, `team_log_append` the client first reads whether the write landed.
+
+## Limits
+
+`hello` returns them; the values come from the signed `node_config` and are read at start (1.4 rule 4).
+
+| Limit | `hello` name | Default (**est.**) | At the limit |
+|---|---|---|---|
+| connections per node | `connections_per_node` | 100000 | `overloaded` |
+| connections per device | `connections_per_device` | 8 | `overloaded` |
+| open streams per connection | `open_streams_per_connection` | 256 | - |
+| bytes in flight per connection | `bytes_in_flight_per_connection` | the path's bandwidth-delay product, at most 64.0 MiB | - |
+| open upload sessions per device | `open_upload_sessions_per_device` | 64 | `retry_after` |
+| request header | `request_header` | 16.0 KiB | `bad_request` |
+| log_append record | `log_append_record` | 64.0 KiB | `bad_request` |
+| uncompacted append-log bytes per account (they count against its quota) | `uncompacted_log_bytes_per_account` | 1.0 GiB | `quota_exceeded` |
+| watch streams per node | `watch_streams_per_node` | 50000 | `overloaded` |
+| spaces in one watch subscription | `spaces_per_watch` | 20000 | `bad_request` |
+| queued events per watcher | `queued_events_per_space_kind` | one per (space, kind) | - |
+
+## `hello` features
+
+`hello` returns `features` (`delta`, `teams`, `links.v2`, `lock`, `sso`, `watch.stream`, `p2p`, ...: an open list, a client ignores a name it does not know) and `limits`.
+
+## Signed structures
+
+Each has its own domain string; a signature is made over the domain string, a zero byte and the structure's
+deterministic bytes (the construction is `azlin-keys`'s). Plus the map, delegation and seed-list formats,
+which the plan names without fields or a domain (X-DELTA-W1S5-5).
+
+| Domain | Structure | Source |
+|---|---|---|
+| `azlin-entitlement-v2` | entitlement v2 (5.11), signed by the payments key | planning/architecture.md 2.5 |
+| `azlin-team-log-v1` | a team log entry (5.9) | planning/architecture.md 2.5 |
+| `azlin-space-chain-v1` | a space chain entry (5.9) | planning/architecture.md 2.5 |
+| `azlin-sso-attest-v1` | an SSO attestation (5.11), signed by the identity service | planning/architecture.md 2.5 |
+| `azlin-member-assert-v1` | a member assertion (5.11), signed by the metadata group | planning/architecture.md 2.5 |
+| `azlin-audit-seg-v1` | an audit segment (5.14) | planning/architecture.md 2.5 |
+| `azlin-credential-v2` | a credential (5.11), signed by the metadata group's credential key | planning/architecture.md 2.5 |
+| `azlin-envelope-v2` | an envelope's `sig` (5.5): `signer`, `sig` | proposed (X-DELTA-W1S5-9) |
+| `azlin-pointer-v2` | a pointer's `sig` (5.7): `author_device`, `sig` | proposed (X-DELTA-W1S5-9) |
+| `azlin-log-record-v1` | an append-log record's signature (5.13): `author_device` | proposed (X-DELTA-W1S5-9) |
