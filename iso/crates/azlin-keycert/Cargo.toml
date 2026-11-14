@@ -12,6 +12,9 @@ description = "Keys the map key vouches for: operator and payments key statement
 
 [dependencies]
 azlin-proto = { workspace = true }
+# DEP-3 (D-W1S45A): S45-INT replaces the local `signing_input` by `azlin_keys::sign::signing_input` and keeps a test
+# that the two are equal. Same form as the sibling crates (the workspace line has default-features = false).
+azlin-keys = { workspace = true }
 ed25519-dalek = { workspace = true }
 thiserror = { workspace = true }
 
