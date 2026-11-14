@@ -394,7 +394,8 @@ pub struct Reopen<'a> {
 ///
 /// The drive's row is MAC'd (WO-1): it is read here, checked against `macs` and written with
 /// `master`'s MAC in the same transaction, a compare-and-set on the version read - a row that moved
-/// (a payment, the tick) is read again, and a row whose MAC does not verify is an error, never opened.
+/// (a payment, the tick) is read again, and a row whose MAC does not verify, or that does not read at all, is an error,
+/// never opened.
 pub async fn reopen<H: HttpPost>(
     db: &Client<H>,
     master: &MasterKey,
@@ -411,8 +412,16 @@ pub async fn reopen<H: HttpPost>(
         azlin_proto::time::rfc3339(until)
     );
     for _ in 0..rowsig::CAS_TRIES {
-        let Some(read) = rowsig::read_drive(db, macs, it.drive).await? else {
-            return Ok(false);
+        let read = match rowsig::read_drive(db, macs, it.drive).await? {
+            rowsig::DriveReading::Absent => return Ok(false),
+            rowsig::DriveReading::Read(read) => read,
+            // a row no reader can parse is no row to open on: the arm of one whose MAC does not verify (X-DELTA-MONEY11-1)
+            rowsig::DriveReading::Unreadable(why) => {
+                return Err(HranaError::Protocol(format!(
+                    "drive {}: its record does not read ({why}); not opened",
+                    it.drive
+                )))
+            }
         };
         let trust = read.row.trust(macs.held);
         if !trust.allows(read.required) {

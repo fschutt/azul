@@ -10,10 +10,14 @@
 //!   ([`read`]) and push it with `Tx::cas` ([`MOVED`] its reason).
 //! - **Readers** check the MAC where they act ([`read`], [`super::find_drive`]): a row that does not
 //!   verify is refused (500, logged), never read as what it says, and never MAC'd again - writing a
-//!   MAC over what a writer left would make the forgery genuine.
+//!   MAC over what a writer left would make the forgery genuine. A row that does not READ - a signed
+//!   column a writer made a size below zero or a period that is text - is the same row: nobody
+//!   vouches for it ([`check`] answers [`Checked::Unverified`] for it), so every arm that handles a
+//!   forged one handles it (X-DELTA-MONEY11-1).
 //! - **The tick** finds the rows no reader reaches ([`sweep`]): a plant that hides a lapsed drive from
-//!   the selects of the unpaid hold is found by the MAC, and the drive takes the unpaid hold on its
-//!   bucket meanwhile ([`hold_unverified`]) - the row itself left exactly as it is.
+//!   the selects of the unpaid hold is found by the MAC - or by the row not reading at all - and the
+//!   drive takes the unpaid hold on its bucket meanwhile ([`hold_unverified`]) - the row itself left
+//!   exactly as it is.
 //! - **The requirement** that a row carries a MAC is the server's own ([`macs`]: the flag of its
 //!   configuration) and the knob's row in the database can only raise it: a requirement that lives in
 //!   the database it guards is no requirement, whoever writes the database deletes it
@@ -23,7 +27,7 @@ use azlin_proto::control::ReadOnlyWhy;
 use azlin_proto::hrana::HttpPost;
 use azlin_proto::master::MasterKey;
 use azlin_proto::rowsig::{
-    self, DriveFields, DriveMacs, DriveRead, DriveRow, DriveTrust, DriveWrite,
+    self, DriveFields, DriveMacs, DriveRead, DriveReading, DriveRow, DriveTrust, DriveWrite,
 };
 use azlin_proto::units::{ByteSize, Secs, UnixSecs, WorkerClock};
 
@@ -92,18 +96,26 @@ pub(crate) enum Checked {
     Unverified(DriveTrust),
 }
 
-/// The drive `id`: its fields, version and MAC, and whether its MAC lets them be read as they say.
+/// The drive `id`: its fields, version and MAC, and whether its MAC lets them be read as they say. A row that does not read
+/// has no fields to say anything: it is [`Checked::Unverified`] as a forged one is (X-DELTA-MONEY11-1).
 pub(crate) async fn check<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
     now: UnixSecs<WorkerClock>,
 ) -> Result<Checked, Response> {
     let held = svc.verifying_masters(now.get()).await?;
-    let Some(read) = rowsig::read_drive(&svc.db, macs(svc, &held), id)
+    let read = match rowsig::read_drive(&svc.db, macs(svc, &held), id)
         .await
         .map_err(db_err)?
-    else {
-        return Ok(Checked::Gone);
+    {
+        DriveReading::Absent => return Ok(Checked::Gone),
+        DriveReading::Read(read) => read,
+        // a signed column a writer made unreadable (a size below zero, a period that is text) is a record nobody vouches for:
+        // it takes the arms a forged one takes - held, never locked, never written, never believed paid (X-DELTA-MONEY11-1)
+        DriveReading::Unreadable(why) => {
+            crate::log_err(&format!("drive {id}: its record does not read: {why}"));
+            return Ok(Checked::Unverified(DriveTrust::Forged));
+        }
     };
     let trust = read.row.trust(&held);
     // gone is what the pool's retirement made the drive - its status `retired`, as the MAC vouches for it - and never
@@ -295,7 +307,8 @@ pub(crate) fn slice_bounds(n: i64, of: i64) -> (Option<String>, Option<String>) 
 }
 
 /// The tick's read of the drives' records (WO-1): the slice of the table that is this tick's, every
-/// row checked against its MAC. A row that does not verify takes the unpaid hold on its bucket
+/// row checked against its MAC. A row that does not verify - or does not read at all, a column of it a size below zero or a
+/// period that is text (X-DELTA-MONEY11-1) - takes the unpaid hold on its bucket
 /// ([`hold_unverified`]) and is the tick's failure, once per row; rows with no MAC while MACs are
 /// not required yet are counted in one line. A plant that moves a lapsed drive's period out or makes
 /// it active hides the drive from the selects of the unpaid hold and the lock; the MAC does not hide it. Every row
@@ -344,7 +357,17 @@ pub(crate) async fn sweep_in<H: HttpPost>(
         let row = match DriveRow::of(&r) {
             Ok(row) => row,
             Err(e) => {
-                out.note("a drive's record does not read", Err(row_err(e)));
+                // a column of the row does not read (a size below zero, a period that is text): a record nobody vouches for,
+                // and for a text period the one the selects of the hold and the lock never find. It takes the unpaid hold
+                // its id names, as a row whose MAC does not verify does, and is left as it is (X-DELTA-MONEY11-1). A row
+                // whose id does not read names no bucket: the tick's failure is all there is for it - the limit of a
+                // select by the table, as for a row a writer deleted
+                let unreadable = row_err(e);
+                let failure = match r.text("id") {
+                    Ok(id) => hold_unverified(svc, &id, DriveTrust::Forged).await,
+                    Err(_) => unreadable,
+                };
+                out.note("a drive's record does not read", Err(failure));
                 continue;
             }
         };

@@ -2574,26 +2574,44 @@ impl DriveRead {
     }
 }
 
-/// The drive `id` with the rollout's knob, in one read; none when there is no such drive. A retired drive (the pool's
-/// retirement) is read like any other: whether it is gone is the verified status's to say, never the unsigned
-/// `deleted_at`'s (X-DELTA-SCHEMA-MONEY2-2). `macs` says which generations count for the knob's signature and whether the
-/// caller requires MACs whatever the knob says (X-DELTA-SCHEMA-MONEY2-1).
+/// What [`read_drive`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DriveReading {
+    /// No such drive.
+    Absent,
+    /// The row, and whether MACs are required.
+    Read(DriveRead),
+    /// The row is there and a column of it does not read: a size below zero, a period or a version that is no number - what
+    /// someone who can write the table leaves who could not MAC the row either (its columns carry no CHECK). It is neither
+    /// "no such drive" nor a read that did not run: nothing of the row may be believed, so every caller takes the arm of a
+    /// row whose MAC does not verify ([`DriveTrust::Forged`]): a lapsed drive's bucket takes the unpaid hold, the row is
+    /// left as it is and never written (X-DELTA-MONEY11-1).
+    Unreadable(crate::hrana::ColumnError),
+}
+
+/// The drive `id` with the rollout's knob, in one read. A retired drive (the pool's retirement) is read like any other:
+/// whether it is gone is the verified status's to say, never the unsigned `deleted_at`'s (X-DELTA-SCHEMA-MONEY2-2). `macs`
+/// says which generations count for the knob's signature and whether the caller requires MACs whatever the knob says
+/// (X-DELTA-SCHEMA-MONEY2-1). A row that does not read is its own answer ([`DriveReading::Unreadable`]), not an error of the
+/// database: the error is for a read that did not run.
 pub async fn read_drive<H: HttpPost>(
     db: &Client<H>,
     macs: DriveMacs<'_>,
     id: &str,
-) -> Result<Option<DriveRead>, HranaError> {
+) -> Result<DriveReading, HranaError> {
     let sql = "select d.*, (select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig from drives d where d.id = ?2";
     let rows = db.query(sql, args![DRIVE_MAC_REQUIRED_KEY, id]).await?;
     let Some(r) = rows.first() else {
-        return Ok(None);
+        return Ok(DriveReading::Absent);
     };
-    let row = DriveRow::of(&r)
-        .map_err(|e| HranaError::Protocol(format!("drive {id}: its row does not read: {e}")))?;
+    let row = match DriveRow::of(&r) {
+        Ok(row) => row,
+        Err(unreadable) => return Ok(DriveReading::Unreadable(unreadable)),
+    };
     let knob = r
         .opt_str("req_value")
         .map(|v| (v, r.i64("req_version"), r.opt_str("req_sig")));
-    Ok(Some(DriveRead {
+    Ok(DriveReading::Read(DriveRead {
         row,
         required: drive_mac_required_from(macs, knob),
     }))
@@ -2617,8 +2635,9 @@ pub enum DriveWrite {
     NoDrive,
     /// A check of `before` or `after` did not hold: nothing written. The check's reason.
     Refused(String),
-    /// The row's MAC is not one the caller may act on (forged, or missing where MACs are required):
-    /// nothing written. Say so, and do not MAC what a writer left.
+    /// The row's MAC is not one the caller may act on (forged, or missing where MACs are required), or the row does not read
+    /// at all ([`DriveReading::Unreadable`]: [`DriveTrust::Forged`]): nothing written. Say so, and do not MAC what a writer
+    /// left.
     Unverified(DriveTrust),
 }
 
@@ -2640,8 +2659,12 @@ pub async fn update_drive_in<H: HttpPost>(
 ) -> Result<DriveWrite, HranaError> {
     let mine = format!("drive {id}: changed by another writer");
     for _ in 0..CAS_TRIES {
-        let Some(read) = read_drive(db, macs, id).await? else {
-            return Ok(DriveWrite::NoDrive);
+        let read = match read_drive(db, macs, id).await? {
+            DriveReading::Absent => return Ok(DriveWrite::NoDrive),
+            DriveReading::Read(read) => read,
+            // a row no reader can parse is a row nobody vouches for: never written - a MAC over what a writer left would
+            // make it genuine - and the arm of one whose MAC does not verify (X-DELTA-MONEY11-1)
+            DriveReading::Unreadable(_) => return Ok(DriveWrite::Unverified(DriveTrust::Forged)),
         };
         let trust = read.row.trust(macs.held);
         if !trust.allows(read.required) {

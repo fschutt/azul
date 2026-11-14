@@ -1161,3 +1161,252 @@ fn x_delta_schema_money2_1_a_server_that_holds_the_requirement_serves_the_rows_i
     assert!(out.end().is_ok(), "nothing to find");
     assert_eq!(bucket_state(&db).0, "0", "its bucket takes writes");
 }
+
+// ---- X-DELTA-MONEY11-1: a signed column a writer made UNREADABLE (planning/architecture.md section 2.4: the account plane's entitlements) -----
+
+/// The writes that make a signed column of `d_x` unreadable, as someone who can write the control database plants them, and
+/// whether the lock's select (`status in ('active', 'read_only') and period_until < cutoff`) finds the row of a drive past
+/// its read-only time. The columns carry no CHECK - `sqlite3` on `schema/control.sql` stores each of them - and the row is
+/// not forged: it does not parse, so its MAC cannot even be asked. A text period is found by no select on a period (`'x' <
+/// cutoff` is false: SQLite sorts text above every number).
+fn unreadable_plants() -> [(&'static str, &'static str, bool); 3] {
+    [
+        (
+            "a size below zero",
+            "update drives set quota_bytes = -1 where id = 'd_x'",
+            true,
+        ),
+        (
+            "a period that is text",
+            "update drives set period_until = 'x' where id = 'd_x'",
+            false,
+        ),
+        (
+            "a version that is text",
+            "update drives set version = 'z' where id = 'd_x'",
+            true,
+        ),
+    ]
+}
+
+/// X-DELTA-MONEY11-1, the unpaid hold. Property (planning/architecture.md section 2.4, the account plane): a drive whose month
+/// lapsed has its bucket held whatever someone who can write the control database did to its row. A signed lapsed drive whose
+/// column a writer made UNREADABLE was held by nobody: `check` returned the read error, the sweep noted it and went on, the
+/// bucket stayed writable and the drive's keys went on writing - free storage by one UPDATE, the plants of X-DELTA-SCHEMA-MONEY2-2
+/// through a different door. The tick holds the bucket now, once, leaves the row as it is and fails.
+#[test]
+fn x_delta_money11_1_a_signed_column_a_writer_made_unreadable_does_not_hide_a_lapsed_drive_from_the_unpaid_hold(
+) {
+    for (what, plant, _) in unreadable_plants() {
+        let (svc, db) = signed("active", T - 20 * DAY);
+        db.exec(plant);
+        let planted = stored(&db);
+        assert_eq!(
+            bucket_state(&db).0,
+            "0",
+            "{what}: setup: the bucket takes writes"
+        );
+        let done = ready(crate::drives::read_only_lapsed(&svc, T));
+        assert!(
+            done.is_err(),
+            "{what}: the tick's failure, the one the watcher counts"
+        );
+        assert_eq!(
+            bucket_state(&db),
+            ("1".to_string(), Some("unpaid".to_string())),
+            "{what}: the bucket takes the unpaid hold"
+        );
+        assert_eq!(
+            stored(&db),
+            planted,
+            "{what}: the row is left as the writer left it: MAC'd again it would be genuine"
+        );
+        assert_eq!(
+            db.count("from lockdown_log where drive = 'd_x'"),
+            0,
+            "{what}: no step of the policy is logged on a record nobody vouches for"
+        );
+        // the next tick finds the hold there: the bucket is not signed again every five minutes
+        let once = bucket_version(&db);
+        let done = ready(crate::drives::read_only_lapsed(&svc, T + 300));
+        assert!(done.is_err(), "{what}: still a failure the watcher counts");
+        assert_eq!(
+            bucket_version(&db),
+            once,
+            "{what}: a bucket held already is not written again"
+        );
+    }
+}
+
+/// X-DELTA-MONEY11-1, the lock and the whole tick (property as above): a drive past its read-only time whose column a writer
+/// made unreadable is held and never locked on a record nobody vouches for. `lock_lapsed` met the read error of the rows its
+/// select finds and returned it with no hold; a text period is no candidate of that select, and the tick's sweep, which reads
+/// every row, is what finds it - run as the Worker's cron runs it, the failure is an event of the tick.
+#[test]
+fn x_delta_money11_1_a_signed_column_a_writer_made_unreadable_does_not_hide_a_drive_past_its_read_only_time_from_the_tick(
+) {
+    for (what, plant, selected) in unreadable_plants() {
+        let (svc, db) = signed("read_only", T - 105 * DAY);
+        db.exec(plant);
+        let planted = stored(&db);
+        let locked = ready(crate::archive::lock_lapsed(&svc, T));
+        assert_eq!(
+            locked.is_err(),
+            selected,
+            "{what}: the lock's select finds the row, and the lock fails on it, only when {selected}"
+        );
+        assert_eq!(
+            bucket_state(&db).0,
+            if selected { "1" } else { "0" },
+            "{what}: the lock holds the bucket of a row it finds and cannot believe"
+        );
+        // the tick as the cron runs it: the sweep beside the hold finds every row the selects cannot
+        ready(svc.tick(T, &crate::SchedulerToken::scheduler()));
+        assert_eq!(
+            bucket_state(&db),
+            ("1".to_string(), Some("unpaid".to_string())),
+            "{what}: the bucket takes the unpaid hold"
+        );
+        assert_eq!(
+            stored(&db),
+            planted,
+            "{what}: the row is left as the writer left it, not locked"
+        );
+        assert_eq!(
+            db.count("from drive_archives"),
+            0,
+            "{what}: nothing locked, nothing listed"
+        );
+        assert!(
+            db.count("from node_events where node_id = 0 and kind = 'token_tick' and message like 'read-only:%'") >= 1,
+            "{what}: the tick's failure is an event the watcher counts"
+        );
+    }
+}
+
+/// X-DELTA-MONEY11-1, the sweep (property as above): every row of the tick's slice that does not read is the tick's failure
+/// and takes the unpaid hold its id names, a paid drive's too - as a row whose MAC does not verify does: nothing of a row nobody
+/// vouches for says that it is paid. The row itself is left exactly as it is.
+#[test]
+fn x_delta_money11_1_the_sweep_holds_the_bucket_of_every_row_that_does_not_read() {
+    for (what, plant, _) in unreadable_plants() {
+        for (state, period) in [("paid", T + 30 * DAY), ("lapsed", T - 20 * DAY)] {
+            let (svc, db) = signed("active", period);
+            db.exec(plant);
+            let planted = stored(&db);
+            let mut out = crate::drives::Sweep::default();
+            ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("the read ran");
+            assert!(out.end().is_err(), "{what}, {state}: the tick's failure");
+            assert_eq!(
+                bucket_state(&db),
+                ("1".to_string(), Some("unpaid".to_string())),
+                "{what}, {state}: the bucket takes the unpaid hold"
+            );
+            assert_eq!(
+                stored(&db),
+                planted,
+                "{what}, {state}: the row is left as it is"
+            );
+        }
+    }
+}
+
+/// X-DELTA-MONEY11-1, every other reader and writer (property as above): a row that does not read is the row of a drive nobody
+/// vouches for. The typed read says so (neither no such drive nor a read that did not run); `check` answers it as a forged
+/// row; `standing` keeps the hold; `paid_or_in_grace` is false; `read` and `change` refuse it as a record that is inconsistent
+/// (500) - not as a database that did not answer (503, try again) - and write nothing; the drive's own route serves nobody;
+/// a locked drive is not reopened on it.
+#[test]
+fn x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does_not_verify() {
+    let held = [master()];
+    let macs = || rowsig::DriveMacs::new(&held, false);
+    let at = entitlement::day(T);
+    // the controls: a row that reads, and no row at all
+    let (svc, _db) = signed("read_only", T - 20 * DAY);
+    let reading = ready(rowsig::read_drive(&svc.db, macs(), "d_x")).expect("the read ran");
+    assert!(
+        matches!(reading, rowsig::DriveReading::Read(_)),
+        "{reading:?}"
+    );
+    let reading = ready(rowsig::read_drive(&svc.db, macs(), "d_nobody")).expect("the read ran");
+    assert_eq!(reading, rowsig::DriveReading::Absent);
+    for (what, plant, _) in unreadable_plants() {
+        let (svc, db) = signed("read_only", T - 20 * DAY);
+        db.exec(plant);
+        let planted = stored(&db);
+        let reading = ready(rowsig::read_drive(&svc.db, macs(), "d_x")).expect("the read ran");
+        assert!(
+            matches!(reading, rowsig::DriveReading::Unreadable(_)),
+            "{what}: {reading:?}"
+        );
+        assert!(
+            matches!(
+                ready(entitlement::check(&svc, "d_x", at)),
+                Ok(entitlement::Checked::Unverified(DriveTrust::Forged))
+            ),
+            "{what}: check"
+        );
+        let standing = ready(entitlement::standing(&svc, "d_x", at)).expect("standing");
+        assert!(
+            standing.unpaid && standing.unchanged.is_none(),
+            "{what}: the hold stays, and there is no record to hold the drive to"
+        );
+        assert!(
+            !ready(super::paid_or_in_grace(&svc, "d_x", T)).expect("read"),
+            "{what}: not paid"
+        );
+        let read = ready(entitlement::read(&svc, "d_x", at));
+        assert_eq!(
+            read.err().map(|r| r.status),
+            Some(500),
+            "{what}: the checked read refuses it as inconsistent"
+        );
+        let pay = ready(entitlement::change(&svc, at, "d_x", |f| {
+            f.status = "active".into();
+            true
+        }));
+        assert_eq!(
+            pay.err().map(|r| r.status),
+            Some(500),
+            "{what}: a write is refused as a record that is inconsistent, not as a database that did not answer"
+        );
+        assert_eq!(stored(&db), planted, "{what}: nothing written over it");
+        let r = info(&svc);
+        assert_eq!(
+            r.status,
+            500,
+            "{what}: the drive's own route: {}",
+            body_of(&r)
+        );
+        // a locked drive is not reopened on it
+        let (svc, db) = signed("archived", T - 105 * DAY);
+        db.exec(plant);
+        let planted = stored(&db);
+        let reopening = crate::archive::Reopen {
+            drive: "d_x",
+            bucket: "d-x",
+            period_until: T - 105 * DAY,
+            pay_through: T - 90 * DAY,
+            locked_at: T - 90 * DAY,
+            live: false,
+        };
+        let opened = ready(crate::archive::reopen(
+            &svc.db,
+            &master(),
+            macs(),
+            &reopening,
+            "policy",
+            T,
+        ));
+        let why = opened.expect_err("a record that does not read is not opened on");
+        assert!(
+            why.to_string().contains("does not read") && why.to_string().contains("not opened"),
+            "{what}: {why}"
+        );
+        assert_eq!(
+            stored(&db),
+            planted,
+            "{what}: the locked drive stays as it is"
+        );
+    }
+}
