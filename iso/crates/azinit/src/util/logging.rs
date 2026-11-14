@@ -16,6 +16,12 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 /// The RAM ring keeps the most recent 4 MiB of log lines.
 const RING_BYTES: usize = 4 * 1024 * 1024;
 
+/// What the default panic hook prints in the middle of a line (`thread 'x' panicked at
+/// src/a.rs:1:5:`): the mark of a panic in s3d's stderr. init classifies such a line as an error
+/// (`init::parse::s3d_level`), and the chaos harness scans the nodes' logs for it (REVIEW28
+/// C3-TS11: a node that panicked and was started again by init hid its crash from every scenario).
+pub const PANIC_MARK: &str = " panicked at ";
+
 /// A warning or an error, waiting to be reported to `node_events`.
 #[derive(Debug, Clone)]
 pub struct Event {

@@ -22,6 +22,7 @@ use super::super::dev::{self, DevNode};
 use super::dev_helpers::{self as dh, DevView, Proxy};
 use super::invariants::Resources;
 use super::load::{LoadGen, LoadOpts};
+use super::proof::{self, Unrun};
 use super::store_view::{self as sv, kind as k};
 use super::{send, Suite, Target};
 
@@ -432,6 +433,8 @@ pub async fn run(
         ..Default::default()
     };
     let started = Instant::now();
+    // where the nodes' logs end as the soak begins: the lines after are the soak's
+    let logs = proof::log_ends(&dev.nodes);
     let deadline = started + Duration::from_secs(o.minutes * 60);
     let proxy = proxy.map(Arc::new);
     let stop = Arc::new(AtomicBool::new(false));
@@ -654,6 +657,20 @@ pub async fn run(
     }
     for (what, verdict) in judged(&report, o.faults) {
         suite.add(what, started, verdict);
+    }
+    // a node that panicked and was started again by init passed a whole soak, its crash in a log
+    // nobody read (REVIEW28 C3-TS11)
+    let name = "no node log shows a panic during the soak";
+    if dev.dev.mode == "vms" {
+        suite.skip_for(
+            name,
+            Unrun::VmMode,
+            "the nodes' logs live inside the guest in VM mode",
+        );
+    } else {
+        suite
+            .run(name, || async { proof::no_panic_since(&dev.nodes, &logs) })
+            .await;
     }
     report.verdict = if suite.failed() == 0 { "ok" } else { "failed" }.into();
     (suite, report)

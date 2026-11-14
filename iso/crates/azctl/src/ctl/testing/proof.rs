@@ -15,6 +15,101 @@ use super::super::dev::DevNode;
 use super::dev_helpers as dh;
 use super::Reply;
 
+/// The s3d log of a node in process mode: its stdout and stderr, appended across restarts.
+fn log_path(n: &DevNode) -> std::path::PathBuf {
+    std::path::Path::new(&n.dir).join("s3d.log")
+}
+
+/// The lines of `log` that are panics, by the product's own mark
+/// ([`azinit::util::logging::PANIC_MARK`]: the one init classifies as an error line).
+pub fn panics_in(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|l| l.contains(azinit::util::logging::PANIC_MARK))
+        .collect()
+}
+
+/// Where each node's s3d log ends now: what a scenario's lines come after. A node with no log yet
+/// has none (`None`): all of its log is the scenario's.
+pub fn log_ends(nodes: &[DevNode]) -> Vec<(String, Option<u64>)> {
+    nodes
+        .iter()
+        .map(|n| {
+            let len = std::fs::metadata(log_path(n)).ok().map(|m| m.len());
+            (n.name.clone(), len)
+        })
+        .collect()
+}
+
+/// The most bytes of one node's log a scan reads.
+const LOG_SCAN_MAX: u64 = 256 * 1024 * 1024;
+
+/// The panic lines the nodes' logs gained since `ends` ([`log_ends`]), each with its node. A log
+/// that cannot be read is an error, never "no panic": a scan that read nothing found nothing.
+///
+/// # Errors
+///
+/// A node's log cannot be opened or read.
+pub fn panics_since(
+    nodes: &[DevNode],
+    ends: &[(String, Option<u64>)],
+) -> Result<Vec<String>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut found = Vec::new();
+    for n in nodes {
+        let from = ends
+            .iter()
+            .find(|(name, _)| *name == n.name)
+            .and_then(|(_, end)| *end)
+            // collapse-ok: a node with no log at the mark has all of its log in the scenario
+            .unwrap_or(0);
+        let path = log_path(n);
+        let mut f = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        f.seek(SeekFrom::Start(from))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut text = Vec::new();
+        f.take(LOG_SCAN_MAX)
+            .read_to_end(&mut text)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        found.extend(
+            panics_in(&String::from_utf8_lossy(&text))
+                .into_iter()
+                .map(|l| format!("{}: {}", n.name, truncate_line(l))),
+        );
+    }
+    Ok(found)
+}
+
+fn truncate_line(l: &str) -> String {
+    l.chars().take(200).collect()
+}
+
+/// The check "no node log shows a panic since the scenario began" (REVIEW28 C3-TS11): a node that
+/// panicked and was started again by init passed every scenario, its crash in a log nobody read.
+/// Evidence of the logs it read; the panic lines it found are the failure.
+///
+/// # Errors
+///
+/// A panic was logged, a log cannot be read, or there is no node.
+pub fn no_panic_since(
+    nodes: &[DevNode],
+    ends: &[(String, Option<u64>)],
+) -> Result<Evidence, String> {
+    let found = panics_since(nodes, ends)?;
+    if !found.is_empty() {
+        return Err(format!(
+            "{} panic(s) in the nodes' logs since the scenario began: {}",
+            found.len(),
+            found
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ));
+    }
+    Evidence::looked(nodes.len(), "node logs", "no line carries a panic")
+}
+
 /// The Ok of a check that saw `n` things of `what` (with `detail`); an Err when it saw none: a
 /// check that looked at nothing proves nothing.
 pub fn seen(n: usize, what: &str, detail: impl std::fmt::Display) -> Result<String, String> {
@@ -258,6 +353,63 @@ pub async fn proxy_rules_fired(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// REVIEW28 C3-TS11: the nodes' logs are scanned for panics since the scenario began: a line
+    /// the default panic hook wrote after the mark fails the check naming its node; one from before
+    /// the mark (an earlier scenario's) and a log without any pass; a log that cannot be read is
+    /// an error, never "no panic"; no node at all looked at nothing.
+    #[test]
+    fn c3_ts11_a_panic_in_a_nodes_log_since_the_scenario_began_fails_the_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = |name: &str| {
+            let d = dir.path().join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            DevNode {
+                name: name.into(),
+                dir: d.to_string_lossy().to_string(),
+                ..DevNode::default()
+            }
+        };
+        let (n1, n2) = (node("n1"), node("n2"));
+        let panic = "thread 'tokio-runtime-worker' panicked at src/s3d/mod.rs:10:5:";
+        std::fs::write(
+            log_path(&n1),
+            format!("2026-11-14T00:00:00Z INFO  [n1] up\n{panic}\nboom\n"),
+        )
+        .unwrap();
+        std::fs::write(log_path(&n2), "2026-11-14T00:00:00Z INFO  [n2] up\n").unwrap();
+        let nodes = [n1.clone(), n2.clone()];
+        // the mark is taken after n1's old panic: an earlier scenario's panic is not this one's
+        let ends = log_ends(&nodes);
+        assert!(ends.iter().all(|(_, end)| end.is_some()));
+        let ok = no_panic_since(&nodes, &ends).expect("nothing new in either log");
+        assert_eq!((ok.seen(), ok.of()), (2, "node logs"));
+        // a panic after the mark fails, naming the node and carrying the line
+        let mut log = std::fs::OpenOptions::new()
+            .append(true)
+            .open(log_path(&n2))
+            .unwrap();
+        std::io::Write::write_all(&mut log, format!("{panic}\nthe message\n").as_bytes()).unwrap();
+        let err = no_panic_since(&nodes, &ends).unwrap_err();
+        assert!(
+            err.contains("1 panic(s)") && err.contains("n2:") && err.contains(panic),
+            "{err}"
+        );
+        // a node with no log at the mark has all of its log in the scenario
+        let n3 = node("n3");
+        let none = log_ends(std::slice::from_ref(&n3));
+        assert_eq!(none, vec![("n3".to_string(), None)]);
+        std::fs::write(log_path(&n3), format!("{panic}\n")).unwrap();
+        assert!(no_panic_since(std::slice::from_ref(&n3), &none).is_err());
+        // an unreadable log is an error, no panic found
+        let n4 = node("n4");
+        let err = no_panic_since(std::slice::from_ref(&n4), &[]).unwrap_err();
+        assert!(err.contains("s3d.log"), "{err}");
+        // no node: nothing looked at
+        assert!(no_panic_since(&[], &[]).is_err());
+        // the mark is the product's: a line init calls an error
+        assert_eq!(panics_in(&format!("a\n{panic}\nb")), vec![panic]);
+    }
 
     /// ARCH27 RF11: an empty observation fails, any other passes with its count.
     #[test]

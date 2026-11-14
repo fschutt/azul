@@ -1837,6 +1837,9 @@ struct Run<'a> {
     since: i64,
     /// The node's data disks in order.
     disks: Vec<String>,
+    /// Where each node's s3d log ended as the scenario began ([`proof::log_ends`]): the lines after
+    /// it are the scenario's, scanned for panics at its end.
+    logs: Vec<(String, Option<u64>)>,
 }
 
 impl Run<'_> {
@@ -2309,6 +2312,7 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         node,
         since: azinit::util::now(),
         disks,
+        logs: proof::log_ends(&cx.dev.nodes),
     };
     match sc.body {
         Body::Disks {
@@ -2327,7 +2331,28 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
         }
         Body::Own => own(&r, &mut suite).await,
     }
+    no_panic(&r, &mut suite).await;
     suite
+}
+
+/// Every scenario ends with the nodes' logs scanned for a panic since it began (REVIEW28 C3-TS11):
+/// a node that panicked and was started again by init passed every scenario, its crash in a log
+/// nobody read. In VM mode the logs are inside the guest.
+async fn no_panic(r: &Run<'_>, suite: &mut Suite) {
+    let name = "no node log shows a panic since the scenario began";
+    if r.cx.dev.dev.mode == "vms" {
+        suite.skip_for(
+            name,
+            Unrun::VmMode,
+            "the nodes' logs live inside the guest in VM mode",
+        );
+        return;
+    }
+    suite
+        .run(name, || async {
+            proof::no_panic_since(&r.cx.dev.nodes, &r.logs)
+        })
+        .await;
 }
 
 /// Faults on `count` disks under load, `gap` seconds apart; hold; heal or leave them out.
@@ -8706,9 +8731,12 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
     // saw begin
     let damage = Window::of_reading("PGs at 4 of 6", Duration::from_secs(120), || async move {
         let report = r.pg_report().await?;
-        // collapse-ok: the engine lists the classes that have a group waiting; one it leaves out
-        // has none
-        let waiting = report.backlog.get(&Priority::Critical).copied().unwrap_or(0);
+        let waiting = report
+            .backlog
+            .get(&Priority::Critical)
+            .copied()
+            // collapse-ok: the engine lists the classes that have a group waiting; one it leaves out has none
+            .unwrap_or(0);
         Ok(waiting)
     })
     .await;

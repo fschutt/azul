@@ -695,7 +695,7 @@ pub fn efi_boot_partition(file: &[u8]) -> Option<BootedPartition> {
 /// The level of one of s3d's stdout / stderr lines (`<rfc3339> <LEVEL> ...`, util/logging.rs), a
 /// panic message being an error.
 pub fn s3d_level(line: &str) -> &'static str {
-    if line.contains(" panicked at ") || line.starts_with("error: ") {
+    if line.contains(crate::util::logging::PANIC_MARK) || line.starts_with("error: ") {
         return "error";
     }
     match line.split_whitespace().nth(1) {
