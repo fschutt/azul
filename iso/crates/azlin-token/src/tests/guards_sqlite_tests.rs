@@ -7,8 +7,8 @@ use serde_json::json;
 
 use crate::drives::pending_tests::{body_of, call, T};
 use crate::sqlite_db::{
-    change_bucket, seed_drive, seed_second_drive, seeded, signed_drive_sql,
-    sqlite_service, unwritable_bucket, Sqlite,
+    change_bucket, seed_drive, seed_second_drive, seeded, signed_drive_sql, sqlite_service,
+    unwritable_bucket, Sqlite,
 };
 use crate::tests::ready;
 use azlin_proto::control::ReadOnlyWhy;
@@ -439,8 +439,18 @@ fn the_period_is_added_in_rust_as_the_database_added_it() {
     let tomorrow = T + DAY;
     let month = 30 * DAY;
     for (status, was, want, after) in [
-        ("archived", Some(T - 120 * DAY), T - 120 * DAY + month, "archived"),
-        ("restore_pending", Some(T - 100 * DAY), T - 100 * DAY + month, "restore_pending"),
+        (
+            "archived",
+            Some(T - 120 * DAY),
+            T - 120 * DAY + month,
+            "archived",
+        ),
+        (
+            "restore_pending",
+            Some(T - 100 * DAY),
+            T - 100 * DAY + month,
+            "restore_pending",
+        ),
         ("archived", None, month, "archived"),
         ("read_only", Some(T - 20 * DAY), tomorrow + month, "active"),
         ("active", Some(T + 10 * DAY), T + 10 * DAY + month, "active"),
@@ -453,10 +463,10 @@ fn the_period_is_added_in_rust_as_the_database_added_it() {
         if was.is_none() {
             db.exec("update drives set period_until = null where id = 'd_x'");
         }
-        ready(svc.db.execute(
-            ADD_PERIOD_SQL,
-            azlin_proto::args![tomorrow, month, "d_x"],
-        ))
+        ready(
+            svc.db
+                .execute(ADD_PERIOD_SQL, azlin_proto::args![tomorrow, month, "d_x"]),
+        )
         .unwrap();
         assert_eq!(period(&db), want, "{status} {was:?}: the oracle");
         let by_sql = db.column("select status from drives where id = 'd_x'");

@@ -1111,7 +1111,11 @@ fn x_delta_money_apps_2_a_session_event_with_a_66_character_id_names_its_session
                                "status": "complete", "amount_total": 4990});
         let o = stripe_outcome("checkout.session.completed", completed).expect("completed");
         assert_eq!(o.session.as_deref(), Some(id));
-        assert!(o.objects.contains(&id.to_string()), "linked: {:?}", o.objects);
+        assert!(
+            o.objects.contains(&id.to_string()),
+            "linked: {:?}",
+            o.objects
+        );
     }
 }
 
@@ -1143,7 +1147,11 @@ fn x_delta_money_apps_2_clean_id_keeps_an_id_up_to_255_characters_and_clean_ref_
     assert_eq!(clean_id(Some(&id(66))), Some(id(66)), "Stripe's session id");
     assert_eq!(clean_id(Some(&id(255))), Some(id(255)));
     assert_eq!(clean_id(Some(&id(256))), None, "one more is dropped");
-    assert_eq!(clean_id(Some(&format!("{}/", id(65)))), None, "the alphabet is unchanged");
+    assert_eq!(
+        clean_id(Some(&format!("{}/", id(65)))),
+        None,
+        "the alphabet is unchanged"
+    );
     assert_eq!(clean_id(Some("")), None);
     let reference = |n: usize| format!("pr_{}", "a".repeat(n - 3));
     assert_eq!(clean_ref(Some(&reference(29))), Some(reference(29)));
@@ -1181,9 +1189,18 @@ fn x_delta_money_apps_2_a_stripe_idempotency_key_never_passes_255_characters() {
             .expect("a key")
     };
     let (a, b) = (refund_key(&long_pi, 1000), refund_key(&long_pi, 1001));
-    assert!(a.len() <= 255 && b.len() <= 255, "{} and {}", a.len(), b.len());
+    assert!(
+        a.len() <= 255 && b.len() <= 255,
+        "{} and {}",
+        a.len(),
+        b.len()
+    );
     assert_ne!(a, b, "another amount is another request");
-    assert_eq!(a, refund_key(&long_pi, 1000), "the same request keeps its key");
+    assert_eq!(
+        a,
+        refund_key(&long_pi, 1000),
+        "the same request keeps its key"
+    );
     assert!(a.starts_with(&format!("{REF}/")), "{a}");
     assert_eq!(
         refund_key("pi_3Q1", 1000),
@@ -1212,10 +1229,19 @@ fn x_delta_money_apps_2_a_stripe_idempotency_key_never_passes_255_characters() {
             .expect("a key")
     };
     let (a, b) = (switch_key(&long_cs, 0), switch_key(&long_cs, 90));
-    assert!(a.len() <= 255 && b.len() <= 255, "{} and {}", a.len(), b.len());
+    assert!(
+        a.len() <= 255 && b.len() <= 255,
+        "{} and {}",
+        a.len(),
+        b.len()
+    );
     assert_ne!(a, b, "another expiry is another request");
     let other = format!("cs_live_{}", "c".repeat(247));
-    assert_ne!(a, switch_key(&other, 0), "another replaced session is another request");
+    assert_ne!(
+        a,
+        switch_key(&other, 0),
+        "another replaced session is another request"
+    );
     assert_eq!(a, switch_key(&long_cs, 0), "the same request keeps its key");
     assert_eq!(
         switch_key(SESSION_66_OLD, 0),

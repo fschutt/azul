@@ -96,8 +96,14 @@ fn a_pool_drive_is_made_with_its_claim_ticket_s_hash_and_a_master_s_mac() {
             .ok()
             .map(azlin_proto::units::UnixSecs::new),
     };
-    assert_eq!((fields.id.as_str(), fields.status.as_str()), (drive.as_str(), "pool"));
-    assert!(fields.period_until.is_some(), "a pool drive has a period: {row}");
+    assert_eq!(
+        (fields.id.as_str(), fields.status.as_str()),
+        (drive.as_str(), "pool")
+    );
+    assert!(
+        fields.period_until.is_some(),
+        "a pool drive has a period: {row}"
+    );
     assert!(
         rowsig::mac_ok(
             &[master()],
