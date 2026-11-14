@@ -13,7 +13,7 @@ use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::restore_latch as rl;
 use azlin_proto::rowsig;
 use azlin_proto::time::rfc3339;
-use azlin_proto::units::{OperatorClock, UnixSecs};
+use azlin_proto::units::{OperatorClock, UnixSecs, WorkerClock};
 use serde::Serialize;
 use serde_json::json;
 
@@ -319,7 +319,7 @@ pub(crate) struct Ended {
     /// `done`, `failed` or `running`.
     pub word: Option<String>,
     /// When the token server latched the report, on its clock.
-    pub latched_at: Option<i64>,
+    pub latched_at: Option<UnixSecs<WorkerClock>>,
     /// The node whose key signed the report the latch carries.
     pub node: Option<i64>,
     pub objects: Option<i64>,
@@ -382,7 +382,7 @@ pub(crate) async fn ends_read(
                 if better {
                     ends[*i] = Ended {
                         word: Some(o.status.as_str().to_string()),
-                        latched_at: Some(o.latched_at.get()),
+                        latched_at: Some(o.latched_at),
                         node: Some(o.node_id),
                         objects: o.objects,
                         error: o.error.clone(),
@@ -456,7 +456,7 @@ pub(crate) async fn insert_done_latch(
 /// What an operator is shown of one request: its standing and its latch decide, the word of the row never does.
 struct Shown {
     status: String,
-    done_at: Option<i64>,
+    done_at: Option<UnixSecs<WorkerClock>>,
     objects: Option<i64>,
     error: Option<String>,
     node: Option<i64>,
@@ -527,7 +527,7 @@ fn restore_row(r: &azlin_proto::hrana::Row<'_>, standing: &Standing, ended: &End
         as_of: r.opt_i64("as_of"),
         requested_at: r.i64("requested_at"),
         status: s.status,
-        done_at: s.done_at,
+        done_at: s.done_at.map(UnixSecs::get),
         objects: s.objects,
         error: s.error,
         node: s.node,
@@ -979,7 +979,7 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
                     bucket: azlin_proto::restore_status::lossy_of(&r, "bucket").unwrap_or_default(),
                     status: shown.status,
                     requested_at: r.i64("requested_at"),
-                    done_at: shown.done_at,
+                    done_at: shown.done_at.map(UnixSecs::get),
                     error: shown.error,
                     row_says: shown.row_says,
                 }
