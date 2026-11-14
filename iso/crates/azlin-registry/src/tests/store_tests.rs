@@ -67,7 +67,7 @@ fn registry() -> (MemRegistry, Keys) {
     (fixture.reg, keys)
 }
 
-/// Every method of the trait once, in this order, as a unit result (21 methods).
+/// Every method of the trait once, in this order, as a unit result (22 methods).
 fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<(), StoreError>)> {
     let limit = PageLimit::MAX;
     vec![
@@ -114,6 +114,10 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             view.devices_hold_due(at(1_900_000_000), limit).map(drop),
         ),
         (
+            "devices_unapproved_before",
+            view.devices_unapproved_before(day(5), limit).map(drop),
+        ),
+        (
             "accounts_step_due",
             view.accounts_step_due(at(1_900_000_000), limit).map(drop),
         ),
@@ -139,17 +143,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 21);
+    assert_eq!(names.len(), 22);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        21,
+        22,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=21 {
+    for fail_at in 1..=22 {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -162,7 +166,7 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
                 assert_eq!(result, Ok(()), "{name} (read {fail_at})");
             }
         }
-        assert_eq!(faulty.calls(), 21);
+        assert_eq!(faulty.calls(), 22);
     }
 }
 
@@ -375,6 +379,11 @@ fn assert_same_views(label: &str, a: &impl RegistryRead, b: &impl RegistryRead) 
                 a.revocations_prunable(d, l),
                 b.revocations_prunable(d, l),
                 "{label}: prunable"
+            );
+            assert_eq!(
+                a.devices_unapproved_before(d, l),
+                b.devices_unapproved_before(d, l),
+                "{label}: unapproved"
             );
         }
     }

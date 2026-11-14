@@ -496,6 +496,10 @@ fn golden_rows() -> (Vec<Vec<u8>>, Vec<&'static str>) {
         rows.push(to_vec(&line.line));
         names.push("LogLine");
     }
+    rows.push(to_vec(&registry.anchors().unwrap()));
+    names.push("AnchorSet");
+    rows.push(to_vec(&registry.voters().unwrap()));
+    names.push("VoterSet");
     (rows, names)
 }
 
@@ -509,6 +513,8 @@ fn decode(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CanonError> {
         "RevocationRow" => from_slice::<RevocationRow>(bytes).map(|row| to_vec(&row)),
         "KeyEpochRow" => from_slice::<KeyEpochRow>(bytes).map(|row| to_vec(&row)),
         "LogLine" => from_slice::<LogLine>(bytes).map(|row| to_vec(&row)),
+        "AnchorSet" => from_slice::<crate::base::AnchorSet>(bytes).map(|row| to_vec(&row)),
+        "VoterSet" => from_slice::<VoterSet>(bytes).map(|row| to_vec(&row)),
         other => panic!("no row type {other}"),
     }
 }
@@ -598,6 +604,21 @@ fn s9a_the_decoder_refuses_what_is_not_canonical() {
     assert_eq!(
         from_slice::<VoterSet>(&voters),
         Err(CanonError::BadValue("VoterSet"))
+    );
+    // an anchor set that breaks its own rules is refused whole, not decoded
+    let window = crate::base::KeyWindow {
+        public: crate::base::PublicKey32::from_bytes([1; 32]),
+        not_before: UnixTime::from_secs(0),
+        not_after: None,
+        revoked_from: None,
+    };
+    let too_many = crate::base::AnchorSet {
+        payments: vec![window; crate::base::ANCHOR_WINDOWS_MAX + 1],
+        ..crate::base::AnchorSet::empty()
+    };
+    assert_eq!(
+        from_slice::<crate::base::AnchorSet>(&to_vec(&too_many)),
+        Err(CanonError::BadValue("AnchorSet"))
     );
     // a blob above its bound, and a count above the bytes that are left
     let mut w = Writer::new();

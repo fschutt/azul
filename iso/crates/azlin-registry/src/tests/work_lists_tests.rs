@@ -1,11 +1,12 @@
-//! The tick's work lists (`devices_hold_due`, `accounts_step_due`, `families_idle_before`,
-//! `revocations_prunable`): each follows its row's own column at the boundary, answers oldest due
+//! The tick's work lists (`devices_hold_due`, `devices_unapproved_before`, `accounts_step_due`,
+//! `families_idle_before`, `revocations_prunable`): each follows its row's own column at the
+//! boundary, answers oldest due
 //! first with ties by id, and is bounded by its limit (S9A-07's "bounded" half for the lists that
 //! have no cursor). The predicates are shared by `MemRegistry` and `Overlay`, so the differential
 //! test of S9A-05 cannot see a wrong boundary: these checks name it.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, DayStart, FamilyId, LeaderTime};
+use azlin_regbase::{AccountId, DayStart, DeviceId, FamilyId, LeaderTime};
 
 use crate::family::first;
 use crate::rows::{DeviceState, RevocationRow, RevocationSubject, RevokeReason};
@@ -223,5 +224,92 @@ fn s9a_07_revocations_prunable_follows_prune_after() {
     assert_eq!(
         overlay.revocations_prunable(day(2), many).unwrap(),
         vec![nonce(4), nonce(5)]
+    );
+}
+
+/// A device is an enrollment begin nobody approved when it is `Pending`, has no `hold_until` and was last
+/// seen BEFORE the day: a device last seen ON the day is not; a pending device with a hold, an active one
+/// and a revoked one never are. Least recently seen first, ties by device id; the overlay answers the same
+/// over its own writes (S9c's `sweep_holds` asks for it: drift row X-DELTA-W1S9C-4).
+#[test]
+fn s9a_07_devices_unapproved_before_follows_last_seen() {
+    let mut f = Fixture::personal();
+    let (account, owner) = (f.account, f.owner);
+    let seen = |f: &mut Fixture, state: DeviceState, last_seen: u64| -> DeviceId {
+        let id = f.add_device(account, owner, state);
+        let mut row = f.reg.device(&id).unwrap().unwrap();
+        row.last_seen = day(last_seen);
+        f.reg.seed(&[Change::PutDevice(row)]);
+        id
+    };
+    let old_a = seen(&mut f, DeviceState::Pending, 2);
+    let old_b = seen(&mut f, DeviceState::Pending, 2);
+    let older = seen(&mut f, DeviceState::Pending, 1);
+    let on_the_day = seen(&mut f, DeviceState::Pending, 5);
+    let active = seen(&mut f, DeviceState::Active, 0);
+    let revoked = seen(&mut f, DeviceState::Revoked, 0);
+    let held = f.pending_device(account, owner, at(1_000));
+    let mut held_row = f.reg.device(&held).unwrap().unwrap();
+    held_row.last_seen = day(0);
+    f.reg.seed(&[Change::PutDevice(held_row)]);
+    let many = PageLimit::MAX;
+    let mut ties = [old_a, old_b];
+    ties.sort();
+
+    let stale = f.reg.devices_unapproved_before(day(5), many).unwrap();
+    assert_eq!(
+        stale,
+        vec![older, ties[0], ties[1]],
+        "least recently seen first, ties by id"
+    );
+    for never in [on_the_day, active, revoked, held] {
+        assert!(
+            !stale.contains(&never),
+            "{never:?} is no begin nobody approved"
+        );
+    }
+    assert!(
+        f.reg
+            .devices_unapproved_before(day(1), many)
+            .unwrap()
+            .is_empty(),
+        "last seen ON the day is not before it"
+    );
+    assert_eq!(
+        f.reg.devices_unapproved_before(day(2), many).unwrap(),
+        vec![older]
+    );
+    assert_eq!(
+        f.reg.devices_unapproved_before(day(6), many).unwrap(),
+        vec![older, ties[0], ties[1], on_the_day]
+    );
+    assert_eq!(
+        f.reg
+            .devices_unapproved_before(day(5), PageLimit::new(2).unwrap())
+            .unwrap(),
+        vec![older, ties[0]],
+        "bounded by the limit, the same prefix"
+    );
+
+    // the overlay answers the same over its own writes: a begin revoked there is gone, one put there is in
+    let mut revoked_older = f.reg.device(&older).unwrap().unwrap();
+    revoked_older.state = DeviceState::Revoked;
+    let added = DeviceId::from_bytes([0xad; 16]);
+    let mut added_row = f.device_row(account, owner, added, DeviceState::Pending);
+    added_row.last_seen = day(3);
+    let mut overlay = Overlay::new(&f.reg);
+    overlay.push(&[
+        Change::PutDevice(revoked_older),
+        Change::PutDevice(added_row),
+    ]);
+    assert_eq!(
+        overlay.devices_unapproved_before(day(5), many).unwrap(),
+        vec![ties[0], ties[1], added]
+    );
+    assert_eq!(
+        overlay
+            .devices_unapproved_before(day(5), PageLimit::ONE)
+            .unwrap(),
+        vec![ties[0]]
     );
 }
