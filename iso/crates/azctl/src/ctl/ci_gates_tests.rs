@@ -1686,6 +1686,10 @@ const PIN_CHANGE_EXEMPT: &[(&str, &str)] = &[
         "f4e73d3b93",
         "X-COORD-PIN-1, the coordinator's re-pin of iso/AZUL_CONTRACT to the pushed azul PR-branch commit 5286760c2 (2026-11-13), written by rf12_pin_azul_contract under UPDATE_PINS=1 and committed without the trailer; the commit message names the pushed commit and the contract (version 3, fixtures digest aa27efdfaa8c9d78); nothing else moved; every later re-pin carries `Pin-Change:` (D-PIN-1113)",
     ),
+    (
+        "6740511fc4",
+        "X-DELTA-OFFSITE8B-4, ARCH31-4R unit U2, the schema batch of the restore latch: SCHEMA_SHA256 moved from 3bae3ca6 to version 4's hash (restore_outcomes, the two report columns of restore_requests, two indexes) and the version-3 fixture control-v3.sql was added, both written by the schema tests under UPDATE_PINS=1; nothing else moved; made before the lane had read this rule, every later commit of the lane that moves a pin carries `Pin-Change:`",
+    ),
 ];
 
 /// `bad` (the "<hash>: <file>" lines of [`pins_moved_without_a_reason`]) without the commits of
