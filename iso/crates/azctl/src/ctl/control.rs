@@ -156,6 +156,10 @@ pub struct Ctl {
     pub client: ControlClient,
     pub env: String,
     pub url: String,
+    /// The value of the token server's `DRIVE_MAC_REQUIRED` this environment deploys ([`super::workers::deployed_drive_mac_setting`]:
+    /// wrangler.toml's with the environment's own settings over it), as the text it is; none where no token server is deployed - the local
+    /// stack, a [`Ctl::with_token`]. What a drive row's MAC is read against beside the knob's row ([`Ctl::drive_macs`], X-DELTA-MONEY11-4).
+    pub drive_mac_setting: Option<String>,
 }
 
 impl Ctl {
@@ -204,15 +208,42 @@ impl Ctl {
             client: control_client(&url, token),
             env: env.to_string(),
             url,
+            drive_mac_setting: super::workers::deployed_drive_mac_setting(cfg, env)?,
         })
     }
 
+    /// A control database at `url` that no token server of this environment is deployed against ([`Ctl::drive_mac_setting`] is none): the
+    /// local stack and the tests.
     pub fn with_token(url: &str, token: Option<String>, env: &str) -> Ctl {
         Ctl {
             client: control_client(url, token),
             env: env.into(),
             url: url.into(),
+            drive_mac_setting: None,
         }
+    }
+
+    /// How this environment reads a drive row's MAC: the generations that count (`held`) and the requirement the token server is DEPLOYED
+    /// with, which no row of the database lowers - the knob's row can be deleted by whoever writes the database, and AzCtl read it alone
+    /// (X-DELTA-MONEY11-4, X-DELTA-SCHEMA-MONEY2-1). Where no token server is deployed ([`Ctl::drive_mac_setting`] none) the knob's row
+    /// decides alone, as before.
+    ///
+    /// # Errors
+    /// The deployed setting is none of `0`, `false`, `1`, `true`: a Worker would not start with it, and a row is not read against a guess.
+    pub fn drive_macs<'a>(&self, held: &'a [MasterKey]) -> anyhow::Result<rowsig::DriveMacs<'a>> {
+        let required = match self.drive_mac_setting.as_deref() {
+            None => false,
+            Some(setting) => {
+                azlin_token::money_switch(azlin_token::DRIVE_MAC_REQUIRED_VAR, Some(setting))
+                    .map_err(|why| {
+                        super::out::err(
+                            super::out::NOT_CONFIGURED,
+                            format!("envs.{}.worker_vars.token-server: {why}", self.env),
+                        )
+                    })?
+            }
+        };
+        Ok(rowsig::DriveMacs::new(held, required))
     }
 
     /// control.sql and tax.sql, then the schema's version (M51, [`super::schema::VERSION`]) once
@@ -1609,7 +1640,8 @@ impl Ctl {
             // the drive's status as its MAC vouches for it (WO-1): a row that does not verify is no
             // payment - a writer's `active` does not lift the unpaid hold - so the hold stays
             let held = self.token_masters()?;
-            let macs = rowsig::DriveMacs::knob_only(&held);
+            // against the requirement the token server is deployed with beside the knob's row, which a writer can delete (X-DELTA-MONEY11-4)
+            let macs = self.drive_macs(&held)?;
             let required = rowsig::drive_mac_required(&self.client, macs).await?;
             let rows = self
                 .client
@@ -1790,15 +1822,20 @@ impl Ctl {
         // refuses a drive row without a valid MAC, which a writer's change of it would leave. A
         // row left (forged, or unsigned with nothing adopted) keeps the rollout from requiring them
         if out.token_rows.drives_ready {
+            // the knob's OWN row, whatever the server holds: set again when a writer deleted it (X-DELTA-MONEY11-4: the other sites read a drive
+            // row against the deployed requirement, this one asks whether the row is there)
             let knob = rowsig::DriveMacs::knob_only(held);
             if !rowsig::drive_mac_required(&self.client, knob).await? {
                 let key = rowsig::DRIVE_MAC_REQUIRED_KEY;
                 rowsig::set_config(&self.client, master, key, "1", now()).await?;
                 // the knob lives in the database the token server guards: whoever can write it deletes the row. The
-                // requirement the server holds itself is its own flag, which only its owner sets (X-DELTA-SCHEMA-MONEY2-1)
-                say!(
-                    "drive MACs are required by the knob in the database now; so that no writer of it can lower that, set DRIVE_MAC_REQUIRED=1 on the token server too (`azctl config set envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`; a native server: \"drive_mac_required\": true in its token.json)"
-                );
+                // requirement the server holds itself is its own flag, which only its owner sets (X-DELTA-SCHEMA-MONEY2-1): said
+                // unless this environment deploys it on already
+                if !self.drive_macs(held)?.required {
+                    say!(
+                        "drive MACs are required by the knob in the database now; so that no writer of it can lower that, set DRIVE_MAC_REQUIRED=1 on the token server too (`azctl config set envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`; a native server: \"drive_mac_required\": true in its token.json)"
+                    );
+                }
             }
         } else if out.token_rows.drives_left > 0 {
             say!(

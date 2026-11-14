@@ -934,6 +934,7 @@ mod tests {
             client: azinit::util::http::control_client(&url, None),
             env: "dev".into(),
             url,
+            drive_mac_setting: None,
         };
         let errors = renew_errors(&ctl, 0).await;
         assert!(

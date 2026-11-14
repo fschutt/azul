@@ -3067,3 +3067,132 @@ fn a_provision_that_stopped_after_its_row_is_let_through_into_its_own_slot() {
         );
     });
 }
+
+// ---- X-DELTA-MONEY11-4: the operator's tool reads a drive row's MAC against the requirement the token server is deployed with ----
+
+/// Bucket `d-x` as the nodes read it.
+async fn bucket_row(ctl: &Ctl) -> rowsig::BucketRow {
+    rowsig::read_bucket(&ctl.client, "d-x")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// `ctl` as `Ctl::connect` makes it for an environment whose token server is deployed with `DRIVE_MAC_REQUIRED` = `setting`.
+fn deployed(ctl: Ctl, setting: &str) -> Ctl {
+    Ctl {
+        drive_mac_setting: Some(setting.into()),
+        ..ctl
+    }
+}
+
+/// X-DELTA-MONEY11-4. Property (planning/architecture.md section 2.4, the account plane: entitlements): the operator's tool reads a
+/// drive row's MAC against the requirement the token server is DEPLOYED with, not against a knob row a writer can delete. A writer
+/// deletes the knob's row (it is not there here) and plants an unsigned `active` row on a lapsed drive; `bucket set --read-only
+/// false` read the row as believed - the knob alone says "not required" - and signed the bucket writable without the unpaid hold.
+/// With the deployed flag at 1 the row is no payment and the unpaid hold stays: the one the token server's tick would put back.
+#[test]
+fn x_delta_money11_4_a_lift_with_the_knob_deleted_keeps_the_unpaid_hold_when_the_servers_requirement_is_on(
+) {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        // the plant: unsigned (version 0, no MAC), `active`, a far period - and no knob row
+        raw_drive(&ctl, "d_x", "d-x", "active", 9_000_000_000).await;
+        let knob = ctl
+            .client
+            .query(
+                "select 1 from node_config where key = ?",
+                args![rowsig::DRIVE_MAC_REQUIRED_KEY],
+            )
+            .await
+            .unwrap();
+        assert!(knob.is_empty(), "setup: the knob's row is not there");
+        // the control: an environment that deploys no requirement reads the knob alone, finds none and believes the row
+        ctl.bucket_set("d-x", Some(true), None, None, None)
+            .await
+            .unwrap();
+        ctl.bucket_set("d-x", Some(false), None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            !bucket_row(&ctl).await.bucket.read_only,
+            "the control: the row is believed and the bucket lifted"
+        );
+        // the token server is deployed with the requirement on: the row is no payment
+        let ctl = deployed(ctl, "1");
+        ctl.bucket_set("d-x", Some(true), None, None, None)
+            .await
+            .unwrap();
+        ctl.bucket_set("d-x", Some(false), None, None, None)
+            .await
+            .unwrap();
+        let after = bucket_row(&ctl).await;
+        assert_eq!(
+            (after.bucket.read_only, after.bucket.read_only_reason),
+            (true, ReadOnlyWhy::Unpaid),
+            "the unpaid hold stays: {after:?}"
+        );
+        // a setting no Worker would start with is no guess to read a row against: the lift is refused
+        let ctl = deployed(ctl, "yes");
+        let e = ctl
+            .bucket_set("d-x", Some(false), None, None, None)
+            .await
+            .expect_err("a setting a Worker would not start with");
+        assert!(format!("{e:#}").contains("DRIVE_MAC_REQUIRED"), "{e:#}");
+    });
+}
+
+/// X-DELTA-MONEY11-4, the archive's facts (every step of an export, a check, the release that drops the live copy and an import is
+/// decided from them): a row from before the MACs - unsigned - is believed where the token server deploys no requirement and the
+/// knob is not set, and refused where it is deployed with the requirement on, whatever the knob's row says or a writer deleted.
+#[test]
+fn x_delta_money11_4_the_archive_facts_refuse_a_row_without_its_mac_when_the_servers_requirement_is_on(
+) {
+    with_db(|ctl| async move {
+        bucket(&ctl).await;
+        raw_drive(&ctl, "d_x", "d-x", "archived", 100).await;
+        let facts = super::super::archive::facts(&ctl, "d_x").await.unwrap();
+        assert_eq!(
+            facts.status, "archived",
+            "the control: no requirement, no knob"
+        );
+        let ctl = deployed(ctl, "1");
+        let refused = super::super::archive::facts(&ctl, "d_x")
+            .await
+            .expect_err("an unsigned row where the server requires MACs");
+        assert!(
+            refused.to_string().contains("does not verify"),
+            "{refused:#}"
+        );
+    });
+}
+
+/// X-DELTA-MONEY11-4, the one reading: the deployed setting is read as the Worker reads it (`azlin_token::money_switch`), so a value the
+/// Worker would not start with is an error here too, and an environment that deploys no token server has none.
+#[test]
+fn x_delta_money11_4_the_deployed_setting_is_read_as_the_worker_reads_it() {
+    let held = [master()];
+    let ctl = Ctl::with_token("http://127.0.0.1:1", None, "trial");
+    assert!(
+        !ctl.drive_macs(&held).unwrap().required,
+        "no token server deployed here: the knob decides alone"
+    );
+    for (setting, want) in [("1", true), ("true", true), ("0", false), ("false", false)] {
+        let ctl = deployed(
+            Ctl::with_token("http://127.0.0.1:1", None, "trial"),
+            setting,
+        );
+        assert_eq!(ctl.drive_macs(&held).unwrap().required, want, "{setting}");
+    }
+    for setting in ["", " 1", "yes", "TRUE"] {
+        let ctl = deployed(
+            Ctl::with_token("http://127.0.0.1:1", None, "trial"),
+            setting,
+        );
+        let e = ctl.drive_macs(&held).expect_err(setting);
+        assert!(
+            format!("{e:#}").contains("DRIVE_MAC_REQUIRED"),
+            "{setting}: {e:#}"
+        );
+    }
+}

@@ -280,6 +280,20 @@ pub fn config_of(cfg: &CtlConfig, env: &str, worker: Worker) -> anyhow::Result<W
     ))
 }
 
+/// The value of the token server's `DRIVE_MAC_REQUIRED` that `golive worker deploy` sends for `env` - the built-in settings with the
+/// environment's own (`envs.<env>.worker_vars.token-server`) over them - as the text it is; none where this environment deploys no token
+/// server of its own (`wrangler.toml` has no section for it: the local stack's native server holds its flag in its `token.json`). What a
+/// drive row's MAC is read against beside the knob's row ([`super::control::Ctl::drive_macs`], X-DELTA-MONEY11-4).
+///
+/// # Errors
+/// A file that does not read as TOML (a build of azctl with a broken one).
+pub fn deployed_drive_mac_setting(cfg: &CtlConfig, env: &str) -> anyhow::Result<Option<String>> {
+    let c = config_of(cfg, env, Worker::TokenServer)?;
+    Ok(c.own_section
+        .then(|| c.vars.get(azlin_token::DRIVE_MAC_REQUIRED_VAR).cloned())
+        .flatten())
+}
+
 /// Where its build lands in a checkout of the source (`worker-build`'s output folder), when
 /// AzCtl runs from one; elsewhere the operator picks the folder of a build.
 #[expect(

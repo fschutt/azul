@@ -535,3 +535,46 @@ async fn c6_20_a_worker_row_and_a_push_say_the_stored_file_could_not_be_read() {
         .iter()
         .any(|r| r.var == "WEBHOOK_SECRET" && r.stored));
 }
+
+/// X-DELTA-MONEY11-4: what AzCtl reads a drive row's MAC against (`Ctl::connect`) is what `golive worker deploy` sends - the built-in settings
+/// with the environment's own over them - and none for an environment that deploys no token server of its own (the local stack's native
+/// server holds its flag in its `token.json`; an environment `wrangler.toml` has no section for). Property: planning/architecture.md
+/// section 2.4, the account plane (entitlements).
+#[test]
+fn x_delta_money11_4_the_deployed_requirement_is_what_the_deploy_sends() {
+    let mut cfg = CtlConfig::default();
+    for env in ["trial", "live"] {
+        assert_eq!(
+            deployed_drive_mac_setting(&cfg, env).unwrap().as_deref(),
+            Some("1"),
+            "{env}: the built-in value"
+        );
+    }
+    assert_eq!(
+        deployed_drive_mac_setting(&cfg, "dev").unwrap(),
+        None,
+        "the local stack"
+    );
+    assert_eq!(
+        deployed_drive_mac_setting(&cfg, "staging").unwrap(),
+        None,
+        "an environment wrangler.toml has no section for"
+    );
+    cfg.set(
+        "envs.trial.worker_vars.token-server.DRIVE_MAC_REQUIRED",
+        "0",
+    )
+    .unwrap();
+    assert_eq!(
+        deployed_drive_mac_setting(&cfg, "trial")
+            .unwrap()
+            .as_deref(),
+        Some("0"),
+        "the environment's own setting is what it deploys"
+    );
+    assert_eq!(
+        deployed_drive_mac_setting(&cfg, "live").unwrap().as_deref(),
+        Some("1"),
+        "and only its own"
+    );
+}
