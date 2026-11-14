@@ -901,9 +901,9 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
 mod wider;
 
 /// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
-/// (X-DELTA-INTEGRITY3-16): 591 on 2026-11-14 (592 on 2026-11-12), the cap and the count the same
+/// (X-DELTA-INTEGRITY3-16): 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
 /// since 6cf5cd289.
-const WIDER_LEFT_CAP: usize = 591;
+const WIDER_LEFT_CAP: usize = 590;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED
@@ -1016,7 +1016,8 @@ fn rf8_the_wider_gate_holds_its_counts() {
     // were typed or renamed away in that pass (github.rs, providers.rs, the shard store); 592 on
     // 2026-11-12 (X-TESTFIX-REST-5): azctl's payments.rs `KEY_DAYS` is a `Days`; 591 on 2026-11-14
     // (B30-GATEFIX): azinit's control.rs `Unsealed::age` returns an `Option<Secs>` (c8523ca60, D11),
-    // one raw unit fewer in that file. The cap is the count, as `LEFT_CAP` is `LEFT`
+    // one raw unit fewer in that file; 590 on 2026-11-14 (ARCH31-4R U4a): azinit's repair.rs holds one raw stamp fewer, the leader's restore loop
+    // that replaced the sweep (5 listed, 4 held). The cap is the count, as `LEFT_CAP` is `LEFT`
     // (X-DELTA-INTEGRITY3-16): a lowering edits it as well.
     if let Err(why) = tight("WIDER_LEFT", wider::WIDER_LEFT, WIDER_LEFT_CAP) {
         panic!("{why}");

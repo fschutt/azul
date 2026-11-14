@@ -275,7 +275,7 @@ pub const UNSIGNED_ACTED_ON: &[Allow] = &[
         why: "a node token holds all four verbs on this table (Turso grants per table and verb, never per column, and on Turso Cloud not even per table): \
 it can delete or replace a restore row, add rows of any shape SQLite stores, and write the leader's report columns (status, done_at, objects, error, report_node, report_sig: `mutable_unsigned`) beside a signed request. \
 After ARCH31-4R no reader ACTS on those columns unverified: the token server's poll answers the furthest report whose node signature verifies (the latch `restore_outcomes`, signed by a token master, written by the token server's tick; the poll writes nothing), its cap counts the requests no latched end covers, and the leader decides by its own replica and that latch (`restore_latch::decide`), reading the table through one page statement whose work does not grow with what the table holds and whose keys are the signed id and stamp. \
-What stays until the split by writer and S43's signed restore record: a node token can delete a request before the leader's first read (it then never runs, the customer's poll says unknown and the operator is not told), delay a request's start by keeping rows in front of the leader's cursor (the leader tells them and the token server's tick pages them; a stall that never ends needs a statement every round and a way to see where the cursor is), shut one drive's cap for an hour with more than 100 junk rows naming its bucket, and delete a latch row (healed from the evidence while it stays); a node KEY, not a token, can latch a false `done`. X-DELTA-OFFSITE8B-4 stays PARTIAL for that reason.",
+What stays until the split by writer and S43's signed restore record: a node token can delete a request before the leader's first read (it then never runs, the customer's poll says unknown and the operator is not told), delay a request's start by keeping rows in front of the leader's cursor (J well-formed rows newer than it delay it by ceil(J / 200) rounds of three seconds, so keeping it out of the hour of the leader's reach takes 240,000 rows written once; a stall that never ends needs one statement of 200 rows every round and a way to see where the cursor is; the leader tells at most twenty such rows by name a round and the token server's tick pages the request), shut one drive's cap for an hour with more than 100 junk rows naming its bucket, and delete a latch row (healed from the evidence while it stays); a node KEY, not a token, can latch a false `done`. X-DELTA-OFFSITE8B-4 stays PARTIAL for that reason.",
     },
 ];
 
@@ -879,8 +879,7 @@ pub const TABLES: &[Table] = &[
     // The one table of ctl the token server writes until S43's signed restore record replaces it (ARCH29 9.11.7; test D5 allows it).
     row(
         "restore_outcomes",
-        // the node's READ is added with the leader's page (ARCH31-4R unit U4a): nothing of the node's reads the table before it
-        GRANTS_NONE_NONE,
+        GRANTS_READ_NONE,
         Auth::MasterSigned,
         &[],
         &[Use::Authorize],

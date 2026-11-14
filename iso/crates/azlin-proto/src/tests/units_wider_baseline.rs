@@ -93,7 +93,7 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/s3d/placed.rs", 8),
     ("azinit/src/s3d/raft/mod.rs", 1),
     ("azinit/src/s3d/release_floor.rs", 1),
-    ("azinit/src/s3d/repair.rs", 5),
+    ("azinit/src/s3d/repair.rs", 4),
     ("azinit/src/s3d/s3/auth.rs", 4),
     ("azinit/src/s3d/s3/limits.rs", 4),
     ("azinit/src/s3d/s3/mod.rs", 6),
@@ -180,4 +180,4 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/tax.rs", 3),
     ("azlin-token/src/tiers.rs", 3), // 4 -> 3: `fills(now)` is counted by the public-names gate now
 ];
-pub const WIDER_LEFT: usize = 591;
+pub const WIDER_LEFT: usize = 590;
