@@ -85,6 +85,12 @@ pub mod pins;
 pub mod placement;
 pub mod prices;
 pub mod profile;
+// the typed control-database reads: a const Select of bounded columns, strict rows, NodeWritten / Verified (ARCH31-5)
+pub mod q;
+// the statement registry's harness: every registered statement prepared on every schema it keeps (azlin-proto has no SQLite:
+// a crate that tests with one implements `q_registry::Sql`), compiled in with the feature `pins` as the other tests' kit is
+#[cfg(any(test, feature = "pins"))]
+pub mod q_registry;
 pub mod raft;
 pub mod receipt;
 pub mod release;

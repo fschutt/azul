@@ -1072,3 +1072,88 @@ fn c44_vacuum_into_keeps_a_copy_through_sqld() {
         assert_eq!(n, 6, "the copy holds the rows as they were");
     });
 }
+
+/// ARCH31-5, the first reader converted: `found` reads the schema row through the typed kit (`SCHEMA_ROW`),
+/// and a row that does not read is a FAILED look - never "version 0, from before versions". RED on the
+/// lenient read it replaced (`select *`, `Row::i64`, `opt_i64(..).unwrap_or(0)`): a version of "x" read as 0
+/// and the gate would have migrated the database from its first step, an epoch of "x" read as epoch 0. The
+/// table of epoch 0 (no epoch column) still answers by its version alone, a database with no row or no
+/// table reads as before.
+#[test]
+fn arch31_5_found_reads_the_schema_row_through_the_kit_and_a_row_that_does_not_read_is_no_version_0(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        assert_eq!(
+            found(&ctl).await.unwrap(),
+            Found::At {
+                epoch: EPOCH,
+                version: VERSION
+            }
+        );
+        // a version that is no integer: a failed look, not version 0
+        ctl.client
+            .execute("update schema_meta set version = 'x' where id = 1", vec![])
+            .await
+            .unwrap();
+        let why = found(&ctl).await.unwrap_err().to_string();
+        assert!(why.contains("version"), "{why}");
+        ctl.client
+            .execute(
+                "update schema_meta set version = ? where id = 1",
+                azlin_proto::args![VERSION],
+            )
+            .await
+            .unwrap();
+        // an epoch that is no integer: a failed look, not epoch 0
+        ctl.client
+            .execute("update schema_meta set epoch = 'x' where id = 1", vec![])
+            .await
+            .unwrap();
+        let why = found(&ctl).await.unwrap_err().to_string();
+        assert!(why.contains("epoch"), "{why}");
+        ctl.client
+            .execute(
+                "update schema_meta set epoch = ? where id = 1",
+                azlin_proto::args![EPOCH],
+            )
+            .await
+            .unwrap();
+        // the table of epoch 0: no epoch column, its version alone
+        ctl.client
+            .execute("alter table schema_meta drop column epoch", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            found(&ctl).await.unwrap(),
+            Found::At {
+                epoch: 0,
+                version: VERSION
+            }
+        );
+        // no row at all, then no table at all: tables from before versions
+        ctl.client
+            .execute("delete from schema_meta", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            found(&ctl).await.unwrap(),
+            Found::At {
+                epoch: 0,
+                version: 0
+            }
+        );
+        ctl.client
+            .execute("drop table schema_meta", vec![])
+            .await
+            .unwrap();
+        assert_eq!(
+            found(&ctl).await.unwrap(),
+            Found::At {
+                epoch: 0,
+                version: 0
+            }
+        );
+    });
+}

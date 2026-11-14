@@ -147,6 +147,7 @@ macro_rules! witness {
 // | `outcome::Judged` | `Judged::of` of a classified error | the far end judged the payload: the one reason to drop it |
 // | `nodesig::VerifiedBoot` | `VerifiedBoot::verify` | a boot row its node signed, verified under that node's key |
 // | `rowsig::Verified` | `rowsig::verify_snapshot` | a poll was judged against the masters it trusts |
+// | `q::Verified<T>` | `NodeWritten::verify` with a sealed `Verifier` | a value a node wrote was checked by the scheme that signs it: all a cursor or a decision of the control database takes |
 //
 // and the verified VALUES (`clone:`): a copy proves what the original did, and what it licenses is
 // guarded where it is spent.
@@ -161,6 +162,7 @@ witness!(crate::outcome::Undoable);
 witness!(crate::outcome::Judged);
 witness!(crate::nodesig::VerifiedBoot);
 witness!(crate::rowsig::Verified);
+witness!(crate::q::Verified<()>);
 
 witness!(
     crate::nodesig::NodeSigned<()>,
@@ -181,7 +183,7 @@ witness!(
 pub const CLONE_BY_DESIGN: usize = 3;
 
 /// How many registered types are licences (the strict form).
-pub const LICENCES: usize = 4;
+pub const LICENCES: usize = 5;
 
 #[cfg(test)]
 mod tests {

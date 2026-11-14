@@ -29,7 +29,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use azlin_proto::backup::Export;
-use azlin_proto::hrana::{split_sql, table_of, HranaError, Stmt, StmtKind, Value};
+use azlin_proto::hrana::{split_sql, table_of, ColumnError, HranaError, Stmt, StmtKind, Value};
+use azlin_proto::q::{self, Checked, Col, FromRow, Kind, Select, Strict, TrustedCol};
 
 use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
 
@@ -303,29 +304,102 @@ pub enum Gated {
     Rebuilt { from: i64, kept: PathBuf },
 }
 
+// The schema row, read through azlin-proto's typed kit (ARCH31-5, the first reader of the control database
+// converted; `planning/architecture.md` section 4.1: `schema_meta` is AzCtl's own row). A value that does not
+// read is a FAILED look: the gate used to take a version of "x" for 0 and migrate the database from its first
+// step. The row is one, its columns are integers, and nothing here is typed by hand but the names.
+const META_ID: Col = Col::new("schema_meta", "id", Kind::Int);
+const META_VERSION: Col = Col::new("schema_meta", "version", Kind::Int);
+const META_EPOCH: Col = Col::new("schema_meta", "epoch", Kind::Int);
+azlin_proto::select!(
+    pub(crate) SCHEMA_ROW = Select {
+        cols: &[META_VERSION, META_EPOCH],
+        from: "schema_meta",
+        filter: "id = 1",
+        decide_on: &[META_ID],
+        order: &[],
+        rows: 1,
+    }
+);
+// epoch 0's table (made before the squash of 2026-11-01) had no epoch column: its version alone
+azlin_proto::select!(
+    pub(crate) SCHEMA_ROW_OF_EPOCH_0 = Select {
+        cols: &[META_VERSION],
+        from: "schema_meta",
+        filter: "id = 1",
+        decide_on: &[META_ID],
+        order: &[],
+        rows: 1,
+    }
+);
+const VERSION_COL: TrustedCol = azlin_proto::trusted_col!(META_VERSION);
+const EPOCH_COL: TrustedCol = azlin_proto::trusted_col!(META_EPOCH);
+
+/// The row of `schema_meta` ([`SCHEMA_ROW`]).
+struct SchemaRow {
+    epoch: i64,
+    version: i64,
+}
+
+impl FromRow for SchemaRow {
+    const SELECT: &'static Checked = &SCHEMA_ROW;
+
+    fn from_row(r: &Strict<'_>) -> Result<SchemaRow, ColumnError> {
+        Ok(SchemaRow {
+            version: r.trusted(&VERSION_COL)?,
+            epoch: r.trusted(&EPOCH_COL)?,
+        })
+    }
+}
+
+/// The row of an epoch 0 `schema_meta` ([`SCHEMA_ROW_OF_EPOCH_0`]).
+struct SchemaRowOfEpoch0 {
+    version: i64,
+}
+
+impl FromRow for SchemaRowOfEpoch0 {
+    const SELECT: &'static Checked = &SCHEMA_ROW_OF_EPOCH_0;
+
+    fn from_row(r: &Strict<'_>) -> Result<SchemaRowOfEpoch0, ColumnError> {
+        Ok(SchemaRowOfEpoch0 {
+            version: r.trusted(&VERSION_COL)?,
+        })
+    }
+}
+
 /// What `ctl`'s database says about its schema. Epoch 0's `schema_meta` had no epoch column:
 /// a row without one is epoch 0.
+///
+/// # Errors
+/// The database does not answer, or the row does not read (a version or an epoch that is no integer:
+/// never "version 0, from before versions").
 pub async fn found(ctl: &Ctl) -> anyhow::Result<Found> {
-    match ctl
-        .client
-        .query("select * from schema_meta where id = 1", vec![])
-        .await
-    {
-        Ok(rows) if !rows.is_empty() => {
-            let at = rows.iter().next().map(|r| Found::At {
-                epoch: r.opt_i64("epoch").unwrap_or(0),
-                version: r.i64("version"),
-            });
-            return Ok(at.unwrap_or(Found::At {
-                epoch: 0,
-                version: 0,
-            }));
+    match ctl.client.try_one::<SchemaRow>(vec![]).await {
+        Ok(Some(row)) => {
+            return Ok(Found::At {
+                epoch: row.epoch,
+                version: row.version,
+            })
         }
-        Ok(_) => {}
+        Ok(None) => {}
+        // the table of epoch 0 has no epoch column: its version alone, epoch 0
+        Err(q::Error::Db(e)) if e.kind() == Some(StmtKind::NoSuchColumn) => {
+            match ctl.client.try_one::<SchemaRowOfEpoch0>(vec![]).await {
+                Ok(Some(row)) => {
+                    return Ok(Found::At {
+                        epoch: 0,
+                        version: row.version,
+                    })
+                }
+                Ok(None) => {}
+                Err(q::Error::Db(e)) if e.kind() == Some(StmtKind::NoSuchTable) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         // (class B, X-AR3-N6) absent here is a database without `schema_meta`: one made before versions
         // or none at all - the look at `sqlite_master` below says which; it is the gate's own question,
         // asked before a schema exists, never a decision over missing data
-        Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => {}
+        Err(q::Error::Db(e)) if e.kind() == Some(StmtKind::NoSuchTable) => {}
         Err(e) => return Err(e.into()),
     }
     let tables = ctl

@@ -135,6 +135,10 @@ mod secret_sinks_tests;
 // what a real sqld does with the tokens azctl mints (AZLIN_SQLD; ARCH31-4a, X-DELTA-ARCH31-1)
 #[cfg(test)]
 mod sqld_proof_tests;
+// the typed control-database reads of azlin-proto's `q` on a real SQLite: azctl's statement registry, the shapes a
+// column is stored in, the work of a statement in VM steps (ARCH31-5)
+#[cfg(test)]
+mod q_kit_tests;
 // a stand-in database that fails a request on demand, for the money commands' cut tests
 #[cfg(test)]
 pub(crate) mod faulty_db_tests;

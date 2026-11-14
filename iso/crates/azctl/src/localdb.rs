@@ -43,6 +43,23 @@
 //! database fails it, its answer is lost, or it never arrives (`Cut`) - and `serve_cuts` serves
 //! the stand-in behind it.
 //!
+//! Fault injection (the de-sync suite D1-D16, ARCH29 9.10.10, `planning/architecture.md` 4.1 and 4.2): the
+//! simulation builds its faulty Turso on this stand-in, and what it needs is already where it will be added:
+//! - `Standin::handle` is the ONE entry of a request. `handle_planned` and `CutPlan` already number the
+//!   pipelines and fail the one a test names (`Fail`), lose its answer (`Lose`) or never deliver it
+//!   (`Drop`): a dropped write, a lost answer. A duplicated write is `handle` called twice with one body; a
+//!   delay or a reordering is a wrapper of the handler `serve_answers` takes (`Fn(method, path,
+//!   authorization, body) -> Answer`); a database gone for a day is a handler that answers `Answer::Hangup`
+//!   or 503;
+//! - `Standin::access` is the ONE place a token is judged (signature, expiry, `a`, and in the Turso model the
+//!   claim): a revocation at a random moment is a check there against a set of revoked tokens, a rotation of
+//!   all tokens a second key beside the first;
+//! - the whole database is ONE connection behind the lock of `Standin::pipeline`, held from a pipeline's first
+//!   request to its last: a snapshot rolled back is SQLite's backup of that connection taken and restored
+//!   under the same lock, so no pipeline sees half of it;
+//! - one `Standin` is one database: the eight databases of the architecture are eight stand-ins with eight
+//!   keys, which is also how a token of database X is refused on database Y.
+//!
 //! `azctl local-db` serves it as a process of its own (`dev up` starts it for the control plane,
 //! the stack for the apps' database): `--http-listen-addr`, `--db-path` (a folder, its data in
 //! [`DATA_FILE`]) or `--memory`, and `--auth-jwt-key-file`, sqld's own flags.
