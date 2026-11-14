@@ -578,3 +578,110 @@ fn x_delta_money11_4_the_deployed_requirement_is_what_the_deploy_sends() {
         "and only its own"
     );
 }
+
+/// X-DELTA-MONEY11-2, the go-live check. Property (planning/architecture.md section 2.4, the account plane: entitlements): the token server
+/// that goes live holds the requirement that a drive row carries its MAC. Every environment of the built-in settings ships it on (the
+/// file's values, read as the Worker reads them); a live deploy of a token server whose `DRIVE_MAC_REQUIRED` is off, absent or mistyped is
+/// refused before anything is sent, a trial's plan says so instead, and another Worker has none of it.
+#[test]
+fn x_delta_money11_2_live_is_not_deployed_without_the_mac_requirement() {
+    for env in ["trial", "live", "local"] {
+        let c = wrangler_config(wrangler_text(Worker::TokenServer), env).unwrap();
+        assert_eq!(
+            c.vars.get("DRIVE_MAC_REQUIRED").map(String::as_str),
+            Some("1"),
+            "{env}: the built-in value"
+        );
+        assert_eq!(
+            mac_requirement_problem(Worker::TokenServer, &c),
+            None,
+            "{env}"
+        );
+    }
+    let shipped = wrangler_config(wrangler_text(Worker::TokenServer), "live").unwrap();
+    refuse_live_without_mac_requirement("live", Worker::TokenServer, &shipped)
+        .expect("live as shipped");
+    for (what, setting) in [
+        ("off", Some("0")),
+        ("off, spelled out", Some("false")),
+        ("mistyped", Some("yes")),
+        ("empty", Some("")),
+        ("absent", None),
+    ] {
+        let mut c = shipped.clone();
+        match setting {
+            Some(v) => c
+                .vars
+                .insert("DRIVE_MAC_REQUIRED".to_string(), v.to_string()),
+            None => c.vars.remove("DRIVE_MAC_REQUIRED"),
+        };
+        let problem = mac_requirement_problem(Worker::TokenServer, &c)
+            .unwrap_or_else(|| panic!("{what}: no problem named"));
+        assert!(problem.contains("DRIVE_MAC_REQUIRED"), "{what}: {problem}");
+        let e =
+            refuse_live_without_mac_requirement("live", Worker::TokenServer, &c).expect_err(what);
+        assert!(
+            format!("{e:#}").contains("without its MAC requirement"),
+            "{what}: {e:#}"
+        );
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            out::NOT_CONFIGURED,
+            "{what}"
+        );
+        // not live: the plan says it, nothing is refused; and no other Worker has the setting
+        refuse_live_without_mac_requirement("trial", Worker::TokenServer, &c)
+            .unwrap_or_else(|e| panic!("{what}: a trial is not refused: {e:#}"));
+        assert_eq!(mac_requirement_problem(Worker::Watcher, &c), None, "{what}");
+    }
+}
+
+/// X-DELTA-MONEY11-2, the plan: a trial whose own setting is off is deployed (it may hold rows from before the MACs) with the plan saying
+/// that the requirement is off; as shipped the plan says nothing of it.
+#[test]
+fn x_delta_money11_2_a_trial_plan_names_the_mac_requirement_where_it_is_off() {
+    let (_cloudflare, vars) = stand_in_cloudflare();
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = a_bundle(dir.path());
+    super::super::schema::tests::with_db_vars(dir.path(), "trial", &vars, |_ctl| async move {
+        let admitted = crate::ctl::command_spec::admitted_for_test();
+        let mut cfg = CtlConfig::default();
+        let plan = deploy(
+            &admitted,
+            &cfg,
+            "trial",
+            Worker::TokenServer,
+            Some(bundle.clone()),
+            true,
+        )
+        .await
+        .expect("the plan as shipped");
+        assert!(
+            !plan.warnings.iter().any(|w| w.contains("MAC requirement")),
+            "{:?}",
+            plan.warnings
+        );
+        cfg.set(
+            "envs.trial.worker_vars.token-server.DRIVE_MAC_REQUIRED",
+            "0",
+        )
+        .unwrap();
+        let plan = deploy(
+            &admitted,
+            &cfg,
+            "trial",
+            Worker::TokenServer,
+            Some(bundle),
+            true,
+        )
+        .await
+        .expect("the plan with the requirement off");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|w| w.contains("MAC requirement") && w.contains("DRIVE_MAC_REQUIRED is off")),
+            "{:?}",
+            plan.warnings
+        );
+    });
+}

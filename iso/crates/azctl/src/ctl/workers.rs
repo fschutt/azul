@@ -812,6 +812,9 @@ pub async fn deploy(
             ),
         ));
     }
+    // the token server's MAC requirement (X-DELTA-MONEY11-2, D-MONEY11 point 3): live is not deployed without it on
+    refuse_live_without_mac_requirement(env, worker, &c)?;
+    let mac = mac_requirement_problem(worker, &c);
     let modules = bundle_modules(&dir, &c.main_module)?;
     let build = build_id(&modules);
     // the token server sells only what the cluster-map key signed: this computer's key, unless set
@@ -847,6 +850,10 @@ pub async fn deploy(
             "no rate-limiting binding {}: the limits are each isolate's only",
             missing.join(", ")
         ));
+    }
+    if let Some(why) = &mac {
+        a.warnings
+            .push(format!("the token server's MAC requirement: {why}"));
     }
     if worker == Worker::TokenServer && c.vars.get("MAP_KEYS").is_none_or(|v| v.trim().is_empty()) {
         a.warnings.push(
@@ -922,6 +929,47 @@ pub fn missing_rate_limits(worker: Worker, c: &WorkerConfig) -> Vec<&'static str
             })
         })
         .collect()
+}
+
+/// What keeps the token server's MAC requirement from being on in `c` (X-DELTA-MONEY11-2): its `DRIVE_MAC_REQUIRED` as the Worker would read
+/// it ([`azlin_token::money_switch`]) is off, absent or mistyped - the last two never start a Worker. None for another Worker and for a token
+/// server whose requirement is on. A live deploy without it is refused: the drive row's MAC is what keeps a lapsed drive held, and whoever can
+/// write the control database plants a row without one (wrangler.toml ships `1` in every environment).
+#[must_use]
+pub fn mac_requirement_problem(worker: Worker, c: &WorkerConfig) -> Option<String> {
+    if worker != Worker::TokenServer {
+        return None;
+    }
+    let name = azlin_token::DRIVE_MAC_REQUIRED_VAR;
+    match azlin_token::money_switch(name, c.vars.get(name).map(String::as_str)) {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "{name} is off: a drive row without its MAC is believed again, so whoever can write the database keeps a lapsed drive writable"
+        )),
+        Err(why) => Some(why),
+    }
+}
+
+/// The refusal of a live deploy of a token server whose MAC requirement is not on ([`mac_requirement_problem`]); nothing else is refused here,
+/// and another environment is warned in the plan instead (X-DELTA-MONEY11-2, D-MONEY11 point 3).
+fn refuse_live_without_mac_requirement(
+    env: &str,
+    worker: Worker,
+    c: &WorkerConfig,
+) -> anyhow::Result<()> {
+    if !super::env::Env::of(env).is_live() {
+        return Ok(());
+    }
+    match mac_requirement_problem(worker, c) {
+        None => Ok(()),
+        Some(why) => Err(out::err(
+            out::NOT_CONFIGURED,
+            format!(
+                "the {} would go live without its MAC requirement: {why} (wrangler.toml ships 1; set it with `azctl config set envs.live.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`)",
+                worker.name()
+            ),
+        )),
+    }
 }
 
 /// The script upload itself: a multipart PUT (the provider calls speak JSON only) through `api`,

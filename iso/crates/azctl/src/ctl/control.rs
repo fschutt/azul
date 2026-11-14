@@ -1833,7 +1833,7 @@ impl Ctl {
                 // unless this environment deploys it on already
                 if !self.drive_macs(held)?.required {
                     say!(
-                        "drive MACs are required by the knob in the database now; so that no writer of it can lower that, set DRIVE_MAC_REQUIRED=1 on the token server too (`azctl config set envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`; a native server: \"drive_mac_required\": true in its token.json)"
+                        "drive MACs are required by the knob in the database now, but this environment's token server does not hold the requirement itself (its DRIVE_MAC_REQUIRED is not 1; wrangler.toml ships 1, so someone set it off or this server is a native one): a writer of the database can delete the knob's row. Set it to 1 (`azctl config set envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`, which refuses live without it; a native server: \"drive_mac_required\": true in its token.json)"
                     );
                 }
             }
