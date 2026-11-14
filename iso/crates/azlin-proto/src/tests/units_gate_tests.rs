@@ -901,8 +901,9 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
 mod wider;
 
 /// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
-/// (X-DELTA-INTEGRITY3-16): 592 on 2026-11-12, the cap and the count the same since 6cf5cd289.
-const WIDER_LEFT_CAP: usize = 592;
+/// (X-DELTA-INTEGRITY3-16): 591 on 2026-11-14 (592 on 2026-11-12), the cap and the count the same
+/// since 6cf5cd289.
+const WIDER_LEFT_CAP: usize = 591;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED
@@ -1013,8 +1014,10 @@ fn rf8_the_wider_gate_holds_its_counts() {
     // added 18 raw `now`/`at`/`bytes` items to private functions and fields (the rows marked in
     // units_wider_baseline.rs), one moved to the public-names gate, and four of the first run's items
     // were typed or renamed away in that pass (github.rs, providers.rs, the shard store); 592 on
-    // 2026-11-12 (X-TESTFIX-REST-5): azctl's payments.rs `KEY_DAYS` is a `Days`. The cap is the
-    // count, as `LEFT_CAP` is `LEFT` (X-DELTA-INTEGRITY3-16): a lowering edits it as well.
+    // 2026-11-12 (X-TESTFIX-REST-5): azctl's payments.rs `KEY_DAYS` is a `Days`; 591 on 2026-11-14
+    // (B30-GATEFIX): azinit's control.rs `Unsealed::age` returns an `Option<Secs>` (c8523ca60, D11),
+    // one raw unit fewer in that file. The cap is the count, as `LEFT_CAP` is `LEFT`
+    // (X-DELTA-INTEGRITY3-16): a lowering edits it as well.
     if let Err(why) = tight("WIDER_LEFT", wider::WIDER_LEFT, WIDER_LEFT_CAP) {
         panic!("{why}");
     }
