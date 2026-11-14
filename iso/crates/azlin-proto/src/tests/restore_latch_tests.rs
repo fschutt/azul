@@ -13,51 +13,226 @@ use crate::units::UnixSecs;
 const CELLS: [(Age, Replica, Latch, Action); 48] = [
     (Age::Reach, Replica::Not, Latch::None, Action::Run),
     (Age::Reach, Replica::Not, Latch::Running, Action::Run),
-    (Age::Reach, Replica::Not, Latch::Done, Action::Tell(Why::NoAnswers)),
-    (Age::Reach, Replica::Not, Latch::Failed, Action::Tell(Why::NoAnswers)),
+    (
+        Age::Reach,
+        Replica::Not,
+        Latch::Done,
+        Action::Tell(Why::NoAnswers),
+    ),
+    (
+        Age::Reach,
+        Replica::Not,
+        Latch::Failed,
+        Action::Tell(Why::NoAnswers),
+    ),
     (Age::Reach, Replica::Partly, Latch::None, Action::Run),
     (Age::Reach, Replica::Partly, Latch::Running, Action::Run),
-    (Age::Reach, Replica::Partly, Latch::Done, Action::Tell(Why::EndedInPart)),
-    (Age::Reach, Replica::Partly, Latch::Failed, Action::Tell(Why::EndedInPart)),
-    (Age::Reach, Replica::Whole, Latch::None, Action::Report(Ends::Done)),
-    (Age::Reach, Replica::Whole, Latch::Running, Action::Report(Ends::Done)),
+    (
+        Age::Reach,
+        Replica::Partly,
+        Latch::Done,
+        Action::Tell(Why::EndedInPart),
+    ),
+    (
+        Age::Reach,
+        Replica::Partly,
+        Latch::Failed,
+        Action::Tell(Why::EndedInPart),
+    ),
+    (
+        Age::Reach,
+        Replica::Whole,
+        Latch::None,
+        Action::Report(Ends::Done),
+    ),
+    (
+        Age::Reach,
+        Replica::Whole,
+        Latch::Running,
+        Action::Report(Ends::Done),
+    ),
     (Age::Reach, Replica::Whole, Latch::Done, Action::Leave),
-    (Age::Reach, Replica::Whole, Latch::Failed, Action::Tell(Why::Contradicts)),
-    (Age::Reach, Replica::Failed, Latch::None, Action::Report(Ends::Failed)),
-    (Age::Reach, Replica::Failed, Latch::Running, Action::Report(Ends::Failed)),
-    (Age::Reach, Replica::Failed, Latch::Done, Action::Tell(Why::Contradicts)),
+    (
+        Age::Reach,
+        Replica::Whole,
+        Latch::Failed,
+        Action::Tell(Why::Contradicts),
+    ),
+    (
+        Age::Reach,
+        Replica::Failed,
+        Latch::None,
+        Action::Report(Ends::Failed),
+    ),
+    (
+        Age::Reach,
+        Replica::Failed,
+        Latch::Running,
+        Action::Report(Ends::Failed),
+    ),
+    (
+        Age::Reach,
+        Replica::Failed,
+        Latch::Done,
+        Action::Tell(Why::Contradicts),
+    ),
     (Age::Reach, Replica::Failed, Latch::Failed, Action::Leave),
     (Age::Within, Replica::Not, Latch::None, Action::Run),
-    (Age::Within, Replica::Not, Latch::Running, Action::Tell(Why::Unreported)),
-    (Age::Within, Replica::Not, Latch::Done, Action::Tell(Why::NoAnswers)),
-    (Age::Within, Replica::Not, Latch::Failed, Action::Tell(Why::NoAnswers)),
+    (
+        Age::Within,
+        Replica::Not,
+        Latch::Running,
+        Action::Tell(Why::Unreported),
+    ),
+    (
+        Age::Within,
+        Replica::Not,
+        Latch::Done,
+        Action::Tell(Why::NoAnswers),
+    ),
+    (
+        Age::Within,
+        Replica::Not,
+        Latch::Failed,
+        Action::Tell(Why::NoAnswers),
+    ),
     (Age::Within, Replica::Partly, Latch::None, Action::Run),
     (Age::Within, Replica::Partly, Latch::Running, Action::Run),
-    (Age::Within, Replica::Partly, Latch::Done, Action::Tell(Why::EndedInPart)),
-    (Age::Within, Replica::Partly, Latch::Failed, Action::Tell(Why::EndedInPart)),
-    (Age::Within, Replica::Whole, Latch::None, Action::Report(Ends::Done)),
-    (Age::Within, Replica::Whole, Latch::Running, Action::Report(Ends::Done)),
+    (
+        Age::Within,
+        Replica::Partly,
+        Latch::Done,
+        Action::Tell(Why::EndedInPart),
+    ),
+    (
+        Age::Within,
+        Replica::Partly,
+        Latch::Failed,
+        Action::Tell(Why::EndedInPart),
+    ),
+    (
+        Age::Within,
+        Replica::Whole,
+        Latch::None,
+        Action::Report(Ends::Done),
+    ),
+    (
+        Age::Within,
+        Replica::Whole,
+        Latch::Running,
+        Action::Report(Ends::Done),
+    ),
     (Age::Within, Replica::Whole, Latch::Done, Action::Leave),
-    (Age::Within, Replica::Whole, Latch::Failed, Action::Tell(Why::Contradicts)),
-    (Age::Within, Replica::Failed, Latch::None, Action::Report(Ends::Failed)),
-    (Age::Within, Replica::Failed, Latch::Running, Action::Report(Ends::Failed)),
-    (Age::Within, Replica::Failed, Latch::Done, Action::Tell(Why::Contradicts)),
+    (
+        Age::Within,
+        Replica::Whole,
+        Latch::Failed,
+        Action::Tell(Why::Contradicts),
+    ),
+    (
+        Age::Within,
+        Replica::Failed,
+        Latch::None,
+        Action::Report(Ends::Failed),
+    ),
+    (
+        Age::Within,
+        Replica::Failed,
+        Latch::Running,
+        Action::Report(Ends::Failed),
+    ),
+    (
+        Age::Within,
+        Replica::Failed,
+        Latch::Done,
+        Action::Tell(Why::Contradicts),
+    ),
     (Age::Within, Replica::Failed, Latch::Failed, Action::Leave),
-    (Age::Past, Replica::Not, Latch::None, Action::Tell(Why::Unreported)),
-    (Age::Past, Replica::Not, Latch::Running, Action::Tell(Why::Unreported)),
-    (Age::Past, Replica::Not, Latch::Done, Action::Tell(Why::NoAnswers)),
-    (Age::Past, Replica::Not, Latch::Failed, Action::Tell(Why::NoAnswers)),
-    (Age::Past, Replica::Partly, Latch::None, Action::Tell(Why::HalfDone)),
-    (Age::Past, Replica::Partly, Latch::Running, Action::Tell(Why::HalfDone)),
-    (Age::Past, Replica::Partly, Latch::Done, Action::Tell(Why::EndedInPart)),
-    (Age::Past, Replica::Partly, Latch::Failed, Action::Tell(Why::EndedInPart)),
-    (Age::Past, Replica::Whole, Latch::None, Action::Report(Ends::Done)),
-    (Age::Past, Replica::Whole, Latch::Running, Action::Report(Ends::Done)),
+    (
+        Age::Past,
+        Replica::Not,
+        Latch::None,
+        Action::Tell(Why::Unreported),
+    ),
+    (
+        Age::Past,
+        Replica::Not,
+        Latch::Running,
+        Action::Tell(Why::Unreported),
+    ),
+    (
+        Age::Past,
+        Replica::Not,
+        Latch::Done,
+        Action::Tell(Why::NoAnswers),
+    ),
+    (
+        Age::Past,
+        Replica::Not,
+        Latch::Failed,
+        Action::Tell(Why::NoAnswers),
+    ),
+    (
+        Age::Past,
+        Replica::Partly,
+        Latch::None,
+        Action::Tell(Why::HalfDone),
+    ),
+    (
+        Age::Past,
+        Replica::Partly,
+        Latch::Running,
+        Action::Tell(Why::HalfDone),
+    ),
+    (
+        Age::Past,
+        Replica::Partly,
+        Latch::Done,
+        Action::Tell(Why::EndedInPart),
+    ),
+    (
+        Age::Past,
+        Replica::Partly,
+        Latch::Failed,
+        Action::Tell(Why::EndedInPart),
+    ),
+    (
+        Age::Past,
+        Replica::Whole,
+        Latch::None,
+        Action::Report(Ends::Done),
+    ),
+    (
+        Age::Past,
+        Replica::Whole,
+        Latch::Running,
+        Action::Report(Ends::Done),
+    ),
     (Age::Past, Replica::Whole, Latch::Done, Action::Leave),
-    (Age::Past, Replica::Whole, Latch::Failed, Action::Tell(Why::Contradicts)),
-    (Age::Past, Replica::Failed, Latch::None, Action::Report(Ends::Failed)),
-    (Age::Past, Replica::Failed, Latch::Running, Action::Report(Ends::Failed)),
-    (Age::Past, Replica::Failed, Latch::Done, Action::Tell(Why::Contradicts)),
+    (
+        Age::Past,
+        Replica::Whole,
+        Latch::Failed,
+        Action::Tell(Why::Contradicts),
+    ),
+    (
+        Age::Past,
+        Replica::Failed,
+        Latch::None,
+        Action::Report(Ends::Failed),
+    ),
+    (
+        Age::Past,
+        Replica::Failed,
+        Latch::Running,
+        Action::Report(Ends::Failed),
+    ),
+    (
+        Age::Past,
+        Replica::Failed,
+        Latch::Done,
+        Action::Tell(Why::Contradicts),
+    ),
     (Age::Past, Replica::Failed, Latch::Failed, Action::Leave),
 ];
 
@@ -78,9 +253,15 @@ fn every_point_of_the_table_decides_as_the_section_says() {
 fn the_table_is_the_whole_product_once() {
     let mut seen = std::collections::BTreeSet::new();
     for (age, replica, latch, _) in CELLS {
-        assert!(seen.insert((age, replica, latch)), "{age:?} {replica:?} {latch:?} twice");
+        assert!(
+            seen.insert((age, replica, latch)),
+            "{age:?} {replica:?} {latch:?} twice"
+        );
     }
-    assert_eq!(seen.len(), Age::ALL.len() * Replica::ALL.len() * Latch::ALL.len());
+    assert_eq!(
+        seen.len(),
+        Age::ALL.len() * Replica::ALL.len() * Latch::ALL.len()
+    );
 }
 
 /// P-A (2.17): a latch that says `running` decides as no latch, except where a leader's begun request has lost its answers
@@ -97,7 +278,10 @@ fn a_running_latch_decides_as_no_latch_except_for_a_begun_request_that_lost_its_
         }
     }
     assert_eq!(decide(Age::Within, Replica::Not, Latch::None), Action::Run);
-    assert_eq!(decide(Age::Within, Replica::Not, Latch::Running), Action::Tell(Why::Unreported));
+    assert_eq!(
+        decide(Age::Within, Replica::Not, Latch::Running),
+        Action::Tell(Why::Unreported)
+    );
 }
 
 /// P-A (2.17, S43): a run is proposed only for a request nothing ended whose pages this replica did not all apply; a
@@ -111,12 +295,18 @@ fn a_run_needs_no_end_and_never_goes_past_the_six_days() {
                 if decide(age, replica, latch) != Action::Run {
                     continue;
                 }
-                assert!(!latch.ended(), "{age:?} {replica:?} {latch:?}: an ended request runs again");
+                assert!(
+                    !latch.ended(),
+                    "{age:?} {replica:?} {latch:?}: an ended request runs again"
+                );
                 assert!(
                     matches!(replica, Replica::Not | Replica::Partly),
                     "{age:?} {replica:?} {latch:?}: a request the replica applied runs again"
                 );
-                assert!(age != Age::Past, "{age:?} {replica:?} {latch:?}: a run past the answers' memory");
+                assert!(
+                    age != Age::Past,
+                    "{age:?} {replica:?} {latch:?}: a run past the answers' memory"
+                );
                 assert!(
                     !(replica == Replica::Not && latch == Latch::Running && age != Age::Reach),
                     "{age:?} {replica:?} {latch:?}: a begun request whose answers are gone runs outside the reach"
@@ -136,11 +326,16 @@ fn a_report_is_the_replicas_truth_for_a_request_no_latch_ended() {
                 let Action::Report(ends) = decide(age, replica, latch) else {
                     continue;
                 };
-                assert!(!latch.ended(), "{age:?} {replica:?} {latch:?}: a report over a latched end");
+                assert!(
+                    !latch.ended(),
+                    "{age:?} {replica:?} {latch:?}: a report over a latched end"
+                );
                 let want = match replica {
                     Replica::Whole => Ends::Done,
                     Replica::Failed => Ends::Failed,
-                    other => panic!("{age:?} {other:?} {latch:?}: a report without a chain that ended"),
+                    other => {
+                        panic!("{age:?} {other:?} {latch:?}: a report without a chain that ended")
+                    }
                 };
                 assert_eq!(ends, want, "{age:?} {replica:?} {latch:?}");
             }
@@ -257,15 +452,64 @@ fn each_field_of_the_report_is_bound_by_the_signature() {
     let key = pubkey(&seed);
     let signed = NodeSigned::sign(report(2), &seed);
     let sig = signed.sig().to_string();
-    assert_eq!(signed.verify(2, &key), Ok(report(2)), "the untouched report verifies");
+    assert_eq!(
+        signed.verify(2, &key),
+        Ok(report(2)),
+        "the untouched report verifies"
+    );
     let flips: Vec<(&str, RestoreReport)> = vec![
-        ("request id", RestoreReport { request_id: "r_other".into(), ..report(2) }),
-        ("digest", RestoreReport { digest: request_digest(&Request { prefix: "other/".into(), ..request() }), ..report(2) }),
-        ("status", RestoreReport { status: ReportStatus::Failed, ..report(2) }),
-        ("done_at", RestoreReport { done_at: Some(UnixSecs::new(1_790_000_201)), ..report(2) }),
-        ("objects", RestoreReport { objects: Some(43), ..report(2) }),
-        ("error", RestoreReport { error: Some("x".into()), ..report(2) }),
-        ("done_at to none", RestoreReport { done_at: None, ..report(2) }),
+        (
+            "request id",
+            RestoreReport {
+                request_id: "r_other".into(),
+                ..report(2)
+            },
+        ),
+        (
+            "digest",
+            RestoreReport {
+                digest: request_digest(&Request {
+                    prefix: "other/".into(),
+                    ..request()
+                }),
+                ..report(2)
+            },
+        ),
+        (
+            "status",
+            RestoreReport {
+                status: ReportStatus::Failed,
+                ..report(2)
+            },
+        ),
+        (
+            "done_at",
+            RestoreReport {
+                done_at: Some(UnixSecs::new(1_790_000_201)),
+                ..report(2)
+            },
+        ),
+        (
+            "objects",
+            RestoreReport {
+                objects: Some(43),
+                ..report(2)
+            },
+        ),
+        (
+            "error",
+            RestoreReport {
+                error: Some("x".into()),
+                ..report(2)
+            },
+        ),
+        (
+            "done_at to none",
+            RestoreReport {
+                done_at: None,
+                ..report(2)
+            },
+        ),
     ];
     for (what, flipped) in flips {
         assert_eq!(
@@ -283,10 +527,19 @@ fn a_report_of_another_node_is_refused() {
     let (two, three) = (Seed([2; 32]), Seed([3; 32]));
     let by_three = NodeSigned::sign(report(3), &three);
     assert_eq!(by_three.clone().verify(3, &pubkey(&three)), Ok(report(3)));
-    assert_eq!(by_three.verify(3, &pubkey(&two)), Err(Refused::BadSignature));
+    assert_eq!(
+        by_three.verify(3, &pubkey(&two)),
+        Err(Refused::BadSignature)
+    );
     let forged = NodeSigned::sign(report(3), &two);
-    assert_eq!(forged.clone().verify(2, &pubkey(&two)), Err(Refused::NamesAnotherNode));
-    assert_eq!(forged.verify(3, &pubkey(&three)), Err(Refused::BadSignature));
+    assert_eq!(
+        forged.clone().verify(2, &pubkey(&two)),
+        Err(Refused::NamesAnotherNode)
+    );
+    assert_eq!(
+        forged.verify(3, &pubkey(&three)),
+        Err(Refused::BadSignature)
+    );
 }
 
 /// P-C (4.1): the domain tag keeps three signatures apart: a signature over a request (`restore_requests`) is no report, a
@@ -297,7 +550,9 @@ fn a_report_a_request_and_a_latch_row_are_three_messages() {
     let rq = request();
     let as_request = crate::keys::ed::sign_b64(&seed.identity(), &rq.msg());
     assert!(
-        NodeSigned::new(report(2), as_request).verify(2, &pubkey(&seed)).is_err(),
+        NodeSigned::new(report(2), as_request)
+            .verify(2, &pubkey(&seed))
+            .is_err(),
         "a signature of the request read as a report"
     );
     let rp = report(2);
@@ -339,18 +594,82 @@ fn a_latch_row_binds_its_request_and_its_evidence() {
     };
     let digest = request_digest(&rq);
     let want = outcome_msg(&base, &digest);
-    assert_ne!(want, outcome_msg(&base, &request_digest(&Request { as_of: 1, ..rq.clone() })), "the digest");
-    assert_ne!(want, outcome_msg(&Outcome { report_sig: "other".into(), ..base.clone() }, &digest), "the evidence");
-    assert_ne!(want, outcome_msg(&Outcome { request_id: "r_x".into(), ..base.clone() }, &digest), "the request id");
-    assert_ne!(want, outcome_msg(&Outcome { node_id: 3, ..base.clone() }, &digest), "the node");
-    assert_ne!(want, outcome_msg(&Outcome { status: ReportStatus::Failed, ..base.clone() }, &digest), "the status");
-    assert_ne!(want, outcome_msg(&Outcome { latched_at: UnixSecs::new(4), ..base }, &digest), "the latch time");
+    assert_ne!(
+        want,
+        outcome_msg(
+            &base,
+            &request_digest(&Request {
+                as_of: 1,
+                ..rq.clone()
+            })
+        ),
+        "the digest"
+    );
+    assert_ne!(
+        want,
+        outcome_msg(
+            &Outcome {
+                report_sig: "other".into(),
+                ..base.clone()
+            },
+            &digest
+        ),
+        "the evidence"
+    );
+    assert_ne!(
+        want,
+        outcome_msg(
+            &Outcome {
+                request_id: "r_x".into(),
+                ..base.clone()
+            },
+            &digest
+        ),
+        "the request id"
+    );
+    assert_ne!(
+        want,
+        outcome_msg(
+            &Outcome {
+                node_id: 3,
+                ..base.clone()
+            },
+            &digest
+        ),
+        "the node"
+    );
+    assert_ne!(
+        want,
+        outcome_msg(
+            &Outcome {
+                status: ReportStatus::Failed,
+                ..base.clone()
+            },
+            &digest
+        ),
+        "the status"
+    );
+    assert_ne!(
+        want,
+        outcome_msg(
+            &Outcome {
+                latched_at: UnixSecs::new(4),
+                ..base
+            },
+            &digest
+        ),
+        "the latch time"
+    );
 }
 
 /// The statuses a report can say are the three a latch row can hold, and only `done` and `failed` end a request.
 #[test]
 fn the_report_statuses_are_the_latch_statuses() {
-    for s in [ReportStatus::Running, ReportStatus::Done, ReportStatus::Failed] {
+    for s in [
+        ReportStatus::Running,
+        ReportStatus::Done,
+        ReportStatus::Failed,
+    ] {
         assert_eq!(ReportStatus::parse(s.as_str()), Some(s));
         assert!(LATCH_STATUSES.contains(&format!("'{}'", s.as_str())));
         assert_eq!(s.terminal(), s.latch().ended());
@@ -358,4 +677,63 @@ fn the_report_statuses_are_the_latch_statuses() {
     assert_eq!(ReportStatus::parse("queued"), None);
     assert_eq!(ReportStatus::parse("refused"), None);
     assert_eq!(ReportStatus::parse("DONE"), None);
+}
+
+/// P-B (ARCH29 9.11.5): the page statement has a mark for every argument in the order of its text for every way it is called - the
+/// leader's by the database's clock, the token server's tick by a bound one, with and without a cursor and blocks - and the bound clock
+/// is the Worker's three times (the age, the floor of the window, and without a cursor the bound of the first page) and the database's
+/// clock in SQL nowhere.
+#[test]
+fn the_page_statement_has_a_mark_for_every_argument_whatever_clock_cuts_it() {
+    use crate::hrana::Value;
+    let cursor = Position {
+        stamp: Value::Integer(500),
+        kind: "text".into(),
+        id_prefix: b"r_1".to_vec(),
+    };
+    let at = Value::Integer(1_000);
+    for blocks in [None, Some(&[1i64, 2][..])] {
+        for after in [None, Some(&cursor)] {
+            let by_db = page_stmt(blocks, after, PageClock::Database);
+            let by_bound = page_stmt(blocks, after, PageClock::Bound(UnixSecs::new(1_000)));
+            let cursor_marks = if after.is_some() { 4 } else { 0 };
+            let block_marks = blocks.map_or(0, <[i64]>::len);
+            assert_eq!(
+                by_db.sql.matches('?').count(),
+                by_db.args.len(),
+                "{blocks:?} {after:?}"
+            );
+            assert_eq!(
+                by_db.args.len(),
+                cursor_marks + block_marks,
+                "the database's clock binds nothing"
+            );
+            assert_eq!(
+                by_bound.sql.matches('?').count(),
+                by_bound.args.len(),
+                "{blocks:?} {after:?}"
+            );
+            let clock_marks = if after.is_some() { 2 } else { 3 };
+            assert_eq!(
+                by_bound.args.len(),
+                clock_marks + cursor_marks + block_marks
+            );
+            assert!(
+                by_bound.args.iter().take(2).all(|v| *v == at),
+                "the age and the floor of the window are the first two marks of the text"
+            );
+            if after.is_none() {
+                assert_eq!(
+                    by_bound.args.get(2),
+                    Some(&at),
+                    "the bound of the first page"
+                );
+            }
+            assert!(by_db.sql.contains(crate::control::DB_NOW_SQL));
+            assert!(
+                !by_bound.sql.contains(crate::control::DB_NOW_SQL),
+                "the bound clock reads the database's clock nowhere"
+            );
+        }
+    }
 }

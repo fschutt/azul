@@ -38,6 +38,7 @@ pub mod blind;
 pub mod cash;
 pub mod drives;
 pub mod idempotent;
+pub mod latch;
 pub mod limits;
 pub mod payments;
 pub mod policy;
@@ -363,6 +364,7 @@ fn restore_drops(
     at: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) -> Vec<azlin_proto::hrana::Stmt> {
     use azlin_proto::hrana::Stmt;
+    use azlin_proto::restore_latch as rl;
     use azlin_proto::restore_status as rs;
     let (now, at) = (now.get(), at.get());
     let kinds = [
@@ -379,6 +381,8 @@ fn restore_drops(
             now - kept::RESTORES_UNSIGNED_SECS.to_i64(),
         ),
         (rs::drop_unshaped_sql(), at),
+        // the latch rows of requests that are gone with them (the same 30 days)
+        (rl::drop_outcomes_sql(), now - kept::RESTORES_SECS.to_i64()),
     ];
     let mut out = Vec::with_capacity(kinds.len() * rs::DROP_BATCHES);
     for (sql, arg) in kinds {
@@ -541,6 +545,8 @@ const QUIET: &str = "select c.id from checkouts c where not (c.recurring = 1 and
 pub const EVENT_UPKEEP: &str = "token_upkeep";
 /// The `node_events` kind of a failure of the rest of the [`Service::tick`].
 pub const EVENT_TICK: &str = "token_tick";
+/// The event of the tick that opens the page `restore-unreported` (ARCH29 9.11.5): requests older than the reach that nobody reported on.
+pub const EVENT_RESTORE_UNREPORTED: &str = "restore_unreported";
 
 /// Something the periodic work could not do (RCONTROL17 RC6), recorded by [`Service::record`].
 /// Its message names no drive and no checkout (D37).
@@ -1963,6 +1969,28 @@ impl<H: HttpPost> Service<H> {
             drives::drop_unverified_restores(self, azlin_proto::units::UnixSecs::new(now)).await
         {
             fail(what);
+        }
+        // the restore latch (ARCH29 9.11, ARCH31-4R): the verified terminal report of every request becomes a signed row of
+        // `restore_outcomes`, and the requests nobody reported on are said as a page (the only writer of the latch is this tick)
+        match latch::tick(self, azlin_proto::units::UnixSecs::new(now)).await {
+            Ok(found) => {
+                if found.unreported > 0 {
+                    problems.push(Problem::new(
+                        EVENT_RESTORE_UNREPORTED,
+                        latch::unreported_message(&found),
+                    ));
+                }
+                if found.junk > latch::JUNK_TELL {
+                    problems.push(Problem::new(
+                        EVENT_TICK,
+                        format!(
+                            "restore_requests: {} rows of the newest window have the shape of a request and verify under no token master this server holds (a node token's rows, or a generation retired): rotate the node token that wrote them",
+                            found.junk
+                        ),
+                    ));
+                }
+            }
+            Err(e) => problems.push(Problem::new(EVENT_TICK, format!("restore latch: {e}"))),
         }
         // the price view, the capacity gate, the growth and fill alerts (capacity_status)
         problems.extend(tiers::report(self, now).await);

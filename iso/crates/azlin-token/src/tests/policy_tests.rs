@@ -217,6 +217,8 @@ fn inactivity_forgets_devices_never_drives() {
         "drive_tokens",
         "access_keys",
         "restore_requests",
+        // the latch of an ended restore, forgotten 30 days after it was written (ARCH31-4R, ARCH29 9.11.5)
+        "restore_outcomes",
         "tax_evidence",
         "provider_objects",
         "payment_events",

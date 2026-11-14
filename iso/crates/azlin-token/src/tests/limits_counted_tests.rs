@@ -11,31 +11,38 @@ use crate::cuts::every_cut;
 use crate::sqlite_db::{change_bucket, seed_drive, sqlite_service};
 use azlin_contract::{archive_statement, device_key_statement};
 use azlin_proto::control::ReadOnlyWhy;
+use azlin_proto::nodesig::NodeSigned;
+use azlin_proto::restore_latch as rl;
+use azlin_proto::units::UnixSecs;
 
 // ---- the restore queue ----------------------------------------------------------------------
 
-/// A restore of `d-x` already queued: what an earlier request left, signed as the token server signs
-/// it (the cap counts only the rows it signed, X-OFFSITE2-1).
+/// A restore of `d-x` already queued: what an earlier request left, made a minute before [`T`] (a request that waits: the cap counts
+/// the requests made within the reach that no latch ended, ARCH29 9.11.5) and signed as the token server signs it (the cap counts only
+/// the rows it signed, X-OFFSITE2-1).
 fn queued_restore(id: &str) -> String {
-    let sig = master().sign_row(&rowsig::restore_msg(id, "d-x", "old/", 1, 1));
+    let sig = master().sign_row(&rowsig::restore_msg(id, "d-x", "old/", 1, T - 60));
     format!(
-        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, 1, 'queued', '{sig}')"
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, {}, 'queued', '{sig}')",
+        T - 60
     )
 }
 
-/// A row a node token writes: no signature, the word `queued`.
+/// A row a node token writes: no signature, the word `queued`, made a minute before [`T`].
 fn forged_restore(id: &str) -> String {
     format!(
-        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values('{id}', 'd-x', 'old/', 1, 1, 'queued')"
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values('{id}', 'd-x', 'old/', 1, {}, 'queued')",
+        T - 60
     )
 }
 
 /// A row a node token writes that has the shape the token server writes: a signature's length of text no generation made,
-/// the word `queued`. SQL cannot tell it from a request; the cap reads it and finds it unsigned.
+/// the word `queued`, made a minute before [`T`]. SQL cannot tell it from a request; the cap reads it and finds it unsigned.
 fn forged_shaped(id: &str) -> String {
     let sig = "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN);
     format!(
-        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, 1, 'queued', '{sig}')"
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('{id}', 'd-x', 'old/', 1, {}, 'queued', '{sig}')",
+        T - 60
     )
 }
 
@@ -92,7 +99,8 @@ fn x_offsite2_1_rows_a_node_token_wrote_do_not_use_up_the_cap() {
     }
     for i in 5..8 {
         db.exec(&format!(
-            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('f_{i}', 'd-x', 'old/', 1, 1, 'queued', 'AAAA')"
+            "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) values('f_{i}', 'd-x', 'old/', 1, {}, 'queued', 'AAAA')",
+            T - 60
         ));
     }
     let r = ask(&svc, restore(), T);
@@ -213,7 +221,9 @@ fn run_the_tick(svc: &Service<Sqlite>, now: i64) {
 /// drops a waiting row once the leader would refuse it anyway and any row whose stamp has no shape the
 /// token server writes. Through the route and the tick, for each such stamp: the cap refuses (429), the
 /// tick runs, the next request is accepted. On the old code the tick leaves the 103 rows and the next
-/// request is refused again (first failing assertion: the rows the tick dropped, 103 left of 0).
+/// request is refused again (first failing assertion: the rows the tick dropped, 103 left of 0). After ARCH31-4R the cap reads the
+/// six days a request can run and counts the last hour only in its guard (ARCH29 9.11.5), so the rows older than the leader would
+/// refuse them are no longer counted at all: they shut nothing, and the tick drops them all the same.
 #[test]
 fn x_delta_offsite4_5_103_forged_running_rows_shut_the_cap_until_the_tick_drops_them() {
     let restore = || {
@@ -230,7 +240,7 @@ fn x_delta_offsite4_5_103_forged_running_rows_shut_the_cap_until_the_tick_drops_
             "older than the leader would refuse them",
             past.to_string(),
             true,
-            true,
+            false,
         ),
         ("a text stamp", "'z'".to_string(), true, false),
         (
@@ -358,6 +368,108 @@ fn poll(svc: &Service<Sqlite>, id: &str) -> Response {
     )
 }
 
+// ---- the leader's signed report (ARCH31-4R, ARCH29 9.11): what the poll and the tick read the end of a request from ----------------------
+
+fn node_seed() -> azlin_proto::keys::Seed {
+    azlin_proto::keys::Seed([5; 32])
+}
+
+fn node_key() -> String {
+    azlin_proto::b64(node_seed().identity().verifying_key().as_bytes())
+}
+
+/// The `nodes` row of node `id`, signed by the token master as `azctl` signs it, with the node's identity key; `signed: false` is a row a node
+/// token wrote.
+fn plant_node(db: &Sqlite, id: i64, signed: bool) {
+    let n = azlin_proto::control::Node {
+        id,
+        block_id: 1,
+        slot: 0,
+        name: format!("n{id}"),
+        sign_pubkey: node_key(),
+        box_pubkey: "box".into(),
+        cluster_addr: "10.0.0.1:7000".into(),
+        public_url: "http://n.test".into(),
+        desired_release: None,
+        created_at: 100,
+        ipv4: None,
+        ipv6: None,
+        site: None,
+        profile: None,
+        datacenter: None,
+    };
+    let sig = if signed {
+        master().sign_row(&rowsig::node_msg(&n, 1))
+    } else {
+        "AAAA".to_string()
+    };
+    db.exec(&format!(
+        "insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at, version, sig) \
+         values({id}, 1, 0, 'n{id}', '{}', 'box', '10.0.0.1:7000', 'http://n.test', 100, 1, '{sig}')",
+        node_key()
+    ));
+}
+
+/// The request `signed_row(id, _, at)` makes, as the leader reads it.
+fn request_of(id: &str, at: i64) -> azlin_proto::restore_status::Request {
+    azlin_proto::restore_status::Request {
+        id: id.into(),
+        bucket: "d-x".into(),
+        prefix: "old/".into(),
+        as_of: 1,
+        requested_at: UnixSecs::new(at),
+    }
+}
+
+/// The request [`signed_restore`] makes, as the leader reads it.
+fn docs_request(id: &str) -> azlin_proto::restore_status::Request {
+    azlin_proto::restore_status::Request {
+        id: id.into(),
+        bucket: "d-x".into(),
+        prefix: "docs/".into(),
+        as_of: T - 3600,
+        requested_at: UnixSecs::new(T - 60),
+    }
+}
+
+/// What the leader writes into the row of `request` when it ends or begins it: the four report columns, the node (4) and its signature
+/// over them and over the request.
+fn node_report(
+    db: &Sqlite,
+    request: &azlin_proto::restore_status::Request,
+    status: rl::ReportStatus,
+    done_at: Option<i64>,
+    objects: Option<i64>,
+    error: Option<&str>,
+) {
+    let r = rl::RestoreReport {
+        node_id: 4,
+        request_id: request.id.clone(),
+        digest: rl::request_digest(request),
+        status,
+        done_at: done_at.map(UnixSecs::new),
+        objects,
+        error: error.map(str::to_string),
+    };
+    let sig = NodeSigned::sign(r, &node_seed()).sig().to_string();
+    let n = |v: Option<i64>| v.map_or("null".to_string(), |v| v.to_string());
+    let e = error.map_or("null".to_string(), |e| {
+        format!("'{}'", e.replace('\'', "''"))
+    });
+    db.exec(&format!(
+        "update restore_requests set status = '{}', done_at = {}, objects = {}, error = {e}, report_node = 4, report_sig = '{sig}' where id = '{}'",
+        status.as_str(),
+        n(done_at),
+        n(objects),
+        request.id
+    ));
+}
+
+/// The latch step of the tick at `now` (`latch::tick`), over the stand-in with the real DDL.
+fn latch_tick(svc: &Service<Sqlite>, now: i64) -> crate::latch::TickFound {
+    ready(crate::latch::tick(svc, UnixSecs::new(now))).expect("the tick's latch step runs")
+}
+
 /// What a node token can do to a signed, queued request: its own SQL, since it holds all four verbs
 /// on the table. Each edits a signed column (id, bucket, prefix, as_of, requested_at) or the
 /// signature, and all but the signature alone write the word `done` beside it, so the customer's
@@ -425,29 +537,28 @@ fn x_delta_node5_1_the_poll_refuses_a_request_whose_signed_columns_were_edited()
     }
 }
 
-/// The request the leader finished (its `FINISH_SQL`, which writes status, done_at, objects and
-/// error: none of them signed) answers what the leader reported, with its objects and the time:
-/// the poll refuses an edit, not a report. A failed one answers its error.
+/// The request the leader finished answers what the leader reported, with its objects and the time: the poll refuses an edit, not a
+/// report. The leader's report is the row's four report columns beside the node's signature over them (ARCH31-4R: the stored word is
+/// a node's and answers nothing), and the poll answers it from the evidence the moment the row carries it, with the Worker's clock
+/// and not the node's `done_at`. A failed one answers its error.
 #[test]
 fn x_delta_node5_1_the_poll_answers_the_report_of_a_request_the_leader_finished() {
     let (svc, db) = paid_drive();
+    plant_node(&db, 4, true);
     signed_restore(&db, "r_1");
     signed_restore(&db, "r_2");
-    let finish = |id: &str, status: &str, objects: Option<i64>, error: Option<&str>| {
-        db.stmt(&azlin_proto::hrana::Stmt::new(
-            azlin_proto::restore_status::FINISH_SQL,
-            azlin_proto::args![status, T - 5, objects, error.map(String::from), id],
-        ));
+    let finish = |id: &str, status: rl::ReportStatus, objects: Option<i64>, error: Option<&str>| {
+        node_report(&db, &docs_request(id), status, Some(T - 5), objects, error);
     };
-    finish("r_1", "done", Some(7), None);
-    finish("r_2", "failed", None, Some("Error(\"x\")"));
+    finish("r_1", rl::ReportStatus::Done, Some(7), None);
+    finish("r_2", rl::ReportStatus::Failed, None, Some("Error(\"x\")"));
     let done = body_of(&poll(&svc, "r_1"));
     assert_eq!(done["status"], "done", "{done}");
     assert_eq!(done["objects"], 7, "{done}");
     assert_eq!(
         done["done_at"],
-        json!(azlin_proto::time::rfc3339(T - 5)),
-        "{done}"
+        json!(azlin_proto::time::rfc3339(T)),
+        "the poll's own clock, never the node's: {done}"
     );
     assert!(done["error"].is_null(), "{done}");
     let failed = body_of(&poll(&svc, "r_2"));
@@ -500,15 +611,19 @@ fn x_delta_offsite4_4_a_finished_request_survives_the_rotation_that_retires_its_
             T - 60,
         ));
     }
-    let finish = |id: &str, status: &str, objects: Option<i64>, error: Option<&str>| {
-        db.stmt(&azlin_proto::hrana::Stmt::new(
-            azlin_proto::restore_status::FINISH_SQL,
-            azlin_proto::args![status, T - 5, objects, error.map(String::from), id],
-        ));
+    // the leader's reports, signed by its node (the poll answers a request's end from nothing else)
+    plant_node(&db, 4, true);
+    let finish = |id: &str, status: rl::ReportStatus, objects: Option<i64>, error: Option<&str>| {
+        node_report(&db, &docs_request(id), status, Some(T - 5), objects, error);
     };
-    finish("r_done", "done", Some(7), None);
-    finish("r_failed", "failed", None, Some("Error(\"x\")"));
-    finish("r_edited", "done", Some(7), None);
+    finish("r_done", rl::ReportStatus::Done, Some(7), None);
+    finish(
+        "r_failed",
+        rl::ReportStatus::Failed,
+        None,
+        Some("Error(\"x\")"),
+    );
+    finish("r_edited", rl::ReportStatus::Done, Some(7), None);
     // before the rotation the server cannot verify them: it does not hold the generation that signed them
     assert_eq!(
         body_of(&poll(&svc, "r_done"))["status"],
@@ -960,8 +1075,9 @@ fn x_delta_offsite5_1_three_blob_id_waiting_rows_do_not_shut_the_cap() {
 /// poll verify the row and answer `done`, while the leader (which keeps the row out) never ran it. For every shape of every
 /// column the poll can reach (the id and the bucket are what it asks by): the answer is 200; an edit of a signed column or of
 /// the signature - the empty prefix written as itself excepted - answers `refused` and the sentence that says the row could not
-/// be verified; an edit of the report (the word, the time, the count, the error) answers what the row says, a word that is no
-/// clean word (a megabyte, a BLOB, a NUL in it) as no word. No answer is large, whatever a node put in a column.
+/// be verified; an edit of the report (the word, the time, the count, the error), which is a node's word and nothing the node
+/// signed, answers `queued` and no number whatever it holds (a megabyte, a BLOB, a NUL in it: ARCH31-4R, P-C). No answer is large,
+/// whatever a node put in a column.
 #[test]
 fn x_delta_offsite5_1_the_poll_reads_no_column_of_a_row_as_a_default() {
     let w = world();
@@ -1014,33 +1130,17 @@ fn x_delta_offsite5_1_the_poll_reads_no_column_of_a_row_as_a_default() {
                 shape.name
             );
         } else {
-            let word = body["status"].as_str().unwrap_or_default();
-            assert!(
-                word.chars().count() <= azlin_proto::restore_status::STATUS_MAX,
-                "{}: a whole word of at most STATUS_MAX bytes, or no word: {word:?}",
+            // the report columns are a node's word: the poll answers `queued` and none of their numbers, whatever they hold
+            assert_eq!(
+                body["status"], "queued",
+                "{}: a node's word is no answer: {body}",
                 shape.name
             );
             assert!(
-                body["error"]
-                    .as_str()
-                    .is_none_or(|e| e.chars().count() <= azlin_proto::restore_status::ERROR_MAX),
-                "{}",
+                body["objects"].is_null() && body["error"].is_null() && body["done_at"].is_null(),
+                "{}: no number or sentence of a row nobody signed a report of: {body}",
                 shape.name
             );
-            if shape.column == "status" {
-                // a word of the table reads as itself; a megabyte, a BLOB and a text with a NUL in it (SQL's `substr` would
-                // have cut `queued`, a NUL and more to the word `queued`) read as no word, never as a prefix of one
-                let expected = match &odd {
-                    azlin_proto::hrana::Value::Text(t)
-                        if t.len() <= azlin_proto::restore_status::STATUS_MAX
-                            && !t.contains('\0') =>
-                    {
-                        t.clone()
-                    }
-                    _ => azlin_proto::restore_status::NOT_A_WORD.to_string(),
-                };
-                assert_eq!(word, expected, "{}: the word the poll answers", shape.name);
-            }
         }
         assert!(
             db.largest_answer() <= ANSWER_MAX,
@@ -1245,7 +1345,15 @@ fn x_delta_offsite5_5_a_rotation_signs_what_reads_and_aborts_for_no_row() {
                 T - 60,
             ));
         }
-        db.exec("update restore_requests set status = 'done' where id = 'r_done'");
+        plant_node(&db, 4, true);
+        node_report(
+            &db,
+            &docs_request("r_done"),
+            rl::ReportStatus::Done,
+            Some(T - 5),
+            Some(7),
+            None,
+        );
         plant(&db, shape, tag, &w, matrix::ROWS, matrix::FAT_ROWS);
         assert_eq!(
             body_of(&poll(&svc, "r_done"))["status"],
@@ -1681,42 +1789,52 @@ fn x_offsite2_1_open_the_cap_counts_every_row_beyond_the_hundred_it_reads() {
     assert_eq!(r.status, 202, "{}", body_of(&r));
 }
 
-/// X-OFFSITE2-1 (OPEN), the other half of the sentence: three finished signed requests a node token puts back to `queued` count as
-/// three restores that wait, so the drive's restores are refused (429) until the leader reports them again - a write of
-/// `FINISH_SQL`, which it makes at its next round, three seconds - and a node token that repeats the flip holds the drive at 429
-/// for as long as it repeats it, with nothing that pages. The first request after the leader's report is queued.
+/// X-OFFSITE2-1, the other half of the sentence (PARTIAL after ARCH31-4R, ARCH29 9.11.5): the cap counts the requests that WAIT, and what
+/// ends a request for it is the token server's latch (`restore_outcomes`), never the word of a row. Three finished requests whose leader's
+/// signed reports no tick has latched yet still wait for the cap (the tick runs every five minutes), though the poll already answers
+/// `done` from the reports; once the tick has latched them the drive's restores are open and no UPDATE of a node token - the three words
+/// put back to `queued`, the reports wiped, once or in a loop - holds the drive at 429 any more. The control: three words `done` with no
+/// report and no latch end nothing. On the old code the flip of the words shut the cap until the leader reported them again, and for as long
+/// as the flip was repeated. What stays, said in the allowance text: a request a node token deletes before the leader's first read, and a
+/// node KEY's false `done`.
 #[test]
-fn x_offsite2_1_open_three_finished_signed_requests_put_back_to_queued_hold_the_cap_until_the_leader_reports_them(
+fn x_offsite2_1_three_finished_signed_requests_put_back_to_queued_hold_nothing_once_the_latch_says_they_ended(
 ) {
     let (svc, db) = paid_drive();
+    plant_node(&db, 4, true);
     for id in ["r_1", "r_2", "r_3"] {
-        db.exec(&signed_row(id, "done", T - 600));
+        db.exec(&signed_row(id, "queued", T - 600));
+        node_report(
+            &db,
+            &request_of(id, T - 600),
+            rl::ReportStatus::Done,
+            Some(T - 300),
+            Some(7),
+            None,
+        );
     }
-    // finished: three restores are not waiting
-    assert_eq!(ask_restore(&svc).status, 202);
-    let (svc, db) = paid_drive();
-    for id in ["r_1", "r_2", "r_3"] {
-        db.exec(&signed_row(id, "done", T - 600));
-    }
-    // a node token's three UPDATEs
-    db.exec("update restore_requests set status = 'queued' where id in ('r_1', 'r_2', 'r_3')");
+    assert_eq!(body_of(&poll(&svc, "r_1"))["status"], "done");
     let r = ask_restore(&svc);
     assert_eq!(r.status, 429, "{}", body_of(&r));
     assert_eq!(body_of(&r)["error"], "too_many_restores");
-    // the leader's report: its replica applied them, the row is told `done` again
-    for id in ["r_1", "r_2", "r_3"] {
-        let wrote = ready(svc.db.execute(
-            azlin_proto::restore_status::FINISH_SQL,
-            azlin_proto::args!["done", T, 7i64, None::<String>, id],
-        ))
-        .expect("the leader's report");
-        assert_eq!(wrote, 1);
+    // the tick latches them: three restores are not waiting
+    assert_eq!(latch_tick(&svc, T).latched, 3);
+    assert_eq!(ask_restore(&svc).status, 202);
+    // a node token's three UPDATEs, and the loop of them: the words back to `queued`, the reports wiped; the latch says they ended
+    for _ in 0..2 {
+        db.exec("update restore_requests set status = 'queued', report_sig = null, report_node = null where id in ('r_1', 'r_2', 'r_3')");
+        assert_eq!(latch_tick(&svc, T + 30).latched, 0);
     }
     let r = ask_restore(&svc);
     assert_eq!(r.status, 202, "{}", body_of(&r));
-    // and the loop of the flip holds it again: nothing is paged for it
-    db.exec("update restore_requests set status = 'queued' where id in ('r_1', 'r_2', 'r_3')");
-    assert_eq!(ask_restore(&svc).status, 429);
+    assert_eq!(body_of(&poll(&svc, "r_1"))["status"], "done");
+    // the control: the word `done` alone, with no report and no latch, ends nothing for the cap
+    let (svc, db) = paid_drive();
+    for id in ["r_1", "r_2", "r_3"] {
+        db.exec(&signed_row(id, "done", T - 600));
+    }
+    let r = ask_restore(&svc);
+    assert_eq!(r.status, 429, "{}", body_of(&r));
 }
 
 /// The allowance text of `authority.rs` states the cap's numbers as the code has them (X-DELTA-NODE-DATA-2), after ARCH31-4R (ARCH29 9.11): the more
@@ -1751,3 +1869,8 @@ fn x_delta_node_data_2_the_allowance_text_states_the_cap_the_code_has() {
         "the cap counts the requests no latch ended, never the word of a row"
     );
 }
+
+// ---- the token server's half of the restore latch (ARCH31-4R, ARCH29 9.11) ------------------------------------------------
+
+#[path = "latch_tests.rs"]
+mod latch_tests;

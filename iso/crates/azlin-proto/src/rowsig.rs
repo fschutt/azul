@@ -1447,6 +1447,8 @@ pub struct Resigned {
     pub revoked_keys: usize,
     pub link_blocks: usize,
     pub restores: usize,
+    /// The latch rows of `restore_outcomes` (ARCH31-4R): a token master signs them, so a rotation signs them again.
+    pub outcomes: usize,
     /// Share grants (S14) and restore announcements (V3).
     pub shares: usize,
     pub announcements: usize,
@@ -1470,6 +1472,7 @@ impl Resigned {
             + self.revoked_keys
             + self.link_blocks
             + self.restores
+            + self.outcomes
             + self.shares
             + self.announcements
             + self.access_keys
@@ -1725,6 +1728,78 @@ pub async fn resign_all<H: HttpPost>(
             })?
             .unwrap_or(0);
         out.left += usize::try_from(n).unwrap_or(0);
+    }
+    // the latch rows (ARCH31-4R, ARCH29 9.11.4): every row a held generation signed as it stands is signed again, paged by its key
+    // (request id, status) over the join with its request (the digest is the request's): a latch signed by a generation the nodes
+    // retire reads as no latch to a leader, and for a group rebuilt from an older snapshot that is the re-run the latch prevents.
+    // A row that does not read, whose request is gone or whose signature no held generation made is counted in `left`.
+    {
+        let sql = format!(
+            "select {}, {} from restore_outcomes o join restore_requests r on r.id = o.request_id \
+             where o.status in ({}) and (o.request_id, o.status) > (?, ?) order by o.request_id, o.status limit {RESIGN_PAGE_ROWS}",
+            crate::restore_latch::outcome_columns_sql("o", "o_"),
+            crate::restore_status::leader_columns_sql("r"),
+            crate::restore_latch::LATCH_STATUSES
+        );
+        let (mut last_id, mut last_status) = (String::new(), String::new());
+        loop {
+            let rows = match db
+                .query(&sql, args![last_id.as_str(), last_status.as_str()])
+                .await
+            {
+                Ok(rows) => rows,
+                // no table, no latch ever written: nothing to sign
+                Err(e) if e.kind() == Some(StmtKind::NoSuchTable) => break,
+                Err(e) => return Err(e),
+            };
+            let mut advanced = false;
+            for r in rows.iter() {
+                // the key of the row, before anything is read of it: a page whose last key does not read cannot be paged past
+                let key = (
+                    crate::restore_status::text_of(
+                        &r,
+                        "o_request_id",
+                        1,
+                        crate::restore_status::ID_MAX,
+                    ),
+                    crate::restore_status::text_of(
+                        &r,
+                        "o_status",
+                        1,
+                        crate::restore_status::STATUS_MAX,
+                    ),
+                );
+                if let (Some(id), Some(status)) = key {
+                    (last_id, last_status) = (id, status);
+                    advanced = true;
+                }
+                let (Some(o), Some(request)) = (
+                    crate::restore_latch::Outcome::of_row(&r, "o_"),
+                    crate::restore_status::Request::of_row(&r),
+                ) else {
+                    out.left += 1;
+                    continue;
+                };
+                let msg = crate::restore_latch::outcome_msg(
+                    &o,
+                    &crate::restore_latch::request_digest(&request),
+                );
+                if !resign_ok(held, &msg, o.sig.as_deref(), false) {
+                    out.left += 1;
+                    continue;
+                }
+                let sig = master.sign_row(&msg);
+                let update = "update restore_outcomes set sig = ? where request_id = ? and status = ? and sig is ?";
+                stmts.push(Stmt::new(
+                    update,
+                    args![sig, o.request_id, o.status.as_str(), o.sig],
+                ));
+                out.outcomes += 1;
+            }
+            if rows.len() < RESIGN_PAGE_ROWS || !advanced {
+                break;
+            }
+        }
     }
     // shares (S14): a grant a node takes only signed; made by the token server on its first share
     match db.query("select * from share_grants", vec![]).await {

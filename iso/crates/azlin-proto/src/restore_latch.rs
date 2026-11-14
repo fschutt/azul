@@ -19,7 +19,8 @@
 //!
 //! The page statement ([`page_stmt`]) is ONE statement, a row-value keyset with the limit inside, before any other
 //! filter: 10,305 VM steps with 2,000 and with 16,000 junk rows above the cursor, at its stamp below it and at older
-//! stamps (ARCH29 9.11.5, measured on SQLite 3.43.2). The leader and the token server's tick read the same one.
+//! stamps (ARCH29 9.11.5, measured on SQLite 3.43.2). The leader and the token server's tick read the same one,
+//! each by its own clock ([`PageClock`]).
 
 use crate::hrana::{Row, Rows, Stmt, Value};
 use crate::nodesig::NodeReport;
@@ -71,7 +72,12 @@ pub enum Replica {
 }
 
 impl Replica {
-    pub const ALL: [Replica; 4] = [Replica::Not, Replica::Partly, Replica::Whole, Replica::Failed];
+    pub const ALL: [Replica; 4] = [
+        Replica::Not,
+        Replica::Partly,
+        Replica::Whole,
+        Replica::Failed,
+    ];
 
     /// The kind of `ran`.
     #[must_use]
@@ -224,9 +230,13 @@ impl ReportStatus {
     /// The status `word` names; none for any other text.
     #[must_use]
     pub fn parse(word: &str) -> Option<ReportStatus> {
-        [ReportStatus::Running, ReportStatus::Done, ReportStatus::Failed]
-            .into_iter()
-            .find(|s| s.as_str() == word)
+        [
+            ReportStatus::Running,
+            ReportStatus::Done,
+            ReportStatus::Failed,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == word)
     }
 
     /// Whether the report ends the request.
@@ -493,22 +503,38 @@ impl Page {
     }
 }
 
+/// The clock a page is cut by: the age of a row, the floor of the window and the bound of the first page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageClock {
+    /// The control database's own clock in SQL ([`crate::control::DB_NOW_SQL`]): the leader's (a node's clock never cuts the
+    /// window of requests a Worker stamped).
+    Database,
+    /// A clock the caller binds: the token server's tick reads the window by the Worker's clock, the one that stamped the
+    /// requests and that the poll and the cap are cut by (and a test's world has no other).
+    Bound(UnixSecs<WorkerClock>),
+}
+
 /// The statement of one page of the table, newest first, [`RESTORE_PAGE_ROWS`] rows VISITED, after `after` (none: from the
 /// newest). `blocks`: the leader's blocks (`buckets.block_id`); none for the token server's tick, which reads every bucket.
 ///
 /// The inner select orders and limits on the index `restore_requests_stamp_id (requested_at, id)` BEFORE any filter, so what a
-/// page costs does not depend on what the table holds (ARCH29 9.11.5); the first page is bounded above by the database's now
+/// page costs does not depend on what the table holds (ARCH29 9.11.5); the first page is bounded above by the clock's now
 /// plus [`rs::STAMP_AHEAD`] (a text or BLOB stamp sorts above every number), the next ones by the cursor's row value; the
 /// window is the answers' memory. The outer select joins `buckets`, LEFT JOINs the latch rows (only the three statuses the
-/// table can hold, so the answer cannot fan out) and selects the leader's columns bounded and hex. Arguments: the blocks, then
-/// for a cursor the stamp, the type, the id's bytes twice.
+/// table can hold, so the answer cannot fan out) and selects the leader's columns bounded and hex. Arguments in the order of the
+/// marks of the text: for a bound clock its stamp twice (the age, the floor of the window) and, without a cursor, a third time (the
+/// bound of the first page); for a cursor the stamp, the type, the id's bytes twice; the blocks.
 #[must_use]
-pub fn page_stmt(blocks: Option<&[i64]>, after: Option<&Position>) -> Stmt {
-    let now = crate::control::DB_NOW_SQL;
+pub fn page_stmt(blocks: Option<&[i64]>, after: Option<&Position>, clock: PageClock) -> Stmt {
+    let (now, bound) = match clock {
+        PageClock::Database => (crate::control::DB_NOW_SQL, None),
+        PageClock::Bound(at) => ("?", Some(Value::Integer(at.get()))),
+    };
     let ttl = crate::raft::REQUEST_TTL_SECS.get();
     let ahead = rs::STAMP_AHEAD.get();
     let keyset = if after.is_some() {
-        "(r.requested_at, r.id) < (?, case ? when 'blob' then ? else cast(? as text) end)".to_string()
+        "(r.requested_at, r.id) < (?, case ? when 'blob' then ? else cast(? as text) end)"
+            .to_string()
     } else {
         format!("r.requested_at <= {now} + {ahead}")
     };
@@ -516,23 +542,23 @@ pub fn page_stmt(blocks: Option<&[i64]>, after: Option<&Position>) -> Stmt {
         Some(b) => format!(" and b.block_id in ({})", vec!["?"; b.len()].join(", ")),
         None => String::new(),
     };
-    let mut args: Vec<Value> = blocks
-        .unwrap_or(&[])
-        .iter()
-        .map(|b| Value::Integer(*b))
-        .collect();
-    if let Some(p) = after {
-        // the block marks come first in the text (the join is after the inner select) but the cursor's marks are inside it:
-        // the inner select's arguments are first
-        let mut inner = vec![
+    // the marks in the order of the text: the age in the inner select's list, the floor of its window, its keyset, then the
+    // blocks of the join after it
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(v) = &bound {
+        args.push(v.clone());
+        args.push(v.clone());
+    }
+    match after {
+        Some(p) => args.extend([
             p.stamp.clone(),
             Value::Text(p.kind.clone()),
             blob_or_null(p),
             blob_or_null(p),
-        ];
-        inner.append(&mut args);
-        args = inner;
+        ]),
+        None => args.extend(bound),
     }
+    args.extend(blocks.unwrap_or(&[]).iter().map(|b| Value::Integer(*b)));
     Stmt::new(
         format!(
             "select p.n as n, p.ts as ts, p.t as id_type, p.k as id_key, p.age as age_secs, (b.name is not null) as mine, \
@@ -599,7 +625,11 @@ pub fn read_page(rows: &Rows) -> Result<Page, crate::hrana::ColumnError> {
             _ => None,
         };
         let mut entry = Entry {
-            position: Position { stamp, kind, id_prefix },
+            position: Position {
+                stamp,
+                kind,
+                id_prefix,
+            },
             age,
             mine: r.int("mine")? != 0,
             reported: r.int("reported")? != 0,

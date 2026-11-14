@@ -280,6 +280,8 @@ enum Col {
     Objects,
     Error,
     Sig,
+    ReportNode,
+    ReportSig,
 }
 
 /// The seven columns the leader uses of a row.
@@ -294,7 +296,7 @@ const LEADER_COLS: [Col; 7] = [
 ];
 
 /// Every column, for the readers that show the report too (the poll, `azctl`).
-const REPORT_COLS: [Col; 10] = [
+const REPORT_COLS: [Col; 12] = [
     Col::Id,
     Col::Bucket,
     Col::Prefix,
@@ -305,6 +307,8 @@ const REPORT_COLS: [Col; 10] = [
     Col::Objects,
     Col::Error,
     Col::Sig,
+    Col::ReportNode,
+    Col::ReportSig,
 ];
 
 impl Col {
@@ -320,6 +324,8 @@ impl Col {
             Col::Objects => "objects",
             Col::Error => "error",
             Col::Sig => "sig",
+            Col::ReportNode => "report_node",
+            Col::ReportSig => "report_sig",
         }
     }
 
@@ -343,8 +349,8 @@ impl Col {
             Col::Bucket => text(BUCKET_MAX),
             Col::Prefix => text(PREFIX_MAX),
             Col::Status => text(STATUS_MAX),
-            Col::Sig => text(crate::keys::ed::SIG_B64_LEN),
-            Col::AsOf | Col::RequestedAt | Col::DoneAt | Col::Objects => int(),
+            Col::Sig | Col::ReportSig => text(crate::keys::ed::SIG_B64_LEN),
+            Col::AsOf | Col::RequestedAt | Col::DoneAt | Col::Objects | Col::ReportNode => int(),
             Col::Error => format!(
                 "case when typeof({c}) = 'text' then hex(substr(cast({c} as blob), 1, {ERROR_MAX})) end"
             ),
@@ -397,7 +403,7 @@ pub struct Request {
 /// The bytes of a text column of a row one of this module's select lists made: the hex it carries ([`Col::bounded_sql`])
 /// decoded. None for NULL (a column that was no text, or longer than its bound) and for anything that is not hex, such
 /// as the plain text of a column some reader selected as it is: that is never taken for the bytes of one.
-pub(crate) fn bytes_of(r: &Row<'_>, name: &str) -> Option<Vec<u8>> {
+pub fn bytes_of(r: &Row<'_>, name: &str) -> Option<Vec<u8>> {
     match r.column(name) {
         Ok(Value::Text(hex)) => crate::hex_decode(hex),
         _ => None,
@@ -406,7 +412,7 @@ pub(crate) fn bytes_of(r: &Row<'_>, name: &str) -> Option<Vec<u8>> {
 
 /// A text column of `min` to `max` BYTES that is UTF-8, strictly: none for NULL, for a length outside the shape and for
 /// bytes that are no UTF-8 (SQL cannot state the last, so this is where it is held).
-fn text_of(r: &Row<'_>, name: &str, min: usize, max: usize) -> Option<String> {
+pub fn text_of(r: &Row<'_>, name: &str, min: usize, max: usize) -> Option<String> {
     let bytes = bytes_of(r, name)?;
     if !(min..=max).contains(&bytes.len()) {
         return None;
@@ -544,22 +550,27 @@ pub const REFUSE_ODD_SQL: &str = "update restore_requests set status = 'refused'
 pub const FINISH_SQL: &str =
     "update restore_requests set status = ?, done_at = ?, objects = ?, error = ? where id = ?";
 
-/// The restores of a bucket that wait (queued or running), as the token server reads them before it
-/// queues another: it verifies each row's signature and counts the ones it signed (a node token can
-/// write rows of its own, and an unsigned `queued` row used up a drive's cap of three: X-OFFSITE2-1). Only
-/// rows of the shape the token server writes ([`request_shape_sql`]) are read, and only the columns the check
-/// needs, typed, bounded and lossless ([`leader_columns_sql`]): a row with a BLOB id or a 1 MiB prefix is no request and
-/// neither fails the read nor counts. The rows come with their id as the hex of its bytes ([`key_of`]), which is how the guard
-/// below leaves out the ones found unsigned: a text that is no UTF-8 is listed by its key all the same (X-DELTA-OFFSITE6-6), and
-/// a key no UPDATE of a node token moves from one row to another (the `rowid` it replaces, X-DELTA-OFFSITE7-1). The second argument
-/// is [`WAITING_ROWS_MAX`], the most rows one count reads. The words are [`RestoreStatus::waiting`]'s, held to them by a test.
+/// The restores of a bucket that WAIT, as the token server reads them before it queues another (ARCH31-4R, ARCH29 9.11.5, X-DELTA-4RD-3
+/// and -12): a request waits when it has the shape the token server writes, was made since the stamp the six-day window starts at, has no
+/// terminal latch row (`restore_outcomes`: the anti-join cannot verify a row, so a latch a node token forged can only LOWER the count) and
+/// is either made since the stamp the one-hour reach starts at or has a `running` latch row (a leader began it: a long restore counts for
+/// as long as it runs). A request older than the reach that nobody reported on does not count: its customer's poll says "not started: ask
+/// again" and the new request must be accepted. The word of the row is read by nothing here: a node's `queued` over a finished request
+/// counts for nothing (X-OFFSITE2-1). The rows come with the columns the leader reads, bounded and hex ([`leader_columns_sql`]), by the
+/// index `restore_requests_bucket (bucket, requested_at)`, the oldest first, and the LIMIT is inside, before the shape: what the read costs
+/// does not grow with the rows a node token writes for the bucket. The token server verifies each row's signature and counts the ones it
+/// signed. Arguments: the bucket, the stamp the six-day window starts at, [`WAITING_ROWS_MAX`], the stamp the reach starts at.
 #[must_use]
 pub fn waiting_rows_sql() -> String {
     format!(
-        "select {} from restore_requests r where r.bucket = ? and r.status in ({}) and {} order by r.requested_at limit ?",
-        leader_columns_sql("r"),
-        waiting_words_sql(),
-        request_shape_sql("r")
+        "select {} from (select r.id as id, r.bucket as bucket, r.prefix as prefix, r.as_of as as_of, r.requested_at as requested_at, \
+         r.status as status, r.sig as sig from restore_requests r where r.bucket = ? and r.requested_at >= ? \
+         order by r.requested_at limit ?) p \
+         where {} and not exists (select 1 from restore_outcomes o where o.request_id = p.id and o.status <> 'running') \
+         and (p.requested_at >= ? or exists (select 1 from restore_outcomes o where o.request_id = p.id and o.status = 'running')) \
+         order by p.requested_at",
+        leader_columns_sql("p"),
+        request_shape_sql("p")
     )
 }
 
@@ -574,19 +585,20 @@ pub fn waiting_rows_sql() -> String {
 /// columns have no shape (X-DELTA-OFFSITE4-5, X-DELTA-OFFSITE5-3).
 pub const WAITING_ROWS_MAX: i64 = 100;
 
-/// The same count as a guard of the queueing transaction, after the new request is in it: the rows
-/// that wait and have the shape of a request ([`request_shape_sql`]), less the ones the token server read and found
-/// unsigned (`json_each` of their keys, a JSON array of the hex texts [`key_sql`] makes: ASCII whatever an id holds, so a text
-/// that is no UTF-8 is in the list as any other). The list named the rows by their `rowid` once (X-DELTA-OFFSITE7-1): three
-/// junk rows renumbered between the read and this guard put three other rows in the list's places, and the guard counted the
-/// junk. A concurrent request's row is signed and is not in the list, so it counts and two requests sent at once never both
-/// pass; a row a node token writes after the read counts until the next request reads it. A row of another shape never
-/// counts.
+/// The same count as a guard of the queueing transaction, after the new request is in it: the requests of the bucket made since the stamp
+/// the ONE-HOUR reach starts at (the window of the guard only: a row of any word that the tick keeps for 30 days must not count for ever,
+/// and do not widen it alone) that have the shape and no terminal latch row, less the ones the token server read and found unsigned
+/// (`json_each` of their keys, a JSON array of the hex texts [`key_sql`] makes), at most `limit` of them counted (the new request is one;
+/// a flood of rows naming the bucket cannot make the customer's POST slow). A concurrent request's row is signed and is not in the list, so
+/// it counts and two requests sent at once never both pass; a row a node token writes after the read counts until the next request reads
+/// it. A row of another shape never counts. Arguments: the bucket, the stamp the reach starts at, the JSON array, the most rows to count
+/// (one more than the cap), the cap.
 #[must_use]
 pub fn waiting_limit_sql() -> String {
     format!(
-        "select 1 where (select count(*) from restore_requests r where r.bucket = ? and r.status in ({}) and {} and {} not in (select value from json_each(?))) <= ?",
-        waiting_words_sql(),
+        "select 1 where (select count(*) from (select 1 from restore_requests r where r.bucket = ? and r.requested_at >= ? and {} \
+         and not exists (select 1 from restore_outcomes o where o.request_id = r.id and o.status <> 'running') \
+         and {} not in (select value from json_each(?)) limit ?)) <= ?",
         request_shape_sql("r"),
         key_sql("r")
     )
@@ -997,14 +1009,27 @@ mod tests {
         assert!(!report.contains('*'), "{report}");
         // the poll reads one row by id and bucket, and every statement of the cap carries the shape
         assert!(poll_sql().ends_with("where r.id = ? and r.bucket = ?"));
-        for sql in [waiting_rows_sql(), waiting_limit_sql()] {
-            assert!(sql.contains(&request_shape_sql("r")), "{sql}");
-        }
-        assert!(waiting_rows_sql().ends_with("order by r.requested_at limit ?"));
+        assert!(
+            waiting_rows_sql().contains(&request_shape_sql("p")),
+            "{}",
+            waiting_rows_sql()
+        );
+        assert!(
+            waiting_limit_sql().contains(&request_shape_sql("r")),
+            "{}",
+            waiting_limit_sql()
+        );
+        // the cap's read has its LIMIT inside, before the shape, so what it costs does not grow with the rows a node token writes for the bucket
+        assert!(
+            waiting_rows_sql().contains("order by r.requested_at limit ?) p"),
+            "{}",
+            waiting_rows_sql()
+        );
+        assert!(waiting_rows_sql().ends_with("order by p.requested_at"));
         // the cap names the rows it found unsigned by their KEY, the hex of the id: an id can be a text no JSON array holds, and
         // no number a node token reassigns names a row (X-DELTA-OFFSITE7-1)
         assert!(
-            waiting_rows_sql().contains("then hex(cast(r.id as blob)) end as id, "),
+            waiting_rows_sql().contains("then hex(cast(p.id as blob)) end as id, "),
             "{}",
             waiting_rows_sql()
         );
@@ -1182,13 +1207,19 @@ mod tests {
                 .map(|s| s.as_str().to_string())
                 .collect()
         };
-        assert_eq!(
-            words_of(&waiting_rows_sql(), "status in ("),
-            named(|s| s.waiting())
-        );
-        assert_eq!(
-            words_of(&waiting_limit_sql(), "status in ("),
-            named(|s| s.waiting())
+        // the cap counts by the token server's latch and reads the word of a row in no statement (ARCH31-4R, X-OFFSITE2-1): the latch's two
+        // kinds of row, an end (`<> 'running'`) and a running one
+        for sql in [waiting_rows_sql(), waiting_limit_sql()] {
+            assert!(
+                !sql.contains("status in (") && !sql.contains("'queued'"),
+                "a word of the row is read: {sql}"
+            );
+            assert!(sql.contains("o.status <> 'running'"), "{sql}");
+        }
+        assert!(
+            waiting_rows_sql().contains("o.status = 'running'"),
+            "{}",
+            waiting_rows_sql()
         );
         assert_eq!(
             words_of(&drop_finished_sql(), "status in ("),

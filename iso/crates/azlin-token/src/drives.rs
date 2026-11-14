@@ -3304,13 +3304,19 @@ pub async fn restore<H: HttpPost>(
     // only rows of the shape the token server writes are read, and of each the columns the check needs, bounded in SQL
     // (X-DELTA-OFFSITE5-1, -2): a row with a BLOB id or a megabyte of prefix is no request, fails nothing and counts
     // for nothing
+    // two windows (ARCH29 9.11.5, X-DELTA-4RD-3): this verified read counts what waits within the six days a request can run, the SQL guard
+    // below only the last hour (the reach)
+    let window_from = now - azlin_proto::order::RESTORE_MAX_AGE.to_i64();
+    let reach_from = now - azlin_proto::restore_latch::RESTORE_REACH.to_i64();
     let waiting = svc
         .db
         .query(
             &azlin_proto::restore_status::waiting_rows_sql(),
             args![
                 drive.bucket.clone(),
-                azlin_proto::restore_status::WAITING_ROWS_MAX
+                window_from,
+                azlin_proto::restore_status::WAITING_ROWS_MAX,
+                reach_from
             ],
         )
         .await
@@ -3366,7 +3372,9 @@ pub async fn restore<H: HttpPost>(
         restores_limit_sql(),
         args![
             drive.bucket.clone(),
+            reach_from,
             json!(unsigned).to_string(),
+            RESTORES_AT_ONCE + 1,
             RESTORES_AT_ONCE
         ],
     );
@@ -3402,19 +3410,24 @@ pub async fn restore_status<H: HttpPost>(
     let row = r
         .first()
         .ok_or_else(|| Response::error(404, "not_found", "unknown restore request"))?;
-    // The report is a node's to write (Turso grants per table, never per column): a node token that
-    // edits a signed column of the request, or its `sig`, together with `done` made the leader run
-    // nothing and this poll say it did (X-DELTA-NODE5-1). The row is read only while it still
-    // verifies under a generation this server holds - any held one, a retired generation too: this
-    // answers what the row is, the leader alone decides what may run - and otherwise the poll says
-    // `refused`, the word the drive already reads as an end with a reason, never the stored one.
-    let (status, objects, error, done_at) = if rowsig::restore_signed(&svc.config().masters(), &row)
-    {
+    // The report is a node's to write (Turso grants per table, never per column): a node token that edits a signed column of the request,
+    // or its `sig`, made the leader run nothing and this poll say `done` (X-DELTA-NODE5-1), and a word-only edit made it say `done` of a
+    // restore nobody ran (X-AR2-A4, X-DELTA-OFFSITE6-1). The row is read only while it still verifies under a generation this server
+    // holds - any held one, a retired generation too: this answers what the row is, the leader alone decides what may run - and
+    // otherwise the poll says `refused`, the word the drive already reads as an end with a reason, never the stored one. A row that
+    // verifies is answered from the FURTHEST VERIFIED REPORT, never from its word (ARCH29 9.11.5, P-C): the poll writes nothing.
+    let masters = svc.config().masters();
+    let request = azlin_proto::restore_status::Request::of_row(&row)
+        .filter(|_| rowsig::restore_signed(&masters, &row));
+    let (status, objects, error, done_at) = if let Some(request) = request {
+        let a = crate::latch::poll_answer(svc, &masters, &request, &row, UnixSecs::new(now))
+            .await
+            .map_err(db_err)?;
         (
-            azlin_proto::restore_status::status_of(&row),
-            row.opt_i64("objects"),
-            azlin_proto::restore_status::error_of(&row),
-            row.opt_i64("done_at").map(azlin_proto::time::rfc3339),
+            a.status.to_string(),
+            a.objects,
+            a.error,
+            a.done_at.map(|d| azlin_proto::time::rfc3339(d.get())),
         )
     } else {
         crate::log_err(&format!(
