@@ -1,0 +1,15 @@
+# row: W1S13A-c-outbox-highest
+# why: the highest-version filter of the outbox is removed: an older version replaces a newer one (N12)
+# killers: azlin-entitle:n12_the_outbox_keeps_only_the_latest_version_per_account
+diff --git a/iso/crates/azlin-entitle/src/outbox.rs b/iso/crates/azlin-entitle/src/outbox.rs
+--- a/iso/crates/azlin-entitle/src/outbox.rs
++++ b/iso/crates/azlin-entitle/src/outbox.rs
+@@ -526,7 +526,7 @@
+     ) -> Result<Enqueued, OutboxError> {
+         let account = entitlement.account;
+         match self.store.get(&account)? {
+-            Some(have) if have.entitlement.version > entitlement.version => {
++            Some(have) if have.entitlement.version > entitlement.version && false => {
+                 self.older_dropped = self.older_dropped.saturating_add(1);
+                 Ok(Enqueued::OlderDropped)
+             }

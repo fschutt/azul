@@ -1,0 +1,15 @@
+# row: W1S13A-n-conflict-pages
+# why: a conflict refusal pages instead of asking for the next version: a restored accounts database never converges
+# killers: azlin-entitle:n15_a_registry_that_holds_this_version_with_other_bytes_fast_forwards
+diff --git a/iso/crates/azlin-entitle/src/outbox.rs b/iso/crates/azlin-entitle/src/outbox.rs
+--- a/iso/crates/azlin-entitle/src/outbox.rs
++++ b/iso/crates/azlin-entitle/src/outbox.rs
+@@ -630,7 +630,7 @@
+                 self.reschedule(now, queued, jitter)?;
+                 Ok(Next::FastForward(current))
+             }
+-            Ok(SinkAnswer::Refused(code)) if code.is_entitlement_conflict() => {
++            Ok(SinkAnswer::Refused(code)) if code.is_entitlement_conflict() && false => {
+                 // the registry holds this version with other bytes: the next version carries the ledger's state
+                 self.reschedule(now, queued, jitter)?;
+                 Ok(Next::FastForward(version))

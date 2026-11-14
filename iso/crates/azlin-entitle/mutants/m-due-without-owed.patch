@@ -1,0 +1,15 @@
+# row: W1S13A-m-due-without-owed
+# why: the daily pass does not list accounts whose draft is owed: the recovery after a crash never runs (N17, N22)
+# killers: azlin-entitle:n8_a_draft_that_was_never_handed_over_comes_out_again_and_a_lapse_supersedes_it, azlin-entitle:n22_account_store_conformance
+diff --git a/iso/crates/azlin-entitle/src/store.rs b/iso/crates/azlin-entitle/src/store.rs
+--- a/iso/crates/azlin-entitle/src/store.rs
++++ b/iso/crates/azlin-entitle/src/store.rs
+@@ -325,7 +325,7 @@
+     /// This is the rule an [`AccountStore::accounts_due`] query implements (the SQL store as an indexed query).
+     #[must_use]
+     pub fn due_at(&self, day: Day) -> bool {
+-        self.version > 0 && (self.owed() || self.lapse_due(day))
++        self.version > 0 && self.lapse_due(day)
+     }
+ }
+ 

@@ -1,0 +1,18 @@
+# row: W1S13A-b-version-clock
+# why: the version is taken from the day instead of previous + 1: a clock that goes back repeats or lowers a version (N4)
+# killers: azlin-entitle:n4_the_version_is_monotone_even_when_the_clock_goes_back
+diff --git a/iso/crates/azlin-entitle/src/ledger.rs b/iso/crates/azlin-entitle/src/ledger.rs
+--- a/iso/crates/azlin-entitle/src/ledger.rs
++++ b/iso/crates/azlin-entitle/src/ledger.rs
+@@ -293,10 +293,7 @@
+ ) -> Result<EntitlementDraft, LedgerError> {
+     let tier = state.tier.as_ref().ok_or(LedgerError::Corrupt)?;
+     let plan = plans.plan(tier).ok_or(LedgerError::UnknownTier)?;
+-    let version = state
+-        .version
+-        .checked_add(1)
+-        .ok_or(LedgerError::VersionOverflow)?;
++    let version = u64::from(today.get());
+     let draft = EntitlementDraft::of_plan(
+         *account,
+         plan,

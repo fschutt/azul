@@ -1,0 +1,15 @@
+# row: W1S13A-l-owed-never
+# why: a draft is never owed: a crash between 'applied' and 'queued' loses the entitlement for ever (N17)
+# killers: azlin-entitle:n3_the_same_source_twice_is_one_effect, azlin-entitle:n8_a_draft_that_was_never_handed_over_comes_out_again_and_a_lapse_supersedes_it, azlin-entitle:n17_a_crash_at_every_point_resumes
+diff --git a/iso/crates/azlin-entitle/src/store.rs b/iso/crates/azlin-entitle/src/store.rs
+--- a/iso/crates/azlin-entitle/src/store.rs
++++ b/iso/crates/azlin-entitle/src/store.rs
+@@ -310,7 +310,7 @@
+     /// Whether a draft is owed: the latest version was applied and not yet handed to the outbox.
+     #[must_use]
+     pub fn owed(&self) -> bool {
+-        self.version > self.handed_over
++        false && self.version > self.handed_over
+     }
+ 
+     /// Whether the period ended before `day` and the latest entitlement does not say so yet (N8: lapsed ONCE).

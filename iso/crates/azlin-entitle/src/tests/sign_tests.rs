@@ -398,9 +398,9 @@ fn n10_the_provisional_layout_is_the_documented_one() {
         want.push(u8::try_from(name.len()).unwrap());
         want.extend_from_slice(name.as_bytes());
     }
-    let tail = |period: &[u8]| {
+    let tail = |period: &[u8], state: u8| {
         let mut tail = period.to_vec();
-        tail.push(0); // state: active
+        tail.push(state); // 0: active, 1: lapsed
         tail.extend_from_slice(&3u16.to_be_bytes()); // three regions
         for region in [1u16, 2, 3] {
             tail.extend_from_slice(&region.to_be_bytes());
@@ -410,15 +410,24 @@ fn n10_the_provisional_layout_is_the_documented_one() {
         tail
     };
     let mut with_period = want.clone();
-    with_period.extend(tail(&[&[1u8][..], &2000u32.to_be_bytes()].concat()));
+    with_period.extend(tail(&[&[1u8][..], &2000u32.to_be_bytes()].concat(), 0));
     assert_eq!(
         ProvisionalCanon.signing_bytes(&sample()).unwrap(),
         with_period
     );
 
+    // the state word is one byte of its own: lapsed is 1
+    let mut lapsed = want.clone();
+    lapsed.extend(tail(&[&[1u8][..], &2000u32.to_be_bytes()].concat(), 1));
+    let draft = EntitlementDraft {
+        state: EntState::Lapsed,
+        ..sample()
+    };
+    assert_eq!(ProvisionalCanon.signing_bytes(&draft).unwrap(), lapsed);
+
     // no end: a single 0 where the period stood
     let mut no_period = want;
-    no_period.extend(tail(&[0u8]));
+    no_period.extend(tail(&[0u8], 0));
     let draft = EntitlementDraft {
         period_until: None,
         ..sample()
