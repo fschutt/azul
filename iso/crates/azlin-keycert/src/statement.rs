@@ -48,17 +48,26 @@ use crate::ids::{IdError, KeyId, MapKeyId, PublicKey, Signature};
 use crate::signer::{KeySigner, SignError};
 
 /// The domain of a certificate's signature, and the first line of its text.
+///
+/// Caller: [`Cert::signed_text`] and [`Cert::issue`] in this crate; S42-INT's `MapKeys` implementation checks it.
 pub const CERT_DOMAIN: &str = "azlin-key-v1";
 
 /// The domain of a revocation's signature, and the first line of its text. Not [`CERT_DOMAIN`]: a signature
 /// of one is never a signature of the other.
+///
+/// Caller: [`Revocation::signed_text`] and [`Revocation::issue`] in this crate; S42-INT's `MapKeys` implementation
+/// checks it.
 pub const REVOKE_DOMAIN: &str = "azlin-key-revoke-v1";
 
 /// The most bytes of a [`Name`]: printable ASCII, so also its most characters.
+///
+/// Caller: [`Name::new`] in this crate.
 pub const MAX_NAME: usize = 64;
 
 /// The most bytes of a certificate or revocation text. Both are far below it (a certificate is about 300);
 /// a longer input is refused before it is split into lines.
+///
+/// Caller: the strict reader of [`Cert::parse`] and [`Revocation::parse`] in this crate.
 pub const MAX_TEXT: ByteSize = ByteSize::new(1024);
 
 const CERT_KEYS: [&str; 8] = [
@@ -90,6 +99,8 @@ pub enum Role {
     Payments,
 }
 
+/// Seam: first caller of these functions is S45-INT's `ctl.key_certs` loaders (the words of a stored text) and
+/// S13a, S13c and S45d (which name the role they check).
 impl Role {
     /// Every role.
     pub const ALL: [Role; 2] = [Role::Operator, Role::Payments];
@@ -121,6 +132,8 @@ impl std::fmt::Display for Role {
 }
 
 /// Why a [`Name`] is not one.
+///
+/// Seam: the error of [`Name::new`]; first caller is AzCtl's `keys rotate` (S45-INT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NameError {
     /// A name has at least one character.
@@ -144,6 +157,8 @@ pub enum NameError {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Name(String);
 
+/// Seam: first caller of these functions is AzCtl's `keys rotate payments|operator` (S45-INT), which names the new
+/// key, and the loaders that parse `name=`.
 impl Name {
     /// The name `text`.
     ///
@@ -176,6 +191,8 @@ impl Name {
 
 /// Why a text is not a [`Cert`] or a [`Revocation`], or why a value has no text: each refusal of the strict
 /// decode has its own variant, so a test (and an operator reading a log) can tell them apart.
+///
+/// Seam: first caller is S45-INT's `ctl.key_certs` loaders, which report a refused row by its variant.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TextError {
     /// The input is empty.
@@ -260,6 +277,8 @@ pub enum TextError {
 }
 
 /// Why a statement was not issued.
+///
+/// Seam: first caller is AzCtl's `keys rotate` and `keys revoke` (S45-INT).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IssueError {
     /// The statement has no valid text (an empty window, a negative time).
@@ -295,6 +314,7 @@ pub struct Statement {
     pub name: Name,
 }
 
+/// Caller: [`Cert::signed_text`] and [`Directory`](crate::Directory) in this crate.
 impl Statement {
     /// Whether the statement can be written as text: times are not negative and the window holds a second.
     ///
@@ -364,6 +384,8 @@ pub struct Cert {
     pub sig: Signature,
 }
 
+/// Seam: first caller of `issue` and `to_text` is AzCtl's `keys rotate` (S45-INT); of `parse`, the `ctl.key_certs`
+/// loaders (S45-INT); `signed_text` is called by [`Directory::add_cert`](crate::Directory::add_cert) in this crate.
 impl Cert {
     /// The text up to `sig=`: what the voucher signs.
     ///
@@ -489,6 +511,9 @@ pub struct Revocation {
     pub sig: Signature,
 }
 
+/// Seam: first caller of `issue` and `to_text` is AzCtl's `keys revoke` (S45-INT); of `parse`, the `ctl.key_certs`
+/// loaders (S45-INT); `signed_text` is called by [`Directory::add_revocation`](crate::Directory::add_revocation) in
+/// this crate.
 impl Revocation {
     /// Whether the revocation can be written as text: `from` is not negative.
     ///

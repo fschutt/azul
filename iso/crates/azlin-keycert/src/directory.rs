@@ -44,13 +44,19 @@ use crate::statement::{Cert, Revocation, Role, Statement, TextError, CERT_DOMAIN
 /// The most certificates of one role a [`Directory`] holds (a quarantined one counts): a role has a handful
 /// of generations, 64 is every rotation for years. The 65th is refused with [`CertRefusal::Full`]; nothing is
 /// evicted.
+///
+/// Caller: [`Directory::add_cert`] in this crate.
 pub const MAX_CERTS_PER_ROLE: usize = 64;
 
 /// The most revocations a [`Directory`] holds. The 257th is refused with [`CertRefusal::Full`]; nothing is
 /// evicted (a revocation is a fact the map key made; dropping one would un-revoke a key).
+///
+/// Caller: [`Directory::add_revocation`] in this crate.
 pub const MAX_REVOCATIONS: usize = 256;
 
 /// Why a [`MapKeys`] implementation does not vouch for a signature.
+///
+/// Seam: returned by the [`MapKeys`] implementations; first caller is S42-INT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum MapKeyRefusal {
     /// The voucher names no map key generation this verifier trusts (an unknown generation, or a role key's id).
@@ -93,6 +99,9 @@ pub trait MapKeys {
 
 /// Why a [`Directory`] did not take a certificate or a revocation. A refusal changes nothing in the
 /// directory, except [`CertRefusal::Conflict`], which marks the generation forked (neither statement wins).
+///
+/// Seam: first caller is S45-INT's `ctl.key_certs` loaders, which page a refused row by its variant (a `Conflict` is
+/// an alarm).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CertRefusal {
     /// The statement has no valid text (an empty window, a negative time).
@@ -138,6 +147,8 @@ impl From<MapKeyRefusal> for CertRefusal {
 }
 
 /// Why a [`Directory`] did not vouch for a signature.
+///
+/// Seam: first caller is S13c, S13a and S45d, which map each variant to their own refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRefusal {
     /// The domain is not one a signature may carry ([`BadDomain`](crate::BadDomain)).
@@ -170,6 +181,8 @@ pub enum KeyRefusal {
 
 /// One certified key and the span it is valid in, as a verifier that keeps its own list of keys wants it
 /// (what S9a's `AnchorSet.payments` and `.operator` are filled from, drift row X-DELTA-W1S45A-5).
+///
+/// Seam: first caller is S9a/S9e (azlin-registry's `AnchorSet`) through S42-INT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Window {
     /// The public key.
@@ -208,18 +221,24 @@ pub struct Directory {
 
 impl Directory {
     /// An empty directory: no key is trusted.
+    ///
+    /// Seam: first caller is the loaders of S45-INT and the tests of S13a, S13c and S45d.
     #[must_use]
     pub fn new() -> Directory {
         Directory::default()
     }
 
     /// How many certificates of `role` the directory holds (a quarantined one counts).
+    ///
+    /// Seam: first caller is AzCtl's `keys` pages (S45-INT) and the alerts that watch the bound.
     #[must_use]
     pub fn cert_count(&self, role: Role) -> usize {
         self.entries(role).len()
     }
 
     /// How many revocations the directory holds.
+    ///
+    /// Seam: first caller is AzCtl's `keys` pages (S45-INT) and the alerts that watch the bound.
     #[must_use]
     pub fn revocation_count(&self) -> usize {
         self.revocations.len()
@@ -543,6 +562,7 @@ pub struct Vouched {
 
 azlin_proto::witness!(Vouched);
 
+/// Seam: first caller of these functions is S13c, S13a and S45d: they read who was vouched for.
 impl Vouched {
     fn new(role: Role, key: KeyId, generation: u32) -> Vouched {
         Vouched {

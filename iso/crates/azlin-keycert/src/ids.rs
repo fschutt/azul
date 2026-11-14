@@ -11,9 +11,14 @@
 use azlin_proto::{b64, b64_decode, hex, hex_decode, sha256};
 
 /// The most characters of a [`MapKeyId`]: `g12` is the usual shape, 64 is far more than any chain needs.
+///
+/// Caller: [`MapKeyId::new`] in this crate.
 pub const MAX_MAP_KEY_ID: usize = 64;
 
 /// Why a text is not one of the values of this module.
+///
+/// Seam: first caller is S45-INT's `ctl.key_certs` loaders (they parse stored texts) and S13a, S13c and S45d
+/// (they read key ids and signatures off the wire).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IdError {
     /// Not standard base64 in its one canonical spelling: padded, no white space, no unused bits.
@@ -51,6 +56,8 @@ fn decode_fixed<const N: usize>(text: &str) -> Result<[u8; N], IdError> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PublicKey([u8; 32]);
 
+/// Seam: first caller of these functions is AzCtl's `keys rotate` (S45-INT: it writes the key into a
+/// [`Statement`](crate::Statement)), the `ctl.key_certs` loaders (S45-INT) and S13a, S13c and S45d (key ids).
 impl PublicKey {
     /// The key with these 32 bytes. Whether they are a point of the curve is checked where a key enters a
     /// [`Directory`](crate::Directory), not here.
@@ -100,6 +107,8 @@ impl std::fmt::Debug for PublicKey {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Signature([u8; 64]);
 
+/// Seam: first caller of these functions is S13a, S13c and S45d (a signature off the wire and back) and the
+/// `ctl.key_certs` loaders (S45-INT: the voucher's signature of a stored text).
 impl Signature {
     /// The signature with these 64 bytes.
     #[must_use]
@@ -147,6 +156,8 @@ impl std::fmt::Debug for Signature {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyId([u8; 8]);
 
+/// Seam: first caller of these functions is S13a, S13c and S45d (the key id of an entitlement, an envelope, a
+/// row) and AzCtl's `keys revoke` (S45-INT: it names the revoked key by id).
 impl KeyId {
     /// The id of `key`: the first 8 bytes of the SHA-256 of its 32 bytes.
     #[must_use]
@@ -213,6 +224,8 @@ impl std::fmt::Debug for KeyId {
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MapKeyId(String);
 
+/// Seam: first caller of these functions is S42-INT (the `MapKeys` implementation names generations) and AzCtl's
+/// `keys rotate` (S45-INT: it names the generation it signs with).
 impl MapKeyId {
     /// The id of a map key generation.
     ///

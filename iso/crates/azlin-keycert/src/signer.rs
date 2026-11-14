@@ -19,10 +19,14 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use crate::ids::{KeyId, PublicKey, Signature};
 
 /// The most characters of a signature domain.
+///
+/// Caller: [`signing_input`] in this crate.
 pub const MAX_DOMAIN: usize = 64;
 
 /// A signature domain is 1 to [`MAX_DOMAIN`] visible ASCII characters (no space, no NUL, no control
 /// character): the NUL that ends it in a signed input must not be able to appear inside it.
+///
+/// Seam: the error of [`signing_input`]; first caller is S42-INT's `MapKeys` implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a signature domain is 1 to 64 visible ASCII characters (no space, no NUL)")]
 pub struct BadDomain;
@@ -53,6 +57,9 @@ pub fn signing_input(domain: &str, message: &[u8]) -> Result<Vec<u8>, BadDomain>
 }
 
 /// Why a [`KeySigner`] made no signature.
+///
+/// Seam: first caller is the [`KeySigner`] implementations of S13e (the key file) and AzCtl (the Keychain), which
+/// return it; S13a, S13c and S45d propagate it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SignError {
     /// The domain is not one a signature may carry ([`BadDomain`]).
@@ -105,6 +112,8 @@ pub struct MemorySigner {
     public: PublicKey,
 }
 
+/// Seam: first caller of these functions is S13e (the payments service builds its signer from its key file) and
+/// the tests of S13a, S13c and S45d.
 impl MemorySigner {
     /// The signer of the Ed25519 key whose seed is `seed`.
     #[must_use]
