@@ -331,6 +331,58 @@ fn s9a_19_revoke_is_final_and_idempotent() {
     assert_eq!(mark_used(&revoked, day(3)), revoked);
 }
 
+/// The most hashes a family remembers (the old code's `USED_HASHES_KEPT`), written here again on purpose: the
+/// model is the specification, not a view of the code.
+const KEPT: usize = 20;
+
+/// The token server's rotation rules as plain vectors, oldest hash first: what the property test
+/// compares the family with after every step.
+struct Model {
+    current: TokenHash,
+    used: Vec<TokenHash>,
+    current_used: bool,
+}
+
+impl Model {
+    fn new(current: TokenHash) -> Model {
+        Model {
+            current,
+            used: Vec::new(),
+            current_used: false,
+        }
+    }
+
+    fn drop_oldest(&mut self) {
+        while self.used.len() > KEPT {
+            self.used.remove(0);
+        }
+    }
+
+    /// A refresh with the current token, or a token issued again: the current token joins the used
+    /// hashes as the newest, `new` is current and unused.
+    fn rotate(&mut self, new: TokenHash) {
+        self.used.push(self.current);
+        self.drop_oldest();
+        self.current = new;
+        self.current_used = false;
+    }
+
+    /// A refresh with the newest used hash, whose answer was lost: the current token (never
+    /// presented) goes BEFORE it and the presented one stays the newest.
+    fn swap(&mut self, new: TokenHash) {
+        let newest = self.used.pop();
+        self.used.push(self.current);
+        self.used.extend(newest);
+        self.drop_oldest();
+        self.current = new;
+        self.current_used = false;
+    }
+
+    fn mark_used(&mut self) {
+        self.current_used = true;
+    }
+}
+
 /// S9A-20 `property_rotation_sequences`: random interleavings of `rotate`, lost answers,
 /// `reissue_unused`, uses of the current token and replays of ANY earlier token hash never accept a
 /// hash that is in `used` except as `LostAnswer` (the newest of `used` while the current token was
@@ -358,6 +410,7 @@ fn s9a_20_property_rotation_sequences() {
             day(0),
         );
         let mut issued = vec![family.current];
+        let mut model = Model::new(family.current);
         let mut today = 0u64;
         for _step in 0..30 {
             today += rng.below(2);
@@ -368,6 +421,7 @@ fn s9a_20_property_rotation_sequences() {
                     if let Ok(next) = rotate(&family, Match::Current, new, day(today)) {
                         family = next;
                         issued.push(new);
+                        model.rotate(new);
                     }
                 }
                 // a refresh whose answer was lost, then asked again with the token of the first
@@ -377,6 +431,7 @@ fn s9a_20_property_rotation_sequences() {
                     if let Ok(next) = rotate(&family, Match::Current, lost, day(today)) {
                         family = next;
                         issued.push(lost);
+                        model.rotate(lost);
                         // the caller asks again with `presented`
                         let m = classify(&family, &presented);
                         assert_eq!(m, Match::LostAnswer, "the retry of a lost answer");
@@ -384,6 +439,12 @@ fn s9a_20_property_rotation_sequences() {
                         if let Ok(next) = rotate(&family, m, new, day(today)) {
                             family = next;
                             issued.push(new);
+                            model.swap(new);
+                            // the swap: the caller's token stays the newest, the token that was
+                            // never presented goes before it, and the caller can ask once more
+                            assert_eq!(family.used.newest(), Some(&presented));
+                            assert_eq!(classify(&family, &presented), Match::LostAnswer);
+                            assert_eq!(classify(&family, &lost), Match::Reused);
                         }
                     }
                 }
@@ -395,12 +456,16 @@ fn s9a_20_property_rotation_sequences() {
                             assert!(!family.current_used);
                             family = next;
                             issued.push(new);
+                            model.rotate(new);
                         }
                         Err(error) => assert_eq!(error, FamilyError::AlreadyUsed),
                     }
                 }
                 // the current token is presented without rotating
-                3 => family = mark_used(&family, day(today)),
+                3 => {
+                    family = mark_used(&family, day(today));
+                    model.mark_used();
+                }
                 // a replay of an earlier token
                 _ => {
                     let pick = rng.below(issued.len() as u64) as usize;
@@ -413,6 +478,17 @@ fn s9a_20_property_rotation_sequences() {
                     }
                 }
             }
+            // the family is what the rules make of the same steps (the model is plain vectors)
+            assert_eq!(family.current, model.current, "the current hash");
+            assert_eq!(
+                family.used.as_slice(),
+                model.used.as_slice(),
+                "the used hashes, oldest first"
+            );
+            assert_eq!(
+                family.current_used, model.current_used,
+                "the current token was used"
+            );
             // the invariants, over every hash ever made
             assert!(family.used.len() <= 20);
             let newest = family.used.newest().copied();
