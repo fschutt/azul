@@ -126,11 +126,12 @@ pub enum Class {
     SchemaBehind,
     OffsiteSnapshotStale,
     RestoreAltered,
+    RestoreUnreported,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 62] = [
+    pub const ALL: [Class; 63] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -193,6 +194,7 @@ impl Class {
         Class::SchemaBehind,
         Class::OffsiteSnapshotStale,
         Class::RestoreAltered,
+        Class::RestoreUnreported,
     ];
 
     /// The class's entry in the text table.
@@ -321,6 +323,9 @@ pub const MOVE_FROZEN_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// An operator's grant on a customer's bucket in live (`operator-credential`) is told about
 /// within this long of it; each hour's grants make one notice.
 pub const OPERATOR_CREDENTIAL_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(3600);
+/// A request nobody reported on is told within this long of the token server's tick that found it; the page closes a day after the last notice
+/// (`restore-unreported`, ARCH29 9.11.5).
+pub const RESTORE_UNREPORTED_WINDOW_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 /// A node's Turso token notifies this long before it ends (the upkeep renews 4 days ahead of
 /// the end of a 7-day token, every hour: a day of failed renewals).
 pub const NODE_TOKEN_WARN_SECS: crate::units::Secs = crate::units::Secs::new(3 * 86_400);
@@ -339,7 +344,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 62] = [
+pub static RULES: [Rule; 63] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1138,10 +1143,23 @@ pub static RULES: [Rule; 62] = [
         id: "restore-altered",
         severity: Severity::Critical,
         subject: SubjectKind::Node,
-        title: "node {node} (block {block}): a restore request row does not verify and no restore ran for it",
+        title: "node {node} (block {block}): a restore request row does not verify, or a restore was left half done or contradicts its record",
         cleared: "",
-        todo: "The leader of this node's block found a row of `restore_requests` that the token server's signature does not cover: a node token wrote it or edited a signed column (a node's Turso token can write that table), or the token server signed it with a generation this node no longer trusts. Nothing was run for it and nothing was written, so a customer's point-in-time restore may not have run, and the poll says so (refused). The event names the request and what the row says; the leader that told it is this node, not the writer. Look at who wrote the row (`azctl incident list` shows it as altered), replace the Turso token of the node you suspect (`azctl node token give <node>`, then revoke the old one at Turso), and have the customer ask again. The page closes a day after the last notice.",
-        when: "the node reported in the last 24 hours that a restore request row does not verify (it says so once per row and, for a window of such rows, once a sweep)",
+        todo: "The leader of this node's block found either a row of `restore_requests` that the token server's signature does not cover (a node token wrote it or edited a signed column, or the token server signed it with a generation this node no longer trusts: nothing was run for it and nothing was written, so a customer's point-in-time restore may not have run, and the poll says so), or a restore that was left half done (the token server's record says it ended and this node's replica applied only part of it, or it is half applied and past the answers' memory) or whose record contradicts what the replica applied (a node key signed a false report, or a bug). The event names the request and says which; the leader that told it is this node, not the writer. Look at the drive of the customer, at who wrote the row or the record (`azctl incident list`), replace the Turso token of the node you suspect (`azctl node token give <node>`, then revoke the old one at Turso), and have the customer ask again. The page closes a day after the last notice.",
+        when: "the node reported in the last 24 hours that a restore request row does not verify, or a restore that is half done or contradicts the token server's record (it says so once per request and, for a window of rows, once a round)",
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::ZERO,
+        event: true,
+    },
+    Rule {
+        class: Class::RestoreUnreported,
+        id: "restore-unreported",
+        severity: Severity::Critical,
+        subject: SubjectKind::None,
+        title: "a customer's restore request is older than the restore reach and nobody reported on it",
+        cleared: "",
+        todo: "A point-in-time restore a customer asked for is older than an hour and no leader reported that it began or ended it (a signed report of the node that leads the block), so it may never have run: a block without a healthy leader, a node token's rows in front of the leader's cursor, or a leader of a release before the restore latch that wrote no signed report. The customer's poll already says 'not started: ask again'. Look at the leader of the block's `restore` events and at `azctl incident list`; make sure every node of the block runs the release that signs its report; a customer asks again once the leader is healthy. The page closes a day after the last notice.",
+        when: "the token server's tick found, in the last 24 hours, restore requests older than an hour that have no verified end and no verified report younger than a day (it says so every five minutes while that lasts)",
         dedup_secs: Secs::hours(6),
         clear_secs: Secs::ZERO,
         event: true,
@@ -1686,6 +1704,9 @@ pub struct ServiceFacts {
     /// When azctl last made access to a customer's bucket in live (`creds`, `key create`): the
     /// newest `operator_credential` event of the control plane.
     pub operator_credential_at: Option<i64>,
+    /// When the token server's tick last found restore requests older than the restore reach that nobody reported on: the newest
+    /// `restore_unreported` event of the control plane (ARCH29 9.11.5, R14).
+    pub restore_unreported_at: Option<crate::units::UnixSecs<crate::units::WorkerClock>>,
     /// When the newest `daily-report` notice was delivered (the watcher's own notice of the day).
     pub daily_report_at: Option<i64>,
     /// This run's outside-in probe of the token server's address: answered or not; none when
@@ -2678,6 +2699,11 @@ fn service_alerts(f: &Facts) -> Vec<Alert> {
         .is_some_and(|t| now.saturating_sub(t) < OPERATOR_CREDENTIAL_WINDOW_SECS.to_i64())
     {
         out.push(Alert::plain(Class::OperatorCredential));
+    }
+    if s.restore_unreported_at
+        .is_some_and(|t| now.saturating_sub(t.get()) < RESTORE_UNREPORTED_WINDOW_SECS.to_i64())
+    {
+        out.push(Alert::plain(Class::RestoreUnreported));
     }
     let fresh = s
         .capacity

@@ -328,6 +328,8 @@ pub struct Tables {
     /// `at`: the newest [`OPERATOR_CREDENTIAL_EVENT`] of the last hour (azctl made access to a
     /// customer's bucket in live).
     pub credentials: Rows,
+    /// `at`: the newest [`RESTORE_UNREPORTED_EVENT`] of the last day (the token server's tick found restore requests nobody reported on).
+    pub unreported: Rows,
     /// `bucket, value, block_id`: every bucket move's freeze knob and its bucket row's block.
     pub moves: Rows,
     /// `block_id, requests, errors, p99_min, samples`: each block's `block_stats` samples over
@@ -464,6 +466,17 @@ async fn read_tables_noting<H: HttpPost>(
         "node_events",
         sql,
         args![OPERATOR_CREDENTIAL_EVENT, since],
+        m,
+    )
+    .await?;
+    // restore requests nobody reported on (the token server's tick: ARCH29 9.11.5, R14)
+    let sql = "select max(at) as at from node_events where node_id = 0 and kind = ? and at > ?";
+    let since = now.saturating_sub(alerts::RESTORE_UNREPORTED_WINDOW_SECS.to_i64());
+    t.unreported = rows_or_none(
+        db,
+        "node_events",
+        sql,
+        args![RESTORE_UNREPORTED_EVENT, since],
         m,
     )
     .await?;
@@ -779,6 +792,11 @@ pub fn facts_from(
                 t.exported.first().and_then(|r| r.opt_i64("at")),
             ),
             operator_credential_at: t.credentials.first().and_then(|r| r.opt_i64("at")),
+            restore_unreported_at: t
+                .unreported
+                .first()
+                .and_then(|r| r.opt_i64("at"))
+                .map(crate::units::UnixSecs::new),
             daily_report_at: t.daily.first().and_then(|r| r.opt_i64("at")),
             token_probe: None,
             token_unreachable_since: None,
@@ -797,6 +815,8 @@ pub const EXPORT_NODES_KEY: &str = "turso_export_nodes";
 /// live (`creds`, `key create`), beside the audit row: the watcher knows no environment, so the
 /// event is written in live only, and `operator-credential` tells the operator about it.
 pub const OPERATOR_CREDENTIAL_EVENT: &str = EventKind::OperatorCredential.as_str();
+/// The event the token server's tick writes when restore requests older than the reach have nobody's report (ARCH29 9.11.5, R14).
+pub const RESTORE_UNREPORTED_EVENT: &str = EventKind::RestoreUnreported.as_str();
 
 /// The `service_status` row of `service` at `now`, with when its Turso token ends.
 pub fn service_stmt(service: &str, now: i64, token_until: Option<i64>) -> Stmt {

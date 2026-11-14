@@ -202,6 +202,7 @@ fn fixture() -> Tables {
         exported: rows(&["at"], vec![]),
         export_nodes: rows(&["value"], vec![]),
         credentials: rows(&["at"], vec![]),
+        unreported: rows(&["at"], vec![]),
         moves: rows(&["bucket", "value", "block_id"], vec![]),
         s3: rows(
             &["block_id", "requests", "errors", "p99_min", "samples"],
@@ -253,6 +254,30 @@ fn a_pin_refusal_a_full_metadata_disk_and_an_operators_grant_reach_the_facts() {
         f.service.operator_credential_at, None,
         "max(at) of no event"
     );
+}
+
+/// ARCH29 9.11.5 (R14, lane ARCH31-4R): the token server's `restore_unreported` event of the control plane reaches the service's facts, stamped by the
+/// Worker's clock, and opens its page; no event is no fact.
+#[test]
+fn the_restore_unreported_event_reaches_the_facts_and_pages() {
+    let mut t = fixture();
+    t.unreported = rows(&["at"], vec![args![NOW - 600]]);
+    let f = facts_from(&t, NOW, crate::units::Secs::new(120), Some(NOW + 3 * DAY));
+    assert_eq!(
+        f.service.restore_unreported_at.map(|t| t.get()),
+        Some(NOW - 600)
+    );
+    let keys: Vec<String> = alerts::evaluate(&f).iter().map(Alert::key).collect();
+    assert!(keys.iter().any(|x| x == "restore-unreported"), "{keys:?}");
+    let mut none = fixture();
+    none.unreported = rows(&["at"], vec![vec![Value::Null]]);
+    let f = facts_from(
+        &none,
+        NOW,
+        crate::units::Secs::new(120),
+        Some(NOW + 3 * DAY),
+    );
+    assert_eq!(f.service.restore_unreported_at, None, "max(at) of no event");
 }
 
 /// A control database that records the requests it gets and answers every statement with no rows.

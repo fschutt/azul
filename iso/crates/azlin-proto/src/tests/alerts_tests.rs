@@ -89,6 +89,7 @@ fn healthy(k: u32, m: u32) -> Facts {
             late_newer: false,
             turso_export_at: Some(NOW - 3 * HOUR),
             operator_credential_at: None,
+            restore_unreported_at: None,
             daily_report_at: None,
             token_probe: None,
             token_unreachable_since: None,
@@ -245,6 +246,7 @@ fn class_all_is_exhaustive() {
         SchemaBehind,
         OffsiteSnapshotStale,
         RestoreAltered,
+        RestoreUnreported,
     ];
     assert_eq!(
         every.len(),
@@ -384,6 +386,7 @@ fn everything_wrong() -> Facts {
         late_newer: false,
         turso_export_at: Some(NOW - 2 * DAY),
         operator_credential_at: Some(NOW - 600),
+        restore_unreported_at: None,
         daily_report_at: None,
         token_probe: None,
         token_unreachable_since: None,
@@ -1799,6 +1802,31 @@ fn a_refused_pin_a_full_metadata_disk_and_an_operators_grant_reach_the_operator(
     assert!(keys(&f).is_empty(), "events: they close after their window");
 }
 
+/// ARCH29 9.11.5 (R14, lane ARCH31-4R): the token server's tick says `restore_unreported` when a customer's restore request is older than the restore
+/// reach and nobody reported on it (no verified end, no verified report younger than a day); the page `restore-unreported` is a critical page about no
+/// node that opens on the event and closes a day after the last one (an event: the tick says it again every five minutes while it lasts).
+#[test]
+fn a_restore_nobody_reported_on_pages_from_the_token_servers_tick_for_a_day() {
+    let mut f = healthy(2, 1);
+    f.service.restore_unreported_at = Some(UnixSecs::new(NOW - 600));
+    assert_eq!(keys(&f), strings(&["restore-unreported"]));
+    let r = Class::RestoreUnreported.rule();
+    assert_eq!(
+        (r.id, r.severity, r.subject, r.event),
+        (
+            "restore-unreported",
+            Severity::Critical,
+            SubjectKind::None,
+            true
+        ),
+        "a critical page about no node, read from an event"
+    );
+    assert!(r.todo.contains("not started: ask again"), "{}", r.todo);
+    f.service.restore_unreported_at =
+        Some(UnixSecs::new(NOW - RESTORE_UNREPORTED_WINDOW_SECS.to_i64()));
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
 /// A bucket move whose sweep is pending onto a block (its freeze knob names another block than the
 /// bucket's row) pages that block once the move's own tries are over, so it is finished without
 /// waiting for the operator to remember (AzCtl: Buckets, Finish move); one that stopped in its
@@ -2802,6 +2830,10 @@ fn fixtures_of_the_quiet_classes() -> Vec<(Class, Facts)> {
         (
             Class::RestoreAltered,
             wrong(|f| f.nodes[0].restore_altered_at = db(NOW - HOUR)),
+        ),
+        (
+            Class::RestoreUnreported,
+            wrong(|f| f.service.restore_unreported_at = Some(UnixSecs::new(NOW - HOUR))),
         ),
         (Class::CapacityGrowth, capacity(true, false, 0)),
         (Class::TierFill, capacity(false, true, 0)),
