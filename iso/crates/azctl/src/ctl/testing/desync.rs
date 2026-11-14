@@ -10,9 +10,10 @@
 //! hook points). One [`Turso`] is one database behind the faults a real one has, each a thing a test
 //! asks for by name and none a thread racing another or a sleep:
 //!
-//! - a request cut by number (failed, its answer lost, never arrives) is `testing/cuts.rs`' matrix over
-//!   `Standin::handle_planned` and `CutPlan` (D9 runs it); the faults below are the ones it has no word for;
-//! - all tokens rotated (`rotate`): the key changes, every token of the old key is a 401, as when Turso
+//! - a request cut by number (`plan`: `Standin::handle_planned` and `CutPlan`): failed, its answer lost, or
+//!   never arrives (the cut matrix of `testing/cuts.rs` runs the same cuts over every request: D9);
+//! - the database unreachable (`unreachable`): every request is a connection that closes with nothing sent;
+//! - all tokens rotated (`rotate`, or `rotate_at(n)`: when the n-th pipeline arrives): the key changes, every token of the old key is a 401, as when Turso
 //!   invalidates a database's tokens;
 //! - a snapshot rolled back (`snapshot`, `restore`): SQLite's `vacuum into` copy of the whole file, put
 //!   back under the same address, so no request sees half of it.
@@ -21,6 +22,9 @@
 //! assertion of a scenario that has one, so a failing seed replays exactly. Time is the caller's: a day
 //! of outage is `Control::extra_age`, a stamp in the future is a number in a row, never a sleep.
 
+mod d11;
+mod d12;
+mod d2;
 mod d5;
 mod d7;
 mod d8;
@@ -28,7 +32,7 @@ mod d9;
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -43,7 +47,7 @@ use azlin_proto::node_toml::{Dev, NodeToml, Ports};
 use azlin_proto::units::{ByteSize, Days, Secs};
 
 use crate::ctl::control::{mint_jwt, mint_node_jwt, Ctl};
-use crate::localdb::{serve_answers, Answer, Standin, DATA_FILE};
+use crate::localdb::{serve_answers, Answer, CutPlan, Standin, DATA_FILE};
 
 /// The seeded generator of a fault plan (splitmix64): one number per run, no state beyond it.
 pub(crate) struct Rng(u64);
@@ -83,6 +87,13 @@ pub(crate) struct Turso {
     model: bool,
     /// The database now serving, and the folder of its file.
     db: Mutex<(Arc<Standin>, PathBuf)>,
+    /// The cuts of the pipelines the database receives, numbered from its start ([`Turso::plan`]).
+    plan: Arc<CutPlan>,
+    /// The database is unreachable: every request is a connection that closes with nothing sent.
+    gone: AtomicBool,
+    /// Pipelines that reached the front: the clock of a fault plan.
+    pipelines: AtomicUsize,
+    rotate_at: Mutex<Option<usize>>,
     rotations: AtomicUsize,
     folders: AtomicUsize,
     addr: std::net::SocketAddr,
@@ -107,6 +118,10 @@ impl Turso {
             key: Mutex::new(seed),
             model,
             db: Mutex::new((Arc::new(db), live)),
+            plan: CutPlan::new(),
+            gone: AtomicBool::new(false),
+            pipelines: AtomicUsize::new(0),
+            rotate_at: Mutex::new(None),
             rotations: AtomicUsize::new(0),
             folders: AtomicUsize::new(0),
             addr,
@@ -126,13 +141,57 @@ impl Turso {
     /// The one entry of a request: the database that is serving now, which a rotation or a restore
     /// swaps between two requests.
     fn answer(&self, method: &str, path: &str, auth: Option<&str>, body: &[u8]) -> Answer {
+        if self.gone.load(Ordering::SeqCst) {
+            return Answer::Hangup;
+        }
+        if method == "POST" && path.split('?').next() == Some("/v2/pipeline") {
+            let n = self.pipelines.fetch_add(1, Ordering::SeqCst) + 1;
+            let due = {
+                let mut at = locked(&self.rotate_at);
+                let due = *at == Some(n);
+                if due {
+                    *at = None;
+                }
+                due
+            };
+            if due {
+                self.rotate();
+            }
+        }
         let db = locked(&self.db).0.clone();
-        Answer::Reply(db.handle(method, path, auth, body))
+        db.handle_planned(&self.plan, method, path, auth, body)
     }
 
     /// The control URL of the database, as `Ctl::with_token` and the nodes take it.
     pub(crate) fn url(&self) -> String {
         format!("libsql://{}?tls=0", self.addr)
+    }
+
+    /// The cuts of the pipelines the database receives: `cut_request(n, how)` cuts the n-th from now.
+    pub(crate) fn plan(&self) -> &Arc<CutPlan> {
+        &self.plan
+    }
+
+    /// Pipelines that reached the database's front since it started (a cut or refused one counts).
+    pub(crate) fn pipelines(&self) -> usize {
+        self.pipelines.load(Ordering::SeqCst)
+    }
+
+    /// From now on every request is a connection that closes with nothing sent (`true`), or is answered
+    /// again (`false`).
+    pub(crate) fn unreachable(&self, gone: bool) {
+        self.gone.store(gone, Ordering::SeqCst);
+    }
+
+    /// Rotates every token when the `n`-th pipeline from the start arrives: that request and every later
+    /// one with an old token is a 401.
+    pub(crate) fn rotate_at(&self, n: usize) {
+        *locked(&self.rotate_at) = Some(n);
+    }
+
+    /// How many times the tokens were rotated.
+    pub(crate) fn rotations(&self) -> usize {
+        self.rotations.load(Ordering::SeqCst)
     }
 
     /// All tokens of the database at once (4.1: Turso invalidates a database's tokens with one click).
@@ -239,6 +298,9 @@ pub(crate) struct Cluster {
     pub(crate) master: MasterKey,
     pub(crate) block: Block,
     pub(crate) toml: NodeToml,
+    /// The long-lived key AzCtl made for bucket `bk1`: its id and its secret.
+    pub(crate) key_id: String,
+    pub(crate) key_secret: String,
 }
 
 impl Cluster {
@@ -279,7 +341,8 @@ impl Cluster {
             .bucket_create("bk1", &block, ByteSize::gib(1), false, Days::new(14))
             .await
             .expect("a bucket");
-        ctl.key_create(&bucket, &block, Perms::Rw, Secs::new(86_400))
+        let (key_id, key_secret) = ctl
+            .key_create(&bucket, &block, Perms::Rw, Secs::new(86_400))
             .await
             .expect("a long-lived key");
         Cluster {
@@ -287,6 +350,8 @@ impl Cluster {
             master: master.clone(),
             block,
             toml,
+            key_id,
+            key_secret,
         }
     }
 

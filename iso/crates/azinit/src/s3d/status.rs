@@ -3408,7 +3408,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
 /// out). A send that fails leaves the batch in `queue` for the next beat, unless the database
 /// judged its rows ([`EventQueue::delivered`]): an event the outage itself raises (`tls_pin`, a
 /// certificate the node refuses) still goes out when the database is trusted and back.
-async fn send_events<H: azlin_proto::hrana::HttpPost>(
+pub async fn send_events<H: azlin_proto::hrana::HttpPost>(
     client: &azlin_proto::hrana::Client<H>,
     queue: &Mutex<EventQueue>,
     node_id: i64,

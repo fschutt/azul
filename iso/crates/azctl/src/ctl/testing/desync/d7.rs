@@ -20,11 +20,11 @@ use azlin_proto::rowsig;
 
 use super::*;
 
-const T0: i64 = 1_760_000_000;
+pub(super) const T0: i64 = 1_760_000_000;
 
 /// `count` epochs of cluster `eu1`, each signed by `key` and chained to the one before; `tweak` makes
 /// a history of its own (a fork from the first epoch on).
-fn history(key: &MapKey, count: u64, tweak: i64) -> Vec<MapRow> {
+pub(super) fn history(key: &MapKey, count: u64, tweak: i64) -> Vec<MapRow> {
     let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, T0 + tweak);
     m.dcs.push(Dc {
         id: 1,
