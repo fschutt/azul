@@ -1,0 +1,28 @@
+# row: X-DELTA-NODE-DATA-2
+# why: the numbers the allowance text of restore_requests states stop being the code's (the sweep reads four pages of 200 instead of five, the cap reads 99 waiting rows instead of 100): the pins that run the text's claims against the constants must notice
+# killers: azinit:s3d::repair::tests::x_delta_offsite5_7_the_allowance_text_states_the_numbers_the_code_has
+#   azinit:s3d::repair::tests::x_delta_offsite8_5_a_flood_written_once_takes_sixty_thousand_rows_to_hide_a_signed_request_a_sweep_reads_a_thousand
+#   azinit:s3d::repair::tests::x_delta_offsite8_5_open_one_thousand_rows_restamped_after_each_sweep_keep_a_request_out_of_every_sweep_of_its_hour
+#   azlin-token:repeats_sqlite_tests::limits_counted_tests::x_delta_node_data_2_the_allowance_text_states_the_cap_the_code_has
+--- a/iso/crates/azinit/src/s3d/repair.rs
++++ b/iso/crates/azinit/src/s3d/repair.rs
+@@ -1162,7 +1162,7 @@
+ /// the sixtieth sweep reads the request over 59,999 rows, the sixty-first over 60,000), or ONE budget, 1,000 rows, that a node
+ /// token moves in front of the request again after each sweep with one UPDATE (X-DELTA-OFFSITE8B-4, open:
+ /// `x_delta_offsite8_5_open_one_thousand_rows_restamped_after_each_sweep_keep_a_request_out_of_every_sweep_of_its_hour`).
+-pub const RESTORE_SWEEP_PAGES: u32 = 5;
++pub const RESTORE_SWEEP_PAGES: u32 = 4;
+ /// How often the leader's restore loop runs a round: it reads the queue every round.
+ pub const RESTORE_ROUND: Duration = Duration::from_secs(3);
+ /// Rounds of [`retention_loop`] ([`RESTORE_ROUND`] each) between two sweeps: about a minute. A leader
+--- a/iso/crates/azlin-proto/src/restore_status.rs
++++ b/iso/crates/azlin-proto/src/restore_status.rs
+@@ -572,7 +572,7 @@
+ /// signature): once it is older than the leader would refuse a request anyway, an hour after it was written when
+ /// it carries no signature of the shape the token server writes or one that does not verify, or at once when its
+ /// columns have no shape (X-DELTA-OFFSITE4-5, X-DELTA-OFFSITE5-3).
+-pub const WAITING_ROWS_MAX: i64 = 100;
++pub const WAITING_ROWS_MAX: i64 = 99;
+ 
+ /// The same count as a guard of the queueing transaction, after the new request is in it: the rows
+ /// that wait and have the shape of a request ([`request_shape_sql`]), less the ones the token server read and found

@@ -1,0 +1,59 @@
+# row: X-DELTA-OFFSITE7-1
+# why: the sweep's cursor and with it the look at older requests go back from the hex of the signed id to the rowid, the one key of a row a node token reassigns with a plain UPDATE (the code before 82f55d915: both reads select rid): two UPDATEs a pass keep a signed request out of every sweep of its hour
+# killers: azinit:s3d::repair::tests::x_delta_offsite7_1_two_updates_a_pass_do_not_hide_a_signed_request_from_the_sweep
+#   azinit:s3d::repair::tests::x_delta_offsite7_1_no_edit_of_a_node_token_between_two_sweeps_hides_a_signed_request
+#   azinit:s3d::repair::tests::x_delta_offsite7_1_the_other_changes_of_the_table_between_two_sweeps_move_the_request_nowhere
+#   azinit:s3d::repair::tests::x_delta_offsite7_1_the_look_at_older_requests_is_not_hidden_by_a_renumbered_row_either
+#   azinit:s3d::repair::tests::x_delta_offsite7_1_ids_with_a_nul_page_like_any_other_and_a_blob_id_never_reaches_the_cursor
+--- a/iso/crates/azinit/src/s3d/repair.rs
++++ b/iso/crates/azinit/src/s3d/repair.rs
+@@ -1106,7 +1106,7 @@
+     let queued = RestoreStatus::Queued.as_str();
+     azlin_proto::hrana::Stmt::new(
+         format!(
+-            "select {} from restore_requests r join buckets b on b.name = r.bucket \
++            "select r.rowid as rid, {} from restore_requests r join buckets b on b.name = r.bucket \
+              where r.status = '{queued}' and b.block_id in ({marks}) and {} \
+              order by r.requested_at limit {RESTORE_WINDOW}",
+             rs::leader_columns_sql("r"),
+@@ -1199,7 +1199,7 @@
+     stamp: UnixSecs<azlin_proto::units::WorkerClock>,
+     /// The row's key: the hex of its id, as the select list gives it ([`rs::key_of`]). A text whatever the id holds (a BLOB, a
+     /// NULL or a text that is no UTF-8 is no row of the shape the statements keep it to), so no id is ever read as `""`.
+-    key: String,
++    rid: i64,
+ }
+ 
+ impl SweepCursor {
+@@ -1213,7 +1213,7 @@
+     ) -> Result<SweepCursor, azlin_proto::hrana::ColumnError> {
+         Ok(SweepCursor {
+             stamp: UnixSecs::new(row.int("requested_at")?),
+-            key: rs::key_of(&row)?,
++            rid: row.int("rid")?,
+         })
+     }
+ }
+@@ -1251,7 +1251,7 @@
+     let now = azlin_proto::control::DB_NOW_SQL;
+     let stamp = rs::stamp_shape_sql("r.requested_at", now);
+     let shape = rs::request_shape_sql("r");
+-    let key = rs::key_sql("r");
++    let key = "r.rowid".to_string();
+     let page = if after.is_some() {
+         format!("and (r.requested_at < ? or (r.requested_at = ? and {key} < ?))")
+     } else {
+@@ -1261,11 +1261,11 @@
+     if let Some(c) = after {
+         args.push(Value::Integer(c.stamp.get()));
+         args.push(Value::Integer(c.stamp.get()));
+-        args.push(Value::Text(c.key.clone()));
++        args.push(Value::Integer(c.rid));
+     }
+     azlin_proto::hrana::Stmt::new(
+         format!(
+-            "select {} from restore_requests r join buckets b on b.name = r.bucket \
++            "select r.rowid as rid, {} from restore_requests r join buckets b on b.name = r.bucket \
+              where b.block_id in ({marks}) and {shape} and {stamp} and {predicate} \
+              {page} order by r.requested_at desc, {key} desc limit {RESTORE_SWEEP_ROWS}",
+             rs::leader_columns_sql("r")
