@@ -1719,9 +1719,11 @@ fn x_offsite2_1_open_three_finished_signed_requests_put_back_to_queued_hold_the_
     assert_eq!(ask_restore(&svc).status, 429);
 }
 
-/// The allowance text of `authority.rs` states the cap's numbers as the code has them (X-DELTA-NODE-DATA-2): the hundred rows the
-/// route reads, the 103 junk rows that shut it and the three restores at once; and no longer the sentence that was false ("the cap
-/// counts only rows of the shape that it verified, so rows a node adds do not use it up").
+/// The allowance text of `authority.rs` states the cap's numbers as the code has them (X-DELTA-NODE-DATA-2), after ARCH31-4R (ARCH29 9.11): the more
+/// than hundred junk rows naming a bucket that shut a drive's restores, the hour they shut it for, and the three restores at once; and what stays when
+/// the word is read by nobody (a request a node token deletes before the leader's first read, a node key's false `done`); and no longer the sentence
+/// that was false ("the cap counts only rows of the shape that it verified, so rows a node adds do not use it up") nor the one that the word of a row
+/// is what the cap counts.
 #[test]
 fn x_delta_node_data_2_the_allowance_text_states_the_cap_the_code_has() {
     let why = azlin_proto::authority::UNSIGNED_ACTED_ON
@@ -1732,15 +1734,20 @@ fn x_delta_node_data_2_the_allowance_text_states_the_cap_the_code_has() {
     let max = azlin_proto::restore_status::WAITING_ROWS_MAX;
     let at_once = crate::drives::RESTORES_AT_ONCE;
     for says in [
-        format!("reads the oldest {max} waiting rows of a drive's shape (WAITING_ROWS_MAX)"),
-        format!("counts every row beyond the hundred whatever it is: {} junk rows of the shape shut the drive's restores", max + at_once),
-        "(429, too_many_restores, said to the customer)".to_string(),
-        "until the leader reports it again (the next round, three seconds)".to_string(),
-        "holds the drive at 429 for as long as it repeats it and nothing pages".to_string(),
+        "more than 100 junk rows naming its bucket".to_string(),
+        "shut one drive's cap for an hour".to_string(),
+        "delete a request before the leader's first read".to_string(),
+        "a node KEY, not a token, can latch a false `done`".to_string(),
+        "the latch `restore_outcomes`".to_string(),
+        "X-DELTA-OFFSITE8B-4 stays PARTIAL".to_string(),
     ] {
         assert!(why.contains(&says), "the allowance does not say {says:?}");
     }
     assert_eq!(max, 100, "the text spells the hundred as a word");
     assert_eq!(at_once, 3, "and the three restores of a drive as a word");
     assert!(!why.contains("so rows a node adds do not use it up"));
+    assert!(
+        !why.contains("counts the rows"),
+        "the cap counts the requests no latch ended, never the word of a row"
+    );
 }
