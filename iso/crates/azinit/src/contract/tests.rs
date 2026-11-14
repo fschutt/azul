@@ -1188,6 +1188,16 @@ fn the_image_ends_before_the_data_partition() {
 /// (`cmdline_value("azlin.<name>")`) or the line that names it says that init does not read it
 /// (yet). The words are the finding's: a document that lies is a defect, and this is the check that
 /// reads it. RED by reasoning: both lines named the parameter and said nothing of init.
+///
+/// X-DELTA-REDIRECT-1, the property (redirect rule R2, ARCH29 9.10.10; the architecture section that keeps
+/// it is planning/architecture.md 2.2, the push join): a document of SHIPPED behaviour names no kernel
+/// parameter init does not read. `COMMANDS2.md` is no such document: it is the TARGET SPEC of the commands,
+/// written to planning/architecture.md (2.2: the kernel line `azlin.node=`, `azlin.ip=`, ...), and it names
+/// parameters today's init does not read by design, so it is not scanned (it was, and the test went red when
+/// the spec named `azlin.node=`: 2026-11-14, `join-code` row, COMMANDS2.md:162). The scanned documents are the
+/// ones that say what THIS release does: RUNBOOKS.md and HARDCODED.md (the values fixed in code; its row of
+/// `azlin.metadata_url=` says the parameter is not read). A document of shipped behaviour that names a
+/// parameter init does not read still fails here; to scan another, add it to `docs`.
 #[test]
 fn x_delta_node_init_29_a_document_names_no_kernel_parameter_that_init_does_not_read() {
     const ROOTS: [gate::Root; 1] = [gate::Root {
@@ -1211,11 +1221,13 @@ fn x_delta_node_init_29_a_document_names_no_kernel_parameter_that_init_does_not_
             "the scan finds the parameters the code reads: {read:?}"
         );
     }
+    // the documents of SHIPPED behaviour; COMMANDS2.md (the target spec, which names planned parameters
+    // on purpose) is not one of them: see the doc comment above (X-DELTA-REDIRECT-1)
     let docs = [
         ("RUNBOOKS.md", include_str!("../../../../docs/RUNBOOKS.md")),
         (
-            "COMMANDS2.md",
-            include_str!("../../../../docs/COMMANDS2.md"),
+            "HARDCODED.md",
+            include_str!("../../../../docs/HARDCODED.md"),
         ),
     ];
     let mut named = 0;
