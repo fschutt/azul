@@ -132,6 +132,9 @@ mod provider_names_tests;
 mod review_tests;
 #[cfg(test)]
 mod secret_sinks_tests;
+// what a real sqld does with the tokens azctl mints (AZLIN_SQLD; ARCH31-4a, X-DELTA-ARCH31-1)
+#[cfg(test)]
+mod sqld_proof_tests;
 // a stand-in database that fails a request on demand, for the money commands' cut tests
 #[cfg(test)]
 pub(crate) mod faulty_db_tests;
