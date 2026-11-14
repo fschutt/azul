@@ -204,7 +204,8 @@ pub async fn pick<H: HttpPost>(svc: &Service<H>, tier: &str, now: i64) -> Result
     for round in 0..2 {
         let sql = "select slot, gen, sealed from drive_pool where tier = ? and day >= ?";
         let rows = svc
-            .db
+            .dbs
+            .accounts
             .query(sql, args![tier, oldest_ready_day(now)])
             .await
             .map_err(db_err)?;
@@ -337,7 +338,7 @@ pub async fn provision<H: HttpPost>(
             args![random_rowid(), slot, tier.clone(), master.gen, sealed, day],
         ));
     }
-    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    svc.dbs.accounts.transaction(&stmts).await.map_err(db_err)?;
     Ok(n)
 }
 
@@ -384,7 +385,8 @@ async fn refill<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response>
     // no `create table` in the tick's way either: the tick says a schema that is behind (REVIEW28
     // X-AR3-N6)
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(sql, args![oldest_ready_day(now)])
         .await
         .map_err(db_err)?;
@@ -486,7 +488,8 @@ async fn aged_page<H: HttpPost>(
 ) -> Result<Vec<(i64, Slot)>, Response> {
     let sql = "select slot, gen, sealed, day from drive_pool where day < ? and (day > ? or (day = ? and slot > ?)) order by day, slot limit ?";
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(
             sql,
             args![
@@ -546,7 +549,7 @@ async fn retire_one<H: HttpPost>(
             BucketWrite::Written { .. } => return Ok(()),
             // no bucket row to mark (it is the slot and the drive that make a pool drive): the rest
             // of the retirement still goes in
-            BucketWrite::NoBucket => match svc.db.commit(&tx).await {
+            BucketWrite::NoBucket => match svc.dbs.accounts.commit(&tx).await {
                 Ok(_) => return Ok(()),
                 Err(TxError::Refused(why)) if why == drives::entitlement::MOVED => {}
                 Err(TxError::Refused(why)) => return retire_refused(svc, slot, &why).await,
@@ -573,7 +576,8 @@ async fn retire_refused<H: HttpPost>(
     why: &str,
 ) -> Result<(), Response> {
     if why == NOT_POOL {
-        svc.db
+        svc.dbs
+            .accounts
             .execute(DELETE_SLOT, args![slot])
             .await
             .map_err(db_err)?;

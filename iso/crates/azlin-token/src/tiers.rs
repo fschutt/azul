@@ -202,11 +202,11 @@ pub fn cents_per_month(t: &LadderTier, currency: &str) -> Option<i64> {
 /// keeps the last good one or says so in its problems (`refresh`), and nothing is sold on a
 /// ladder nobody could read - not "no rows" from a table that is not there (REVIEW28 X-AR3-N6).
 async fn rows_or_empty<H: HttpPost>(
-    svc: &Service<H>,
+    db: &azlin_proto::hrana::Client<H>,
     sql: &str,
     args: Vec<azlin_proto::hrana::Value>,
 ) -> Result<Rows, HranaError> {
-    svc.db.query(sql, args).await
+    db.query(sql, args).await
 }
 
 /// The live drives per tier and their quota (pool drives included: they are counted out by
@@ -241,8 +241,8 @@ pub fn sold_from(drives: &Rows, pool: &Rows) -> (Sold, BTreeMap<String, u64>) {
 pub async fn sold_now<H: HttpPost>(
     svc: &Service<H>,
 ) -> Result<(Sold, BTreeMap<String, u64>), HranaError> {
-    let drives = rows_or_empty(svc, SOLD_SQL, vec![]).await?;
-    let pool = rows_or_empty(svc, SLOTS_SQL, vec![]).await?;
+    let drives = rows_or_empty(&svc.dbs.accounts, SOLD_SQL, vec![]).await?;
+    let pool = rows_or_empty(&svc.dbs.accounts, SLOTS_SQL, vec![]).await?;
     Ok(sold_from(&drives, &pool))
 }
 
@@ -265,28 +265,33 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let cluster = pc.cluster().to_string();
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     let ladders = rows_or_empty(
-        svc,
+        &svc.dbs.ctl,
         "select version, body, hash, key_gen, sig, created_at from price_ladders order by version desc limit ?",
         args![max],
     )
     .await?;
     let changes = rows_or_empty(
-        svc,
+        &svc.dbs.ctl,
         "select id, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?",
         args![max],
     )
     .await?;
-    let keys = rows_or_empty(svc, "select * from map_keys order by gen limit 64", vec![]).await?;
+    let keys = rows_or_empty(
+        &svc.dbs.ctl,
+        "select * from map_keys order by gen limit 64",
+        vec![],
+    )
+    .await?;
     let maps_sql = format!(
         "select cluster, epoch, case when length(body) <= ? then body else '' end as body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit {}",
         mapsign::POLL_ROWS
     );
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
-    let maps = rows_or_empty(svc, &maps_sql, args![body_max, cluster.clone()]).await?;
+    let maps = rows_or_empty(&svc.dbs.ctl, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
     let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
     let permits = rows_or_empty(
-        svc,
+        &svc.dbs.biz,
         "select key from tax_settings where key like ?",
         args![like],
     )
@@ -488,7 +493,7 @@ pub async fn count_refusal<H: HttpPost>(svc: &Service<H>, tier: &str, now: i64) 
             args![day, tier],
         ),
     ];
-    if let Err(e) = svc.db.execute_many(&stmts).await {
+    if let Err(e) = svc.dbs.biz.execute_many(&stmts).await {
         log_err(&format!("prices: a refusal was not counted: {e}"));
     }
 }
@@ -657,7 +662,7 @@ pub async fn answer<H: HttpPost>(
         .query_param("country")
         .and_then(|c| azlin_tax::Country::parse(c.trim()));
     if let Some(c) = country {
-        crate::tax::refuse_country(&svc.db, c).await?;
+        crate::tax::refuse_country(&svc.dbs.biz, c).await?;
     }
     let asked = req
         .query_param("currency")
@@ -747,7 +752,7 @@ pub(crate) async fn fills<H: HttpPost>(
     // would show a stale or future one); the sample is still the node's midnight hour, which is
     // how a daily one is told from the others (X-DELTA-SCHEMA-MONEY2-22)
     let rows = rows_or_empty(
-        svc,
+        &svc.dbs.ctl,
         &format!("select at, quota_bytes, sum(buckets) as buckets, sum(stored_bytes) as stored from quota_usage where {} > ? and at % 86400 = 0 group by at, quota_bytes order by at", azlin_proto::watcher::SEEN_AT),
         args![since],
     )
@@ -902,7 +907,7 @@ pub async fn report<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
             ],
         ),
     ];
-    if let Err(e) = svc.db.execute_many(&stmts).await {
+    if let Err(e) = svc.dbs.ctl.execute_many(&stmts).await {
         problems.push(Problem::new(
             EVENT_PRICES,
             format!("capacity_status not written: {e}"),

@@ -273,7 +273,12 @@ pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Re
     let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null order by d.id";
     // a database without the ban columns is behind the code: the sweep fails (and the tick says
     // so) rather than finding nobody to lock (REVIEW28 X-AR3-N6)
-    let due = svc.db.query(sql, args![now]).await.map_err(db_err)?;
+    let due = svc
+        .dbs
+        .accounts
+        .query(sql, args![now])
+        .await
+        .map_err(db_err)?;
     // only a ban a generation that is not retired MAC'd marks a bucket deleted (RCONTROL17 RC3);
     // the answers' refusals (`load_drive`) take any held one: they only take access away
     let held = svc.verifying_masters(now).await?;
@@ -318,7 +323,7 @@ async fn lock_ban<H: HttpPost>(
     // the shares it received: their credentials end with its own
     with.extend(
         crate::shares::received_share_revocations(
-            &svc.db,
+            &svc.dbs.ctl,
             &master,
             &id,
             UnixSecs::<WorkerClock>::new(now),
@@ -356,7 +361,7 @@ pub async fn dev_ban<H: HttpPost>(
     let until = now + grace;
     let master = svc.current_master().await?;
     ban_drive(
-        &svc.db,
+        &svc.dbs.accounts,
         &master,
         id,
         &drive.bucket,
@@ -385,7 +390,7 @@ pub async fn dev_unban<H: HttpPost>(
     }
     let drive = drives::load_drive(svc, id).await?;
     let master = svc.current_master().await?;
-    unban_drive(&svc.db, &master, id, &drive.bucket, "dev", now)
+    unban_drive(&svc.dbs.accounts, &master, id, &drive.bucket, "dev", now)
         .await
         .map_err(db_err)?;
     Ok(Response::json(200, json!({ "unbanned": true })))

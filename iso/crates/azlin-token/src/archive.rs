@@ -164,7 +164,12 @@ fn refused(refusal: ArchiveRefusal, why: &str) -> Response {
 pub async fn lock_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - LOCK_AFTER_SECS;
     let sql = "select d.id from drives d join buckets b on b.name = d.bucket where b.deleted_at is null and d.period_until is not null and ((d.status in ('active', 'read_only') and d.period_until < ?) or (d.status in ('archived', 'restore_pending') and coalesce(b.read_only_reason, '') != 'archived')) order by d.id limit 100";
-    let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+    let due = svc
+        .dbs
+        .accounts
+        .query(sql, args![cutoff])
+        .await
+        .map_err(db_err)?;
     // one drive that cannot be locked does not hold the others back (MONEY-APPS-14)
     let mut sweep = drives::Sweep::default();
     for r in due.iter() {
@@ -197,7 +202,7 @@ async fn lock_one<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> Result<(
             return Ok(());
         }
         let master = svc.current_master().await?;
-        let locked = lock_rows(&svc.db, &master, &read.row, now)
+        let locked = lock_rows(&svc.dbs.accounts, &master, &read.row, now)
             .await
             .map_err(db_err)?;
         if !locked {
@@ -281,7 +286,9 @@ pub async fn may_pay<H: HttpPost>(svc: &Service<H>, drive: &Drive) -> Result<(),
     if !is_locked(&drive.status) {
         return Ok(());
     }
-    let archive = current(&svc.db, &drive.id).await.map_err(db_err)?;
+    let archive = current(&svc.dbs.accounts, &drive.id)
+        .await
+        .map_err(db_err)?;
     if archive.is_some_and(|a| a.proof_at.is_some()) {
         return Ok(());
     }
@@ -308,7 +315,7 @@ pub async fn restore_due<H: HttpPost>(
     if !is_locked(&drive.status) {
         return Ok(None);
     }
-    let archive = current(&svc.db, id).await.map_err(db_err)?;
+    let archive = current(&svc.dbs.accounts, id).await.map_err(db_err)?;
     let Some(a) = archive else {
         return Ok(Some(wire(&drive, None)));
     };
@@ -323,7 +330,7 @@ pub async fn restore_due<H: HttpPost>(
         let master = svc.current_master().await?;
         let held = svc.verifying_masters(now).await?;
         let opened = reopen(
-            &svc.db,
+            &svc.dbs.accounts,
             &master,
             drives::entitlement::macs(svc, &held),
             &Reopen {
@@ -364,7 +371,7 @@ pub async fn restore_due<H: HttpPost>(
             args![day, id, a.locked_at],
         ),
     ];
-    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    svc.dbs.accounts.transaction(&stmts).await.map_err(db_err)?;
     let mut answer = wire(&drive, Some(&a));
     answer.state = ArchiveState::RestorePending;
     Ok(Some(answer))
@@ -571,7 +578,12 @@ async fn device_keys<H: HttpPost>(
     now: i64,
 ) -> Result<Vec<DeviceKey>, Response> {
     let sql = "select k.id, k.drive, k.family, k.pubkey, k.mac from device_keys k join drive_tokens t on t.family = k.family and t.drive = k.drive where k.drive = ? and t.revoked_at is null order by k.id";
-    let rows = svc.db.query(sql, args![drive]).await.map_err(db_err)?;
+    let rows = svc
+        .dbs
+        .accounts
+        .query(sql, args![drive])
+        .await
+        .map_err(db_err)?;
     let held = svc.verifying_masters(now).await?;
     Ok(rows
         .iter()
@@ -670,7 +682,8 @@ async fn checkout_credit<H: HttpPost>(
     checkout_id: &str,
 ) -> Result<Credit, Response> {
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(
             "select status, tier, months, tokens_issued from checkouts where id = ?",
             args![checkout_id],
@@ -755,7 +768,7 @@ async fn pay_in<H: HttpPost>(
         );
         tx.cas(step, drives::entitlement::MOVED);
         tx.push(logged_if_changed(drive, now, "archive_paid", &detail));
-        match svc.db.commit(&tx).await {
+        match svc.dbs.biz.commit(&tx).await {
             Ok(_) => return Ok(credit.take),
             Err(TxError::Refused(why)) if why == drives::entitlement::MOVED => {}
             Err(TxError::Refused(_)) => return Err(again()),
@@ -805,7 +818,7 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         now,
     )
     .await?;
-    let Some(a) = current(&svc.db, id).await.map_err(db_err)? else {
+    let Some(a) = current(&svc.dbs.accounts, id).await.map_err(db_err)? else {
         let why = "the drive's archive is not recorded yet; try again";
         return Err(Response::error(503, "try_again", why));
     };
@@ -831,7 +844,7 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     // the proof and its line are one transaction (REVIEW28 X-AR1-14): the line is the drive's
     // visible history, and a proof recorded without it - or a line for a proof never recorded -
     // would tell the owner and the operator two different things
-    svc.db
+    svc.dbs.accounts
         .transaction(&[
             Stmt::new(
                 "update drive_archives set proof_at = ?, proof_key = ? where drive = ? and locked_at = ?",
@@ -893,7 +906,8 @@ pub async fn register_device_key<H: HttpPost>(
     )?;
     let pubkey = azlin_proto::b64(vk.as_bytes());
     let found = svc
-        .db
+        .dbs
+        .accounts
         .query(
             "select id from device_keys where drive = ? and pubkey = ?",
             args![id, pubkey.clone()],
@@ -929,7 +943,7 @@ pub async fn register_device_key<H: HttpPost>(
         ),
         DEVICE_KEYS_FULL,
     );
-    match svc.db.commit(&tx).await {
+    match svc.dbs.accounts.commit(&tx).await {
         Ok(_) => {}
         Err(TxError::Refused(why)) if why == DEVICE_KEYS_FULL => {
             let why = "this drive holds as many device keys as it may";

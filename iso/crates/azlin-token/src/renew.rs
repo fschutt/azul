@@ -308,7 +308,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
         ),
         Stmt::new("select * from acme_orders", vec![]),
     ];
-    let res = match svc.db.execute_many(&reads).await {
+    let res = match svc.dbs.ctl.execute_many(&reads).await {
         Ok(res) => res,
         // the tables missing: the database is behind the code - a problem of the tick, which pages,
         // not a line in a log (REVIEW28 X-AR3-N6; the statements are a pipeline, so the error is a
@@ -326,7 +326,7 @@ pub async fn renew<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<Problem> {
     };
     // blocks on their own: a cluster without the table has node names only
     let blocks: BTreeMap<i64, (Block, RowSig)> =
-        match svc.db.query("select * from blocks", vec![]).await {
+        match svc.dbs.ctl.query("select * from blocks", vec![]).await {
             Ok(rows) => rows
                 .iter()
                 .map(|r| {
@@ -642,7 +642,8 @@ async fn write_cert<H: HttpPost>(
         not_after,
         now,
     );
-    svc.db
+    svc.dbs
+        .ctl
         .execute_many(&[st])
         .await
         .map_err(|e| Written::Lost(e.to_string()))?;
@@ -677,7 +678,8 @@ async fn persist<H: HttpPost>(
             guard
         ],
     );
-    svc.db
+    svc.dbs
+        .ctl
         .execute_many(&[stmt])
         .await
         .map(|_| ())

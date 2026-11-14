@@ -129,7 +129,8 @@ async fn publish<H: HttpPost>(
     {
         return Ok(());
     }
-    svc.db
+    svc.dbs
+        .accounts
         .execute(
             "insert or replace into issuer_keys(tier, year, pubkey_pem) values(?,?,?)",
             args![tier, year, pem],
@@ -157,7 +158,7 @@ async fn owed_tiers<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<Vec<Strin
     }
     let sql =
         "select distinct tier from checkouts where status = 'approved' and tokens_issued < months";
-    let rows = svc.db.query(sql, vec![]).await.map_err(db_err)?;
+    let rows = svc.dbs.biz.query(sql, vec![]).await.map_err(db_err)?;
     let owed: Vec<String> = rows
         .iter()
         .map(|r| r.str("tier"))
@@ -227,7 +228,8 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
     // the months a plan adds with each payment would be issued by the schedule of a prepaid
     // checkout (REVIEW28 X-AR3-N6)
     let r = svc
-        .db
+        .dbs
+        .biz
         .query(with_plan, args![checkout])
         .await
         .map_err(db_err)?;
@@ -370,7 +372,7 @@ pub async fn issue<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> Ap
             args![checkout, request.clone(), key_id.clone(), kept, day],
         ),
     ];
-    match svc.db.transaction(&stmts).await {
+    match svc.dbs.biz.transaction(&stmts).await {
         Ok(done) if done.get(2).map_or(0, |r| r.affected_rows) == 1 => {}
         // another request counted months in between: asked again, it is told where they stand
         Ok(_) => {
@@ -418,7 +420,8 @@ async fn earlier_issue<H: HttpPost>(
     // asked after the issue's own insert met a row of the table: it is there. A database
     // without it is behind the code (REVIEW28 X-AR3-N6), not a request nobody answered
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(sql, args![checkout, request])
         .await
         .map_err(db_err)?;
@@ -466,7 +469,7 @@ pub const ISSUES_KEPT_DAYS: azlin_proto::units::Days =
 pub async fn purge_issues<H: HttpPost>(svc: &Service<H>, now: i64) {
     let sql = "delete from token_issues where day < ?";
     let before = now.div_euclid(86_400) - ISSUES_KEPT_DAYS.to_i64();
-    match svc.db.execute(sql, args![before]).await {
+    match svc.dbs.biz.execute(sql, args![before]).await {
         Ok(_) => {}
         // what only grows, swept: a database without the table has nothing to sweep (the schema
         // gap itself is the tick's to say)
@@ -553,7 +556,8 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
         Some(p) => p,
         None => {
             let r = svc
-                .db
+                .dbs
+                .accounts
                 .query(
                     "select pubkey_pem from issuer_keys where tier = ? and year = ?",
                     args![tier.clone(), year],
@@ -600,7 +604,7 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             args![nonce_hash.clone(), tier.clone(), id],
         ));
         tx.cas(step, drives::entitlement::MOVED);
-        match svc.db.commit(&tx).await {
+        match svc.dbs.accounts.commit(&tx).await {
             Ok(_) => {
                 until = after.period_until.map(|t| t.get());
                 break;
@@ -613,7 +617,8 @@ pub async fn redeem<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
                 // Rolled back. A nonce row now means the token was spent before this request: by
                 // this drive, the answer it got then (a lost answer retried); by another, refused.
                 let earlier = svc
-                    .db
+                    .dbs
+                    .accounts
                     .query(
                         "select drive from period_tokens where nonce_hash = ?",
                         args![nonce_hash],
@@ -879,7 +884,7 @@ async fn redeem_other_tier<H: HttpPost>(
                         args![nonce_hash, tier, id],
                     ),
                 ];
-                svc.db.transaction(&stmts).await.map(Some)
+                svc.dbs.accounts.transaction(&stmts).await.map(Some)
             }
             None => Ok(None),
         };
@@ -908,7 +913,8 @@ async fn redeem_other_tier<H: HttpPost>(
         // the drive changed meanwhile: its own lost answer asked again, or another change
         (None, last) => {
             let earlier = svc
-                .db
+                .dbs
+                .accounts
                 .query(
                     "select drive from period_tokens where nonce_hash = ?",
                     args![nonce_hash],

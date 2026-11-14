@@ -89,7 +89,8 @@ pub(crate) async fn verify_report<H: HttpPost>(
         return Ok(None);
     }
     let nodes = svc
-        .db
+        .dbs
+        .ctl
         .query("select * from nodes where id = ?", args![node])
         .await?;
     let Some(nr) = nodes.first() else {
@@ -120,7 +121,8 @@ pub(crate) async fn latch_rows<H: HttpPost>(
     request_id: &str,
 ) -> Result<Vec<Outcome>, HranaError> {
     match svc
-        .db
+        .dbs
+        .ctl
         .query(&rl::outcomes_of_sql(), args![request_id])
         .await
     {
@@ -240,7 +242,8 @@ pub(crate) async fn write_latch<H: HttpPost>(
     }
     // a squatter whose columns or status no read can name (a text where a number belongs, a status that is none): the unique index and the
     // key refuse the true row beside it, so it goes, the shape being the proof
-    svc.db
+    svc.dbs
+        .ctl
         .execute(
             &rl::outcome_unshaped_delete_sql(report.status.terminal()),
             args![request.id.clone()],
@@ -254,7 +257,8 @@ pub(crate) async fn write_latch<H: HttpPost>(
             o.status == report.status
         }
     }) {
-        svc.db
+        svc.dbs
+            .ctl
             .execute(
                 rl::OUTCOME_DELETE_SQL,
                 args![bad.request_id.clone(), bad.status.as_str(), bad.sig.clone()],
@@ -277,7 +281,8 @@ pub(crate) async fn write_latch<H: HttpPost>(
     };
     row.sig = Some(master.sign_row(&rl::outcome_msg(&row, &digest)));
     let wrote = svc
-        .db
+        .dbs
+        .ctl
         .execute(
             rl::OUTCOME_INSERT_SQL,
             args![
@@ -332,7 +337,8 @@ pub(crate) async fn tick<H: HttpPost>(
         .await
         .map_err(|_| "the token server holds no current token master".to_string())?;
     // a database of an older schema: the table is made here, as the token server makes its other tables on first use
-    svc.db
+    svc.dbs
+        .ctl
         .execute(&crate::schema_table("restore_outcomes"), vec![])
         .await
         .map_err(|e| format!("the latch table could not be made: {e}"))?;
@@ -340,7 +346,7 @@ pub(crate) async fn tick<H: HttpPost>(
     let mut after: Option<rl::Position> = None;
     for pageno in 0..TICK_PAGES {
         let stmt = rl::page_stmt(None, after.as_ref(), rl::PageClock::Bound(now));
-        let rows = match svc.db.query(&stmt.sql, stmt.args).await {
+        let rows = match svc.dbs.ctl.query(&stmt.sql, stmt.args).await {
             Ok(rows) => rows,
             // no table, no request: nothing to latch (the schema gap is the tick's to say elsewhere)
             Err(e) if e.is_schema_gap() => return Ok(found),
@@ -427,7 +433,8 @@ async fn fetch_evidence<H: HttpPost>(
     request: &Request,
 ) -> Result<Option<Rows>, HranaError> {
     let rows = svc
-        .db
+        .dbs
+        .ctl
         .query(
             &format!(
                 "select {} from restore_requests r where r.id = ? and r.bucket = ?",

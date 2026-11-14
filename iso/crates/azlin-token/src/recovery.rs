@@ -88,7 +88,7 @@ async fn table_keys<H: HttpPost>(
     sql: &str,
     args: Vec<Value>,
 ) -> Result<Vec<RecoveryKey>, Response> {
-    let rows = svc.db.query(sql, args).await.map_err(db_err)?;
+    let rows = svc.dbs.accounts.query(sql, args).await.map_err(db_err)?;
     Ok(rows.iter().map(|r| row_key(&r)).collect())
 }
 
@@ -691,7 +691,8 @@ pub async fn lookup<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> A
     // a key from before, stored as its client sent it
     let sql = "select id, recovery_pubkey, recovery_mac from drives where recovery_pubkey in (?, ?) and deleted_at is null";
     let legacy = svc
-        .db
+        .dbs
+        .accounts
         .query(sql, args![pubkey.as_str(), given])
         .await
         .map_err(db_err)?;

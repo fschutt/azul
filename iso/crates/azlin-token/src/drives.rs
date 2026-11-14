@@ -138,7 +138,8 @@ pub(crate) async fn find_drive<H: HttpPost>(
     // the rollout's knob in the same read (WO-1): whether a drive row must carry its MAC
     let sql = format!("select d.*, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2", entitlement::KNOB_COLUMNS);
     let r = svc
-        .db
+        .dbs
+        .accounts
         .query(&sql, args![rowsig::DRIVE_MAC_REQUIRED_KEY, id])
         .await
         .map_err(db_err)?;
@@ -199,7 +200,7 @@ pub(crate) async fn change_bucket<H: HttpPost>(
     change: impl Fn(&mut Bucket, &mut Holds),
 ) -> Result<(), Response> {
     let master = svc.current_master().await?;
-    rowsig::update_bucket(&svc.db, &master, name, change)
+    rowsig::update_bucket(&svc.dbs.ctl, &master, name, change)
         .await
         .map_err(db_err)?;
     Ok(())
@@ -215,7 +216,7 @@ pub(crate) async fn change_bucket_with<H: HttpPost>(
     change: impl Fn(&mut Bucket, &mut Holds),
 ) -> Result<rowsig::BucketWrite, Response> {
     let master = svc.current_master().await?;
-    rowsig::update_bucket_with(&svc.db, &master, name, with, change)
+    rowsig::update_bucket_with(&svc.dbs.ctl, &master, name, with, change)
         .await
         .map_err(db_err)
 }
@@ -302,7 +303,8 @@ fn heard_recently(r: &azlin_proto::hrana::Row<'_>) -> bool {
 /// write them, which the schema batch's signed report ends).
 pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), Response> {
     let blocks = svc
-        .db
+        .dbs
+        .ctl
         .query(
             "select id, endpoint, backend from blocks order by id",
             vec![],
@@ -310,12 +312,14 @@ pub async fn pick_block<H: HttpPost>(svc: &Service<H>) -> Result<(i64, String), 
         .await
         .map_err(db_err)?;
     let stats = svc
-        .db
+        .dbs
+        .ctl
         .query(&node_status_sql(), vec![])
         .await
         .map_err(db_err)?;
     let nodes = svc
-        .db
+        .dbs
+        .ctl
         .query("select id, block_id from nodes", vec![])
         .await
         .map_err(db_err)?;
@@ -445,7 +449,11 @@ pub async fn new_family<H: HttpPost>(
     // MAC'd by the current master (AZLINSEC17 F25): a family a Turso writer adds opens nothing
     let master = svc.current_master().await?;
     let planned = plan_family(&master, drive, member, now);
-    svc.db.execute_many(&planned.stmts).await.map_err(db_err)?;
+    svc.dbs
+        .accounts
+        .execute_many(&planned.stmts)
+        .await
+        .map_err(db_err)?;
     Ok(planned.token.expose_owned())
 }
 
@@ -520,7 +528,8 @@ async fn authenticate_as<H: HttpPost>(
         .and_then(|t| t.split('.').next())
         .ok_or_else(|| Response::error(401, "unauthorized", "malformed drive token"))?;
     let r = svc
-        .db
+        .dbs
+        .accounts
         .query(
             "select * from drive_tokens where family = ? and drive = ?",
             args![family, drive],
@@ -583,7 +592,11 @@ async fn authenticate_as<H: HttpPost>(
         if presented == Presented::Current && !f.current_used && usage != Use::Refresh {
             let master = svc.current_master().await?;
             let mark = azlin_proto::private::rows::family_mark_used(&master, &seen);
-            svc.db.execute(&mark.sql, mark.args).await.map_err(db_err)?;
+            svc.dbs
+                .accounts
+                .execute(&mark.sql, mark.args)
+                .await
+                .map_err(db_err)?;
         }
         return Ok(Caller {
             family: family.to_string(),
@@ -629,7 +642,7 @@ async fn authenticate_as<H: HttpPost>(
                     Some(family),
                 ),
             ]);
-            match svc.db.commit(&with).await {
+            match svc.dbs.accounts.commit(&with).await {
                 Ok(_) => {
                     return Err(Response::error(
                         401,
@@ -696,7 +709,7 @@ async fn reanchor<H: HttpPost>(
         f.generation
     );
     let rows = svc
-        .db
+        .dbs.accounts
         .transaction(&[
             azlin_proto::private::rows::family_rotate(&master, seen, &new),
             Stmt::new(
@@ -825,7 +838,8 @@ async fn rotate<H: HttpPost>(
     // an error here may come after the write landed: the answer says nothing about the token,
     // and the same token asks again (a lost answer)
     let changed = svc
-        .db
+        .dbs
+        .accounts
         .execute(&update.sql, update.args)
         .await
         .map_err(db_err)?;
@@ -902,7 +916,8 @@ async fn fresh_grant<H: HttpPost>(
 ) -> Result<Caller, Response> {
     let sql = "select * from drive_tokens where drive = ? and family = ?";
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(sql, args![drive, family])
         .await
         .map_err(db_err)?;
@@ -952,7 +967,12 @@ async fn grant_again<H: HttpPost>(
         body: kept_body,
     };
     let moved = once.kept_again(svc, &kept).await?;
-    let rows = svc.db.transaction(&[update, moved]).await.map_err(db_err)?;
+    let rows = svc
+        .dbs
+        .accounts
+        .transaction(&[update, moved])
+        .await
+        .map_err(db_err)?;
     if rows.first().map_or(0, |r| r.affected_rows) == 0 {
         return Err(changed_meanwhile());
     }
@@ -1027,7 +1047,8 @@ pub(crate) async fn signup_again<H: HttpPost>(
         args![ticket_hash, claim_mac, drive_id.clone()],
     );
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .transaction(&[update, moved, ticket])
         .await
         .map_err(db_err)?;
@@ -1067,7 +1088,8 @@ pub(crate) async fn verified_block<H: HttpPost>(
     now: i64,
 ) -> Result<azlin_proto::control::Block, Response> {
     let found = svc
-        .db
+        .dbs
+        .ctl
         .query("select * from blocks where id = ?", args![block_id])
         .await
         .map_err(db_err)?;
@@ -1098,7 +1120,8 @@ pub async fn signed_config<H: HttpPost>(
     // a database without the table is behind the code (503), not one without the setting: the
     // TLS domains to order, the failover domain to name (REVIEW28 X-AR3-N6)
     let rows = svc
-        .db
+        .dbs
+        .ctl
         .query(
             "select value, version, sig from node_config where key = ?",
             args![key],
@@ -1149,7 +1172,8 @@ pub async fn signed_nodes<H: HttpPost>(
     signers: Option<&[MasterKey]>,
 ) -> Result<Vec<Node>, Response> {
     let found = svc
-        .db
+        .dbs
+        .ctl
         .query(
             "select * from nodes where block_id = ? order by slot",
             args![block_id],
@@ -1183,7 +1207,8 @@ pub async fn node_list<H: HttpPost>(
     // a node that stopped reporting is not ready, whatever its last report said, and gets no
     // address clients dial (REVIEW28 X-AR2-C2: a dead node stayed "ready" for ever)
     let statuses: Vec<NodeStatus> = svc
-        .db
+        .dbs
+        .ctl
         .query(&node_status_sql(), vec![])
         .await
         .map_err(db_err)?
@@ -1301,7 +1326,7 @@ pub async fn signup_response<H: HttpPost>(
     let (out, key) = signup_response_tx(svc, drive, name, member, drive_token, now).await?;
     // today's AzDrive (before C5): its long-lived key goes in before the answer goes out
     if !key.is_empty() {
-        match svc.db.commit(&key).await {
+        match svc.dbs.ctl.commit(&key).await {
             Ok(_) => {}
             Err(azlin_proto::hrana::TxError::Refused(_)) => {
                 return Err(Response::error(503, "try_again", KEY_RESEALED))
@@ -1331,7 +1356,8 @@ pub(crate) async fn signup_response_tx<H: HttpPost>(
     let block = verified_block(svc, drive.block_id, now).await?;
     let endpoint = block.endpoint.clone();
     let canary = svc
-        .db
+        .dbs
+        .ctl
         .query(
             "select * from buckets where name = ?",
             args![drive.bucket.clone()],
@@ -1447,7 +1473,7 @@ pub async fn restore_answer<H: HttpPost>(
     now: i64,
 ) -> Result<J, Response> {
     let masters = svc.verifying_masters(now).await?;
-    azlin_proto::announce::answer_for(&svc.db, bucket, &masters)
+    azlin_proto::announce::answer_for(&svc.dbs.ctl, bucket, &masters)
         .await
         .map_err(db_err)
 }
@@ -1505,7 +1531,7 @@ pub async fn create_drive<H: HttpPost>(
     // failure between them left a bucket with no drive, or a drive nobody can open
     let planned = plan_family(&master, &id, OWNER_MEMBER, now);
     stmts.extend(planned.stmts);
-    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    svc.dbs.accounts.transaction(&stmts).await.map_err(db_err)?;
     let drive = Drive {
         id: id.clone(),
         bucket,
@@ -1599,7 +1625,7 @@ async fn refresh_checks<H: HttpPost>(
     // a locked drive: no credentials until its owner gets it back; the device keeps its token
     // and is told where the drive stands
     if crate::archive::is_locked(&drive.status) {
-        let archive = crate::archive::current(&svc.db, &drive.id)
+        let archive = crate::archive::current(&svc.dbs.accounts, &drive.id)
             .await
             .map_err(db_err)?;
         let wire = crate::archive::wire(&drive, archive.as_ref());
@@ -1692,7 +1718,7 @@ async fn refresh_checks<H: HttpPost>(
 /// fails for it - a failure is logged and judged again at the next one. A bucket without the hold
 /// is not written (no new signed version per refresh).
 async fn lift_stale_unpaid_hold<H: HttpPost>(svc: &Service<H>, d: &Drive) {
-    let held = match rowsig::read_bucket(&svc.db, &d.bucket).await {
+    let held = match rowsig::read_bucket(&svc.dbs.ctl, &d.bucket).await {
         Ok(Some(row)) => row.holds.has(ReadOnlyWhy::Unpaid),
         Ok(None) => false,
         Err(e) => {
@@ -1739,7 +1765,8 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     }
     let members = members(svc, id, now).await?;
     let ro = svc
-        .db
+        .dbs
+        .ctl
         .query(
             "select * from buckets where name = ?",
             args![drive.bucket.clone()],
@@ -1774,7 +1801,7 @@ pub async fn info<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     // a locked drive's status says where it stands: since when, the day its period must reach,
     // whether its owner proved it, and that its files come back (restore pending)
     if crate::archive::is_locked(&drive.status) {
-        let archive = crate::archive::current(&svc.db, &drive.id)
+        let archive = crate::archive::current(&svc.dbs.accounts, &drive.id)
             .await
             .map_err(db_err)?;
         let wire = crate::archive::wire(&drive, archive.as_ref());
@@ -1846,7 +1873,12 @@ pub async fn add_member<H: HttpPost>(
         // what changed meanwhile, as it is now: nothing was written
         crate::ban::not_banned(&load_drive(svc, id).await?)?;
         let sql = "select 1 as live from drive_tokens where family = ? and revoked_at is null";
-        let live = svc.db.query(sql, args![family]).await.map_err(db_err)?;
+        let live = svc
+            .dbs
+            .accounts
+            .query(sql, args![family])
+            .await
+            .map_err(db_err)?;
         if live.is_empty() {
             let why = "this device was removed from the drive";
             return Err(Response::error(401, "credentials_revoked", why));
@@ -1924,7 +1956,12 @@ pub(crate) async fn members<H: HttpPost>(
     now: i64,
 ) -> Result<Vec<Member>, Response> {
     let sql = "select m.member, m.role, m.added_at, m.removed_at, t.family, t.last_used_at, t.revoked_at, t.revoked_reason from drive_members m left join drive_tokens t on t.drive = m.drive and t.member = m.member where m.drive = ? order by m.added_at, m.member";
-    let rows = svc.db.query(sql, args![drive]).await.map_err(db_err)?;
+    let rows = svc
+        .dbs
+        .accounts
+        .query(sql, args![drive])
+        .await
+        .map_err(db_err)?;
     // one row per family (or one without a family): grouped by member
     struct Seen {
         removed_at: Option<i64>,
@@ -2112,7 +2149,7 @@ async fn revoke_after_commit<H: HttpPost>(
         }
     };
     let row = revocation(&master, drive, Some(member.to_string()), after);
-    if let Err(e) = svc.db.execute(&row.sql, row.args).await {
+    if let Err(e) = svc.dbs.ctl.execute(&row.sql, row.args).await {
         crate::log_err(&format!(
             "remove member: the second revocation was not written (the first stands): {e}"
         ));
@@ -2130,7 +2167,7 @@ async fn removal_follow_up<H: HttpPost>(
     let master = svc.current_master().await?;
     let filter = "drive = ? and member = ?";
     azlin_proto::private::rows::mac_revoked_families(
-        &svc.db,
+        &svc.dbs.accounts,
         &master,
         filter,
         args![drive, target],
@@ -2158,7 +2195,8 @@ async fn removed_again<H: HttpPost>(
     };
     let sql = "select removed_at from drive_members where drive = ? and member = ?";
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(sql, args![drive, target])
         .await
         .map_err(db_err)?;
@@ -2220,7 +2258,12 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
     let unknown = || Response::error(401, "unauthorized", "unknown claim ticket");
     let sql = "select * from drive_claims where drive = ?";
     // a database without the table is behind the code (503), not a ticket nobody holds
-    let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+    let rows = svc
+        .dbs
+        .accounts
+        .query(sql, args![id])
+        .await
+        .map_err(db_err)?;
     let row = rows.first().ok_or_else(unknown)?;
     let hash = row.text("ticket_hash").map_err(row_err)?;
     if ticket.is_empty() || !azlin_proto::ct_eq(token_hash(ticket).as_bytes(), hash.as_bytes()) {
@@ -2328,7 +2371,12 @@ const KEYS_FULL: &str = "the drive's long-lived keys are full";
 pub async fn read_only_lapsed<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
     let cutoff = now - READ_ONLY_GRACE_SECS.to_i64();
     let sql = "select d.id from drives d join buckets b on b.name = d.bucket where b.deleted_at is null and d.period_until is not null and ((d.status = 'active' and d.period_until < ?) or (d.status = 'read_only' and b.read_only = 0)) order by d.id limit 100";
-    let due = svc.db.query(sql, args![cutoff]).await.map_err(db_err)?;
+    let due = svc
+        .dbs
+        .accounts
+        .query(sql, args![cutoff])
+        .await
+        .map_err(db_err)?;
     // one drive that cannot be written does not hold the others back (MONEY-APPS-14)
     let mut sweep = Sweep::default();
     for r in due.iter() {
@@ -2417,7 +2465,7 @@ pub async fn create_key<H: HttpPost>(
         return Err(Response::error(403, code, why));
     }
     let held = svc
-        .db
+        .dbs.ctl
         .query(
             "select count(*) as n from access_keys where bucket = ? and revoked_at is null and expires_at > ?",
             args![drive.bucket.clone(), now],
@@ -2474,7 +2522,7 @@ pub async fn create_key<H: HttpPost>(
         ),
         KEYS_FULL,
     );
-    match svc.db.commit(&tx).await {
+    match svc.dbs.ctl.commit(&tx).await {
         Ok(_) => {}
         Err(azlin_proto::hrana::TxError::Refused(why)) if why == KEY_ASKER_GONE => {
             let why = "this device was removed from the drive";
@@ -2509,11 +2557,11 @@ pub async fn revoke_key<H: HttpPost>(
     let master = svc.current_master().await?;
     let filter = "id = ? and bucket = ?";
     let which = args![key, drive.bucket.clone()];
-    rowsig::revoke_keys(&svc.db, &master, filter, which.clone(), now)
+    rowsig::revoke_keys(&svc.dbs.ctl, &master, filter, which.clone(), now)
         .await
         .map_err(db_err)?;
     let sql = format!("select id from access_keys where {filter}");
-    let known = svc.db.query(&sql, which).await.map_err(db_err)?;
+    let known = svc.dbs.ctl.query(&sql, which).await.map_err(db_err)?;
     if known.is_empty() {
         return Err(Response::error(404, "no_such_key", "unknown key"));
     }
@@ -2577,7 +2625,7 @@ async fn device_lockdown<H: HttpPost>(
     // the shares the drive received: their credentials, minted under their owners' drives, end
     // with its devices' (TESTREVIEW27 shares.rs:409)
     let shares = crate::shares::received_share_revocations(
-        &svc.db,
+        &svc.dbs.ctl,
         &master,
         id,
         UnixSecs::<WorkerClock>::new(now),
@@ -2658,7 +2706,7 @@ async fn lockdown_follow_ups<H: HttpPost>(
     let master = svc.current_master().await?;
     // the families just revoked, MAC'd as revoked (AZLINSEC17 F25)
     azlin_proto::private::rows::mac_revoked_families(
-        &svc.db,
+        &svc.dbs.accounts,
         &master,
         "drive = ?",
         args![drive.id.clone()],
@@ -2668,7 +2716,7 @@ async fn lockdown_follow_ups<H: HttpPost>(
     .map_err(db_err)?;
     // the rows nodes act on, signed (AZLINSEC17 fix 5): the keys' revocations and the bucket
     let bucket = args![drive.bucket.clone()];
-    rowsig::revoke_keys(&svc.db, &master, "bucket = ?", bucket, at)
+    rowsig::revoke_keys(&svc.dbs.ctl, &master, "bucket = ?", bucket, at)
         .await
         .map_err(db_err)?;
     // the delete pause, never shorter than a pending recovery lockdown's
@@ -2728,7 +2776,8 @@ async fn revoked_asker<H: HttpPost>(
     let family = family_in(token).ok_or_else(unknown)?;
     let sql = "select * from drive_tokens where family = ? and drive = ?";
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(sql, args![family, drive])
         .await
         .map_err(db_err)?;
@@ -2900,7 +2949,8 @@ async fn recovery_nonce_unused<H: HttpPost>(
     let hash = azlin_proto::hex(&azlin_proto::sha256(format!("{drive}:{nonce}").as_bytes()));
     let sql = "select 1 as used from recovery_nonces where drive = ? and nonce_hash = ?";
     let used = svc
-        .db
+        .dbs
+        .accounts
         .query(sql, args![drive, hash.clone()])
         .await
         .map_err(db_err)?;
@@ -2919,7 +2969,7 @@ pub(crate) async fn recovery_nonce_once<H: HttpPost>(
 ) -> Result<(), Response> {
     let hash = recovery_nonce_unused(svc, drive, nonce).await?;
     let note = "insert into recovery_nonces(drive, nonce_hash) values(?, ?)";
-    match svc.db.execute(note, args![drive, hash]).await {
+    match svc.dbs.accounts.execute(note, args![drive, hash]).await {
         Ok(_) => Ok(()),
         Err(e) if e.kind() == Some(azlin_proto::hrana::StmtKind::Unique) => Err(nonce_replayed()),
         Err(e) => Err(db_err(e)),
@@ -3006,7 +3056,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
         rowsig::BucketWrite::Refused(why) if why == NOTICE_ENDED => return Err(gone()),
         rowsig::BucketWrite::Refused(why) => return Err(Response::error(503, "try_again", why)),
         // no bucket row to change: the cancel alone
-        rowsig::BucketWrite::NoBucket => match svc.db.commit(&with).await {
+        rowsig::BucketWrite::NoBucket => match svc.dbs.accounts.commit(&with).await {
             Ok(_) => {}
             Err(TxError::Refused(why)) if why == NOTICE_ENDED => return Err(gone()),
             Err(e) => return Err(crate::tx_err(e)),
@@ -3022,7 +3072,7 @@ pub async fn finish_pending_lockdowns<H: HttpPost>(
     svc: &Service<H>,
     now: i64,
 ) -> Result<(), Response> {
-    let due = svc.db.query("select id, bucket from drives where lockdown_pending_until is not null and lockdown_pending_until <= ? order by id", args![now]).await.map_err(db_err)?;
+    let due = svc.dbs.accounts.query("select id, bucket from drives where lockdown_pending_until is not null and lockdown_pending_until <= ? order by id", args![now]).await.map_err(db_err)?;
     let mut sweep = Sweep::default();
     for r in due.iter() {
         let done = async {
@@ -3107,7 +3157,12 @@ async fn finish_lockdown<H: HttpPost>(
         // the pending device becomes the owner: only a family a token master MAC'd (AZLINSEC17
         // F25), MAC'd again as the owner's
         let sql = "select * from drive_tokens where drive = ? and member = 'recovery-pending' and revoked_at is null";
-        let pending = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+        let pending = svc
+            .dbs
+            .accounts
+            .query(sql, args![id])
+            .await
+            .map_err(db_err)?;
         for p in pending.iter() {
             let f = rowsig::row_family(&p);
             let mac = p.opt_str("mac");
@@ -3136,7 +3191,7 @@ async fn finish_lockdown<H: HttpPost>(
         // the shares the drive received: their credentials end with its devices'
         with.extend(
             crate::shares::received_share_revocations(
-                &svc.db,
+                &svc.dbs.ctl,
                 &master,
                 id,
                 UnixSecs::<WorkerClock>::new(now),
@@ -3147,7 +3202,7 @@ async fn finish_lockdown<H: HttpPost>(
         // the long-lived keys in the same transaction (signed, AZLINSEC17 fix 5: the keys'
         // revocations nodes act on); one made after this read refuses it and it is planned again
         rowsig::revoke_keys_in(
-            &svc.db,
+            &svc.dbs.ctl,
             &master,
             "bucket = ?",
             args![bucket],
@@ -3170,7 +3225,7 @@ async fn finish_lockdown<H: HttpPost>(
                 return Err(Response::error(503, "try_again", why))
             }
             // no bucket row to change: the hand-over alone
-            rowsig::BucketWrite::NoBucket => match svc.db.commit(&with).await {
+            rowsig::BucketWrite::NoBucket => match svc.dbs.accounts.commit(&with).await {
                 Ok(_) => {}
                 Err(TxError::Refused(why)) if why == NOTICE_ENDED => return Ok(()),
                 Err(TxError::Refused(_)) => continue,
@@ -3207,7 +3262,8 @@ async fn revoke_families_in<H: HttpPost>(
 ) -> Result<(), Response> {
     let unrevoked = format!("from drive_tokens where revoked_at is null and ({filter})");
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(&format!("select * {unrevoked}"), filter_args.clone())
         .await
         .map_err(db_err)?;
@@ -3343,7 +3399,8 @@ pub async fn restore<H: HttpPost>(
     let window_from = now - azlin_proto::order::RESTORE_MAX_AGE.to_i64();
     let reach_from = now - azlin_proto::restore_latch::RESTORE_REACH.to_i64();
     let waiting = svc
-        .db
+        .dbs
+        .ctl
         .query(
             &azlin_proto::restore_status::waiting_rows_sql(),
             args![
@@ -3380,7 +3437,7 @@ pub async fn restore<H: HttpPost>(
     // announced before it is queued: the older index the restore brings back is then taken as
     // this restore by every device, not refused as a rollback (V3)
     azlin_proto::announce::announce(
-        &svc.db,
+        &svc.dbs.ctl,
         &master,
         &drive.bucket,
         azlin_proto::announce::KIND_POINT_IN_TIME,
@@ -3440,7 +3497,8 @@ pub async fn restore_status<H: HttpPost>(
     // fail for the size or the bytes of a column (X-DELTA-OFFSITE5-2, X-DELTA-OFFSITE6-6), and a
     // signed column that is not of its type makes the row unverifiable ([`rowsig::restore_signed`]), not a default
     let r = svc
-        .db
+        .dbs
+        .ctl
         .query(
             &azlin_proto::restore_status::poll_sql(),
             args![rid, drive.bucket],
@@ -3515,7 +3573,7 @@ pub(crate) async fn drop_unverified_restores<H: HttpPost>(
     // delete take the request (X-DELTA-OFFSITE7-1)
     let (mut from, mut dropped) = (String::new(), 0u64);
     for _ in 0..rs::DROP_BATCHES {
-        let page = match svc.db.query(&read, args![from.as_str(), older_than]).await {
+        let page = match svc.dbs.ctl.query(&read, args![from.as_str(), older_than]).await {
             Ok(page) => page,
             // no table, no request: nothing to drop (the schema gap is the tick's to say)
             Err(e) if e.is_schema_gap() => return Vec::new(),
@@ -3540,7 +3598,7 @@ pub(crate) async fn drop_unverified_restores<H: HttpPost>(
         }
         if !doomed.is_empty() {
             match svc
-                .db
+                .dbs.ctl
                 .execute(&drop, args![json!(doomed).to_string()])
                 .await
             {
@@ -3638,7 +3696,7 @@ pub async fn diagnostics<H: HttpPost>(
         return Err(Response::error(400, "bad_request", why));
     }
     let day = azlin_proto::time::ymd(now);
-    svc.db
+    svc.dbs.ctl
         .execute(
             "insert into client_error_rollups(day, code, app_version, os, block, count) select ?, ?, ?, ?, ?, 1 where (select count(*) from client_error_rollups where day = ?) < ? on conflict(day, code, app_version, os, block) do update set count = count + 1",
             args![day.clone(), code, ver, os, block, day, DIAGNOSTICS_ROWS_A_DAY],

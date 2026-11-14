@@ -1419,7 +1419,100 @@ impl WebhookFault {
     }
 }
 
+/// The databases the token server holds a handle for (ARCH29 9.12.3, planning/architecture.md 4.1): `ctl`, `accounts` and `biz`. `ops` is AzCtl's alone, so there is no field for it: the token
+/// server cannot name it. Every statement goes through the handle of the database its table lives in, and the handle's guard reads it ([`azlin_proto::dbs`]).
+pub struct Stores<H: HttpPost> {
+    pub ctl: azlin_proto::dbs::Handle<H>,
+    pub accounts: azlin_proto::dbs::Handle<H>,
+    pub biz: azlin_proto::dbs::Handle<H>,
+}
+
+impl<H: HttpPost> Clone for Stores<H> {
+    fn clone(&self) -> Self {
+        Stores {
+            ctl: self.ctl.clone(),
+            accounts: self.accounts.clone(),
+            biz: self.biz.clone(),
+        }
+    }
+}
+
+impl<H: HttpPost> Stores<H> {
+    /// The three over ONE physical database (the dev stack, the tests and the expand phase of 9.12.4): a handle of each over `client`, each under its own guard in `mode`.
+    pub fn one_physical(client: &Client<H>, mode: azlin_proto::dbs::Mode) -> Stores<H> {
+        use azlin_proto::dbs::Handle;
+        use azlin_proto::q::Db;
+        Stores {
+            ctl: Handle::new(Db::Ctl, client.clone(), mode),
+            accounts: Handle::new(Db::Accounts, client.clone(), mode),
+            biz: Handle::new(Db::Biz, client.clone(), mode),
+        }
+    }
+
+    /// The three from a set of handles (a deployment that names each database): the first database of the three that the set has no handle for.
+    pub fn from_dbs(dbs: &azlin_proto::dbs::Dbs<H>) -> Result<Stores<H>, azlin_proto::q::Db> {
+        use azlin_proto::q::Db;
+        let take = |db: Db| dbs.get(db).cloned().ok_or(db);
+        Ok(Stores {
+            ctl: take(Db::Ctl)?,
+            accounts: take(Db::Accounts)?,
+            biz: take(Db::Biz)?,
+        })
+    }
+
+    /// The three handles, `ctl` first.
+    pub fn all(&self) -> [&azlin_proto::dbs::Handle<H>; 3] {
+        [&self.ctl, &self.accounts, &self.biz]
+    }
+
+    /// `statements` that belong to different databases (the tick's retention sweeps are one statement per table), each on the handle of its own database, independently as
+    /// [`Client::execute_many`] runs them: a statement that fails does not stop the others, also not those of another database. The answers come back in the order of `statements`;
+    /// where any failed, the error is the first that is not a schema gap (a table an older database lacks), else the first.
+    pub async fn execute_routed(
+        &self,
+        statements: &[azlin_proto::hrana::Stmt],
+    ) -> Result<Vec<azlin_proto::hrana::Rows>, azlin_proto::hrana::HranaError> {
+        use azlin_proto::q::Db;
+        let mut groups: [Vec<usize>; 3] = Default::default();
+        for (i, s) in statements.iter().enumerate() {
+            let at = match azlin_proto::authority::databases_of(&s.sql).first() {
+                Some(Db::Accounts) => 1,
+                Some(Db::Biz) => 2,
+                _ => 0,
+            };
+            groups[at].push(i);
+        }
+        let mut rows: Vec<Option<azlin_proto::hrana::Rows>> = vec![None; statements.len()];
+        let mut errors = Vec::new();
+        for (group, handle) in groups.iter().zip(self.all()) {
+            if group.is_empty() {
+                continue;
+            }
+            let own: Vec<azlin_proto::hrana::Stmt> =
+                group.iter().map(|&i| statements[i].clone()).collect();
+            match handle.execute_many(&own).await {
+                Ok(answers) => {
+                    for (&i, r) in group.iter().zip(answers) {
+                        rows[i] = Some(r);
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        if !errors.is_empty() {
+            let at = errors.iter().position(|e| !e.is_schema_gap()).unwrap_or(0);
+            return Err(errors.swap_remove(at));
+        }
+        Ok(rows.into_iter().map(Option::unwrap_or_default).collect())
+    }
+}
+
 pub struct Service<H: HttpPost> {
+    /// The databases this server holds a handle for: every statement goes through the handle of its table's database ([`Stores`]).
+    pub dbs: Stores<H>,
+    /// The ONE physical client of a test, UNGUARDED: the tests seed and read the stand-in through it, so what a handle's guard counts is what the server sent. There is no such
+    /// field outside the tests: the server's code reaches a database through [`Service::dbs`] only.
+    #[cfg(test)]
     pub db: Client<H>,
     pub cfg: Mutex<Config>,
     pub state: Mutex<State>,
@@ -1479,6 +1572,8 @@ impl<H: HttpPost> Service<H> {
             }
         }
         Service {
+            dbs: Stores::one_physical(&db, azlin_proto::dbs::Mode::Count),
+            #[cfg(test)]
             db,
             cfg: Mutex::new(cfg),
             state: Mutex::new(st),
@@ -1568,7 +1663,7 @@ impl<H: HttpPost> Service<H> {
         };
         match self.current_master().await {
             Ok(master) => {
-                match upkeep::seal_epochs(&self.db, &master, signers.as_deref(), now).await {
+                match upkeep::seal_epochs(&self.dbs.ctl, &master, signers.as_deref(), now).await {
                     Ok((n, refused)) => {
                         if n > 0 {
                             log_err(&format!("upkeep: {n} block secret(s) sealed ahead"));
@@ -1585,8 +1680,13 @@ impl<H: HttpPost> Service<H> {
             Err(e) => fail(format!("upkeep: no master: {}", error_code(&e))),
         }
         if let Some(p) = &self.platform {
-            let renewed =
-                upkeep::renew_node_tokens(&self.db, self.db.http(), p, signers.as_deref(), now);
+            let renewed = upkeep::renew_node_tokens(
+                &self.dbs.ctl,
+                self.dbs.ctl.http(),
+                p,
+                signers.as_deref(),
+                now,
+            );
             match renewed.await {
                 Ok(done) => {
                     if !done.renewed.is_empty() {
@@ -1608,8 +1708,13 @@ impl<H: HttpPost> Service<H> {
                 Err(e) => fail(format!("upkeep: node tokens: {e}")),
             }
             // B10: the read-only token of the daily export, for the nodes node_config names
-            let renewed =
-                upkeep::renew_export_tokens(&self.db, self.db.http(), p, signers.as_deref(), now);
+            let renewed = upkeep::renew_export_tokens(
+                &self.dbs.ctl,
+                self.dbs.ctl.http(),
+                p,
+                signers.as_deref(),
+                now,
+            );
             match renewed.await {
                 Ok(done) => {
                     if !done.renewed.is_empty() {
@@ -1653,12 +1758,30 @@ impl<H: HttpPost> Service<H> {
             }
             st.last_schema_check = now;
         }
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for h in self.dbs.all() {
+            // one physical database is read once (the three handles of the expand phase share its URL)
+            if seen.insert(h.base_url().to_string()) {
+                out.extend(Self::schema_problem_of(h).await);
+            }
+        }
+        out
+    }
+
+    /// [`Service::schema_problems`] for one database: its own `schema_meta` against this build.
+    async fn schema_problem_of(db: &azlin_proto::dbs::Handle<H>) -> Vec<Problem> {
+        // the database is named where it is not `ctl` (the first and, until the physical split, the only one)
+        let which = if db.db() == azlin_proto::q::Db::Ctl {
+            String::new()
+        } else {
+            format!(" ({})", db.db().name())
+        };
         let ours = (
             azlin_proto::hrana::SCHEMA_EPOCH,
             azlin_proto::hrana::SCHEMA_VERSION,
         );
-        let found = match self
-            .db
+        let found = match db
             .query("select * from schema_meta where id = 1", vec![])
             .await
         {
@@ -1670,7 +1793,8 @@ impl<H: HttpPost> Service<H> {
                     match r.int("version") {
                         Ok(version) => Some((epoch, version)),
                         Err(e) => {
-                            let what = format!("schema: the database's version does not read: {e}");
+                            let what =
+                                format!("schema: the database's{which} version does not read: {e}");
                             return vec![Problem::new(EVENT_TICK, what)];
                         }
                     }
@@ -1679,14 +1803,14 @@ impl<H: HttpPost> Service<H> {
             // tables from before versions
             Err(e) if e.kind() == Some(azlin_proto::hrana::StmtKind::NoSuchTable) => None,
             Err(e) => {
-                let what = format!("schema: the database's version was not read: {e}");
+                let what = format!("schema: the database's{which} version was not read: {e}");
                 return vec![Problem::new(EVENT_TICK, what)];
             }
         };
         let (epoch, version) = found.unwrap_or((0, 0));
         let said = |word: &str| {
             let what = format!(
-                "schema {word}: the database is at {epoch}.{version}, this build expects {}.{}",
+                "schema {word}: the database{which} is at {epoch}.{version}, this build expects {}.{}",
                 ours.0, ours.1
             );
             vec![Problem::new(EVENT_TICK, what)]
@@ -1698,7 +1822,7 @@ impl<H: HttpPost> Service<H> {
             std::cmp::Ordering::Greater => {
                 // expected during a rollout (the database comes first): said in the log, no page
                 log_err(&format!(
-                    "schema ahead: the database is at {epoch}.{version}, this build expects {}.{} (this server is older than its database: expected until the rollout reaches it)",
+                    "schema ahead: the database{which} is at {epoch}.{version}, this build expects {}.{} (this server is older than its database: expected until the rollout reaches it)",
                     ours.0, ours.1
                 ));
                 Vec::new()
@@ -1738,10 +1862,10 @@ impl<H: HttpPost> Service<H> {
             })
             .collect();
         let written = if noted.is_empty() {
-            self.db.execute_many(&stmts).await.map(|_| ())
+            self.dbs.ctl.execute_many(&stmts).await.map(|_| ())
         } else {
             stmts.extend(noted.iter().cloned());
-            self.db.transaction(&stmts).await.map(|_| ())
+            self.dbs.ctl.transaction(&stmts).await.map(|_| ())
         };
         if let Err(e) = written {
             log_err(&format!(
@@ -1758,7 +1882,7 @@ impl<H: HttpPost> Service<H> {
     /// read as one, every row counted, signed or not (REVIEW28 X-AR3-N6).
     pub async fn generation_rows(&self) -> Result<Vec<master::GenerationRow>, Response> {
         let sql = "select * from master_generations order by gen";
-        let rows = self.db.query(sql, vec![]).await.map_err(db_err)?;
+        let rows = self.dbs.ctl.query(sql, vec![]).await.map_err(db_err)?;
         Ok(rows
             .iter()
             .map(azlin_proto::control::rows::row_generation)
@@ -1807,7 +1931,8 @@ impl<H: HttpPost> Service<H> {
         let held = self.config().masters();
         let sql = "select gen, pubkey from master_generations";
         let rows: Vec<(u32, String)> = self
-            .db
+            .dbs
+            .ctl
             .query(sql, vec![])
             .await
             .map_err(db_err)?
@@ -1826,12 +1951,15 @@ impl<H: HttpPost> Service<H> {
     }
 
     pub async fn ensure_schema(&self) -> Result<(), String> {
-        self.db
-            .apply_schema(SCHEMA_SQL)
-            .await
-            .map_err(|e| e.to_string())?;
+        // each database its own file (the tables of its own and the common ones, `azlin_proto::schema::sql`)
+        for h in self.dbs.all() {
+            let Some(sql) = azlin_proto::schema::sql(h.db()) else {
+                continue;
+            };
+            h.apply_schema(sql).await.map_err(|e| e.to_string())?;
+        }
         // the plaintext handoff from before CLAIM CONTRACT v1 goes (payments::migrate_handoff)
-        if payments::migrate_handoff(&self.db)
+        if payments::migrate_handoff(&self.dbs.biz)
             .await
             .map_err(|e| e.to_string())?
         {
@@ -1854,8 +1982,13 @@ impl<H: HttpPost> Service<H> {
         // ticking beside it is what the lease is for: the turn is skipped, the next one asks again
         // (X-DELTA-OPS-CMD-29).
         let holder = azlin_proto::lease::holder("token-tick");
-        let lease = match azlin_proto::lease::take(&self.db, TICK_LEASE, &holder, TICK_LEASE_SECS)
-            .await
+        let lease = match azlin_proto::lease::take(
+            &self.dbs.accounts,
+            TICK_LEASE,
+            &holder,
+            TICK_LEASE_SECS,
+        )
+        .await
         {
             Ok(azlin_proto::lease::Taken::Ours(l)) => Some(l),
             Ok(azlin_proto::lease::Taken::Held { .. }) => return,
@@ -1874,7 +2007,7 @@ impl<H: HttpPost> Service<H> {
         };
         self.tick_held(now).await;
         if let Some(l) = lease {
-            if let Err(e) = l.release(&self.db).await {
+            if let Err(e) = l.release(&self.dbs.accounts).await {
                 log_err(&format!(
                     "tick: the lease was not given back ({e}); it ends by itself"
                 ));
@@ -1924,7 +2057,7 @@ impl<H: HttpPost> Service<H> {
         }
         // PRICES §26: the payment events into the journal, at most a tick behind; a run that
         // fails, or events that stay behind, reach the watcher (REVIEW28 T2-4)
-        for what in tax::tick(&self.db, now).await {
+        for what in tax::tick(&self.dbs.biz, now).await {
             fail(what);
         }
         // the money states that raise no page of their own (MONEY2-5); the rows a page counted are
@@ -1941,7 +2074,8 @@ impl<H: HttpPost> Service<H> {
         // compaction takes them (AZLINSEC17 F18)
         let sql = "delete from node_events where node_id = 0 and at < ?";
         if let Err(e) = self
-            .db
+            .dbs
+            .ctl
             .execute(sql, args![now - EVENTS_KEPT_SECS.to_i64()])
             .await
         {
@@ -1952,7 +2086,7 @@ impl<H: HttpPost> Service<H> {
         // the restore drops read the stamps against the clock at the delete, not the tick's start (X-DELTA-OFFSITE5-6)
         let at = self.clock_after(azlin_proto::units::UnixSecs::new(now));
         let kept = retention_at(azlin_proto::units::UnixSecs::new(now), at);
-        match self.db.execute_many(&kept).await {
+        match self.dbs.execute_routed(&kept).await {
             Ok(results) => {
                 for what in restore_report(&kept, &results) {
                     fail(what);
@@ -2008,10 +2142,11 @@ impl<H: HttpPost> Service<H> {
         // the token server's own heartbeat: the watcher alerts when the upkeep stops and before
         // this server's Turso token ends
         let token_until = self
-            .db
-            .token()
-            .as_deref()
-            .and_then(azlin_proto::hrana::jwt_exp);
+            .dbs
+            .all()
+            .iter()
+            .filter_map(|h| h.token().as_deref().and_then(azlin_proto::hrana::jwt_exp))
+            .min();
         let stmts = [
             azlin_proto::hrana::Stmt::new(schema_table("service_status"), vec![]),
             azlin_proto::watcher::service_stmt(
@@ -2020,7 +2155,7 @@ impl<H: HttpPost> Service<H> {
                 token_until,
             ),
         ];
-        if let Err(e) = self.db.execute_many(&stmts).await {
+        if let Err(e) = self.dbs.ctl.execute_many(&stmts).await {
             log_err(&format!("service_status not written: {e}"));
         }
     }

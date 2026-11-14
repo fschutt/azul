@@ -107,7 +107,8 @@ fn may_share(drive: &Drive, member: &str) -> Result<(), Response> {
 async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Response> {
     let sql = format!("select d.id, d.bucket, d.tier, d.quota_bytes, d.status, d.period_until, d.version, d.mac, d.ban_reason, d.ban_until, d.ban_mac, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2", drives::entitlement::KNOB_COLUMNS);
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(&sql, args![azlin_proto::rowsig::DRIVE_MAC_REQUIRED_KEY, id])
         .await
         .map_err(db_err)?;
@@ -153,7 +154,8 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
 /// Grant `sid` as the database has it.
 async fn load_grant<H: HttpPost>(svc: &Service<H>, sid: &str) -> Result<ShareGrant, Response> {
     let rows = svc
-        .db
+        .dbs
+        .ctl
         .query("select * from share_grants where id = ?", args![sid])
         .await
         .map_err(db_err)?;
@@ -167,7 +169,8 @@ async fn load_grant<H: HttpPost>(svc: &Service<H>, sid: &str) -> Result<ShareGra
 async fn reserve<H: HttpPost>(svc: &Service<H>, grantee: &Drive) -> Result<(), Response> {
     let sql = "select coalesce(sum(cap_bytes), 0) as caps from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null";
     let rows = svc
-        .db
+        .dbs
+        .ctl
         .query(sql, args![grantee.id.clone()])
         .await
         .map_err(db_err)?;
@@ -249,7 +252,7 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
             ),
             SHARES_FULL,
         );
-    match svc.db.commit(&tx).await {
+    match svc.dbs.ctl.commit(&tx).await {
         Ok(_) => {}
         Err(TxError::Refused(why)) if why == SHARES_FULL => {
             let why = format!("a drive gives at most {SHARES_MAX} shares: revoke one first");
@@ -268,7 +271,8 @@ pub async fn list<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i
     let sql = "select * from share_grants where owner_drive = ? or grantee_drive = ? order by created_at limit 256";
     // a list for display: a database without the table has no shares to show (it is behind the
     // code, which the tick says); any other failure is a failure
-    let rows = match azlin_proto::hrana::optional_table(svc.db.query(sql, args![id, id]).await) {
+    let rows = match azlin_proto::hrana::optional_table(svc.dbs.ctl.query(sql, args![id, id]).await)
+    {
         Read::Found(r) => r,
         Read::Absent => azlin_proto::hrana::Rows::default(),
         Read::Failed(why) => return Err(crate::read_err(&why)),
@@ -332,7 +336,7 @@ pub async fn accept<H: HttpPost>(
     };
     if g.perms == "rw" {
         let sql = "select coalesce(sum(cap_bytes), 0) as caps from share_grants where grantee_drive = ? and perms = 'rw' and accepted_at is not null and revoked_at is null";
-        let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+        let rows = svc.dbs.ctl.query(sql, args![id]).await.map_err(db_err)?;
         let caps = rows.first().map_or(0, |r| r.i64("caps"));
         if caps.saturating_add(g.cap_bytes.to_i64()) >= grantee.quota_bytes {
             return Err(too_small());
@@ -374,7 +378,7 @@ pub async fn accept<H: HttpPost>(
             x.accepted_at = Some(now);
         }
     };
-    let taken = match rowsig::update_share_grant_with(&svc.db, &master, sid, &with, accept)
+    let taken = match rowsig::update_share_grant_with(&svc.dbs.ctl, &master, sid, &with, accept)
         .await
         .map_err(db_err)?
     {
@@ -465,7 +469,7 @@ pub async fn end<H: HttpPost>(
                 x.revoked_at = Some(now);
             }
         };
-        match rowsig::update_share_grant_with(&svc.db, &master, sid, &with, end)
+        match rowsig::update_share_grant_with(&svc.dbs.ctl, &master, sid, &with, end)
             .await
             .map_err(db_err)?
         {

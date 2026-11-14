@@ -228,7 +228,7 @@ impl Once {
         ];
         // a database without the table is a database behind the code, not a request without a
         // kept answer: its repeat would be granted again (REVIEW28 X-AR3-N6)
-        let rows = svc.db.query(sql, which).await.map_err(db_err)?;
+        let rows = svc.dbs.accounts.query(sql, which).await.map_err(db_err)?;
         let Some(row) = rows.first() else {
             return Ok(None);
         };
@@ -344,7 +344,7 @@ impl Once {
         }
         tx.push(record);
         tx.extend(after);
-        match svc.db.commit(&tx).await {
+        match svc.dbs.accounts.commit(&tx).await {
             Ok(rows) => {
                 // the request's own statements: without the table's and the answer's
                 let own = rows

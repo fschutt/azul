@@ -108,7 +108,7 @@ pub(crate) async fn check<H: HttpPost>(
     now: UnixSecs<WorkerClock>,
 ) -> Result<Checked, Response> {
     let held = svc.verifying_masters(now.get()).await?;
-    let read = match azlin_proto::private::rows::read_drive(&svc.db, macs(svc, &held), id)
+    let read = match azlin_proto::private::rows::read_drive(&svc.dbs.accounts, macs(svc, &held), id)
         .await
         .map_err(db_err)?
     {
@@ -195,10 +195,15 @@ pub(crate) async fn change<H: HttpPost>(
 ) -> Result<DriveWrite, Response> {
     let master = svc.current_master().await?;
     let held = svc.verifying_masters(now.get()).await?;
-    let done =
-        azlin_proto::private::rows::update_drive(&svc.db, &master, macs(svc, &held), id, change)
-            .await
-            .map_err(db_err)?;
+    let done = azlin_proto::private::rows::update_drive(
+        &svc.dbs.accounts,
+        &master,
+        macs(svc, &held),
+        id,
+        change,
+    )
+    .await
+    .map_err(db_err)?;
     if let DriveWrite::Unverified(trust) = &done {
         return Err(unverified(id, *trust));
     }
@@ -230,7 +235,7 @@ pub(crate) async fn hold_unverified<H: HttpPost>(
         return failure;
     };
     // already held: not signed again every tick (a signed row is a new version)
-    let held = match rowsig::read_bucket(&svc.db, &bucket).await {
+    let held = match rowsig::read_bucket(&svc.dbs.ctl, &bucket).await {
         Ok(Some(row)) => row.holds.has(ReadOnlyWhy::Unpaid),
         Ok(None) => return failure,
         Err(e) => {
@@ -336,7 +341,8 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     per: i64,
 ) -> Result<(), Response> {
     let total = svc
-        .db
+        .dbs
+        .accounts
         .query("select count(*) as n from drives", vec![])
         .await
         .map_err(db_err)?
@@ -347,7 +353,7 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     let of = slices(total, per);
     let (from, to) = slice_bounds((now.get() / TICK.to_i64()) % of, of);
     let held = svc.verifying_masters(now.get()).await?;
-    let required = rowsig::drive_mac_required(&svc.db, macs(svc, &held))
+    let required = rowsig::drive_mac_required(&svc.dbs.ctl, macs(svc, &held))
         .await
         .map_err(db_err)?;
     // the one state in which the requirement protects nothing: the database says rows must carry a MAC (the signing run set
@@ -359,7 +365,8 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     // the slice's bounds are arguments, an end that is none is no bound
     let sql = "select * from drives where (?1 is null or id >= ?1) and (?2 is null or id < ?2) order by id limit 5000";
     let rows = svc
-        .db
+        .dbs
+        .accounts
         .query(sql, azlin_proto::args![from, to])
         .await
         .map_err(db_err)?;

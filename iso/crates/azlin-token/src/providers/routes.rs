@@ -129,7 +129,8 @@ impl Stored {
 
 async fn stored<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Stored, Response> {
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query("select * from checkouts where id = ?", args![id])
         .await
         .map_err(db_err)?;
@@ -184,7 +185,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     let country = upper("country", "DE");
     // a country Azlin does not sell to is said before anything is ordered
     if let Some(c) = azlin_tax::Country::parse(&country) {
-        crate::tax::refuse_country(&svc.db, c).await?;
+        crate::tax::refuse_country(&svc.dbs.biz, c).await?;
     }
     let asked = Some(upper("currency", "")).filter(|c| c.len() == 3);
     let recurring = req
@@ -268,7 +269,7 @@ pub async fn options<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
     if let Some(amount) = prices.first() {
         let declared = json!({"country": country, "vat_country": country});
         let vat = crate::tax::provisional(
-            &svc.db,
+            &svc.dbs.biz,
             req,
             &declared,
             None,
@@ -547,7 +548,8 @@ async fn link<H: HttpPost>(
     for o in objects.iter().take(MAX_OBJECTS) {
         stmts.push(Stmt::new(LINK, args![provider, o.clone(), checkout, day]));
     }
-    svc.db
+    svc.dbs
+        .biz
         .execute_many(&stmts)
         .await
         .map(|_| ())
@@ -561,7 +563,8 @@ async fn objects_of<H: HttpPost>(
     // a database without the table is behind the code (503), not a checkout with no provider
     // objects to expire (REVIEW28 X-AR3-N6)
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(OBJECTS_OF, args![checkout])
         .await
         .map_err(db_err)?;
@@ -657,7 +660,7 @@ pub(crate) async fn open_session<H: HttpPost>(
         Ok(s) => s,
         Err(e) => {
             let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
-            if let Err(db) = svc.db.execute(sql, args![id]).await {
+            if let Err(db) = svc.dbs.biz.execute(sql, args![id]).await {
                 log_err(&format!(
                     "{}: a checkout without a session stayed open: {db}",
                     p.keys.id
@@ -667,7 +670,8 @@ pub(crate) async fn open_session<H: HttpPost>(
         }
     };
     let sql = "update checkouts set provider_session = ? where id = ?";
-    svc.db
+    svc.dbs
+        .biz
         .execute(sql, args![s.session_id.clone(), id])
         .await
         .map_err(db_err)?;
@@ -789,7 +793,8 @@ pub async fn surface<H: HttpPost>(
         ));
     }
     let sql = "update checkouts set provider_session = ? where id = ?";
-    svc.db
+    svc.dbs
+        .biz
         .execute(sql, args![s.session_id.clone(), id])
         .await
         .map_err(db_err)?;
@@ -808,7 +813,8 @@ pub async fn surface<H: HttpPost>(
             // goes back to it (the reconcile reads provider_session) and the new one is left to end
             Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
                 let back = "update checkouts set provider_session = ? where id = ? and provider_session = ?";
-                svc.db
+                svc.dbs
+                    .biz
                     .execute(back, args![old, id, s.session_id.clone()])
                     .await
                     .map_err(db_err)?;
@@ -896,7 +902,7 @@ pub async fn abandon<H: HttpPost>(
     }
     let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
     let Some(once) = once else {
-        svc.db.execute(sql, args![id]).await.map_err(db_err)?;
+        svc.dbs.biz.execute(sql, args![id]).await.map_err(db_err)?;
         return Ok(answered(AbandonAnswer::Expired));
     };
     let wire = AbandonWire {
@@ -977,7 +983,12 @@ async fn end_recurring<H: HttpPost>(
         azlin_proto::private::stmts::payment_without_money(day, id, "recurring_cancelled", reason),
     ];
     stmts.extend(note);
-    svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
+    svc.dbs
+        .biz
+        .transaction(&stmts)
+        .await
+        .map(|_| ())
+        .map_err(db_err)
 }
 
 /// `POST /v1/webhook/{provider}`: the provider's own signature checked, each event id once, each
@@ -1100,7 +1111,7 @@ async fn take<H: HttpPost>(
     let mapped = p.adapter.map(ev);
     let named = mapped.as_ref().and_then(|o| o.provider_ref.as_deref());
     let journal = |outcome: &str| dev_journal(svc, &key, &ev.kind, named, outcome);
-    if payments::webhook_seen(&svc.db, &key).await? {
+    if payments::webhook_seen(&svc.dbs.biz, &key).await? {
         dev_retried(svc, &key, "duplicate");
         journal("duplicate");
         return Ok(Taken::Duplicate);
@@ -1116,7 +1127,7 @@ async fn take<H: HttpPost>(
     }
     apply(svc, p, o, now, &payments::webhook_note(&key, now)).await?;
     // an event whose effect wrote nothing (or was written before) is noted here
-    payments::webhook_applied(&svc.db, &key, now).await;
+    payments::webhook_applied(&svc.dbs.biz, &key, now).await;
     dev_retried(svc, &key, "applied");
     journal("applied");
     Ok(Taken::Applied)
@@ -1182,7 +1193,8 @@ async fn resolve<H: HttpPost>(
 ) -> Result<Option<Stored>, Response> {
     if let Some(r) = &o.provider_ref {
         let rows = svc
-            .db
+            .dbs
+            .biz
             .query(BY_REF, args![provider, r.clone()])
             .await
             .map_err(db_err)?;
@@ -1207,7 +1219,7 @@ async fn resolve<H: HttpPost>(
     // a database without the table is behind the code (503, so the provider sends the event
     // again), not a checkout nobody knows: that answer drops the event for good (REVIEW28
     // X-AR3-N6)
-    let rows = svc.db.query(&sql, a).await.map_err(db_err)?;
+    let rows = svc.dbs.biz.query(&sql, a).await.map_err(db_err)?;
     Ok(rows.first().map(|r| Stored::of(&r)))
 }
 
@@ -1217,7 +1229,9 @@ async fn recorded<H: HttpPost>(
     sql: &str,
     a: Vec<azlin_proto::hrana::Value>,
 ) -> Result<bool, Response> {
-    svc.db
+    // `payment_events`: the books
+    svc.dbs
+        .biz
         .query(sql, a)
         .await
         .map(|r| !r.is_empty())
@@ -1332,7 +1346,8 @@ pub(crate) async fn apply<H: HttpPost>(
     link(svc, provider, &c.id, &linked, now).await?;
     if let Some(m) = &o.mandate_ref {
         let sql = "update checkouts set mandate_ref = coalesce(mandate_ref, ?) where id = ?";
-        svc.db
+        svc.dbs
+            .biz
             .execute(sql, args![m.clone(), c.id.clone()])
             .await
             .map_err(db_err)?;
@@ -1340,7 +1355,7 @@ pub(crate) async fn apply<H: HttpPost>(
     if let Some(cc) = o.country {
         let country = String::from_utf8_lossy(&cc).into_owned();
         crate::tax::on_webhook(
-            &svc.db,
+            &svc.dbs.biz,
             &c.id,
             &json!({ "instrument_country": country }),
             now,
@@ -1356,7 +1371,8 @@ pub(crate) async fn apply<H: HttpPost>(
         // no checkout in the line (D37): the declined row names it for the operator
         log_err(&format!("{provider}: {why}; nothing approved"));
         let stmt = azlin_proto::private::stmts::payment_without_money(day, &c.id, "declined", &why);
-        svc.db
+        svc.dbs
+            .biz
             .transaction(&[stmt, note.clone()])
             .await
             .map_err(db_err)?;
@@ -1471,7 +1487,8 @@ pub(crate) async fn apply<H: HttpPost>(
                 let stmt = azlin_proto::private::stmts::payment_without_money(
                     day, &c.id, "declined", reason,
                 );
-                svc.db
+                svc.dbs
+                    .biz
                     .transaction(&[stmt, note.clone()])
                     .await
                     .map_err(db_err)?;
@@ -1568,7 +1585,8 @@ pub(crate) async fn apply<H: HttpPost>(
                 ),
             };
             let rows = svc
-                .db
+                .dbs
+                .biz
                 .transaction(&[close, note.clone()])
                 .await
                 .map_err(db_err)?;
@@ -1687,7 +1705,12 @@ async fn keep_decline<H: HttpPost>(
     stmts.push(note.clone());
     // no `alter table` in a payment's way: a database without the decline columns is behind the
     // code (503 and a page from the tick), REVIEW28 X-AR3-N6
-    svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
+    svc.dbs
+        .biz
+        .transaction(&stmts)
+        .await
+        .map(|_| ())
+        .map_err(db_err)
 }
 
 /// Whether the checkout's method is a direct debit (the registry's family): the only kind a
@@ -1743,7 +1766,8 @@ async fn say_unread_debits<H: HttpPost>(
     let since = azlin_proto::time::day_start(now.get()) - UNREAD_DEBITS_DAYS.secs().to_i64();
     let sql = "select count(*) as n from payment_events where kind = 'declined' and substr(reason, 1, ?) = ? and at >= ?";
     let n = match svc
-        .db
+        .dbs
+        .biz
         .query(
             sql,
             args![
@@ -1878,7 +1902,7 @@ async fn book_late_payment<H: HttpPost>(
     }
     // the event's note with its effect (K2-17)
     stmts.push(note.clone());
-    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    svc.dbs.biz.transaction(&stmts).await.map_err(db_err)?;
     // no checkout in the line (D37): the booked row names it for the operator
     log_err(&format!(
         "{amount} arrived for a checkout that is {}; booked for a refund",
@@ -1933,7 +1957,7 @@ async fn record_settlement<H: HttpPost>(
             args![eur, day, c.id.clone(), payment.map(String::from)],
         ),
     ];
-    svc.db.transaction(&stmts).await.map_err(db_err)?;
+    svc.dbs.biz.transaction(&stmts).await.map_err(db_err)?;
     Ok("settled")
 }
 
@@ -1973,7 +1997,7 @@ async fn credit_period<H: HttpPost>(
             ),
             PLAN_CHANGED,
         );
-    match svc.db.commit(&tx).await {
+    match svc.dbs.biz.commit(&tx).await {
         Ok(_) => Ok("period paid"),
         Err(TxError::Refused(why)) if why == PLAN_CHANGED => {
             // nothing was written: the month is money for a plan that is not approved any more
@@ -2031,7 +2055,8 @@ async fn second_payment<H: HttpPost>(
         return Ok(false);
     };
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(
             OBJECTS_BY_PROVIDER,
             args![p.keys.id.as_str(), c.id.clone(), OBJECTS_READ],
@@ -2079,7 +2104,8 @@ async fn second_payments_booked<H: HttpPost>(
     c: &Stored,
 ) -> Result<Vec<String>, Response> {
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(
             SECOND_PAYMENTS_BOOKED,
             args![c.id.clone(), payments::LATE_SECOND_PAYMENT],
@@ -2158,7 +2184,7 @@ async fn reverse<H: HttpPost>(
     // that fails again after its first failure was restored is a reversal of its own, booked under
     // a reference of its own (the books hold one per checkout, kind and reference)
     let key = match key {
-        Some(k) => match payments::reversal_ref(&svc.db, &c.id, r.kind(), &k)
+        Some(k) => match payments::reversal_ref(&svc.dbs.biz, &c.id, r.kind(), &k)
             .await
             .map_err(db_err)?
         {
@@ -2196,7 +2222,8 @@ async fn restore_booked<H: HttpPost>(
     };
     let sql = "select id from payment_events where checkout_id = ? and kind in ('refund', 'chargeback') and provider_ref = ? order by id limit 1";
     let found = svc
-        .db
+        .dbs
+        .biz
         .query(sql, args![c.id.clone(), key])
         .await
         .map_err(db_err)?;
@@ -2207,7 +2234,7 @@ async fn restore_booked<H: HttpPost>(
         return Ok("nothing to restore");
     };
     match payments::restore_reversal(
-        &svc.db,
+        &svc.dbs.biz,
         event,
         payments::Dated::Worker(now),
         Some(note.clone()),
@@ -2240,7 +2267,8 @@ async fn sweep_replaced<H: HttpPost>(
 ) -> Stored {
     let since = now.div_euclid(86_400) - 1;
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(
             RECENT_OBJECTS,
             args![p.keys.id.as_str(), c.id.clone(), since, OBJECTS_READ],
@@ -2279,7 +2307,8 @@ async fn sweep_replaced<H: HttpPost>(
             Err(AdapterError::Refused { code, .. }) if code == "session_complete" => {
                 let back = "update checkouts set provider_session = ? where id = ? and provider_session = ?";
                 match svc
-                    .db
+                    .dbs
+                    .biz
                     .execute(back, args![old.clone(), c.id.clone(), on.clone()])
                     .await
                 {
@@ -2315,7 +2344,7 @@ async fn expire_read<H: HttpPost>(
         return;
     }
     let sql = "update checkouts set status = 'expired' where id = ? and status = 'pending'";
-    if let Err(e) = svc.db.execute(sql, args![id]).await {
+    if let Err(e) = svc.dbs.biz.execute(sql, args![id]).await {
         problems.push(format!("reconcile: {e}"));
     }
 }
@@ -2326,7 +2355,8 @@ async fn expire_read<H: HttpPost>(
 async fn cursor_read<H: HttpPost>(svc: &Service<H>) -> Result<Option<(i64, String)>, HranaError> {
     let sql = "select c.created_at as at, o.checkout_id as id from provider_objects o join checkouts c on c.id = o.checkout_id where o.provider = ? and o.object_id = ?";
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(sql, args![CURSOR_PROVIDER, CURSOR_OBJECT])
         .await?;
     Ok(rows.first().map(|r| (r.i64("at"), r.str("id"))))
@@ -2350,7 +2380,7 @@ async fn cursor_keep<H: HttpPost>(
             args![CURSOR_PROVIDER, CURSOR_OBJECT],
         ),
     };
-    svc.db.execute(&stmt.sql, stmt.args).await.map(|_| ())
+    svc.dbs.biz.execute(&stmt.sql, stmt.args).await.map(|_| ())
 }
 
 /// The hourly reconcile from the tick: pending provider checkouts are read back from their
@@ -2376,7 +2406,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
     // never expired unread (MONEY2-5: the blanket expiry came before the read) - and ends after
     // its read
     let expire = "update checkouts set status = 'expired' where status = 'pending' and provider is not null and provider_session is null and created_at < ?";
-    if let Err(e) = svc.db.execute(expire, args![old]).await {
+    if let Err(e) = svc.dbs.biz.execute(expire, args![old]).await {
         problems.push(format!("reconcile: {e}"));
         return problems;
     }
@@ -2398,7 +2428,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         .collect::<Vec<_>>();
     gone.push(azlin_proto::hrana::Value::from(old));
     let expire_gone = format!("update checkouts set status = 'expired' where status = 'pending' and provider is not null and provider_session is not null and provider not in ({marks}) and created_at < ?");
-    match svc.db.execute(&expire_gone, gone).await {
+    match svc.dbs.biz.execute(&expire_gone, gone).await {
         Ok(0) => {}
         Ok(n) => problems.push(format!(
             "reconcile: {n} pending checkout(s) of a provider this server has no settings for were expired at their days: nothing can read them back"
@@ -2439,7 +2469,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
     a.push(azlin_proto::hrana::Value::from(RECONCILE_BATCH));
     // a database without the provider columns is behind the code: a problem for the tick's
     // events, not a reconcile that found nothing to read back (REVIEW28 X-AR3-N6)
-    let rows = match svc.db.query(&sql, a).await {
+    let rows = match svc.dbs.biz.query(&sql, a).await {
         Ok(r) => r,
         Err(e) => {
             problems.push(format!("reconcile: {e}"));
@@ -2519,7 +2549,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         }
         // as a webhook: seen once applied, noted only after its effects (K2-17)
         let key = format!("{provider}:{}", o.event_id);
-        match payments::webhook_seen(&svc.db, &key).await {
+        match payments::webhook_seen(&svc.dbs.biz, &key).await {
             Ok(false) => {}
             Ok(true) => {
                 expire_read(svc, &id, created_at, old_at, &mut problems).await;
@@ -2532,7 +2562,7 @@ pub async fn reconcile<H: HttpPost>(svc: &Service<H>, now: i64) -> Vec<String> {
         }
         match apply(svc, p, &o, now, &payments::webhook_note(&key, now)).await {
             Ok(_) => {
-                payments::webhook_applied(&svc.db, &key, now).await;
+                payments::webhook_applied(&svc.dbs.biz, &key, now).await;
                 expire_read(svc, &id, created_at, old_at, &mut problems).await;
             }
             Err(e) => problems.push(format!("reconcile: {provider}: {}", crate::error_code(&e))),

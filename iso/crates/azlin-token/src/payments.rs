@@ -316,7 +316,8 @@ async fn lock_of<H: HttpPost>(
     // a database without the lock's columns is behind the code (503), not a checkout without a
     // lock to offer a different price for (REVIEW28 X-AR3-N6)
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query(sql, args![earlier.clone()])
         .await
         .map_err(db_err)?;
@@ -460,7 +461,8 @@ fn payer_currencies<H: HttpPost>(
 /// Whether the checkout that used a lock was paid (an unpaid one gave the lock back).
 async fn renewal_paid<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<bool, Response> {
     let rows = svc
-        .db
+        .dbs
+        .biz
         .query("select status from checkouts where id = ?", args![id])
         .await
         .map_err(db_err)?;
@@ -477,7 +479,7 @@ async fn claim_lock<H: HttpPost>(
     let sql = "update checkouts set renewed_by = ? where id = ? and (renewed_by is null or renewed_by not in (select id from checkouts where status = 'approved'))";
     // no `alter table` in a payment's way: a database without the column is behind the code
     // (503 and a page from the tick), REVIEW28 X-AR3-N6
-    let taken = svc.db.execute(sql, args![id, earlier]).await;
+    let taken = svc.dbs.biz.execute(sql, args![id, earlier]).await;
     match taken {
         Ok(1) => Ok(()),
         Ok(_) => {
@@ -622,7 +624,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     let amount = priced.amount;
     // PRICES §18: the evidence and the VAT the order screen shows; a blocked country stops here
     let vat = crate::tax::provisional(
-        &svc.db,
+        &svc.dbs.biz,
         req,
         &body,
         business_vat.as_deref(),
@@ -660,11 +662,12 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     );
     // no `alter table` in a purchase's way: a database `schema apply` has not reached is behind
     // the code (503 and a page from the tick), REVIEW28 X-AR3-N6
-    svc.db
+    svc.dbs
+        .biz
         .execute(&insert.sql, insert.args)
         .await
         .map_err(db_err)?;
-    crate::tax::record_checkout(&svc.db, &id, &vat, now).await?;
+    crate::tax::record_checkout(&svc.dbs.biz, &id, &vat, now).await?;
     let cfg = svc.config();
     let pay_url = format!("{}/v1/pay/{id}", cfg.base_url.trim_end_matches('/'));
     let mut out = json!({
@@ -767,7 +770,8 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
         ));
     }
     let r = svc
-        .db
+        .dbs
+        .biz
         .query(
             "select status, method, months from checkouts where id = ?",
             args![id],
@@ -781,7 +785,7 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
         return Ok(Response::json(200, json!({"status": row.str("status")})));
     }
     let body = req.json();
-    crate::tax::on_mock_payment(&svc.db, id, &body, now).await;
+    crate::tax::on_mock_payment(&svc.dbs.biz, id, &body, now).await;
     if body.get("withdrawal_consent").and_then(|c| c.as_bool()) == Some(false) {
         return Err(Response::error(
             400,
@@ -859,7 +863,8 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
             // X-AR1-13): a declined checkout without its event, or an event for a checkout that
             // stayed pending, are two answers to one question
             let day = azlin_proto::time::day_start(now);
-            svc.db
+            svc.dbs
+                .biz
                 .transaction(&[
                     Stmt::new(
                         "update checkouts set status = 'declined' where id = ?",
@@ -918,7 +923,12 @@ pub async fn mandate_stopped<H: HttpPost>(
         "select 1 as stopped from payment_events pe join checkouts c on c.id = pe.checkout_id where c.mandate_ref = ? and {} limit 1",
         stopping_sql("pe")
     );
-    let rows = svc.db.query(&sql, args![mandate]).await.map_err(db_err)?;
+    let rows = svc
+        .dbs
+        .biz
+        .query(&sql, args![mandate])
+        .await
+        .map_err(db_err)?;
     Ok(!rows.is_empty())
 }
 
@@ -977,7 +987,8 @@ pub(crate) async fn approve_noted<H: HttpPost>(
     note: Option<Stmt>,
 ) -> Result<(), Response> {
     let r = svc
-        .db
+        .dbs
+        .biz
         .query("select * from checkouts where id = ?", args![id])
         .await
         .map_err(db_err)?;
@@ -997,7 +1008,8 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         return Ok(());
     }
     if status == cash::AWAITING && now >= row.i64("created_at") + cash::EXPIRES_SECS.to_i64() {
-        svc.db
+        svc.dbs
+            .biz
             .execute(EXPIRE_CASH, args![id])
             .await
             .map_err(db_err)?;
@@ -1021,7 +1033,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                     "mandate stopped",
                 ),
             ]);
-            svc.db.commit(&declined).await.map_err(tx_err)?;
+            svc.dbs.biz.commit(&declined).await.map_err(tx_err)?;
             return Err(Response::error(
                 409,
                 "mandate_stopped",
@@ -1056,7 +1068,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             .push(approval)
             .check(Check::Changed(1), APPROVED_MEANWHILE)
             .extend(paid);
-        return match svc.db.commit(&tx).await {
+        return match svc.dbs.biz.commit(&tx).await {
             Ok(_) | Err(TxError::Refused(_)) => Ok(()),
             Err(TxError::Failed(e)) => Err(db_err(e)),
         };
@@ -1148,7 +1160,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         // no `alter table` and no `drop table` in an approval's way: a database whose columns or
         // handoff table are of before is behind the code (503 and a page from the tick), REVIEW28
         // X-AR3-N6
-        match svc.db.commit(&stmts).await {
+        match svc.dbs.biz.commit(&stmts).await {
             Ok(_) => {
                 // the sale this approval wrote reaches the journal now, so the receipt of the
                 // very next poll names it (MONEY2-3) - unless its country can still move, or the
@@ -1156,7 +1168,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                 // posts it (MONEY3-3, MONEY5-2)
                 if book {
                     crate::tax::post_booked(
-                        &svc.db,
+                        &svc.dbs.biz,
                         &svc.providers,
                         azlin_proto::units::UnixSecs::new(now),
                     )
@@ -1194,7 +1206,7 @@ pub(crate) async fn approve_noted<H: HttpPost>(
             Err(TxError::Failed(e)) if e.may_have_applied() => {
                 let ours =
                     "select 1 as ours from signup_handoff where checkout_id = ? and sealed = ?";
-                return match svc.db.query(ours, args![id, sealed]).await {
+                return match svc.dbs.biz.query(ours, args![id, sealed]).await {
                     Ok(rows) if !rows.is_empty() => Ok(()),
                     _ => Err(db_err(e)),
                 };
@@ -1225,7 +1237,7 @@ async fn lock_taken<H: HttpPost>(
         ),
         azlin_proto::private::stmts::payment_without_money(day, id, "declined", LOCK_TAKEN),
     ]);
-    svc.db.commit(&declined).await.map_err(tx_err)?;
+    svc.dbs.biz.commit(&declined).await.map_err(tx_err)?;
     Err(Response::error(
         409,
         "lock_used",
@@ -1260,7 +1272,7 @@ async fn late_sale<H: HttpPost>(
         .check(Check::Changed(1), "the checkout's sale is booked already")
         // a sale in another currency: its euros come with the money (providers::routes)
         .extend(fx_row(currency, amount, None, day));
-    match svc.db.commit(&tx).await {
+    match svc.dbs.biz.commit(&tx).await {
         Ok(_) => {
             // no checkout in the line (D37): the booked row names it for the operator
             log_err(
@@ -1299,7 +1311,8 @@ pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
     let day = now.div_euclid(86_400);
     let sql = "delete from signup_handoff where day < ? or (day < ? and checkout_id not in (select id from checkouts where method = ?))";
     match svc
-        .db
+        .dbs
+        .biz
         .execute(
             sql,
             args![
@@ -1326,7 +1339,7 @@ async fn sealed_signup<H: HttpPost>(
     // a database without the table (or with its shape from before) is behind the code: the poll
     // of a paid checkout says so (503) instead of an approved checkout with no drive to open
     // (REVIEW28 X-AR3-N6)
-    let rows = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+    let rows = svc.dbs.biz.query(sql, args![id]).await.map_err(db_err)?;
     Ok(rows.first().map(|r| r.str("sealed")))
 }
 
@@ -1342,7 +1355,8 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     // a database without the provider columns is behind the code: the poll of a provider's
     // checkout must not answer from the columns it has (REVIEW28 X-AR3-N6)
     let r = svc
-        .db
+        .dbs
+        .biz
         .query(with_provider, args![id])
         .await
         .map_err(db_err)?;
@@ -1357,7 +1371,8 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
     let is_cash = row.str("method") == cash::METHOD;
     let expires = row.i64("created_at") + cash::EXPIRES_SECS.to_i64();
     if is_cash && status == cash::AWAITING && now >= expires {
-        svc.db
+        svc.dbs
+            .biz
             .execute(EXPIRE_CASH, args![id])
             .await
             .map_err(db_err)?;
@@ -1398,7 +1413,7 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         if status == "pending" || status == "declined" {
             let sql =
                 "select decline_reason, decline_code, decline_text from checkouts where id = ?";
-            if let Ok(found) = svc.db.query(sql, args![id]).await {
+            if let Ok(found) = svc.dbs.biz.query(sql, args![id]).await {
                 if let Some(d) = found
                     .first()
                     .filter(|d| d.opt_str("decline_reason").is_some())
@@ -1447,7 +1462,7 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         "reversed" => CheckoutStatusWire::Reversed { reason: None },
         s if s == cash::REJECTED => {
             let sql = "select reason from payment_events where checkout_id = ? and kind = 'cash_rejected' order by id desc limit 1";
-            let found = svc.db.query(sql, args![id]).await.map_err(db_err)?;
+            let found = svc.dbs.biz.query(sql, args![id]).await.map_err(db_err)?;
             CheckoutStatusWire::Rejected {
                 reason: found.first().map(|r| r.str("reason")),
             }
@@ -1461,7 +1476,9 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         }
     };
     // PRICES §22: the receipt's fields once the sale is booked
-    let receipt = crate::tax::receipt(&svc.db, id).await.map_err(db_err)?;
+    let receipt = crate::tax::receipt(&svc.dbs.biz, id)
+        .await
+        .map_err(db_err)?;
     if let Some(receipt) = receipt {
         match serde_json::from_value::<ReceiptWire>(receipt) {
             Ok(receipt) => out.receipt = Some(receipt),
@@ -1517,12 +1534,12 @@ pub async fn webhook<H: HttpPost>(svc: &Service<H>, req: &Request, now: i64) -> 
         return Err(Response::error(400, "bad_event", "unknown event"));
     }
     // each event once: the provider's retries and a replay of a signed body change nothing
-    if webhook_seen(&svc.db, &event_id).await? {
+    if webhook_seen(&svc.dbs.biz, &event_id).await? {
         return Ok(Response::json(200, json!({"ok": true, "duplicate": true})));
     }
     let applied = record_event(svc, &body, now, webhook_note(&event_id, now)).await;
     if applied.is_ok() {
-        webhook_applied(&svc.db, &event_id, now).await;
+        webhook_applied(&svc.dbs.biz, &event_id, now).await;
     }
     applied
 }
@@ -1578,11 +1595,12 @@ pub async fn money_problems<H: HttpPost>(
     svc: &Service<H>,
     now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
 ) -> Vec<Page> {
-    let db = &svc.db;
     let mut found = Vec::new();
     let looks = [
-        short_payments(db).await,
-        unclaimed_drives(db, now).await.map(|n| n.map(Page::said)),
+        short_payments(&svc.dbs.biz).await,
+        unclaimed_drives(&svc.dbs.accounts, now)
+            .await
+            .map(|n| n.map(Page::said)),
     ];
     for look in looks {
         match look {
@@ -1711,7 +1729,8 @@ async fn record_event<H: HttpPost>(
         .and_then(|c| c.as_str())
         .ok_or_else(|| Response::error(400, "bad_request", "checkout_id"))?;
     let known = svc
-        .db
+        .dbs
+        .biz
         .query(
             "select id, method from checkouts where id = ?",
             args![checkout],
@@ -1761,14 +1780,14 @@ async fn record_event<H: HttpPost>(
         .and_then(|c| c.as_str())
         .map(String::from);
     // the provider's references, kept on the checkout (the payment side only, D37)
-    svc.db
+    svc.dbs.biz
         .execute(
             "update checkouts set mandate_ref = coalesce(mandate_ref, ?), provider_ref = coalesce(provider_ref, ?) where id = ?",
             args![mandate_ref, provider_ref.clone(), checkout],
         )
         .await
         .map_err(db_err)?;
-    crate::tax::on_webhook(&svc.db, checkout, body, now).await;
+    crate::tax::on_webhook(&svc.dbs.biz, checkout, body, now).await;
     if event == "paid" {
         let paid = is_cash.then_some(amount);
         approve_noted(svc, checkout, paid, true, now, Some(note)).await?;
@@ -1890,7 +1909,8 @@ async fn reverse_within<H: HttpPost>(
     // a database that does not answer is an error, never "not asked" (ARCH27 K5-11)
     let asked = kind == "refund"
         && !svc
-            .db
+            .dbs
+            .biz
             .query(
                 "select 1 as asked from refund_requests where checkout_id = ? limit 1",
                 args![checkout],
@@ -1901,7 +1921,8 @@ async fn reverse_within<H: HttpPost>(
     let day = azlin_proto::time::day_start(now.get());
     for _ in 0..azlin_proto::rowsig::CAS_TRIES {
         let earlier = svc
-            .db
+            .dbs
+            .biz
             .query(&earlier_sql, earlier_args.clone())
             .await
             .map_err(db_err)?
@@ -1950,7 +1971,7 @@ async fn reverse_within<H: HttpPost>(
                 format!("update checkouts set status = 'reversed' where id = ? and (? != 'refund' or {} >= {})", standing_refunds_sql(false), base_sql()),
                 args![checkout, kind],
             ));
-        match svc.db.commit(&tx).await {
+        match svc.dbs.biz.commit(&tx).await {
             Ok(_) => return Ok(()),
             Err(TxError::Refused(why)) if why == REFUND_OVER_PAID => {
                 return Err(Response::error(
@@ -2371,7 +2392,8 @@ pub async fn find_code<H: HttpPost>(
     };
     let h = voucher::hash(&n);
     let r = svc
-        .db
+        .dbs
+        .biz
         .query(
             "select tier, months, value_cents, redeemed, voided from vouchers where code_hash = ?",
             args![h.clone()],
@@ -2403,7 +2425,7 @@ pub async fn consume_code<H: HttpPost>(
     };
     let sql =
         "update vouchers set redeemed = 1 where code_hash = ? and redeemed = 0 and voided = 0";
-    let n = svc.db.execute(sql, args![h]).await.map_err(db_err)?;
+    let n = svc.dbs.biz.execute(sql, args![h]).await.map_err(db_err)?;
     Ok(n == 1)
 }
 
