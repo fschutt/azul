@@ -127,6 +127,26 @@ pub const fn home_of(table: &str) -> Home {
     Home::One(Db::Ctl)
 }
 
+/// The databases whose tables `sql` names, each once, in order of appearance: `Every` tables (`schema_meta`, `leases`) and names the
+/// matrix does not list (a node's own SQLite tables, a test's) count for none, so a statement over those alone names no database and
+/// goes to any. The one answer to "which database does this statement go to" (ARCH29 9.12.3): the guard of a `Handle`, the registry
+/// and the source gates ask it, and a statement that gives more than one is a cross-database statement.
+#[must_use]
+pub fn databases_of(sql: &str) -> Vec<Db> {
+    let mut out = Vec::new();
+    for name in crate::hrana::tables_of(sql) {
+        if table(&name).is_none() {
+            continue;
+        }
+        if let Home::One(db) = home_of(&name) {
+            if !out.contains(&db) {
+                out.push(db);
+            }
+        }
+    }
+    out
+}
+
 /// Who holds a token for which database and what it may do there (planning/architecture.md 4.1, the token table;
 /// ARCH29 9.12.3). A node and the export node hold none for `ops`, `accounts` and `biz`, and never will: the
 /// launch gate (no node token for money, drives, tax or keys) is the absence of those rows. AzCtl holds

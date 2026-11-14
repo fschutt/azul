@@ -165,6 +165,9 @@ mod outcome_tests;
 #[path = "tests/prices_tests.rs"]
 mod prices_tests;
 #[cfg(test)]
+#[path = "tests/private_gates_tests.rs"]
+mod private_gates_tests;
+#[cfg(test)]
 #[path = "tests/raft_golden_tests.rs"]
 mod raft_golden_tests;
 #[cfg(test)]

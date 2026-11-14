@@ -588,3 +588,47 @@ fn checked_new_accepts_a_select_that_holds() {
     assert_eq!(ok.rows, 10);
     assert!(ok.sql().ends_with("limit 10"), "{}", ok.sql());
 }
+
+/// ARCH31-4P U1 (ARCH29 9.12.3, 4.1): a select reads columns of one database, the one of its table. The kit builds a column's database from the
+/// matrix; a column that says another one is what the assertion of `Checked::new` refuses (the doctests of `Checked` are the `E0080`).
+#[test]
+fn arch31_4p_a_column_of_another_database_is_not_one_database() {
+    const ID: Col = Col::new("checkouts", "id", Kind::Hex { max: 64 });
+    const STRAY: Col = Col {
+        db: Db::Accounts,
+        ..ID
+    };
+    let base = Select {
+        cols: &[ID],
+        from: "checkouts",
+        filter: "",
+        decide_on: &[],
+        order: &[(ID, Dir::Asc)],
+        rows: 10,
+    };
+    assert!(base.is_one_database());
+    assert!(
+        !Select {
+            cols: &[ID, STRAY],
+            ..base
+        }
+        .is_one_database(),
+        "a column"
+    );
+    assert!(
+        !Select {
+            decide_on: &[STRAY],
+            ..base
+        }
+        .is_one_database(),
+        "a column the read decides on"
+    );
+    assert!(
+        !Select {
+            order: &[(STRAY, Dir::Asc)],
+            ..base
+        }
+        .is_one_database(),
+        "a column of the order"
+    );
+}

@@ -48,7 +48,7 @@ pub const VALUE_OVERHEAD: u64 = 48;
 /// each only its own signed rows. A column of a database a node writes is [`NodeWritten`] when it is read.
 /// Today there is ONE control database with four writers and [`authority::TABLES`] is the only record of
 /// who writes what: see [`db_of`] for what it gives until the split exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Db {
     Ctl,
     Rel,
@@ -380,6 +380,37 @@ impl Select {
         true
     }
 
+    /// Whether every column the read names lives in the database of `from`: one read, one database (ARCH29 9.12.3, 4.1). The guard of a
+    /// `Handle` refuses a statement of another database before it is sent, so a select whose columns came from two would never run.
+    /// [`Select::is_well_formed`] already holds every column to the table, which has one home; a column built by hand with another
+    /// `db` is what this refuses.
+    #[must_use]
+    pub const fn is_one_database(&self) -> bool {
+        let db = db_of(self.from) as u8;
+        let mut i = 0;
+        while i < self.cols.len() {
+            if self.cols[i].db as u8 != db {
+                return false;
+            }
+            i += 1;
+        }
+        let mut i = 0;
+        while i < self.decide_on.len() {
+            if self.decide_on[i].db as u8 != db {
+                return false;
+            }
+            i += 1;
+        }
+        let mut i = 0;
+        while i < self.order.len() {
+            if self.order[i].0.db as u8 != db {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
     /// Whether every column named is a column of `from`, there is at least one, and the read is
     /// bounded below by one row (a copied column of another table is a different statement).
     #[must_use]
@@ -446,7 +477,7 @@ impl Select {
 
 /// A [`Select`] that passed its assertions: the only thing [`FromRow::SELECT`] and [`Entry::select`] take
 /// (ARCH31R-7). Its field is private and its one constructor, [`Checked::new`], is a `const fn` that
-/// asserts - it reads at least one row of columns of its own table, its worst answer is within
+/// asserts - it reads at least one row of columns of its own table, all in one database, its worst answer is within
 /// [`ANSWER_MAX`], and no column it filters or orders on is one its writer controls - so a statement
 /// that breaks one is `E0080` where it is declared (`E0080` binds declarations; the registry test binds
 /// the text the declaration generates), and a `Checked` built by hand is `E0451`:
@@ -482,6 +513,39 @@ impl Select {
 /// read_through(&BARE);
 /// ```
 ///
+/// a select whose columns live in two databases is `E0080` (ARCH29 9.12.3: one read, one database; here a column that says it is the payments
+/// service's and a table that is the payer side's):
+///
+/// ```compile_fail,E0080
+/// use azlin_proto::q::{Checked, Col, Db, Dir, Kind, Select};
+/// const ID: Col = Col::new("checkouts", "id", Kind::Hex { max: 64 });
+/// const STRAY: Col = Col { db: Db::Accounts, ..ID };
+/// const MIXED: Checked = Checked::new(Select {
+///     cols: &[ID, STRAY],
+///     from: "checkouts",
+///     filter: "",
+///     decide_on: &[],
+///     order: &[(ID, Dir::Asc)],
+///     rows: 10,
+/// });
+/// ```
+///
+/// and so is one that names columns of another table, which lives in another database:
+///
+/// ```compile_fail,E0080
+/// use azlin_proto::q::{Checked, Col, Dir, Kind, Select};
+/// const ID: Col = Col::new("checkouts", "id", Kind::Hex { max: 64 });
+/// const DRIVE: Col = Col::new("drives", "id", Kind::Hex { max: 64 });
+/// const MIXED: Checked = Checked::new(Select {
+///     cols: &[ID, DRIVE],
+///     from: "checkouts",
+///     filter: "",
+///     decide_on: &[],
+///     order: &[(ID, Dir::Asc)],
+///     rows: 10,
+/// });
+/// ```
+///
 /// The same names with the door: the select checked by [`Checked::new`] reads.
 ///
 /// ```
@@ -511,6 +575,10 @@ impl Checked {
         assert!(
             select.is_well_formed(),
             "a select reads at least one row of columns of its own table"
+        );
+        assert!(
+            select.is_one_database(),
+            "a select's columns live in one database: the database of its table"
         );
         assert!(
             select.worst_answer() <= ANSWER_MAX,

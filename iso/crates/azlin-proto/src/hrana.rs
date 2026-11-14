@@ -1315,6 +1315,401 @@ pub fn table_of(stmt: &str) -> Option<String> {
     create_table_parts(stmt).map(|(t, _)| t)
 }
 
+/// A token of [`tables_of`]'s reading of a statement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlTok {
+    /// A bare word, lowercased: a keyword or an unquoted name.
+    Word(String),
+    /// A `"name"`, `` `name` `` or `[name]`, lowercased: a name, never a keyword.
+    Quoted(String),
+    Punct(char),
+    /// A string literal, a number or a parameter: no name.
+    Other,
+}
+
+/// `sql` as [`SqlTok`]s: comments (`-- ..`, `/* .. */`) left out, `'..'` literals (with `''`) one [`SqlTok::Other`].
+fn sql_tokens(sql: &str) -> Vec<SqlTok> {
+    let c: Vec<char> = sql.chars().collect();
+    let n = c.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let ch = c[i];
+        if ch.is_whitespace() {
+            i += 1;
+        } else if ch == '-' && c.get(i + 1) == Some(&'-') {
+            while i < n && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/' && c.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < n && !(c[i] == '*' && c.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+        } else if ch == '\'' {
+            i += 1;
+            while i < n {
+                if c[i] == '\'' {
+                    if c.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            i += 1;
+            out.push(SqlTok::Other);
+        } else if ch == '"' || ch == '`' || ch == '[' {
+            let close = if ch == '[' { ']' } else { ch };
+            let start = i + 1;
+            i = start;
+            while i < n && c[i] != close {
+                i += 1;
+            }
+            out.push(SqlTok::Quoted(
+                c[start..i.min(n)].iter().collect::<String>().to_lowercase(),
+            ));
+            i += 1;
+        } else if ch.is_alphabetic() || ch == '_' {
+            let start = i;
+            while i < n && (c[i].is_alphanumeric() || c[i] == '_' || c[i] == '$') {
+                i += 1;
+            }
+            out.push(SqlTok::Word(
+                c[start..i].iter().collect::<String>().to_lowercase(),
+            ));
+        } else if ch.is_ascii_digit() {
+            while i < n && (c[i].is_alphanumeric() || c[i] == '.' || c[i] == '_') {
+                i += 1;
+            }
+            out.push(SqlTok::Other);
+        } else if matches!(ch, '?' | ':' | '@' | '$') {
+            i += 1;
+            while i < n && (c[i].is_alphanumeric() || c[i] == '_') {
+                i += 1;
+            }
+            out.push(SqlTok::Other);
+        } else {
+            out.push(SqlTok::Punct(ch));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// What [`tables_of`] knows at one level of parentheses.
+#[derive(Debug, Default, Clone, Copy)]
+struct SqlFrame {
+    /// Inside the table list of a `from`.
+    in_from: bool,
+    /// The next name is a table.
+    expect: bool,
+    /// A table (or a sub-select) just ended: a comma starts the next one.
+    after_table: bool,
+    /// Inside the condition of a join: its commas are no table list.
+    on_expr: bool,
+    /// The table being expected follows `from` or `join` (it may carry an alias, and a name followed by `(` is a function).
+    from_kind: bool,
+}
+
+/// Words that end the table list of a `from`.
+const FROM_ENDS: [&str; 14] = [
+    "where",
+    "group",
+    "order",
+    "limit",
+    "offset",
+    "having",
+    "union",
+    "intersect",
+    "except",
+    "window",
+    "returning",
+    "select",
+    "set",
+    "values",
+];
+
+/// Words that cannot be the alias of a table.
+const NOT_ALIAS: [&str; 28] = [
+    "where",
+    "join",
+    "left",
+    "right",
+    "full",
+    "inner",
+    "outer",
+    "cross",
+    "natural",
+    "on",
+    "using",
+    "order",
+    "group",
+    "limit",
+    "having",
+    "union",
+    "intersect",
+    "except",
+    "set",
+    "values",
+    "select",
+    "window",
+    "returning",
+    "indexed",
+    "not",
+    "as",
+    "default",
+    "offset",
+];
+
+/// The tables a statement names, lowercased, each once, in the order they first appear (ARCH29 9.12.3, 4PD-13). The ONE reading of a
+/// statement's tables: the client guard of a `Handle`, the registry's per-database check, the source gates and the outbox's
+/// splitter all call this function and no other.
+///
+/// The grammar it reads (each clause has a case in `tests/tables_of_tests.rs`). A table is the name in these positions:
+///
+/// - after `from`, after every `join` (`left`, `inner`, `cross`, `natural` and the rest read the same), and after a comma in a
+///   from-list that no `on` condition interrupts (`from a, b`);
+/// - after `into` (`insert into`, `insert or replace into`, `replace into`);
+/// - after `update` (and its `or <action>`), except `do update set` and a trigger's `update on` / `update of`;
+/// - after `delete from`;
+/// - after `create table`, `drop table` and `alter table` (and `if [not] exists`), and after `rename to` of an `alter table`;
+/// - after the first `on` of a `create [unique] index` and of a `create trigger`.
+///
+/// Reading the names: a quoted name (`"t"`, `` `t` ``, `[t]`) is a name; a schema-qualified one (`main.t`, `"main"."t"`) reads as its
+/// last component; an alias (`from t x`, `from t as x`) is no table; a name made by `with` is no table where it is read; a name followed
+/// by `(` in a from-list is a table-valued function (`json_each(..)`) and no table; `pragma_*` and `sqlite_*` (`sqlite_master`,
+/// `sqlite_sequence`) are no table of the control plane and are left out; a sub-select (`(select .. from t)`, in a `where`, a
+/// `from` or a column) is read in its own parentheses like the statement it is; words inside string literals and comments are not
+/// read. A name that no schema file has (a node's own SQLite tables: `objects`, `chunks`) is returned like any other and is neutral
+/// to every caller, which asks [`crate::authority::home_of`] and the matrix about the tables it knows.
+///
+/// Not read, stated: a `pragma table_info(t)` argument; a table of a comma list after a join's `on` condition; the tables a trigger or a
+/// foreign key action touches inside the database (they are the database's own); a statement assembled from pieces (`{}` in a table
+/// position reads as no table: the source gates resolve those from a const, and the guard sees the final text).
+#[must_use]
+pub fn tables_of(sql: &str) -> Vec<String> {
+    let t = sql_tokens(sql);
+    let n = t.len();
+    let is_word = |i: usize, w: &str| matches!(t.get(i), Some(SqlTok::Word(x)) if x == w);
+    let is_punct = |i: usize, c: char| matches!(t.get(i), Some(SqlTok::Punct(x)) if *x == c);
+    let name_at = |i: usize| -> Option<&str> {
+        match t.get(i) {
+            Some(SqlTok::Word(x) | SqlTok::Quoted(x)) => Some(x.as_str()),
+            _ => None,
+        }
+    };
+    // the names a `with` clause makes: `name [(columns)] as [not] [materialized] (`
+    let mut ctes: Vec<&str> = Vec::new();
+    for i in 0..n {
+        if !is_word(i, "as") {
+            continue;
+        }
+        let mut j = i + 1;
+        if is_word(j, "not") {
+            j += 1;
+        }
+        if is_word(j, "materialized") {
+            j += 1;
+        }
+        if !is_punct(j, '(') {
+            continue;
+        }
+        let mut k = i.checked_sub(1);
+        if k.is_some_and(|k| is_punct(k, ')')) {
+            let mut depth = 0i32;
+            while let Some(at) = k {
+                if is_punct(at, ')') {
+                    depth += 1;
+                } else if is_punct(at, '(') {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                k = at.checked_sub(1);
+            }
+            k = k.and_then(|at| at.checked_sub(1));
+        }
+        let Some(k) = k else { continue };
+        let Some(name) = name_at(k) else { continue };
+        let dotted = k > 0 && is_punct(k - 1, '.');
+        let after_with =
+            k == 0 || is_word(k - 1, "with") || is_word(k - 1, "recursive") || is_punct(k - 1, ',');
+        if !dotted && after_with {
+            ctes.push(name);
+        }
+    }
+    let first = t.iter().find_map(|x| match x {
+        SqlTok::Word(w) => Some(w.as_str()),
+        _ => None,
+    });
+    let mut out: Vec<String> = Vec::new();
+    let mut stack = vec![SqlFrame::default()];
+    let (mut want_on, mut table_kw_seen, mut renamed) = (false, false, false);
+    let mut i = 0;
+    while i < n {
+        let top = stack.len() - 1;
+        if let SqlTok::Punct(c) = &t[i] {
+            match c {
+                '(' => {
+                    if stack[top].expect {
+                        stack[top].expect = false;
+                        stack[top].after_table = true;
+                    }
+                    stack.push(SqlFrame::default());
+                }
+                ')' => {
+                    if stack.len() > 1 {
+                        stack.pop();
+                    }
+                }
+                ',' => {
+                    let f = &mut stack[top];
+                    if f.expect {
+                        f.expect = false;
+                    } else if f.in_from && f.after_table && !f.on_expr {
+                        f.expect = true;
+                        f.after_table = false;
+                        f.from_kind = true;
+                    }
+                }
+                ';' => {
+                    for f in &mut stack {
+                        *f = SqlFrame::default();
+                    }
+                }
+                _ => stack[top].expect = false,
+            }
+            i += 1;
+            continue;
+        }
+        if stack[top].expect {
+            let (keyword, name) = match &t[i] {
+                SqlTok::Word(w) => (true, Some(w.as_str())),
+                SqlTok::Quoted(w) => (false, Some(w.as_str())),
+                _ => (false, None),
+            };
+            let Some(name) = name else {
+                // a parameter or a literal where a name should be: no table here
+                stack[top].expect = false;
+                continue;
+            };
+            if keyword
+                && matches!(first, Some("create" | "drop"))
+                && matches!(name, "if" | "not" | "exists" | "temp" | "temporary")
+            {
+                i += 1;
+                continue;
+            }
+            if keyword && matches!(name, "select" | "values" | "with") {
+                stack[top].expect = false;
+                continue;
+            }
+            // schema-qualified: the last component
+            let (mut j, mut name) = (i, name);
+            while is_punct(j + 1, '.') {
+                let Some(next) = name_at(j + 2) else { break };
+                name = next;
+                j += 2;
+            }
+            let from_kind = stack[top].from_kind;
+            let function = from_kind && is_punct(j + 1, '(');
+            let neutral = function
+                || name.starts_with("sqlite_")
+                || name.starts_with("pragma_")
+                || (from_kind && ctes.contains(&name));
+            if !neutral && !out.iter().any(|x| x == name) {
+                out.push(name.to_string());
+            }
+            stack[top].expect = false;
+            stack[top].after_table = true;
+            i = j + 1;
+            // an alias after a table of a from-list
+            if from_kind && i < n {
+                if is_word(i, "as") && name_at(i + 1).is_some() {
+                    i += 2;
+                } else if matches!(&t[i], SqlTok::Quoted(_))
+                    || matches!(&t[i], SqlTok::Word(w) if !NOT_ALIAS.contains(&w.as_str()))
+                {
+                    i += 1;
+                }
+            }
+            if renamed && first == Some("alter") {
+                renamed = false;
+            }
+            continue;
+        }
+        if let SqlTok::Word(w) = &t[i] {
+            let f = &mut stack[top];
+            match w.as_str() {
+                "from" => {
+                    if i > 0 && is_word(i - 1, "distinct") {
+                        i += 1;
+                        continue;
+                    }
+                    *f = SqlFrame {
+                        in_from: true,
+                        expect: true,
+                        from_kind: true,
+                        ..SqlFrame::default()
+                    };
+                }
+                "join" => {
+                    f.expect = true;
+                    f.from_kind = true;
+                    f.on_expr = false;
+                    f.after_table = false;
+                }
+                "into" => {
+                    f.expect = true;
+                    f.from_kind = false;
+                }
+                "update" => {
+                    if !(is_word(i + 1, "set") || is_word(i + 1, "on") || is_word(i + 1, "of")) {
+                        if is_word(i + 1, "or") && i + 2 < n {
+                            i += 2;
+                        }
+                        f.expect = true;
+                        f.from_kind = false;
+                    }
+                }
+                "table" if matches!(first, Some("create" | "drop" | "alter")) && !table_kw_seen => {
+                    table_kw_seen = true;
+                    f.expect = true;
+                    f.from_kind = false;
+                }
+                "index" | "trigger" if first == Some("create") => want_on = true,
+                "on" => {
+                    if want_on {
+                        want_on = false;
+                        f.expect = true;
+                        f.from_kind = false;
+                    } else if !is_word(i + 1, "conflict") {
+                        f.on_expr = true;
+                    }
+                }
+                "using" => f.on_expr = true,
+                "rename" if first == Some("alter") => renamed = true,
+                "to" if renamed && first == Some("alter") => {
+                    f.expect = true;
+                    f.from_kind = false;
+                }
+                w if FROM_ENDS.contains(&w) => {
+                    f.in_from = false;
+                    f.after_table = false;
+                    f.on_expr = false;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// `(table, the text between its parentheses)` of a `create table` statement.
 fn create_table_parts(stmt: &str) -> Option<(String, &str)> {
     let words: Vec<&str> = stmt.split_whitespace().take(6).collect();
@@ -1485,6 +1880,10 @@ pub(crate) fn ready<F: Future>(f: F) -> F::Output {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/tables_of_tests.rs"]
+mod tables_of_tests;
 
 #[cfg(test)]
 mod tests {

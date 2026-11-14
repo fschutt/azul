@@ -30,8 +30,10 @@
 
 use std::collections::BTreeSet;
 
+use crate::authority;
 use crate::hrana::{self, Value};
-use crate::q::{self, Col, Entry, Kind, What};
+use crate::q::{self, Col, Db, Entry, Kind, What};
+use crate::schema;
 
 /// The schemas the registry keeps, oldest first, each with its version (`schema_meta.version`): a
 /// fixture for every version before the current one (`iso/schema/fixtures/control-v2.sql`, the schema
@@ -311,15 +313,83 @@ pub fn check<S: Sql>(schemas: &[(u32, &str)], entries: &[Entry]) -> Result<Repor
     }
 }
 
-/// [`check`] against the schemas the registry keeps ([`SCHEMAS`]), which must be complete.
+/// Every entry against the schemas of the DATABASES (ARCH29 9.12.3, version 5): a statement prepares on the schema of the database its tables
+/// live in ([`schema::sql`], `common.sql` and its own file) and is refused on each of the others ("no such table"), so a statement that
+/// reads a table of one database through the handle of another fails here and not in production; a statement that names the tables of two
+/// databases is a finding of its own (one statement, one database). A statement that names no table of the matrix (`Every` tables only, or a
+/// node's own SQLite tables) names no database and is not judged. The databases are those with a schema file ([`schema::BUILT`]);
+/// the node-written tables, which have no database of their own before 4b and 4c, live in `ctl`'s file.
 ///
 /// # Errors
-/// As [`check`], and [`schemas_are_complete`]'s.
+/// Every problem found, each a sentence naming the statement.
+pub fn check_databases<S: Sql>(entries: &[Entry]) -> Result<(), Vec<String>> {
+    let mut problems = Vec::new();
+    let mut open: Vec<(Db, S)> = Vec::new();
+    for db in schema::BUILT {
+        let Some(sql) = schema::sql(db) else { continue };
+        match S::open(sql) {
+            Ok(s) => open.push((db, s)),
+            Err(e) => problems.push(format!("the schema of {} does not apply: {e}", db.name())),
+        }
+    }
+    for e in entries {
+        if i64::from(e.from_version) > hrana::SCHEMA_VERSION {
+            continue;
+        }
+        let sql = e.sql();
+        match authority::databases_of(&sql).as_slice() {
+            [] => {}
+            [home] => {
+                for (db, s) in &open {
+                    match (s.prepare(&sql), db == home) {
+                        (Ok(()), true) | (Err(_), false) => {}
+                        (Err(why), true) => problems.push(format!(
+                            "{} is refused on {}, the database its tables live in: {why}",
+                            e.name,
+                            db.name()
+                        )),
+                        (Ok(()), false) => problems.push(format!(
+                            "{} prepares on {} as well as on {}: it names a table that is in both schemas, which no table is",
+                            e.name,
+                            db.name(),
+                            home.name()
+                        )),
+                    }
+                }
+            }
+            homes => problems.push(format!(
+                "{} names the tables of {} databases ({}): one statement, one database (ARCH29 9.12.3)",
+                e.name,
+                homes.len(),
+                homes.iter().map(|d| d.name()).collect::<Vec<_>>().join(", ")
+            )),
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems)
+    }
+}
+
+/// [`check`] against the schemas the registry keeps ([`SCHEMAS`]), which must be complete, and [`check_databases`] (the same entries against
+/// the schema of each database) once those pass.
+///
+/// # Errors
+/// As [`check`], and [`schemas_are_complete`]'s, and [`check_databases`]'s.
 pub fn check_current<S: Sql>(entries: &[Entry]) -> Result<Report, Vec<String>> {
     let mut problems: Vec<String> = schemas_are_complete().err().into_iter().collect();
     match check::<S>(SCHEMAS, entries) {
-        Ok(report) if problems.is_empty() => Ok(report),
-        Ok(_) => Err(problems),
+        Ok(report) => {
+            if let Err(mut more) = check_databases::<S>(entries) {
+                problems.append(&mut more);
+            }
+            if problems.is_empty() {
+                Ok(report)
+            } else {
+                Err(problems)
+            }
+        }
         Err(mut more) => {
             problems.append(&mut more);
             Err(problems)

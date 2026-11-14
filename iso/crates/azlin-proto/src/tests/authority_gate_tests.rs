@@ -505,3 +505,25 @@ fn arch31_4p_a_node_holds_no_token_for_a_private_database() {
     assert_eq!(access(Role::Node, Db::Ctl), Db::Ctl.node_scope());
     assert_eq!(access(Role::Operator, Db::Ops), Access::ReadWrite);
 }
+
+/// ARCH31-4P U1 (ARCH29 9.12.3): a statement's databases are the homes of its tables, each once, in order; a table of every database and a name
+/// the matrix does not list name none, so a statement over those alone goes to any database.
+#[test]
+fn arch31_4p_a_statements_databases_are_the_homes_of_its_tables() {
+    use crate::authority::databases_of;
+    use crate::q::Db;
+    assert_eq!(
+        databases_of("select * from drives d join checkouts c on c.id = d.id"),
+        [Db::Accounts, Db::Biz]
+    );
+    assert_eq!(databases_of("select * from blocks"), [Db::Ctl]);
+    assert_eq!(databases_of("select * from sites"), [Db::Ops]);
+    assert!(databases_of("select * from leases").is_empty());
+    assert!(databases_of("select * from objects").is_empty());
+    assert_eq!(
+        databases_of(
+            "update drives set a = (select b from checkouts) where id in (select id from drives)"
+        ),
+        [Db::Accounts, Db::Biz]
+    );
+}

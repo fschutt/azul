@@ -2495,6 +2495,9 @@ mod rf23_tests;
 #[cfg(test)]
 #[path = "tests/pool_gate_tests.rs"]
 mod pool_gate_tests;
+#[cfg(test)]
+#[path = "tests/tables_of_differential_tests.rs"]
+mod tables_of_differential_tests;
 
 #[cfg(test)]
 mod tests {

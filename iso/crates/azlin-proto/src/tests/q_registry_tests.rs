@@ -4,6 +4,46 @@
 
 use super::*;
 
+/// A SQLite that knows only which tables a schema makes: enough for the per-database check, which asks whether a statement's tables
+/// are there (the real preparing is azctl's `q_kit_tests`, on rusqlite).
+struct Tables(BTreeSet<String>);
+
+impl Sql for Tables {
+    fn open(schema: &str) -> Result<Tables, String> {
+        Ok(Tables(
+            hrana::split_sql(schema)
+                .iter()
+                .filter_map(|s| hrana::table_of(s))
+                .collect(),
+        ))
+    }
+
+    fn prepare(&self, sql: &str) -> Result<(), String> {
+        for t in hrana::tables_of(sql) {
+            let known = crate::authority::table(&t).is_some();
+            if known && !self.0.contains(&t) {
+                return Err(format!("no such table: {t}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn columns(&self, _table: &str) -> Result<Vec<String>, String> {
+        Err("not needed".into())
+    }
+
+    fn steps(&self, _sql: &str, _args: &[Value]) -> Result<u64, String> {
+        Err("not needed".into())
+    }
+}
+
+const DRIVE_READ: &str = "select id from drives where id = ?";
+const CHECKOUT_READ: &str = "select id from checkouts where id = ?";
+const NODE_READ: &str = "select value from node_config where key = ?";
+const CROSS: &str = "select d.id from drives d join checkouts c on c.drive = d.id";
+const LEASE: &str = "select holder from leases where name = ?";
+const NODES_OWN: &str = "select chunk_id from missing where slot = ?1";
+
 /// The text of the `drives` table in `schema`: up to the next table.
 fn drives(schema: &str) -> &str {
     let from = schema
@@ -74,4 +114,68 @@ fn the_identifiers_of_a_filter_are_read_outside_its_strings() {
     );
     assert_eq!(identifiers("s = 'it''s' or u"), ["s", "or", "u"]);
     assert!(identifiers("").is_empty());
+}
+
+/// ARCH31-4P U1 (ARCH29 9.12.3; 4.1 one writer each): every registered statement prepares on ITS database's schema, a statement of two
+/// databases is a finding, and a statement that names no table of the matrix (a table of every database, a node's own SQLite table) is not judged.
+#[test]
+fn arch31_4p_a_statement_prepares_on_its_database_and_on_no_other() {
+    const OK: &[Entry] = &[
+        Entry::raw("drives::read", DRIVE_READ, 5),
+        Entry::raw("checkouts::read", CHECKOUT_READ, 5),
+        Entry::raw("node_config::read", NODE_READ, 5),
+        Entry::raw("leases::read", LEASE, 5),
+        Entry::raw("storage::own", NODES_OWN, 5),
+    ];
+    assert_eq!(check_databases::<Tables>(OK), Ok(()));
+    let cross = check_databases::<Tables>(&[Entry::raw("drives::checkout", CROSS, 5)])
+        .expect_err("a statement of two databases");
+    assert_eq!(cross.len(), 1, "{cross:?}");
+    assert!(
+        cross[0].contains("drives::checkout") && cross[0].contains("accounts, biz"),
+        "{cross:?}"
+    );
+}
+
+/// The negative control of the one above: a SQLite that prepares everything is what a registry on the union of the schemas would be, and the
+/// check says so for every statement that names a table (the mutant "check_current preparing on the union" fails here).
+#[test]
+fn arch31_4p_a_statement_that_prepares_on_another_database_is_a_finding() {
+    struct Anything;
+    impl Sql for Anything {
+        fn open(_: &str) -> Result<Anything, String> {
+            Ok(Anything)
+        }
+        fn prepare(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn columns(&self, _: &str) -> Result<Vec<String>, String> {
+            Err("not needed".into())
+        }
+        fn steps(&self, _: &str, _: &[Value]) -> Result<u64, String> {
+            Err("not needed".into())
+        }
+    }
+    let found = check_databases::<Anything>(&[
+        Entry::raw("drives::read", DRIVE_READ, 5),
+        Entry::raw("leases::read", LEASE, 5),
+    ])
+    .expect_err("every database prepares it");
+    // the three other databases, for the one statement that names a table; none for the lease read
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|p| p.contains("drives::read") && p.contains("accounts")),
+        "{found:?}"
+    );
+}
+
+/// A statement the registry says needs a schema of a later version than the code's is not judged against a database that has no such schema yet.
+#[test]
+fn arch31_4p_an_entry_of_a_later_version_is_left_to_its_version() {
+    assert_eq!(
+        check_databases::<Tables>(&[Entry::raw("drives::read", DRIVE_READ, 6)]),
+        Ok(())
+    );
 }
