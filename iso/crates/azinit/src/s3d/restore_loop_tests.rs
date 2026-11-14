@@ -90,6 +90,12 @@ struct Bed {
     seed: azlin_proto::keys::Seed,
     t: i64,
     control: rusqlite::Connection,
+    /// Seconds added to the control database's clock when the loop asks for it (`db_now_stmt`): a leader that has led for hours.
+    skew: Cell<i64>,
+    /// The leader's replica cannot be read (`restore_ran` fails).
+    unreadable: Cell<bool>,
+    /// The control database answers no statement but its clock (a page that cannot be read).
+    page_down: Cell<bool>,
 }
 
 const NODE: u64 = 4;
@@ -126,6 +132,9 @@ impl Bed {
             seed: azlin_proto::keys::Seed([9; 32]),
             t,
             control,
+            skew: Cell::new(0),
+            unreadable: Cell::new(false),
+            page_down: Cell::new(false),
         };
         for k in ["p/a", "p/b", "p/c", "q/x"] {
             bed.apply(RaftRequest::Put {
@@ -276,7 +285,26 @@ impl Bed {
         restore_pass(
             RestorePlan { now, memory },
             &[1],
-            |stmt| std::future::ready(control_query(&self.control, &stmt)),
+            |stmt| {
+                if self.page_down.get() && stmt.sql != rl::db_now_stmt().sql {
+                    return std::future::ready(Err(azlin_proto::hrana::HranaError::Http(
+                        503,
+                        "the control database does not answer".into(),
+                    )));
+                }
+                let mut answer = control_query(&self.control, &stmt);
+                // the database's clock, moved by the test: the loop asks it once a stint
+                if stmt.sql == rl::db_now_stmt().sql {
+                    if let Ok(rows) = &mut answer {
+                        if let Some(Value::Integer(n)) =
+                            rows.rows.first_mut().and_then(|r| r.first_mut())
+                        {
+                            *n += self.skew.get();
+                        }
+                    }
+                }
+                std::future::ready(answer)
+            },
             || async {
                 RestoreRound {
                     buckets: &buckets,
@@ -304,7 +332,13 @@ impl Bed {
                 writes.borrow_mut().push((id, sql, values));
                 std::future::ready(())
             },
-            |id| std::future::ready(self.db.borrow().restore_ran(&id, PAGES_MAX)),
+            |id| {
+                std::future::ready(if self.unreadable.get() {
+                    Read::Failed("the replica does not answer".into())
+                } else {
+                    self.db.borrow().restore_ran(&id, PAGES_MAX)
+                })
+            },
         )
         .await;
         Run {
@@ -677,6 +711,229 @@ async fn x_delta_4rd_6_a_leader_clock_two_days_off_decides_nothing() {
             "a leader {skew} seconds off did not run a young request"
         );
     }
+}
+
+/// The events of this thread since `logging::tap()` (the tap is off again after this): (kind, message).
+fn events() -> Vec<(String, String)> {
+    crate::util::logging::tapped()
+        .into_iter()
+        .map(|e| (e.kind, e.message))
+        .collect()
+}
+
+/// X-DELTA-NODE5-1, X-DELTA-OFFSITE4-7, X-DELTA-OFFSITE5-3 (carried over by ARCH31-4R: the old tests of the edited request, of its event and of the refusals went with
+/// the sweep): a signed request a node token edited (a signed column and the word `done` beside it) is not run, is told ONCE for the stint by a paged event that names it
+/// and says what to do, and nothing is written for it (no refusal, no report); the request beside it that nobody edited runs and says nothing of the kind.
+#[tokio::test]
+async fn x_delta_node5_1_an_edited_signed_request_is_not_run_told_once_and_nothing_is_written_for_it(
+) {
+    let bed = Bed::new();
+    bed.queue("r_ok", "p/", 60);
+    bed.queue("r_edit", "q/", 90);
+    bed.control
+        .execute(
+            "update restore_requests set as_of = as_of + 1, status = 'done' where id = 'r_edit'",
+            [],
+        )
+        .unwrap();
+    crate::util::logging::tap();
+    let mut memory = RestoreMemory::default();
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        runs.push(bed.once(&mut memory).await);
+    }
+    let said = events();
+    assert!(
+        pages_in(&runs[0], "r_ok") >= 1,
+        "the request nobody edited runs"
+    );
+    assert!(
+        runs.iter().all(|r| pages_in(r, "r_edit") == 0),
+        "an edited request is not run"
+    );
+    assert!(
+        runs.iter()
+            .all(|r| !r.writes.iter().any(|(id, _, _)| id == "r_edit")),
+        "and nothing is written for it"
+    );
+    let about = |id: &str| {
+        said.iter()
+            .filter(|(_, m)| m.contains(&format!("restore {id}:")))
+            .collect::<Vec<_>>()
+    };
+    let edit = about("r_edit");
+    assert_eq!(edit.len(), 1, "told once for the stint: {said:?}");
+    assert_eq!(
+        edit[0].0, "restore_altered",
+        "a paged kind (X-DELTA-OFFSITE4-7)"
+    );
+    assert!(
+        edit[0].1.contains("have the customer ask again")
+            && edit[0].1.contains("look at who wrote it"),
+        "{}",
+        edit[0].1
+    );
+    assert!(
+        about("r_ok").iter().all(|(k, _)| k != "restore_altered"),
+        "a request nobody edited says nothing of the kind: {said:?}"
+    );
+}
+
+/// X-DELTA-OFFSITE4-1 (carried over: the old test of the telling of junk): the rows of the window that do not verify are told a few by name (at most `RESTORE_TELL_MAX`
+/// a round, each once for the stint) and the rest of a round in ONE event, so a node token that fills the window costs the operator one event and the leader a check
+/// each, never a thousand events a minute that push out the events the operator needs.
+#[tokio::test]
+async fn x_delta_offsite4_1_junk_is_told_a_few_by_name_and_the_rest_in_one_event() {
+    let bed = Bed::new();
+    bed.junk("j_", 45, bed.t - 30, "b");
+    let named = |said: &[(String, String)]| -> Vec<String> {
+        said.iter()
+            .filter(|(k, m)| k == "restore_altered" && m.contains("its row says"))
+            .map(|(_, m)| m.clone())
+            .collect()
+    };
+    crate::util::logging::tap();
+    let mut memory = RestoreMemory::default();
+    let _ = bed.once(&mut memory).await;
+    let first = events();
+    assert_eq!(named(&first).len(), RESTORE_TELL_MAX, "{first:?}");
+    let rest: Vec<_> = first
+        .iter()
+        .filter(|(_, m)| m.contains("more rows of the window do not verify"))
+        .collect();
+    assert_eq!(rest.len(), 1, "the rest in one event: {first:?}");
+    assert!(rest[0].1.contains("25 more rows"), "{}", rest[0].1);
+    // the next round tells the rows it had no words left for, and none of the first twenty again
+    crate::util::logging::tap();
+    let _ = bed.once(&mut memory).await;
+    let second = events();
+    let again: Vec<String> = named(&second)
+        .into_iter()
+        .filter(|m| named(&first).contains(m))
+        .collect();
+    assert!(
+        again.is_empty(),
+        "a row is told once for the stint: {again:?}"
+    );
+    assert_eq!(
+        named(&second).len(),
+        20,
+        "the twenty after them: {second:?}"
+    );
+}
+
+/// X-AR2-A4 (carried over: `x_ar2_a4_a_replica_that_cannot_be_read_runs_and_reports_nothing`): a replica that cannot be read is no answer - not "never applied", which would run
+/// the request again: it waits for the next round, nothing is proposed and nothing is written, and the round after, that reads, runs it.
+#[tokio::test]
+async fn x_ar2_a4_a_replica_that_cannot_be_read_is_no_answer_and_the_request_waits() {
+    let bed = Bed::new();
+    bed.queue("r_wait", "p/", 60);
+    let mut memory = RestoreMemory::default();
+    bed.unreadable.set(true);
+    let run = bed.once(&mut memory).await;
+    assert!(
+        run.ids.is_empty() && run.writes.is_empty(),
+        "a replica that cannot be read decided something: {:?} {:?}",
+        run.ids,
+        run.writes
+    );
+    bed.unreadable.set(false);
+    let run = bed.once(&mut memory).await;
+    assert!(
+        pages_in(&run, "r_wait") >= 1,
+        "the next round, that reads, runs it"
+    );
+}
+
+/// X-DELTA-OFFSITE5-2 (carried over: the old tests of a queue or a sweep that cannot be read): a page that cannot be read works nothing and is tried again every round; after
+/// `UNREAD_QUEUE_ROUNDS` rounds in a row (five minutes) it is told, once, by a paged event, and not before; the round that reads works the request again and the count starts over.
+#[tokio::test]
+async fn x_delta_offsite5_2_a_page_that_cannot_be_read_is_told_after_five_minutes_and_works_nothing(
+) {
+    let bed = Bed::new();
+    let mut memory = RestoreMemory::default();
+    // the first look reads the clock and sets the floor
+    let _ = bed.once(&mut memory).await;
+    bed.queue("r_wait", "p/", 60);
+    bed.page_down.set(true);
+    crate::util::logging::tap();
+    for _ in 0..UNREAD_QUEUE_ROUNDS - 1 {
+        let run = bed.once(&mut memory).await;
+        assert!(
+            run.ids.is_empty() && run.writes.is_empty(),
+            "a page that cannot be read worked a request"
+        );
+    }
+    let before = events();
+    assert!(
+        before
+            .iter()
+            .all(|(_, m)| !m.contains("could not be read for")),
+        "told before the five minutes: {before:?}"
+    );
+    crate::util::logging::tap();
+    let _ = bed.once(&mut memory).await;
+    let said = events();
+    let told: Vec<_> = said
+        .iter()
+        .filter(|(k, m)| k == "restore_altered" && m.contains("could not be read for"))
+        .collect();
+    assert_eq!(told.len(), 1, "told once, as a paged kind: {said:?}");
+    bed.page_down.set(false);
+    let run = bed.once(&mut memory).await;
+    assert!(
+        pages_in(&run, "r_wait") >= 1,
+        "the round that reads works the request"
+    );
+    assert_eq!(memory.queue_failing, 0, "the count starts over");
+}
+
+/// X-DELTA-OFFSITE4-1 (carried over: a leader that changes in the middle of a pass starts the next from the top): what a leader remembers is dropped when it stops
+/// leading, so a node that takes over reaches back an hour from its own first look only, says again what it finds and starts its pass from the newest rows.
+#[test]
+fn a_node_that_stops_leading_forgets_its_stint() {
+    let mut l = RestoreLoop::default();
+    let now = Instant::now();
+    {
+        let RestorePlan { memory, .. } = l.begin_at(true, now).expect("a leader's round");
+        memory.floor = Some(5);
+        memory.begun.insert("r".to_string());
+        memory.told.insert("t".to_string());
+    }
+    assert!(
+        l.begin_at(false, now).is_none(),
+        "a node that does not lead has no round"
+    );
+    let RestorePlan { memory, .. } = l.begin_at(true, now).expect("a leader's round again");
+    assert!(
+        memory.floor.is_none()
+            && memory.cursor.is_none()
+            && memory.begun.is_empty()
+            && memory.told.is_empty(),
+        "{memory:?}"
+    );
+}
+
+/// P-A (ARCH29 9.11.2, R3): a leader that has led without a break KEEPS the floor of its first look: a request made after it stays inside the reach for as long
+/// as the leader leads, so a restore the leader began runs on for hours. The floor reset to an hour before the database's now every round would make that request
+/// `Within` after an hour and tell it as not run. Two rounds of one stint, the database's clock two hours apart: a request begun ten minutes before the second
+/// round's first look is run by the second round and nothing is told.
+#[tokio::test]
+async fn a_leader_that_has_led_without_a_break_keeps_the_floor_of_its_first_look() {
+    let bed = Bed::new();
+    let mut memory = RestoreMemory::default();
+    // the first look: the floor is an hour before the database's now
+    bed.once(&mut memory).await;
+    bed.queue("r_begun", "p/", 600);
+    bed.latch("r_begun", rl::ReportStatus::Running);
+    // two hours on, the same stint: the same floor
+    bed.skew.set(2 * 3_600);
+    let run = bed.once(&mut memory).await;
+    assert!(
+        pages_in(&run, "r_begun") >= 1,
+        "a request begun inside this stint's reach is run for as long as the stint lasts"
+    );
+    assert!(memory.said.is_empty(), "nothing is told: {:?}", memory.said);
 }
 
 /// P-A: a latch that appears while a run is in progress stops nothing: the loop reads no latch between two pages.
