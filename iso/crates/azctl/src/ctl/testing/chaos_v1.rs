@@ -2416,6 +2416,21 @@ async fn disks_body(
             wait_hit(r, &victims, Duration::from_secs(120))
         })
         .await;
+    // the window of the fault: it opened when the layer of the first victim reported a changed I/O,
+    // and the load must keep writing THROUGH it, or its invariants judge a quiet store (REVIEW28
+    // C3-2); `finish` ends the window where the faults are cleared
+    let window = match victims.first() {
+        Some(v) => {
+            match Window::of_disk_fault(&r.node, v, Acted::Io, Duration::from_secs(30)).await {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    suite.add("the fault's window opened", Instant::now(), Err(e));
+                    None
+                }
+            }
+        }
+        None => None,
+    };
     worst_moment(r, suite).await;
     if !heal {
         // a dead disk stays dead after the faults are cleared: the store marks it failed
@@ -2430,7 +2445,10 @@ async fn disks_body(
                 .await;
         }
     }
-    let exp = expect_of(0, 6);
+    let exp = Expect {
+        fault_window: window,
+        ..expect_of(0, 6)
+    };
     finish(r, suite, load, exp).await;
 }
 
@@ -8083,17 +8101,11 @@ async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
                 // collapse-ok: the engine lists the classes that have a group waiting; one it
                 // leaves out has none
                 let backlog = r.pg_report().await?.backlog.get(&Priority::Backfill).copied().unwrap_or(0);
-                if share_a >= planned / 2.0 || backlog == 0 {
-                    return Err(format!(
-                        "the new disk holds {:.1} % of the shards, plan {:.1} %, with {backlog} groups waiting for backfill: the backfill is not under way and far from done",
-                        share_a * 100.0,
-                        planned * 100.0
-                    ));
-                }
+                let shown = backfill_under_way(planned, share_a, backlog)?;
                 Evidence::looked(
                     usize::try_from(backlog).unwrap_or(usize::MAX),
                     "groups waiting for backfill",
-                    format!("{:.1} % of the shards on the new disk, plan {:.1} %", share_a * 100.0, planned * 100.0),
+                    shown,
                 )
             },
         )
@@ -8149,6 +8161,26 @@ async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
         verdict,
         detail,
     );
+}
+
+/// Whether a backfill is under way and far from done as the upgrade begins (REVIEW28 C4-4): the
+/// new disk holds under half of what the plan moves to it AND the engine still counts groups waiting
+/// for backfill. No backlog, a disk already at half its plan, a plan that moves nothing or a share
+/// nobody read is not a backfill to span an upgrade, whatever else the scenario saw.
+fn backfill_under_way(planned: f64, share_a: f64, backlog: u64) -> Result<String, String> {
+    if planned > 0.0 && share_a < planned / 2.0 && backlog > 0 {
+        Ok(format!(
+            "{:.1} % of the shards on the new disk, plan {:.1} %, {backlog} groups waiting for backfill",
+            share_a * 100.0,
+            planned * 100.0
+        ))
+    } else {
+        Err(format!(
+            "the new disk holds {:.1} % of the shards, plan {:.1} %, with {backlog} groups waiting for backfill: the backfill is not under way and far from done",
+            share_a * 100.0,
+            planned * 100.0
+        ))
+    }
 }
 
 /// The verdict on a backfill that should span an upgrade, from what `map plan` moves to the new
@@ -10446,6 +10478,31 @@ mod tests {
     /// new disk within 1.2x of the plan at the end. The old check accepted any growth of the new
     /// disk's count, which the inner rolling-upgrade's own load satisfies (TR29: 0 shards as the
     /// upgrade began, 67 at the end, nothing moved by a backfill).
+    /// REVIEW28 C4-4: no Backfill backlog at the upgrade - the shape of the old scenario, whose
+    /// "backfill" was the inner upgrade's own load - is not a backfill under way; nor is a disk that
+    /// already holds half its plan, a plan that moves nothing or a share nobody read.
+    #[test]
+    fn c4_4_no_backlog_at_the_upgrade_is_not_a_backfill_under_way() {
+        assert!(backfill_under_way(0.077, 0.0, 40).is_ok());
+        assert!(backfill_under_way(0.077, 0.03, 12).is_ok());
+        assert!(
+            backfill_under_way(0.077, 0.0, 0).is_err(),
+            "no group waits: nothing is being moved"
+        );
+        assert!(
+            backfill_under_way(0.077, 0.04, 40).is_err(),
+            "half the plan is already there"
+        );
+        assert!(
+            backfill_under_way(0.0, 0.0, 40).is_err(),
+            "the plan moves nothing"
+        );
+        assert!(
+            backfill_under_way(0.077, f64::NAN, 40).is_err(),
+            "an unread share"
+        );
+    }
+
     #[test]
     fn c4_4_a_backfill_that_spans_an_upgrade_needs_a_plan_a_start_far_from_done_and_a_move_after_the_restart(
     ) {
