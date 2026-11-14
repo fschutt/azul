@@ -16,11 +16,14 @@
 //!   ([`Sticky`]) until it is moot, whatever Turso says later.
 //! - **Replays:** `nodes`, `buckets` and `node_config` rows carry a `version` inside the
 //!   signature; a node remembers the highest version of each row it has accepted and refuses an
-//!   older one (a signed row from before, put back).
+//!   older one (a signed row from before, put back). A refused older `node_config` row takes
+//!   nothing away: the node keeps serving the newest value it accepted ([`Sticky::config`]), so a
+//!   database rolled back to a snapshot cannot make an operator's `rollout_halt` read as not set
+//!   (`planning/architecture.md` 2.4, 4.1; X-DELTA-DESYNC1-1).
 //!
 //! Everything here is pure except the write helpers at the end, which go through the Hrana client.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -367,6 +370,16 @@ pub struct RowSig {
     pub version: i64,
 }
 
+/// The newest signed `node_config` row a node accepted for one key: its value, version and signature, kept in [`Sticky::config`]
+/// (X-DELTA-DESYNC1-1). The signature stays with the value and is checked again every time the value is served, like a polled row's:
+/// a value no live generation signed any more is not served.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HeldConfig {
+    pub value: String,
+    pub version: i64,
+    pub sig: String,
+}
+
 /// What a node remembers between polls (persisted next to its control cache).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Sticky {
@@ -383,6 +396,13 @@ pub struct Sticky {
     /// The highest version accepted per row key (`nodes`, `buckets`, `node_config`).
     #[serde(default)]
     pub versions: BTreeMap<String, i64>,
+    /// The newest signed `node_config` row accepted per row key (`node_config:<key>`), with its version and signature: what the node
+    /// keeps serving when the database offers an OLDER version of the key (a rolled-back database, a signed row put back). The older
+    /// row is refused as a replay and neither wins nor takes the key away: a `rollout_halt` the node had read does not read as not set
+    /// (`planning/architecture.md` 2.4: signed items never expire, only a newer signed one replaces them). A row the database no longer
+    /// holds was deleted by the operator (a knob ends by deleting its row): its entry goes, its version in [`Sticky::versions`] stays.
+    #[serde(default)]
+    pub config: BTreeMap<String, HeldConfig>,
     /// Each block's box key as its newest accepted row names it. A `blocks` row has no version;
     /// a rekey gives it a new key, and the one it replaced never comes back.
     #[serde(default)]
@@ -423,6 +443,19 @@ impl Sticky {
             let e = self.versions.entry(k.clone()).or_insert(*v);
             *e = (*e).max(*v);
         }
+        for (k, held) in &older.config {
+            if self
+                .config
+                .get(k)
+                .is_none_or(|mine| mine.version < held.version)
+            {
+                self.config.insert(k.clone(), held.clone());
+            }
+        }
+        // a held value is the one of the newest version taken: one a higher version replaced and the database deleted since is not held
+        let versions = &self.versions;
+        self.config
+            .retain(|k, held| versions.get(k).is_none_or(|v| *v <= held.version));
         for (key, block) in &older.retired_block_keys {
             self.retired_block_keys.entry(key.clone()).or_insert(*block);
         }
@@ -596,13 +629,36 @@ pub fn verify_snapshot(
             snap.buckets.push(b);
         }
     }
+    // a value counts only signed and not older than the newest taken; an OLDER signed row (a rolled-back database, a row put back) is
+    // refused and takes nothing away: the node keeps serving the newest value it took, never the older one and never "not set"
+    let polled: BTreeSet<String> = snap.node_config.keys().map(|k| config_key(k)).collect();
     for (k, v) in std::mem::take(&mut snap.node_config) {
         let key = config_key(&k);
-        let msg = config_msg(&k, &v, j.version(&key));
-        if j.grant(&key, &msg, true, &format!("node_config {k}")) {
-            snap.node_config.insert(k, v);
+        let version = j.version(&key);
+        let msg = config_msg(&k, &v, version);
+        match j.judge(&key, &msg, true, &format!("node_config {k}")) {
+            Judged::Taken => {
+                if let Some(sig) = j.sig(&key) {
+                    let held = HeldConfig {
+                        value: v.clone(),
+                        version,
+                        sig: sig.to_string(),
+                    };
+                    j.sticky.config.insert(key, held);
+                }
+                snap.node_config.insert(k, v);
+            }
+            Judged::Replay => {
+                if let Some(held) = j.held_config(&k, &key) {
+                    snap.node_config.insert(k, held);
+                }
+            }
+            Judged::Unsigned => {}
         }
     }
+    // a row the database no longer holds was deleted (a knob ends by deleting its row): the copy of its value goes with it, its version
+    // stays in `versions` so an older row put back later is still a replay
+    j.sticky.config.retain(|key, _| polled.contains(key));
     // a bucket that moved away needs its own row and its signed `bucket_move` entry; without them
     // it is no bucket of this block at all
     let moved = std::mem::take(&mut snap.moved_away);
@@ -678,6 +734,17 @@ pub fn verify_snapshot(
     }
 }
 
+/// What [`Judge::judge`] found of a row that grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Judged {
+    /// Signed by a live generation and not older than the newest taken: the row counts.
+    Taken,
+    /// No live generation signed it (or nobody did): refused.
+    Unsigned,
+    /// Signed, but older than the newest taken: an older row put back, refused.
+    Replay,
+}
+
 /// One snapshot's judgement (see [`verify_snapshot`]).
 struct Judge<'a> {
     trust: &'a Trust,
@@ -703,9 +770,15 @@ impl Judge<'_> {
 
     /// A row that grants: signed, and (`versioned`) not older than the newest accepted before.
     fn grant(&mut self, key: &str, msg: &[u8], versioned: bool, what: &str) -> bool {
+        self.judge(key, msg, versioned, what) == Judged::Taken
+    }
+
+    /// [`Judge::grant`] with the reason a row was refused: a row that is no replay takes nothing the node holds away, and an
+    /// older one is told apart from one nobody signed.
+    fn judge(&mut self, key: &str, msg: &[u8], versioned: bool, what: &str) -> Judged {
         if let Err(why) = self.signed(key, msg) {
             self.refused.push(format!("{what}: {why}"));
-            return false;
+            return Judged::Unsigned;
         }
         if versioned {
             let version = self.version(key);
@@ -713,11 +786,33 @@ impl Judge<'_> {
             if version < seen {
                 let why = format!("version {version} after {seen} (a signed row put back)");
                 self.refused.push(format!("{what}: {why}"));
-                return false;
+                return Judged::Replay;
             }
             self.sticky.versions.insert(key.to_string(), version);
         }
-        true
+        Judged::Taken
+    }
+
+    /// The value the node took for `knob` (row key `key`) at the newest version, while it still verifies under a live generation:
+    /// what it keeps serving when the database offers an older row of the knob ([`Sticky::config`]). None when it holds none (a node
+    /// whose memory is from before the value was kept), and none when no live generation signs it any more (refused, listed).
+    fn held_config(&mut self, knob: &str, key: &str) -> Option<String> {
+        let held = self.sticky.config.get(key)?;
+        let msg = config_msg(knob, &held.value, held.version);
+        let (now, overlap) = (self.policy.now, self.policy.overlap);
+        match self
+            .trust
+            .check_row(&msg, Some(held.sig.as_str()), now, overlap)
+        {
+            Ok(()) => Some(held.value.clone()),
+            Err(why) => {
+                self.refused.push(format!(
+                    "node_config {knob}: the value held at version {} does not verify any more: {why}",
+                    held.version
+                ));
+                None
+            }
+        }
     }
 
     /// Whether a signed `blocks` row names its block's current box key: not one a rekey replaced
@@ -3553,9 +3648,14 @@ mod tests {
             Some("https://new")
         );
         let replay = verify_snapshot(config_at(1, "https://old"), &t, &v.sticky, &policy(T0));
-        assert!(
-            replay.snap.node_config.is_empty(),
-            "a node_config value signed at version 1 after version 2"
+        assert_eq!(
+            replay
+                .snap
+                .node_config
+                .get("remote_s3:9:endpoint")
+                .map(String::as_str),
+            Some("https://new"),
+            "a node_config value signed at version 1 after version 2 is not served: the node keeps the newest it took"
         );
         assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
         assert!(
@@ -3589,6 +3689,163 @@ mod tests {
             "a nodes row at version 4 after 5"
         );
         assert_eq!(replay.refused.len(), 1, "{:?}", replay.refused);
+    }
+
+    /// A snapshot holding only `node_config` row `key` = `value`, signed by `m` at `version`.
+    fn config_snapshot(m: &MasterKey, key: &str, value: &str, version: i64) -> ControlSnapshot {
+        let mut snap = ControlSnapshot::default();
+        snap.node_config.insert(key.into(), value.into());
+        let msg = config_msg(key, value, version);
+        snap.sigs.insert(config_key(key), sig(m, msg, version));
+        snap
+    }
+
+    fn served<'a>(v: &'a Verified, key: &str) -> Option<&'a str> {
+        v.snap.node_config.get(key).map(String::as_str)
+    }
+
+    /// X-DELTA-DESYNC1-1 (`planning/architecture.md` 2.4: signed items never expire and only a newer signed one replaces them; 4.1
+    /// `ctl` rows are signed with a version): the database goes back to a snapshot that holds an OLDER version of a knob, and the
+    /// node keeps serving the newest value it took - not the older one (a replay), and not "not set" (a `rollout_halt` it had read
+    /// is still a halt). A newer row replaces the held value; a row the database no longer holds is deleted (the key goes, its
+    /// version stays: an older row put back is still a replay and serves nothing); a value no live generation signs any more is not
+    /// served; the memory survives a round trip through its file, and a file from before the field reads.
+    #[test]
+    fn x_delta_desync1_1_a_refused_older_node_config_row_leaves_the_newest_value_taken_served() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let p = policy(T0);
+        let halt = "rollout_halt";
+        // the node takes version 20: halted
+        let took = verify_snapshot(
+            config_snapshot(&m0, halt, "1", 20),
+            &t,
+            &Sticky::default(),
+            &p,
+        );
+        assert_eq!(served(&took, halt), Some("1"));
+        // the database goes back to version 10: "0"
+        let back = verify_snapshot(config_snapshot(&m0, halt, "0", 10), &t, &took.sticky, &p);
+        assert_eq!(
+            served(&back, halt),
+            Some("1"),
+            "the older value is refused and the key does not vanish: the halt stands"
+        );
+        assert_eq!(back.refused.len(), 1, "{:?}", back.refused);
+        assert_eq!(took.sticky.versions[&config_key(halt)], 20);
+        assert_eq!(
+            back.sticky.versions[&config_key(halt)],
+            20,
+            "a replay lowers nothing"
+        );
+        // the memory survives its file, and a file from before the field reads as holding none
+        let file = serde_json::to_vec(&back.sticky).unwrap();
+        let again: Sticky = serde_json::from_slice(&file).unwrap();
+        assert_eq!(again, back.sticky);
+        let after_restart = verify_snapshot(config_snapshot(&m0, halt, "0", 10), &t, &again, &p);
+        assert_eq!(served(&after_restart, halt), Some("1"), "after a restart");
+        let from_before: Sticky =
+            serde_json::from_str(r#"{"versions":{"node_config:rollout_halt":20}}"#).unwrap();
+        assert!(from_before.config.is_empty());
+        let none = verify_snapshot(config_snapshot(&m0, halt, "0", 10), &t, &from_before, &p);
+        assert_eq!(
+            served(&none, halt),
+            None,
+            "nothing was kept by a memory from before: refused as before"
+        );
+        // a newer row replaces the held value, and is what the next rollback keeps
+        let newer = verify_snapshot(config_snapshot(&m0, halt, "2", 30), &t, &back.sticky, &p);
+        assert_eq!(served(&newer, halt), Some("2"));
+        let back_again =
+            verify_snapshot(config_snapshot(&m0, halt, "1", 20), &t, &newer.sticky, &p);
+        assert_eq!(served(&back_again, halt), Some("2"));
+        // a value no live generation signs any more is not served (and is told): the database's older row is signed by the generation
+        // the node trusts now, the value it held by one it does not
+        let m9 = master(0, 9);
+        let retired = verify_snapshot(
+            config_snapshot(&m9, halt, "0", 10),
+            &trust(&m9),
+            &newer.sticky,
+            &p,
+        );
+        assert_eq!(served(&retired, halt), None);
+        assert!(
+            retired
+                .refused
+                .iter()
+                .any(|r| r.contains("does not verify")),
+            "{:?}",
+            retired.refused
+        );
+        // a row the database no longer holds was deleted: the key goes with it, its version stays, an older row is still refused
+        let gone = verify_snapshot(ControlSnapshot::default(), &t, &newer.sticky, &p);
+        assert_eq!(served(&gone, halt), None);
+        assert!(gone.sticky.config.is_empty());
+        assert_eq!(gone.sticky.versions[&config_key(halt)], 30);
+        let put_back = verify_snapshot(config_snapshot(&m0, halt, "0", 10), &t, &gone.sticky, &p);
+        assert_eq!(
+            served(&put_back, halt),
+            None,
+            "an older row put back after a delete serves nothing"
+        );
+        assert_eq!(put_back.refused.len(), 1, "{:?}", put_back.refused);
+    }
+
+    /// X-DELTA-DESYNC1-1: two copies of a node's memory (a state home it left and the newer one) merge to the held value of the
+    /// highest version; one a higher version replaced is not held; merging again changes nothing.
+    #[test]
+    fn x_delta_desync1_1_a_merge_keeps_the_held_config_value_of_the_highest_version() {
+        let held = |value: &str, version: i64| HeldConfig {
+            value: value.into(),
+            version,
+            sig: format!("sig-{version}"),
+        };
+        let row = |k: &str| config_key(k);
+        let mut newer = Sticky::default();
+        newer.versions.insert(row("a"), 7);
+        newer.config.insert(row("a"), held("a7", 7));
+        newer.versions.insert(row("b"), 3);
+        newer.config.insert(row("b"), held("b3", 3));
+        let mut older = Sticky::default();
+        older.versions.insert(row("a"), 5);
+        older.config.insert(row("a"), held("a5", 5));
+        older.versions.insert(row("b"), 9);
+        older.config.insert(row("b"), held("b9", 9));
+        older.versions.insert(row("c"), 4);
+        older.config.insert(row("c"), held("c4", 4));
+        older.versions.insert(row("d"), 8);
+        newer.merge_older(&older);
+        assert_eq!(
+            newer.config[&row("a")].value,
+            "a7",
+            "the higher version of this copy"
+        );
+        assert_eq!(
+            newer.config[&row("b")].value,
+            "b9",
+            "the higher version of the older copy"
+        );
+        assert_eq!(
+            newer.config[&row("c")].value,
+            "c4",
+            "a key only the older copy holds"
+        );
+        assert!(
+            !newer.config.contains_key(&row("d")),
+            "a version with no value kept is no held value"
+        );
+        let once = newer.clone();
+        newer.merge_older(&older);
+        assert_eq!(newer, once);
+        // a held value a higher version replaced (and the database deleted) is dropped by the merge
+        let mut gone = Sticky::default();
+        gone.versions.insert(row("c"), 6);
+        gone.merge_older(&older);
+        assert!(
+            !gone.config.contains_key(&row("c")),
+            "version 6 was taken after 4: the value of 4 is not held"
+        );
+        assert_eq!(gone.versions[&row("c")], 6);
     }
 
     /// X-DELTA-NODE8-5: the key a boot row is opened with comes from `nodes` rows a verification JUDGED. A snapshot whose

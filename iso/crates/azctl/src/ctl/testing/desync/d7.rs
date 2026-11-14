@@ -155,10 +155,11 @@ fn d7_a_node_keeps_the_newest_map_it_took_when_the_database_goes_back_to_an_olde
 }
 
 /// D7, `node_config` (4.1 `ctl`: "`node_config` (incl. `desired_release`)", signed with a version inside
-/// the message): the writer sets a knob twice, the database goes back to the snapshot with the first value,
-/// and a node that read the second never acts on the first again - not on the next poll, not after a
-/// restart (the newest version taken is kept beside the control cache) - while a value the writer signs
-/// after the restore, at a version above the one the node remembers, is taken.
+/// the message; 2.4: signed items never expire, only a newer signed one replaces them): the writer sets a
+/// knob twice, the database goes back to the snapshot with the first value, and a node that read the second
+/// never acts on the first again - it serves the second, on the next poll and after a restart (the newest
+/// version and its value are kept beside the control cache) - while a value the writer signs after the
+/// restore, at a version above the one the node remembers, is taken.
 #[test]
 fn d7_a_node_never_acts_on_an_older_signed_node_config_value_after_a_rollback_or_a_restart() {
     world(|master| async move {
@@ -180,19 +181,19 @@ fn d7_a_node_never_acts_on_an_older_signed_node_config_value_after_a_rollback_or
         node.poll_once()
             .await
             .expect("a poll of the restored database");
-        assert_ne!(
+        assert_eq!(
             node.get().config("d7_knob"),
-            Some("v1"),
-            "the older signed value is a replay and counts for nothing"
+            Some("v2"),
+            "the older signed value is a replay and counts for nothing: the node keeps the second"
         );
         // a restart keeps the memory of what was taken: the same refusal from a new process
         drop(node);
         let again = c.node(&t, Some(cache));
         again.poll_once().await.expect("a poll after the restart");
-        assert_ne!(
+        assert_eq!(
             again.get().config("d7_knob"),
-            Some("v1"),
-            "the restarted node refuses the older value too"
+            Some("v2"),
+            "the restarted node refuses the older value too and serves the second"
         );
         // the writer signs the next version above what the node remembers: taken
         set(&c, "d7_knob", "v3", at + 20).await;
@@ -201,15 +202,13 @@ fn d7_a_node_never_acts_on_an_older_signed_node_config_value_after_a_rollback_or
     });
 }
 
-/// D7, what a node HOLDS (2.4: "signed items never expire; only a newer signed epoch replaces them"): when
-/// the database offers an older signed value than the one the node took, the node keeps the one it took -
-/// a rolled-back writer takes nothing away from it. RED BY DESIGN today: the control cache is replaced whole
-/// by every poll, the older row is refused as a replay and the key is simply missing from what the node
-/// installs, so a knob it had read (`rollout_halt`: a halted rollout) reads as absent, as not set
-/// (X-DELTA-DESYNC1-1). The cure is to keep the newest accepted VALUE of a signed row beside its version
-/// (`Sticky::versions` holds the number alone).
+/// D7, what a node HOLDS (2.4: "signed items never expire; only a newer signed epoch replaces them"; 4.1 `ctl`:
+/// every signed `node_config` row carries a version): when the database offers an older signed value than the
+/// one the node took, the node keeps the one it took - a rolled-back writer takes nothing away from it, and
+/// an emergency stop (`rollout_halt`: a halted rollout) it had read does not read as not set. The older row is
+/// refused as a replay and the newest accepted VALUE of the row, kept beside its version and signature, is what
+/// the node serves (X-DELTA-DESYNC1-1).
 #[test]
-#[ignore = "X-DELTA-DESYNC1-1"]
 fn d7_a_node_keeps_the_newest_signed_node_config_value_it_took_when_the_database_offers_an_older_one(
 ) {
     world(|master| async move {
@@ -234,6 +233,61 @@ fn d7_a_node_keeps_the_newest_signed_node_config_value_it_took_when_the_database
             node.get().config("rollout_halt"),
             Some("1"),
             "the node keeps the halt it took: the older value is refused, and the key does not vanish"
+        );
+    });
+}
+
+/// D7 with D12 (2.4 "Failure behaviour": with Turso down nodes serve from their cache and signed items never
+/// expire; only a newer signed one replaces them): the memory of the newest signed value is a FILE (the sticky
+/// file beside the control cache), not a thing of the process. A node took the halt, saw the database go back to
+/// the older "not halted" row (the cache it wrote holds that older row), and restarts while the database is
+/// gone: it serves the halt it took. When the database answers again with the older row still in it, the halt
+/// stands; the operator's newer signed value lifts it.
+#[test]
+fn d7_a_node_keeps_the_newest_signed_node_config_value_across_a_restart_without_the_database() {
+    world(|master| async move {
+        let t = Turso::start(1, false).await;
+        let c = Cluster::make(&t, &master).await;
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let cache = dir.path().join("control-cache.json");
+        let node = c.node(&t, Some(cache.clone()));
+        let at = azinit::util::now();
+        set(&c, "rollout_halt", "0", at).await;
+        let snap = t.snapshot().await;
+        set(&c, "rollout_halt", "1", at + 10).await;
+        node.poll_once().await.expect("a poll");
+        assert_eq!(node.get().config("rollout_halt"), Some("1"));
+        t.restore(&snap);
+        node.poll_once()
+            .await
+            .expect("a poll of the restored database");
+        assert_eq!(
+            node.get().config("rollout_halt"),
+            Some("1"),
+            "kept across the rollback"
+        );
+
+        // the node restarts while the database is gone: its cache holds the rolled-back row, its sticky file the value it took
+        t.unreachable(true);
+        drop(node);
+        let again = Arc::new(c.node(&t, Some(cache)));
+        again.start().await;
+        assert_eq!(
+            again.get().config("rollout_halt"),
+            Some("1"),
+            "the restarted node serves the halt it took, from the file that remembers it"
+        );
+
+        // the database answers again with the older row still in it: the halt stands; a newer signed value lifts it
+        t.unreachable(false);
+        again.poll_once().await.expect("a poll");
+        assert_eq!(again.get().config("rollout_halt"), Some("1"));
+        set(&c, "rollout_halt", "0", at + 20).await;
+        again.poll_once().await.expect("a poll");
+        assert_eq!(
+            again.get().config("rollout_halt"),
+            Some("0"),
+            "the operator's newer signed value lifts the halt"
         );
     });
 }
