@@ -102,7 +102,7 @@ impl Page {
     #[must_use]
     pub fn guests(self) -> &'static [(Page, Option<usize>)] {
         match self {
-            Page::Servers => &[(Page::Disks, Some(1))],
+            Page::Servers => &[(Page::Disks, Some(place::DISKS_LOCATE))],
             Page::Network => &[(Page::Connections, None)],
             Page::Health => &[(Page::SelfTest, None)],
             _ => &[],
@@ -115,7 +115,7 @@ impl Page {
     #[must_use]
     pub fn alias(self, section: usize) -> Option<(Page, usize)> {
         match (self, section) {
-            (Page::Disks, 0) => Some((Page::Servers, 1)),
+            (Page::Disks, place::DISKS_DISKS) => Some((Page::Servers, place::SERVERS_DISKS)),
             _ => None,
         }
     }
@@ -307,26 +307,26 @@ impl Page {
                 Fetch::new("cert-status", &["cert", "status"]),
             ],
             Page::Customers => match f.customers_tab {
-                1 => {
+                place::CUSTOMERS_INCIDENTS => {
                     let days = f.incident_days.max(1).to_string();
                     vec![Fetch::new(
                         "incidents",
                         &["incident", "list", "--days", days.as_str()],
                     )]
                 }
-                2 => vec![Fetch::new("links", &["link", "list"])],
-                3 if f.payments_all => {
+                place::CUSTOMERS_LINKS => vec![Fetch::new("links", &["link", "list"])],
+                place::CUSTOMERS_PAYMENTS if f.payments_all => {
                     vec![Fetch::new("payments", &["payments", "list", "--all"])]
                 }
-                3 => vec![Fetch::new("payments", &["payments", "list"])],
-                4 if f.authority_all => {
+                place::CUSTOMERS_PAYMENTS => vec![Fetch::new("payments", &["payments", "list"])],
+                place::CUSTOMERS_AUTHORITY if f.authority_all => {
                     vec![Fetch::new("authority", &["authority", "list", "--all"])]
                 }
-                4 => vec![Fetch::new("authority", &["authority", "list"])],
+                place::CUSTOMERS_AUTHORITY => vec![Fetch::new("authority", &["authority", "list"])],
                 // cash by post: the checkouts waiting; a code is checked on demand
-                5 => vec![Fetch::new("cash-list", &["payments", "cash", "list"])],
-                6 => vec![Fetch::new("vouchers", &["voucher", "list"])],
-                7 => vec![Fetch::new("bans", &["drives", "bans"])],
+                place::CUSTOMERS_CASH => vec![Fetch::new("cash-list", &["payments", "cash", "list"])],
+                place::CUSTOMERS_VOUCHERS => vec![Fetch::new("vouchers", &["voucher", "list"])],
+                place::CUSTOMERS_BANS => vec![Fetch::new("bans", &["drives", "bans"])],
                 _ if f.reports_all => vec![Fetch::new("reports", &["reports", "all"])],
                 _ => vec![Fetch::new("reports", &["reports"])],
             },
@@ -468,6 +468,38 @@ pub const DISK_FILTERS: [&str; 4] = [
 /// The Disks page's views: boxes, the sortable table.
 pub const DISK_VIEWS: [&str; 2] = ["azctl-disks-view-boxes", "azctl-disks-view-table"];
 
+/// The place of the sub-page `name` among `sections`, worked out when the program is built: a
+/// sub-page that was renamed or removed does not compile, and one moved by an insertion before it
+/// is still found. Everything that opens a sub-page by its place (a button, a runbook step, a
+/// key) takes it from [`place`], never from a number (A1-12).
+///
+/// # Panics
+/// At build time, when no sub-page of `sections` has that name.
+#[must_use]
+pub const fn index_of(sections: &[Section], name: &str) -> usize {
+    let wanted = name.as_bytes();
+    let mut i = 0;
+    while i < sections.len() {
+        let have = sections[i].name.as_bytes();
+        if have.len() == wanted.len() {
+            let mut j = 0;
+            let mut same = true;
+            while j < have.len() {
+                if have[j] != wanted[j] {
+                    same = false;
+                    break;
+                }
+                j += 1;
+            }
+            if same {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    panic!("no sub-page of that name")
+}
+
 /// A sub-page: the sidebar lists it under its page, and the page shows only its part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Section {
@@ -531,7 +563,7 @@ pub const SETTINGS_SECTIONS: [Section; 7] = [
 ];
 
 /// Settings > Setup: the setup checklist ([`SETTINGS_SECTIONS`]' index).
-pub const SETTINGS_SETUP: usize = 6;
+pub const SETTINGS_SETUP: usize = place::SETTINGS_SETUP;
 
 /// The Keys & secrets page's sub-pages (`Filters::keys_tab`).
 pub const KEYS_SECTIONS: [Section; 4] = [
@@ -570,6 +602,99 @@ pub const PRICES_SECTIONS: [Section; 3] = [
     section("compute", "azctl-prices-compute"),
     section("changes", "azctl-prices-changes"),
 ];
+
+/// The sub-pages other code opens by their place, each found by its name ([`index_of`]).
+pub mod place {
+    use super::{
+        index_of, CAPACITY_SECTIONS, CUSTOMER_SECTIONS, DISKS_SECTIONS, FINANCE_SECTIONS,
+        HELP_SECTIONS, IMAGES_SECTIONS, KEYS_SECTIONS, LOGS_SECTIONS, NETWORK_SECTIONS,
+        PRICES_SECTIONS, SERVERS_SECTIONS, SETTINGS_SECTIONS,
+    };
+    use crate::setup::SECTIONS as SETUP_SECTIONS;
+
+    pub const SERVERS_MAP: usize = index_of(&SERVERS_SECTIONS, "map");
+    pub const SERVERS_DISKS: usize = index_of(&SERVERS_SECTIONS, "disks");
+    pub const SERVERS_ADD: usize = index_of(&SERVERS_SECTIONS, "add");
+
+    pub const KEYS_KEYS: usize = index_of(&KEYS_SECTIONS, "keys");
+    pub const KEYS_REPO: usize = index_of(&KEYS_SECTIONS, "repo");
+    pub const KEYS_CERTS: usize = index_of(&KEYS_SECTIONS, "certs");
+    pub const KEYS_TOKENS: usize = index_of(&KEYS_SECTIONS, "tokens");
+
+    pub const LOGS_EVENTS: usize = index_of(&LOGS_SECTIONS, "events");
+    pub const LOGS_NODE: usize = index_of(&LOGS_SECTIONS, "node");
+    pub const LOGS_AUDIT: usize = index_of(&LOGS_SECTIONS, "audit");
+
+    pub const DISKS_DISKS: usize = index_of(&DISKS_SECTIONS, "disks");
+    pub const DISKS_LOCATE: usize = index_of(&DISKS_SECTIONS, "locate");
+
+    pub const CAPACITY_FILL: usize = index_of(&CAPACITY_SECTIONS, "fill");
+    pub const CAPACITY_GROWTH: usize = index_of(&CAPACITY_SECTIONS, "growth");
+    pub const CAPACITY_PROVIDERS: usize = index_of(&CAPACITY_SECTIONS, "providers");
+    pub const CAPACITY_BUCKETS: usize = index_of(&CAPACITY_SECTIONS, "buckets");
+
+    pub const NETWORK_CHECKS: usize = index_of(&NETWORK_SECTIONS, "checks");
+    pub const NETWORK_SPEED: usize = index_of(&NETWORK_SECTIONS, "speed");
+    pub const NETWORK_FAILOVER: usize = index_of(&NETWORK_SECTIONS, "failover");
+    pub const NETWORK_FIREWALLS: usize = index_of(&NETWORK_SECTIONS, "firewalls");
+    pub const NETWORK_STALE: usize = index_of(&NETWORK_SECTIONS, "stale");
+
+    pub const IMAGES_IMAGES: usize = index_of(&IMAGES_SECTIONS, "images");
+    pub const IMAGES_PROFILES: usize = index_of(&IMAGES_SECTIONS, "profiles");
+    pub const IMAGES_KEYS: usize = index_of(&IMAGES_SECTIONS, "keys");
+
+    pub const PRICES_LADDER: usize = index_of(&PRICES_SECTIONS, "ladder");
+    pub const PRICES_COMPUTE: usize = index_of(&PRICES_SECTIONS, "compute");
+    pub const PRICES_CHANGES: usize = index_of(&PRICES_SECTIONS, "changes");
+
+    pub const CUSTOMERS_REPORTS: usize = index_of(&CUSTOMER_SECTIONS, "reports");
+    pub const CUSTOMERS_INCIDENTS: usize = index_of(&CUSTOMER_SECTIONS, "incidents");
+    pub const CUSTOMERS_LINKS: usize = index_of(&CUSTOMER_SECTIONS, "links");
+    pub const CUSTOMERS_PAYMENTS: usize = index_of(&CUSTOMER_SECTIONS, "payments");
+    pub const CUSTOMERS_AUTHORITY: usize = index_of(&CUSTOMER_SECTIONS, "authority");
+    pub const CUSTOMERS_CASH: usize = index_of(&CUSTOMER_SECTIONS, "cash");
+    pub const CUSTOMERS_VOUCHERS: usize = index_of(&CUSTOMER_SECTIONS, "vouchers");
+    pub const CUSTOMERS_BANS: usize = index_of(&CUSTOMER_SECTIONS, "bans");
+
+    pub const FINANCE_OVERVIEW: usize = index_of(&FINANCE_SECTIONS, "overview");
+    pub const FINANCE_RETURNS: usize = index_of(&FINANCE_SECTIONS, "returns");
+    pub const FINANCE_EVIDENCE: usize = index_of(&FINANCE_SECTIONS, "evidence");
+    pub const FINANCE_PROJECTION: usize = index_of(&FINANCE_SECTIONS, "projection");
+    pub const FINANCE_COSTS: usize = index_of(&FINANCE_SECTIONS, "costs");
+    pub const FINANCE_BOOKS: usize = index_of(&FINANCE_SECTIONS, "books");
+    pub const FINANCE_ABROAD: usize = index_of(&FINANCE_SECTIONS, "abroad");
+
+    pub const SETTINGS_AZCTL: usize = index_of(&SETTINGS_SECTIONS, "azctl");
+    pub const SETTINGS_ENVIRONMENT: usize = index_of(&SETTINGS_SECTIONS, "environment");
+    pub const SETTINGS_DNS: usize = index_of(&SETTINGS_SECTIONS, "dns");
+    pub const SETTINGS_KNOBS: usize = index_of(&SETTINGS_SECTIONS, "knobs");
+    pub const SETTINGS_APPEARANCE: usize = index_of(&SETTINGS_SECTIONS, "appearance");
+    pub const SETTINGS_LOCAL: usize = index_of(&SETTINGS_SECTIONS, "local");
+    pub const SETTINGS_SETUP: usize = index_of(&SETTINGS_SECTIONS, "setup");
+
+    pub const HELP_USING: usize = index_of(&HELP_SECTIONS, "using");
+    pub const HELP_HAPPEN: usize = index_of(&HELP_SECTIONS, "happen");
+
+    pub const SETUP_CHECKLIST: usize = index_of(&SETUP_SECTIONS, "checklist");
+    pub const SETUP_CONTROL: usize = index_of(&SETUP_SECTIONS, "control");
+    pub const SETUP_TABLES: usize = index_of(&SETUP_SECTIONS, "tables");
+    pub const SETUP_STORE: usize = index_of(&SETUP_SECTIONS, "store");
+    pub const SETUP_SECRETS: usize = index_of(&SETUP_SECTIONS, "secrets");
+    pub const SETUP_ENCRYPTION: usize = index_of(&SETUP_SECTIONS, "encryption");
+    pub const SETUP_MAP_KEY: usize = index_of(&SETUP_SECTIONS, "map-key");
+    pub const SETUP_RELEASE_KEYS: usize = index_of(&SETUP_SECTIONS, "release-keys");
+    pub const SETUP_HARDWARE: usize = index_of(&SETUP_SECTIONS, "hardware");
+    pub const SETUP_ALERTS: usize = index_of(&SETUP_SECTIONS, "alerts");
+    pub const SETUP_BOOT_MEDIA: usize = index_of(&SETUP_SECTIONS, "boot-media");
+    pub const SETUP_CERTIFICATES: usize = index_of(&SETUP_SECTIONS, "certificates");
+    pub const SETUP_CLOUD: usize = index_of(&SETUP_SECTIONS, "cloud");
+    pub const SETUP_BACKUPS: usize = index_of(&SETUP_SECTIONS, "backups");
+    pub const SETUP_RESTORE_DRILL: usize = index_of(&SETUP_SECTIONS, "restore-drill");
+    pub const SETUP_DNS: usize = index_of(&SETUP_SECTIONS, "dns");
+    pub const SETUP_PAYMENTS: usize = index_of(&SETUP_SECTIONS, "payments");
+    pub const SETUP_VOUCHERS: usize = index_of(&SETUP_SECTIONS, "vouchers");
+    pub const SETUP_PROVIDERS: usize = index_of(&SETUP_SECTIONS, "providers");
+}
 
 /// What the pages' own controls choose (the arguments of their fetches).
 #[derive(Debug, Clone, PartialEq, Eq)]

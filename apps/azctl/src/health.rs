@@ -802,7 +802,8 @@ fn repair_card(col: &mut Dom, s: &AzCtl, d: &RepairDoc, app: &RefAny) {
         .map(|(p, n)| {
             Row::texts(vec![
                 p.to_string(),
-                t_args("azctl-health-groups-waiting", &[("n", Arg::from(count(n)))]),
+                // the number picks the singular, the grouped text is what is written
+                t_args("azctl-health-groups-waiting", &[("n", Arg::from(n)), ("shown", Arg::from(count(n)))]),
             ])
         })
         .collect();

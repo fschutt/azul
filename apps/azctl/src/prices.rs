@@ -29,7 +29,7 @@ use azul::prelude::*;
 use azul::svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions};
 
 use crate::forms::{Field, Forms};
-use crate::pages::{Fetch, Filters, Page};
+use crate::pages::{place, Fetch, Filters, Page};
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::ui::{
     badge, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter, note,
@@ -389,7 +389,7 @@ pub const PLAN_KEY: &str = "prices-plan";
 #[must_use]
 pub fn fetches(f: &Filters) -> Vec<Fetch> {
     match f.prices_tab {
-        1 => {
+        place::PRICES_COMPUTE => {
             let mut args = vec!["prices", "compute"];
             args.extend(f.prices_compute.iter().map(String::as_str));
             vec![Fetch::new(COMPUTE_KEY, &args)]
@@ -437,26 +437,32 @@ pub fn compute_args(forms: &Forms) -> Result<Vec<String>, String> {
         }
         Ok(v)
     };
-    let fill = number(Field::PriceFloorFill, "azctl-what-floor-fill", 100.0)?;
-    if fill < 1.0 {
+    // The ladder's own parameters are the library's to default (A1-11): a field left empty sends
+    // no flag, so a recalibrated library default reaches the draft and the version `prices apply`
+    // signs; only what the person typed overrides it.
+    let typed = |field: Field| Some(forms.get(field).trim().to_string()).filter(|v| !v.is_empty());
+    let fill = typed(Field::PriceFloorFill)
+        .map(|_| number(Field::PriceFloorFill, "azctl-what-floor-fill", 100.0))
+        .transpose()?;
+    if fill.is_some_and(|f| f < 1.0) {
         return Err(t("azctl-form-floor-fill"));
     }
-    let margin = number(Field::PriceFloorMargin, "azctl-what-floor-margin", 50.0)?;
-    let cost = number(
-        Field::PriceCostPerTb,
-        "azctl-what-cost-per-tb",
-        1000.0,
-    )?;
-    let undercut = forms.get(Field::PriceUndercut).trim().to_string();
-    if !undercut_ok(&undercut) {
-        return Err(t_args("azctl-form-undercut", &[("text", Arg::from(&undercut))]));
+    let margin = typed(Field::PriceFloorMargin)
+        .map(|_| number(Field::PriceFloorMargin, "azctl-what-floor-margin", 50.0))
+        .transpose()?;
+    let cost = typed(Field::PriceCostPerTb)
+        .map(|_| number(Field::PriceCostPerTb, "azctl-what-cost-per-tb", 1000.0))
+        .transpose()?;
+    let undercut = typed(Field::PriceUndercut);
+    if let Some(text) = undercut.as_deref().filter(|u| !undercut_ok(u)) {
+        return Err(t_args("azctl-form-undercut", &[("text", Arg::from(text))]));
     }
-    let endings = forms.get(Field::PriceEndings).trim().to_string();
-    if endings
-        .split(',')
-        .any(|e| e.trim().parse::<u32>().map_or(true, |v| v > 99))
-    {
-        return Err(t_args("azctl-form-endings", &[("text", Arg::from(&endings))]));
+    let endings = typed(Field::PriceEndings);
+    if let Some(text) = endings.as_deref().filter(|e| {
+        e.split(',')
+            .any(|e| e.trim().parse::<u32>().map_or(true, |v| v > 99))
+    }) {
+        return Err(t_args("azctl-form-endings", &[("text", Arg::from(text))]));
     }
     let customers = number(Field::PriceCustomers, "azctl-what-customers", 1e7)?;
     let yearly = number(Field::PriceYearly, "azctl-what-yearly", 100.0)?;
@@ -467,25 +473,26 @@ pub fn compute_args(forms: &Forms) -> Result<Vec<String>, String> {
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // checked ranges
     let pairs = [
-        ("--floor-fill", format!("{fill}")),
-        ("--floor-margin", format!("{margin}")),
-        ("--cost-per-tb", format!("{cost}")),
+        ("--floor-fill", fill.map(|v| format!("{v}"))),
+        ("--floor-margin", margin.map(|v| format!("{v}"))),
+        ("--cost-per-tb", cost.map(|v| format!("{v}"))),
         ("--undercut", undercut),
         ("--endings", endings),
-        ("--customers", format!("{}", customers.round() as u64)),
+        ("--customers", Some(format!("{}", customers.round() as u64))),
         (
             "--yearly-permille",
-            format!("{}", (yearly * 10.0).round() as u64),
+            Some(format!("{}", (yearly * 10.0).round() as u64)),
         ),
         (
             "--fill-permille",
-            format!("{}", (use_fill * 10.0).round() as u64),
+            Some(format!("{}", (use_fill * 10.0).round() as u64)),
         ),
-        ("--mix", mix),
+        ("--mix", Some(mix)),
     ];
     Ok(pairs
         .into_iter()
-        .flat_map(|(flag, value)| [flag.to_string(), value])
+        .filter_map(|(flag, value)| Some([flag.to_string(), value?]))
+        .flatten()
         .collect())
 }
 
@@ -579,8 +586,8 @@ pub fn render_charts(s: &mut AzCtl) {
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Prices) {
-        1 => compute(&mut col, s, app),
-        2 => changes(&mut col, s, app),
+        place::PRICES_COMPUTE => compute(&mut col, s, app),
+        place::PRICES_CHANGES => changes(&mut col, s, app),
         _ => ladder(&mut col, s, app),
     }
     col.add_child(hrow(
@@ -880,15 +887,19 @@ fn compute_doc<'a>(s: &'a AzCtl, app: &RefAny, col: &mut Dom) -> Option<&'a Comp
     }
 }
 
+/// The placeholder of a ladder parameter field: left empty, the ladder function's own value is
+/// used (the library's default, which AzCtl keeps no copy of).
+const LADDER_OWN: &str = "azctl-prices-ladder-own";
+
 /// The ladder function: its inputs, the computed tiers against the competitors, the charts,
 /// what the worst case and the scenarios earn.
 fn compute(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     col.add_child(form_row(vec![
-        field("azctl-prices-floor-fill", Field::PriceFloorFill, s, app, ids::PRICES_FLOOR_FILL, "30", 90.0),
-        field("azctl-prices-floor-margin", Field::PriceFloorMargin, s, app, ids::PRICES_FLOOR_MARGIN, "0", 80.0),
-        field("azctl-prices-cost-per-tb", Field::PriceCostPerTb, s, app, ids::PRICES_COST, "6.75", 110.0),
-        field("azctl-prices-undercut", Field::PriceUndercut, s, app, ids::PRICES_UNDERCUT, "200GB:25,2TB:10", 150.0),
-        field("azctl-prices-endings", Field::PriceEndings, s, app, ids::PRICES_ENDINGS, "49,99", 70.0),
+        field("azctl-prices-floor-fill", Field::PriceFloorFill, s, app, ids::PRICES_FLOOR_FILL, LADDER_OWN, 90.0),
+        field("azctl-prices-floor-margin", Field::PriceFloorMargin, s, app, ids::PRICES_FLOOR_MARGIN, LADDER_OWN, 80.0),
+        field("azctl-prices-cost-per-tb", Field::PriceCostPerTb, s, app, ids::PRICES_COST, LADDER_OWN, 110.0),
+        field("azctl-prices-undercut", Field::PriceUndercut, s, app, ids::PRICES_UNDERCUT, LADDER_OWN, 150.0),
+        field("azctl-prices-endings", Field::PriceEndings, s, app, ids::PRICES_ENDINGS, LADDER_OWN, 70.0),
         info("azctl-prices-inputs-tip"),
     ]));
     col.add_child(form_row(vec![

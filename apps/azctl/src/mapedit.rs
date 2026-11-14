@@ -20,7 +20,7 @@ use serde_json::Value;
 use crate::forms::Field;
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::model::{Body, Document, Parsed};
-use crate::pages::{Fetch, Page};
+use crate::pages::{place, Fetch, Page};
 use crate::runner::{Call, Work};
 use crate::ui::{
     self, badge, button, button_with_tip, div, facts_words, field, form_row, hrow, note, para,
@@ -258,7 +258,7 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: MapAc
             } else {
                 // the Add-server steps register it, with this datacenter filled in
                 s.forms.set(Field::SrvDc, &dc);
-                crate::act_on(app, s, info, Act::Section(Page::Servers, 2));
+                crate::act_on(app, s, info, Act::Section(Page::Servers, place::SERVERS_ADD));
             }
         }
         MapAct::AddDisk { server } => {
@@ -367,7 +367,7 @@ pub fn took_moves(s: &mut AzCtl, doc: RebalanceDoc) {
 
 /// The poll: one more look at the moves while the Map sub-page shows and they are watched.
 pub(crate) fn poll(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
-    let shown = s.page == Page::Servers && s.filters.section(Page::Servers) == 0;
+    let shown = s.page == Page::Servers && s.filters.section(Page::Servers) == place::SERVERS_MAP;
     if !shown || s.env.is_none() || !s.map.watching || s.fetching(MOVES_KEY) {
         return;
     }

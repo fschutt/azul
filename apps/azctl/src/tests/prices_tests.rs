@@ -82,17 +82,55 @@ fn the_compute_fields_become_azctl_flags_and_bad_ones_are_refused() {
     let a = compute_args(&forms).expect("the defaults");
     let pairs: Vec<(String, String)> = a.chunks(2).map(|c| (c[0].clone(), c[1].clone())).collect();
     let has = |k: &str, v: &str| pairs.iter().any(|(a, b)| a == k && b == v);
-    assert!(has("--floor-fill", "30"), "{a:?}");
-    assert!(has("--undercut", "200GB:25,2TB:10"), "{a:?}");
     assert!(has("--fill-permille", "300"), "{a:?}");
+    assert!(has("--customers", "100"), "{a:?}");
     forms.set(Field::PriceFloorFill, "130");
     assert!(compute_args(&forms).is_err(), "a fill above 100 %");
     forms.set(Field::PriceFloorFill, "30");
+    assert!(compute_args(&forms).expect("typed").contains(&"--floor-fill".to_string()));
     forms.set(Field::PriceUndercut, "200GB:twenty");
     assert!(
         compute_args(&forms).is_err(),
         "an undercut is <tier>:<percent>"
     );
+}
+
+/// A1-11: the Compute tab kept its own copy of the ladder's defaults (cost per TB 6.75, the
+/// undercut, the endings, the floor) and sent all five as flags, so they overrode the library's
+/// defaults and a parameters file from then on: after a recalibration `prices draft compute`
+/// still built the draft - and the version `prices apply` signs - from the stale constants. The
+/// fields start empty and a flag goes only for a field the person typed.
+#[test]
+fn a1_11_a_ladder_parameter_is_sent_only_when_typed() {
+    let ladder = ["--floor-fill", "--floor-margin", "--cost-per-tb", "--undercut", "--endings"];
+    let mut forms = Forms::default();
+    for f in [
+        Field::PriceFloorFill,
+        Field::PriceFloorMargin,
+        Field::PriceCostPerTb,
+        Field::PriceUndercut,
+        Field::PriceEndings,
+    ] {
+        assert_eq!(forms.get(f), "", "AzCtl keeps no copy of the library's default");
+    }
+    let a = compute_args(&forms).expect("the what-if defaults");
+    for flag in ladder {
+        assert!(!a.contains(&flag.to_string()), "{flag} sent without being typed: {a:?}");
+    }
+    // a saved draft is built from the library's defaults too
+    let draft = crate::actions::prices_draft_compute("computed", &a).expect("a plan");
+    assert_eq!(draft.args, ["prices", "draft", "compute", "computed"]);
+    // only what is typed overrides: with its value, trimmed
+    forms.set(Field::PriceCostPerTb, " 7.5 ");
+    forms.set(Field::PriceEndings, "49, 99");
+    let a = compute_args(&forms).expect("typed");
+    let at = |flag: &str| a.iter().position(|x| x == flag).map(|i| a[i + 1].clone());
+    assert_eq!(at("--cost-per-tb"), Some("7.5".to_string()));
+    assert_eq!(at("--endings"), Some("49, 99".to_string()));
+    assert_eq!(at("--floor-fill"), None);
+    // a typed value that does not read is still refused
+    forms.set(Field::PriceFloorMargin, "lots");
+    assert!(compute_args(&forms).is_err());
 }
 
 #[test]

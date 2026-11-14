@@ -404,10 +404,17 @@ pub enum GField {
     CashLines,
 }
 
+crate::hidden::texts!(
+    /// The screens' texts; Debug shows a secret field's text as `<redacted>` (A1-15).
+    Texts,
+    GField,
+    |k| matches!(k, GField::CfToken | GField::CertZoneToken | GField::PaySecret(..))
+);
+
 /// What the screens' fields hold, and the choices kept between their steps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct State {
-    texts: BTreeMap<GField, String>,
+    texts: Texts,
     /// The build folder picked for a Worker's deploy (none: this checkout's own).
     pub bundles: BTreeMap<Worker, String>,
 }

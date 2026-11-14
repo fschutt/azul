@@ -12,7 +12,7 @@ use azul::prelude::*;
 use crate::forms::Field;
 use crate::golive::{self, pick, Call, GAct, GField, Plan, StepStatus};
 use crate::l10n::{t, t_args, tr, Arg};
-use crate::pages::Page;
+use crate::pages::{place, Page};
 use crate::ui::{badge, card_help, form_row, hrow, info, note, quiet, unable, vcol, Tone};
 use crate::{Act, AzCtl};
 
@@ -164,7 +164,7 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: &GAct
                 s.forms.set(Field::SrvName, &node);
                 s.forms.set(Field::SrvReplace, &node);
             }
-            crate::act_on(app, s, info, Act::Section(Page::Servers, 2));
+            crate::act_on(app, s, info, Act::Section(Page::Servers, place::SERVERS_ADD));
         }
         _ => {}
     }

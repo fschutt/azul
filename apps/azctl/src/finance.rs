@@ -35,7 +35,7 @@ use serde_json::Value;
 use azul::prelude::*;
 
 use crate::forms::{Field, Forms};
-use crate::pages::{Fetch, Filters, Page};
+use crate::pages::{place, Fetch, Filters, Page};
 use crate::l10n::{decimal, t, t_args, tr, Arg};
 use crate::ui::{
     badge, big, button, card, card_help, card_row, facts, field, form_row, hrow, info, meter,
@@ -1250,12 +1250,12 @@ pub fn datev_args(quarter: &str) -> Result<Vec<String>, String> {
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Finance) {
-        1 => returns(&mut col, s, app),
-        2 => evidence(&mut col, s, app),
-        3 => projection(&mut col, s, app),
-        4 => costs_tab(&mut col, s, app),
-        5 => books(&mut col, s, app),
-        6 => abroad(&mut col, s, app),
+        place::FINANCE_RETURNS => returns(&mut col, s, app),
+        place::FINANCE_EVIDENCE => evidence(&mut col, s, app),
+        place::FINANCE_PROJECTION => projection(&mut col, s, app),
+        place::FINANCE_COSTS => costs_tab(&mut col, s, app),
+        place::FINANCE_BOOKS => books(&mut col, s, app),
+        place::FINANCE_ABROAD => abroad(&mut col, s, app),
         _ => overview(&mut col, s, app),
     }
     col.add_child(hrow(

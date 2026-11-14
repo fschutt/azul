@@ -23,7 +23,7 @@ use crate::{
         ReportShowDoc, ReportsDoc, RolloutStatusDoc, SecretsStatusDoc, SelfTestDoc, SpeedDoc,
         TestDrive,
     },
-    pages::{Page, DISK_FILTERS, DISK_VIEWS, LOG_LEVELS, LOG_SINCE},
+    pages::{place, Page, DISK_FILTERS, DISK_VIEWS, LOG_LEVELS, LOG_SINCE},
     RowAct,
     ui::{
         self, badge, button, card, card_row, card_with, data_table, div, facts, field,
@@ -93,6 +93,12 @@ fn fetched_words(s: &AzCtl, key: Option<&str>) -> Option<String> {
 pub fn checked_words(s: &AzCtl, key: &str) -> Option<String> {
     let at = s.slots.get(key)?.fetched_at?;
     Some(t_args("azctl-frame-checked", &[("time", Arg::from(format::utc_time(at)))]))
+}
+
+/// "8 of 9" in the window's language ("8 von 9").
+#[must_use]
+pub fn of_words(a: impl std::fmt::Display, b: impl std::fmt::Display) -> String {
+    t_args("azctl-word-of", &[("a", Arg::from(a.to_string())), ("b", Arg::from(b.to_string()))])
 }
 
 /// The page's head: its title, when its data came, Refresh.
@@ -200,8 +206,8 @@ fn image_tone(state: &str) -> Tone {
 fn images(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::IMAGES));
     match s.filters.section(Page::Images) {
-        1 => profiles_page(&mut col, s, app),
-        2 => keys_page(&mut col, s, app),
+        place::IMAGES_PROFILES => profiles_page(&mut col, s, app),
+        place::IMAGES_KEYS => keys_page(&mut col, s, app),
         _ => images_page(&mut col, s, app),
     }
     col
@@ -1062,7 +1068,7 @@ fn overview(s: &AzCtl, app: &RefAny) -> Dom {
             vec![
                 quiet(tr("azctl-overview-no-blocks")),
                 ui::info("azctl-overview-no-blocks-tip"),
-                button("azctl-overview-order", "overview-order", app, Act::Section(Page::Servers, 2)),
+                button("azctl-overview-order", "overview-order", app, Act::Section(Page::Servers, place::SERVERS_ADD)),
             ],
         ));
     }
@@ -1128,7 +1134,7 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
             Vec::new(),
             ui::tile(
                 tr("azctl-connections-active-drives"),
-                format!("{} of {}", d.active, d.total),
+                of_words(d.active, d.total),
                 vec![
                     ("azctl-connections-signups", text(d.signups_24h.to_string())),
                     ("azctl-connections-cancellations", ui::count_badge(d.cancellations_24h, Tone::Warn)),
@@ -1227,7 +1233,7 @@ fn connections(s: &AzCtl, app: &RefAny) -> Dom {
             (
                 "azctl-connections-healthy",
                 match (c.lb.healthy, c.lb.backends) {
-                    (Some(h), Some(b)) => format!("{h} of {b}"),
+                    (Some(h), Some(b)) => of_words(h, b),
                     _ => t("azctl-connections-no-counts"),
                 },
             ),
@@ -1255,9 +1261,9 @@ fn level_tone(level: &str) -> Tone {
 fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::CAPACITY));
     match s.filters.section(Page::Capacity) {
-        1 => capacity_orders(&mut col, s, app),
-        2 if !s.filters.providers => col.add_child(provider_setup_card(s, app)),
-        2 => {
+        place::CAPACITY_GROWTH => capacity_orders(&mut col, s, app),
+        place::CAPACITY_PROVIDERS if !s.filters.providers => col.add_child(provider_setup_card(s, app)),
+        place::CAPACITY_PROVIDERS => {
             let mut pv = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::PROVIDERS));
             match slot(s, app, "providers", "azctl-capacity-providers-slot", &mut pv).map(|d| &d.body) {
                 Some(Body::Providers(d)) => provider_tables(&mut pv, d, app),
@@ -1270,7 +1276,7 @@ fn capacity(s: &AzCtl, app: &RefAny) -> Dom {
                 pv,
             ));
         }
-        3 => {
+        place::CAPACITY_BUCKETS => {
             crate::cover::buckets(&mut col, s, app);
             crate::cover::cold(&mut col, s, app);
         }
@@ -1329,7 +1335,7 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 "gap: 8px; align-items: center;",
                 vec![
                     quiet(tr("azctl-capacity-no-map")),
-                    button("azctl-servers-section-map", "growth-map", app, Act::Section(Page::Servers, 0)),
+                    button("azctl-servers-section-map", "growth-map", app, Act::Section(Page::Servers, place::SERVERS_MAP)),
                 ],
             ),
         ));
@@ -1376,9 +1382,9 @@ fn growth_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
                 ),
             ]),
             form_row(vec![
-                button("azctl-servers-section-disks", "growth-disks", app, Act::Section(Page::Servers, 1)),
-                button("azctl-servers-section-add", "growth-add", app, Act::Section(Page::Servers, 2)),
-                button("azctl-servers-section-map", "growth-map", app, Act::Section(Page::Servers, 0)),
+                button("azctl-servers-section-disks", "growth-disks", app, Act::Section(Page::Servers, place::SERVERS_DISKS)),
+                button("azctl-servers-section-add", "growth-add", app, Act::Section(Page::Servers, place::SERVERS_ADD)),
+                button("azctl-servers-section-map", "growth-map", app, Act::Section(Page::Servers, place::SERVERS_MAP)),
             ]),
         ],
     );
@@ -1663,7 +1669,7 @@ pub(crate) fn log_rows(s: &AzCtl) -> Vec<LogEvent> {
 fn logs(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Logs) {
-        1 => {
+        place::LOGS_NODE => {
             col.add_child(form_row(vec![field(
                 "azctl-logs-node",
                 Field::LogsNode,
@@ -1676,7 +1682,7 @@ fn logs(s: &AzCtl, app: &RefAny) -> Dom {
             log_ring(&mut col, s);
             crate::cover::node_log(&mut col, s, app);
         }
-        2 => crate::cover::audit(&mut col, s, app),
+        place::LOGS_AUDIT => crate::cover::audit(&mut col, s, app),
         _ => log_events(&mut col, s, app),
     }
     col
@@ -1869,7 +1875,10 @@ fn log_events(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             app,
         ));
         for r in &t.ring {
-            tr_col.add_child(para(format!("{} ring: {}", r.node, r.line), look::MONO));
+            tr_col.add_child(para(
+                t_args("azctl-logs-ring-line", &[("node", Arg::from(&r.node)), ("line", Arg::from(&r.line))]),
+                look::MONO,
+            ));
         }
         if t.events.is_empty() && t.ring.is_empty() {
             tr_col.add_child(quiet(t_args(
@@ -1975,7 +1984,7 @@ impl DiskView<'_> {
 /// evacuate and rebalance.
 fn disks(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
-    if s.filters.section(Page::Disks) == 1 {
+    if s.filters.section(Page::Disks) == place::DISKS_LOCATE {
         locate_page(&mut col, s, app);
         return col;
     }
@@ -2670,10 +2679,10 @@ fn node_disks(col: &mut Dom, d: &DiskStatusDoc, app: &RefAny) {
 fn network(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Network) {
-        1 => network_speed(&mut col, s, app),
-        2 => crate::cover::failover(&mut col, s, app),
-        3 => crate::netops::firewalls(&mut col, s, app),
-        4 => crate::netops::stale(&mut col, s, app),
+        place::NETWORK_SPEED => network_speed(&mut col, s, app),
+        place::NETWORK_FAILOVER => crate::cover::failover(&mut col, s, app),
+        place::NETWORK_FIREWALLS => crate::netops::firewalls(&mut col, s, app),
+        place::NETWORK_STALE => crate::netops::stale(&mut col, s, app),
         _ => network_checks(&mut col, s, app),
     }
     col
@@ -3047,9 +3056,9 @@ fn selftest_targets(col: &mut Dom, t: &SelfTestDoc, app: &RefAny) {
 fn keys(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new()).with_id(ids::id(ids::SECRETS));
     match s.filters.section(Page::Keys) {
-        1 => secrets_repo(&mut col, s, app),
-        2 => crate::cover::certs(&mut col, s, app),
-        3 => crate::cover::node_tokens(&mut col, s, app),
+        place::KEYS_REPO => secrets_repo(&mut col, s, app),
+        place::KEYS_CERTS => crate::cover::certs(&mut col, s, app),
+        place::KEYS_TOKENS => crate::cover::node_tokens(&mut col, s, app),
         _ => match slot(s, app, "secrets-status", "azctl-keys-status-slot", &mut col).map(|d| &d.body) {
             Some(Body::SecretsStatus(st)) => secrets_cards(&mut col, s, app, st),
             _ => col.add_child(pending(s, "secrets-status", "azctl-keys-status-slot")),
@@ -3428,7 +3437,7 @@ fn secrets_cards(col: &mut Dom, s: &AzCtl, app: &RefAny, st: &SecretsStatusDoc) 
             "gap: 8px; align-items: center; padding-top: 4px;",
             vec![
                 badge(tr("azctl-keys-repo-not-set-up"), Tone::Warn),
-                button("azctl-keys-repo-set-up", ids::SECRETS_REPO_GO, app, Act::Section(Page::Keys, 1)),
+                button("azctl-keys-repo-set-up", ids::SECRETS_REPO_GO, app, Act::Section(Page::Keys, place::KEYS_REPO)),
             ],
         ));
     }
@@ -3471,16 +3480,16 @@ fn trust_badge(mode: &str) -> Dom {
 fn customers(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Customers) {
-        1 => incidents(&mut col, s, app),
-        2 => link_blocks(&mut col, s, app),
-        3 => payments(&mut col, s, app),
-        4 => authority(&mut col, s, app),
-        5 => {
+        place::CUSTOMERS_INCIDENTS => incidents(&mut col, s, app),
+        place::CUSTOMERS_LINKS => link_blocks(&mut col, s, app),
+        place::CUSTOMERS_PAYMENTS => payments(&mut col, s, app),
+        place::CUSTOMERS_AUTHORITY => authority(&mut col, s, app),
+        place::CUSTOMERS_CASH => {
             crate::cover::cash_waiting(&mut col, s, app);
             cash(&mut col, s, app);
         }
-        6 => crate::cover::vouchers(&mut col, s, app),
-        7 => crate::cover::bans(&mut col, s, app),
+        place::CUSTOMERS_VOUCHERS => crate::cover::vouchers(&mut col, s, app),
+        place::CUSTOMERS_BANS => crate::cover::bans(&mut col, s, app),
         _ => reports(&mut col, s, app),
     }
     col
@@ -5400,11 +5409,11 @@ fn local_apps(s: &AzCtl, app: &RefAny, light: &local::Light) -> Dom {
 fn settings(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Settings) {
-        1 => settings_environment(&mut col, s, app),
-        2 => crate::netops::settings_card(&mut col, s, app),
-        3 => crate::cover::knobs(&mut col, s, app),
-        4 => settings_appearance(&mut col, s, app),
-        5 => crate::localtest::page(&mut col, s, app),
+        place::SETTINGS_ENVIRONMENT => settings_environment(&mut col, s, app),
+        place::SETTINGS_DNS => crate::netops::settings_card(&mut col, s, app),
+        place::SETTINGS_KNOBS => crate::cover::knobs(&mut col, s, app),
+        place::SETTINGS_APPEARANCE => settings_appearance(&mut col, s, app),
+        place::SETTINGS_LOCAL => crate::localtest::page(&mut col, s, app),
         crate::pages::SETTINGS_SETUP => crate::setup::settings_page(&mut col, s, app),
         _ => settings_azctl(&mut col, s, app),
     }

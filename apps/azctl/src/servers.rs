@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::actions::{ActionKind, ActionRequest};
 use crate::forms::{Field, Forms};
 use crate::l10n::{count, decimal, t, t_args, tr, Arg};
-use crate::pages::{Fetch, Filters, Page};
+use crate::pages::{place, Fetch, Filters, Page};
 use crate::ui::{
     badge, button, card_help, field, form_row, info, para, primary, quiet, segmented, table,
     text, tip, vcol, Row, Tone,
@@ -437,7 +437,7 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
         Fetch::new(PROFILES_KEY, &["profile", "list"]),
     ]);
     // Disks: every disk beside their life (the Disks page's list shows here)
-    if f.servers_tab == 1 {
+    if f.servers_tab == place::SERVERS_DISKS {
         v.push(Fetch::new("disks", &["disks"]));
     }
     let id = f.servers_server.trim();
@@ -445,7 +445,7 @@ pub fn fetches(f: &Filters) -> Vec<Fetch> {
         v.push(Fetch::new(SERVER_KEY, &["server", "status", id]));
     }
     // the wizard's Register step makes the new server's boot media (crate::golive_boot)
-    if f.servers_tab == 2 {
+    if f.servers_tab == place::SERVERS_ADD {
         v.extend(crate::golive::boot_fetches());
     }
     v
@@ -1071,7 +1071,7 @@ fn smart_text(m: &SmartBody) -> String {
 fn life_row(r: &LifeRowBody, app: &RefAny) -> Row {
     if let Some(why) = &r.unverified {
         return Row {
-            label: format!("{} not trusted", r.node),
+            label: t_args("azctl-servers-not-trusted-name", &[("node", Arg::from(&r.node))]),
             cells: vec![
                 text(r.node.clone()),
                 text("-".to_string()),
@@ -1286,7 +1286,7 @@ pub(crate) fn life_doc(s: &AzCtl) -> Option<&LifeDoc> {
 pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
     let mut col = vcol("min-width: 0px;", Vec::new());
     match s.filters.section(Page::Servers) {
-        1 => {
+        place::SERVERS_DISKS => {
             // every disk (the Disks page's list), then their tests, health and removals
             crate::view::disks_list(&mut col, s, app);
             if let Some(Body::Servers(b)) = slot(s, app, LIFE_KEY, "azctl-servers-life-slot", &mut col).map(|d| &d.body) {
@@ -1297,7 +1297,7 @@ pub fn view(s: &AzCtl, app: &RefAny) -> Dom {
                 col.add_child(pending(s, LIFE_KEY, "azctl-servers-life-slot"));
             }
         }
-        2 => wizard_card(&mut col, s, app),
+        place::SERVERS_ADD => wizard_card(&mut col, s, app),
         _ => crate::mapedit::view(s, app, &mut col),
     }
     col

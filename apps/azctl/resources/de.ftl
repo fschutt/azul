@@ -58,7 +58,10 @@ azctl-light-checking = Prüfe…
 azctl-light-stopped = Gestoppt
 azctl-light-starting = Startet…
 azctl-light-stopping = Stoppt…
-azctl-light-running = Läuft, { $up } von { $total } Knoten
+azctl-light-running = { $total ->
+    [one] Läuft, { $up } von 1 Knoten
+   *[other] Läuft, { $up } von { $total } Knoten
+    }
 azctl-light-degraded = { $up } von { $total } Knoten laufen
 azctl-light-failed = Fehlgeschlagen
 azctl-light-text-checking = Lokale Umgebung: prüfe…
@@ -543,7 +546,10 @@ azctl-health-done-in = Fertig in
 azctl-health-paused-on = Pausiert auf
 azctl-health-col-priority = Priorität
 azctl-health-col-waiting = Wartend
-azctl-health-groups-waiting = { $n } Gruppen
+azctl-health-groups-waiting = { $n ->
+    [one] 1 Gruppe
+   *[other] { $shown } Gruppen
+    }
 azctl-health-no-answer = { $node }: keine Antwort ({ $error })
 azctl-health-repair-now = Jetzt reparieren
 azctl-health-repair-now-tip = Jeder Server arbeitet seinen Rückstand mit voller Geschwindigkeit ab.
@@ -634,7 +640,10 @@ azctl-servers-id = Server-ID
 azctl-servers-watch = Bericht holen
 azctl-servers-id-note = Die ID des Servers, aus Schritt 3.
 azctl-servers-waiting-for = wartet auf { $name } ({ $server }): Starten Sie ihn wie in Schritt 3 beschrieben
-azctl-servers-reported = { $name } hat gemeldet: { $n } Platten gefunden
+azctl-servers-reported = { $n ->
+    [one] { $name } hat gemeldet: 1 Platte gefunden
+   *[other] { $name } hat gemeldet: { $n } Platten gefunden
+    }
 azctl-servers-confirm = Festplattentest starten
 azctl-servers-confirm-tip = Testet die zugelassenen Festplatten einige Tage lang; die nächste Veröffentlichung der Karte nimmt die bestandenen auf.
 azctl-servers-confirmed = { $added } Festplatten im Test, { $refused } abgelehnt
@@ -1006,7 +1015,10 @@ azctl-logs-col-release = Release
 azctl-logs-col-upgrade = Upgrade
 azctl-logs-col-last-error = Letzter Fehler
 azctl-logs-col-lines = Zeilen
-azctl-logs-boot-lines = { $n } Zeilen
+azctl-logs-boot-lines = { $n ->
+    [one] 1 Zeile
+   *[other] { $n } Zeilen
+    }
 azctl-logs-boot-dropped = , { $n } verworfen
 azctl-logs-boot-no-clock = , Uhr nicht gestellt
 
@@ -1421,7 +1433,10 @@ azctl-finance-scheme-non-eu = außerhalb der EU
 azctl-finance-scheme-reverse-charge = Reverse Charge
 azctl-finance-scheme-registered = im Ausland registriert
 azctl-finance-filed = abgegeben
-azctl-finance-days = { $n } Tage
+azctl-finance-days = { $n ->
+    [one] 1 Tag
+   *[other] { $n } Tage
+    }
 azctl-finance-filing-ustva = UStVA
 azctl-finance-filing-oss = OSS-Erklärung
 azctl-finance-filing-zm = ZM
@@ -1790,7 +1805,7 @@ azctl-prices-col-then-year = Dann, Jahr
 azctl-prices-refused = abgelehnt: { $error }
 azctl-prices-function = Die Leiterfunktion
 azctl-prices-function-tip = Berechnet eine Leiter aus Kosten und Wettbewerbern: kein Verlust bei der angegebenen Füllung, den günstigsten Wettbewerber um die Prozent je Stufe unterboten, Preise mit den angegebenen Endungen; und was sie einbringt.
-azctl-prices-inputs-tip = Unterbieten: Paare Stufe:Prozent. Endungen: die Cent, auf die ein Preis endet. Mix: Paare Stufe:Prozent der Kunden.
+azctl-prices-inputs-tip = Leer gelassen, nehmen die ersten fünf Felder den Wert der Preisleiter selbst. Unterbieten: Paare Stufe:Prozent. Endungen: die Cent, auf die ein Preis endet. Mix: Paare Stufe:Prozent der Kunden.
 azctl-prices-floor-fill = Kein Verlust bei Füllung %
 azctl-prices-floor-margin = Marge dabei %
 azctl-prices-cost-per-tb = Gespeichertes TB, EUR pro Monat
@@ -3259,7 +3274,7 @@ azctl-golive-backups-now-tip = Erstellt jetzt eine Sicherung, hier und extern.
 azctl-golive-backups-now-help = Eine Sicherung dauert einen Moment.
 azctl-golive-backups-saved-at = Gespeichert unter
 azctl-golive-backups-holds = Enthält
-azctl-golive-backups-holds-words = { $tables } Tabellen, { $rows } Zeilen
+azctl-golive-backups-holds-words = { $tables }, { $rows }
 azctl-golive-backups-schedule-title = Tägliche Sicherung
 azctl-golive-backups-schedule-help = Dieser Computer erstellt jeden Tag zur gewählten Uhrzeit eine Sicherung, solange er eingeschaltet ist.
 azctl-golive-backups-at = Uhrzeit
@@ -3381,7 +3396,10 @@ azctl-golive-vouchers-err-address = Geben Sie einen Namen und mindestens eine Ze
 azctl-golive-vouchers-cash-push = Beides erreicht den Token-Server, wenn Sie ihm seine Geheimnisse senden (Cloud-Dienste).
 azctl-golive-vouchers-status-no-cash = Bargeld per Post ist nicht eingerichtet.
 azctl-golive-vouchers-status-none-left = Es sind keine unbenutzten Gutscheine mehr übrig.
-azctl-golive-vouchers-status-left = { $n } Gutscheine sind unbenutzt.
+azctl-golive-vouchers-status-left = { $n ->
+    [one] 1 Gutschein ist unbenutzt.
+   *[other] { $n } Gutscheine sind unbenutzt.
+    }
 
 ## setup-b-servers: das Ersatzfeld des Assistenten Server hinzufügen (servers.rs)
 azctl-servers-takes-place = Tritt an die Stelle von
@@ -4100,3 +4118,19 @@ azctl-notice-plan-other-env = Der Plan für { $label } wurde in einer anderen Um
 azctl-outcome-on-env = In { $env }: { $title }
 
 azctl-notice-still-loading = Das letzte wird noch geladen.
+
+azctl-prices-ladder-own = Standard
+
+## Zählungen mit eigener Einzahl, und Wörter, die keine Literale des Codes sind (REVIEW28 A1-14)
+azctl-golive-backups-count-tables = { $n ->
+    [one] 1 Tabelle
+   *[other] { $n } Tabellen
+    }
+azctl-golive-backups-count-rows = { $n ->
+    [one] 1 Zeile
+   *[other] { $n } Zeilen
+    }
+azctl-word-of = { $a } von { $b }
+azctl-logs-ring-line = { $node }-Ring: { $line }
+azctl-servers-not-trusted-name = { $node } nicht vertraut
+azctl-secrets-init-summary = Geheimnisspeicher unter { $repo } (Empfänger { $recipient })

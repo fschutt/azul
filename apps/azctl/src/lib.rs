@@ -102,6 +102,7 @@ pub mod golive_dns;
 pub mod golive_drill;
 pub mod golive_payments;
 pub mod golive_vouchers;
+pub mod hidden;
 pub mod ids;
 pub mod jobs;
 pub mod l10n;
@@ -159,7 +160,7 @@ use crate::{
     l10n::{t, t_args, t_label, Arg},
     forms::{Field, Forms, Toggle},
     model::{ActionDoc, Body, Document, Failure, FollowLine, LogEvent, LogRollup, Parsed},
-    pages::{Fetch, Filters, Page, Slot, LOG_LEVELS, LOG_SINCE, QUICK, QUICK_KEY},
+    pages::{place, Fetch, Filters, Page, Slot, LOG_LEVELS, LOG_SINCE, QUICK, QUICK_KEY},
     runner::{JobDone, JobEvent, JobInit, JobMsg, Tail},
 };
 
@@ -1408,7 +1409,7 @@ fn show_page(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, page: Page) {
 fn node_log(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, node: &str) {
     s.filters.logs_node = node.to_string();
     s.forms.set(Field::LogsNode, node);
-    s.filters.set_section(Page::Logs, 1);
+    s.filters.set_section(Page::Logs, place::LOGS_NODE);
     s.page = Page::Logs;
     println!("AZCTL_PAGE {}", Page::Logs.name());
     fetch_page(app, s, info, Page::Logs, true);
@@ -2375,7 +2376,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 println!("AZCTL_SECTION {} {}", page.name(), section.name);
             }
             // the Compute sub-page's first fetch takes the fields as they are
-            if page == Page::Prices && s.filters.prices_tab == 1 && s.filters.prices_compute.is_empty() {
+            if page == Page::Prices && s.filters.prices_tab == place::PRICES_COMPUTE && s.filters.prices_compute.is_empty() {
                 if let Ok(args) = prices::compute_args(&s.forms) {
                     s.filters.prices_compute = args;
                 }
@@ -3158,7 +3159,7 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
             if bucket.is_empty() || key.is_empty() {
                 s.say(t("azctl-notice-locate-fields"));
             } else {
-                s.filters.set_section(Page::Disks, 1);
+                s.filters.set_section(Page::Disks, place::DISKS_LOCATE);
                 let args = vec!["locate".to_string(), "object".to_string(), bucket, key];
                 run_check(app, s, info, "locate", Ok(args), Page::Disks);
             }
@@ -3173,13 +3174,13 @@ fn act_on(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, act: Act) {
                 s.say(t("azctl-notice-locate-chunk"));
             } else {
                 s.forms.set(Field::LocateChunk, &id);
-                s.filters.set_section(Page::Disks, 1);
+                s.filters.set_section(Page::Disks, place::DISKS_LOCATE);
                 let args = vec!["locate".to_string(), "chunk".to_string(), id];
                 run_check(app, s, info, "locate", Ok(args), Page::Disks);
             }
         }
         Act::LocateDisk { node, disk } => {
-            s.filters.set_section(Page::Disks, 1);
+            s.filters.set_section(Page::Disks, place::DISKS_LOCATE);
             if s.page != Page::Disks {
                 show_page(app, s, info, Page::Disks);
             }
@@ -3336,8 +3337,8 @@ fn show_drive(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, id: &str) {
         return;
     }
     // a banned drive picked on the Bans tab shows where every drive shows: Incidents
-    if s.page == Page::Customers && s.filters.customers_tab == 7 {
-        s.filters.customers_tab = 1;
+    if s.page == Page::Customers && s.filters.customers_tab == place::CUSTOMERS_BANS {
+        s.filters.customers_tab = place::CUSTOMERS_INCIDENTS;
     }
     fetch(
         app,
@@ -4195,6 +4196,42 @@ mod tests {
         outcome.env = None;
         s.env = Some("trial".into());
         assert_eq!(ui::outcome_title(&s, &outcome), "Done: Order servers", "an outcome that names none says none");
+    }
+
+    /// A1-15: the forms keep typed secrets in plain Strings and the state derives Debug, so a
+    /// `dbg!` of it, a failed assert over it or a crash report would print the IPMI password, a
+    /// signing passphrase, a Cloudflare token, a provider's key. Debug shows them as
+    /// `<redacted>`; the plain fields still show.
+    #[test]
+    fn a1_15_a_debug_print_of_the_forms_does_not_give_a_typed_secret_away() {
+        let mut s = windowless();
+        s.forms.set(Field::SrvIpmiPassword, "ipmi-pass-1");
+        s.forms.set(Field::SignPassphrase, "sign-pass-2");
+        s.forms.set(Field::SrvName, "node-seven");
+        s.golive.set(GField::CfToken, "cf-token-3");
+        s.golive.set(GField::PaySecret("stripe", "secret_key"), "sk_live_4");
+        s.golive.set(GField::CfZone, "zone-nine");
+        s.setup.forms.set("control.api-token", "turso-token-5");
+        s.setup.forms.set("control.platform", "{\"token\":\"platform-6\"}");
+        s.setup.forms.set("control.url", "libsql://example");
+        let shown = [
+            ("forms", format!("{:?}", s.forms)),
+            ("go-live", format!("{:?}", s.golive)),
+            ("setup", format!("{:?}", s.setup)),
+        ];
+        for (what, text) in &shown {
+            for secret in ["ipmi-pass-1", "sign-pass-2", "cf-token-3", "sk_live_4", "turso-token-5", "platform-6"] {
+                assert!(!text.contains(secret), "{what}: the secret {secret} was printed: {text}");
+            }
+            assert!(text.contains("<redacted>"), "{what}: the secrets are shown as redacted: {text}");
+        }
+        assert!(shown[0].1.contains("node-seven"), "a plain field still shows");
+        assert!(shown[1].1.contains("zone-nine"));
+        assert!(shown[2].1.contains("libsql://example"));
+        // the texts themselves are unchanged
+        assert_eq!(s.forms.get(Field::SrvIpmiPassword), "ipmi-pass-1");
+        assert_eq!(s.golive.get(GField::CfToken), "cf-token-3");
+        assert_eq!(s.setup.forms.get("control.api-token"), "turso-token-5");
     }
 
     /// A step of the recovery key, open and not ticked as stored.

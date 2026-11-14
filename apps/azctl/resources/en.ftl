@@ -60,7 +60,10 @@ azctl-light-checking = Checking…
 azctl-light-stopped = Stopped
 azctl-light-starting = Starting…
 azctl-light-stopping = Stopping…
-azctl-light-running = Running, { $up } of { $total } nodes
+azctl-light-running = { $total ->
+    [one] Running, { $up } of 1 node
+   *[other] Running, { $up } of { $total } nodes
+    }
 azctl-light-degraded = { $up } of { $total } nodes up
 azctl-light-failed = Failed
 azctl-light-text-checking = Local environment: checking…
@@ -545,7 +548,10 @@ azctl-health-done-in = Done in
 azctl-health-paused-on = Paused on
 azctl-health-col-priority = Priority
 azctl-health-col-waiting = Waiting
-azctl-health-groups-waiting = { $n } groups
+azctl-health-groups-waiting = { $n ->
+    [one] 1 group
+   *[other] { $shown } groups
+    }
 azctl-health-no-answer = { $node }: no answer ({ $error })
 azctl-health-repair-now = Repair now
 azctl-health-repair-now-tip = Every server works its backlog at full speed.
@@ -636,7 +642,10 @@ azctl-servers-id = Server id
 azctl-servers-watch = Fetch report
 azctl-servers-id-note = The server's id, from step 3.
 azctl-servers-waiting-for = waiting for { $name } ({ $server }): start it as step 3 says
-azctl-servers-reported = { $name } reported: { $n } disks found
+azctl-servers-reported = { $n ->
+    [one] { $name } reported: 1 disk found
+   *[other] { $name } reported: { $n } disks found
+    }
 azctl-servers-confirm = Start the disk test
 azctl-servers-confirm-tip = Tests the admitted disks for a few days; the next map publish takes in the ones that passed.
 azctl-servers-confirmed = { $added } disks being tested, { $refused } refused
@@ -1008,7 +1017,10 @@ azctl-logs-col-release = Release
 azctl-logs-col-upgrade = Upgrade
 azctl-logs-col-last-error = Last error
 azctl-logs-col-lines = Lines
-azctl-logs-boot-lines = { $n } lines
+azctl-logs-boot-lines = { $n ->
+    [one] 1 line
+   *[other] { $n } lines
+    }
 azctl-logs-boot-dropped = , { $n } dropped
 azctl-logs-boot-no-clock = , clock not set
 
@@ -1423,7 +1435,10 @@ azctl-finance-scheme-non-eu = outside the EU
 azctl-finance-scheme-reverse-charge = reverse charge
 azctl-finance-scheme-registered = registered abroad
 azctl-finance-filed = filed
-azctl-finance-days = { $n } days
+azctl-finance-days = { $n ->
+    [one] 1 day
+   *[other] { $n } days
+    }
 azctl-finance-filing-ustva = UStVA
 azctl-finance-filing-oss = OSS return
 azctl-finance-filing-zm = ZM
@@ -1792,7 +1807,7 @@ azctl-prices-col-then-year = Then, year
 azctl-prices-refused = refused: { $error }
 azctl-prices-function = The ladder function
 azctl-prices-function-tip = Computes a ladder from the costs and the competitors: no loss at the given fill, the cheapest competitor undercut by the percent per tier, prices with the given endings; and what it earns.
-azctl-prices-inputs-tip = Undercut: tier:percent pairs. Endings: the cents a price ends with. Mix: tier:percent pairs of the customers.
+azctl-prices-inputs-tip = Left empty, the first five fields use the ladder's own value. Undercut: tier:percent pairs. Endings: the cents a price ends with. Mix: tier:percent pairs of the customers.
 azctl-prices-floor-fill = No loss at fill %
 azctl-prices-floor-margin = Margin at it %
 azctl-prices-cost-per-tb = Stored TB, EUR a month
@@ -3261,7 +3276,7 @@ azctl-golive-backups-now-tip = Makes a backup now, here and off site.
 azctl-golive-backups-now-help = A backup takes a moment.
 azctl-golive-backups-saved-at = Saved to
 azctl-golive-backups-holds = Holds
-azctl-golive-backups-holds-words = { $tables } tables, { $rows } rows
+azctl-golive-backups-holds-words = { $tables }, { $rows }
 azctl-golive-backups-schedule-title = Daily backup
 azctl-golive-backups-schedule-help = This computer makes a backup every day at the chosen time, as long as it is switched on.
 azctl-golive-backups-at = Time of day
@@ -3383,7 +3398,10 @@ azctl-golive-vouchers-err-address = Type a name and at least one line of the add
 azctl-golive-vouchers-cash-push = Both reach the token server when you send it its secrets (Cloud services).
 azctl-golive-vouchers-status-no-cash = Cash by post is not set up.
 azctl-golive-vouchers-status-none-left = No unused vouchers are left.
-azctl-golive-vouchers-status-left = { $n } vouchers are unused.
+azctl-golive-vouchers-status-left = { $n ->
+    [one] 1 voucher is unused.
+   *[other] { $n } vouchers are unused.
+    }
 
 ## setup-b-servers: the Add-server wizard's replacement field (servers.rs)
 azctl-servers-takes-place = Takes the place of
@@ -4102,3 +4120,19 @@ azctl-notice-plan-other-env = The plan for { $label } was made on another enviro
 azctl-outcome-on-env = On { $env }: { $title }
 
 azctl-notice-still-loading = Still loading the last one.
+
+azctl-prices-ladder-own = default
+
+## Counts with their own singular, and words that are no literals of the code (REVIEW28 A1-14)
+azctl-golive-backups-count-tables = { $n ->
+    [one] 1 table
+   *[other] { $n } tables
+    }
+azctl-golive-backups-count-rows = { $n ->
+    [one] 1 row
+   *[other] { $n } rows
+    }
+azctl-word-of = { $a } of { $b }
+azctl-logs-ring-line = { $node } ring: { $line }
+azctl-servers-not-trusted-name = { $node } not trusted
+azctl-secrets-init-summary = Secrets store at { $repo } (recipient { $recipient })

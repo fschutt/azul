@@ -256,3 +256,89 @@ fn the_local_page_reveals_the_test_drives_secrets_only_when_asked() {
     assert_eq!(Page::named("local"), Some(Page::Local));
     assert_eq!(Page::Local.title(), "azctl-page-local");
 }
+
+/// A1-12: the sub-pages were opened by number (`Some((Page::Setup, 13))`, `Act::Section(Page::Servers,
+/// 2)`, `customers_tab == 7`), so inserting a screen into a `*_SECTIONS` array before an existing
+/// one silently sent "Setup / Backups" of a runbook to the restore drill. Every sub-page is
+/// found by its name now (`pages::place`, worked out when the program is built): the names of a
+/// page are its own and each is found where it stands.
+#[test]
+fn a1_12_every_sub_page_is_found_by_its_name_where_it_stands() {
+    use crate::pages::{index_of, place};
+    for page in Page::ALL {
+        let sections = page.sections();
+        let mut names: Vec<&str> = sections.iter().map(|x| x.name).collect();
+        for (i, x) in sections.iter().enumerate() {
+            assert_eq!(index_of(sections, x.name), i, "{}: {}", page.name(), x.name);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), sections.len(), "{}: a sub-page name twice", page.name());
+    }
+    // the places other code opens, with the names they stand for
+    for (page, at, name) in [
+        (Page::Servers, place::SERVERS_ADD, "add"),
+        (Page::Servers, place::SERVERS_DISKS, "disks"),
+        (Page::Keys, place::KEYS_REPO, "repo"),
+        (Page::Keys, place::KEYS_TOKENS, "tokens"),
+        (Page::Logs, place::LOGS_NODE, "node"),
+        (Page::Disks, place::DISKS_LOCATE, "locate"),
+        (Page::Customers, place::CUSTOMERS_BANS, "bans"),
+        (Page::Customers, place::CUSTOMERS_INCIDENTS, "incidents"),
+        (Page::Capacity, place::CAPACITY_BUCKETS, "buckets"),
+        (Page::Prices, place::PRICES_COMPUTE, "compute"),
+        (Page::Setup, place::SETUP_BACKUPS, "backups"),
+        (Page::Setup, place::SETUP_CLOUD, "cloud"),
+        (Page::Setup, place::SETUP_CONTROL, "control"),
+        (Page::Settings, place::SETTINGS_SETUP, "setup"),
+    ] {
+        assert_eq!(page.sections()[at].name, name, "{}", page.name());
+    }
+    assert_eq!(SETTINGS_SETUP, place::SETTINGS_SETUP);
+    assert_eq!(Page::Disks.alias(place::DISKS_DISKS), Some((Page::Servers, place::SERVERS_DISKS)));
+}
+
+/// A1-12, the gate: no source file of the window opens a sub-page of a page that has several by a
+/// number. A comment is not looked at; a page with no sub-pages may be given 0.
+#[test]
+fn a1_12_no_code_opens_a_sub_page_by_a_number() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    let mut todo = vec![dir];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d).expect("src").flatten() {
+            let path = entry.path();
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if path.is_dir() {
+                if name != "tests" {
+                    todo.push(path);
+                }
+            } else if name.ends_with(".rs") && !name.ends_with("_tests.rs") {
+                files.push(path);
+            }
+        }
+    }
+    let mut offenders = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(&path).expect("a source file");
+        let code: String = text
+            .lines()
+            .map(|l| l.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut rest = code.as_str();
+        while let Some(at) = rest.find("Page::") {
+            rest = &rest[at + "Page::".len()..];
+            let name: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            let after = rest[name.len()..].trim_start();
+            let Some(after) = after.strip_prefix(',') else { continue };
+            let digits: String = after.trim_start().chars().take_while(char::is_ascii_digit).collect();
+            let ends = after.trim_start()[digits.len()..].trim_start().starts_with(')');
+            let page = Page::ALL.iter().find(|p| format!("{p:?}") == name);
+            if !digits.is_empty() && ends && page.is_some_and(|p| p.sections().len() > 1) {
+                offenders.push(format!("{}: (Page::{name}, {digits})", path.display()));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "a sub-page opened by a number (use pages::place): {offenders:#?}");
+}

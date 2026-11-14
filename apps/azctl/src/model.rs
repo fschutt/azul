@@ -2079,7 +2079,13 @@ pub fn of_answer(
                 // the private key is the recovery step's alone (`crate::recovery`)
                 Answer::SecretsInit(d) => Body::Action(done_of(
                     command,
-                    format!("secrets repo at {} (recipient {})", d.repo, d.public_key),
+                    crate::l10n::t_args(
+                        "azctl-secrets-init-summary",
+                        &[
+                            ("repo", crate::l10n::Arg::from(d.repo.as_str())),
+                            ("recipient", crate::l10n::Arg::from(d.public_key.as_str())),
+                        ],
+                    ),
                     serde_json::json!({ "public_key": d.public_key, "repo": d.repo }),
                 )),
             },
@@ -2100,6 +2106,8 @@ pub fn of_answer(
 /// The library's action document as the page reads one, without the commands its words quote.
 #[must_use]
 pub fn action_of(a: azctl::api::Action) -> ActionDoc {
+    // asked before `a.action` moves out: the library's `is_destructive` borrows the whole action
+    let destructive = a.is_destructive();
     ActionDoc {
         action: a.action,
         dry_run: a.dry_run,
@@ -2107,7 +2115,7 @@ pub fn action_of(a: azctl::api::Action) -> ActionDoc {
         steps: a.steps.iter().map(|s| without_commands(s)).collect(),
         warnings: a.warnings.iter().map(|w| without_commands(w)).collect(),
         costs_money: a.costs_money,
-        destructive: a.is_destructive(),
+        destructive,
         done: a.done,
         details: a.details,
         result: a.result,

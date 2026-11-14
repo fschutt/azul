@@ -13,7 +13,7 @@ use azul::prelude::*;
 use crate::golive::{self, pick, GAct, GField, Reply, SaveFor, StepStatus};
 use crate::l10n::{t, t_args, tr, Arg};
 use crate::model::Body;
-use crate::pages::Page;
+use crate::pages::{place, Page};
 use crate::ui::{card_help, facts_words, form_row, info, note, quiet, vcol, Tone};
 use crate::{Act, AzCtl};
 
@@ -263,7 +263,7 @@ fn attach_card(app: &RefAny) -> Dom {
         "azctl-golive-open-wizard",
         "golive-open-wizard",
         app,
-        Act::Section(Page::Servers, 2),
+        Act::Section(Page::Servers, place::SERVERS_ADD),
     )]));
     card_help("azctl-golive-boot-attach-title", "azctl-golive-boot-attach-tip", Vec::new(), body)
 }

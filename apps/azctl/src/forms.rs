@@ -320,10 +320,17 @@ pub enum Toggle {
     Lt(crate::localtest::LtSwitch),
 }
 
+crate::hidden::texts!(
+    /// The fields' texts; Debug shows a secret field's text as `<redacted>` (A1-15).
+    FormTexts,
+    FieldKey,
+    |k| *k == Field::SrvIpmiPassword as u8 || *k == Field::SignPassphrase as u8
+);
+
 /// The fields' and toggles' values.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Forms {
-    texts: std::collections::BTreeMap<FieldKey, String>,
+    texts: FormTexts,
     pub order_uplink: bool,
     pub net_ping: bool,
     pub speed_nodes: bool,
@@ -354,7 +361,7 @@ type FieldKey = u8;
 impl Default for Forms {
     fn default() -> Self {
         let mut f = Self {
-            texts: std::collections::BTreeMap::new(),
+            texts: FormTexts::default(),
             order_uplink: false,
             net_ping: true,
             speed_nodes: false,
@@ -391,11 +398,6 @@ impl Default for Forms {
             (Field::ProjYearly, "40"),
             (Field::ProjFill, "30"),
             (Field::BanGrace, "48"),
-            (Field::PriceFloorFill, "30"),
-            (Field::PriceFloorMargin, "0"),
-            (Field::PriceCostPerTb, "6.75"),
-            (Field::PriceUndercut, "200GB:25,2TB:10"),
-            (Field::PriceEndings, "49,99"),
             (Field::PriceCustomers, "100"),
             (Field::PriceYearly, "40"),
             (Field::PriceFill, "30"),

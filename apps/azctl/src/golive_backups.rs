@@ -194,7 +194,13 @@ fn export_facts(e: &ExportDoc) -> Dom {
         (t("azctl-golive-backups-saved-at"), e.file.clone()),
         (
             t("azctl-golive-backups-holds"),
-            t_args("azctl-golive-backups-holds-words", &[("tables", Arg::from(e.tables)), ("rows", Arg::from(e.rows))]),
+            t_args(
+                "azctl-golive-backups-holds-words",
+                &[
+                    ("tables", Arg::from(t_args("azctl-golive-backups-count-tables", &[("n", Arg::from(e.tables))]))),
+                    ("rows", Arg::from(t_args("azctl-golive-backups-count-rows", &[("n", Arg::from(e.rows))]))),
+                ],
+            ),
         ),
     ];
     rows.push((

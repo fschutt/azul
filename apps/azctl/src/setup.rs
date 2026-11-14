@@ -179,7 +179,21 @@ impl SetupAct {
 /// until a run took it ([`forget_secret`]); it is never drawn back into a field but its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SetupForms {
-    texts: BTreeMap<String, String>,
+    texts: SetupTexts,
+}
+
+crate::hidden::texts!(
+    /// The screens' texts; Debug shows a secret field's text as `<redacted>` (A1-15).
+    SetupTexts,
+    String,
+    |k| is_secret_key(k)
+);
+
+/// Whether the field `key` (`<screen>.<field>`) holds the text of a secret: the one a change
+/// takes as its run variable.
+#[must_use]
+pub fn is_secret_key(key: &str) -> bool {
+    screens().iter().flat_map(|sc| sc.actions.iter()).any(|a| a.secret == Some(key))
 }
 
 impl SetupForms {
@@ -881,7 +895,7 @@ pub fn settings_page(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         "azctl-setup-go",
         "settings-setup-go",
         app,
-        Act::Section(Page::Setup, 0),
+        Act::Section(Page::Setup, crate::pages::place::SETUP_CHECKLIST),
     )]));
     checklist(col, s, app);
 }
