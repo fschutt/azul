@@ -1,0 +1,16 @@
+# row: W1S9D-f-ignore-seq
+# why: the per-account sequence number is ignored: a replayed operator row applies (S9D-12 f)
+# killers: azlin-registry:s9d_12_operator_rows_are_signed_and_ordered
+#   azlin-registry:s9d_12_two_rows_with_one_number_in_a_batch
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -305,7 +305,7 @@
+     let Some(row) = view.account(&facts.account)? else {
+         return Ok(refused(AccountRefusal::NoSuchAccount));
+     };
+-    if facts.seq <= row.operator_seq {
++    if false && facts.seq <= row.operator_seq {
+         return Ok(stale(row.operator_seq));
+     }
+     let edit = match edit_for(&row, facts.action, ctx.now) {

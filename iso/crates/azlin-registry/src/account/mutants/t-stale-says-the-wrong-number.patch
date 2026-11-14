@@ -1,0 +1,15 @@
+# row: W1S9D-t-stale-says-the-wrong-number
+# why: a replayed operator row is answered with its own number, not the registry's (S9D-12)
+# killers: azlin-registry:s9d_12_operator_rows_are_signed_and_ordered
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -306,7 +306,7 @@
+         return Ok(refused(AccountRefusal::NoSuchAccount));
+     };
+     if facts.seq <= row.operator_seq {
+-        return Ok(stale(row.operator_seq));
++        return Ok(stale(facts.seq));
+     }
+     let edit = match edit_for(&row, facts.action, ctx.now) {
+         Ok(Some(edit)) => edit,

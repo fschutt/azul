@@ -1,0 +1,16 @@
+# row: W1S9D-z2-first-window-only
+# why: only the first window of the key is revoked (S9D-23)
+# killers: azlin-registry:s9d_23_every_window_of_the_key_and_no_other
+diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
+--- a/iso/crates/azlin-registry/src/account/keyrev.rs
++++ b/iso/crates/azlin-registry/src/account/keyrev.rs
+@@ -154,6 +154,9 @@
+             continue;
+         }
+         named = true;
++        if changed {
++            break;
++        }
+         let from = earliest(window.revoked_from, facts.from);
+         if window.revoked_from != Some(from) {
+             window.revoked_from = Some(from);

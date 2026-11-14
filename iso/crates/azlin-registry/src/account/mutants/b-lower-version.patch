@@ -1,0 +1,16 @@
+# row: W1S9D-b-lower-version
+# why: a lower version is applied instead of answering Stale (S9D-03 b)
+# killers: azlin-registry:s9d_03_the_higher_version_wins
+#   azlin-registry:s9d_03_every_order_ends_with_the_highest_version
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -352,7 +352,7 @@
+     row: &AccountRow,
+ ) -> Result<Applied<AccountOutcome>, ApplyError> {
+     let current = row.entitlement_version;
+-    if facts.version < current {
++    if facts.version < current && false {
+         return Ok(stale(current));
+     }
+     if facts.version == current {

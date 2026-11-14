@@ -1,0 +1,20 @@
+# row: W1S9D-j-purge-day-rounds-down
+# why: the purge day rounds down: the owner may get less than 14 times 24 hours (S9D-15)
+# killers: azlin-registry:s9d_15_the_purge_day_is_never_shorter_than_the_cooloff
+#   azlin-registry:s9d_15_the_delete_cooloff
+diff --git a/iso/crates/azlin-registry/src/account/delete.rs b/iso/crates/azlin-registry/src/account/delete.rs
+--- a/iso/crates/azlin-registry/src/account/delete.rs
++++ b/iso/crates/azlin-registry/src/account/delete.rs
+@@ -81,11 +81,7 @@
+ pub fn purge_day(now: LeaderTime) -> Option<DayStart> {
+     let end = now.checked_add(DELETE_COOLOFF)?;
+     let day = DayStart::of(end);
+-    if day.start() == end {
+-        Some(day)
+-    } else {
+-        day.next()
+-    }
++    Some(day)
+ }
+ 
+ /// Whether the purge of an account is due at `now`: it is being deleted, carries no ban (a ban holds

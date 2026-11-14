@@ -1,0 +1,15 @@
+# row: W1S9D-z4-carry-forgets
+# why: a new map's anchors forget the stored revocations: the thief's entitlements verify again (S9D-23)
+# killers: azlin-registry:s9d_23_carry_revocations_keeps_what_a_new_map_forgets
+diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
+--- a/iso/crates/azlin-registry/src/account/keyrev.rs
++++ b/iso/crates/azlin-registry/src/account/keyrev.rs
+@@ -209,7 +209,7 @@
+                 from = Some(earliest(from, held_from));
+             }
+         }
+-        window.revoked_from = from;
++        window.revoked_from = window.revoked_from;
+     }
+     carried
+ }

@@ -1,6 +1,6 @@
-//! The helpers of the checks of lane W1-S9d: the doubles of the three seams (a verifier of
-//! entitlements, a verifier of operator rows, the policy defaults), a registry that applies and commits
-//! what the functions return, and the builders of rows and times.
+//! The helpers of the checks of lane W1-S9d: the doubles of the four seams (a verifier of
+//! entitlements, a verifier of operator rows, a verifier of key revocation rows, the policy defaults),
+//! a registry that applies and commits what the functions return, and the builders of rows and times.
 //!
 //! The doubles teach a signed blob (a tag's bytes) to answer a fixed verdict: the registry never looks
 //! inside the bytes, and neither do the tests (S9D-17).
@@ -299,7 +299,7 @@ pub fn op_facts(account: AccountId, action: OperatorAction, seq: u64) -> Operato
     }
 }
 
-/// A registry with the doubles of the three seams, that commits what each function returns.
+/// A registry with the doubles of the four seams, that commits what each function returns.
 #[derive(Default)]
 pub struct World {
     /// The registry the checks apply to.

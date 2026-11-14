@@ -11,7 +11,7 @@
 //! | `keyrev_tests` | S9D-23 (the operator's key revocation row; coordinator, 2026-11-14) |
 //! | `delete_tests` | S9D-15 |
 //! | `robust_tests` | S9D-19 (determinism and purity), S9D-20 (a failed read), S9D-21 (the refusals), S9D-22 (events) |
-//! | `support` | the doubles of the three seams, the world that commits what an apply returns, the builders |
+//! | `support` | the doubles of the four seams, the world that commits what an apply returns, the builders |
 //!
 //! The registry's own hygiene gate (`src/tests/hygiene_tests.rs`, S9A-21) reads the files of this module
 //! as it reads every file of the crate.

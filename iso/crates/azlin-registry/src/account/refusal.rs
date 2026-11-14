@@ -28,8 +28,8 @@ use crate::rows::{AccountRow, AccountState, Holds};
 ///
 /// Implements planning/architecture.md section 2.5 and section 1.4 rule 10.
 ///
-/// Caller: `apply_entitlement`, `apply_operator`, `apply_delete`; S9i maps it to the answer
-/// (`code`, `reason`).
+/// Caller: `apply_entitlement`, `apply_operator`, `apply_key_revocation`, `apply_delete`; S9i maps
+/// it to the answer (`code`, `reason`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AccountRefusal {
     /// The entitlement does not verify (a bad signature, an unknown key, a key outside its window,
@@ -177,7 +177,8 @@ impl AccountReply {
 
 /// How a request of the account module ended (see the module documentation).
 ///
-/// Caller: `apply_entitlement`, `apply_operator`, `apply_delete`; S9i (`dispatch`).
+/// Caller: `apply_entitlement`, `apply_operator`, `apply_delete`; S9i (`dispatch`). A key revocation
+/// row answers with its own `KeyRevocationOutcome`, which refuses with the same `AccountRefusal`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountOutcome {
     /// Applied, or a repeat that changed nothing.

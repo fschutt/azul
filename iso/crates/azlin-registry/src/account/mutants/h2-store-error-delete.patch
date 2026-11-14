@@ -1,0 +1,15 @@
+# row: W1S9D-h2-store-error-delete
+# why: a failed read of the account is no account in a deletion request (S9D-20)
+# killers: azlin-registry:s9d_20_a_store_failure_is_an_error
+diff --git a/iso/crates/azlin-registry/src/account/delete.rs b/iso/crates/azlin-registry/src/account/delete.rs
+--- a/iso/crates/azlin-registry/src/account/delete.rs
++++ b/iso/crates/azlin-registry/src/account/delete.rs
+@@ -153,7 +153,7 @@
+     ctx: &ApplyCtx,
+     account: &AccountId,
+ ) -> Result<Applied<AccountOutcome>, ApplyError> {
+-    let Some(row) = view.account(account)? else {
++    let Some(row) = view.account(account).ok().flatten() else {
+         return Ok(refused(AccountRefusal::NoSuchAccount));
+     };
+     if row.state == AccountState::Deleting {
