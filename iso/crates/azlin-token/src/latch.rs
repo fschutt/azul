@@ -216,8 +216,9 @@ pub(crate) async fn poll_answer<H: HttpPost>(
     Ok(queued(None))
 }
 
-/// Writes the latch row of `report` for `request`: deletes a row of the status to write that does not verify (a node token's squatter
-/// under the key; compare-and-swap on its own signature), skips when a verified terminal row stands (the first terminal report wins) or
+/// Writes the latch row of `report` for `request`: deletes the rows that do not verify and would keep the true one out (a node token's
+/// squatter: an unverified row of the status to write, or of either terminal status for an end, by compare-and-swap on its own signature;
+/// a row whose columns or status no read can name, by its shape), skips when a verified terminal row stands (the first terminal report wins) or
 /// the same status is latched, and writes the row signed by the newest generation. Whether the row was written.
 ///
 /// # Errors
@@ -237,7 +238,22 @@ pub(crate) async fn write_latch<H: HttpPost>(
     if good.iter().any(|o| o.status.terminal()) || good.iter().any(|o| o.status == report.status) {
         return Ok(false);
     }
-    for bad in existing.iter().filter(|o| o.status == report.status) {
+    // a squatter whose columns or status no read can name (a text where a number belongs, a status that is none): the unique index and the
+    // key refuse the true row beside it, so it goes, the shape being the proof
+    svc.db
+        .execute(
+            &rl::outcome_unshaped_delete_sql(report.status.terminal()),
+            args![request.id.clone()],
+        )
+        .await?;
+    // a terminal write clears an unverified row of EITHER terminal status (the index refuses a second end), a running one its own
+    for bad in existing.iter().filter(|o| {
+        if report.status.terminal() {
+            o.status.terminal()
+        } else {
+            o.status == report.status
+        }
+    }) {
         svc.db
             .execute(
                 rl::OUTCOME_DELETE_SQL,

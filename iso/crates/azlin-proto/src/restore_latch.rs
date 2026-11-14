@@ -439,6 +439,30 @@ pub const OUTCOME_INSERT_SQL: &str = "insert or ignore into restore_outcomes(req
 pub const OUTCOME_DELETE_SQL: &str =
     "delete from restore_outcomes where request_id = ? and status = ? and sig is ?";
 
+/// The delete of the rows of a request that no token server wrote and no read can name, which would keep the true row out for ever: the
+/// unique index (`restore_outcomes_one_end`: one row of a request whose status is not `running`, whatever the text of that status) and the
+/// primary key refuse an insert beside them, and the compare-and-swap above is made on a signature a row whose columns do not read cannot
+/// give. For a TERMINAL write: every row of the request that is not `running` whose status is none of the two terminal ones or whose
+/// columns have not the shape the token server writes; for a `running` write: the running row that has not the shape. A row the token
+/// server wrote has the shape and a status of the three, and is never among them. Arguments: request_id.
+#[must_use]
+pub fn outcome_unshaped_delete_sql(terminal: bool) -> String {
+    let sig = crate::keys::ed::SIG_B64_LEN;
+    let err = rs::ERROR_MAX;
+    let shape = format!(
+        "typeof(node_id) = 'integer' and typeof(latched_at) = 'integer' \
+         and typeof(report_sig) = 'text' and length(cast(report_sig as blob)) between 1 and {sig} \
+         and (sig is null or (typeof(sig) = 'text' and length(cast(sig as blob)) <= {sig})) \
+         and (done_at is null or typeof(done_at) = 'integer') and (objects is null or typeof(objects) = 'integer') \
+         and (error is null or (typeof(error) = 'text' and length(cast(error as blob)) <= {err}))"
+    );
+    if terminal {
+        format!("delete from restore_outcomes where request_id = ? and status <> 'running' and (status not in ('done', 'failed') or not ({shape}))")
+    } else {
+        format!("delete from restore_outcomes where request_id = ? and status = 'running' and not ({shape})")
+    }
+}
+
 /// The latch rows of ONE request (at most three: one per status, whatever a node token inserts under its id).
 #[must_use]
 pub fn outcomes_of_sql() -> String {

@@ -22,6 +22,11 @@ fn report(
 
 /// A latch row the token server wrote for `id` (a request made at `at`): signed by the token master, as `latch::write_latch` makes it.
 fn latch_row(db: &Sqlite, id: &str, at: i64, status: rl::ReportStatus, latched_at: i64) {
+    db.exec(&latch_row_sql(id, at, status, latched_at));
+}
+
+/// The statement [`latch_row`] runs.
+fn latch_row_sql(id: &str, at: i64, status: rl::ReportStatus, latched_at: i64) -> String {
     let mut o = rl::Outcome {
         request_id: id.into(),
         status,
@@ -37,14 +42,14 @@ fn latch_row(db: &Sqlite, id: &str, at: i64, status: rl::ReportStatus, latched_a
         &o,
         &rl::request_digest(&request_of(id, at)),
     )));
-    db.exec(&format!(
+    format!(
         "insert into restore_outcomes(request_id, status, done_at, objects, error, node_id, report_sig, latched_at, sig) values('{id}', '{}', {}, {}, null, 4, '{}', {latched_at}, '{}')",
         status.as_str(),
         o.done_at.map_or("null".to_string(), |d| d.get().to_string()),
         o.objects.map_or("null".to_string(), |v| v.to_string()),
         o.report_sig,
         o.sig.clone().unwrap_or_default()
-    ));
+    )
 }
 
 fn tick(svc: &Service<Sqlite>, now: i64) -> crate::latch::TickFound {
@@ -237,6 +242,158 @@ fn a_squatter_in_the_latch_is_replaced_and_never_believed() {
         (r["status"].as_str(), r["objects"].as_i64()),
         (Some("done"), Some(7)),
         "{r}"
+    );
+}
+
+/// P-A (4.1, ARCH29 9.11.4): the first terminal row wins a RACE between two ticks. The second tick read the latch rows before the first one wrote its
+/// terminal row and inserts its own after it: the unique index keeps the first row and the insert changes nothing (`insert or ignore`), so the time the
+/// customer is shown (`latched_at`) never moves. With `insert or replace` the second tick would replace the first row and move it.
+#[test]
+fn the_first_terminal_row_wins_a_race_between_two_ticks() {
+    let (svc, db) = paid_drive();
+    plant_node(&db, 4, true);
+    db.exec(&signed_row("r_1", "queued", T - 60));
+    report(
+        &db,
+        "r_1",
+        T - 60,
+        rl::ReportStatus::Done,
+        Some(T - 5),
+        Some(7),
+        None,
+    );
+    // the other tick's row, signed by the same master, lands between this tick's read and its insert
+    db.interleave(
+        "into restore_outcomes(",
+        &latch_row_sql("r_1", T - 60, rl::ReportStatus::Done, T - 100),
+    );
+    let found = tick(&svc, T);
+    db.assert_spent();
+    assert_eq!(
+        found.latched, 0,
+        "the second insert wrote nothing: {found:?}"
+    );
+    assert_eq!(
+        db.column("select latched_at from restore_outcomes where request_id = 'r_1'"),
+        vec![Some((T - 100).to_string())],
+        "the row that stands is the first one's"
+    );
+}
+
+/// P-C (4.1): a `running` report is latched once, by the first tick that finds it (the time the leader began, as the Worker saw it), never moves, and
+/// does not shadow the end: the terminal report that follows is latched beside it and the poll answers the end; the page counts a request with a
+/// fresh `running` latch as reported.
+#[test]
+fn a_running_report_is_latched_once_and_never_shadows_the_end() {
+    let (svc, db) = paid_drive();
+    plant_node(&db, 4, true);
+    db.exec(&signed_row("r_1", "queued", T - 2 * 3_600));
+    report(
+        &db,
+        "r_1",
+        T - 2 * 3_600,
+        rl::ReportStatus::Running,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(body_of(&poll(&svc, "r_1"))["status"], "running");
+    let first = tick(&svc, T);
+    assert_eq!((first.latched, first.unreported), (1, 0), "{first:?}");
+    assert_eq!(
+        tick(&svc, T + 60).latched,
+        0,
+        "a second tick writes nothing"
+    );
+    assert_eq!(
+        db.column("select latched_at from restore_outcomes where request_id = 'r_1' and status = 'running'"),
+        vec![Some(T.to_string())],
+        "the first stamp is kept"
+    );
+    report(
+        &db,
+        "r_1",
+        T - 2 * 3_600,
+        rl::ReportStatus::Done,
+        Some(T + 90),
+        Some(7),
+        None,
+    );
+    assert_eq!(tick(&svc, T + 120).latched, 1);
+    assert_eq!(
+        db.count("from restore_outcomes"),
+        2,
+        "the running row and the end"
+    );
+    assert_eq!(body_of(&poll(&svc, "r_1"))["status"], "done");
+}
+
+/// P-A (4.1, ARCH29 9.11.4): a node token's squatter at the true row's key does not keep the true latch out, whatever it looks like: the unique key
+/// `restore_outcomes_one_end` refuses an insert beside ANY row of the request whose status is not `running` (a terminal status of the other word, a
+/// status that is none) and the primary key one of the same status. A row that reads (the shape of the table, a signature that is none) is deleted by
+/// compare-and-swap on its signature, one that no read can name (a text where a number belongs, a signature past its bound, a status of no word) by its
+/// shape; the true row is written in the same tick and the poll answers it.
+#[test]
+fn a_squatter_does_not_keep_the_true_latch_out_whatever_it_looks_like() {
+    let row = |status: &str, done_at: &str, node: &str, report_sig: &str, latched: &str| {
+        format!("insert into restore_outcomes(request_id, status, done_at, objects, error, node_id, report_sig, latched_at, sig) values('r_1', '{status}', {done_at}, null, null, {node}, {report_sig}, {latched}, 'forged')")
+    };
+    let long = format!("'{}'", "A".repeat(2_000));
+    for squat in [
+        // reads: a row of the shape with a signature no master made, under the same status and under the other terminal one
+        row("done", "null", "4", "'x'", &T.to_string()),
+        row("failed", "null", "4", "'x'", &T.to_string()),
+        // no read can name them
+        row("done", "null", "'x'", "'x'", &T.to_string()),
+        row("done", "null", "4", "'x'", "'late'"),
+        row("done", "'now'", "4", "'x'", &T.to_string()),
+        row("done", "null", "4", &long, &T.to_string()),
+        row("failed", "null", "'x'", "'x'", &T.to_string()),
+        row("cancelled", "null", "4", "'x'", &T.to_string()),
+        row("", "null", "4", "'x'", &T.to_string()),
+    ] {
+        let (svc, db) = paid_drive();
+        plant_node(&db, 4, true);
+        db.exec(&signed_row("r_1", "queued", T - 60));
+        db.exec(&squat);
+        assert_eq!(body_of(&poll(&svc, "r_1"))["status"], "queued", "{squat}");
+        report(
+            &db,
+            "r_1",
+            T - 60,
+            rl::ReportStatus::Done,
+            Some(T - 5),
+            Some(7),
+            None,
+        );
+        assert_eq!(tick(&svc, T).latched, 1, "{squat}");
+        assert_eq!(db.count("from restore_outcomes"), 1, "{squat}");
+        let r = body_of(&poll(&svc, "r_1"));
+        assert_eq!(
+            (r["status"].as_str(), r["objects"].as_i64()),
+            (Some("done"), Some(7)),
+            "{squat}: {r}"
+        );
+    }
+    // a running report: the squatter at its own key goes the same way
+    let (svc, db) = paid_drive();
+    plant_node(&db, 4, true);
+    db.exec(&signed_row("r_1", "queued", T - 60));
+    db.exec(&row("running", "null", "'x'", "'x'", &T.to_string()));
+    report(
+        &db,
+        "r_1",
+        T - 60,
+        rl::ReportStatus::Running,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(tick(&svc, T).latched, 1);
+    assert_eq!(
+        db.column("select node_id from restore_outcomes where request_id = 'r_1'"),
+        vec![Some("4".to_string())],
+        "the true running row replaced the squatter"
     );
 }
 
