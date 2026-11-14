@@ -1,0 +1,28 @@
+# row: X-DELTA-MONEY11-1
+# why: a signed column a writer made unreadable (quota_bytes = -1, period_until = 'x', version = 'z') is an error again instead of a row nobody vouches for: `entitlement::check` returns the read error and the sweep notes it and goes on without `hold_unverified`, so the lapsed drive's bucket never takes the unpaid hold
+# killers: azlin-token:x_delta_money11_1_a_signed_column_a_writer_made_unreadable_does_not_hide_a_lapsed_drive_from_the_unpaid_hold
+#   azlin-token:x_delta_money11_1_a_signed_column_a_writer_made_unreadable_does_not_hide_a_drive_past_its_read_only_time_from_the_tick
+#   azlin-token:x_delta_money11_1_the_sweep_holds_the_bucket_of_every_row_that_does_not_read
+#   azlin-token:x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does_not_verify
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-MONEY11-1.patch   (apply: git apply from the repository root; undo: git apply -R)
+# guard: entitlement.rs, the two arms for a row that does not read - `check` answers `Checked::Unverified(Forged)` (read_only_one, lock_one, standing, paid_or_in_grace, read and change take the arms of a forged row) and the sweep calls `hold_unverified` by the id; hunk 1 turns the first off, hunk 2 the second
+--- a/iso/crates/azlin-token/src/drives/entitlement.rs
++++ b/iso/crates/azlin-token/src/drives/entitlement.rs
+@@ -117,7 +117,7 @@
+         // it takes the arms a forged one takes - held, never locked, never written, never believed paid (X-DELTA-MONEY11-1)
+         DriveReading::Unreadable(why) => {
+             crate::log_err(&format!("drive {id}: its record does not read: {why}"));
+-            return Ok(Checked::Unverified(DriveTrust::Forged));
++            return Err(row_err(why));
+         }
+     };
+     let trust = read.row.trust(&held);
+@@ -373,7 +373,7 @@
+                 // select by the table, as for a row a writer deleted
+                 let unreadable = row_err(e);
+                 let failure = match r.text("id") {
+-                    Ok(id) => hold_unverified(svc, &id, DriveTrust::Forged).await,
++                    Ok(_) => unreadable,
+                     Err(_) => unreadable,
+                 };
+                 out.note("a drive's record does not read", Err(failure));
