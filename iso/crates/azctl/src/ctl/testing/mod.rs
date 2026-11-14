@@ -40,6 +40,7 @@ pub mod sim_store;
 pub mod soak;
 pub mod store_view;
 pub mod warp;
+pub mod window;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -50,6 +51,7 @@ use azlin_proto::s3req::{S3Client, SignedRequest};
 use serde::Serialize;
 
 use proof::Unrun;
+use window::Verdict;
 
 /// How a check ended. Only `Passed` passes a run: a skipped or pending check fails it unless its
 /// call site names a reason from the closed list ([`Unrun`]; X-AR3-NE2: the sentence is never
@@ -69,6 +71,10 @@ pub enum Outcome {
     Skipped,
     /// Not run yet: the environment lacks what it needs, or a known open bug holds it.
     Pending,
+    /// An oracle that found nothing inside the window of a fault that fired ([`Verdict::NotRun`]):
+    /// the check never reached the state in which its property could fail. It is never a pass, it
+    /// fails the run, and the summary counts it (ARCH31-2).
+    NotRun,
 }
 
 /// What a passing check rests on (ARCH28 RF15, class K30): a pass is an observation, not a
@@ -289,6 +295,7 @@ impl Suite {
             Outcome::Pending if unrun.is_some() => "pend",
             Outcome::Skipped => "SKIP",
             Outcome::Pending => "PEND",
+            Outcome::NotRun => "NOTRUN",
         };
         // the first line of the suite's output says what it ran against
         if !self.told && !self.shape.is_empty() {
@@ -368,6 +375,49 @@ impl Suite {
         }
     }
 
+    /// Records the verdict of an oracle over what it observed inside a fault's window
+    /// ([`window::Window`]; ARCH31-2). `Held` passes, resting on the observations it carries;
+    /// `Violated` fails with `detail`; `NotRun` is a check that did not run - nothing was observed
+    /// where the property could fail - which is never a pass: it fails the run and the summary
+    /// counts it.
+    pub fn judge(&mut self, name: &str, started: Instant, v: Verdict, detail: impl Into<String>) {
+        let detail = detail.into();
+        match v {
+            Verdict::Held(o) => self.record(
+                name,
+                started,
+                Outcome::Passed,
+                Some(Basis::Observed(o.n())),
+                format!(
+                    "{detail} ({} observed inside fault window {})",
+                    o.n(),
+                    o.window_id()
+                ),
+                None,
+            ),
+            Verdict::Violated(o) => self.record(
+                name,
+                started,
+                Outcome::Failed,
+                None,
+                format!(
+                    "{detail} ({} observed inside fault window {})",
+                    o.n(),
+                    o.window_id()
+                ),
+                None,
+            ),
+            Verdict::NotRun(why) => self.record(
+                name,
+                started,
+                Outcome::NotRun,
+                None,
+                format!("NOT RUN: {why}: {detail}"),
+                None,
+            ),
+        }
+    }
+
     /// Checks that failed, and preconditions that did not hold (what a scenario's later steps
     /// depend on).
     pub fn failed(&self) -> usize {
@@ -389,7 +439,7 @@ impl Suite {
 pub fn fails_run(c: &Check) -> bool {
     match c.outcome {
         Outcome::Passed => false,
-        Outcome::Failed | Outcome::Setup => true,
+        Outcome::Failed | Outcome::Setup | Outcome::NotRun => true,
         Outcome::Skipped | Outcome::Pending => c.unrun.is_none(),
     }
 }
@@ -469,8 +519,28 @@ impl Tally {
     }
 }
 
+/// The checks that did not run for want of an observation inside a fault's window
+/// ([`Suite::judge`] of a [`Verdict::NotRun`]): suite and check, with why.
+pub fn not_run(suites: &[Suite]) -> Vec<String> {
+    suites
+        .iter()
+        .flat_map(|s| {
+            s.checks
+                .iter()
+                .filter(|c| c.outcome == Outcome::NotRun)
+                .map(move |c| format!("{} / {}: {}", s.name, c.name, truncate(&c.detail, 200)))
+        })
+        .collect()
+}
+
 /// One-screen summary and the exit code.
 pub fn summary(suites: &[Suite]) -> i32 {
+    summary_of(suites, load::unfinished())
+}
+
+/// [`summary`] of a run in which `unchecked` loads ended without their ledger being judged
+/// ([`load::unfinished`]).
+pub fn summary_of(suites: &[Suite], unchecked: usize) -> i32 {
     say!();
     say!("{:<34} {:>6} {:>6}", "suite", "passed", "failed");
     let mut failed = 0;
@@ -496,12 +566,20 @@ pub fn summary(suites: &[Suite]) -> i32 {
         say!("{e}  <--");
     }
     failed += empty.len();
-    // a load nobody stopped had its writes never checked (ARCH27 RF11: two scenarios never
-    // called finish, and their invariants never ran)
-    let unchecked = load::unfinished();
+    // a load nobody judged had its writes never checked (ARCH27 RF11: two scenarios never
+    // called finish, and their invariants never ran; REVIEW28 C3-1: `stop()` is not judging)
     if unchecked > 0 {
         failed += unchecked;
         say!("{unchecked} load(s) were never finished: their writes were never checked  <--");
+    }
+    // an oracle that observed nothing inside its fault's window did not run, which is no pass
+    // (each one already fails its suite above: this line is the count)
+    let unobserved = not_run(suites);
+    if !unobserved.is_empty() {
+        say!(
+            "{} check(s) NOT RUN: nothing was observed inside the window of a fault that fired  <--",
+            unobserved.len()
+        );
     }
     say!();
     for c in suites.iter().flat_map(|s| &s.checks).filter(|c| !c.ok) {
@@ -649,6 +727,84 @@ mod summary_tests {
         let mut one = Suite::new("e2e/one");
         one.add("a check", Instant::now(), Ok("fine".into()));
         assert!(nothing_ran(&[one]).is_empty());
+    }
+
+    /// ARCH31-2: a verdict is recorded by what it observed inside the window of a fault that fired.
+    /// `Held` passes and counts its observations, `Violated` fails, and `NotRun` - nothing observed
+    /// there - is no pass: it fails the run, shows as NOTRUN and is counted by the summary.
+    #[test]
+    fn arch31_2_a_verdict_over_nothing_is_not_a_pass_and_a_held_one_counts_what_it_observed() {
+        use azlin_proto::units::Millis;
+        let w = window::Window::in_tests(0, 1_000);
+        let at = |ms: u64| Millis::new(ms);
+        let mut s = Suite::new("verdicts");
+        s.judge(
+            "held",
+            Instant::now(),
+            w.judge(&[at(5), at(6)], true, "none"),
+            "the property held",
+        );
+        assert_eq!(s.checks[0].outcome, Outcome::Passed);
+        assert_eq!(s.checks[0].basis, Some(Basis::Observed(2)));
+        assert_eq!(
+            summary_of(std::slice::from_ref(&s), 0),
+            0,
+            "a held verdict is a pass"
+        );
+
+        s.judge(
+            "violated",
+            Instant::now(),
+            w.judge(&[at(7)], false, "none"),
+            "the property broke",
+        );
+        assert_eq!(s.checks[1].outcome, Outcome::Failed);
+
+        s.judge(
+            "not run",
+            Instant::now(),
+            w.judge(
+                &[at(5_000)],
+                true,
+                "no write was acknowledged in the window",
+            ),
+            "the load had gone quiet",
+        );
+        let c = &s.checks[2];
+        assert_eq!(c.outcome, Outcome::NotRun);
+        assert!(!c.ok && c.basis.is_none() && fails_run(c));
+        assert!(
+            c.detail
+                .starts_with("NOT RUN: no write was acknowledged in the window"),
+            "{}",
+            c.detail
+        );
+        assert_eq!(
+            s.failing(),
+            2,
+            "the violated and the not-run check fail the run"
+        );
+        assert_eq!(not_run(std::slice::from_ref(&s)).len(), 1);
+
+        // a suite whose only other check passed still fails for the one that did not run
+        let mut only = Suite::new("only");
+        only.judge(
+            "not run",
+            Instant::now(),
+            window::Window::in_tests(0, 10).judge(&[], true, "nothing"),
+            "",
+        );
+        assert_eq!(summary_of(&[only], 0), 1);
+    }
+
+    /// REVIEW28 C3-1: a run in which a load ended without its ledger being judged fails, whatever
+    /// every check says - `stop()` is not judging.
+    #[test]
+    fn c3_1_a_run_with_an_unjudged_load_fails_though_every_check_passed() {
+        let mut ok = Suite::new("e2e/fine");
+        ok.add("a check", Instant::now(), Ok("fine".into()));
+        assert_eq!(summary_of(std::slice::from_ref(&ok), 0), 0);
+        assert_eq!(summary_of(&[ok], 1), 1);
     }
 
     /// RF15 (ARCH28, class K30): a check passes on what it looked at. One that looked at nothing

@@ -5,14 +5,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use azlin_proto::outcome::Evidence;
 use azlin_proto::s3req::S3Client;
 use serde_json::json;
 
 use super::dev_helpers::{self as dh, DevView, Proxy};
 use super::invariants::{self, Expect, Resources};
-use super::load::{LoadGen, LoadOpts};
+use super::load::{Ledger, LoadGen, LoadOpts};
 use super::proof::Unrun;
-use super::{send, send_paced, Suite, Target};
+use super::{send, send_paced, window, Suite, Target};
 
 pub struct Ctx {
     pub dev: DevView,
@@ -31,6 +32,15 @@ impl Ctx {
         Duration::from_secs(if self.quick { secs.clamp(3, 8) } else { secs })
     }
     pub(super) fn load(&self, name: &str) -> LoadGen {
+        LoadGen::start(
+            self.target.clone(),
+            self.load_opts(),
+            &format!("chaos/{name}/"),
+        )
+    }
+
+    /// The generator's options for a chaos scenario.
+    pub(super) fn load_opts(&self) -> LoadOpts {
         let mut opts = LoadOpts::default();
         // a small host disk: every write stays on it (nothing collects garbage yet), so
         // AZLIN_CHAOS_WRITE_MBPS can lower the rate (12 MB/s by default)
@@ -40,7 +50,11 @@ impl Ctx {
         {
             opts.write_rate_bytes = mbps.max(1) * 1024 * 1024;
         }
-        LoadGen::start(self.target.clone(), opts, &format!("chaos/{name}/"))
+        // the write budget is spent in about 21 s: past it the load keeps a trickle of tiny PUTs
+        // going, so the fault windows of the minutes after it still have writes in flight, and
+        // writes to repair (REVIEW28 C3-2; the soak's load keeps "writes stop")
+        opts.trickle_after_budget = true;
+        opts
     }
 }
 
@@ -469,11 +483,27 @@ fn expect(cond: bool, msg: String) -> Result<(), String> {
 }
 
 pub(super) async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expect) {
-    let ledger = load.stop().await;
+    let (ledger, exp) = settle(cx, suite, load, exp).await;
+    invariants::check_all(&cx.target, &cx.dev, &ledger, &exp, &cx.res, suite).await;
+}
+
+/// The end of a scenario up to its invariants, in the order that makes them true: the faults and
+/// the proxy's rules are cleared FIRST and the load drains AFTER (REVIEW28 C3-12: `finish` stopped
+/// the load first, so the fault stayed up for the whole drain - a worker retrying under it runs
+/// for minutes - and the last operations of the load were judged under a fault the scenario had
+/// said was over). The fault window ends at the clearing: a write acknowledged after it is not the
+/// fault's. Then every node must be healthy again.
+pub(super) async fn settle(
+    cx: &Ctx,
+    suite: &mut Suite,
+    load: LoadGen,
+    mut exp: Expect,
+) -> (std::sync::Arc<Ledger>, Expect) {
     // a fault or a proxy rule left set skews every later check: their clearing is a check
     suite
         .run_text("the test faults are cleared", || dh::clear_faults(&cx.dev))
         .await;
+    exp.fault_window = exp.fault_window.map(|w| w.lift(window::now()));
     if let Some(p) = &cx.proxy {
         suite
             .run_text("the fault proxy's rules are cleared", || async {
@@ -481,6 +511,17 @@ pub(super) async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expe
             })
             .await;
     }
+    let ledger = load.stop().await;
+    suite
+        .run("the load drained with nothing injected", || async {
+            Evidence::looked(
+                usize::try_from(ledger.ops.load(std::sync::atomic::Ordering::Relaxed))
+                    .unwrap_or(usize::MAX),
+                "operations",
+                ledger.summary(),
+            )
+        })
+        .await;
     suite
         .run_text("heal: every node healthy again", || async {
             let ok = invariants::wait_healthy(&cx.dev, Duration::from_secs(120)).await;
@@ -488,7 +529,7 @@ pub(super) async fn finish(cx: &Ctx, suite: &mut Suite, load: LoadGen, exp: Expe
             Ok("all healthy".into())
         })
         .await;
-    invariants::check_all(&cx.target, &cx.dev, &ledger, &exp, &cx.res, suite).await;
+    (ledger, exp)
 }
 
 /// When big-object-kill kills the follower, after its PUT began.
@@ -4723,6 +4764,7 @@ async fn compaction(cx: &Ctx, suite: &mut Suite) {
             allowed_errors: vec!["put-503".into(), "SlowDown".into()],
             heal_to: 6,
             writes_wait: false,
+            fault_window: None,
         },
         &cx.res,
         suite,
@@ -5534,5 +5576,94 @@ mod catalogue_tests {
         assert!(runs_test_raft_timing(&process));
         assert!(!runs_test_raft_timing(&release));
         assert!(!runs_test_raft_timing(&vm));
+    }
+
+    /// A context with no node, over a target nobody listens on: enough to run the end of a scenario
+    /// whose steps ask the nodes nothing.
+    fn bare_ctx() -> Ctx {
+        Ctx {
+            dev: DevView {
+                dev: dev::DevJson::default(),
+                nodes: Vec::new(),
+                block: "b1".into(),
+                block_id: 1,
+                k: 2,
+                m: 1,
+            },
+            target: Target {
+                endpoint: "http://127.0.0.1:1".into(),
+                nodes: Vec::new(),
+                bucket: "b".into(),
+                client: S3Client::with_static_keys("http://127.0.0.1:1", "b", "AKID", "secret"),
+                http: super::super::http_client(),
+                now: azinit::util::now,
+                token_url: None,
+            },
+            res: Arc::default(),
+            quick: true,
+            proxy: None,
+            v1: false,
+        }
+    }
+
+    /// REVIEW28 C3-2: the chaos scenarios' load trickles tiny PUTs past its write budget (the soak's
+    /// load, `LoadOpts::default()`, does not): the fault windows of the minutes after the first 21 s
+    /// still have writes in flight.
+    #[test]
+    fn c3_2_the_chaos_load_trickles_past_its_budget() {
+        let cx = bare_ctx();
+        let opts = cx.load_opts();
+        assert!(opts.trickle_after_budget);
+        assert!(
+            !LoadOpts::default().trickle_after_budget,
+            "the soak keeps writes stop"
+        );
+        assert_eq!(
+            opts.write_budget_bytes,
+            LoadOpts::default().write_budget_bytes
+        );
+    }
+
+    /// REVIEW28 C3-12, carried over to the store catalogue (`chaos_v1`'s `finish` is this one):
+    /// the faults are cleared BEFORE the load drains, and the fault window ends at the clearing.
+    /// `finish` stopped the load first, so the fault stayed up for the whole drain. The order is
+    /// the order of the checks: cleared, drained, healed.
+    #[tokio::test]
+    async fn c3_12_the_faults_are_cleared_before_the_load_drains_and_the_window_ends_there() {
+        let cx = bare_ctx();
+        let load = LoadGen::start(
+            cx.target.clone(),
+            LoadOpts {
+                workers: 1,
+                retries: 0,
+                op_timeout: Duration::from_millis(200),
+                ..cx.load_opts()
+            },
+            "c3-12/",
+        );
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut suite = Suite::new("chaos/c3-12");
+        let exp = Expect {
+            fault_window: Some(window::Window::open_in_tests(0)),
+            ..Default::default()
+        };
+        let (ledger, exp) = settle(&cx, &mut suite, load, exp).await;
+        ledger.waive("a test of the end of a scenario");
+        let order: Vec<&str> = suite.checks.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            order,
+            vec![
+                "the test faults are cleared",
+                "the load drained with nothing injected",
+                "heal: every node healthy again"
+            ],
+            "{order:?}"
+        );
+        assert!(suite.checks.iter().all(|c| c.ok), "{:?}", suite.checks);
+        let w = exp.fault_window.expect("the window is kept");
+        assert!(
+            w.lifted_at().is_some(),
+            "the window was lifted at the clearing: nothing after it is the fault's"
+        );
     }
 }

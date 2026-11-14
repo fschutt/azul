@@ -5,10 +5,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use azlin_proto::paging::{BlockHealth, NodeHealth};
-use azlin_proto::units::ByteSize;
+use azlin_proto::units::{ByteSize, Millis};
 
 use super::dev_helpers::{node_status, DevView};
 use super::load::Ledger;
+use super::window::{self, Verdict, Window};
 use super::{header, proof, send, Suite, Target};
 
 #[derive(Debug, Clone)]
@@ -32,6 +33,11 @@ pub struct Expect {
     /// `503 SlowDown` meanwhile. Reads go on; I6 then counts failed reads only, I7 takes the
     /// writes' 503s.
     pub writes_wait: bool,
+    /// The window of the fault the scenario injected, when writes must go on while it holds
+    /// (REVIEW28 C3-2): the invariants then check that the load acknowledged writes INSIDE it, so a
+    /// fault that ran over a quiet load (the write budget spent, every write refused) is NOT RUN
+    /// instead of judged. None for a scenario whose design refuses writes meanwhile.
+    pub fault_window: Option<Window>,
 }
 
 impl Default for Expect {
@@ -45,6 +51,7 @@ impl Default for Expect {
             allowed_errors: vec![],
             heal_to: 6,
             writes_wait: false,
+            fault_window: None,
         }
     }
 }
@@ -213,6 +220,9 @@ pub async fn check_all(
     res: &Resources,
     suite: &mut Suite,
 ) {
+    // this ledger is judged from here on: a load whose ledger no `check_all` (or waiver) ran over
+    // is an unfinished load, `stop()` or not (REVIEW28 C3-1)
+    ledger.judged();
     // the invariants judge what the load did: a load that did nothing makes every one of them
     // pass over nothing (ARCH27 RF11)
     suite
@@ -223,6 +233,15 @@ pub async fn check_all(
             proof::seen(writes, "acknowledged writes", format!("{ops} operations"))
         })
         .await;
+    // REVIEW28 C3-2: the fault's window held writes, or its invariants judged a quiet store
+    if let Some(w) = &exp.fault_window {
+        suite.judge(
+            "the load wrote through the fault window",
+            Instant::now(),
+            through_the_window(w, &ledger.acked_stamps()),
+            "PUTs and DELETEs acknowledged while the fault held",
+        );
+    }
     // I1: every acknowledged write reads back with the same bytes
     suite
         .run_text("I1 no acknowledged write is lost", || async {
@@ -706,6 +725,67 @@ pub async fn check_all(
             )
         })
         .await;
+}
+
+/// How long a quiet stretch of a fault window may last before the load counts as not having
+/// written through it.
+const WRITE_SLICE: Millis = Millis::new(10_000);
+
+/// A fault window wants the load to have WRITTEN through it: an acknowledged PUT, multipart or
+/// DELETE in every ten seconds of it. A window with a quiet stretch is NOT RUN: the fault ran
+/// without the writes the invariants judge - the load had gone quiet (its write budget spent, or
+/// every write refused) - and "it heals" over nothing written is vacuous. (A count alone is no
+/// bound: the writes of the first seconds of a long window make it.)
+fn through_the_window(w: &Window, acked: &[Millis]) -> Verdict {
+    match w.observe_spread(acked, WRITE_SLICE, window::now()) {
+        Some(o) => Verdict::Held(o),
+        None => Verdict::NotRun(
+            "a stretch of the fault window saw no acknowledged write: the load had gone quiet (write budget spent, or every write refused)",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn every(step: u64, from: u64, upto: u64) -> Vec<Millis> {
+        (from..upto)
+            .step_by(step as usize)
+            .map(Millis::new)
+            .collect()
+    }
+
+    /// REVIEW28 C3-2: the load must write THROUGH a fault window. At HEAD it stopped writing about
+    /// 21 s in and nothing asked: the late fault windows of the scenarios ran with no write in
+    /// flight, and "it heals" was judged over a quiet store. A window whose load wrote for 21 s and
+    /// then went quiet is NOT RUN - also when the writes of those seconds are many; writes before
+    /// the window do not count; a write in every ten seconds is held.
+    #[test]
+    fn c3_2_a_fault_window_the_load_did_not_write_through_is_not_run() {
+        let w = Window::in_tests(10_000, 110_000);
+        let quiet_after_21_s = every(50, 0, 21_000);
+        assert!(matches!(
+            through_the_window(&w, &quiet_after_21_s),
+            Verdict::NotRun(_)
+        ));
+        assert!(matches!(
+            through_the_window(&w, &every(100, 0, 9_000)),
+            Verdict::NotRun(_)
+        ));
+        let held = through_the_window(&w, &every(4_000, 10_000, 110_001));
+        assert!(matches!(held, Verdict::Held(o) if o.n() == 26), "{held:?}");
+        // a short window wants one write
+        let short = Window::in_tests(0, 4_000);
+        assert!(matches!(
+            through_the_window(&short, &[Millis::new(5_000)]),
+            Verdict::NotRun(_)
+        ));
+        assert!(matches!(
+            through_the_window(&short, &[Millis::new(1)]),
+            Verdict::Held(_)
+        ));
+    }
 }
 
 /// The watcher's view: node_status from Turso through the paging rules (§7.8).

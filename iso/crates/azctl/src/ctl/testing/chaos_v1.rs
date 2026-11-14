@@ -4276,7 +4276,11 @@ async fn leader_loss(r: &Run<'_>, suite: &mut Suite) {
             Instant::now(),
             Err(format!("leader {leader:?}")),
         );
-        let _ledger = load.stop().await;
+        // nothing was injected and no invariant can judge a load that never met its fault: the
+        // failed check above is the verdict (REVIEW28 C3-1: said, not silent)
+        load.stop()
+            .await
+            .waive("no metadata leader: the failed check above is the verdict");
         return;
     };
     suite

@@ -8,8 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use azlin_proto::s3req;
+use azlin_proto::units::Millis;
 
 use super::linearizability::{Event, Op, Outcome};
+use super::window;
 use super::{header, send, Target};
 
 #[derive(Debug, Clone)]
@@ -31,6 +33,15 @@ pub struct LoadOpts {
     /// Seeds the workers' choices: the soak harness runs each window with its own seed, so a run
     /// repeats; 0 is the generator the chaos scenarios always ran.
     pub seed: u64,
+    /// Past `write_budget_bytes` the load keeps putting tiny objects (at most [`TRICKLE_MAX`] bytes,
+    /// one per worker every `trickle_pause`, at most [`TRICKLE_KEYS`] live keys per worker), so a fault
+    /// window long after the budget still has writes in flight, and writes to repair (REVIEW28 C3-2:
+    /// the budget is spent in about 21 s, and every later window ran with no PUT or DELETE). Reads,
+    /// compare-and-swap and DELETE rolls behave as past any budget: the soak's end check needs
+    /// "writes stop", so it stays off there.
+    pub trickle_after_budget: bool,
+    /// How long a worker waits after each PUT of the trickle.
+    pub trickle_pause: Duration,
 }
 
 impl Default for LoadOpts {
@@ -46,6 +57,8 @@ impl Default for LoadOpts {
             write_budget_bytes: azlin_proto::units::ByteSize::mib(256),
             write_rate_bytes: 12 * 1024 * 1024,
             seed: 0,
+            trickle_after_budget: false,
+            trickle_pause: TRICKLE_PAUSE,
         }
     }
 }
@@ -83,14 +96,38 @@ impl Content {
     }
 }
 
-/// Loads started and dropped without [`LoadGen::stop`]: their acknowledged writes were never
-/// checked (ARCH27 K13: two scenarios never called finish). [`super::summary`] fails the run on
-/// any.
+/// Loads that did something and were never judged: dropped without [`LoadGen::stop`], or stopped
+/// and their ledger dropped without `invariants::check_all` having run over it or the harness
+/// having waived it ([`Ledger::waive`]); their acknowledged writes were never checked (ARCH27
+/// K13: two scenarios never called finish; REVIEW28 C3-1: `stop()` alone met the old guard).
+/// [`super::summary`] fails the run on any.
 static UNFINISHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// How many loads were never finished in this process.
 pub fn unfinished() -> usize {
     UNFINISHED.load(Ordering::Relaxed)
+}
+
+/// How a load ended, as its ledger knows it (ARCH31-2, `LoadEnd`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadEnd {
+    /// The load did nothing (so there is nothing to check), or its ledger was judged: the
+    /// invariants ran over it, or the harness that owns it said it judges it itself.
+    Finished(Summary),
+    /// The load did something and nobody judged its ledger: `stop()` ended it, and its
+    /// acknowledged writes were never read back. [`super::summary`] fails the run on it.
+    Stopped,
+}
+
+/// What a finished load had done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    /// Operations the workers made.
+    pub ops: u64,
+    /// Acknowledged writes the ledger still holds.
+    pub writes: usize,
+    /// Why the harness judged the ledger itself ([`Ledger::waive`]); none when `check_all` did.
+    pub waived: Option<String>,
 }
 
 #[derive(Default)]
@@ -109,6 +146,14 @@ pub struct Ledger {
     pub max_latency_ms: AtomicU64,
     pub latencies: Mutex<Vec<u64>>,
     pub bytes_written: AtomicU64,
+    /// `invariants::check_all` ran over this ledger, or the harness that owns it judges it itself
+    /// ([`Ledger::waive`]): what it acknowledged was checked (REVIEW28 C3-1).
+    judged: AtomicBool,
+    /// Why the harness judges the ledger itself.
+    waived: Mutex<Option<String>>,
+    /// When each PUT, multipart and DELETE the load made was acknowledged, on the harness clock
+    /// ([`window::now`]): what a fault window's observations are made of (REVIEW28 C3-2).
+    acked_at: Mutex<Vec<Millis>>,
 }
 
 /// The operation a worker's dice `roll` (0..100) turns into, by the bands of `worker`: below 40
@@ -116,15 +161,52 @@ pub struct Ledger {
 /// Past the write budget a PUT or a DELETE turns into a read of its own keys, or into a LIST once
 /// it has none: the objects acknowledged by then stay for the end check to read back. Within the
 /// budget a worker without keys puts one, so its reads have something to read.
-fn op_roll(roll: u64, budget_left: bool, have_keys: bool) -> u64 {
+///
+/// With `trickle` (REVIEW28 C3-2) the PUT rolls stay PUTs past the budget (they are tiny: see
+/// [`put_len`]), and a worker without keys puts its first one; DELETEs stay off (C3-4: a DELETE
+/// whose answer was lost would be reported lost).
+fn op_roll(roll: u64, budget_left: bool, have_keys: bool, trickle: bool) -> u64 {
     match (budget_left, have_keys) {
         (true, false) => roll % 40,
+        (false, false) if trickle => roll % 40,
         (false, false) => 60 + roll % 10,
-        (false, true) if roll < 40 => 40 + roll % 20,
+        (false, true) if roll < 40 && !trickle => 40 + roll % 20,
         (false, true) if (70..80).contains(&roll) => 40 + roll % 20,
         _ => roll,
     }
 }
+
+/// A trickling worker that holds [`TRICKLE_KEYS`] keys reads instead of putting: its tiny keys
+/// stay bounded (I1 and I4 read them one by one). Within the budget, or without a trickle, nothing
+/// is capped.
+fn capped(roll: u64, writing: bool, trickle: bool, keys: usize) -> u64 {
+    if !writing && trickle && keys >= TRICKLE_KEYS && roll < 40 {
+        40 + roll % 20
+    } else {
+        roll
+    }
+}
+
+/// The size of the PUT a worker makes: small, every `medium_every`-th a 5 MiB + 11 B object; past
+/// the budget (a trickle) at most [`TRICKLE_MAX`] bytes. The draws are the same as before while
+/// the budget lasts, so a seeded soak keeps its stream.
+fn put_len(n: u64, opts: &LoadOpts, writing: bool, rng: &mut Rng) -> usize {
+    if !writing {
+        return rng.below(TRICKLE_MAX as u64) as usize + 1;
+    }
+    if (n as usize).is_multiple_of(opts.medium_every) {
+        5 * 1024 * 1024 + 11
+    } else {
+        rng.below(opts.small_max as u64) as usize + 1
+    }
+}
+
+/// The pause after each PUT of a trickle by default: 8 workers put about 5 objects a second.
+const TRICKLE_PAUSE: Duration = Duration::from_millis(1500);
+/// The most live keys a trickling worker holds.
+const TRICKLE_KEYS: usize = 400;
+/// The largest object of a trickle.
+const TRICKLE_MAX: usize = 4096;
 
 impl Ledger {
     /// Accounts `n` bytes and sleeps as long as the generator is above its write rate.
@@ -137,6 +219,81 @@ impl Ledger {
     }
     fn budget_left(&self, opts: &LoadOpts) -> bool {
         self.bytes_written.load(Ordering::Relaxed) < opts.write_budget_bytes.get()
+    }
+
+    /// The invariants ran over this ledger: `invariants::check_all` calls it first thing.
+    pub fn judged(&self) {
+        self.judged.store(true, Ordering::Relaxed);
+    }
+
+    /// The harness reads this ledger's counters and judges them itself (the soak's windows; a
+    /// failure path whose failed check is the verdict): it says why, and the load counts as
+    /// finished.
+    pub fn waive(&self, why: &str) {
+        say!("a ledger not run through check_all: {why}");
+        *self.waived.lock().unwrap_or_else(|p| p.into_inner()) = Some(why.to_string());
+        self.judged();
+    }
+
+    /// How the load ended, as this ledger knows it: [`LoadEnd::Finished`] once it was judged or
+    /// waived (or did nothing), [`LoadEnd::Stopped`] when it did something and nobody judged it.
+    pub fn end(&self) -> LoadEnd {
+        let ops = self.ops.load(Ordering::Relaxed);
+        if ops > 0 && !self.judged.load(Ordering::Relaxed) {
+            return LoadEnd::Stopped;
+        }
+        LoadEnd::Finished(Summary {
+            ops,
+            writes: self.writes.lock().unwrap_or_else(|p| p.into_inner()).len(),
+            waived: self
+                .waived
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+        })
+    }
+
+    /// A PUT, multipart or DELETE was acknowledged just now. (Compare-and-swap puts are not
+    /// counted: they are the writes that survive the budget, two tiny objects that exercise
+    /// neither placement nor repair, and they are not in `writes`.)
+    fn acked(&self) {
+        self.acked_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(window::now());
+    }
+
+    /// When each acknowledged write was acknowledged, on the harness clock: the stamps a fault
+    /// window observes ([`window::Window::observe`]).
+    pub fn acked_stamps(&self) -> Vec<Millis> {
+        self.acked_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// PUTs, multiparts and DELETEs acknowledged from `from` to `to`, the edges included.
+    pub fn writes_acked_between(&self, from: Millis, to: Millis) -> usize {
+        self.acked_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|t| **t >= from && **t <= to)
+            .count()
+    }
+}
+
+/// A ledger that did something and was never judged counts as an unfinished load, once: a load
+/// dropped without `stop()` is counted by [`LoadGen`]'s drop, which marks its ledger.
+impl Drop for Ledger {
+    fn drop(&mut self) {
+        if self.end() == LoadEnd::Stopped {
+            UNFINISHED.fetch_add(1, Ordering::Relaxed);
+            say!(
+                "a load's ledger was dropped without check_all: its {} operations were never judged",
+                self.ops.load(Ordering::Relaxed)
+            );
+        }
     }
 }
 
@@ -173,8 +330,9 @@ impl Ledger {
     }
 }
 
-/// The running load. [`LoadGen::stop`] ends it and hands over its ledger for the checks; one
-/// dropped without it counts as unfinished and fails the run.
+/// The running load. [`LoadGen::stop`] ends it and hands over its ledger for the checks, which
+/// `invariants::check_all` (or [`Ledger::waive`]) must then judge; one dropped without `stop()`, or
+/// whose ledger nobody judged, counts as unfinished and fails the run.
 #[must_use = "a load must end in stop() and its ledger be checked"]
 pub struct LoadGen {
     pub ledger: Arc<Ledger>,
@@ -193,6 +351,8 @@ impl Drop for LoadGen {
             }
             UNFINISHED.fetch_add(1, Ordering::Relaxed);
             say!("a load was dropped without stop(): its writes are never checked");
+            // counted here: the ledger's own drop must not count the same load again
+            self.ledger.judged();
         }
     }
 }
@@ -387,15 +547,22 @@ async fn worker(
     while !stop.load(Ordering::Relaxed) {
         n += 1;
         let started = Instant::now();
-        let roll = op_roll(rng.below(100), ledger.budget_left(&opts), !mine.is_empty());
+        let writing = ledger.budget_left(&opts);
+        let roll = capped(
+            op_roll(
+                rng.below(100),
+                writing,
+                !mine.is_empty(),
+                opts.trickle_after_budget,
+            ),
+            writing,
+            opts.trickle_after_budget,
+            mine.len(),
+        );
         let ok = if roll < 40 {
             // PUT
             let key = format!("{prefix}w{w}/{n:06}.bin");
-            let size = if (n as usize).is_multiple_of(opts.medium_every) {
-                5 * 1024 * 1024 + 11
-            } else {
-                rng.below(opts.small_max as u64) as usize + 1
-            };
+            let size = put_len(n, &opts, writing, &mut rng);
             let seed = n * 31 + w as u64;
             let body = data(size, seed);
             let hash = *blake3::hash(&body).as_bytes();
@@ -421,6 +588,7 @@ async fn worker(
                     );
                     ledger.deleted.lock().expect("lock").remove(&key);
                     mine.push(key);
+                    ledger.acked();
                     ledger.wrote(size as u64, &opts, t0).await;
                     true
                 }
@@ -491,6 +659,7 @@ async fn worker(
                 Some(r) if r.0 == 204 => {
                     ledger.writes.lock().expect("lock").remove(&key);
                     ledger.deleted.lock().expect("lock").insert(key);
+                    ledger.acked();
                     true
                 }
                 Some(r) => {
@@ -636,6 +805,7 @@ async fn worker(
                                         content: Content::Parts(made.clone()),
                                     },
                                 );
+                                ledger.acked();
                                 ledger.wrote(whole.len() as u64, &opts, t0).await;
                                 mine.push(key.clone());
                                 ok = true;
@@ -661,14 +831,26 @@ async fn worker(
             }
         }
         ledger.latency(started.elapsed().as_millis() as u64);
+        // a trickle: one tiny PUT, then a pause, so a late fault window keeps writes in flight at
+        // a byte cost that is noise (REVIEW28 C3-2)
+        if !writing && opts.trickle_after_budget && roll < 40 {
+            tokio::time::sleep(opts.trickle_pause).await;
+        }
     }
 }
 
+/// The tests that count into the process-wide [`UNFINISHED`] take turns.
+#[cfg(test)]
+static COUNTER: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod op_tests {
-    use super::op_roll;
-    use super::{cas_outcome, data, retry_wait, Content, Outcome};
-    use std::time::Duration;
+    use super::{
+        capped, cas_outcome, data, op_roll, put_len, retry_wait, unfinished, Content, Ledger,
+        LoadEnd, LoadOpts, Millis, Outcome, Rng, COUNTER, TRICKLE_KEYS, UNFINISHED,
+    };
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
 
     /// CHAOSSTORE28 disk-returns: a 503 asking for 1 s was retried after 200 ms, spending the
     /// drive's share again. A retry waits what Retry-After asks (at most 10 s), and never less
@@ -746,30 +928,411 @@ mod op_tests {
 
     /// The write budget bounds what the load writes: past it a worker writes nothing, also once
     /// its deletes left it without keys of its own (then it lists instead). Within the budget a
-    /// worker without keys puts one, so its reads have something to read.
+    /// worker without keys puts one, so its reads have something to read. This is the SOAK's
+    /// load (no trickle): its end check reads back what was acknowledged, so writes stop.
     #[test]
-    fn past_the_budget_no_roll_is_a_put() {
+    fn c3_2_past_the_budget_the_soak_load_writes_nothing() {
         for roll in 0..100 {
-            assert!(op_roll(roll, false, true) >= 40, "roll {roll} with keys");
-            let r = op_roll(roll, false, false);
+            assert!(
+                op_roll(roll, false, true, false) >= 40,
+                "roll {roll} with keys"
+            );
+            let r = op_roll(roll, false, false, false);
             assert!((60..70).contains(&r), "roll {roll} without keys: {r}");
             assert!(
-                op_roll(roll, true, false) < 40,
+                op_roll(roll, true, false, false) < 40,
                 "roll {roll}: within the budget it puts"
             );
         }
+        // and its default: no trickle
+        assert!(!LoadOpts::default().trickle_after_budget);
     }
 
     /// Past the budget the deletes stop too: a soak that kept deleting its keys after it stopped
     /// writing had none left at its end, and its check read nothing back ("0 acknowledged").
-    /// A delete roll turns into a read of its own keys; within the budget it deletes.
+    /// A delete roll turns into a read of its own keys; within the budget it deletes. A trickle
+    /// keeps them off as well (C3-4).
     #[test]
-    fn past_the_budget_no_roll_is_a_delete_either() {
-        for roll in 0..100 {
-            let r = op_roll(roll, false, true);
-            assert!(!(70..80).contains(&r), "roll {roll} with keys: {r}");
-            assert!(!(70..80).contains(&op_roll(roll, false, false)));
+    fn c3_2_past_the_budget_no_roll_is_a_delete_either() {
+        for trickle in [false, true] {
+            for roll in 0..100 {
+                let r = op_roll(roll, false, true, trickle);
+                assert!(!(70..80).contains(&r), "roll {roll} with keys: {r}");
+                assert!(!(70..80).contains(&op_roll(roll, false, false, trickle)));
+            }
         }
-        assert_eq!(op_roll(75, true, true), 75, "within the budget it deletes");
+        assert_eq!(
+            op_roll(75, true, true, false),
+            75,
+            "within the budget it deletes"
+        );
+    }
+
+    /// REVIEW28 C3-2: past the budget a TRICKLE load keeps putting: every PUT roll stays a PUT
+    /// (a worker without keys puts its first), deletes stay off. At HEAD `op_roll` took three
+    /// arguments and turned every PUT roll past the budget into a GET, so no write was in flight
+    /// in a fault window long after the budget - the invariants judged a quiet store.
+    #[test]
+    fn c3_2_past_the_budget_a_trickle_load_still_puts() {
+        for roll in 0..40 {
+            assert_eq!(op_roll(roll, false, true, true), roll, "roll {roll}: a PUT");
+            assert!(
+                op_roll(roll, false, false, true) < 40,
+                "roll {roll}: a worker without keys puts its first"
+            );
+        }
+        for roll in 70..80 {
+            assert!(
+                (40..60).contains(&op_roll(roll, false, true, true)),
+                "roll {roll}: a DELETE roll reads"
+            );
+        }
+    }
+
+    /// A trickle's objects are tiny and never a medium one; within the budget the draws are the
+    /// ones the inline expression made (a seeded soak keeps its stream).
+    #[test]
+    fn c3_2_a_trickle_put_is_tiny_and_the_budget_draws_are_unchanged() {
+        let opts = LoadOpts::default();
+        let mut rng = Rng(0x1234_5678);
+        for n in 0..200u64 {
+            let size = put_len(n, &opts, false, &mut rng);
+            assert!((1..=4096).contains(&size), "n {n}: {size}");
+        }
+        let mut a = Rng(99);
+        let mut b = Rng(99);
+        for n in 1..300u64 {
+            let before = if (n as usize).is_multiple_of(opts.medium_every) {
+                5 * 1024 * 1024 + 11
+            } else {
+                a.below(opts.small_max as u64) as usize + 1
+            };
+            assert_eq!(put_len(n, &opts, true, &mut b), before, "n {n}");
+        }
+        assert_eq!(a.next(), b.next(), "the same number of draws");
+    }
+
+    /// A trickling worker at its cap reads instead of putting; one below it, or within the
+    /// budget, or without a trickle, is not touched.
+    #[test]
+    fn c3_2_a_worker_at_its_key_cap_reads_instead_of_putting() {
+        for roll in 0..40 {
+            assert!(
+                (40..60).contains(&capped(roll, false, true, TRICKLE_KEYS)),
+                "roll {roll}"
+            );
+            assert_eq!(capped(roll, false, true, TRICKLE_KEYS - 1), roll);
+            assert_eq!(capped(roll, true, true, 10_000), roll, "within the budget");
+            assert_eq!(capped(roll, false, false, 10_000), roll, "no trickle");
+        }
+        assert_eq!(
+            capped(55, false, true, TRICKLE_KEYS),
+            55,
+            "a read stays a read"
+        );
+    }
+
+    /// REVIEW28 C3-2: the ledger knows WHEN writes were acknowledged, so a fault window can be
+    /// asked whether writes were in flight in it.
+    #[test]
+    fn c3_2_writes_acked_between_counts_only_the_window() {
+        let l = Ledger::default();
+        for t in [10, 20, 30, 40, 50] {
+            l.acked_at.lock().expect("lock").push(Millis::new(t));
+        }
+        let ms = Millis::new;
+        assert_eq!(l.writes_acked_between(ms(20), ms(40)), 3, "the edges count");
+        assert_eq!(l.writes_acked_between(ms(21), ms(39)), 1);
+        assert_eq!(l.writes_acked_between(ms(60), ms(90)), 0, "a quiet window");
+        assert_eq!(l.acked_stamps().len(), 5);
+        l.waive("a test");
+    }
+
+    /// REVIEW28 C3-1: a ledger is FINISHED once it was judged or waived (or did nothing); one that
+    /// did something and was never judged is STOPPED, whatever `stop()` was called.
+    #[test]
+    fn c3_1_a_ledger_nobody_judged_is_stopped_and_a_judged_or_waived_one_is_finished() {
+        let idle = Ledger::default();
+        assert!(
+            matches!(idle.end(), LoadEnd::Finished(s) if s.ops == 0),
+            "a load that did nothing has nothing unchecked"
+        );
+        let l = Ledger::default();
+        l.ops.store(7, Ordering::Relaxed);
+        assert_eq!(
+            l.end(),
+            LoadEnd::Stopped,
+            "7 operations, nobody judged them"
+        );
+        l.judged();
+        assert!(matches!(l.end(), LoadEnd::Finished(s) if s.ops == 7 && s.waived.is_none()));
+        let w = Ledger::default();
+        w.ops.store(3, Ordering::Relaxed);
+        w.waive("the soak judges each window itself");
+        match w.end() {
+            LoadEnd::Finished(s) => assert_eq!(
+                s.waived.as_deref(),
+                Some("the soak judges each window itself"),
+                "a waived ledger says why"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// REVIEW28 C3-1: a ledger dropped after work nobody judged is counted as an unfinished load -
+    /// once - and `summary` fails the run for it; one that was judged, or waived, or whose load
+    /// was already counted for being dropped without `stop()`, is not counted again. At HEAD
+    /// `stop()` alone met the guard, so the scenarios that stopped their load and never judged
+    /// the ledger (site-drain, bucket-move-under-load) were not seen.
+    #[test]
+    fn c3_1_a_scenario_that_stops_its_load_and_never_judges_the_ledger_is_counted() {
+        let _turn = COUNTER.lock().unwrap_or_else(|p| p.into_inner());
+        let before = unfinished();
+        // the shape of a scenario that stops and returns: stop() gave the ledger, nobody judged it
+        {
+            let ledger = Ledger::default();
+            ledger.ops.store(5, Ordering::Relaxed);
+        }
+        assert_eq!(
+            unfinished(),
+            before + 1,
+            "an unjudged ledger is counted when it is dropped"
+        );
+        // a scenario that judges, and a harness that waives, are not
+        {
+            let judged = Ledger::default();
+            judged.ops.store(5, Ordering::Relaxed);
+            judged.judged();
+            let waived = Ledger::default();
+            waived.ops.store(5, Ordering::Relaxed);
+            waived.waive("a test");
+            let idle = Ledger::default();
+            drop(idle);
+        }
+        assert_eq!(
+            unfinished(),
+            before + 1,
+            "judged, waived and idle ledgers are not counted"
+        );
+        // the run fails for the one that was
+        let mut ok = super::super::Suite::new("e2e/fine");
+        ok.add("a check", Instant::now(), Ok("fine".into()));
+        assert_eq!(
+            super::super::summary_of(std::slice::from_ref(&ok), unfinished()),
+            1
+        );
+        // put the process-wide count back for the tests that read it
+        UNFINISHED.fetch_sub(1, Ordering::Relaxed);
+        assert_eq!(unfinished(), before);
+    }
+}
+
+/// The load generator over a stand-in S3 (REVIEW28 C3-1, C3-2): real workers, real HTTP, an
+/// in-memory store behind a stub server.
+#[cfg(test)]
+mod stub_tests {
+    use super::*;
+    use crate::ctl::stub_http::{Reply, Seen, StubServer};
+    use azlin_proto::units::ByteSize;
+
+    const BUCKET: &str = "test-bucket";
+
+    /// An in-memory S3 (path style, `/bucket/key`): PUT keeps the body and answers its MD5 as the
+    /// ETag, GET reads it back (a range too), DELETE removes it, LIST answers an empty bucket.
+    fn memory_s3() -> StubServer {
+        let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+        StubServer::start(move |req: &Seen| {
+            let path = req.path.split('?').next().unwrap_or("");
+            let key = path
+                .trim_start_matches('/')
+                .strip_prefix(BUCKET)
+                .unwrap_or("")
+                .trim_start_matches('/')
+                .to_string();
+            let mut store = store.lock().unwrap_or_else(|p| p.into_inner());
+            match req.method.as_str() {
+                "PUT" => {
+                    let etag = format!("\"{}\"", azinit::util::md5_hex(&req.body));
+                    store.insert(key, req.body.clone());
+                    Reply {
+                        status: 200,
+                        headers: vec![("etag".into(), etag)],
+                        body: Vec::new(),
+                    }
+                }
+                "GET" if key.is_empty() => {
+                    Reply::text(200, "<ListBucketResult></ListBucketResult>")
+                }
+                "GET" => match store.get(&key) {
+                    None => Reply::text(404, "<Error><Code>NoSuchKey</Code></Error>"),
+                    Some(body) => {
+                        let etag = format!("\"{}\"", azinit::util::md5_hex(body));
+                        let range = req
+                            .header("range")
+                            .and_then(|r| r.strip_prefix("bytes="))
+                            .and_then(|r| r.split_once('-'))
+                            .and_then(|(a, b)| {
+                                Some((a.parse::<usize>().ok()?, b.parse::<usize>().ok()))
+                            });
+                        let (status, bytes) = match range {
+                            Some((start, end)) => {
+                                let end =
+                                    end.unwrap_or(usize::MAX).min(body.len().saturating_sub(1));
+                                (206, body.get(start..=end).unwrap_or_default().to_vec())
+                            }
+                            None => (200, body.clone()),
+                        };
+                        Reply {
+                            status,
+                            headers: vec![("etag".into(), etag)],
+                            body: bytes,
+                        }
+                    }
+                },
+                "DELETE" => {
+                    store.remove(&key);
+                    Reply {
+                        status: 204,
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                    }
+                }
+                _ => Reply::text(405, ""),
+            }
+        })
+    }
+
+    fn target_of(base: &str) -> Target {
+        Target {
+            endpoint: base.to_string(),
+            nodes: vec![base.to_string()],
+            bucket: BUCKET.into(),
+            client: s3req::S3Client::with_static_keys(base, BUCKET, "AKID", "secret"),
+            http: crate::ctl::http::client(Duration::from_secs(10)).expect("an HTTP client"),
+            now: azinit::util::now,
+            token_url: None,
+        }
+    }
+
+    fn small_load(trickle: bool) -> LoadOpts {
+        LoadOpts {
+            workers: 2,
+            hot_keys: 1,
+            small_max: 6_000,
+            medium_every: usize::MAX,
+            with_multipart: false,
+            retries: 0,
+            op_timeout: Duration::from_secs(5),
+            write_budget_bytes: ByteSize::new(30_000),
+            write_rate_bytes: 1 << 30,
+            seed: 7,
+            trickle_after_budget: trickle,
+            trickle_pause: Duration::from_millis(20),
+            ..LoadOpts::default()
+        }
+    }
+
+    /// The PUTs of the workers' own keys the store took (the hot key's compare-and-swap puts are
+    /// not the load's writes), as their sizes in the order they came.
+    fn put_sizes(s3: &StubServer) -> Vec<usize> {
+        s3.seen()
+            .iter()
+            .filter(|r| r.method == "PUT" && !r.path.contains("/hot/"))
+            .map(|r| r.body.len())
+            .collect()
+    }
+
+    /// REVIEW28 C3-2, through `LoadGen` over a stand-in S3: a load whose write budget is spent
+    /// keeps putting tiny objects when it trickles - acknowledged, in the ledger, stamped - and
+    /// writes nothing more when it does not (the soak's load). At HEAD the trickle did not exist:
+    /// after the budget no PUT left the generator, and the late fault windows of the scenarios ran
+    /// with no write in flight.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn c3_2_a_trickle_load_acknowledges_puts_past_its_budget_and_the_soak_load_does_not() {
+        for trickle in [true, false] {
+            let s3 = memory_s3();
+            let load = LoadGen::start(target_of(&s3.base), small_load(trickle), "c3/");
+            tokio::time::sleep(Duration::from_millis(2_000)).await;
+            let ledger = load.stop().await;
+            // the stand-in store is the check here: the invariants are not run
+            ledger.waive("a test of the load generator over a stand-in store");
+            let budget = 30_000;
+            assert!(
+                ledger.bytes_written.load(Ordering::Relaxed) >= budget,
+                "the budget was not spent in 2 s ({}): the test proves nothing",
+                ledger.summary()
+            );
+            let sizes = put_sizes(&s3);
+            // PUTs that left once the budget was spent, with room for the ones in flight at that
+            // moment (a worker decides before it knows the other worker's write was acknowledged)
+            let mut sent = 0usize;
+            let after: Vec<usize> = sizes
+                .iter()
+                .filter(|len| {
+                    let late = sent >= budget as usize + 2 * 6_000;
+                    sent += **len;
+                    late
+                })
+                .copied()
+                .collect();
+            if trickle {
+                assert!(
+                    after.len() >= 5,
+                    "{} PUTs after the budget with the trickle on",
+                    after.len()
+                );
+                assert!(
+                    after.iter().all(|len| (1..=4096).contains(len)),
+                    "a trickle's objects are tiny: {after:?}"
+                );
+                // each one acknowledged and stamped
+                assert!(
+                    ledger.acked_stamps().len() >= sizes.len(),
+                    "{} stamps for {} PUTs",
+                    ledger.acked_stamps().len(),
+                    sizes.len()
+                );
+                let now = window::now();
+                assert!(ledger.writes_acked_between(Millis::ZERO, now) >= sizes.len());
+            } else {
+                assert!(
+                    after.is_empty(),
+                    "the soak's load wrote {} PUTs past its budget: {after:?}",
+                    after.len()
+                );
+            }
+        }
+    }
+
+    /// REVIEW28 C3-1, through `LoadGen`: a scenario that stops its load and returns without
+    /// judging the ledger is counted when the ledger goes; one that hands the ledger to the
+    /// invariants (here: the part of `check_all` that marks it) is not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn c3_1_a_load_stopped_and_never_judged_is_counted_when_its_ledger_goes() {
+        let turn = COUNTER.lock().unwrap_or_else(|p| p.into_inner());
+        let before = unfinished();
+        let s3 = memory_s3();
+        {
+            let load = LoadGen::start(target_of(&s3.base), small_load(false), "c3/stopped/");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            // site-drain's shape: stop, read back by hand, return
+            let ledger = load.stop().await;
+            assert!(
+                ledger.ops.load(Ordering::Relaxed) > 0,
+                "the load did something"
+            );
+            assert_eq!(ledger.end(), LoadEnd::Stopped);
+        }
+        assert_eq!(unfinished(), before + 1, "the unjudged ledger was counted");
+        {
+            let load = LoadGen::start(target_of(&s3.base), small_load(false), "c3/judged/");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let ledger = load.stop().await;
+            ledger.judged();
+            assert!(matches!(ledger.end(), LoadEnd::Finished(s) if s.ops > 0));
+        }
+        assert_eq!(unfinished(), before + 1, "the judged one was not");
+        UNFINISHED.fetch_sub(1, Ordering::Relaxed);
+        drop(turn);
     }
 }

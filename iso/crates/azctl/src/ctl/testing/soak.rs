@@ -470,6 +470,9 @@ pub async fn run(
         let load = LoadGen::start(target.clone(), opts, &format!("soak/{}/{window}/", o.seed));
         tokio::time::sleep(span).await;
         let ledger = load.stop().await;
+        // not `check_all`: the soak judges each window itself, from the ledger's counters, the
+        // hot keys' histories and a sampled read-back (REVIEW28 C3-1)
+        ledger.waive("the soak judges each window itself: wrong reads, lost reads, linearizability and a sampled read-back");
         window += 1;
         report.windows = window;
         report.ops += ledger.ops.load(Ordering::Relaxed);
