@@ -1,0 +1,37 @@
+# row: X-DELTA-OFFSITE4-1
+# why: the poll answers the stored word of a signed request again (status, objects, error and done_at as the row says them, before any latch or evidence) and the page's inner limit is removed, so a node token's `done` over a signed request reads finished and what one page of the leader costs grows with the table
+# killers: azlin-token:repeats_sqlite_tests::limits_counted_tests::latch_tests::x_delta_offsite6_1_a_node_tokens_done_word_over_a_signed_request_is_no_answer
+#   azlin-token:repeats_sqlite_tests::limits_counted_tests::latch_tests::a_report_of_a_node_whose_row_does_not_verify_is_no_report
+#   azinit:s3d::repair::restore_loop_tests::x_delta_offsite6_4_the_work_of_a_page_does_not_grow_with_the_table
+# note: replayed 2026-11-14 on f8aea7e6c (the Mac, one cg hold; the touched files' mtimes bumped first so the control built from the sources, azlin-token in 91 s and azinit +dev in 71 s): KILLED - all 3 killers red with the patch (the poll answered the stored word of a signed request: two token tests; one page of the leader cost what the table held: the azinit work test), green without (each ran one test: the control was green first); reversed and the tree proved restored. An earlier replay on 10c877f32 was also KILLED but its control built in 0 s, from the artifacts of an earlier hold, so this is the one that counts
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-OFFSITE4-1.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azlin-proto/src/restore_latch.rs
++++ b/iso/crates/azlin-proto/src/restore_latch.rs
+@@ -592,7 +592,7 @@
+              r.id as id, r.bucket as bucket, r.prefix as prefix, r.as_of as as_of, r.requested_at as requested_at, \
+              r.status as status, r.sig as sig, r.report_sig as report_sig \
+              from restore_requests r where r.requested_at >= {now} - {ttl} and {keyset} \
+-             order by r.requested_at desc, r.id desc limit {RESTORE_PAGE_ROWS}) p \
++             order by r.requested_at desc, r.id desc) p \
+              left join buckets b on b.name = p.bucket{block_filter} \
+              left join restore_outcomes o on o.request_id = p.id and b.name is not null and o.status in ({LATCH_STATUSES}) \
+              order by p.n, o.status",
+--- a/iso/crates/azlin-token/src/latch.rs
++++ b/iso/crates/azlin-token/src/latch.rs
+@@ -182,6 +182,16 @@
+     row: &Row<'_>,
+     now: UnixSecs<WorkerClock>,
+ ) -> Result<Answer, HranaError> {
++    if let Some(word) = ReportStatus::parse(&rs::status_of(row)) {
++        if word.terminal() {
++            return Ok(Answer {
++                status: word.as_str(),
++                objects: row.opt_i64("objects"),
++                error: rs::error_of(row),
++                done_at: row.opt_i64("done_at").map(UnixSecs::new),
++            });
++        }
++    }
+     let latched = verified_outcomes(masters, request, &latch_rows(svc, &request.id).await?);
+     if let Some(o) = latched.iter().find(|o| o.status.terminal()) {
+         return Ok(Answer {
