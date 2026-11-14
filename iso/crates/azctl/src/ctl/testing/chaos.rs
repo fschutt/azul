@@ -3589,7 +3589,10 @@ pub async fn run_scenario(cx: &Ctx, name: &str) -> Suite {
                         // can reach the client as a reset, status 0 here, a refusal all the same
                         let r = match sent {
                             Ok(r) => r,
-                            Err(e) if cx.v1 => (0, Vec::new(), e.to_string().into_bytes()),
+                            // only a reset: a timeout or a refused connection is no refusal
+                            Err(e) if cx.v1 && super::proof::is_reset(&e) => {
+                                (0, Vec::new(), e.to_string().into_bytes())
+                            }
                             Err(e) => return Err(e.to_string()),
                         };
                         expect(

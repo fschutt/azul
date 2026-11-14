@@ -122,6 +122,32 @@ pub fn seen(n: usize, what: &str, detail: impl std::fmt::Display) -> Result<Stri
     }
 }
 
+/// Whether a request ended in a RESET: the connection was reset or closed under it (or its body
+/// was cut short). It is the shape a clean refusal takes when the front answers a PUT early and
+/// closes a connection whose body it will not read to the end (`s3/linger.rs` reads at most 16 MiB
+/// of a refused body), so a scenario may read it as one. A timeout, a refused connection and every
+/// other failure are NOT a refusal: nothing was answered, the store's logic may never have run, and
+/// a PUT that hung is a defect, not a "clean" no (REVIEW28 X-AR6-39b05f6e-1: every transport error
+/// of the paced PUT was read as "the v1 store refused the PUT cleanly"). Sorted by the error's
+/// types, never by its text.
+pub fn is_reset(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    for cause in e.chain() {
+        if let Some(re) = cause.downcast_ref::<reqwest::Error>() {
+            if re.is_timeout() || re.is_connect() {
+                return false;
+            }
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            return matches!(
+                io.kind(),
+                ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
+            );
+        }
+    }
+    false
+}
+
 /// What a refusal says: its status AND its code (ARCH28 RF15 step 3, class K30). "Some error"
 /// is not a refusal a check can name: a request that failed for another reason (a typo in the
 /// key, a timeout, a node that is down) is `is_err()` and `!= 200` too, and a check that accepts
@@ -409,6 +435,62 @@ mod tests {
         assert!(no_panic_since(&[], &[]).is_err());
         // the mark is the product's: a line init calls an error
         assert_eq!(panics_in(&format!("a\n{panic}\nb")), vec![panic]);
+    }
+
+    /// REVIEW28 X-AR6-39b05f6e-1: only a RESET reads as a refusal that reached the client as a
+    /// reset; a timeout, a refused connection, any other failure or an error with no cause of a
+    /// kind is not a refusal. The planted faults: a PUT that hung (a real client timeout against a
+    /// listener that never answers), a refused connection, a plain error.
+    #[tokio::test]
+    async fn x_ar6_39b05f6e_1_a_transport_error_is_not_a_refusal_unless_it_is_a_reset() {
+        use std::io::{Error, ErrorKind};
+        let io = |kind| anyhow::Error::new(Error::new(kind, "x"));
+        for kind in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::ConnectionAborted,
+            ErrorKind::BrokenPipe,
+            ErrorKind::UnexpectedEof,
+        ] {
+            assert!(is_reset(&io(kind)), "{kind:?} is the connection going away");
+        }
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::NotFound,
+            ErrorKind::PermissionDenied,
+        ] {
+            assert!(!is_reset(&io(kind)), "{kind:?} is no refusal");
+        }
+        // a cause that is a reset, under context
+        assert!(is_reset(
+            &io(ErrorKind::ConnectionReset).context("PUT chaos/big.bin")
+        ));
+        assert!(!is_reset(&anyhow::anyhow!("something broke")));
+        // a real client timeout: nothing answers
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/k", silent.local_addr().unwrap());
+        let held = tokio::spawn(async move {
+            let (conn, _) = silent.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(conn);
+        });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let hung = client.get(&url).send().await.unwrap_err();
+        assert!(hung.is_timeout());
+        assert!(
+            !is_reset(&anyhow::Error::new(hung)),
+            "a hung PUT is not a refusal"
+        );
+        held.abort();
+        // a refused connection: nothing listens on port 1
+        let refused = client.get("http://127.0.0.1:1/k").send().await.unwrap_err();
+        assert!(
+            !is_reset(&anyhow::Error::new(refused)),
+            "no connection is no refusal"
+        );
     }
 
     /// ARCH27 RF11: an empty observation fails, any other passes with its count.
