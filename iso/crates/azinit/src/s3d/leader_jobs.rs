@@ -18,10 +18,6 @@ pub const FILE: &str = "leader-jobs.json";
 /// A job that failed is tried again after this long rather than after its whole interval.
 pub const RETRY_SECS: i64 = 3600;
 
-/// How far past `now` a last run may be stamped and still count as a run: a step back of the clock
-/// (an NTP correction) is no reason to run a job twice in a row.
-const FUTURE_SLACK: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
-
 /// How often the loops look whether a job is due.
 pub fn look_every() -> Duration {
     Duration::from_secs(super::Intervals::AS_BUILT.leader_jobs)
@@ -80,15 +76,20 @@ impl LeaderJobs {
 
     /// Whether `job` is due at `now` with `interval` seconds between runs: it never ran here, or
     /// the interval passed since, or its last run is stamped further ahead of `now` than a step of
-    /// the clock explains ([`FUTURE_SLACK`]): such a stamp is not a run, it is a clock that was
+    /// the clock explains ([`crate::util::stamp::STEP`]): such a stamp is not a run, it is a clock that was
     /// ahead when the job ran (a bad RTC before SNTP) and has been corrected since, and holding
     /// the job back until `now` caught up with it, plus its interval, delayed a daily job by the
     /// whole error (REVIEW28 B1-13). The job runs again, which each of them is safe to do.
     pub fn due(&self, job: &str, interval: i64, now: i64) -> bool {
+        let every =
+            azlin_proto::units::Secs::from_i64(interval).unwrap_or(azlin_proto::units::Secs::ZERO);
         self.kept.with(|m| {
             m.get(job).is_none_or(|at| {
-                *at > now.saturating_add(FUTURE_SLACK.to_i64())
-                    || now.saturating_sub(*at) >= interval
+                crate::util::stamp::due(
+                    azlin_proto::units::UnixSecs::<azlin_proto::units::NodeClock>::new(*at),
+                    azlin_proto::units::UnixSecs::new(now),
+                    every,
+                )
             })
         })
     }
@@ -191,6 +192,39 @@ mod tests {
         jobs.ran("remote_reconcile", t);
         assert!(!jobs.due("remote_reconcile", 86_400, t + 86_399));
         assert!(jobs.due("remote_reconcile", 86_400, t + 86_400));
+    }
+
+    /// D11 (X-DELTA-NODE-INIT-26, B3-12; ARCH29 9.10.10; `planning/architecture.md` S40): a scheduled check does not wait
+    /// on a stamp from the future. A job whose last run is stamped a day, a week or a year ahead of the clock (a bad RTC
+    /// before SNTP, kept in the file) is due, whatever the distance; within a step of the clock it is the present and the
+    /// job does not run twice. The slot audit of `repair.rs` (B3-12) stood on the same test and is block-store code
+    /// the target deletes (R1): its scheduled-check twins in the code that stays are `offsite::ask_again` and
+    /// `pg::scrub::DiskScrub::deep_due`, each held by this property in its own test.
+    #[test]
+    fn d11_a_daily_job_stamped_in_the_future_is_due_at_any_distance_and_a_step_is_no_reason_to_run_twice(
+    ) {
+        let t = 1_800_000_000;
+        for ahead in [601, 3_600, 86_400, 6 * 86_400, 400 * 86_400] {
+            let jobs = LeaderJobs::default();
+            jobs.ran("cold_export", t + ahead);
+            assert!(
+                jobs.due("cold_export", 86_400, t),
+                "{ahead} s ahead held the job back"
+            );
+        }
+        for ahead in [0, 1, 599, 600] {
+            let jobs = LeaderJobs::default();
+            jobs.ran("cold_export", t + ahead);
+            assert!(
+                !jobs.due("cold_export", 86_400, t),
+                "{ahead} s ahead ran just now"
+            );
+        }
+        let jobs = LeaderJobs::default();
+        jobs.ran("cold_export", t - 86_399);
+        assert!(!jobs.due("cold_export", 86_400, t));
+        jobs.ran("cold_export", t - 86_400);
+        assert!(jobs.due("cold_export", 86_400, t));
     }
 
     /// TESTREVIEW27 (DURABLE27, a K5 default inside RF3): a `Durable` fact whose file does not

@@ -784,21 +784,13 @@ pub fn retention_cutoffs(
 /// its last good poll must count.
 pub const PURGE_CONTROL_MAX_AGE: azlin_proto::units::Secs = azlin_proto::units::Secs::mins(5);
 
-/// How old the node's control state is, with the `control_age_secs` test fault's; `u64::MAX`
-/// seconds before any read. The same age [`super::control::Control::is_fresh`] judges.
+/// How old the node's control state is, with the `control_age_secs` test fault's; `u64::MAX` seconds when it has no age:
+/// before any read, or stamped ahead of the clock by more than a step (D11, X-AR2-C1: a clock that stepped back). The one
+/// age [`super::control::Control::is_fresh`] judges.
 pub fn control_age(node: &Node) -> azlin_proto::units::Secs {
-    let st = node.control.get();
-    if st.snap.fetched_at <= 0 {
-        return azlin_proto::units::Secs::new(u64::MAX);
-    }
-    let extra = node
-        .control
-        .extra_age
-        .load(std::sync::atomic::Ordering::Relaxed);
-    // a snapshot stamped after this clock (it stepped back) is as fresh as one just read, as
-    // `is_fresh` takes it
-    azlin_proto::units::Secs::from_i64(st.age(now()).saturating_add(extra))
-        .unwrap_or(azlin_proto::units::Secs::ZERO)
+    node.control
+        .age()
+        .unwrap_or(azlin_proto::units::Secs::new(u64::MAX))
 }
 
 /// Why a purge waits for a control state of `age`: none while it is within
@@ -806,7 +798,7 @@ pub fn control_age(node: &Node) -> azlin_proto::units::Secs {
 pub fn purge_control_refusal(age: azlin_proto::units::Secs) -> Option<String> {
     (age > PURGE_CONTROL_MAX_AGE).then(|| {
         if age.get() == u64::MAX {
-            "the control state was never read".to_string()
+            "the control state was never read, or is stamped in the future (a clock that stepped back)".to_string()
         } else {
             format!(
                 "the control state is {} s old (Turso unreachable from this leader?), and a purge acts on what it says",

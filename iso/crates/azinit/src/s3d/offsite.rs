@@ -3346,7 +3346,12 @@ pub enum Outcome {
 /// Whether a chunk asked of the copy at `asked` is asked for again at `now`, the copier's cursor
 /// standing at version `copied_through`.
 pub fn ask_again(asked: Asked, now: i64, copied_through: u64) -> bool {
-    let waited = now.saturating_sub(asked.at) >= REPAIR_AGAIN_SECS.to_i64();
+    // a stamp from the future (a clock that stepped back) is no wait that began: asked again (D11, X-DELTA-NODE-INIT-26)
+    let waited = crate::util::stamp::due(
+        UnixSecs::<azlin_proto::units::NodeClock>::new(asked.at),
+        UnixSecs::new(now),
+        REPAIR_AGAIN_SECS,
+    );
     match asked.outcome {
         Outcome::Failed => waited,
         Outcome::NotYet { version } => copied_through >= version || waited,

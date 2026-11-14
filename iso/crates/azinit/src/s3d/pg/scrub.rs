@@ -86,9 +86,13 @@ impl DiskScrub {
     pub fn deep_due(&self, now: i64) -> bool {
         self.deep_requested
             || self.deep_started_at.is_some()
-            || self
-                .deep_done_at
-                .is_none_or(|t| now.saturating_sub(t) >= DEEP_SCRUB_SECS.to_i64())
+            || self.deep_done_at.is_none_or(|t| {
+                crate::util::stamp::due(
+                    azlin_proto::units::UnixSecs::<azlin_proto::units::NodeClock>::new(t),
+                    azlin_proto::units::UnixSecs::new(now),
+                    DEEP_SCRUB_SECS,
+                )
+            })
     }
 }
 

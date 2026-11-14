@@ -6433,3 +6433,36 @@ fn b4_1_an_audit_state_from_before_the_rotation_reads_with_defaults() {
     assert_eq!(old.swept_at, None);
     assert!(old.budget.is_zero());
 }
+
+/// D11 (X-DELTA-NODE-INIT-26; ARCH29 9.10.10; `planning/architecture.md` S40): a lost chunk asked of the copy at a
+/// stamp AHEAD of the clock (a clock that stepped back) is asked again, whatever came of the ask: before, the wait
+/// saturated to zero and the chunk was not asked for the days the clock needed to catch up, plus ten minutes. A
+/// step of the clock is no reason to ask twice, and a chunk no version holds is never asked again.
+#[test]
+fn d11_a_lost_chunk_asked_at_a_stamp_in_the_future_is_asked_again() {
+    let now = 1_800_000_000;
+    for ahead in [601, 3_600, 86_400, 30 * 86_400] {
+        for outcome in [Outcome::Failed, Outcome::NotYet { version: 50 }] {
+            let asked = Asked {
+                at: now + ahead,
+                outcome,
+            };
+            assert!(ask_again(asked, now, 49), "{ahead} s ahead, {outcome:?}");
+        }
+    }
+    for ahead in [0, 5, 600] {
+        let asked = Asked {
+            at: now + ahead,
+            outcome: Outcome::Failed,
+        };
+        assert!(
+            !ask_again(asked, now, 0),
+            "{ahead} s ahead was asked a moment ago"
+        );
+    }
+    let gone = Asked {
+        at: now + 86_400,
+        outcome: Outcome::Gone,
+    };
+    assert!(!ask_again(gone, now, u64::MAX), "gone stays gone");
+}

@@ -18,6 +18,7 @@ pub mod safe_fs;
 pub use azlin_proto::scrub;
 pub mod serve;
 pub mod sqlite;
+pub mod stamp;
 #[cfg(target_os = "linux")]
 pub mod sys_raw;
 pub mod trust;

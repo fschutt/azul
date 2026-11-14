@@ -1618,3 +1618,33 @@ async fn x_delta_node5_10_a_disk_whose_step_waits_in_the_policy_does_not_pace_th
     );
     drop(planted);
 }
+
+/// D11 (X-DELTA-NODE-INIT-26, B3-12; ARCH29 9.10.10; `planning/architecture.md` S40): the deep scrub, the code that
+/// replaces the block store's slot audit, is due four weeks after the last one ended - and when the last one is
+/// stamped AHEAD of the clock (a bad RTC before SNTP kept it in the state file) it is no run: due, at any distance.
+/// Before, the wait saturated to zero and a stamp six days ahead stopped the scrub for those days plus four weeks.
+#[test]
+fn d11_a_deep_scrub_stamped_in_the_future_is_due_at_any_distance() {
+    let done = |at: i64| DiskScrub {
+        deep_done_at: Some(at),
+        ..DiskScrub::default()
+    };
+    for ahead in [601, 3_600, 86_400, 6 * 86_400, 400 * 86_400] {
+        assert!(
+            done(NOW + ahead).deep_due(NOW),
+            "{ahead} s ahead stopped the scrub"
+        );
+    }
+    for ahead in [0, 5, 600] {
+        assert!(
+            !done(NOW + ahead).deep_due(NOW),
+            "{ahead} s ahead ended just now"
+        );
+    }
+    let every = DEEP_SCRUB_SECS.to_i64();
+    assert!(
+        !done(NOW - every + 1).deep_due(NOW),
+        "a second short of four weeks"
+    );
+    assert!(done(NOW - every).deep_due(NOW), "four weeks");
+}

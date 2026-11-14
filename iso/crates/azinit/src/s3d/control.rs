@@ -122,8 +122,17 @@ impl Unsealed {
     pub fn layout(&self) -> (u32, u32) {
         self.block().map(|b| (b.k, b.m)).unwrap_or((2, 1))
     }
-    pub fn age(&self, at: i64) -> i64 {
-        at - self.snap.fetched_at
+    /// How long ago the rows of this copy were read, at `at`; none when they never were, and none when the stamp lies ahead
+    /// of `at` by more than a step of the clock (D11, X-AR2-C1: a clock that stepped back, or a cache a clock that was ahead
+    /// wrote), which says nothing of when they were read: such a copy is stale ([`crate::util::stamp`]).
+    pub fn age(&self, at: i64) -> Option<Secs> {
+        if self.snap.fetched_at <= 0 {
+            return None;
+        }
+        crate::util::stamp::age(
+            UnixSecs::<azlin_proto::units::NodeClock>::new(self.snap.fetched_at),
+            UnixSecs::new(at),
+        )
     }
     pub fn config(&self, key: &str) -> Option<&str> {
         self.snap.node_config.get(key).map(String::as_str)
@@ -602,11 +611,18 @@ impl Control {
         self.client.as_ref()
     }
 
-    /// Fresh enough for writes: revocations and read-only flags must not be ignored for long.
+    /// Fresh enough for writes: revocations and read-only flags must not be ignored for long. A copy with no age (never read,
+    /// or stamped ahead of the clock by more than a step: [`Control::age`]) is not fresh.
     pub fn is_fresh(&self) -> bool {
-        let s = self.get();
+        self.age().is_some_and(|age| age.to_i64() <= self.max_age)
+    }
+
+    /// How old the node's copy of the control tables is now, with the `extra_age` test fault's (Turso unreachable for a day);
+    /// none when it has no age ([`Unsealed::age`]). The one age [`Control::is_fresh`] and the purge's gate judge.
+    pub fn age(&self) -> Option<Secs> {
+        let age = self.get().age(now())?;
         let extra = self.extra_age.load(std::sync::atomic::Ordering::Relaxed);
-        s.snap.fetched_at > 0 && s.age(now()) + extra <= self.max_age
+        Secs::from_i64(age.to_i64().saturating_add(extra))
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -1711,6 +1727,52 @@ mod tests {
         let own = st.current_epoch_secret(f.now).unwrap();
         assert_eq!(own.gen(), 1, "the node's own credentials use the newest");
         assert_eq!(own.epoch_number(), f.epoch, "and the current epoch");
+    }
+
+    /// D11 (X-AR2-C1; ARCH29 9.10.10, `planning/architecture.md` S40 and 4.1 "if full or lost"): the age of the node's
+    /// copy of the control tables. A copy read before the clock stepped back - or written to the cache by a clock that
+    /// was ahead - is stamped in the future; `is_fresh` took `age + extra <= max_age` of a negative age as true, so for
+    /// as long as the clock needed to catch up the node accepted writes against a copy that may hold none of the
+    /// revocations and read-only flags since ("must not be ignored for long"). A stamp ahead by more than a step has
+    /// no age and the copy is STALE; within a step it is a copy just read; the test fault that ages the copy counts.
+    #[test]
+    fn d11_a_copy_stamped_in_the_future_is_stale_and_never_fresh() {
+        let f = fx();
+        let c = control(&f, Vec::new(), None, 0);
+        let fresh_at = |fetched_at: i64| {
+            c.install(ControlSnapshot {
+                fetched_at,
+                ..snapshot(&f, Vec::new(), Vec::new())
+            });
+            c.is_fresh()
+        };
+        assert!(fresh_at(f.now - 10), "read a moment ago");
+        assert!(
+            fresh_at(f.now + 300),
+            "a step of the clock ahead is a copy just read"
+        );
+        assert!(!fresh_at(f.now + 700), "ahead by more than a step: no age");
+        assert!(
+            !fresh_at(f.now + 86_400),
+            "a day ahead: how old the rows are is unknown"
+        );
+        assert!(!fresh_at(f.now + 400 * 86_400), "a year ahead");
+        assert!(
+            !fresh_at(f.now - 86_400 - 60),
+            "older than max_age, as before"
+        );
+        assert!(c.age().is_some(), "an old copy still has an age");
+        assert!(!fresh_at(0), "never read");
+        assert_eq!(c.age(), None, "never read has no age");
+        // the fault that ages the copy (Turso unreachable for a day) counts as before
+        c.extra_age
+            .store(5_000, std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            !fresh_at(f.now - 82_000),
+            "82 000 s and the fault's 5 000: past the day"
+        );
+        c.extra_age.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert!(fresh_at(f.now - 82_000), "82 000 s alone: inside it");
     }
 
     #[test]
