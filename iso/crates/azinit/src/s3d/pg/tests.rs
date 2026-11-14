@@ -633,6 +633,102 @@ async fn the_group_at_four_of_six_goes_before_the_one_at_five_and_any_four_rebui
     }
 }
 
+/// Two groups with a shard missing: the one at 5 of 6 first, then the one at 4 of 6, which gets
+/// the HIGHER group number, so a pass that healed in group order (its sort gone) heals the wrong
+/// one first.
+fn degraded_and_critical() -> (Chunk, Chunk) {
+    let mut cs = chunks(2);
+    cs.sort_by_key(|c| c.pg);
+    let critical = cs.pop().expect("two chunks");
+    let degraded = cs.pop().expect("two chunks");
+    (degraded, critical)
+}
+
+/// REVIEW28 C4-3, work order W1. A pass HEALS the group at 4 of 6 before the one at 5 of 6: the
+/// order the heals finished in (`r.healed`), which no test asserted: the test above asserts the
+/// PLAN (`r.tasks`), and the loop over `by_priority(&tasks)` could be reversed with every unit
+/// test and the scenario green. Dies when that loop runs the classes in the other order, or in
+/// group order.
+#[tokio::test]
+async fn c4_3_a_pass_heals_in_the_order_of_its_tasks() {
+    let s = Stage0::new();
+    let (degraded, critical) = degraded_and_critical();
+    write(&s, &degraded, &[0]).await;
+    write(&s, &critical, &[1, 4]).await;
+    let r = s.pass(NOW).await;
+    let ran: Vec<u32> = r.healed.iter().map(|(pg, _)| *pg).collect();
+    assert_eq!(
+        ran,
+        vec![critical.pg, degraded.pg],
+        "the group at 4 of 6 is healed first: {ran:?}"
+    );
+}
+
+/// REVIEW28 C4-3, work order W2: the engine REPORTS the order its heals finished in
+/// (`PgHealth.repair_order`), as runs of one priority with the groups and shards of each, so a
+/// scenario can read the order a pass took instead of the histogram it found (built before any
+/// repair of the pass, so an inverted order inside one pass changed nothing a check could see).
+#[tokio::test]
+async fn c4_3_a_pass_reports_the_order_it_healed_its_groups_in() {
+    let s = Stage0::new();
+    assert!(
+        s.engine.health().repair_order.is_empty(),
+        "no repair yet: no order, which no check may read as a good one"
+    );
+    let (degraded, critical) = degraded_and_critical();
+    write(&s, &degraded, &[0]).await;
+    write(&s, &critical, &[1, 4]).await;
+    s.pass(NOW).await;
+    assert_eq!(
+        s.engine.health().repair_order,
+        vec![
+            RepairRun {
+                priority: Priority::Critical,
+                groups: 1,
+                shards: 2
+            },
+            RepairRun {
+                priority: Priority::Degraded,
+                groups: 1,
+                shards: 1
+            },
+        ]
+    );
+}
+
+/// The log is the NEWEST repair's: a pass that settles (or finds nothing to do) republishes it, so
+/// a reader after `settled` still sees what happened; the next repair starts a log of its own.
+#[tokio::test]
+async fn c4_3_the_order_log_outlives_the_settling_pass_and_the_next_repair_starts_a_new_one() {
+    let s = Stage0::new();
+    let mut three = chunks(3);
+    let third = three.pop().expect("three chunks");
+    three.sort_by_key(|c| c.pg);
+    let critical = three.pop().expect("two chunks");
+    let degraded = three.pop().expect("two chunks");
+    write(&s, &degraded, &[0]).await;
+    write(&s, &critical, &[1, 4]).await;
+    s.pass(NOW).await;
+    let first = s.engine.health().repair_order;
+    assert_eq!(first.len(), 2, "{first:?}");
+    // everything is whole: this pass settles, and the log stays
+    s.pass(NOW + 10).await;
+    let settled = s.engine.health();
+    assert!(settled.settled, "the second pass found nothing to repair");
+    assert_eq!(settled.repair_order, first);
+    // new damage is a new repair: its log alone
+    write(&s, &third, &[2]).await;
+    s.pass(NOW + 20).await;
+    assert_eq!(
+        s.engine.health().repair_order,
+        vec![RepairRun {
+            priority: Priority::Degraded,
+            groups: 1,
+            shards: 1
+        }]
+    );
+}
+
 #[tokio::test]
 async fn a_dead_disk_waits_ten_minutes_then_its_shards_are_rebuilt_on_the_next_candidates() {
     let s = Stage0::new();

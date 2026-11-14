@@ -47,7 +47,7 @@ use std::time::Duration;
 
 use azlin_proto::outcome::Read;
 use azlin_proto::pghealth::{
-    eta_secs, order, DiskCondition, DiskHealth, Histogram, PgHealth, Priority, Task,
+    eta_secs, order, DiskCondition, DiskHealth, Histogram, PgHealth, Priority, RepairRun, Task,
     AT_RISK_PAGE_SECS,
 };
 use azlin_proto::placement::liveness::{Liveness, Subject};
@@ -845,6 +845,14 @@ impl PgEngine {
             (members.store.disk_ids(), failed)
         };
         let disks_at_start = disks_now();
+        // the order the repair's heals finished in (REVIEW28 C4-3): the newest repair's log as the
+        // last pass left it, so a pass that rebuilds nothing, or a paused one, republishes it
+        let mut repair_order = self
+            .health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .repair_order
+            .clone();
         if !paused {
             let unreadable = self.unreadable();
             let unrecoverable = self.unrecoverable();
@@ -864,6 +872,12 @@ impl PgEngine {
                 refusing: &refusing,
             };
             let cx = &cx;
+            // a repair is the stretch from the pass that rebuilds its first shard to the pass that
+            // settles (`repairing`): its first rebuilt group drops the log of the repair before
+            let new_episode = !self.repairing.load(Ordering::Relaxed);
+            let mut episode_begun = false;
+            let class_of: HashMap<u32, Priority> =
+                tasks.iter().map(|t| (t.pg, t.priority)).collect();
             // one priority at a time: a group at 5 of 6 starts only once every group at 4 of 6
             // is done, so the critical rebuilds have the disks' background time to themselves
             for class in by_priority(&tasks) {
@@ -880,6 +894,16 @@ impl PgEngine {
                         self.stop.store(true, Ordering::Relaxed);
                     }
                     self.repaired.fetch_add(h.rebuilt, Ordering::Relaxed);
+                    if h.rebuilt > 0 {
+                        if new_episode && !episode_begun {
+                            repair_order.clear();
+                            episode_begun = true;
+                        }
+                        // every group of the loop is a task, so it has its class
+                        if let Some(priority) = class_of.get(&pg).copied() {
+                            RepairRun::push(&mut repair_order, priority, h.rebuilt);
+                        }
+                    }
                     self.count_bytes(now, h.bytes);
                     lost = lost.saturating_add(h.lost);
                     lost_named.extend(h.lost_chunks.iter().map(|c| (pg, *c)));
@@ -1022,6 +1046,7 @@ impl PgEngine {
             disks,
             in_flight: counted.in_flight,
             settled_epoch: self.kept.with(|k| k.settled_epoch),
+            repair_order,
         };
         report.groups = groups;
         report

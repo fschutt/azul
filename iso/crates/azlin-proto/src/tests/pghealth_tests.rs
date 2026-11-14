@@ -740,3 +740,87 @@ fn x_ar3_n8_a_read_that_found_no_disk_is_no_reading_never_green() {
     i.smart_disks = 0;
     assert_eq!(row(&assess(&i), "smart").level, Level::Red);
 }
+
+/// REVIEW28 C4-3: the log of the ORDER a repair healed its groups in joins the groups of one
+/// priority into a run, opens a run where the priority changes, records nothing for a group that
+/// rebuilt no shard, and is bounded: a full log keeps its first runs, which are the start of the
+/// order a check judges.
+#[test]
+fn c4_3_a_repair_order_joins_runs_of_one_priority_and_is_bounded() {
+    let mut order = Vec::new();
+    RepairRun::push(&mut order, Priority::Critical, 2);
+    RepairRun::push(&mut order, Priority::Critical, 2);
+    RepairRun::push(&mut order, Priority::Degraded, 1);
+    RepairRun::push(&mut order, Priority::Degraded, 0);
+    assert_eq!(
+        order,
+        vec![
+            RepairRun {
+                priority: Priority::Critical,
+                groups: 2,
+                shards: 4
+            },
+            RepairRun {
+                priority: Priority::Degraded,
+                groups: 1,
+                shards: 1
+            },
+        ],
+        "a group that rebuilt nothing is no entry"
+    );
+    // alternating priorities: one run each up to the bound
+    let mut long = Vec::new();
+    for i in 0..MAX_REPAIR_RUNS {
+        let priority = if i % 2 == 0 {
+            Priority::Critical
+        } else {
+            Priority::Degraded
+        };
+        RepairRun::push(&mut long, priority, 1);
+    }
+    assert_eq!(long.len(), MAX_REPAIR_RUNS);
+    assert_eq!(long[0].priority, Priority::Critical);
+    assert!(long.iter().all(|r| r.groups == 1 && r.shards == 1));
+    // a full log keeps its first runs: a group of another priority than the last run's is dropped...
+    let last = long.last().map(|r| r.priority).expect("runs");
+    let other = if last == Priority::Critical {
+        Priority::Degraded
+    } else {
+        Priority::Critical
+    };
+    let before = long.clone();
+    RepairRun::push(&mut long, other, 5);
+    assert_eq!(long, before, "no room for a run of its own");
+    // ...and one of the last run's priority still joins it (the bound is on runs)
+    RepairRun::push(&mut long, last, 3);
+    assert_eq!(long.len(), MAX_REPAIR_RUNS);
+    assert_eq!(long.last().map(|r| (r.groups, r.shards)), Some((2, 4)));
+}
+
+/// `repair_order` is additive: an older node's document has none and still reads (empty: no order
+/// to judge, which a check must not take for a good one), and a report with none does not send
+/// the key, so a node that rolled back reads what a new one sent.
+#[test]
+fn c4_3_the_repair_order_is_additive_in_the_report() {
+    let none = serde_json::to_value(health(1_000)).expect("a report serializes");
+    assert!(
+        none.get("repair_order").is_none(),
+        "an empty log is not sent: {none}"
+    );
+    let older: PgHealth =
+        serde_json::from_value(none).expect("a report from before the field still reads");
+    assert!(older.repair_order.is_empty());
+    let mut h = health(1_000);
+    h.repair_order = vec![RepairRun {
+        priority: Priority::Critical,
+        groups: 3,
+        shards: 6,
+    }];
+    let sent = serde_json::to_value(&h).expect("a report serializes");
+    assert_eq!(
+        sent["repair_order"],
+        serde_json::json!([{"priority": "critical", "groups": 3, "shards": 6}])
+    );
+    let back: PgHealth = serde_json::from_value(sent).expect("the report reads back");
+    assert_eq!(back, h);
+}

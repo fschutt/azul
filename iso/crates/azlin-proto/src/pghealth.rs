@@ -448,6 +448,44 @@ pub struct DiskHealth {
     pub compaction: Option<CompactProgress>,
 }
 
+/// The most runs a [`PgHealth::repair_order`] keeps: the start of an episode shows its order, the
+/// rest of a long one adds nothing a reader needs (a bound on what a heartbeat carries).
+pub const MAX_REPAIR_RUNS: usize = 16;
+
+/// Groups of one priority that a repair finished one after the other: one entry of
+/// [`PgHealth::repair_order`], the log of the ORDER a pass healed its groups in (REVIEW28 C4-3: the
+/// histogram is the state a pass FOUND, so no check could see an inverted order inside a pass).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepairRun {
+    pub priority: Priority,
+    /// The groups of the run that had a shard rebuilt.
+    pub groups: u32,
+    /// The shards those groups had rebuilt.
+    pub shards: u64,
+}
+
+impl RepairRun {
+    /// Adds a group that finished with `shards` rebuilt (none: nothing to record, the group was
+    /// whole or only moved) at `priority` to `order`: it joins the last run when that has the same
+    /// priority, else it opens a run of its own while there is room ([`MAX_REPAIR_RUNS`]; a full
+    /// log keeps its first runs, which are the start of the order).
+    pub fn push(order: &mut Vec<RepairRun>, priority: Priority, shards: u64) {
+        if shards == 0 {
+            return;
+        }
+        if let Some(run) = order.last_mut().filter(|r| r.priority == priority) {
+            run.groups = run.groups.saturating_add(1);
+            run.shards = run.shards.saturating_add(shards);
+        } else if order.len() < MAX_REPAIR_RUNS {
+            order.push(RepairRun {
+                priority,
+                groups: 1,
+                shards,
+            });
+        }
+    }
+}
+
 /// What a node's PG engine reports: in `/admin/pg/status`, in the heartbeat
 /// (`node_status.pg_health`) and in each `azctl check`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -493,6 +531,13 @@ pub struct PgHealth {
     /// unsettled. Absent from older nodes' reports.
     #[serde(default)]
     pub settled_epoch: Option<u64>,
+    /// The groups of the newest repair, in the order their heals finished, as runs of one
+    /// priority (at most [`MAX_REPAIR_RUNS`]). A repair is the stretch from the first pass that
+    /// rebuilt a shard to the pass that settled; a later idle pass republishes it, so a reader
+    /// after `settled` still sees it. Absent from older nodes' reports, and empty before any
+    /// shard was rebuilt: a reader then has no order to judge, which is not a good order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repair_order: Vec<RepairRun>,
 }
 
 /// How old (or how far ahead) a server's PG report may be and still say whether it settled: an
