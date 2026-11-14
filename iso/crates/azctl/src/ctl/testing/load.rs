@@ -841,7 +841,7 @@ async fn worker(
 
 /// The tests that count into the process-wide [`UNFINISHED`] take turns.
 #[cfg(test)]
-static COUNTER: Mutex<()> = Mutex::new(());
+static COUNTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod op_tests {
@@ -1086,7 +1086,7 @@ mod op_tests {
     /// the ledger (site-drain, bucket-move-under-load) were not seen.
     #[test]
     fn c3_1_a_scenario_that_stops_its_load_and_never_judges_the_ledger_is_counted() {
-        let _turn = COUNTER.lock().unwrap_or_else(|p| p.into_inner());
+        let _turn = COUNTER.blocking_lock();
         let before = unfinished();
         // the shape of a scenario that stops and returns: stop() gave the ledger, nobody judged it
         {
@@ -1228,7 +1228,6 @@ mod stub_tests {
             seed: 7,
             trickle_after_budget: trickle,
             trickle_pause: Duration::from_millis(20),
-            ..LoadOpts::default()
         }
     }
 
@@ -1309,7 +1308,7 @@ mod stub_tests {
     /// invariants (here: the part of `check_all` that marks it) is not.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn c3_1_a_load_stopped_and_never_judged_is_counted_when_its_ledger_goes() {
-        let turn = COUNTER.lock().unwrap_or_else(|p| p.into_inner());
+        let turn = COUNTER.lock().await;
         let before = unfinished();
         let s3 = memory_s3();
         {

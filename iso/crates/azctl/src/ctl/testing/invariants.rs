@@ -235,11 +235,18 @@ pub async fn check_all(
         .await;
     // REVIEW28 C3-2: the fault's window held writes, or its invariants judged a quiet store
     if let Some(w) = &exp.fault_window {
+        // what the window saw, said whatever the verdict: the writes acknowledged from its opening
+        // to the clearing of the fault (or now), and how long it lasted
+        let to = w.lifted_at().unwrap_or_else(window::now);
+        let wrote = ledger.writes_acked_between(w.from(), to);
         suite.judge(
             "the load wrote through the fault window",
             Instant::now(),
             through_the_window(w, &ledger.acked_stamps()),
-            "PUTs and DELETEs acknowledged while the fault held",
+            format!(
+                "{wrote} PUTs, multiparts and DELETEs acknowledged in the {} s the fault held",
+                w.length(window::now()).whole_secs().get()
+            ),
         );
     }
     // I1: every acknowledged write reads back with the same bytes
@@ -745,49 +752,6 @@ fn through_the_window(w: &Window, acked: &[Millis]) -> Verdict {
     }
 }
 
-#[cfg(test)]
-mod window_tests {
-    use super::*;
-
-    fn every(step: u64, from: u64, upto: u64) -> Vec<Millis> {
-        (from..upto)
-            .step_by(step as usize)
-            .map(Millis::new)
-            .collect()
-    }
-
-    /// REVIEW28 C3-2: the load must write THROUGH a fault window. At HEAD it stopped writing about
-    /// 21 s in and nothing asked: the late fault windows of the scenarios ran with no write in
-    /// flight, and "it heals" was judged over a quiet store. A window whose load wrote for 21 s and
-    /// then went quiet is NOT RUN - also when the writes of those seconds are many; writes before
-    /// the window do not count; a write in every ten seconds is held.
-    #[test]
-    fn c3_2_a_fault_window_the_load_did_not_write_through_is_not_run() {
-        let w = Window::in_tests(10_000, 110_000);
-        let quiet_after_21_s = every(50, 0, 21_000);
-        assert!(matches!(
-            through_the_window(&w, &quiet_after_21_s),
-            Verdict::NotRun(_)
-        ));
-        assert!(matches!(
-            through_the_window(&w, &every(100, 0, 9_000)),
-            Verdict::NotRun(_)
-        ));
-        let held = through_the_window(&w, &every(4_000, 10_000, 110_001));
-        assert!(matches!(held, Verdict::Held(o) if o.n() == 26), "{held:?}");
-        // a short window wants one write
-        let short = Window::in_tests(0, 4_000);
-        assert!(matches!(
-            through_the_window(&short, &[Millis::new(5_000)]),
-            Verdict::NotRun(_)
-        ));
-        assert!(matches!(
-            through_the_window(&short, &[Millis::new(1)]),
-            Verdict::Held(_)
-        ));
-    }
-}
-
 /// The watcher's view: node_status from Turso through the paging rules (§7.8).
 pub async fn pages_from_turso(dev: &DevView) -> Result<Vec<azlin_proto::paging::Page>, String> {
     pages_from_turso_with(dev, azlin_proto::paging::HEARTBEAT_DOWN_SECS).await
@@ -832,4 +796,47 @@ pub async fn pages_from_turso_with(
             .collect(),
     };
     Ok(azlin_proto::paging::pages_with(&[health], down_secs))
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    fn every(step: u64, from: u64, upto: u64) -> Vec<Millis> {
+        (from..upto)
+            .step_by(step as usize)
+            .map(Millis::new)
+            .collect()
+    }
+
+    /// REVIEW28 C3-2: the load must write THROUGH a fault window. At HEAD it stopped writing about
+    /// 21 s in and nothing asked: the late fault windows of the scenarios ran with no write in
+    /// flight, and "it heals" was judged over a quiet store. A window whose load wrote for 21 s and
+    /// then went quiet is NOT RUN - also when the writes of those seconds are many; writes before
+    /// the window do not count; a write in every ten seconds is held.
+    #[test]
+    fn c3_2_a_fault_window_the_load_did_not_write_through_is_not_run() {
+        let w = Window::in_tests(10_000, 110_000);
+        let quiet_after_21_s = every(50, 0, 21_000);
+        assert!(matches!(
+            through_the_window(&w, &quiet_after_21_s),
+            Verdict::NotRun(_)
+        ));
+        assert!(matches!(
+            through_the_window(&w, &every(100, 0, 9_000)),
+            Verdict::NotRun(_)
+        ));
+        let held = through_the_window(&w, &every(4_000, 10_000, 110_001));
+        assert!(matches!(held, Verdict::Held(o) if o.n() == 26), "{held:?}");
+        // a short window wants one write
+        let short = Window::in_tests(0, 4_000);
+        assert!(matches!(
+            through_the_window(&short, &[Millis::new(5_000)]),
+            Verdict::NotRun(_)
+        ));
+        assert!(matches!(
+            through_the_window(&short, &[Millis::new(1)]),
+            Verdict::Held(_)
+        ));
+    }
 }

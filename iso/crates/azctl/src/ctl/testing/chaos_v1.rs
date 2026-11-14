@@ -10572,9 +10572,9 @@ mod tests {
     /// REVIEW28 C4-1: the verdict on a compaction that must be aborted when another disk of its
     /// server fails. Aborted within the bound, seen running before the failure: Held. A compaction
     /// that ran to its end through the failure (`done`) or `failed`, one still running at the last
-    /// poll and one aborted too late are Violated. One that was already over when the disk failed
-    /// - the shape the old check passed on `done` - or never seen running, or with no poll after
-    /// the failure, did not run. The planted faults are the shapes of the old oracle.
+    /// poll and one aborted too late are Violated. One that was already over when the disk failed (the
+    /// shape the old check passed on `done`), or never seen running, or with no poll after the
+    /// failure, did not run. The planted faults are the shapes of the old oracle.
     #[test]
     fn c4_1_a_compaction_that_finished_before_the_kill_fails_the_check_and_one_aborted_in_time_passes(
     ) {

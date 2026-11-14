@@ -695,7 +695,10 @@ pub fn efi_boot_partition(file: &[u8]) -> Option<BootedPartition> {
 /// The level of one of s3d's stdout / stderr lines (`<rfc3339> <LEVEL> ...`, util/logging.rs), a
 /// panic message being an error.
 pub fn s3d_level(line: &str) -> &'static str {
-    if line.contains(crate::util::logging::PANIC_MARK) || line.starts_with("error: ") {
+    // the mark of a panic: `azinit::util::logging::PANIC_MARK`, which the chaos harness scans the
+    // nodes' logs for; this file is included by the fuzz crate and names no crate path outside its
+    // tests, so the literal is held here and `the_panic_mark_...` below pairs it with the constant
+    if line.contains(" panicked at ") || line.starts_with("error: ") {
         return "error";
     }
     match line.split_whitespace().nth(1) {
@@ -1338,6 +1341,19 @@ mod tests {
             "error"
         );
         assert_eq!(s3d_level("something else"), "info");
+    }
+
+    /// REVIEW28 C3-TS11: the line the chaos harness scans the nodes' logs for
+    /// (`util::logging::PANIC_MARK`) is the line init calls an error: the two hold the same text,
+    /// and a change of either one is red here.
+    #[test]
+    fn the_panic_mark_the_harness_scans_for_is_the_line_init_calls_an_error() {
+        let line = format!(
+            "thread 'tokio-runtime-worker'{}src/s3d/mod.rs:10:5:",
+            crate::util::logging::PANIC_MARK
+        );
+        assert_eq!(s3d_level(&line), "error");
+        assert_eq!(s3d_level("a line that merely mentions panicked"), "info");
     }
 
     /// Only a disk whose first bytes are all zero counts as blank, so init formats nothing

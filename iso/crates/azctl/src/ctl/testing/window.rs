@@ -186,11 +186,6 @@ impl Window {
         self.to
     }
 
-    /// Its id, in the order the process opened them.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
     /// How long it lasted, as of `now` while it is still open.
     pub fn length(&self, now: Millis) -> Millis {
         self.to.unwrap_or(now).saturating_sub(self.from)
@@ -308,7 +303,7 @@ mod tests {
         let w = Window::in_tests(100, 200);
         let stamps = [ms(50), ms(100), ms(150), ms(200), ms(201), ms(900)];
         let o = w.observe(&stamps).expect("three stamps are inside");
-        assert_eq!((o.n(), o.window_id()), (3, w.id()));
+        assert_eq!((o.n(), o.window_id()), (3, w.id));
         assert!(w.observe(&[ms(99), ms(201)]).is_none(), "both just outside");
         assert!(w.observe(&[]).is_none(), "no stamp at all");
     }
@@ -383,7 +378,7 @@ mod tests {
         assert!(Window::opened(0, ms(5)).is_none());
         let a = Window::opened(1, ms(5)).expect("one I/O changed");
         let b = Window::opened(9, ms(6)).expect("nine I/Os changed");
-        assert_ne!(a.id(), b.id(), "every window has an id of its own");
+        assert_ne!(a.id, b.id, "every window has an id of its own");
     }
 
     /// The verdict over nothing observed is NotRun, whatever the property says: neither Held nor
