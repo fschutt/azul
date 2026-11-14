@@ -31,6 +31,7 @@ const EXACT_COLUMNS: &[(&str, &str)] = &[
     ("reg_key_epoch", "not_after"),
     ("reg_anchor", "not_before"),
     ("reg_anchor", "not_after"),
+    ("reg_anchor", "revoked_from"),
 ];
 
 fn all_columns() -> Vec<&'static crate::columns::Column> {
@@ -60,6 +61,7 @@ fn s9a_02_times_are_day_starts_except_hold_until() {
             || n.ends_with("_until")
             || n.ends_with("_seen")
             || n.ends_with("_after")
+            || n.ends_with("_from")
             || n.ends_with("_due")
             || n == "last_used"
             || n == "at"

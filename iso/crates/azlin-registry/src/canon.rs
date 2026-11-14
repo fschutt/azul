@@ -536,6 +536,7 @@ impl Canon for KeyWindow {
         self.public.put(w);
         self.not_before.put(w);
         self.not_after.put(w);
+        self.revoked_from.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<KeyWindow, CanonError> {
@@ -543,6 +544,7 @@ impl Canon for KeyWindow {
             public: PublicKey32::get(r)?,
             not_before: UnixTime::get(r)?,
             not_after: Option::<UnixTime>::get(r)?,
+            revoked_from: Option::<UnixTime>::get(r)?,
         })
     }
 }

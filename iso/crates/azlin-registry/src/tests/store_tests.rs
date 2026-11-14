@@ -425,6 +425,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
             public: PublicKey32::from_bytes([1; 32]),
             not_before: at(0),
             not_after: None,
+            revoked_from: None,
         }],
         ..AnchorSet::empty()
     }));
@@ -809,7 +810,8 @@ fn s9a_06_a_commit_that_cannot_be_made_writes_nothing() {
             KeyWindow {
                 public: PublicKey32::from_bytes([1; 32]),
                 not_before: at(0),
-                not_after: None
+                not_after: None,
+                revoked_from: None
             };
             crate::base::ANCHOR_WINDOWS_MAX + 1
         ],

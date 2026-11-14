@@ -28,7 +28,7 @@ fn hex(bytes: &[u8]) -> String {
 /// The digest of `golden_registry()` as a hex literal: the format is pinned (any change of a field's
 /// encoding, of a section, of the domain or of the golden registry changes it, and fails S9A-08).
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "de1896895ee18c2b6d432087228cad4dbb11431c6810e0bfeaf4676eb84125fc";
+    "008be2a738d2bc2443765c3dcd781a854367bdd13f2eaca6883851f1feddb226";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
@@ -230,12 +230,14 @@ fn s9a_09_digest_is_field_sensitive() {
         VoterSet::new(vec![VoterId::new(9)]).unwrap(),
     )]);
     assert_ne!(registry_digest(&registry).unwrap(), base);
-    let edits: [fn(&mut crate::base::AnchorSet); 5] = [
+    let edits: [fn(&mut crate::base::AnchorSet); 7] = [
         |a| a.map_epoch += 1,
         |a| a.payments[0].public = PublicKey32::from_bytes([0; 32]),
         |a| a.operator[0].not_after = None,
         |a| a.identity[0].0 = crate::base::MetaGroupId::new(4),
         |a| a.identity[0].1.not_before = UnixTime::from_secs(5),
+        |a| a.payments[0].revoked_from = Some(UnixTime::from_secs(5)),
+        |a| a.operator[0].revoked_from = None,
     ];
     for edit in edits {
         let mut anchors = golden.anchors().unwrap();

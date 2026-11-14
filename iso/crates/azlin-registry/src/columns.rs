@@ -105,6 +105,12 @@ pub const NODE_STATE_COLUMNS: &[Column] = &[
     node("reg_anchor", "not_after", TimeKind::Exact, ColumnKind::Time),
     node(
         "reg_anchor",
+        "revoked_from",
+        TimeKind::Exact,
+        ColumnKind::Time,
+    ),
+    node(
+        "reg_anchor",
         "map_epoch",
         TimeKind::NotATime,
         ColumnKind::Count,
