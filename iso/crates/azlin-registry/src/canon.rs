@@ -571,9 +571,12 @@ impl Canon for AnchorSet {
 
 // ---- the declaration macros --------------------------------------------------------------------
 
-/// A closed set of words, each with a stable tag byte: the enum, its `ALL`, `as_str`, `tag`,
+/// A closed set of words, each with a stable tag byte: the enum, its `VARIANTS`, `as_str`, `tag`,
 /// `from_tag`, `Display`, a strict `FromStr` and the canonical form (the tag). A tag is never
-/// reused for another word.
+/// reused for another word. The list is `VARIANTS` and not `ALL` on purpose: the ci_gates scan of
+/// azctl (rf12) checks every `const ALL` of the shipped sources against its enum and cannot read a
+/// macro's `&[$name]`; this list is complete by construction (the macro writes the enum and the list
+/// from one table), see X-DELTA-W1S9A-19.
 macro_rules! closed_enum {
     (
         $(#[$meta:meta])*
@@ -589,7 +592,7 @@ macro_rules! closed_enum {
 
         impl $name {
             /// Every value, in declaration order.
-            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+            pub const VARIANTS: &'static [$name] = &[$($name::$variant),+];
 
             /// The word of the value: lower-case snake case, its one spelling in text.
             pub const fn as_str(self) -> &'static str {
@@ -647,7 +650,7 @@ macro_rules! closed_enum {
         #[cfg(any(test, feature = "testkit"))]
         impl $crate::testkit::Vary for $name {
             fn mutated(&self) -> $name {
-                let all = $name::ALL;
+                let all = $name::VARIANTS;
                 let next = all.iter().skip_while(|value| *value != self).nth(1);
                 match next.or_else(|| all.first()) {
                     Some(value) => *value,

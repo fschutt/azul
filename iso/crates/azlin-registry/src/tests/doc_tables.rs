@@ -267,13 +267,13 @@ fn s9a_13_event_kinds_are_the_5_13_table() {
         .flat_map(|row| backticked_words(&row[0]))
         .collect();
     assert_eq!(from_plan.len(), 10, "{from_plan:?}");
-    let from_code: Vec<String> = EventKind::ALL
+    let from_code: Vec<String> = EventKind::VARIANTS
         .iter()
         .map(|k| k.as_str().to_string())
         .collect();
     assert_eq!(from_plan, from_code);
     // and each kind round-trips through its word
-    for kind in EventKind::ALL {
+    for kind in EventKind::VARIANTS {
         assert_eq!(kind.as_str().parse::<EventKind>(), Ok(*kind));
         assert_eq!(EventKind::from_tag(kind.tag()), Some(*kind));
     }

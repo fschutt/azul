@@ -335,6 +335,103 @@ fn s9a_10_loading_an_existing_account_is_refused() {
     );
 }
 
+/// Every check of `load_dump` stands on its own. A registry that holds ONE row of the account (the
+/// account's row, a member, a device or a family: the other rows are not there to say so) refuses the
+/// dump as `Exists`. A dump with ONE row of another account in one place (a member, a device, a
+/// family, a log line, or a revocation that is not tied to the account) is a `ForeignRow` even when
+/// its digest was made to match. A refusal writes nothing.
+#[test]
+fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
+    use crate::base::{CredentialNonce, DeviceId, FamilyId, KeyEpoch, MetaGroupId};
+
+    let (f, a, b) = two_accounts();
+    let dump = dump_account(&f.reg, &a).unwrap();
+    let nothing = format!("{:?}", MemRegistry::new());
+
+    let one_row = [
+        (
+            "the account's row",
+            Change::PutAccount(dump.account.clone()),
+        ),
+        ("a member", Change::PutMember(dump.members[0].clone())),
+        ("a device", Change::PutDevice(dump.devices[0].clone())),
+        ("a family", Change::PutFamily(dump.families[0].clone())),
+    ];
+    for (what, change) in one_row {
+        let mut target = MemRegistry::new();
+        target.seed(&[change]);
+        let before = format!("{target:?}");
+        assert_eq!(
+            load_dump(&mut target, &dump),
+            Err(DumpError::Exists),
+            "{what} alone"
+        );
+        assert_eq!(format!("{target:?}"), before, "{what}: nothing was written");
+    }
+
+    let refuses = |what: &str, mut forged: AccountDump| {
+        forged.digest = forged.rows_digest();
+        let mut target = MemRegistry::new();
+        assert_eq!(
+            load_dump(&mut target, &forged),
+            Err(DumpError::ForeignRow),
+            "{what}"
+        );
+        assert_eq!(
+            format!("{target:?}"),
+            nothing,
+            "{what}: nothing was written"
+        );
+    };
+    let mut forged = dump.clone();
+    forged.members[0].account = b;
+    refuses("a member of another account", forged);
+    let mut forged = dump.clone();
+    forged.devices[0].account = b;
+    refuses("a device of another account", forged);
+    let mut forged = dump.clone();
+    forged.families[0].account = b;
+    refuses("a family of another account", forged);
+    let mut forged = dump.clone();
+    forged.log[0].account = b;
+    refuses("a log line of another account", forged);
+    for (what, subject) in [
+        (
+            "a family that is not in the dump",
+            RevocationSubject::Family(FamilyId::from_bytes([0xf1; 16])),
+        ),
+        (
+            "a device that is not in the dump",
+            RevocationSubject::Device(DeviceId::from_bytes([0xd1; 16])),
+        ),
+        (
+            "a member of another account",
+            RevocationSubject::Member(b, f.members[0]),
+        ),
+        (
+            "a key epoch",
+            RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(1)),
+        ),
+        (
+            "a credential nonce",
+            RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([7; 16])),
+        ),
+    ] {
+        let mut forged = dump.clone();
+        forged.revocations.push(RevocationRow {
+            subject,
+            at: day(1),
+            reason: RevokeReason::Operator,
+            prune_after: None,
+        });
+        refuses(&format!("a revocation of {what}"), forged);
+    }
+    // the dump itself, with every one of its own rows, loads
+    let mut target = MemRegistry::new();
+    load_dump(&mut target, &dump).unwrap();
+    assert_eq!(account_digest(&target, &a).unwrap(), dump.digest);
+}
+
 /// A dump of an account with more rows than one page is complete (the account move is whole).
 #[test]
 fn s9a_10_a_dump_of_an_account_with_more_rows_than_a_page_is_complete() {
