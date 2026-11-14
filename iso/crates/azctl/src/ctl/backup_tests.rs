@@ -668,7 +668,7 @@ fn the_servers_export_needs_its_target_environment_and_recipients() {
 /// for a year; the stamp ahead is named apart. Over the control schema, in SQL.
 #[tokio::test]
 async fn the_last_export_is_read_below_a_stamp_far_ahead_and_the_stamp_is_named() {
-    use azinit::s3d::turso_export::{due, last_export, STAMP_AHEAD_MAX_SECS};
+    use azinit::s3d::turso_export::{due, last_export};
     let dir = tempfile::tempdir().unwrap();
     let db = turso_in(dir.path());
     db.apply_schema(super::super::control::SCHEMA_SQL)
@@ -702,7 +702,48 @@ async fn the_last_export_is_read_below_a_stamp_far_ahead_and_the_stamp_is_named(
     let (last, _) = last_export(&db, now).await.unwrap();
     assert_eq!(last, Some(now + 600));
     assert!(!due(last, now));
-    assert!(600 < STAMP_AHEAD_MAX_SECS.to_i64());
+    assert!(
+        600 <= azinit::util::stamp::STEP.to_i64(),
+        "ten minutes is within the step the read allows"
+    );
+}
+
+/// D11 (`planning/architecture.md` 1.4 rule 2 and 2.17; X-DELTA-DESYNC1-2): the last export is read below the SAME bound `due` judges by,
+/// a step of the clock (`util::stamp::STEP`). With a bound of its own (an hour) a stamp 11 to 60 minutes ahead was read as the newest export
+/// and judged to have no age: every node exported again at every poll until the stamp was behind the clock. Now such a stamp is named apart
+/// and the export is read from the ones before it, which are a day old: due, once. Over the control schema, in SQL.
+#[tokio::test]
+async fn d11_the_last_export_is_read_below_the_step_the_due_test_judges_by() {
+    use azinit::s3d::turso_export::{due, last_export};
+    let dir = tempfile::tempdir().unwrap();
+    let db = turso_in(dir.path());
+    db.apply_schema(super::super::control::SCHEMA_SQL)
+        .await
+        .unwrap();
+    let now = 1_791_590_400i64;
+    let day = 86_400i64;
+    let step = azinit::util::stamp::STEP.to_i64();
+    let event = |at: i64| {
+        Stmt::new(
+            "insert into node_events(node_id, at, level, kind, message, count) values(1, ?, 'info', 'backup_export', 'the control database went off site', 1)",
+            vec![Value::Integer(at)],
+        )
+    };
+    for at in [now - 2 * day, now + step + 1, now + 1_800, now + 3_600] {
+        db.execute_many(&[event(at)]).await.unwrap();
+    }
+    let (last, ahead) = last_export(&db, now).await.unwrap();
+    assert_eq!(
+        last,
+        Some(now - 2 * day),
+        "a stamp over a step ahead is not the newest export"
+    );
+    assert_eq!(ahead, Some(now + 3_600), "the newest one ahead is named");
+    assert!(due(last, now), "two days old: due, and once");
+    db.execute_many(&[event(now + step)]).await.unwrap();
+    let (last, _) = last_export(&db, now).await.unwrap();
+    assert_eq!(last, Some(now + step), "a step ahead still counts");
+    assert!(!due(last, now), "it was just now");
 }
 
 /// [`Direct`], running `then(n)` on the stand-in right after answering the `n`th request whose

@@ -4428,6 +4428,54 @@ async fn the_audit_runs_when_due_in_steps_and_survives_a_failing_target() {
     assert!(st.audit.cursor.is_some(), "due after it");
 }
 
+/// D11 (`planning/architecture.md` 1.4 rule 2, clock faults, and 2.17, the off-site copy; a stamp from the future has no age): a pass
+/// the audit recorded AHEAD of the clock - a clock that ran ahead wrote it, or this one stepped back - is no reason to wait. Before, such
+/// a pass stalled the audit for as many days as the stamp was ahead plus its period, and the copy went unread (X-DELTA-DESYNC1-2). Through
+/// `audit::step`, the function the copier loop calls: a pass that ended a step of the clock ahead is the present (not due before its
+/// period); one further ahead - an hour, a week, a year - has no age and the audit starts a pass at once.
+#[tokio::test]
+async fn d11_an_audit_pass_stamped_in_the_future_is_due_at_any_distance() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let src = Mem::new();
+    for (i, k) in ["a", "b", "c"].iter().enumerate() {
+        src.put_md5(k, b"x", 100 + i as i64);
+    }
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    let plan = audit::Plan {
+        every_secs: 1000,
+        sample_one_in: 1,
+        step_time: Duration::ZERO,
+        ..audit::Plan::default()
+    };
+    let now = 1_000_000;
+    let ended_at = |ahead: i64| audit::AuditState {
+        last: Some(audit::Summary {
+            done_at: UnixSecs::new(now + ahead),
+            ..audit::Summary::default()
+        }),
+        ..audit::AuditState::default()
+    };
+    for ahead in [0, 1, 600] {
+        st.audit = ended_at(ahead);
+        let step = audit::step(&src, &c, &mut st, now, &plan).await.unwrap();
+        assert!(step.is_none());
+        assert!(
+            st.audit.cursor.is_none(),
+            "a pass that ended {ahead} s ahead is the present: not due before its period"
+        );
+    }
+    for ahead in [601, 3_600, 6 * 86_400, 400 * 86_400] {
+        st.audit = ended_at(ahead);
+        audit::step(&src, &c, &mut st, now, &plan).await.unwrap();
+        assert!(
+            st.audit.cursor.is_some(),
+            "a pass stamped {ahead} s ahead has no age: the audit is due, not stalled until the stamp is behind the clock"
+        );
+    }
+}
+
 /// The sample is a hash of the pass and the version: the same pass picks the same versions,
 /// about one in `one_in`.
 #[test]

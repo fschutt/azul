@@ -14,20 +14,36 @@ fn an_export_is_due_once_the_last_is_a_day_old_and_at_once_when_none_succeeded()
     assert!(!due(Some(NOW - 600), NOW));
     assert!(!due(Some(NOW - DAY + 1), NOW));
     assert!(due(Some(NOW - DAY), NOW));
-    // a clock that went back a little makes no export due before its day
+    // a clock that went back a little (one step of the clock, util::stamp::STEP) makes no export due before its day
     assert!(!due(Some(NOW + 600), NOW));
-    assert!(!due(Some(NOW + STAMP_AHEAD_MAX_SECS.to_i64()), NOW));
+    assert!(!due(Some(NOW + crate::util::stamp::STEP.to_i64()), NOW));
 }
 
 /// TESTREVIEW27 (turso_export_tests.rs:17-18): an export stamped by a node whose clock ran a
 /// year ahead stopped every node's daily backup for that year, silently. A stamp further ahead
-/// than [`STAMP_AHEAD_MAX_SECS`] counts as no export, and the newest export is read below it.
+/// than a step of the clock ([`crate::util::stamp::STEP`]) counts as no export, and the newest
+/// export is read below it.
 #[test]
 fn an_export_stamped_far_in_the_future_is_due_and_names_the_clock() {
     assert!(due(Some(NOW + 2 * DAY), NOW), "two days ahead");
     assert!(due(Some(NOW + 365 * DAY), NOW), "a year ahead");
-    assert!(due(Some(NOW + STAMP_AHEAD_MAX_SECS.to_i64() + 1), NOW));
+    assert!(due(Some(NOW + crate::util::stamp::STEP.to_i64() + 1), NOW));
     assert!(due(Some(i64::MAX), NOW));
+}
+
+/// D11 (`planning/architecture.md` 1.4 rule 2, clock faults, and 2.17, the daily export; a stamp from the future has no age): the export's
+/// clamp is the one of every schedule, [`crate::util::stamp::STEP`] (ten minutes), not a number of its own. It had an hour of its own: an
+/// export stamped 11 to 60 minutes ahead - a node whose clock ran a little fast - was read as the present, and no node exported until the
+/// stamp was behind the clock plus a day (X-DELTA-DESYNC1-2). Up to a step ahead is just now; anything further has no age and the export is due.
+#[test]
+fn d11_an_export_stamped_more_than_a_step_ahead_has_no_age_and_is_due() {
+    let step = crate::util::stamp::STEP.to_i64();
+    for ahead in [0, 1, 300, step] {
+        assert!(!due(Some(NOW + ahead), NOW), "{ahead} s ahead was just now");
+    }
+    for ahead in [step + 1, 1_800, 3_600, 3_601, DAY, 365 * DAY] {
+        assert!(due(Some(NOW + ahead), NOW), "{ahead} s ahead has no age");
+    }
 }
 
 /// Only the nodes node_config's `turso_export_nodes` names export (and get an export token).

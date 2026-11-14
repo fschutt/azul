@@ -195,17 +195,19 @@ pub fn plan_with(cfg: &OffsiteToml, keep: Days, row: Option<&str>) -> Result<Pla
     })
 }
 
-/// How far ahead of this server's clock an export's stamp may be and still count: past it, a
-/// clock ran ahead (the exporter's or this server's). One stamped a year ahead by a node whose
-/// clock jumped would otherwise stop every node's daily export for that year, silently.
-pub const STAMP_AHEAD_MAX_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3_600);
-
 /// Whether an export is due at `now` after the last one at `last` (none: never made; 0: never
-/// succeeded; stamped more than [`STAMP_AHEAD_MAX_SECS`] ahead: no export to go by).
+/// succeeded; stamped more than a step of the clock ahead, [`crate::util::stamp::STEP`]: no export
+/// to go by, it has no age). One stamped a year ahead by a node whose clock jumped would otherwise
+/// stop every node's daily export for that year, silently (D11, `planning/architecture.md` 1.4
+/// rule 2 and 2.17; X-DELTA-DESYNC1-2: the one clamp every schedule has, not a number of its own).
 pub fn due(last: Option<i64>, now: i64) -> bool {
+    use azlin_proto::units::{NodeClock, UnixSecs};
     last.is_none_or(|t| {
-        t > now.saturating_add(STAMP_AHEAD_MAX_SECS.to_i64())
-            || now.saturating_sub(t) >= EVERY_SECS.to_i64()
+        crate::util::stamp::due(
+            UnixSecs::<NodeClock>::new(t),
+            UnixSecs::<NodeClock>::new(now),
+            EVERY_SECS,
+        )
     })
 }
 
@@ -308,9 +310,10 @@ pub async fn export_to<H: HttpPost>(
 }
 
 /// When the last export went off site, as of `now`: the newest info event [`EVENT_KIND`] of any
-/// node not stamped more than [`STAMP_AHEAD_MAX_SECS`] ahead (none when none is on record: events
-/// are kept 3 days), and the newest one stamped further ahead, if any, which [`export_loop`]
-/// names: a clock runs ahead, and the exports go on by the ones before it.
+/// node not stamped more than a step of the clock ([`crate::util::stamp::STEP`], the bound [`due`]
+/// judges by) ahead (none when none is on record: events are kept 3 days), and the newest one
+/// stamped further ahead, if any, which [`export_loop`] names: a clock runs ahead, and the exports
+/// go on by the ones before it.
 pub async fn last_export<H: HttpPost>(
     db: &Client<H>,
     now: i64,
@@ -321,8 +324,8 @@ pub async fn last_export<H: HttpPost>(
              max(case when at > ? then at end) as ahead \
              from node_events where kind = ? and level = 'info'",
             vec![
-                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS.to_i64())),
-                Value::Integer(now.saturating_add(STAMP_AHEAD_MAX_SECS.to_i64())),
+                Value::Integer(now.saturating_add(crate::util::stamp::STEP.to_i64())),
+                Value::Integer(now.saturating_add(crate::util::stamp::STEP.to_i64())),
                 Value::Text(EVENT_KIND.as_str().into()),
             ],
         )

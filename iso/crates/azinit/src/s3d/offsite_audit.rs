@@ -415,12 +415,16 @@ pub async fn step<S: Source + ?Sized>(
 ) -> Result<Option<Summary>, String> {
     let started = std::time::Instant::now();
     if st.audit.cursor.is_none() {
-        // the first pass is due at once; a later one a period after the last one ended
+        // the first pass is due at once; a later one a period after the last one ended. A pass stamped ahead of the clock by more than a
+        // step (a clock that ran ahead wrote it, or this one stepped back) has no age and the audit is due: it is not stalled for as long
+        // as the stamp is ahead (D11, `planning/architecture.md` 1.4 rule 2 and 2.17; X-DELTA-DESYNC1-2). A period below zero is no period.
+        let every = azlin_proto::units::Secs::from_i64(plan.every_secs)
+            .unwrap_or(azlin_proto::units::Secs::ZERO);
         let due = st
             .audit
             .last
             .as_ref()
-            .is_none_or(|l| now.saturating_sub(l.done_at.get()) >= plan.every_secs);
+            .is_none_or(|l| crate::util::stamp::due(l.done_at, UnixSecs::new(now), every));
         if !due {
             return Ok(None);
         }
