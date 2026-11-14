@@ -99,9 +99,16 @@ disk_state() { # dev
 }
 
 part_by_label() { # disk partlabel -> the partition's path, nothing when there is none; fails when lsblk does
-  local out
+  local out path label
   out="$(lsblk -rno PATH,PARTLABEL "$1")" || return 1
-  printf '%s\n' "$out" | awk -v l="$2" '$2==l{print $1; exit}'
+  # No pipeline here: `printf '%s\n' "$out" | awk '$2==l{print $1; exit}'` under pipefail died of SIGPIPE (status 141,
+  # "lsblk could not list the partitions" after the image was written) whenever printf still had something to write
+  # when awk had taken the first matching line and left: a writer the machine's load kept from running for a moment,
+  # or a listing longer than the pipe (X-COORD-FLAKE-1). `read` over a here-string has no writer to lose.
+  while read -r path label _; do
+    if [ "$label" = "$2" ]; then printf '%s\n' "$path"; return 0; fi
+  done <<<"$out"
+  return 0
 }
 
 # The XFS label of a superblock that starts at 512-byte sector SECTOR of DEV; nothing when there is none.

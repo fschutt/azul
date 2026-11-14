@@ -323,7 +323,7 @@ impl Rescue {
         // a server nothing was installed on has none), the partitions by path, the listing
         tool(
             "lsblk",
-            "case \"$*\" in\n  *TYPE*) echo disk ;;\n  *\" SERIAL \"*) printf '%s\\n' \"${FAKE_SERIAL:-}\" ;;\n  *\" LABEL,PARTLABEL \"*) printf '%b' \"${FAKE_LABELS:-}\" ;;\n  *PARTLABEL*) printf '%s AZLINESP\\n%s azlin-data0\\n' \"$FAKE_ESP\" \"$FAKE_DATA_PART\" ;;\n  *) echo 'NAME SIZE ROTA TRAN MODEL SERIAL' ;;\nesac\n",
+            "case \"$*\" in\n  *TYPE*) echo disk ;;\n  *\" SERIAL \"*) printf '%s\\n' \"${FAKE_SERIAL:-}\" ;;\n  *\" LABEL,PARTLABEL \"*) printf '%b' \"${FAKE_LABELS:-}\" ;;\n  *PARTLABEL*) printf '%s AZLINESP\\n%s azlin-data0\\n' \"$FAKE_ESP\" \"$FAKE_DATA_PART\"; [ -z \"${FAKE_EXTRA_PARTS:-}\" ] || awk -v n=\"$FAKE_EXTRA_PARTS\" 'BEGIN { for (i = 0; i < n; i++) printf \"/dev/fake%d fake-%d\\n\", i, i }' ;;\n  *) echo 'NAME SIZE ROTA TRAN MODEL SERIAL' ;;\nesac\n",
         );
         tool(
             "readlink",
@@ -638,6 +638,44 @@ fn x_ar4_24_a_disk_another_node_reported_stops_the_whole_script_before_anything_
     assert_eq!(code, 0, "{said}\n{log:?}");
     let (code, said, _) = r.run(&with(&r.good(), &[("FAKE_SERIAL", "WD-WCC4N0000002")]));
     assert_eq!(code, 0, "{said}");
+}
+
+/// X-COORD-FLAKE-1: `x_ar4_24_...` failed once under load with "lsblk could not list the partitions of the
+/// boot disk", and the fake `lsblk` was blamed ("exits 1 at the last step"). It was not the fake: the script's
+/// own `part_by_label` listed the partitions with `printf '%s\n' "$out" | awk '... {print $1; exit}'` under
+/// `set -o pipefail`, and awk leaves at the first match - the ESP is the first line - so a writer that still
+/// had something left to write died of SIGPIPE (status 141), which pipefail made the lookup's status, and the
+/// run stopped AFTER the image was written. Whether printf was done before awk left depended on the CPU the
+/// two processes were given (12 failures of 2,400 calls beside a load average of 40 to 50, status 141 every
+/// time). A listing longer than the pipe takes the timing out of it: the ESP is the first line, awk is gone
+/// at once, and 20,000 more lines cannot have been written. The run must find the ESP in it, mount it and
+/// install node.toml, and with `BOOT_DATA=1` find the data partition on the second line too. (RED on the
+/// old lookup: the script says "lsblk could not list the partitions of ..." and exits 1, every time.)
+#[test]
+fn x_coord_flake_1_the_esp_and_the_data_partition_are_found_in_a_listing_longer_than_a_pipe() {
+    let r = Rescue::new();
+    let esp = r.path("esp-part");
+    let (code, said, log) = r.run(&with(&r.good(), &[("FAKE_EXTRA_PARTS", "20000")]));
+    assert_eq!(code, 0, "{said}\n{log:?}");
+    assert!(!said.contains("could not list"), "{said}");
+    assert!(
+        log.contains(&format!("mount {esp} /mnt/esp")),
+        "the ESP of the first line is the one mounted: {log:?}"
+    );
+    assert!(called(&log, "reboot"), "{log:?}");
+    let (code, said, log) = r.run(&with(
+        &r.good(),
+        &[("FAKE_EXTRA_PARTS", "20000"), ("BOOT_DATA", "1")],
+    ));
+    assert_eq!(code, 0, "{said}\n{log:?}");
+    let on_part = format!(
+        "mkfs.xfs -q -f -L azlin-data0 -m crc=1,finobt=1 {}",
+        r.path("data-part")
+    );
+    assert!(
+        log.contains(&on_part),
+        "the data partition of the second line is the one formatted: {log:?}"
+    );
 }
 
 // ---- TLS of a provisioned node --------------------------------------------------------------------
