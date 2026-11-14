@@ -929,23 +929,56 @@ pub fn plaintext_ok(host: &str) -> bool {
 }
 
 /// The control database as seen by one caller (a node, `ctl`, the token server, the watcher).
-#[derive(Clone)]
+///
+/// The transport is shared by clones (an `Arc`), so a clone needs no `H: Clone`: the handles of the four databases of one physical one
+/// ([`crate::dbs::Dbs::one_physical`]) are clones that share it.
 pub struct Client<H> {
-    http: H,
+    http: std::sync::Arc<H>,
     base: String,
     /// Shared by clones: a renewed token reaches every holder (§4.9 "Node Turso tokens"). A
     /// [`Secret`](crate::secret::Secret): wiped when replaced (ARCH27 RF10).
     token: std::sync::Arc<std::sync::RwLock<Option<crate::secret::Secret<String>>>>,
+    /// The guard of a client that belongs to one database ([`crate::dbs::Handle`], ARCH29 9.12.3), read in [`Client::execute_many`] and `batch`, the two
+    /// places every statement of every method passes (before anything is sent): a client handed to a helper that takes a `&Client` is as guarded as the
+    /// handle it came from, and the clones of it share the counts. None: a node's client, a probe's, a test's.
+    guard: Option<std::sync::Arc<crate::dbs::Guard>>,
+}
+
+impl<H> Clone for Client<H> {
+    fn clone(&self) -> Self {
+        Client {
+            http: std::sync::Arc::clone(&self.http),
+            base: self.base.clone(),
+            token: std::sync::Arc::clone(&self.token),
+            guard: self.guard.clone(),
+        }
+    }
 }
 
 impl<H: HttpPost> Client<H> {
     pub fn new(http: H, url: &str, token: Option<String>) -> Self {
         Client {
-            http,
+            http: std::sync::Arc::new(http),
             base: normalize_url(url),
             token: std::sync::Arc::new(std::sync::RwLock::new(
                 token.filter(|t| !t.is_empty()).map(Into::into),
             )),
+            guard: None,
+        }
+    }
+
+    /// This client under `guard`: every statement it sends, or a clone of it sends, is read first ([`crate::dbs::Guard::check`]).
+    #[must_use]
+    pub fn guarded(mut self, guard: std::sync::Arc<crate::dbs::Guard>) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    /// The statements of one call, read by the guard where there is one: nothing was sent when this is an error.
+    fn guard_check<'a>(&self, sqls: impl IntoIterator<Item = &'a str>) -> Result<(), HranaError> {
+        match &self.guard {
+            Some(g) => g.check(sqls),
+            None => Ok(()),
         }
     }
 
@@ -1078,6 +1111,7 @@ impl<H: HttpPost> Client<H> {
         if stmts.is_empty() {
             return Ok(Vec::new());
         }
+        self.guard_check(stmts.iter().map(|s| s.sql.as_str()))?;
         let requests = stmts
             .iter()
             .map(|s| json!({"type": "execute", "stmt": s.to_json()}))
@@ -1154,6 +1188,8 @@ impl<H: HttpPost> Client<H> {
         if stmts.is_empty() {
             return Ok(Vec::new());
         }
+        self.guard_check(stmts.iter().map(|s| s.sql.as_str()))
+            .map_err(|e| (None, e))?;
         let n = stmts.len();
         let mut steps = vec![json!({"stmt": {"sql": BEGIN, "args": []}})];
         for (i, s) in stmts.iter().enumerate() {

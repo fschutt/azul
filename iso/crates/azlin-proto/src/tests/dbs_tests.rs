@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::*;
-use crate::hrana::Check;
+use crate::hrana::{Check, Rows, Stmt, Tx, TxError};
 
 /// A transport that answers every request with the same status and body, and counts the requests: what "the stand-in saw NO request" is.
 #[derive(Clone)]
@@ -109,6 +109,93 @@ fn arch31_4p_one_foreign_statement_refuses_the_whole_call() {
     .expect_err("a schema that makes a table of another database");
     assert_eq!(wrong(&e).0, "drives");
     assert_eq!(http.requests(), 0, "not one request left");
+}
+
+/// A helper that takes a plain `&Client`, as the helpers of `rowsig` and the modules of the token server do.
+async fn read_through<H: HttpPost>(db: &Client<H>, sql: &str) -> Result<Rows, HranaError> {
+    db.query(sql, vec![]).await
+}
+
+/// The guard travels with the client: a handle passed to a function that asks for a `&Client` is refused and counted exactly as through its own methods,
+/// and a clone of that client shares the counts (ARCH29 9.12.3: the guard runs on every statement of the whole suite, helpers included).
+#[test]
+fn arch31_4p_the_guard_travels_with_the_client_into_a_helper() {
+    let (accounts, http) = handle(Db::Accounts, Mode::Refuse);
+    let e = crate::hrana::ready(read_through(&accounts, "select * from checkouts"))
+        .expect_err("a table of biz through a helper");
+    assert_eq!(wrong(&e), ("checkouts", "biz", "accounts"));
+    assert_eq!(http.requests(), 0, "refused before it was sent");
+    crate::hrana::ready(read_through(&accounts, "select * from drives")).expect("its own table");
+    let seen = accounts.counts();
+    assert_eq!((seen.seen, seen.foreign), (2, 1));
+    let clone: Client<Counting> = accounts.client().clone();
+    crate::hrana::ready(read_through(&clone, "select * from checkouts"))
+        .expect_err("a clone of the guarded client is guarded too");
+    assert_eq!(accounts.counts().foreign, 2, "the clones share the counts");
+    assert_eq!(
+        accounts.counts().tables,
+        vec![("checkouts".to_string(), Db::Biz, 2)],
+        "and the distinct foreign tables are kept with their count, beyond the first few statements"
+    );
+}
+
+/// A client that was never made a handle is unguarded (a node's, a probe's), and `Handle::new` leaves the client it was given as it was.
+#[test]
+fn arch31_4p_a_client_that_is_not_a_handle_stays_unguarded() {
+    let http = Counting::answering(200, ONE_RESULT);
+    let plain = Client::new(http.clone(), "http://db.test", None);
+    let made = Handle::new(Db::Accounts, plain.clone(), Mode::Refuse);
+    crate::hrana::ready(plain.query("select * from checkouts", vec![]))
+        .expect("the plain client is not guarded");
+    assert_eq!(http.requests(), 1);
+    assert_eq!(made.counts().seen, 0, "and the handle saw none of it");
+}
+
+/// A transport that is not `Clone` serves every handle of one physical database (the token server's tests use such transports): the clients share it.
+struct Bare {
+    requests: Arc<AtomicUsize>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl HttpPost for Bare {
+    fn post_json<'a>(
+        &'a self,
+        _url: &'a str,
+        _bearer: Option<&'a str>,
+        _body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { Ok((200, ONE_RESULT.as_bytes().to_vec())) })
+    }
+}
+
+#[test]
+fn arch31_4p_one_transport_serves_every_handle_without_being_cloned() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let client = Client::new(
+        Bare {
+            requests: Arc::clone(&requests),
+        },
+        "http://db.test",
+        None,
+    );
+    let all = Dbs::one_physical(&client, Mode::Count);
+    for (db, sql) in [
+        (Db::Ctl, "select * from nodes"),
+        (Db::Accounts, "select * from drives"),
+        (Db::Biz, "select * from checkouts"),
+    ] {
+        let h = all.get(db).expect("the physical database has all four");
+        crate::hrana::ready(h.query(sql, vec![])).expect("its own table");
+        assert_eq!(h.counts().foreign, 0);
+    }
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        3,
+        "one transport, three requests"
+    );
+    let again = all.clone();
+    assert_eq!(again.held().len(), 4);
 }
 
 /// A sub-select is read like the statement it is, a table of every database is any handle's, and a name the matrix does not list (a node's own SQLite

@@ -5,7 +5,8 @@
 //! [`Db`] and a GUARD: every statement that goes through it is read with [`crate::hrana::tables_of`], the one reading of a statement's tables, and a
 //! table that lives in another database is a statement for another handle (`Home::Every` tables, `schema_meta` and `leases`, are any handle's; a name
 //! the matrix does not list is neutral). [`Dbs`] holds the handles a process has: the token server's are `ctl`, `accounts` and `biz`; AzCtl's are all four
-//! (`ops`, `accounts` and `biz` on first use, so a command that needs only `ctl` needs no other token).
+//! (`ops`, `accounts` and `biz` on first use, so a command that needs only `ctl` needs no other token). The guard sits in the [`Client`] itself
+//! ([`Client::guarded`]), so a handle goes wherever a `&Client` is asked for (the helpers of `rowsig`, the modules of the token server) and stays guarded.
 //!
 //! The guard has two modes ([`Mode`]). `Count` lets the statement through and counts it (and keeps the first few, to say which): the mode of the
 //! logical split, while a statement that joins two databases is still being replaced (`private_gates_tests::CROSS_ALLOWED`, 9.12.2 A1..A11). `Refuse`
@@ -18,9 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::authority::{home_of, table, Home};
-use crate::hrana::{
-    split_sql, tables_of, Client, HranaError, HttpPost, Rows, Stmt, Tx, TxError, Value,
-};
+use crate::hrana::{tables_of, Client, HranaError, HttpPost};
 use crate::outcome::{Classified, Failure};
 use crate::q::Db;
 use crate::secret::Secret;
@@ -67,6 +66,9 @@ pub struct Counts {
     pub foreign: u64,
     /// The first of them, `(the table, the database it lives in, the statement)`, at most [`LOG_MAX`].
     pub first: Vec<(String, Db, String)>,
+    /// The foreign tables that went through, each with the database it lives in and how many statements named it: what a gate asks ("no statement names a table but the
+    /// listed ones"), where `first` keeps only a few statements.
+    pub tables: Vec<(String, Db, u64)>,
 }
 
 /// How many foreign statements a guard keeps for the report.
@@ -77,46 +79,30 @@ struct Seen {
     seen: AtomicU64,
     foreign: AtomicU64,
     first: Mutex<Vec<(String, Db, String)>>,
+    tables: Mutex<std::collections::BTreeMap<(String, Db), u64>>,
 }
 
-/// A [`Client`] of one database, with its guard.
-#[derive(Clone)]
-pub struct Handle<H> {
+/// The guard of one database's [`Client`] (ARCH29 9.12.3): it reads every statement the client sends, counts it, and in [`Mode::Refuse`] refuses the first
+/// that is not its database's before anything is sent. It sits IN the client ([`Client::guarded`]), not in a wrapper around it: a client handed to a helper
+/// that takes a `&Client` is as guarded as the handle it came from, and the clones of a client share the counts.
+pub struct Guard {
     db: Db,
-    client: Client<H>,
     mode: Mode,
-    seen: Arc<Seen>,
+    seen: Seen,
 }
 
-impl<H: HttpPost> Handle<H> {
-    /// The handle of `db` over `client`, in `mode`.
-    pub fn new(db: Db, client: Client<H>, mode: Mode) -> Handle<H> {
-        Handle {
+impl Guard {
+    /// The guard of `db`, in `mode`.
+    #[must_use]
+    pub fn new(db: Db, mode: Mode) -> Guard {
+        Guard {
             db,
-            client,
             mode,
-            seen: Arc::new(Seen::default()),
+            seen: Seen::default(),
         }
     }
 
-    #[must_use]
-    pub fn db(&self) -> Db {
-        self.db
-    }
-
-    #[must_use]
-    pub fn mode(&self) -> Mode {
-        self.mode
-    }
-
-    /// The transport, for what is about the door and not about a statement: its URL, its token. A statement sent through it is NOT guarded, which is why
-    /// it is a method of its own that the source gate can name.
-    #[must_use]
-    pub fn client(&self) -> &Client<H> {
-        &self.client
-    }
-
-    /// What the guard has seen so far (clones of a handle share it).
+    /// What the guard has seen so far.
     #[must_use]
     pub fn counts(&self) -> Counts {
         Counts {
@@ -128,17 +114,35 @@ impl<H: HttpPost> Handle<H> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
+            tables: self
+                .seen
+                .tables
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|((table, home), n)| (table.clone(), *home, *n))
+                .collect(),
         }
     }
 
     /// Reads each statement: counts it, and in [`Mode::Refuse`] refuses the first that is not this database's.
-    fn guard<'a>(&self, sqls: impl IntoIterator<Item = &'a str>) -> Result<(), HranaError> {
+    ///
+    /// # Errors
+    /// [`HranaError::WrongDatabase`] (nothing was sent).
+    pub fn check<'a>(&self, sqls: impl IntoIterator<Item = &'a str>) -> Result<(), HranaError> {
         for sql in sqls {
             self.seen.seen.fetch_add(1, Ordering::Relaxed);
             let Some((table, home)) = foreign_table(self.db, sql) else {
                 continue;
             };
             self.seen.foreign.fetch_add(1, Ordering::Relaxed);
+            *self
+                .seen
+                .tables
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry((table.clone(), home))
+                .or_default() += 1;
             {
                 let mut first = self
                     .seen
@@ -159,81 +163,77 @@ impl<H: HttpPost> Handle<H> {
         }
         Ok(())
     }
+}
 
-    /// [`Client::execute_many`], guarded.
-    ///
-    /// # Errors
-    /// [`HranaError::WrongDatabase`] (nothing was sent) or the client's.
-    pub async fn execute_many(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
-        self.guard(stmts.iter().map(|s| s.sql.as_str()))?;
-        self.client.execute_many(stmts).await
+/// A [`Client`] of one database, with its guard: what a process holds for each database it may open. It derefs to its guarded client, so it goes wherever a
+/// `&Client<H>` is asked for (the helpers of `rowsig`, the modules of the token server) and every statement they send is read.
+pub struct Handle<H> {
+    guard: Arc<Guard>,
+    client: Client<H>,
+}
+
+impl<H> Clone for Handle<H> {
+    fn clone(&self) -> Self {
+        Handle {
+            guard: Arc::clone(&self.guard),
+            client: self.client.clone(),
+        }
+    }
+}
+
+impl<H: HttpPost> Handle<H> {
+    /// The handle of `db` over `client`, in `mode`: a clone of `client` under a new guard (`client` itself stays as it was, unguarded).
+    pub fn new(db: Db, client: Client<H>, mode: Mode) -> Handle<H> {
+        let guard = Arc::new(Guard::new(db, mode));
+        Handle {
+            client: client.guarded(Arc::clone(&guard)),
+            guard,
+        }
     }
 
-    /// [`Client::query`], guarded.
-    ///
-    /// # Errors
-    /// As [`Handle::execute_many`].
-    pub async fn query(&self, sql: &str, args: Vec<Value>) -> Result<Rows, HranaError> {
-        self.guard([sql])?;
-        self.client.query(sql, args).await
+    #[must_use]
+    pub fn db(&self) -> Db {
+        self.guard.db
     }
 
-    /// [`Client::execute`], guarded.
-    ///
-    /// # Errors
-    /// As [`Handle::execute_many`].
-    pub async fn execute(&self, sql: &str, args: Vec<Value>) -> Result<u64, HranaError> {
-        self.guard([sql])?;
-        self.client.execute(sql, args).await
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        self.guard.mode
     }
 
-    /// [`Client::transaction`], guarded: one foreign statement refuses the whole transaction.
-    ///
-    /// # Errors
-    /// As [`Handle::execute_many`].
-    pub async fn transaction(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
-        self.guard(stmts.iter().map(|s| s.sql.as_str()))?;
-        self.client.transaction(stmts).await
+    /// The guarded client (what [`std::ops::Deref`] gives too).
+    #[must_use]
+    pub fn client(&self) -> &Client<H> {
+        &self.client
     }
 
-    /// [`Client::commit`], guarded: every statement and every check of the transaction is read first.
-    ///
-    /// # Errors
-    /// [`TxError::Failed`] of a refusal (nothing was sent) or the client's.
-    pub async fn commit(&self, tx: &Tx) -> Result<Vec<Rows>, TxError> {
-        self.guard(tx.sqls()).map_err(TxError::Failed)?;
-        self.client.commit(tx).await
+    /// What the guard has seen so far (clones of a handle, and of its client, share it).
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        self.guard.counts()
     }
+}
 
-    /// [`Client::apply_schema`], guarded: a `create table` of a table of another database is refused.
-    ///
-    /// # Errors
-    /// As [`Handle::execute_many`].
-    pub async fn apply_schema(&self, sql: &str) -> Result<usize, HranaError> {
-        let stmts = split_sql(sql);
-        self.guard(stmts.iter().map(String::as_str))?;
-        self.client.apply_schema(sql).await
-    }
+impl<H> std::ops::Deref for Handle<H> {
+    type Target = Client<H>;
 
-    /// [`Client::add_missing_columns`], guarded.
-    ///
-    /// # Errors
-    /// As [`Handle::execute_many`].
-    pub async fn add_missing_columns(
-        &self,
-        sql: &str,
-    ) -> Result<Vec<(String, String)>, HranaError> {
-        let stmts = split_sql(sql);
-        self.guard(stmts.iter().map(String::as_str))?;
-        self.client.add_missing_columns(sql).await
+    fn deref(&self) -> &Client<H> {
+        &self.client
     }
 }
 
 /// The handles a process holds, by database. A process that may not open a database has no handle for it: the token server holds `ctl`, `accounts` and
 /// `biz`, a node holds `ctl` alone, AzCtl all four.
-#[derive(Clone)]
 pub struct Dbs<H> {
     handles: Vec<Handle<H>>,
+}
+
+impl<H> Clone for Dbs<H> {
+    fn clone(&self) -> Self {
+        Dbs {
+            handles: self.handles.clone(),
+        }
+    }
 }
 
 impl<H: HttpPost> Dbs<H> {
@@ -248,17 +248,14 @@ impl<H: HttpPost> Dbs<H> {
     /// Adds `handle` (a second handle of one database replaces the first).
     #[must_use]
     pub fn with(mut self, handle: Handle<H>) -> Dbs<H> {
-        self.handles.retain(|h| h.db != handle.db);
+        self.handles.retain(|h| h.db() != handle.db());
         self.handles.push(handle);
         self
     }
 
     /// The four logical databases over ONE physical one (the dev stack and the expand phase of 9.12.4): a handle of each over `client`, in `mode`.
     #[must_use]
-    pub fn one_physical(client: &Client<H>, mode: Mode) -> Dbs<H>
-    where
-        H: Clone,
-    {
+    pub fn one_physical(client: &Client<H>, mode: Mode) -> Dbs<H> {
         [Db::Ctl, Db::Ops, Db::Accounts, Db::Biz]
             .into_iter()
             .fold(Dbs::new(), |dbs, db| {
@@ -269,13 +266,13 @@ impl<H: HttpPost> Dbs<H> {
     /// The handle of `db`, if this process has one.
     #[must_use]
     pub fn get(&self, db: Db) -> Option<&Handle<H>> {
-        self.handles.iter().find(|h| h.db == db)
+        self.handles.iter().find(|h| h.db() == db)
     }
 
     /// The databases this process holds a handle for.
     #[must_use]
     pub fn held(&self) -> Vec<Db> {
-        self.handles.iter().map(|h| h.db).collect()
+        self.handles.iter().map(|h| h.db()).collect()
     }
 }
 
