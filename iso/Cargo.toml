@@ -8,6 +8,24 @@ members = [
     "crates/azctl",
     "crates/azlin-client",
     "crates/azlin-pair",
+    "crates/azlin-registry",
+    "crates/azlin-metabatch",
+    "crates/azlin-metasafety",
+    "crates/azlin-timeguard",
+    "crates/azlin-clusterkeys",
+    "crates/azlin-keycert",
+    "crates/azlin-oprows",
+    "crates/azlin-activate",
+    "crates/azlin-fairshare",
+    "crates/azlin-drr",
+    "crates/azlin-erasure",
+    "crates/azlin-entitle",
+    "crates/azlin-iap",
+    "crates/azlin-payadmin",
+    "crates/azlin-pay-router",
+    "crates/azlin-pay-service",
+    "crates/azlin-cfdeploy",
+    "crates/azlin-priceview",
 ]
 # The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
 # plain `cargo build` here never needs the wasm target.
@@ -25,6 +43,34 @@ azlin-proto = { path = "crates/azlin-proto" }
 azlin-token = { path = "crates/azlin-token" }
 azlin-tax = { path = "crates/azlin-tax" }
 azinit = { path = "crates/azinit" }
+# W1-SCAF: the crates of the new-engine wave W1 (OWNERSHIP.md section 3: only the scaffold and the coordinator edit these lines)
+azlin-registry = { path = "crates/azlin-registry" }
+azlin-metabatch = { path = "crates/azlin-metabatch" }
+azlin-metasafety = { path = "crates/azlin-metasafety" }
+azlin-timeguard = { path = "crates/azlin-timeguard" }
+azlin-clusterkeys = { path = "crates/azlin-clusterkeys" }
+azlin-keycert = { path = "crates/azlin-keycert" }
+azlin-oprows = { path = "crates/azlin-oprows" }
+azlin-activate = { path = "crates/azlin-activate" }
+azlin-fairshare = { path = "crates/azlin-fairshare" }
+azlin-drr = { path = "crates/azlin-drr" }
+azlin-erasure = { path = "crates/azlin-erasure" }
+azlin-entitle = { path = "crates/azlin-entitle" }
+azlin-iap = { path = "crates/azlin-iap" }
+azlin-payadmin = { path = "crates/azlin-payadmin" }
+azlin-pay-router = { path = "crates/azlin-pay-router" }
+azlin-pay-service = { path = "crates/azlin-pay-service" }
+azlin-cfdeploy = { path = "crates/azlin-cfdeploy" }
+azlin-priceview = { path = "crates/azlin-priceview" }
+# W1-SCAF: the shared engine crates of wave W1 live in the sibling azul checkout (public); iso/AZUL_CONTRACT's commit must contain
+# them before an iso lane that uses them is pushed. EVERY dependent uses azlin-keys with default-features = false (R3).
+azlin-cbor = { path = "../../azul/examples/azlin-cbor" }
+azlin-keys = { path = "../../azul/examples/azlin-keys", default-features = false }
+azlin-seams = { path = "../../azul/examples/azlin-seams" }
+azlin-regbase = { path = "../../azul/examples/azlin-regbase" }
+azlin-creds = { path = "../../azul/examples/azlin-creds" }
+# W1-SCAF: azlin-registry and others write `zeroize = { workspace = true }` (azlin-proto still names its own line)
+zeroize = "1"
 # What the apps and the services say to each other, from the sibling azul checkout (public, serde
 # only); iso/AZUL_CONTRACT names the revision these services are built for.
 azlin-contract = { path = "../../azul/examples/azlin-contract" }

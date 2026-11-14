@@ -228,6 +228,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.2.17",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -461,6 +462,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-activate"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-cbor"
+version = "0.1.0"
+
+[[package]]
+name = "azlin-cfdeploy"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
 name = "azlin-client"
 version = "0.1.0"
 dependencies = [
@@ -480,10 +504,146 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-clusterkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "blake3",
+ "ed25519-dalek 3.0.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-contract"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "azlin-creds"
+version = "0.1.0"
+dependencies = [
+ "azlin-cbor",
+ "azlin-keys",
+ "azlin-regbase",
+ "azlin-seams",
+ "blake3",
+ "ed25519-dalek 2.2.0",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-drr"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-entitle"
+version = "0.1.0"
+dependencies = [
+ "azlin-keycert",
+ "azlin-keys",
+ "azlin-proto",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-erasure"
+version = "0.1.0"
+dependencies = [
+ "azlin-keys",
+ "azlin-proto",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-fairshare"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-iap"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "azlin-proto",
+ "base64 0.22.1",
+ "jsonwebtoken",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "x509-parser",
+]
+
+[[package]]
+name = "azlin-keycert"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "ed25519-dalek 3.0.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-keys"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "azlin-cbor",
+ "blake3",
+ "chacha20poly1305",
+ "ed25519-dalek 2.2.0",
+ "subtle",
+ "x25519-dalek 2.0.1",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-metabatch"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-registry",
+ "blake3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-metasafety"
+version = "0.1.0"
+dependencies = [
+ "azlin-creds",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-registry",
+ "blake3",
+ "ed25519-dalek 3.0.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-oprows"
+version = "0.1.0"
+dependencies = [
+ "azlin-keycert",
+ "azlin-keys",
+ "azlin-proto",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -506,6 +666,63 @@ dependencies = [
  "tokio",
  "x25519-dalek 2.0.1",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-pay-router"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-token",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-pay-service"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "azlin-keycert",
+ "azlin-pay-router",
+ "azlin-payadmin",
+ "azlin-proto",
+ "azlin-tax",
+ "azlin-token",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "log",
+ "rcgen",
+ "reqwest 0.12.28",
+ "rustls",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "azlin-payadmin"
+version = "0.1.0"
+dependencies = [
+ "azlin-keycert",
+ "azlin-proto",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "azlin-priceview"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-proto",
+ "azul-pay-methods",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -542,6 +759,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-regbase"
+version = "0.1.0"
+dependencies = [
+ "azlin-keys",
+ "azlin-seams",
+ "blake3",
+ "ed25519-dalek 2.2.0",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-registry"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
+ "blake3",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-seams"
+version = "0.1.0"
+dependencies = [
+ "azlin-keys",
+ "blake3",
+ "ed25519-dalek 2.2.0",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "azlin-tax"
 version = "0.1.0"
 dependencies = [
@@ -550,6 +807,17 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "azlin-timeguard"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "ed25519-dalek 3.0.0",
+ "sha2 0.11.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
