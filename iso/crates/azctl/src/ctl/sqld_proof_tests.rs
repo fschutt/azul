@@ -902,3 +902,176 @@ async fn arch31_4a_a_sqld_that_exits_or_never_answers_is_not_run() {
 fn arch31_4a_not_run_is_never_a_pass() {
     let _ = must_run(sqld_program(None));
 }
+
+// ---- ARCH31-4R: the statements of the restore latch, on the sqld the stack runs -----------------------------------------------------
+
+/// X-DELTA-OFFSITE6-7 (ARCH31-4R, ARCH29 9.11.5): the statements of the restore latch answer on a REAL sqld as they do on the SQLite stand-in the token server's
+/// tests run on, with ids that are no UTF-8. The page statement (a window function, a row-value keyset whose id half is `case ? when 'blob' then ? else
+/// cast(? as text) end`, a left join of the latch rows) reads 250 requests, a BLOB id, a text id of bytes that are no UTF-8 and a NULL id over two pages with a
+/// cursor typed by the id's kind, each once and none failing the read (the row of a text stamp sorts above every number and is outside the window); the latch's
+/// insert (`insert or ignore`) writes a `done` once and a `running` beside it and ignores a second end and a second `running` (the partial unique index and the
+/// primary key); a squatter under a status that is none keeps the true end out until the shape delete takes it, and a row the token server wrote has the shape and
+/// is never taken by it.
+async fn the_latch_statements(p: &Proof) {
+    use azlin_proto::restore_latch as rl;
+    let sig = "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN);
+    let stamp = "cast(strftime('%s', 'now') as integer) - 100";
+    for sql in [
+        // the leader's bucket: the page attaches the latch rows of the requests of its buckets only
+        "insert into buckets(name, block_id, quota_bytes, created_at) values('d-1', 1, 1, 1)".to_string(),
+        format!("with recursive c(i) as (select 1 union all select i + 1 from c where i < 250) insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, sig) select 'j_' || printf('%05d', i), 'd-1', '', 1, {stamp}, 'queued', '{sig}' from c"),
+        format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values (X'FF00FE', 'd-1', '', 1, {stamp}, 'queued')"),
+        format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values (cast(X'C328FF' as text), 'd-1', '', 1, {stamp}, 'queued')"),
+        format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values (null, 'd-1', '', 1, {stamp}, 'queued')"),
+        "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status) values ('j_text_stamp', 'd-1', '', 1, 'z', 'queued')".to_string(),
+    ] {
+        p.admin
+            .execute(&sql, vec![])
+            .await
+            .unwrap_or_else(|e| panic!("the fixture row: {sql}: {e}"));
+    }
+    // the pass: every row of the window once, whatever the id is
+    let mut entries: Vec<rl::Entry> = Vec::new();
+    let mut after: Option<rl::Position> = None;
+    let mut pages = 0;
+    loop {
+        let stmt = rl::page_stmt(Some(&[1]), after.as_ref(), rl::PageClock::Database);
+        let rows = p
+            .admin
+            .query(&stmt.sql, stmt.args)
+            .await
+            .unwrap_or_else(|e| panic!("the page {pages} does not read: {e}"));
+        let page = rl::read_page(&rows).expect("every row of the page reads");
+        pages += 1;
+        let (full, last) = (page.full(), page.last().cloned());
+        entries.extend(page.entries);
+        if !full {
+            break;
+        }
+        after = last;
+        assert!(pages < 10, "the pass goes on for ever");
+    }
+    let kind = |k: &str| entries.iter().filter(|e| e.position.kind == k).count();
+    assert_eq!(
+        (
+            pages,
+            entries.len(),
+            kind("text"),
+            kind("blob"),
+            kind("null")
+        ),
+        (2, 252, 251, 1, 0),
+        "two pages: 250 requests, a text id of bytes that are no UTF-8 and a BLOB id; the NULL id sorts last of its stamp and a row value against it is NULL, so no cursor reaches it (a NULL id is no request: nothing is lost)"
+    );
+    let mut ids: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.request.as_ref().map(|r| r.id.clone()))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 250, "each request once");
+    assert!(
+        entries
+            .iter()
+            .filter(|e| e.request.is_none())
+            .all(|e| e.position.kind != "text" || !e.position.id_prefix.is_ascii()),
+        "only a row whose id is no id reads as no request"
+    );
+    // the latch: an end once, a `running` beside it, a second of either ignored
+    let put = |id: &'static str, status: &'static str| {
+        p.admin.execute(
+            rl::OUTCOME_INSERT_SQL,
+            azlin_proto::args![
+                id,
+                status,
+                Some(30i64),
+                Some(7i64),
+                None::<String>,
+                4i64,
+                "AAAA",
+                100i64,
+                Some("sig")
+            ],
+        )
+    };
+    assert_eq!(put("j_00001", "done").await.unwrap(), 1);
+    assert_eq!(
+        put("j_00001", "failed").await.unwrap(),
+        0,
+        "a second end is ignored by the partial unique index"
+    );
+    assert_eq!(
+        put("j_00001", "running").await.unwrap(),
+        1,
+        "a running row stands beside an end"
+    );
+    assert_eq!(
+        put("j_00001", "running").await.unwrap(),
+        0,
+        "and a second one is the primary key's"
+    );
+    // a squatter under a status that is none keeps the true end out, the shape delete takes it, a row the token server wrote has the shape
+    p.admin
+        .execute("insert into restore_outcomes(request_id, status, done_at, objects, error, node_id, report_sig, latched_at, sig) values('j_00002', 'cancelled', null, null, null, 4, 'x', 1, 'forged')", vec![])
+        .await
+        .expect("the squatter");
+    assert_eq!(
+        put("j_00002", "done").await.unwrap(),
+        0,
+        "the unique index refuses the true end beside a squatter"
+    );
+    let sql = rl::outcome_unshaped_delete_sql(true);
+    assert_eq!(
+        p.admin
+            .execute(&sql, azlin_proto::args!["j_00002"])
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(put("j_00002", "done").await.unwrap(), 1);
+    assert_eq!(
+        p.admin
+            .execute(&sql, azlin_proto::args!["j_00001"])
+            .await
+            .unwrap(),
+        0,
+        "a row the token server wrote has the shape and is never taken"
+    );
+    // the page carries the latch rows of the request it visits, both of j_00001
+    let mut with_latch = 0;
+    let mut after: Option<rl::Position> = None;
+    for _ in 0..2 {
+        let stmt = rl::page_stmt(Some(&[1]), after.as_ref(), rl::PageClock::Database);
+        let rows = p
+            .admin
+            .query(&stmt.sql, stmt.args)
+            .await
+            .expect("the page reads");
+        let page = rl::read_page(&rows).expect("the page's rows read");
+        with_latch += page
+            .entries
+            .iter()
+            .filter(|e| {
+                e.request.as_ref().is_some_and(|r| r.id == "j_00001") && e.outcomes.len() == 2
+            })
+            .count();
+        after = page.last().cloned();
+    }
+    assert_eq!(
+        with_latch, 1,
+        "the request with an end and a running row comes with both"
+    );
+}
+
+/// The latch's statements on the sqld the stack runs (`AZLIN_SQLD`): see [`the_latch_statements`].
+#[tokio::test]
+#[ignore = "needs sqld: AZLIN_SQLD=<path of the sqld binary>"]
+async fn arch31_4r_the_restore_latch_statements_answer_on_a_real_sqld() {
+    the_latch_statements(&proof().await).await;
+}
+
+/// The same questions of the SQLite stand-in the local stack and the tests run on: it answers as the sqld it stands for.
+#[tokio::test]
+async fn arch31_4r_the_restore_latch_statements_answer_on_the_stand_in() {
+    the_latch_statements(&proof_on_the_stand_in().await).await;
+}
