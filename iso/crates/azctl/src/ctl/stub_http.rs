@@ -167,3 +167,36 @@ fn write_reply(mut stream: TcpStream, reply: Reply) -> std::io::Result<()> {
     stream.write_all(&reply.body)?;
     stream.flush()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// X-EDGE-C-5: what makes [`closed_port`] closed is a property of the port, not of a lucky run. It
+    /// was a freed listener's port, and a freed port is one a bind of port 0 hands to the next test's
+    /// server (and, on macOS, one a program another test starts keeps listening on). The port is a
+    /// privileged one, below every range the kernel draws a bind of port 0 from (32768 on Linux, 49152
+    /// on macOS and in IANA's), so no server of a test run can be given it. RED on the freed-listener
+    /// shape, every time: its port is an ephemeral one, above 1,024, and one of the listeners below
+    /// may hold it.
+    #[test]
+    fn x_edge_c_5_the_closed_port_is_below_every_port_a_bind_of_port_zero_is_given() {
+        let port = closed_port();
+        assert!(
+            port < 1024,
+            "closed_port() is {port}: a port above the privileged ones is one a bind of port 0 may give another test"
+        );
+        // the draws of the kernel, kept bound so each is a different port: none is the closed port
+        let held: Vec<TcpListener> = (0..64)
+            .map(|_| TcpListener::bind("127.0.0.1:0").expect("a bind of port 0"))
+            .collect();
+        let given: Vec<u16> = held
+            .iter()
+            .map(|l| l.local_addr().expect("its address").port())
+            .collect();
+        assert!(
+            given.iter().all(|p| *p > port),
+            "a bind of port 0 gave {port}: {given:?}"
+        );
+    }
+}

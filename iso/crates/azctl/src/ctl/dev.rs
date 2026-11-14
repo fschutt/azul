@@ -3320,12 +3320,10 @@ mod tests {
     /// waited the Worker's whole 15 minutes for it.
     #[tokio::test]
     async fn a_wait_for_a_process_that_ended_ends_at_once() {
-        // a port nothing listens on
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // a port nothing listens on: never one a listener of this process just let go of (a program
+        // another test starts meanwhile inherits that socket and the port keeps listening in it,
+        // X-C5B-1, X-EDGE-C-5)
+        let port = crate::ctl::stub_http::closed_port();
         let url = format!("http://127.0.0.1:{port}/health");
         let started = std::time::Instant::now();
         let end = wait_http_while(&url, Duration::from_secs(6), || false).await;
@@ -3345,11 +3343,8 @@ mod tests {
     /// 15 minutes for a Worker.
     #[tokio::test]
     async fn ops_cmd_2_a_wait_of_a_run_that_was_told_to_stop_ends_at_once() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // a port nothing listens on (the shared closed port: X-C5B-1, X-EDGE-C-5)
+        let port = crate::ctl::stub_http::closed_port();
         let url = format!("http://127.0.0.1:{port}/health");
         let io = crate::Io::new(std::io::sink(), std::io::sink());
         io.cancel.store(true, std::sync::atomic::Ordering::Relaxed);

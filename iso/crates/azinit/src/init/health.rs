@@ -254,11 +254,12 @@ mod tests {
         assert_eq!(first.status, Some(503));
         seen.take(first);
         assert_eq!(seen.last_answer, Some(Secs::new(10)));
-        let nobody = {
-            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = l.local_addr().unwrap();
-            drop(l);
-            Probe { addr, ..probe }
+        // nothing listens on a port below the ephemeral range - never on one a listener just let go
+        // of: a program another test starts meanwhile inherits that socket and the port keeps
+        // listening in it (X-C5B-1, X-EDGE-C-5)
+        let nobody = Probe {
+            addr: std::net::SocketAddr::from(([127, 0, 0, 1], 1)),
+            ..probe
         };
         let second = probe_once(nobody, Secs::new(40)).expect("the probe ran");
         assert_eq!(second.status, None, "no HTTP answer from a closed port");
