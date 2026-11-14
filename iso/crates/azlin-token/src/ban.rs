@@ -266,9 +266,11 @@ pub async fn unban_drive<H: HttpPost>(
 /// The tick: every ban whose grace is over and whose bucket is not marked deleted yet - the
 /// bucket marked deleted at the grace's end (signed), every credential cut, the drive's log, in
 /// one transaction that holds only while the ban the query read is still there (ARCH27 K2-19):
-/// a ban lifted after the query is not acted on, so its bucket is never purged.
+/// a ban lifted after the query is not acted on, so its bucket is never purged. No unsigned column of the drive hides a ban
+/// from this query: `deleted_at` is a writer's to plant (X-DELTA-MONEY11-3, as X-DELTA-SCHEMA-MONEY2-2 for the unpaid hold
+/// and the lock), a retired pool drive has no ban, and the ban's own MAC is what says it is the token server's.
 pub async fn lock_bans<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<(), Response> {
-    let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null and d.deleted_at is null order by d.id";
+    let sql = "select d.id, d.bucket, d.ban_reason, d.ban_until, d.ban_mac from drives d join buckets b on b.name = d.bucket where d.ban_until is not null and d.ban_until <= ? and b.deleted_at is null order by d.id";
     // a database without the ban columns is behind the code: the sweep fails (and the tick says
     // so) rather than finding nobody to lock (REVIEW28 X-AR3-N6)
     let due = svc.db.query(sql, args![now]).await.map_err(db_err)?;

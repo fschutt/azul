@@ -1410,3 +1410,33 @@ fn x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does
         );
     }
 }
+
+// ---- X-DELTA-MONEY11-3: the ban's lock does not ask the unsigned `deleted_at` -------------------------------------------
+
+/// X-DELTA-MONEY11-3. Property (planning/architecture.md section 2.4, the account plane): a drive banned for good takes the
+/// end of its grace - its bucket marked deleted, every credential cut, a line in its log - whatever an unsigned column of its
+/// row says. `lock_bans` hid a banned drive from the tick by `d.deleted_at is null`, a column a writer plants (X-DELTA-SCHEMA-MONEY2-2
+/// took the same filter out of the other ticks); a retired pool drive has no ban, so the filter protected nothing. The ban's own
+/// MAC is what says the ban is the token server's.
+#[test]
+fn x_delta_money11_3_a_banned_drive_a_writer_marked_deleted_is_still_locked_at_the_end_of_its_grace(
+) {
+    let until = T - 60;
+    let (svc, db) = signed("active", T + 30 * DAY);
+    let mac = rowsig::row_mac(&master(), &rowsig::ban_msg("d_x", "spam", until));
+    db.exec(&format!(
+        "update drives set ban_reason = 'spam', ban_until = {until}, ban_mac = '{mac}', deleted_at = 1 where id = 'd_x'"
+    ));
+    ready(crate::ban::lock_bans(&svc, T)).expect("the tick");
+    assert_eq!(
+        one(&db, "select deleted_at from buckets where name = 'd-x'"),
+        Some(until.to_string()),
+        "the bucket is marked deleted at the grace's end"
+    );
+    assert_eq!(db.count("from revocations"), 1, "every credential is cut");
+    assert_eq!(
+        db.count("from lockdown_log where drive = 'd_x' and action = 'ban_locked'"),
+        1,
+        "and the drive's log says so"
+    );
+}
