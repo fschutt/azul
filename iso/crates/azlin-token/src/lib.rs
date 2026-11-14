@@ -2634,6 +2634,12 @@ mod point_reads_tests;
 #[path = "tests/pool_gate_tests.rs"]
 mod pool_gate_tests;
 #[cfg(test)]
+#[path = "tests/seam_tests.rs"]
+mod seam_tests;
+#[cfg(test)]
+#[path = "tests/stores_tests.rs"]
+mod stores_tests;
+#[cfg(test)]
 #[path = "tests/tables_of_differential_tests.rs"]
 mod tables_of_differential_tests;
 
