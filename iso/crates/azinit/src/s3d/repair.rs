@@ -720,40 +720,62 @@ pub const PURGE_PAGE_ROWS: u32 = 500;
 pub const RESTORE_PAGE_KEYS: u32 = 500;
 /// The most pages one purge or tick proposes; the next tick goes on where it stopped.
 const PAGES_MAX: u32 = 100_000;
+/// The buckets without a window one `retention` event names; the rest of them are counted.
+const NO_WINDOW_NAMED: usize = 5;
 
 /// How long a bucket keeps a deleted version (K8-6), from its row's retention (`retention`, a
 /// count of days as the row holds it): the setting within
-/// [`RETENTION_DAYS_MIN`]..=[`RETENTION_DAYS_MAX`] days, as a span that never wraps (RF8).
-pub fn purge_window(retention: i64) -> azlin_proto::units::Secs {
-    let days = retention.clamp(RETENTION_DAYS_MIN, RETENTION_DAYS_MAX);
-    azlin_proto::units::Days::from_i64(days).map_or(
-        azlin_proto::units::Secs::ZERO,
-        azlin_proto::units::Days::secs,
-    )
+/// [`RETENTION_DAYS_MIN`]..=[`RETENTION_DAYS_MAX`] days, as a span that never wraps (RF8). None
+/// when that count is no `Days` (the clamp sits inside their range, so no setting does that
+/// today): the bucket then has NO window, and a window that cannot be computed purges nothing
+/// (planning/architecture.md §2.16: nothing purges early). It was a span of 0 s, a cutoff of
+/// `now`, which took every deleted version of the bucket (P1-7).
+pub fn purge_window(retention: i64) -> Option<azlin_proto::units::Secs> {
+    window_of(azlin_proto::units::Days::from_i64(
+        retention.clamp(RETENTION_DAYS_MIN, RETENTION_DAYS_MAX),
+    ))
+}
+
+/// The span of `days`, none for none: never a span of 0 s, which is a cutoff of `now`
+/// ([`purge_window`]).
+fn window_of(days: Option<azlin_proto::units::Days>) -> Option<azlin_proto::units::Secs> {
+    days.map(azlin_proto::units::Days::secs)
+}
+
+/// What a retention tick purges, from [`retention_cutoffs`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RetentionCutoffs {
+    /// Each bucket's purge cutoff: its deleted versions older than it go.
+    pub purge: Vec<(String, i64)>,
+    /// The buckets with no window ([`purge_window`]): no cutoff, so the tick keeps every deleted
+    /// version of each, and says so ([`retention_run`]).
+    pub no_window: Vec<String>,
 }
 
 /// Each bucket's purge cutoff for a retention tick at `t` (its deleted versions older than it go),
-/// `dev_window` replacing every bucket's window in dev builds. None while this node's clock sync
-/// fails (`time_sync_failed`): a leader whose clock may run ahead purges nothing, since a cutoff
-/// from a clock ahead takes deleted versions still inside their window.
+/// from the bucket's window (`buckets`, [`purge_window`] of its retention), `dev_window` replacing
+/// every bucket's window in dev builds. A bucket with no window gets no cutoff and is named in
+/// `no_window`. None while this node's clock sync fails (`time_sync_failed`): a leader whose clock
+/// may run ahead purges nothing, since a cutoff from a clock ahead takes deleted versions still
+/// inside their window.
 pub fn retention_cutoffs(
     t: i64,
-    buckets: &[(String, i64)],
+    buckets: &[(String, Option<azlin_proto::units::Secs>)],
     dev_window: Option<i64>,
     time_sync_failed: bool,
-) -> Option<Vec<(String, i64)>> {
+) -> Option<RetentionCutoffs> {
     if time_sync_failed {
         return None;
     }
-    Some(
-        buckets
-            .iter()
-            .map(|(name, days)| {
-                let window = dev_window.unwrap_or_else(|| purge_window(*days).to_i64());
-                (name.clone(), t.saturating_sub(window))
-            })
-            .collect(),
-    )
+    let mut cut = RetentionCutoffs::default();
+    for (name, window) in buckets {
+        // a dev build's window is its own choice: it stands where the row's window is none
+        match dev_window.or_else(|| window.map(azlin_proto::units::Secs::to_i64)) {
+            Some(span) => cut.purge.push((name.clone(), t.saturating_sub(span))),
+            None => cut.no_window.push(name.clone()),
+        }
+    }
+    Some(cut)
 }
 
 /// How old the control state may be for a purge (REVIEW28 B3-2): ten polls. A purge acts on what the
@@ -820,7 +842,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
             .snap
             .buckets
             .iter()
-            .map(|b| (b.name.clone(), b.retention_days.to_i64()))
+            .map(|b| (b.name.clone(), purge_window(b.retention_days.to_i64())))
             .collect(),
         cancelled: st
             .snap
@@ -845,7 +867,7 @@ pub async fn retention_tick(node: &Node) -> Result<RaftResponse, NodeError> {
 }
 
 /// What a retention tick works from ([`retention_tick`] reads it off the leader): its clock,
-/// the age of its control state, the cold flag's delay, each bucket's retention days, the buckets
+/// the age of its control state, the cold flag's delay, each bucket's purge window, the buckets
 /// cancelled long enough to purge, a dev build's window, init's status document (whose clock
 /// sync may fail), whether every node reads the paged entries, and a page's rows.
 pub struct RetentionInputs {
@@ -854,7 +876,9 @@ pub struct RetentionInputs {
     /// ([`PURGE_CONTROL_MAX_AGE`]).
     pub control_age: azlin_proto::units::Secs,
     pub flag: i64,
-    pub buckets: Vec<(String, i64)>,
+    /// Each bucket's window ([`purge_window`] of its retention days): none where that makes no
+    /// span, and the tick keeps every deleted version of such a bucket.
+    pub buckets: Vec<(String, Option<azlin_proto::units::Secs>)>,
     pub cancelled: Vec<String>,
     pub dev_window: Option<i64>,
     pub init_status: Option<azlin_proto::admin_doc::NetStatus>,
@@ -865,7 +889,8 @@ pub struct RetentionInputs {
 /// The retention tick's loop over `propose` (the node's, or a test's): nothing at all while
 /// init's status says the clock sync fails (a clock ahead would purge versions inside their
 /// window); else the tick in pages until one says nothing is left (or whole, before protocol 6),
-/// then each cancelled bucket's purge. The tick's answer.
+/// then each cancelled bucket's purge. A bucket with no window keeps every deleted version, and
+/// one event says so. The tick's answer.
 pub async fn retention_run<P, F>(
     i: &RetentionInputs,
     mut propose: P,
@@ -876,7 +901,9 @@ where
 {
     let t = i.t;
     let time_sync_failed = super::netops::time_sync_failed_since(i.init_status.as_ref()).is_some();
-    let Some(purge) = retention_cutoffs(t, &i.buckets, i.dev_window, time_sync_failed) else {
+    let Some(RetentionCutoffs { purge, no_window }) =
+        retention_cutoffs(t, &i.buckets, i.dev_window, time_sync_failed)
+    else {
         crate::event!(
             log::Level::Warn,
             "retention",
@@ -897,6 +924,26 @@ where
             objects: 0,
             bytes: 0,
         });
+    }
+    if !no_window.is_empty() {
+        let n = no_window.len();
+        let named: Vec<&str> = no_window
+            .iter()
+            .take(NO_WINDOW_NAMED)
+            .map(String::as_str)
+            .collect();
+        let more = n.saturating_sub(NO_WINDOW_NAMED);
+        crate::event!(
+            log::Level::Warn,
+            "retention",
+            "the retention tick keeps every deleted version of {n} bucket(s) ({}{}): the retention window of each cannot be computed, and a window that cannot be computed purges nothing",
+            named.join(", "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            }
+        );
     }
     let r = if i.paged {
         let (mut objects, mut bytes) = (0u64, 0u64);
@@ -2806,14 +2853,15 @@ mod tests {
         let cut = retention_cutoffs(
             t,
             &[
-                ("huge".into(), i64::MAX),
-                ("neg".into(), i64::MIN),
-                ("ok".into(), 30),
+                ("huge".into(), purge_window(i64::MAX)),
+                ("neg".into(), purge_window(i64::MIN)),
+                ("ok".into(), purge_window(30)),
             ],
             None,
             false,
         )
-        .unwrap();
+        .unwrap()
+        .purge;
         assert_eq!(cut[0], ("huge".into(), t - RETENTION_DAYS_MAX * 86_400));
         assert!(
             cut[0].1 < t,
@@ -2822,8 +2870,262 @@ mod tests {
         assert_eq!(cut[1], ("neg".into(), t - RETENTION_DAYS_MIN * 86_400));
         assert_eq!(cut[2], ("ok".into(), t - 30 * 86_400));
         // a dev build's short window stays the dev build's
-        let dev = retention_cutoffs(t, &[("b".into(), 30)], Some(60), false).unwrap();
+        let dev = retention_cutoffs(t, &[("b".into(), purge_window(30))], Some(60), false)
+            .unwrap()
+            .purge;
         assert_eq!(dev[0].1, t - 60);
+    }
+
+    /// P1-7: the arm of `purge_window` that no setting reaches (the clamp sits inside the range of
+    /// `Days`) read a count of days that is no `Days` as a span of 0 s: a cutoff of `now`, and the
+    /// tick took every deleted version of the bucket. The property, which planning/architecture.md
+    /// §2.16 keeps ("nothing purges early") and §5.8 states (deleted objects stay recoverable for
+    /// the retention): a retention window that cannot be computed purges nothing. The arm is
+    /// reached through `window_of`, the step the clamp keeps `None` out of; and every setting
+    /// still makes a window inside the clamp, so no bucket stops purging because of this.
+    #[test]
+    fn p1_7_a_window_that_cannot_be_computed_is_none_and_never_a_span_of_zero() {
+        use azlin_proto::units::{Days, Secs};
+        assert_eq!(window_of(None), None, "a span of 0 s is a cutoff of now");
+        assert_eq!(window_of(Some(Days::new(14))), Some(Secs::new(14 * 86_400)));
+        let (lo, hi) = (RETENTION_DAYS_MIN * 86_400, RETENTION_DAYS_MAX * 86_400);
+        for days in [
+            i64::MIN,
+            -1,
+            0,
+            RETENTION_DAYS_MIN - 1,
+            RETENTION_DAYS_MIN,
+            30,
+            RETENTION_DAYS_MAX,
+            RETENTION_DAYS_MAX + 1,
+            i64::from(Days::MAX.get()),
+            i64::from(Days::MAX.get()) + 1,
+            i64::MAX,
+        ] {
+            let window = purge_window(days)
+                .unwrap_or_else(|| {
+                    panic!("a setting of {days} days makes no window: its bucket would never purge")
+                })
+                .to_i64();
+            assert!((lo..=hi).contains(&window), "{days} days: {window} s");
+        }
+    }
+
+    /// P1-7 through `retention_cutoffs`, which the tick calls: a bucket with no window gets NO
+    /// cutoff and is named, and the buckets with a window keep theirs (a window that cannot be
+    /// computed purges nothing, planning/architecture.md §2.16). The old tick gave it `t - 0`, a
+    /// cutoff of now.
+    #[test]
+    fn p1_7_a_bucket_with_no_window_gets_no_cutoff_and_the_others_keep_theirs() {
+        use azlin_proto::units::Days;
+        let t = 2_000_000_000;
+        let days = |n: u32| Some(Days::new(n).secs());
+        let buckets = [
+            ("short".to_string(), days(14)),
+            ("lost".to_string(), None),
+            ("long".to_string(), days(3650)),
+        ];
+        let cut = retention_cutoffs(t, &buckets, None, false).unwrap();
+        assert_eq!(
+            cut.purge,
+            [
+                ("short".to_string(), t - 14 * 86_400),
+                ("long".to_string(), t - 3650 * 86_400)
+            ],
+            "the buckets with a window keep their cutoffs: {cut:?}"
+        );
+        assert_eq!(cut.no_window, ["lost"]);
+        assert!(
+            cut.purge.iter().all(|(_, before)| *before < t),
+            "a cutoff of now takes every deleted version: {cut:?}"
+        );
+        // a dev build's window is its own choice: it stands for a bucket with none too
+        let dev = retention_cutoffs(t, &buckets, Some(60), false).unwrap();
+        assert_eq!(dev.purge.len(), 3);
+        assert!(dev.purge.iter().all(|(_, before)| *before == t - 60));
+        assert!(dev.no_window.is_empty());
+        // a leader whose clock sync fails still purges nothing at all
+        assert_eq!(retention_cutoffs(t, &buckets, None, true), None);
+    }
+
+    /// P1-7 through the leader's own loop (`retention_run`, what `retention_tick` runs) over a
+    /// meta.db, in pages and whole: a bucket with no window keeps every deleted version, the old
+    /// and the late, while the tick still purges the version past the window of the bucket that
+    /// has one, and says so in ONE event (not one per page). Given a window, the same rows are
+    /// purged: the missing window is the only difference. The property is the one of
+    /// planning/architecture.md §2.16: a retention window that cannot be computed purges nothing.
+    /// The old tick read the missing window as a span of 0 s, proposed a cutoff of now for the
+    /// bucket and purged all of it.
+    #[tokio::test]
+    async fn p1_7_a_retention_tick_keeps_every_deleted_version_of_a_bucket_with_no_window_and_says_so_once(
+    ) {
+        use crate::s3d::meta::db::MetaDb;
+        use azlin_proto::raft::{ObjectMeta, QuotaCheck, StoredBytes};
+        use std::cell::{Cell, RefCell};
+        const DAY: i64 = 86_400;
+        let t = 500 * DAY;
+        for paged in [true, false] {
+            let db = RefCell::new(MetaDb::open_memory().unwrap());
+            let index = Cell::new(0u64);
+            let apply = |req: RaftRequest| {
+                index.set(index.get() + 1);
+                let mut db = db.borrow_mut();
+                let tx = db.conn.transaction().unwrap();
+                let r = MetaDb::apply(&tx, index.get(), &req).unwrap();
+                tx.commit().unwrap();
+                r
+            };
+            // "kept" has no window: a version deleted 400 days ago and one deleted 40 days ago.
+            // "b" keeps 30 days: one deleted 40 days ago (past its window), one 10 days ago.
+            for (bucket, key, ago) in [
+                ("kept", "old", 400),
+                ("kept", "mid", 40),
+                ("b", "old", 40),
+                ("b", "young", 10),
+            ] {
+                apply(RaftRequest::Put {
+                    bucket: bucket.into(),
+                    key: key.into(),
+                    meta: ObjectMeta {
+                        size: azlin_proto::units::ByteSize::new(10),
+                        etag: "e".into(),
+                        created_at: 1,
+                        ..Default::default()
+                    },
+                    if_match: None,
+                    if_none_match_any: false,
+                    quota: QuotaCheck::Enforce(StoredBytes(u64::MAX)),
+                });
+                apply(RaftRequest::Delete {
+                    bucket: bucket.into(),
+                    key: key.into(),
+                    at: t - ago * DAY,
+                    if_match: None,
+                });
+            }
+            let rows = |bucket: &str| -> i64 {
+                db.borrow()
+                    .conn
+                    .query_row(
+                        "select count(*) from objects where bucket=?1",
+                        [bucket],
+                        |r| r.get(0),
+                    )
+                    .unwrap()
+            };
+            let mut inputs = RetentionInputs {
+                t,
+                control_age: azlin_proto::units::Secs::ZERO,
+                flag: DELETE_FLAG_SECS.to_i64(),
+                buckets: vec![("b".into(), purge_window(30)), ("kept".into(), None)],
+                cancelled: vec![],
+                dev_window: None,
+                init_status: None,
+                paged,
+                limit: 2,
+            };
+            crate::util::logging::tap();
+            let r = retention_run(&inputs, |req| std::future::ready(Ok(apply(req))))
+                .await
+                .unwrap();
+            let said: Vec<_> = crate::util::logging::tapped()
+                .into_iter()
+                .filter(|e| e.kind == "retention")
+                .collect();
+            assert_eq!(
+                r,
+                RaftResponse::Purged {
+                    objects: 1,
+                    bytes: 10
+                },
+                "paged={paged}: only the old version of the bucket with a window goes"
+            );
+            assert_eq!(
+                rows("kept"),
+                2,
+                "paged={paged}: a bucket with no window keeps every deleted version"
+            );
+            assert_eq!(rows("b"), 1, "paged={paged}: the other bucket still purges");
+            assert_eq!(
+                said.len(),
+                1,
+                "paged={paged}: one event for the tick, not one per page: {said:?}"
+            );
+            assert_eq!(said[0].level, log::Level::Warn);
+            for words in [
+                "(kept)",
+                "1 bucket(s)",
+                "cannot be computed",
+                "purges nothing",
+            ] {
+                assert!(
+                    said[0].message.contains(words),
+                    "{words}: {}",
+                    said[0].message
+                );
+            }
+            // the same rows with a window are purged, and there is nothing to say
+            inputs.buckets[1].1 = purge_window(30);
+            crate::util::logging::tap();
+            let r = retention_run(&inputs, |req| std::future::ready(Ok(apply(req))))
+                .await
+                .unwrap();
+            let said = crate::util::logging::tapped();
+            assert_eq!(
+                r,
+                RaftResponse::Purged {
+                    objects: 2,
+                    bytes: 20
+                },
+                "paged={paged}: with a window both versions are past it"
+            );
+            assert_eq!(rows("kept"), 0, "paged={paged}");
+            assert!(said.iter().all(|e| e.kind != "retention"), "{said:?}");
+        }
+    }
+
+    /// P1-7: the event names a few buckets with no window and counts the rest (a line of ten
+    /// thousand names helps nobody), and it is still ONE event for the tick.
+    #[tokio::test]
+    async fn p1_7_the_event_names_a_few_buckets_with_no_window_and_counts_the_rest() {
+        let inputs = RetentionInputs {
+            t: 500 * 86_400,
+            control_age: azlin_proto::units::Secs::ZERO,
+            flag: DELETE_FLAG_SECS.to_i64(),
+            buckets: (0..NO_WINDOW_NAMED + 2)
+                .map(|n| (format!("lost{n}"), None))
+                .collect(),
+            cancelled: vec![],
+            dev_window: None,
+            init_status: None,
+            paged: false,
+            limit: 2,
+        };
+        crate::util::logging::tap();
+        retention_run(&inputs, |_| {
+            std::future::ready(Ok(RaftResponse::Purged {
+                objects: 0,
+                bytes: 0,
+            }))
+        })
+        .await
+        .unwrap();
+        let said: Vec<_> = crate::util::logging::tapped()
+            .into_iter()
+            .filter(|e| e.kind == "retention")
+            .collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        let named = (0..NO_WINDOW_NAMED)
+            .map(|n| format!("lost{n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let m = &said[0].message;
+        assert!(
+            m.contains(&format!("{} bucket(s)", NO_WINDOW_NAMED + 2)),
+            "{m}"
+        );
+        assert!(m.contains(&format!("({named} and 2 more)")), "{m}");
+        assert!(!m.contains(&format!("lost{NO_WINDOW_NAMED}")), "{m}");
     }
 
     /// The tick's cutoff is the leader's clock less the window: a leader whose clock runs ahead
@@ -2892,7 +3194,10 @@ mod tests {
             t,
             control_age: azlin_proto::units::Secs::ZERO,
             flag: DELETE_FLAG_SECS.to_i64(),
-            buckets: vec![("b".into(), 30), ("gone".into(), 30)],
+            buckets: vec![
+                ("b".into(), purge_window(30)),
+                ("gone".into(), purge_window(30)),
+            ],
             cancelled: vec!["gone".into()],
             dev_window: None,
             init_status: Some(NetStatus {
@@ -3173,7 +3478,7 @@ mod tests {
             t,
             control_age: Secs::new(86_400),
             flag: DELETE_FLAG_SECS.to_i64(),
-            buckets: vec![("gone".into(), 30)],
+            buckets: vec![("gone".into(), purge_window(30))],
             cancelled: vec!["gone".into()],
             dev_window: None,
             init_status: None,
