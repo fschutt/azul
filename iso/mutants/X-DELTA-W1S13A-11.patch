@@ -1,0 +1,18 @@
+# row: X-DELTA-W1S13A-11
+# why: `AccountState::owed()` answers false whatever the version and the handed-over mark say, so a draft that was applied but never queued (a crash between the two) is never owed again: the repeat of the event, the daily pass and the fast-forward return no draft and the registry stays on the old version (N3, N8, N17)
+# killers: azlin-entitle:n3_the_same_source_twice_is_one_effect, azlin-entitle:n8_a_draft_that_was_never_handed_over_comes_out_again_and_a_lapse_supersedes_it, azlin-entitle:n17_a_crash_at_every_point_resumes
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-W1S13A-11.patch   (apply: git apply from the repository root; undo: git apply -R)
+# mutant: owed_never
+# guard: AccountState.handed_over is the highest version handed to the outbox and `version > handed_over` means the draft is OWED; `owed()` is the one place that says so (the repeat of an event, `accounts_due` and `fast_forward` read it). Hand mutant l-owed-never of the round f1c6872c2.
+diff --git a/iso/crates/azlin-entitle/src/store.rs b/iso/crates/azlin-entitle/src/store.rs
+--- a/iso/crates/azlin-entitle/src/store.rs
++++ b/iso/crates/azlin-entitle/src/store.rs
+@@ -310,7 +310,7 @@
+     /// Whether a draft is owed: the latest version was applied and not yet handed to the outbox.
+     #[must_use]
+     pub fn owed(&self) -> bool {
+-        self.version > self.handed_over
++        false && self.version > self.handed_over
+     }
+ 
+     /// Whether the period ended before `day` and the latest entitlement does not say so yet (N8: lapsed ONCE).

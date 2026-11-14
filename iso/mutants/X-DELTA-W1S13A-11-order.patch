@@ -1,0 +1,19 @@
+# row: X-DELTA-W1S13A-11
+# why: `hand_over` marks the draft handed over BEFORE it is queued (sign, queue, mark is the one order): a crash between the two writes leaves a draft marked as handed over that the outbox never saw, so it is never owed again (N17)
+# killers: azlin-entitle:hand_over_signs_queues_and_marks_in_that_order, azlin-entitle:n17_a_crash_at_every_point_resumes
+# replay: iso/scripts/mutants.sh --patch iso/mutants/X-DELTA-W1S13A-11-order.patch   (apply: git apply from the repository root; undo: git apply -R)
+# mutant: mark_before_queue
+# guard: service.rs `hand_over` signs, queues, THEN marks: a cut after the queue leaves the draft owed (it is queued again, the same bytes); a cut before it leaves nothing marked. Hand mutant zn-hand-over-order of the round f1c6872c2.
+diff --git a/iso/crates/azlin-entitle/src/service.rs b/iso/crates/azlin-entitle/src/service.rs
+--- a/iso/crates/azlin-entitle/src/service.rs
++++ b/iso/crates/azlin-entitle/src/service.rs
+@@ -69,8 +69,8 @@
+     draft: &EntitlementDraft,
+ ) -> Result<HandedOver, HandOverError> {
+     let signed = sign(draft, canon, signer)?;
++    let marked = ledger.handed_over(&draft.account, draft.version);
+     let enqueued = outbox.enqueue(now, signed)?;
+-    let marked = ledger.handed_over(&draft.account, draft.version);
+     Ok(HandedOver { enqueued, marked })
+ }
+ 
