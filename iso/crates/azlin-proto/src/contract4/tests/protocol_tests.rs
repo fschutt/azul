@@ -173,7 +173,7 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
         .collect();
     assert_eq!(named, FEATURES_KNOWN, "the features of hello");
     assert!(
-        sec.contains("five attempts **est.**"),
+        sec.contains("Retries are bounded (five attempts **est.**, with jittered backoff)"),
         "the retry bound moved"
     );
     assert_eq!(RETRY_ATTEMPTS, 5);
@@ -186,7 +186,12 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
         .map(|n| Verb::from_name(n).expect("a verb"))
         .collect();
     assert_eq!(verbs, READ_BEFORE_REPEAT);
-    assert!(sec.contains("makes 0-RTT safe for shard writes"));
+    assert!(
+        sec.lines().any(|l| l
+            .trim_end()
+            .ends_with("That is what makes 0-RTT safe for shard writes.")),
+        "the sentence that names the verbs 0-RTT is safe for moved"
+    );
     assert_eq!(ZERO_RTT_VERBS, [Verb::ShardPut]);
     let frame = |label: &str| -> String {
         let line = sec
@@ -197,8 +202,26 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     };
     assert_eq!(frame("request"), REQUEST_LAYOUT);
     assert_eq!(frame("response"), RESPONSE_LAYOUT);
-    assert!(sec.contains("flag bits: idempotent, 0-RTT allowed"));
-    assert!(sec.contains("Key 0 (`crit`)"));
+    // the flag bits: exactly the two the code defines, in the plan's order
+    let flags_line = sec
+        .lines()
+        .find(|l| l.trim_start().starts_with("- flag bits:"))
+        .expect("the plan's flag bits");
+    let flags: Vec<&str> = flags_line
+        .trim_start()
+        .trim_start_matches("- flag bits:")
+        .trim()
+        .trim_end_matches('.')
+        .split(',')
+        .map(str::trim)
+        .collect();
+    assert_eq!(flags, ["idempotent", "0-RTT allowed"], "the flag bits");
+    assert_eq!(usize::try_from(FLAGS_KNOWN.count_ones()), Ok(flags.len()));
+    assert_eq!((FLAG_IDEMPOTENT, FLAG_ZERO_RTT), (0x0001, 0x0002));
+    assert!(
+        sec.contains("Key 0 (`crit`) lists keys the receiver must understand, or refuse."),
+        "the sentence about crit moved"
+    );
     assert_eq!(KEY_CRIT, 0);
 }
 
