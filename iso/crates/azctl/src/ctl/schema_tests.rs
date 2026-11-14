@@ -579,14 +579,24 @@ fn rf12_squash_a_database_of_a_later_epoch_is_refused_as_newer() {
 /// (REVIEW28 T2-12): [`FIXTURES`] pins its hash.
 const V2_SQL: &str = include_str!("../../../../schema/fixtures/control-v2.sql");
 
+/// control.sql as version 3 had it, before the restore latch (ARCH31-4R, version 4). Never edited: [`FIXTURES`] pins its hash.
+const V3_SQL: &str = include_str!("../../../../schema/fixtures/control-v3.sql");
+
 /// The schema each fixture holds: `(version, its text, the hash control.sql had at that version)`.
 /// A step is tested from the fixture of the version before it: when VERSION goes up, the control.sql
 /// of the old version is copied to `schema/fixtures/control-v<old>.sql` and listed here.
-const FIXTURES: &[(i64, &str, &str)] = &[(
-    2,
-    V2_SQL,
-    "cb1a7c0b68bdbb03020574070371e3b40ab7b2e3e0cb16c96afe4552a4c4ec16",
-)];
+const FIXTURES: &[(i64, &str, &str)] = &[
+    (
+        2,
+        V2_SQL,
+        "cb1a7c0b68bdbb03020574070371e3b40ab7b2e3e0cb16c96afe4552a4c4ec16",
+    ),
+    (
+        3,
+        V3_SQL,
+        "3bae3ca69c6a2ff5927f65fb0db96a1bc0eecb17f820c5a442fc883058f4b157",
+    ),
+];
 
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -701,6 +711,58 @@ fn t2_12_a_database_migrated_from_version_2_has_the_schema_a_fresh_one_has() {
     assert!(
         extra.is_empty() && missing.is_empty(),
         "a database migrated from version 2 differs from a fresh one.\nonly in the migrated one: {extra:#?}\nonly in the fresh one: {missing:#?}"
+    );
+}
+
+/// ARCH31-4R (version 4): the same comparison from the fixture of version 3: a database made before the restore latch, brought up by
+/// step 4, `MIGRATIONS` (the two report columns of restore_requests) and control.sql's additive apply (the table `restore_outcomes`, its
+/// unique index and the two indexes of restore_requests), has the schema a fresh one has, object for object.
+#[test]
+fn t2_12_a_database_migrated_from_version_3_has_the_schema_a_fresh_one_has() {
+    let migrated = Arc::new(Mutex::new(Vec::new()));
+    let fresh = Arc::new(Mutex::new(Vec::new()));
+    let dir = tempfile::tempdir().unwrap();
+    let out = migrated.clone();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.client.apply_schema(V3_SQL).await.unwrap();
+        ctl.client.apply_schema(TAX_SQL).await.unwrap();
+        ctl.client
+            .execute(
+                "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, 3, 1)",
+                azlin_proto::args![EPOCH],
+            )
+            .await
+            .unwrap();
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 3 });
+        *out.lock().unwrap() = shape(&ctl).await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let out = fresh.clone();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        *out.lock().unwrap() = shape(&ctl).await;
+    });
+    let (migrated, fresh) = (migrated.lock().unwrap(), fresh.lock().unwrap());
+    // the listing reads the whole schema: at least one object for every statement control.sql has
+    // that makes one (a floor of the schema's own, not a number picked: it was 200 once, and the
+    // schema made 168)
+    let made = split_sql(SCHEMA_SQL)
+        .iter()
+        .filter(|s| s.trim_start().to_ascii_lowercase().starts_with("create "))
+        .count();
+    assert!(made > 100, "the schema's statements were read: {made}");
+    assert!(
+        fresh.len() >= made,
+        "the listing reads the schema: {} objects of the {made} its statements make",
+        fresh.len()
+    );
+    let only_in = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|x| !b.contains(x)).cloned().collect()
+    };
+    let (extra, missing) = (only_in(&migrated, &fresh), only_in(&fresh, &migrated));
+    assert!(
+        extra.is_empty() && missing.is_empty(),
+        "a database migrated from version 3 differs from a fresh one.\nonly in the migrated one: {extra:#?}\nonly in the fresh one: {missing:#?}"
     );
 }
 

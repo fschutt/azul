@@ -270,65 +270,18 @@ pub const UNSIGNED_ACTED_ON: &[Allow] = &[
         basis: Basis::Open("B2-6"),
         why: "the node unseals the bytes of a freeze and takes them as the cutoff of an owner's index commits, though nobody judges the row: the leader signs its rows (nodesig::frozen_insert) and the poll reads the signature, but the install is still to keep only nodesig::judge_frozen's verified rows - the signer's key comes from the cluster's signed nodes rows, which the snapshot holds for the node's own block only - and the leader is to delete and rewrite a refused row (X-AR2-A9; B30-N-NODE, B30-N-STATUS)",
     },
-    // X-AR2-A4 is closed for the word while the leader reads the row, X-DELTA-NODE5-1 for an edit of a signed
-    // column: the leader decides whether a signed restore request ran from its own replica
-    // (restore_status::leader_next, repair.rs restore_rows), so a node's word in `status` cancels nothing it
-    // reads. The sweep that reads the rows no longer saying `queued` is not blinded by junk rows (X-DELTA-OFFSITE4-1:
-    // repair.rs swept_restores_stmt), by a busy leader (RestoreMemory::open_pass), by the SHAPE of a row (X-DELTA-OFFSITE5-1..-6:
-    // every read of the table is typed and bounded in SQL and keeps out the rows whose signed columns are not of the shape the
-    // token server writes; restore_status, tested over the matrix of every storage shape of every column, restore_matrix) or by a
-    // NUMBER a node token writes (X-DELTA-OFFSITE7-1): no read pages, orders or names a row by its rowid, the one key of a row that
-    // no signature covers and that a plain UPDATE changes - they stand on restore_status::key_sql, the hex of the signed id - and
-    // a source gate reads the whole backend for a statement over the table that names one
-    // (tests/restore_keys_gate_tests.rs). What it can be blinded by is ROWS between the pass and a request: 60,000 well-formed
-    // ones written once, or 1,000 that a node token moves in front of the request again after each sweep (the price, below:
-    // a key fixes the place of a signed row, not the number of rows before it; X-DELTA-OFFSITE8B-4, open). The token server's
-    // poll re-verifies the row (rowsig::restore_signed) and answers `refused`,
-    // never the stored word, for one whose signed columns or `sig` were edited, and the leader tells the operator once per
-    // request. What is left is the word route beyond the sweep's reach, the junk the sweep's budget cannot outlast (written once,
-    // or moved after each sweep) and the executor's unsigned report (below), and the cap of the token server (X-OFFSITE2-1: it
-    // counts every row beyond the hundred it reads, and a finished request a node token put back to queued).
+    // ARCH31-4R (ARCH29 9.11): the leader's report (status, done_at, objects, error) is signed by its node key (report_node,
+    // report_sig) and the token server's tick latches the first verified terminal report into `restore_outcomes`, which a token
+    // master signs: the poll, the cap and the leader read that latch and never the word (X-AR2-A4 for the word route,
+    // X-DELTA-OFFSITE6-1). What is left is the table's writability.
     Allow {
         table: "restore_requests",
         used: None,
         basis: Basis::Open("X-AR2-A3"),
-        why: "a node token holds all four verbs on this table (Turso grants per table and verb, never per column, and narrowing to read and update would leave the update): \
-it can delete or replace a restore row, add rows of its own of any shape SQLite stores (a BLOB or a NULL in `id`, which is no `not null`; a REAL or 9e999 in an integer column; a megabyte in a text one), \
-put a finished one back to queued, renumber a row (the `rowid` is no column of the schema and no signature covers it) and edit a signed column or the sig together with a word. \
-Every read of the table - the leader's queue and sweep, the token server's cap, poll and tick, the key rotation, azctl - selects only columns typed, bounded and lossless in SQL (a value out of shape reads as NULL, a text is the hex of its bytes so that a text that is no UTF-8, which SQL cannot tell from one that is, never reaches the control database's JSON, a status is whole or no word; the leader selects seven columns and never the report) \
-and keeps out the rows whose five signed columns are not of the shape the token server writes (a text id of 1 to 64 bytes, a text bucket and prefix of at most 64 and 1,024 bytes, integer as_of and requested_at); \
-the same shape is read in Rust strictly, so a BLOB prefix is never the signed empty prefix of a whole-drive request and a text that is no UTF-8 is no request. \
-No read pages, orders or names a row by a number a node token can reassign (X-DELTA-OFFSITE7-1): the key of a row is the hex of its id (restore_status::key_sql), which the token server signs and which is unique, \
-so the order (requested_at, key) is total and where a SIGNED row stands against the end of a page is fixed by its signed columns (the rows before it are the node token's own: see the price below). \
-The sweep's cursor, the look at older requests, the key rotation's and the tick's pages, the tick's delete, the cap's guard and the leader's refusal of a row that does not read (by the bytes of its id, through the primary key) all stand on it; \
-the one statement that names a rowid selects and deletes in the same statement. \
-A source gate reads the whole backend for a statement over this table that names a rowid, and the tests run every reader over a table that a node token changes between two reads: every edit of every column of the matrix (the rowid and the signed columns included), a row replaced, rows inserted and deleted, a leader that takes over. \
-A page of 200 rows is about 115 KB for requests of the usual size and at most about 0.53 MB whatever the table holds (every text as long as the shape lets it be: two characters a byte), against the 10,000,000 bytes the control database answers; \
-and a test plants 250 junk rows of each of 74 shapes of the eleven columns (the ten of the table and its rowid; twelve rows of a megabyte each for a shape that is fat) beside a request a node put to done and one still queued: no read fails, none is larger than 400 KB, the sweep works the first and the queue the second. \
-The leader runs only a row whose signature checks and decides what ran from its own replica, so a node's word cancels nothing as long as the leader reads the row: it reads the queue every three seconds and, every minute, the rows that no longer say queued - made within the last hour, and, for a leader that has led without a break since its last sweep (one large restore keeps the loop for hours), within the hour plus the time it did not sweep, never longer than the age after which a request is refused. \
-The sweep reads that window a page of 200 rows at a time, five pages a sweep, a pass going on from sweep to sweep unless one round began more than a minute after the one before it (so a slow control database does not shorten it), and only rows with the whole shape (a signature's length of text and an integer stamp not past the database's clock by five minutes besides), so a junk row of any other shape costs the leader nothing and one of that shape costs one failed check of the thousand a sweep reads. \
-The queue and the sweep are two reads, each told on its own when it fails five minutes in a row, and neither stops the other. \
-A row that does not verify is refused when it says queued or a word nobody ends a request with (written only while it says that word, never over an end, twenty a round) and told otherwise, twenty names a round and the rest in one event; \
-a queued row that does not read as a request at all (a text that is no UTF-8 in its id or prefix, which SQL cannot tell) is refused by the bytes of its id, within the queue's twenty rows a round; \
-the rows no read can select are counted in one event, never named; the cap lists the rows it found unsigned by their key. \
-For an edited row the token server's poll answers refused ('this request could not be verified: look at the drive before you ask again'), never the stored word. \
-The token server's tick drops, in batches of 1,000 rows and five batches of each kind a tick (a flood of 100,000 rows takes twenty ticks, and the rest is told), rows whose columns have no shape or whose stamp lies past the clock at the delete by five minutes, rows that wait with no signature of the shape an hour after they were written, rows that wait and that no token master the server holds signed an hour after they were written (it checks the signature, 2,500 rows a tick), and what ended after 30 days or has not ended after seven. \
-Still open: a request a node put to done that no leader read within its reach - a leaderless stretch of more than an hour (a leader that has just taken over starts at the hour: its replica is the only witness of what the group applied, and a longer reach would run again a restore a rebuilt group never saw) - is not run, and the poll answers its stored word, done; \
-since X-DELTA-OFFSITE5-4 the leader's first sweep reads the requests of the last six days outside its hour that say they ended and tells, in one event, the ones its replica never applied, but runs none; \
-a request is hidden from the sweep by the rows between the pass's cursor and itself in the order the sweep reads (newer, or of its own stamp with a greater id), and only by those: the place of a signed request in that order is fixed by its signed columns, the rows before it are the node token's - it writes them and it moves the ones it wrote. A sweep reads 1,000 rows (five pages of 200) and its hour holds 60 sweeps. \
-A node token that writes rows ONCE needs 60,000 well-formed ones (a signature's length of garbage, a word that ended, a stamp from the request's own up to the database's clock) in front of the request, by one statement (an insert from a recursive select: 0.14 s and 11 MB for the 60,000 on SQLite 3.43.2), to keep it out of every sweep of its hour, and 59,999 do not: a request with n rows in front of it is first read by sweep number ceil((n + 1) / 1,000) (a test runs the pass over both numbers: the sixtieth sweep reads the request, the sixty-first when there are 60,000). \
-A node token that writes AGAIN between two sweeps needs 1,000: after each sweep it takes the junk the sweep read to a stamp behind the cursor and in front of the request, and the next sweep reads the same thousand rows again; one UPDATE statement after each sweep does it (`update restore_requests set requested_at = requested_at - 1 where ..`: 13 ms for 1,000 rows on SQLite 3.43.2), and the pass reaches the request in none of the sixty sweeps of its hour (a test runs it: sixty-one sweeps and a move after each; the same thousand rows left where they are, the second sweep reads the request). The key of a row does not cure this: it fixes where a signed row stands, never how many rows the node token puts before it. \
-Nothing clears the rows inside that hour: the leader refuses at most twenty rows of an odd word a round and the tick drops a row that waits an hour after it was written, but a row that says done is kept 30 days and leaves the sweep's window only after an hour. \
-The junk is told once (a page, twenty ids by name a round, the rest in one event) and the request is not named, and the poll answers its stored word, done. \
-The word comes first: a request that still says queued when the leader's queue is read, every three seconds, is run by the queue whatever the sweep reads, so a node token has to put it to done in those three seconds or while the leader is inside a long restore. \
-The price assumes the leader's rounds are on time (a round that begins more than a minute after the one before it, as after a restore that holds the loop, starts the pass again from the top). \
-With the experiment C04 run (X-AR2-A3: a node token loses INSERT and DELETE) the 60,000 rows written at once are gone - the rows in front of the request would have to exist, and the table holds the requests of the last 30 days - and the 1,000 moved rows are not: a node token takes any 1,000 rows of the table (each a customer's request that no longer verifies, told as such) into the window by UPDATE and moves them after each sweep, so the grant ends the one-statement flood and leaves the price at one UPDATE after each sweep wherever the table holds 1,000 other rows (the hiding ends for a table of fewer: a sweep reads its whole window); X-DELTA-OFFSITE8B-4, open: no key cures it, a table that no node token writes does; \
-the database side of the sweep is not bounded by the shape (its statement visits every row of the six days: the tick's drops bound the table); \
-the executor's report (status, done_at, objects, error) is an unsigned report any node token can write - it is to be a node-signed row the poll shows (RF19, B30-T-SCHEMA), after which the word route is gone, and the structural cure of the shapes is a check on the table that no writer can bypass (X-OFFSITE5-S1, B30-T-SCHEMA); \
-and the cap of the token server reads the oldest 100 waiting rows of a drive's shape (WAITING_ROWS_MAX), counts the ones that verify, leaves the others it read out of the queueing guard by key and counts every row beyond the hundred whatever it is: \
-103 junk rows of the shape shut the drive's restores (429, too_many_restores, said to the customer) until the tick drops them an hour after they were written, \
-and a finished signed request a node token puts back to queued counts as a restore that waits until the leader reports it again (the next round, three seconds), \
-so a node token that repeats the flip of three requests holds the drive at 429 for as long as it repeats it and nothing pages (X-OFFSITE2-1, open: count the rows that verify, read in pages; a denial and no loss)",
+        why: "a node token holds all four verbs on this table (Turso grants per table and verb, never per column, and on Turso Cloud not even per table): \
+it can delete or replace a restore row, add rows of any shape SQLite stores, and write the leader's report columns (status, done_at, objects, error, report_node, report_sig: `mutable_unsigned`) beside a signed request. \
+After ARCH31-4R no reader ACTS on those columns unverified: the token server's poll answers the furthest report whose node signature verifies (the latch `restore_outcomes`, signed by a token master, written by the token server's tick; the poll writes nothing), its cap counts the requests no latched end covers, and the leader decides by its own replica and that latch (`restore_latch::decide`), reading the table through one page statement whose work does not grow with what the table holds and whose keys are the signed id and stamp. \
+What stays until the split by writer and S43's signed restore record: a node token can delete a request before the leader's first read (it then never runs, the customer's poll says unknown and the operator is not told), delay a request's start by keeping rows in front of the leader's cursor (the leader tells them and the token server's tick pages them; a stall that never ends needs a statement every round and a way to see where the cursor is), shut one drive's cap for an hour with more than 100 junk rows naming its bucket, and delete a latch row (healed from the evidence while it stays); a node KEY, not a token, can latch a false `done`. X-DELTA-OFFSITE8B-4 stays PARTIAL for that reason.",
     },
 ];
 
@@ -910,16 +863,33 @@ pub const TABLES: &[Table] = &[
         &[],
         &[Use::Authorize],
     ),
-    // the request (id, bucket, prefix, as_of, requested_at) is signed; status, done_at, objects and
-    // error are a report any node token can write (the matrix grants per table). The leader acts on
-    // none of them (restore_status::leader_next); only the token server's cap counts `status`
-    // (UNSIGNED_ACTED_ON), and it displays done_at, objects and error to the drive's members, for a
-    // row whose five signed columns still verify (rowsig::restore_signed) and as `refused` otherwise.
+    // the request (id, bucket, prefix, as_of, requested_at) is signed by a token master; status, done_at, objects and error are the
+    // executor's report, now SIGNED by its node key (report_node, report_sig) and listed here because a node token can write them
+    // (the matrix grants per table): the leader acts on none of them (restore_latch::decide reads its replica and the latch), the
+    // token server's poll and cap read the latch, and azctl shows them as the node's word.
     row(
         "restore_requests",
         GRANTS_RESTORE_REQUESTS,
         Auth::MasterSigned,
-        &["status"],
+        &[
+            "status",
+            "done_at",
+            "objects",
+            "error",
+            "report_node",
+            "report_sig",
+        ],
+        &[Use::Authorize],
+    ),
+    // ARCH31-4R: the token server's verified record of how a request ended; a token master signs every row, the leader reads it
+    // (`Node: READ` is policy: a node token on Turso Cloud writes any table of ctl, the signature is what stops a forged latch).
+    // The one table of ctl the token server writes until S43's signed restore record replaces it (ARCH29 9.11.7; test D5 allows it).
+    row(
+        "restore_outcomes",
+        // the node's READ is added with the leader's page (ARCH31-4R unit U4a): nothing of the node's reads the table before it
+        GRANTS_NONE_NONE,
+        Auth::MasterSigned,
+        &[],
         &[Use::Authorize],
     ),
     row(

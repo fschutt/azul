@@ -397,7 +397,7 @@ pub struct Request {
 /// The bytes of a text column of a row one of this module's select lists made: the hex it carries ([`Col::bounded_sql`])
 /// decoded. None for NULL (a column that was no text, or longer than its bound) and for anything that is not hex, such
 /// as the plain text of a column some reader selected as it is: that is never taken for the bytes of one.
-fn bytes_of(r: &Row<'_>, name: &str) -> Option<Vec<u8>> {
+pub(crate) fn bytes_of(r: &Row<'_>, name: &str) -> Option<Vec<u8>> {
     match r.column(name) {
         Ok(Value::Text(hex)) => crate::hex_decode(hex),
         _ => None,

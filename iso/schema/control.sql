@@ -535,7 +535,18 @@ create table if not exists restore_requests (  -- "restore the drive as of ..." 
   id text primary key, bucket text not null, prefix text not null, as_of integer not null,
   requested_at integer not null, status text not null default 'queued',   -- queued | running | done | failed | refused (a report; the leader's own replica decides what ran)
   done_at integer, objects integer, error text,
-  sig text);                            -- AZLINSEC17: the leader applies only signed requests
+  sig text,                             -- AZLINSEC17: the leader applies only signed requests
+  report_node integer, report_sig text);  -- ARCH31-4R (9.11): the leader's report is SIGNED with its node key (the four report columns above are what it covers); evidence, the token server's latch is the state
+create table if not exists restore_outcomes (   -- ARCH31-4R (9.11): how a restore request ended, as the token server verified a node's signed report: the ONE table of ctl a token master signs and the nodes read (until S43's signed restore record)
+  request_id text not null,
+  status text not null,                          -- running | done | failed: the node's report as written
+  done_at integer, objects integer, error text,  -- the report's other fields
+  node_id integer not null,                      -- the node whose key signed the report
+  report_sig text not null,                      -- that node's Ed25519 signature over the report: the evidence, kept
+  latched_at integer not null,                   -- the token server's clock when it verified the report
+  sig text,                                      -- a token master's signature over azlin_proto::restore_latch::outcome_msg (all of the above and the request's digest)
+  primary key (request_id, status));
+create unique index if not exists restore_outcomes_one_end on restore_outcomes(request_id) where status <> 'running';
 create table if not exists share_grants (     -- S14: a prefix of an owner's bucket shared with another drive
   id text primary key, bucket text not null, prefix text not null,
   owner_drive text not null, grantee_drive text not null,
@@ -645,6 +656,8 @@ create index if not exists access_keys_bucket on access_keys(bucket);          -
 create index if not exists link_blocks_bucket on link_blocks(bucket);          -- every node's poll
 create index if not exists restore_requests_queue on restore_requests(status, requested_at);  -- leaders, every 3 s
 create index if not exists restore_requests_window on restore_requests(requested_at);        -- leaders: every signed request of the window, whatever its status (REVIEW28 X-AR2-A4)
+create index if not exists restore_requests_stamp_id on restore_requests(requested_at, id);      -- ARCH31-4R: the keyset of the leader's and the tick's page, a seek on both columns (9.11.5)
+create index if not exists restore_requests_bucket on restore_requests(bucket, requested_at);    -- ARCH31-4R: the token server's cap reads one bucket's requests (9.11.5)
 create index if not exists share_grants_bucket on share_grants(bucket);              -- every node's poll
 create index if not exists share_grants_grantee on share_grants(grantee_drive);      -- a drive's shares
 create index if not exists disk_health_at on disk_health(at);                  -- the watcher

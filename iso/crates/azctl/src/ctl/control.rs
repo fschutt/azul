@@ -47,6 +47,9 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("node_config", "version", "integer not null default 0"),
     ("node_config", "sig", "text"),
     ("restore_requests", "sig", "text"),
+    // ARCH31-4R (9.11): the leader signs its report with its node key; the token server's latch (restore_outcomes) is the state
+    ("restore_requests", "report_node", "integer"),
+    ("restore_requests", "report_sig", "text"),
     // AZLINSEC17 F25: the token server's own rows carry a token master's MAC (rowsig::row_mac)
     ("drive_tokens", "mac", "text"),
     // a family's current token not presented yet: the token before it may refresh again

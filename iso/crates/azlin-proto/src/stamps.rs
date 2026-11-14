@@ -421,6 +421,8 @@ pub const STAMPS: &[Stamp] = &[
         None,
     ),
     s("restore_requests", "done_at", Stamper::Node, &[], None),
+    s("restore_outcomes", "done_at", Stamper::Node, &[], None),
+    s("restore_outcomes", "latched_at", Stamper::Worker, &[], None),
     s("share_grants", "created_at", Stamper::Worker, &[], None),
     s("share_grants", "accepted_at", Stamper::Worker, &[], None),
     s("share_grants", "revoked_at", Stamper::Worker, &[], None),

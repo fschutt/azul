@@ -426,8 +426,9 @@ pub const SCHEMA_EPOCH: i64 = 1;
 /// `ctl/schema.rs`); azctl's `VERSION` is this one, so the server that compares a database with
 /// it and the tool that migrates the database to it cannot disagree. Version 3 is the one schema
 /// batch of round 30 (ARCH28 Q35: the receipts, the signed `bucket_frozen`, the key of
-/// `canary_runs`, `drives`' version and MAC, an id of `nodes` that is never reused).
-pub const SCHEMA_VERSION: i64 = 3;
+/// `canary_runs`, `drives`' version and MAC, an id of `nodes` that is never reused). Version 4 is the restore latch
+/// (ARCH31-4R: `restore_outcomes`, the leader's signed report columns, two indexes of `restore_requests`).
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The answer of a read of a table an older database may lack (REVIEW28 X-AR3-N6, ARCH28 RF14
 /// step 5): found, absent - the table is not there, so no row of it was ever written - or

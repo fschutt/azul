@@ -40,7 +40,8 @@ use crate::q::{self, Col, Entry, Kind, What};
 /// behind here, in the same commit.
 pub const SCHEMAS: &[(u32, &str)] = &[
     (2, include_str!("../../../schema/fixtures/control-v2.sql")),
-    (3, include_str!("../../../schema/control.sql")),
+    (3, include_str!("../../../schema/fixtures/control-v3.sql")),
+    (4, include_str!("../../../schema/control.sql")),
 ];
 
 /// The oldest schema version the registry keeps.
