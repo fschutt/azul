@@ -113,6 +113,8 @@ pub mod upgrade_mark;
 pub mod usage;
 pub mod voucher;
 pub mod watcher;
+// question 1 of the ten (ARCH29 9.4) as a compile error: `witness!` and the one list of the crate's witness types (ARCH31-6)
+pub mod witness;
 
 pub use errors::AzlinError;
 pub use secret::Secret;
