@@ -1149,6 +1149,66 @@ async fn a_half_done_or_false_restore_is_told_once_per_stint_and_paged() {
     );
 }
 
+/// P-A (2.17, ARCH29 9.11.2): the tellings that leave a half-done or a false restore behind are events of the PAGED kind `restore_altered`, and the one that is only the
+/// operator's record - the requests the token server's record says ended that this replica holds no answer of - is the kind `restore`, no page: what `Why::paged` says
+/// is what the events do. The three cells through the production pass with the tap on (a request applied in part whose end the latch says, an applied one the latch says
+/// failed, a request no replica answer exists of that the latch says ended); the test of the set of tellings alone could not tell an event of another kind.
+#[tokio::test]
+async fn the_tellings_that_leave_a_half_done_or_false_restore_behind_are_events_of_the_paged_kind()
+{
+    let bed = Bed::new();
+    // half applied by a leader that stopped, and the latch says it ended (a snapshot taken mid-restore)
+    bed.queue("r_part", "p/", 60);
+    let _ = bed
+        .round(
+            &mut RestoreMemory::default(),
+            Instant::now(),
+            Some(1),
+            bed.t,
+        )
+        .await;
+    bed.latch("r_part", rl::ReportStatus::Done);
+    // applied whole, and the latch says failed
+    bed.queue("r_lie", "q/", 60);
+    let mut earlier = RestoreMemory::default();
+    let _ = bed.once(&mut earlier).await;
+    bed.latch("r_lie", rl::ReportStatus::Failed);
+    // a request the latch says ended and this replica never answered (a group rebuilt from an older snapshot)
+    bed.queue("r_gone", "q/", 90);
+    bed.latch("r_gone", rl::ReportStatus::Done);
+    crate::util::logging::tap();
+    let _ = bed.once(&mut RestoreMemory::default()).await;
+    let said = events();
+    let kind_of = |id: &str| {
+        let about: Vec<_> = said
+            .iter()
+            .filter(|(_, m)| m.contains(&format!("restore {id}:")))
+            .collect();
+        assert_eq!(about.len(), 1, "{id}: told once: {said:?}");
+        about[0].0.clone()
+    };
+    assert_eq!(
+        kind_of("r_part"),
+        "restore_altered",
+        "applied in part, and ended by the record"
+    );
+    assert_eq!(
+        kind_of("r_lie"),
+        "restore_altered",
+        "applied whole, and failed by the record"
+    );
+    let record: Vec<_> = said
+        .iter()
+        .filter(|(_, m)| m.contains("ended according to the token server's record"))
+        .collect();
+    assert_eq!(
+        record.len(),
+        1,
+        "one event for the requests no answer exists of: {said:?}"
+    );
+    assert_eq!(record[0].0, "restore", "the operator's record, no page");
+}
+
 /// X-DELTA-OFFSITE5-7 (carried over by ARCH31-4R, X-DELTA-NODE-DATA-2; the old test of the sweep's numbers went with the sweep): the allowance of
 /// `restore_requests` in `authority.rs` is text, and a text that states a number the code no longer has is a lie the next reader believes. It names
 /// the numbers of the leader's loop and of the cap, each derived here from its constant: the page of 200 rows, the round of three seconds, the 240,000
