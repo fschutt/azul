@@ -47,8 +47,17 @@ fn peer() -> Row {
         ("ban_reason", json!(null)),
         ("ban_until", json!(null)),
         ("ban_mac", json!(null)),
-        ("bucket_block_id", json!(1)),
     ]
+}
+
+/// `a` with the peer drive `d_y`: its row, and the bucket statement's answer (the block of its bucket) after the answers that exist.
+fn with_peer(a: Answers) -> Answers {
+    let mut a = with(a, PEER, vec![peer()]);
+    a.push((
+        "from buckets where name",
+        vec![vec![("block_id", json!(1))]],
+    ));
+    a
 }
 
 fn grant(owner: &str, grantee: &str, accepted: bool) -> ShareGrant {
@@ -107,7 +116,7 @@ fn arg(stmt: &J, i: usize) -> J {
 
 #[test]
 fn an_owner_shares_a_folder_signed_and_logged() {
-    let a = with(me(10_000), PEER, vec![peer()]);
+    let a = with_peer(me(10_000));
     let (svc, _, sent) = scripted_sent(a);
     let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "rw", "cap_bytes": 5_000})
         .to_string();
@@ -150,7 +159,7 @@ fn a_share_names_a_folder_a_cap_and_another_drive() {
         json!({"prefix": "shared/", "grantee": "d_y", "perms": "admin"}),
     ];
     for body in refused {
-        let (svc, seen, _) = scripted_sent(with(me(10_000), PEER, vec![peer()]));
+        let (svc, seen, _) = scripted_sent(with_peer(me(10_000)));
         let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares", &body.to_string()), T));
         assert_eq!(r.status, 400, "{body}: {}", body_of(&r));
         assert!(writes(&seen).is_empty(), "{body}");
@@ -218,7 +227,7 @@ fn revoking_a_share_cuts_its_credentials_and_gives_the_cap_back() {
         "from share_grants where id",
         vec![grant_row(&g)],
     );
-    let a = with(a, PEER, vec![peer()]);
+    let a = with_peer(a);
     let a = with(
         a,
         "coalesce(sum(cap_bytes), 0) as caps",
@@ -252,7 +261,7 @@ fn a_share_s_credentials_name_only_its_folder() {
         "from share_grants where id",
         vec![grant_row(&g)],
     );
-    let a = with(a, PEER, vec![peer()]);
+    let a = with_peer(a);
     let (svc, _, _) = scripted_sent(a);
     let r = ready(svc.handle(
         call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
@@ -278,7 +287,7 @@ fn a_share_s_credentials_name_only_its_folder() {
         "from share_grants where id",
         vec![grant_row(&pending)],
     );
-    let (svc, _, _) = scripted_sent(with(a, PEER, vec![peer()]));
+    let (svc, _, _) = scripted_sent(with_peer(a));
     let r = ready(svc.handle(
         call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
         T,
@@ -336,7 +345,7 @@ fn a_drive_outside_the_share_can_neither_accept_end_nor_mint_it() {
             "from share_grants where id",
             vec![grant_row(&other)],
         );
-        scripted_sent(with(a, PEER, vec![peer()]))
+        scripted_sent(with_peer(a))
     };
     for (method, path, status, error) in [
         (
@@ -382,7 +391,7 @@ fn a_drive_outside_the_share_can_neither_accept_end_nor_mint_it() {
             "from share_grants where id",
             vec![grant_row(&g)],
         );
-        let (svc, _, _) = scripted_sent(with(a, PEER, vec![peer()]));
+        let (svc, _, _) = scripted_sent(with_peer(a));
         let r = ready(svc.handle(
             call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
             T,
@@ -401,7 +410,7 @@ fn a_drive_outside_the_share_can_neither_accept_end_nor_mint_it() {
         (grant("d_y", "d_x", true), me_as("read_only")),
     ] {
         let a = with(mine, "from share_grants where id", vec![grant_row(&g)]);
-        let (svc, _, _) = scripted_sent(with(a, PEER, vec![peer()]));
+        let (svc, _, _) = scripted_sent(with_peer(a));
         let r = ready(svc.handle(
             call("POST", "/v1/drives/d_x/shares/s_1/credentials", "{}"),
             T,
@@ -482,7 +491,7 @@ fn a_banned_or_locked_down_grantee_s_share_credentials_are_cut() {
 /// an unknown error. Nothing is written.
 #[test]
 fn k9_12_a_read_only_owner_is_refused_a_share_with_the_contract_s_code() {
-    let a = with(me_as("read_only"), PEER, vec![peer()]);
+    let a = with_peer(me_as("read_only"));
     let (svc, _, sent) = scripted_sent(a);
     let body = json!({"prefix": "shared/", "grantee": "d_y", "perms": "ro"}).to_string();
     let r = ready(svc.handle(call("POST", "/v1/drives/d_x/shares", &body), T));

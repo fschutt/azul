@@ -135,12 +135,11 @@ pub(crate) async fn find_drive<H: HttpPost>(
     svc: &Service<H>,
     id: &str,
 ) -> Result<Option<Drive>, Response> {
-    // the rollout's knob in the same read (WO-1): whether a drive row must carry its MAC
-    let sql = format!("select d.*, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2", entitlement::KNOB_COLUMNS);
+    // the drive in its own database (A3, ARCH29 9.12.2); the bucket's block and the rollout's knob (WO-1: whether a drive row must carry its MAC) follow in one control request
     let r = svc
         .dbs
         .accounts
-        .query(&sql, args![rowsig::DRIVE_MAC_REQUIRED_KEY, id])
+        .query("select d.* from drives d where d.id = ?", args![id])
         .await
         .map_err(db_err)?;
     let Some(row) = r.first() else {
@@ -161,7 +160,8 @@ pub(crate) async fn find_drive<H: HttpPost>(
     // row's version and MAC are the ones that check read (`DriveRow::of`: a row from before the
     // columns is version 0 with no MAC), as the share peer's loader takes them - never read a
     // second time here by another rule
-    let entitled = entitlement::verified(svc, &row, id)?;
+    let facts = entitlement::ctl_facts(svc, &bucket).await?;
+    let entitled = entitlement::verified(svc, &row, facts.knob, id)?;
     // gone is what the pool's retirement made the drive - its status `retired`, as the MAC vouches for it - and never what
     // the unsigned `deleted_at` says: a writer set it to hide a lapsed, signed drive from every reader and from the tick
     // (X-DELTA-SCHEMA-MONEY2-2)
@@ -175,7 +175,7 @@ pub(crate) async fn find_drive<H: HttpPost>(
         bucket,
         // the bucket row's block (AZLINSEC17 F30): `bucket move` switches that one; null without
         // a bucket row (a left join), then the drive's own
-        block_id: match row.opt_i64("bucket_block_id") {
+        block_id: match facts.block_id {
             Some(block) => block,
             None => row.int("block_id").map_err(row_err)?,
         },

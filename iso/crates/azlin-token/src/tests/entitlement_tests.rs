@@ -1340,6 +1340,7 @@ fn x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does
     let (svc, _db) = signed("read_only", T - 20 * DAY);
     let reading = ready(azlin_proto::private::rows::read_drive(
         &svc.db,
+        &svc.db,
         macs(),
         "d_x",
     ))
@@ -1349,6 +1350,7 @@ fn x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does
         "{reading:?}"
     );
     let reading = ready(azlin_proto::private::rows::read_drive(
+        &svc.db,
         &svc.db,
         macs(),
         "d_nobody",
@@ -1360,6 +1362,7 @@ fn x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does
         db.exec(plant);
         let planted = stored(&db);
         let reading = ready(azlin_proto::private::rows::read_drive(
+            &svc.db,
             &svc.db,
             macs(),
             "d_x",
@@ -1421,6 +1424,7 @@ fn x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does
             live: false,
         };
         let opened = ready(crate::archive::reopen(
+            &svc.db,
             &svc.db,
             &master(),
             macs(),

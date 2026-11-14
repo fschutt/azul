@@ -59,18 +59,8 @@ const CROSS_ALLOWED: &[(&str, &str, &str)] = &[
     ),
     (
         "iso/crates/azlin-token/src/drives.rs",
-        "find_drive",
-        "A3: the drive in accounts, then one ctl request for the bucket and the knob",
-    ),
-    (
-        "iso/crates/azlin-token/src/drives.rs",
         "read_only_lapsed",
         "A4: as A1",
-    ),
-    (
-        "iso/crates/azlin-token/src/shares.rs",
-        "peer_drive",
-        "A5: as A3",
     ),
     (
         "iso/crates/azctl/src/ctl/drives.rs",
@@ -86,11 +76,6 @@ const CROSS_ALLOWED: &[(&str, &str, &str)] = &[
         "iso/crates/azctl/src/ctl/archive.rs",
         "FACTS_SQL",
         "A8: as A7",
-    ),
-    (
-        "iso/crates/azlin-proto/src/private/rows.rs",
-        "read_drive",
-        "A9: the drive in accounts, the knob's three columns in ctl",
     ),
     (
         "iso/crates/azctl/src/ctl/connections.rs",

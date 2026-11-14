@@ -162,6 +162,7 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     );
     let opened = ready(crate::archive::reopen(
         &svc.db,
+        &svc.db,
         &master(),
         rowsig::DriveMacs::knob_only(&[master()]),
         &reopening(),
@@ -179,6 +180,7 @@ fn k2_21_a_drive_whose_live_copy_was_claimed_meanwhile_does_not_open_at_once() {
     );
     let (svc, db) = locked_drive();
     let opened = ready(crate::archive::reopen(
+        &svc.db,
         &svc.db,
         &master(),
         rowsig::DriveMacs::knob_only(&[master()]),
@@ -209,6 +211,7 @@ fn wo_1_a_reopened_drive_is_a_signed_row_and_a_moved_one_is_read_again() {
     let held = [master()];
     let reopen = |svc: &crate::Service<Sqlite>, it: &crate::archive::Reopen<'_>, at: i64| {
         ready(crate::archive::reopen(
+            &svc.db,
             &svc.db,
             &master(),
             rowsig::DriveMacs::knob_only(&held),
@@ -294,6 +297,7 @@ fn k3_3_a_reopen_whose_bucket_write_fails_is_opened_by_the_next_try() {
     db.fail_once("update buckets set");
     let failed = ready(crate::archive::reopen(
         &svc.db,
+        &svc.db,
         &master(),
         rowsig::DriveMacs::knob_only(&[master()]),
         &reopening(),
@@ -311,6 +315,7 @@ fn k3_3_a_reopen_whose_bucket_write_fails_is_opened_by_the_next_try() {
         "nothing of the reopen"
     );
     let opened = ready(crate::archive::reopen(
+        &svc.db,
         &svc.db,
         &master(),
         rowsig::DriveMacs::knob_only(&[master()]),
@@ -1538,6 +1543,7 @@ fn x_delta_schema_money2_1_a_locked_drive_without_its_mac_is_not_opened_by_a_ser
     let held = [master()];
     let open = |required: bool| {
         ready(crate::archive::reopen(
+            &svc.db,
             &svc.db,
             &master(),
             rowsig::DriveMacs::new(&held, required),

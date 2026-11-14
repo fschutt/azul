@@ -34,6 +34,7 @@ async fn set_drive(
     let macs = azlin_proto::rowsig::DriveMacs::knob_only(&held);
     let done = azlin_proto::private::rows::update_drive_with(
         &ctl.client,
+        &ctl.client,
         &master,
         macs,
         id,

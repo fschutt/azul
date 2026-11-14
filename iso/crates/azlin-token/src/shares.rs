@@ -105,11 +105,12 @@ fn may_share(drive: &Drive, member: &str) -> Result<(), Response> {
 /// its bucket and block, its quota, whether it writes. Its bucket is its own by name, as for
 /// every drive the token server serves.
 async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Response> {
-    let sql = format!("select d.id, d.bucket, d.tier, d.quota_bytes, d.status, d.period_until, d.version, d.mac, d.ban_reason, d.ban_until, d.ban_mac, b.block_id as bucket_block_id, {} from drives d left join buckets b on b.name = d.bucket where d.id = ?2", drives::entitlement::KNOB_COLUMNS);
+    // the drive in its own database (A5, as A3); the bucket's block and the rollout's knob follow in one control request
+    let sql = "select d.id, d.bucket, d.tier, d.quota_bytes, d.status, d.period_until, d.version, d.mac, d.ban_reason, d.ban_until, d.ban_mac from drives d where d.id = ?";
     let rows = svc
         .dbs
         .accounts
-        .query(&sql, args![azlin_proto::rowsig::DRIVE_MAC_REQUIRED_KEY, id])
+        .query(sql, args![id])
         .await
         .map_err(db_err)?;
     let row = rows
@@ -128,7 +129,8 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
     }
     // the entitlement only as its MAC vouches for it (WO-1): a peer's far `period_until` or `active`
     // status a writer set decides nothing here either
-    let entitled = drives::entitlement::verified(svc, &row, id)?;
+    let facts = drives::entitlement::ctl_facts(svc, &bucket).await?;
+    let entitled = drives::entitlement::verified(svc, &row, facts.knob, id)?;
     // a retired drive is gone, as its MAC vouches for; the unsigned `deleted_at` says nothing (X-DELTA-SCHEMA-MONEY2-2)
     if entitled.fields.status == "retired" {
         return Err(Response::error(404, "no_such_drive", "unknown drive"));
@@ -137,7 +139,12 @@ async fn peer_drive<H: HttpPost>(svc: &Service<H>, id: &str) -> Result<Drive, Re
         id: row.text("id").map_err(crate::row_err)?,
         bucket,
         // a drive with no bucket row has no block: an error, not block 0 (REVIEW28 X-AR3-N7)
-        block_id: row.int("bucket_block_id").map_err(crate::row_err)?,
+        block_id: facts.block_id.ok_or_else(|| {
+            crate::log_err(&format!(
+                "drive {id}: its bucket has no block (no bucket row): a record of the account database does not read"
+            ));
+            Response::error(500, "internal", "a record of the account database does not read")
+        })?,
         tier: row.text("tier").map_err(crate::row_err)?,
         quota_bytes: row.int("quota_bytes").map_err(crate::row_err)?,
         status: row.text("status").map_err(crate::row_err)?,

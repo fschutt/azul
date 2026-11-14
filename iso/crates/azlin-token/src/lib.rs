@@ -2628,6 +2628,9 @@ pub(crate) mod cuts;
 mod rf23_tests;
 
 #[cfg(test)]
+#[path = "tests/point_reads_tests.rs"]
+mod point_reads_tests;
+#[cfg(test)]
 #[path = "tests/pool_gate_tests.rs"]
 mod pool_gate_tests;
 #[cfg(test)]

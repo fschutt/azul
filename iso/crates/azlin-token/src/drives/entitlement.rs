@@ -65,24 +65,66 @@ pub(crate) fn macs<'a, H: HttpPost>(svc: &Service<H>, held: &'a [MasterKey]) -> 
     DriveMacs::new(held, svc.drive_mac_required())
 }
 
-/// The `select` columns that carry the rollout's knob ([`rowsig::DRIVE_MAC_REQUIRED_KEY`]): for a
-/// query that passes the key as `?1`, in the same read as the row.
-pub(crate) const KNOB_COLUMNS: &str = "(select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig";
+/// What the control database says about a drive that the drive's own database does not (A3 and A5 of ARCH29 9.12.2, 4PD-10): the block of the drive's bucket and the
+/// rollout's knob ([`rowsig::DRIVE_MAC_REQUIRED_KEY`]).
+pub(crate) struct CtlFacts {
+    /// The bucket's block as its row says it; none when the drive has no bucket row (or the row has no block).
+    pub block_id: Option<i64>,
+    /// The knob's `(value, version, sig)`; none when the control database has no such row.
+    pub knob: Option<(String, i64, Option<String>)>,
+}
+
+/// [`CtlFacts`] of the drive whose bucket is `bucket`, in ONE request of two statements to the control database: the request path gains this one round trip where the drive's
+/// row used to come with both in a join. A failed read is an error, never "no bucket" and "no knob": whether a row without a MAC is believed rests on the knob.
+pub(crate) async fn ctl_facts<H: HttpPost>(
+    svc: &Service<H>,
+    bucket: &str,
+) -> Result<CtlFacts, Response> {
+    let asked = [
+        azlin_proto::hrana::Stmt::new(
+            "select block_id from buckets where name = ?",
+            azlin_proto::args![bucket],
+        ),
+        azlin_proto::hrana::Stmt::new(
+            "select value, version, sig from node_config where key = ?",
+            azlin_proto::args![rowsig::DRIVE_MAC_REQUIRED_KEY],
+        ),
+    ];
+    let mut answers = svc
+        .dbs
+        .ctl
+        .execute_many(&asked)
+        .await
+        .map_err(db_err)?
+        .into_iter();
+    let (Some(buckets), Some(knob)) = (answers.next(), answers.next()) else {
+        return Err(Response::error(
+            503,
+            "try_again",
+            "the control database answered short",
+        ));
+    };
+    Ok(CtlFacts {
+        block_id: buckets.first().and_then(|r| r.opt_i64("block_id")),
+        knob: knob.first().and_then(|r| {
+            r.opt_str("value")
+                .map(|v| (v, r.i64("version"), r.opt_str("sig")))
+        }),
+    })
+}
 
 /// The row `row` of a select of a drive (`id, bucket, tier, quota_bytes, status, period_until,
-/// version, mac` and [`KNOB_COLUMNS`]) as its MAC vouches for it: refused ([`unverified`]) when it
+/// version, mac`) as its MAC vouches for it, with the rollout's knob `knob` ([`ctl_facts`]): refused ([`unverified`]) when it
 /// does not verify. A loader without a clock: the masters are the ones the ban beside it is checked
 /// with (`Service::config`).
 pub(crate) fn verified<H: HttpPost>(
     svc: &Service<H>,
     row: &azlin_proto::hrana::Row<'_>,
+    knob: Option<(String, i64, Option<String>)>,
     id: &str,
 ) -> Result<DriveRow, Response> {
     let entitlement = DriveRow::of(row).map_err(row_err)?;
     let held = svc.config().masters();
-    let knob = row
-        .opt_str("req_value")
-        .map(|v| (v, row.i64("req_version"), row.opt_str("req_sig")));
     let trust = entitlement.trust(&held);
     if !trust.allows(rowsig::drive_mac_required_from(macs(svc, &held), knob)) {
         return Err(unverified(id, trust));
@@ -108,9 +150,14 @@ pub(crate) async fn check<H: HttpPost>(
     now: UnixSecs<WorkerClock>,
 ) -> Result<Checked, Response> {
     let held = svc.verifying_masters(now.get()).await?;
-    let read = match azlin_proto::private::rows::read_drive(&svc.dbs.accounts, macs(svc, &held), id)
-        .await
-        .map_err(db_err)?
+    let read = match azlin_proto::private::rows::read_drive(
+        &svc.dbs.accounts,
+        &svc.dbs.ctl,
+        macs(svc, &held),
+        id,
+    )
+    .await
+    .map_err(db_err)?
     {
         DriveReading::Absent => return Ok(Checked::Gone),
         DriveReading::Read(read) => read,
@@ -197,6 +244,7 @@ pub(crate) async fn change<H: HttpPost>(
     let held = svc.verifying_masters(now.get()).await?;
     let done = azlin_proto::private::rows::update_drive(
         &svc.dbs.accounts,
+        &svc.dbs.ctl,
         &master,
         macs(svc, &held),
         id,

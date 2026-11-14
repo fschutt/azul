@@ -7,10 +7,9 @@ use crate::args;
 use crate::hrana::{Check, Client, HranaError, HttpPost, Stmt, StmtKind, Tx, TxError, Value};
 use crate::master::MasterKey;
 use crate::rowsig::{
-    ban_msg, claim_msg, conflict, drive_mac_required_from, drive_msg, family_msg, mac_ok,
+    ban_msg, claim_msg, conflict, drive_mac_required, drive_msg, family_msg, mac_ok,
     recovery_key_msg, recovery_msg, row_family, row_mac, DriveFields, DriveMacs, DriveRead,
     DriveReading, DriveRow, DriveTrust, FamilyRow, Remaced, VerifiedFamily, CAS_TRIES,
-    DRIVE_MAC_REQUIRED_KEY,
 };
 
 /// The insert of a new token family, MAC'd by `master`.
@@ -332,18 +331,21 @@ pub fn drive_insert(
     )
 }
 
-/// The drive `id` with the rollout's knob, in one read. A retired drive (the pool's retirement) is read like any other:
-/// whether it is gone is the verified status's to say, never the unsigned `deleted_at`'s (X-DELTA-SCHEMA-MONEY2-2). `macs`
-/// says which generations count for the knob's signature and whether the caller requires MACs whatever the knob says
-/// (X-DELTA-SCHEMA-MONEY2-1). A row that does not read is its own answer ([`DriveReading::Unreadable`]), not an error of the
-/// database: the error is for a read that did not run.
+/// The drive `id` in `db`, its own database, with the rollout's knob from `knob`, the control database (A9 of ARCH29 9.12.2: two reads, the drive first, where
+/// it was one joined statement before the tables moved apart). A retired drive (the pool's retirement) is read like any other: whether it is gone is the
+/// verified status's to say, never the unsigned `deleted_at`'s (X-DELTA-SCHEMA-MONEY2-2). `macs` says which generations count for the knob's signature and
+/// whether the caller requires MACs whatever the knob says (X-DELTA-SCHEMA-MONEY2-1); where the caller's own requirement settles it the knob is not read at all
+/// ([`drive_mac_required`]). A row that does not read is its own answer ([`DriveReading::Unreadable`]), not an error of the database: the error is for a read
+/// that did not run, and a failed read of the knob is one - never "no knob".
 pub async fn read_drive<H: HttpPost>(
     db: &Client<H>,
+    knob: &Client<H>,
     macs: DriveMacs<'_>,
     id: &str,
 ) -> Result<DriveReading, HranaError> {
-    let sql = "select d.*, (select value from node_config where key = ?1) as req_value, (select version from node_config where key = ?1) as req_version, (select sig from node_config where key = ?1) as req_sig from drives d where d.id = ?2";
-    let rows = db.query(sql, args![DRIVE_MAC_REQUIRED_KEY, id]).await?;
+    let rows = db
+        .query("select d.* from drives d where d.id = ?", args![id])
+        .await?;
     let Some(r) = rows.first() else {
         return Ok(DriveReading::Absent);
     };
@@ -351,12 +353,9 @@ pub async fn read_drive<H: HttpPost>(
         Ok(row) => row,
         Err(unreadable) => return Ok(DriveReading::Unreadable(unreadable)),
     };
-    let knob = r
-        .opt_str("req_value")
-        .map(|v| (v, r.i64("req_version"), r.opt_str("req_sig")));
     Ok(DriveReading::Read(DriveRead {
         row,
-        required: drive_mac_required_from(macs, knob),
+        required: drive_mac_required(knob, macs).await?,
     }))
 }
 
@@ -393,6 +392,7 @@ pub enum DriveWrite {
 /// [`DriveWrite::Refused`]. A row whose MAC does not verify is never written ([`DriveWrite::Unverified`]).
 pub async fn update_drive_in<H: HttpPost>(
     db: &Client<H>,
+    knob: &Client<H>,
     master: &MasterKey,
     macs: DriveMacs<'_>,
     id: &str,
@@ -402,7 +402,7 @@ pub async fn update_drive_in<H: HttpPost>(
 ) -> Result<DriveWrite, HranaError> {
     let mine = format!("drive {id}: changed by another writer");
     for _ in 0..CAS_TRIES {
-        let read = match read_drive(db, macs, id).await? {
+        let read = match read_drive(db, knob, macs, id).await? {
             DriveReading::Absent => return Ok(DriveWrite::NoDrive),
             DriveReading::Read(read) => read,
             // a row no reader can parse is a row nobody vouches for: never written - a MAC over what a writer left would
@@ -446,24 +446,26 @@ pub async fn update_drive_in<H: HttpPost>(
 /// [`update_drive_in`] with nothing around the drive's update.
 pub async fn update_drive<H: HttpPost>(
     db: &Client<H>,
+    knob: &Client<H>,
     master: &MasterKey,
     macs: DriveMacs<'_>,
     id: &str,
     change: impl Fn(&mut DriveFields) -> bool,
 ) -> Result<DriveWrite, HranaError> {
-    update_drive_in(db, master, macs, id, &Tx::new(), &Tx::new(), change).await
+    update_drive_in(db, knob, master, macs, id, &Tx::new(), &Tx::new(), change).await
 }
 
 /// [`update_drive_in`] with only a `before`.
 pub async fn update_drive_with<H: HttpPost>(
     db: &Client<H>,
+    knob: &Client<H>,
     master: &MasterKey,
     macs: DriveMacs<'_>,
     id: &str,
     with: &Tx,
     change: impl Fn(&mut DriveFields) -> bool,
 ) -> Result<DriveWrite, HranaError> {
-    update_drive_in(db, master, macs, id, with, &Tx::new(), change).await
+    update_drive_in(db, knob, master, macs, id, with, &Tx::new(), change).await
 }
 
 impl DriveRow {

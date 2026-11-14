@@ -591,6 +591,7 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
         // d_x: its owner's restore first, then release-live
         let opened = azlin_token::archive::reopen(
             &ctl.client,
+            &ctl.client,
             &master(),
             azlin_proto::rowsig::DriveMacs::knob_only(&[master()]),
             &reopening("d_x", "d-x"),
@@ -609,6 +610,7 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
             .unwrap();
         assert!(released("d_y").await.is_some());
         let opened = azlin_token::archive::reopen(
+            &ctl.client,
             &ctl.client,
             &master(),
             azlin_proto::rowsig::DriveMacs::knob_only(&[master()]),

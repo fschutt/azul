@@ -1987,7 +1987,8 @@ pub async fn import(
     };
     // the open is read against the same requirement as the facts it follows (X-DELTA-MONEY11-4)
     let macs = ctl.drive_macs(&held)?;
-    let opened = azlin_token::archive::reopen(&ctl.client, &master, macs, &it, &by, t).await?;
+    let opened =
+        azlin_token::archive::reopen(&ctl.client, &ctl.client, &master, macs, &it, &by, t).await?;
     if !opened {
         return Err(out::err(
             out::FAILED,

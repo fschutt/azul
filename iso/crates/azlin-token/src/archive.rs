@@ -331,6 +331,7 @@ pub async fn restore_due<H: HttpPost>(
         let held = svc.verifying_masters(now).await?;
         let opened = reopen(
             &svc.dbs.accounts,
+            &svc.dbs.ctl,
             &master,
             drives::entitlement::macs(svc, &held),
             &Reopen {
@@ -405,6 +406,7 @@ pub struct Reopen<'a> {
 /// never opened.
 pub async fn reopen<H: HttpPost>(
     db: &Client<H>,
+    knob: &Client<H>,
     master: &MasterKey,
     macs: rowsig::DriveMacs<'_>,
     it: &Reopen<'_>,
@@ -419,7 +421,7 @@ pub async fn reopen<H: HttpPost>(
         azlin_proto::time::rfc3339(until)
     );
     for _ in 0..rowsig::CAS_TRIES {
-        let read = match azlin_proto::private::rows::read_drive(db, macs, it.drive).await? {
+        let read = match azlin_proto::private::rows::read_drive(db, knob, macs, it.drive).await? {
             rowsig::DriveReading::Absent => return Ok(false),
             rowsig::DriveReading::Read(read) => read,
             // a row no reader can parse is no row to open on: the arm of one whose MAC does not verify (X-DELTA-MONEY11-1)
