@@ -1316,12 +1316,6 @@ const SOURCE_TEXT_ALLOWS: &[Allow] = &[
         WHY_TEXT,
     ),
     Allow::exactly(
-        "iso/crates/azctl/src/ctl/testing/s3tests.rs",
-        SOURCE_TEXT,
-        1,
-        WHY_TEXT,
-    ),
-    Allow::exactly(
         "iso/crates/azctl/src/ctl/workers_tests.rs",
         SOURCE_TEXT,
         1,
@@ -1337,18 +1331,6 @@ const SOURCE_TEXT_ALLOWS: &[Allow] = &[
         "iso/crates/azinit/src/s3d/startup.rs",
         SOURCE_TEXT,
         4,
-        WHY_TEXT,
-    ),
-    Allow::exactly(
-        "iso/crates/azinit/src/s3d/status.rs",
-        SOURCE_TEXT,
-        3,
-        WHY_TEXT,
-    ),
-    Allow::exactly(
-        "iso/crates/azinit/src/util/logging.rs",
-        SOURCE_TEXT,
-        1,
         WHY_TEXT,
     ),
     Allow::exactly(

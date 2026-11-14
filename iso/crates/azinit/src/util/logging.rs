@@ -436,17 +436,6 @@ pub fn format_line(
 mod tests {
     use super::*;
 
-    /// The production code of a source file: test modules (`#[cfg(test)] mod ...` to the end)
-    /// cut off.
-    fn production(src: &str) -> &str {
-        // an inline test module (`mod tests {`), not a declared one (`mod tests;`)
-        let inline = src.match_indices("#[cfg(test)]\nmod ").find(|(at, _)| {
-            let line = src[*at..].lines().nth(1).unwrap_or("");
-            line.trim_end().ends_with('{')
-        });
-        inline.map_or(src, |(at, _)| &src[..at])
-    }
-
     /// The literal `"kind"` right after `rest` (spaces and line breaks skipped).
     fn literal(rest: &str) -> Option<String> {
         let rest = rest.trim_start().strip_prefix('"')?;
@@ -459,7 +448,10 @@ mod tests {
     /// "<kind>", ..)`, an `EventKind::<Kind>` (`status_event` takes one) and `kind:
     /// "<kind>".into()` events.
     fn kinds_in(src: &str) -> Vec<String> {
-        let code = production(src);
+        // the code as the shared source gates read it: test items and comments blanked wherever they
+        // stand, so the code below a test module is read (X-DELTA-OPS-CMD-10)
+        let code = azlin_proto::pins::gate::code(src);
+        let code = code.as_str();
         let mut out = Vec::new();
         for (i, _) in code.match_indices("target: \"azlin::") {
             let rest = &code[i + "target: \"azlin::".len()..];
@@ -532,12 +524,9 @@ mod tests {
             }
             written.extend(kinds_in(&std::fs::read_to_string(f).unwrap()));
         }
-        // a warning of another target is an event of kind `log` (the logger's fallback above)
-        let own = include_str!("logging.rs");
-        assert!(
-            own.contains(".unwrap_or(\"log\")"),
-            "the logger's fallback kind moved"
-        );
+        // a warning of another target is an event of kind `log` (the logger's fallback: the test
+        // `chaosstore28_a_failed_request_is_logged_but_no_event` logs one and reads the kind from the
+        // tap; a text check of this file's own source stood for it here)
         written.insert("log".to_string());
         let unknown: Vec<&String> = written
             .iter()
@@ -555,6 +544,33 @@ mod tests {
         assert!(
             silent.is_empty(),
             "EventKinds no node code writes: {silent:?}"
+        );
+    }
+
+    /// X-DELTA-OPS-CMD-10: the scan reads the code below a test module and what stands between two,
+    /// takes a crate attribute that names `test` for no test module, and leaves out a test module's
+    /// own kinds and a comment. The cut it replaced ended a file at its first inline `#[cfg(test)] mod`
+    /// (`init/net.rs` has one at line 488 and production code for 800 lines below it), so a kind
+    /// written below one (the planted violation) was never seen.
+    #[test]
+    fn x_delta_ops_cmd_10_the_event_kind_scan_reads_past_a_test_module_and_not_into_one() {
+        let below = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn later() {\n    log::warn!(target: \"azlin::bogus_kind\", \"x\");\n    let k = EventKind::Disk;\n    event!(Level::Warn, \"gc\", \"y\");\n    let e = Event { kind: \"log\".into(), ..d };\n}\n";
+        assert_eq!(kinds_in(below), ["bogus_kind", "disk", "gc", "log"]);
+        let declared = "#[cfg(test)]\nmod tests;\nfn later() { log::warn!(target: \"azlin::bogus_kind\", \"x\"); }\n";
+        assert_eq!(kinds_in(declared), ["bogus_kind"]);
+        let inside = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() { log::warn!(target: \"azlin::in_a_test\", \"x\"); }\n}\n// log::warn!(target: \"azlin::in_a_comment\", \"x\");\n";
+        assert!(kinds_in(inside).is_empty(), "{:?}", kinds_in(inside));
+        let between = "#![cfg_attr(test, allow(dead_code))]\n#[cfg(test)]\nmod a {}\nfn f() { log::warn!(target: \"azlin::first\", \"x\"); }\n#[cfg(test)]\nmod b { fn t() { log::warn!(target: \"azlin::second\", \"x\"); } }\nfn g() { log::warn!(target: \"azlin::third\", \"x\"); }\n";
+        assert_eq!(kinds_in(between), ["first", "third"]);
+        // the real file: production code (`apply_lease`, `configure`) stands below its first test module
+        let net = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/init/net.rs"),
+        )
+        .unwrap();
+        let read = azlin_proto::pins::gate::code(&net);
+        assert!(
+            read.contains("pub fn apply_lease(") && read.contains("pub fn configure("),
+            "the code below init/net.rs's first test module is read"
         );
     }
 

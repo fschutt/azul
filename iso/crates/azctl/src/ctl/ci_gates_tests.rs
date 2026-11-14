@@ -1122,15 +1122,20 @@ fn t2_2_the_fuzz_manifest_pins_nothing_the_workspace_pins_differently() {
 /// Empty since init::parse lost its `crate::s3d` re-export (REVIEW28 T2-N1).
 const CRATE_PATHS_PENDING: &[(&str, &str)] = &[];
 
-/// The code of `src` a module of another crate would see: line comments out, everything from the first
-/// `#[cfg(test)]` on out (the tests of such a file are its own crate's).
-fn included_code(src: &str) -> String {
-    let code: String = src
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    code.split("#[cfg(test)]").next().unwrap_or("").to_string()
+/// Whether the code of `src` names a `crate::` or `super::` path, which a module of another crate (the
+/// fuzz crate includes the file by `#[path]`) cannot have. Read through the shared source gate
+/// ([`azlin_proto::pins::gate::code`], then its tokens): the file's tests (its own crate's) and its
+/// comments are left out wherever they stand, a string is no path, and the code that follows a test
+/// item is read. The reading this replaced cut the file at its first `#[cfg(test)]` as text: in
+/// `init/parse.rs` that is a block of a function at line 217 of 1,559, so lines 217-708 of production
+/// code were never looked at (X-DELTA-OPS-CMD-10).
+fn names_a_crate_path(src: &str) -> bool {
+    let code = azlin_proto::pins::gate::code(src);
+    azlin_proto::pins::source::lex(&code).windows(3).any(|w| {
+        (w[0].is_ident("crate") || w[0].is_ident("super"))
+            && w[1].is_punct(':')
+            && w[2].is_punct(':')
+    })
 }
 
 /// T2-2: a file a fuzz target includes by `#[path]` is a module of the fuzz crate, where `crate::` is
@@ -1149,8 +1154,7 @@ fn t2_2_files_the_fuzz_crate_includes_by_path_use_no_crate_paths() {
             let file = std::fs::canonicalize(dir.join(rel))
                 .unwrap_or_else(|err| panic!("{}: includes {rel}: {err}", e.path().display()));
             included += 1;
-            let code = included_code(&std::fs::read_to_string(&file).unwrap());
-            if code.contains("crate::") || code.contains("super::") {
+            if names_a_crate_path(&std::fs::read_to_string(&file).unwrap()) {
                 let rel = file
                     .strip_prefix(&root)
                     .unwrap()
@@ -1176,6 +1180,65 @@ fn t2_2_files_the_fuzz_crate_includes_by_path_use_no_crate_paths() {
             "CRATE_PATHS_PENDING names {f}, which is clean now: delete the row ({why})"
         );
     }
+}
+
+/// X-DELTA-OPS-CMD-10: the reader of the files the fuzz crate includes reads what follows a test item and
+/// what stands between two, takes a crate attribute that names `test` for no test module, and leaves out a
+/// test module's own paths, a comment and a string. The cut it replaced read nothing after the first
+/// `#[cfg(test)]` as text, so a `crate::` path after one (the planted violations below) passed.
+#[test]
+fn x_delta_ops_cmd_10_the_included_files_reader_reads_past_a_test_item() {
+    for (what, src, names_a_path) in [
+        (
+            "a path after a declared test module",
+            "#[cfg(test)]\nmod tests;\nfn f() { let _ = crate::s3d::x(); }\n",
+            true,
+        ),
+        (
+            "a path after an inline test module",
+            "#[cfg(test)]\nmod tests {\n    use super::*;\n}\nfn f() { super::g(); }\n",
+            true,
+        ),
+        (
+            "a path between two test modules",
+            "#[cfg(test)]\nmod a {}\nfn f() { crate::x(); }\n#[cfg(test)]\nmod b {}\n",
+            true,
+        ),
+        (
+            "a path after a crate attribute that names test",
+            "#![cfg_attr(test, allow(dead_code))]\nfn f() { crate::x(); }\n",
+            true,
+        ),
+        (
+            "a path in the block that is not the test's",
+            "fn f() {\n    #[cfg(test)]\n    { 1 }\n    #[cfg(not(test))]\n    { crate::x() }\n}\n",
+            true,
+        ),
+        (
+            "a path inside a test module only",
+            "fn f() {}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    fn t() { crate::x(); }\n}\n",
+            false,
+        ),
+        (
+            "a comment and a string that say it",
+            "// crate::x\nconst S: &str = \"super::y\";\nfn f() {}\n",
+            false,
+        ),
+    ] {
+        assert_eq!(names_a_crate_path(src), names_a_path, "{what}");
+    }
+    // the real file whose first test item is the block at line 217: the production code below it is read
+    let parse = read("iso/crates/azinit/src/init/parse.rs");
+    let at = |needle: &str| parse.lines().position(|l| l.contains(needle)).unwrap();
+    assert!(
+        at("pub const MAX_RUNNING_STEP") > at("fn local_floor"),
+        "an item below the function whose block is the file's first test item"
+    );
+    assert!(
+        azlin_proto::pins::gate::code(&parse).contains("pub const MAX_RUNNING_STEP"),
+        "the code below the first test item is read"
+    );
+    assert!(!names_a_crate_path(&parse));
 }
 
 /// T2-2: the nightly's fuzz matrix is what its `fuzz-targets` job derives from the manifest's `[[bin]]`

@@ -308,16 +308,52 @@ mod tests {
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert!(S3TESTS_FILE.starts_with("s3tests/") && !S3TESTS_FILE.contains("boto3"));
-        let src = include_str!("s3tests.rs");
-        let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len())];
-        assert!(
-            !code.contains("\"--depth\", \"1\", S3TESTS_REPO]"),
-            "a clone of upstream's HEAD"
-        );
+        let (clones_head, runs_naming_the_file) = pin_findings(include_str!("s3tests.rs"));
+        assert!(!clones_head, "a clone of upstream's HEAD");
         assert_eq!(
-            code.matches("S3TESTS_FILE,").count(),
-            2,
+            runs_naming_the_file, 2,
             "both pytest runs name the pinned file"
+        );
+    }
+
+    /// What the pin test reads of a source file's code - test items and comments blanked wherever they
+    /// stand (`pins::gate::code`), so the code below a test module is read and a test module's own
+    /// text is not: whether it clones upstream's HEAD, and how many of its calls name the pinned file.
+    fn pin_findings(src: &str) -> (bool, usize) {
+        let code = azlin_proto::pins::gate::code(src);
+        (
+            code.contains("\"--depth\", \"1\", S3TESTS_REPO]"),
+            code.matches("S3TESTS_FILE,").count(),
+        )
+    }
+
+    /// X-DELTA-OPS-CMD-10: the pin test's reader reads the code below a test module and not what is in
+    /// one. The cut it replaced (a `find` of the module's header on the file's text) ended the file at
+    /// the first test module, so a clone of upstream's HEAD below one passed (the planted violations).
+    #[test]
+    fn x_delta_ops_cmd_10_the_pin_reader_reads_past_a_test_module_and_not_into_one() {
+        let clone = "git(&[\"clone\", \"--depth\", \"1\", S3TESTS_REPO]);";
+        // planted: the clone below a declared test module, and below an inline one
+        for tests in [
+            "#[cfg(test)]\nmod tests;\n",
+            "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n",
+        ] {
+            let src = format!("{tests}fn fetch() {{\n    {clone}\n}}\n");
+            assert_eq!(pin_findings(&src), (true, 0), "{tests:?}");
+        }
+        // in a test module only, or in a comment: not the code's
+        let inside = format!(
+            "fn fetch() {{}}\n#[cfg(test)]\nmod tests {{\n    fn t() {{\n        {clone}\n        run(S3TESTS_FILE, 1);\n    }}\n}}\n// {clone}\n"
+        );
+        assert_eq!(pin_findings(&inside), (false, 0));
+        // two test modules with the pinned runs between and around them, a crate attribute that names
+        // test above (no test module)
+        let between = "#![cfg_attr(test, allow(dead_code))]\n#[cfg(test)]\nmod a {}\nfn one() { run(S3TESTS_FILE, 1); }\n#[cfg(test)]\nmod b { fn t() { run(S3TESTS_FILE, 9); } }\nfn two() { run(S3TESTS_FILE, 2); }\n";
+        assert_eq!(pin_findings(between), (false, 2));
+        // clean: the pinned clone, no unpinned one
+        assert_eq!(
+            pin_findings("fn fetch() { git(&[\"clone\", S3TESTS_REPO]); }\n"),
+            (false, 0)
         );
     }
 }

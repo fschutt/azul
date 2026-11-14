@@ -613,14 +613,6 @@ pub const DECISION_READS: &[Allow] = &[
     ),
 ];
 
-/// CFG_TEST_CUTS: 4 hits in 4 places
-pub const CFG_TEST_CUTS: &[Allow] = &[
-    Allow::exactly("iso/crates/azctl/src/ctl/ci_gates_tests.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
-    Allow::exactly("iso/crates/azctl/src/ctl/testing/s3tests.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
-    Allow::exactly("iso/crates/azinit/src/s3d/status.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
-    Allow::exactly("iso/crates/azinit/src/util/logging.rs", "a source cut at #[cfg(test)] as text", 1, "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)"),
-];
-
 /// DONE_FROM_PASSES: 2 hits in 2 places
 pub const DONE_FROM_PASSES: &[Allow] = &[
     Allow::exactly(

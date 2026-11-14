@@ -5723,12 +5723,48 @@ mod tests {
         assert_eq!(MARKS.with(std::cell::Cell::get), before + 2);
     }
 
+    /// The marks a source file writes into `node_boot.upgrade` (REVIEW28 P2-9): one entry for each
+    /// `set_upgrade(Some(..))` of its code - test items and comments blanked wherever they stand
+    /// (`pins::gate::code`) - the `UpgradeMark::<Variant>` it builds or the text it names.
+    fn marks_written(src: &str) -> Vec<String> {
+        azlin_proto::pins::gate::code(src)
+            .split("set_upgrade(Some(")
+            .skip(1)
+            .map(|call| {
+                let call = call.split(';').next().unwrap_or(call);
+                match call.split("UpgradeMark::").nth(1) {
+                    Some(variant) => {
+                        let name: String =
+                            variant.chars().take_while(|c| c.is_alphabetic()).collect();
+                        format!("UpgradeMark::{name}")
+                    }
+                    None => call.split('"').nth(1).unwrap_or_default().to_string(),
+                }
+            })
+            .collect()
+    }
+
+    /// The marks the log shipping's code asks for: each `starts_with("<mark>:")` literal of its code
+    /// (test items and comments blanked wherever they stand), the text up to its closing quote when
+    /// that ends with a colon.
+    fn marks_asked(src: &str) -> Vec<String> {
+        azlin_proto::pins::gate::code(src)
+            .split("starts_with(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|lit| lit.ends_with(':'))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// REVIEW28 P2-9: init writes the marks of `node_boot.upgrade` (`rollback:<release>` and the like) in
     /// files of its own, the watcher reads them as `UpgradeMark`, the log shipping tests their
     /// prefixes: three copies of four strings, each side tested with its own literal. Until the writers
     /// build their text with the type, this holds the sides together: every `set_upgrade(Some(..))` of
     /// init names one of the type's prefixes (or builds an `UpgradeMark`), each of the four is written
-    /// somewhere, and the log shipping asks for no other prefix.
+    /// somewhere, and the log shipping asks for no other prefix. The three files are read through the
+    /// shared source gate (X-DELTA-OPS-CMD-10): the log shipping's was cut at its first `#[cfg(test)]`
+    /// as text, the other two were read with their tests and comments.
     #[test]
     fn p2_9_init_writes_and_ships_only_the_marks_the_watcher_reads() {
         use azlin_proto::upgrade_mark::{HANDOVER, PENDING, PROMOTED, ROLLBACK};
@@ -5738,11 +5774,9 @@ mod tests {
             ("init/upgrade.rs", include_str!("../init/upgrade.rs")),
             ("init/mod.rs", include_str!("../init/mod.rs")),
         ] {
-            for call in src.split("set_upgrade(Some(").skip(1) {
-                let call = call.split(';').next().unwrap_or(call);
-                if let Some(variant) = call.split("UpgradeMark::").nth(1) {
-                    let name: String = variant.chars().take_while(|c| c.is_alphabetic()).collect();
-                    let prefix = match name.as_str() {
+            for call in marks_written(src) {
+                if let Some(name) = call.strip_prefix("UpgradeMark::") {
+                    let prefix = match name {
                         "Pending" => PENDING,
                         "Handover" => HANDOVER,
                         "Rollback" => ROLLBACK,
@@ -5752,12 +5786,11 @@ mod tests {
                     written.insert(prefix);
                     continue;
                 }
-                let text = call.split('"').nth(1).unwrap_or_default();
                 let prefix = known
                     .iter()
-                    .find(|p| text.starts_with(**p))
+                    .find(|p| call.starts_with(**p))
                     .unwrap_or_else(|| {
-                        panic!("{file} writes `{text}`, a mark the watcher does not read")
+                        panic!("{file} writes `{call}`, a mark the watcher does not read")
                     });
                 written.insert(*prefix);
             }
@@ -5771,23 +5804,45 @@ mod tests {
             },
             "init writes each of the four marks somewhere"
         );
-        let shipped = include_str!("../init/logship.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap_or_default();
-        let asked: Vec<&str> = shipped
-            .split("starts_with(\"")
-            .skip(1)
-            .filter_map(|rest| rest.split('"').next())
-            .filter(|lit| lit.ends_with(':'))
-            .collect();
+        let asked = marks_asked(include_str!("../init/logship.rs"));
         assert!(!asked.is_empty(), "the log shipping asks for marks");
         for lit in asked {
             assert!(
-                known.contains(&lit),
+                known.contains(&lit.as_str()),
                 "logship asks for `{lit}`, no mark of the watcher's"
             );
         }
+    }
+
+    /// X-DELTA-OPS-CMD-10: both readers read the code below a test module and what stands between two,
+    /// take a crate attribute that names `test` for no test module, and leave out a test module's own
+    /// writes and questions and a comment. The cut the log shipping's reader had (the file's text up to its
+    /// first `#[cfg(test)]`) read nothing below a test item, so a question for an unknown mark below
+    /// one (the planted violations) passed.
+    #[test]
+    fn x_delta_ops_cmd_10_the_mark_readers_read_past_a_test_module_and_not_into_one() {
+        let below = "#[cfg(test)]\nmod t;\nfn later(u: &str, v: &str) {\n    set_upgrade(Some(format!(\"bogus:{v}\")));\n    u.starts_with(\"bogus:\");\n}\n";
+        assert_eq!(
+            marks_written(below),
+            ["bogus:{v}"],
+            "a write below a declared test module"
+        );
+        assert_eq!(marks_asked(below), ["bogus:"], "a question below it");
+        let inline = "#[cfg(test)]\nmod t {\n    fn f() {}\n}\nfn later(u: &str) { set_upgrade(Some(UpgradeMark::Pending)); u.starts_with(\"pending:\"); }\n";
+        assert_eq!(marks_written(inline), ["UpgradeMark::Pending"]);
+        assert_eq!(marks_asked(inline), ["pending:"]);
+        let inside = "fn a() {}\n#[cfg(test)]\nmod t {\n    fn f(u: &str) { set_upgrade(Some(UpgradeMark::Rollback)); u.starts_with(\"rollback:\"); }\n}\n// set_upgrade(Some(UpgradeMark::Promoted)); u.starts_with(\"promoted:\")\n";
+        assert!(
+            marks_written(inside).is_empty(),
+            "{:?}",
+            marks_written(inside)
+        );
+        assert!(marks_asked(inside).is_empty(), "{:?}", marks_asked(inside));
+        let between = "#![cfg_attr(test, allow(dead_code))]\n#[cfg(test)]\nmod a {}\nfn f(u: &str) { set_upgrade(Some(UpgradeMark::Handover)); u.starts_with(\"handover:\"); }\n#[cfg(test)]\nmod b { fn g(u: &str) { set_upgrade(Some(UpgradeMark::Promoted)); u.starts_with(\"promoted:\"); } }\n";
+        assert_eq!(marks_written(between), ["UpgradeMark::Handover"]);
+        assert_eq!(marks_asked(between), ["handover:"]);
+        // a literal that is no mark's prefix (it does not end with a colon) is not asked for
+        assert!(marks_asked("fn f(u: &str) { u.starts_with(\"Turso: \"); }\n").is_empty());
     }
 
     #[test]

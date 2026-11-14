@@ -844,8 +844,8 @@ fn all_rust_files() -> Vec<(String, String)> {
 
 /// X-AR3-NE1 `ar3_3_no_gate_cuts_a_file_at_its_first_cfg_test`: no source gate finds or splits at
 /// `#[cfg(test)]` as text. The files of `pins/` and the gates' own planted sources pass the marker
-/// to the lexer, not to a search. The allowances are the gates that still cut (each moves to
-/// `pins::gate` with its owner lane); the count only goes down.
+/// to the lexer, not to a search. There is no allowance: the last four gates that cut moved to
+/// `pins::gate::code` (X-DELTA-OPS-CMD-10), and a new one fails here.
 #[test]
 fn ar3_3_no_gate_cuts_a_file_at_its_first_cfg_test() {
     let needle = Needle::spanning(
@@ -872,7 +872,7 @@ fn ar3_3_no_gate_cuts_a_file_at_its_first_cfg_test() {
     judge_or_print(
         "ar3_3_no_gate_cuts_a_file_at_its_first_cfg_test",
         &all,
-        baselines::CFG_TEST_CUTS,
+        &[],
         "X-AR3-NE1: a gate that cuts its file at the first test module (pins::gate::code reads what follows)",
     );
 }

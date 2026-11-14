@@ -1,0 +1,70 @@
+# row: X-DELTA-OPS-CMD-10
+# why: the four gates whose readers cut a file at its first `#[cfg(test)]` as text read it that way again (azinit s3d/status.rs twice, util/logging.rs, azctl ci_gates_tests.rs, testing/s3tests.rs): what stands below a test module is never read, so a violation planted there passes
+# killers: azinit:s3d::status::tests::x_delta_ops_cmd_10_the_mark_readers_read_past_a_test_module_and_not_into_one,
+#   azinit:util::logging::tests::x_delta_ops_cmd_10_the_event_kind_scan_reads_past_a_test_module_and_not_into_one,
+#   azctl:ctl::build::ci_gates_tests::x_delta_ops_cmd_10_the_included_files_reader_reads_past_a_test_item,
+#   azctl:ctl::testing::s3tests::tests::x_delta_ops_cmd_10_the_pin_reader_reads_past_a_test_module_and_not_into_one,
+#   azlin-proto:ar3_gates_tests::ar3_3_no_gate_cuts_a_file_at_its_first_cfg_test
+# replay: python3 iso/scripts/mutants.py --patch iso/mutants/X-DELTA-OPS-CMD-10.patch   (on the Mac inside ONE `cg` hold, from iso/)
+# guard: every one of the five readers takes the code of its file from `azlin_proto::pins::gate::code` (test items and comments blanked wherever they stand, the code below a test module read); the patch puts each old cut back, and with CFG_TEST_CUTS deleted the gate `ar3_3_no_gate_cuts_a_file_at_its_first_cfg_test` allows no cut at all
+--- a/iso/crates/azctl/src/ctl/ci_gates_tests.rs
++++ b/iso/crates/azctl/src/ctl/ci_gates_tests.rs
+@@ -1130,7 +1130,7 @@
+ /// `init/parse.rs` that is a block of a function at line 217 of 1,559, so lines 217-708 of production
+ /// code were never looked at (X-DELTA-OPS-CMD-10).
+ fn names_a_crate_path(src: &str) -> bool {
+-    let code = azlin_proto::pins::gate::code(src);
++    let code = src.split("#[cfg(test)]").next().unwrap_or("").to_string();
+     azlin_proto::pins::source::lex(&code).windows(3).any(|w| {
+         (w[0].is_ident("crate") || w[0].is_ident("super"))
+             && w[1].is_punct(':')
+--- a/iso/crates/azctl/src/ctl/testing/s3tests.rs
++++ b/iso/crates/azctl/src/ctl/testing/s3tests.rs
+@@ -320,7 +320,7 @@
+     /// stand (`pins::gate::code`), so the code below a test module is read and a test module's own
+     /// text is not: whether it clones upstream's HEAD, and how many of its calls name the pinned file.
+     fn pin_findings(src: &str) -> (bool, usize) {
+-        let code = azlin_proto::pins::gate::code(src);
++        let code = src[..src.find("#[cfg(test)]\nmod tests").unwrap_or(src.len())].to_string();
+         (
+             code.contains("\"--depth\", \"1\", S3TESTS_REPO]"),
+             code.matches("S3TESTS_FILE,").count(),
+--- a/iso/crates/azinit/src/s3d/status.rs
++++ b/iso/crates/azinit/src/s3d/status.rs
+@@ -5727,7 +5727,9 @@
+     /// `set_upgrade(Some(..))` of its code - test items and comments blanked wherever they stand
+     /// (`pins::gate::code`) - the `UpgradeMark::<Variant>` it builds or the text it names.
+     fn marks_written(src: &str) -> Vec<String> {
+-        azlin_proto::pins::gate::code(src)
++        src.split("#[cfg(test)]")
++            .next()
++            .unwrap_or_default()
+             .split("set_upgrade(Some(")
+             .skip(1)
+             .map(|call| {
+@@ -5748,7 +5750,9 @@
+     /// (test items and comments blanked wherever they stand), the text up to its closing quote when
+     /// that ends with a colon.
+     fn marks_asked(src: &str) -> Vec<String> {
+-        azlin_proto::pins::gate::code(src)
++        src.split("#[cfg(test)]")
++            .next()
++            .unwrap_or_default()
+             .split("starts_with(\"")
+             .skip(1)
+             .filter_map(|rest| rest.split('"').next())
+--- a/iso/crates/azinit/src/util/logging.rs
++++ b/iso/crates/azinit/src/util/logging.rs
+@@ -450,8 +450,10 @@
+     fn kinds_in(src: &str) -> Vec<String> {
+         // the code as the shared source gates read it: test items and comments blanked wherever they
+         // stand, so the code below a test module is read (X-DELTA-OPS-CMD-10)
+-        let code = azlin_proto::pins::gate::code(src);
+-        let code = code.as_str();
++        let code = src
++            .match_indices("#[cfg(test)]\nmod ")
++            .find(|(at, _)| src[*at..].lines().nth(1).unwrap_or("").trim_end().ends_with('{'))
++            .map_or(src, |(at, _)| &src[..at]);
+         let mut out = Vec::new();
+         for (i, _) in code.match_indices("target: \"azlin::") {
+             let rest = &code[i + "target: \"azlin::".len()..];

@@ -731,6 +731,39 @@ mod tests {
         assert_eq!(code("#![cfg(test)]\nfn x() {}\n").trim(), "");
     }
 
+    /// The cells the gates that read through [`code`] are tested with (X-DELTA-OPS-CMD-10): a crate
+    /// attribute `#![cfg_attr(test, allow(..))]` at the top of a file names `test` and is no test
+    /// module (ARCH30-3A put one in every test target), so nothing below it is blanked; a file with
+    /// two test modules loses those two and not the code between and around them; a test module
+    /// that comes first hides nothing that follows it.
+    #[test]
+    fn a_cfg_attr_is_no_test_module_and_each_test_module_blanks_only_itself() {
+        let src = "#![cfg_attr(test, allow(dead_code))]\n#![cfg_attr(not(test), deny(unused))]\nfn a() { x(); }\n#[cfg(test)]\nmod t1 { fn b() { y(); } }\nfn c() { z(); }\n#[cfg(test)]\nmod t2 {\n    fn d() { w(); }\n}\nfn e() { v(); }\n";
+        let out = code(src);
+        assert_eq!(out.lines().count(), src.lines().count());
+        let lines: Vec<&str> = out.lines().map(str::trim).collect();
+        assert_eq!(lines[0], "#![cfg_attr(test, allow(dead_code))]");
+        assert_eq!(lines[1], "#![cfg_attr(not(test), deny(unused))]");
+        assert_eq!(lines[2], "fn a() { x(); }");
+        assert!(lines[3..5].iter().all(|l| l.is_empty()), "{lines:?}");
+        assert_eq!(lines[5], "fn c() { z(); }");
+        assert!(lines[6..10].iter().all(|l| l.is_empty()), "{lines:?}");
+        assert_eq!(
+            lines[10], "fn e() { v(); }",
+            "read after the last test module"
+        );
+        // the first item of the file is a test module: the code below it is read
+        let first = code("#[cfg(test)]\nmod t;\nfn later() { u(); }\n");
+        assert_eq!(
+            first.lines().nth(2).map(str::trim),
+            Some("fn later() { u(); }")
+        );
+        assert!(
+            first.lines().take(2).all(|l| l.trim().is_empty()),
+            "{first:?}"
+        );
+    }
+
     #[test]
     fn items_know_their_impl_type() {
         let src = r#"
