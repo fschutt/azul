@@ -1,0 +1,18 @@
+# row: C3-1
+# why: a ledger that did something and was never judged is no longer Stopped (the guard of Ledger::end is turned off): a scenario that stops its load and returns without check_all is not seen, as before the fix
+# killers: azctl:ctl::testing::load::op_tests::c3_1_a_ledger_nobody_judged_is_stopped_and_a_judged_or_waived_one_is_finished
+#   azctl:ctl::testing::load::op_tests::c3_1_a_scenario_that_stops_its_load_and_never_judges_the_ledger_is_counted
+#   azctl:ctl::testing::load::stub_tests::c3_1_a_load_stopped_and_never_judged_is_counted_when_its_ledger_goes
+# note: replayed 2026-11-14 on 6031cc84f (the Mac, one cg hold): KILLED - all 3 killers red with the patch (first failures: load.rs op_tests 'left: Finished(Summary{..}) right: Stopped' for 7 operations nobody judged; 'an unjudged ledger is counted when it is dropped' left 0; the stub-S3 LoadGen test: Finished(Summary { ops: 2963, writes: 7 }) where Stopped is wanted), green without it
+# replay: iso/scripts/mutants.sh --patch iso/mutants/C3-1.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azctl/src/ctl/testing/load.rs
++++ b/iso/crates/azctl/src/ctl/testing/load.rs
+@@ -239,7 +239,7 @@
+     /// waived (or did nothing), [`LoadEnd::Stopped`] when it did something and nobody judged it.
+     pub fn end(&self) -> LoadEnd {
+         let ops = self.ops.load(Ordering::Relaxed);
+-        if ops > 0 && !self.judged.load(Ordering::Relaxed) {
++        if ops > 0 && !self.judged.load(Ordering::Relaxed) && ops == u64::MAX {
+             return LoadEnd::Stopped;
+         }
+         LoadEnd::Finished(Summary {
