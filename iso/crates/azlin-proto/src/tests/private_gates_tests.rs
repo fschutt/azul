@@ -88,7 +88,7 @@ const CROSS_ALLOWED: &[(&str, &str, &str)] = &[
         "A8: as A7",
     ),
     (
-        "iso/crates/azlin-proto/src/rowsig.rs",
+        "iso/crates/azlin-proto/src/private/rows.rs",
         "read_drive",
         "A9: the drive in accounts, the knob's three columns in ctl",
     ),
@@ -176,8 +176,6 @@ const COMPOSED: &[(&str, &str, &str)] = &[
 
 /// The modules of `azlin-proto` that name a private table and that the node imports until the unit that ends it, `(module, the unit)`. The list only goes down.
 const MOVE_PENDING: &[(&str, &str)] = &[
-    ("rowsig", "U1.3: the drive families, claims and recovery keys move to azlin_proto::private::rows"),
-    ("stmts", "U1.3: the token-side builders move to azlin_proto::private::stmts"),
     ("watcher", "U4: the watcher reads the two counters from ctl.service_status and no payment table (and EXPORT_NODES_KEY moves out)"),
 ];
 

@@ -1845,7 +1845,8 @@ impl Ctl {
     ) -> anyhow::Result<rowsig::Resigned> {
         let (adopt, _) = self.adoption(first);
         let mut out = rowsig::resign_all(&self.client, held, master, now(), adopt).await?;
-        out.token_rows = rowsig::remac_token_rows(&self.client, held, master, adopt).await?;
+        out.token_rows =
+            azlin_proto::private::rows::remac_token_rows(&self.client, held, master, adopt).await?;
         // the drives' entitlement is MAC'd on every row now (WO-1): from here the token server
         // refuses a drive row without a valid MAC, which a writer's change of it would leave. A
         // row left (forged, or unsigned with nothing adopted) keeps the rollout from requiring them

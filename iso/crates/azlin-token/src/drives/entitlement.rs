@@ -29,8 +29,9 @@
 use azlin_proto::control::ReadOnlyWhy;
 use azlin_proto::hrana::HttpPost;
 use azlin_proto::master::MasterKey;
+use azlin_proto::private::rows::DriveWrite;
 use azlin_proto::rowsig::{
-    self, DriveFields, DriveMacs, DriveRead, DriveReading, DriveRow, DriveTrust, DriveWrite,
+    self, DriveFields, DriveMacs, DriveRead, DriveReading, DriveRow, DriveTrust,
 };
 use azlin_proto::units::{ByteSize, Secs, UnixSecs, WorkerClock};
 
@@ -107,7 +108,7 @@ pub(crate) async fn check<H: HttpPost>(
     now: UnixSecs<WorkerClock>,
 ) -> Result<Checked, Response> {
     let held = svc.verifying_masters(now.get()).await?;
-    let read = match rowsig::read_drive(&svc.db, macs(svc, &held), id)
+    let read = match azlin_proto::private::rows::read_drive(&svc.db, macs(svc, &held), id)
         .await
         .map_err(db_err)?
     {
@@ -183,7 +184,7 @@ pub(crate) async fn standing<H: HttpPost>(
     })
 }
 
-/// [`rowsig::update_drive`] with the server's masters: the drive `id` changed by `change` (which
+/// [`azlin_proto::private::rows::update_drive`] with the server's masters: the drive `id` changed by `change` (which
 /// says whether to write) in one transaction, a compare-and-set on the version read and read again
 /// when it moved. A record that does not verify is an error ([`unverified`]), never written.
 pub(crate) async fn change<H: HttpPost>(
@@ -194,9 +195,10 @@ pub(crate) async fn change<H: HttpPost>(
 ) -> Result<DriveWrite, Response> {
     let master = svc.current_master().await?;
     let held = svc.verifying_masters(now.get()).await?;
-    let done = rowsig::update_drive(&svc.db, &master, macs(svc, &held), id, change)
-        .await
-        .map_err(db_err)?;
+    let done =
+        azlin_proto::private::rows::update_drive(&svc.db, &master, macs(svc, &held), id, change)
+            .await
+            .map_err(db_err)?;
     if let DriveWrite::Unverified(trust) = &done {
         return Err(unverified(id, *trust));
     }

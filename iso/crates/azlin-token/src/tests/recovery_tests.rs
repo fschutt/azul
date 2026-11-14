@@ -536,7 +536,9 @@ fn a_rotation_macs_the_drives_further_recovery_keys_again() {
     planted.push(("mac", json!(format!("g0:{}", "00".repeat(32)))));
     let table = vec![key_row("rk_passkey", &key(2), "passkey"), planted];
     let (svc, _, sent) = scripted_sent(vec![("from recovery_keys", table)]);
-    let done = ready(rowsig::remac_token_rows(&svc.db, &held, &next, false));
+    let done = ready(azlin_proto::private::rows::remac_token_rows(
+        &svc.db, &held, &next, false,
+    ));
     let done = done.expect("MAC'd again");
     assert_eq!(done.recovery_keys, 1, "{done:?}");
     assert_eq!(done.left, 1, "the planted one stays as it was: {done:?}");

@@ -865,7 +865,7 @@ pub async fn pay<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: i6
                         "update checkouts set status = 'declined' where id = ?",
                         args![id],
                     ),
-                    azlin_proto::stmts::payment_without_money(day, id, "declined", reason),
+                    azlin_proto::private::stmts::payment_without_money(day, id, "declined", reason),
                 ])
                 .await
                 .map_err(db_err)?;
@@ -1014,7 +1014,12 @@ pub(crate) async fn approve_noted<H: HttpPost>(
                     "update checkouts set status = 'declined' where id = ? and status = 'pending'",
                     args![id],
                 ),
-                azlin_proto::stmts::payment_without_money(day, id, "declined", "mandate stopped"),
+                azlin_proto::private::stmts::payment_without_money(
+                    day,
+                    id,
+                    "declined",
+                    "mandate stopped",
+                ),
             ]);
             svc.db.commit(&declined).await.map_err(tx_err)?;
             return Err(Response::error(
@@ -1218,7 +1223,7 @@ async fn lock_taken<H: HttpPost>(
             "update checkouts set status = 'declined' where id = ? and status in ('pending', 'awaiting_cash')",
             args![id],
         ),
-        azlin_proto::stmts::payment_without_money(day, id, "declined", LOCK_TAKEN),
+        azlin_proto::private::stmts::payment_without_money(day, id, "declined", LOCK_TAKEN),
     ]);
     svc.db.commit(&declined).await.map_err(tx_err)?;
     Err(Response::error(

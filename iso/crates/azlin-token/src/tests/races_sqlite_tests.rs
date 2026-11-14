@@ -1025,7 +1025,10 @@ pub(crate) fn a_drive_and_a_device_to_remove() -> (crate::Service<Sqlite>, Sqlit
         revoked_at: None,
         current_used: true,
     };
-    db.stmt(&rowsig::family_insert(&master(), &family));
+    db.stmt(&azlin_proto::private::rows::family_insert(
+        &master(),
+        &family,
+    ));
     db.exec(&format!(
         "insert into drive_members(drive, member, role, added_at) values('d_x', 'm_doomed', 'member', {})",
         T - DAY

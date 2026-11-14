@@ -412,7 +412,7 @@ pub async fn reopen<H: HttpPost>(
         azlin_proto::time::rfc3339(until)
     );
     for _ in 0..rowsig::CAS_TRIES {
-        let read = match rowsig::read_drive(db, macs, it.drive).await? {
+        let read = match azlin_proto::private::rows::read_drive(db, macs, it.drive).await? {
             rowsig::DriveReading::Absent => return Ok(false),
             rowsig::DriveReading::Read(read) => read,
             // a row no reader can parse is no row to open on: the arm of one whose MAC does not verify (X-DELTA-MONEY11-1)
@@ -455,7 +455,7 @@ pub async fn reopen<H: HttpPost>(
                 "update drive_archives set state = 'restored', restored_at = ?, restored_by = ? where drive = ? and locked_at = ?",
                 args![day, by, it.drive, it.locked_at],
             ),
-            azlin_proto::stmts::lockdown_log(it.drive, now, "archive_restored", by, Some(&detail)),
+            azlin_proto::private::stmts::lockdown_log(it.drive, now, "archive_restored", by, Some(&detail)),
         ]);
         // the lock's hold and the unpaid one lifted (it is paid): an operator's freeze or a lockdown
         // holds on (K1-1)
@@ -837,7 +837,7 @@ pub async fn proof<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
                 "update drive_archives set proof_at = ?, proof_key = ? where drive = ? and locked_at = ?",
                 args![day, key_name, id, a.locked_at],
             ),
-            azlin_proto::stmts::lockdown_log(id, now, "archive_proof", &member, Some(&detail)),
+            azlin_proto::private::stmts::lockdown_log(id, now, "archive_proof", &member, Some(&detail)),
         ])
         .await
         .map_err(db_err)?;

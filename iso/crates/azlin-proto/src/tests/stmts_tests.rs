@@ -85,23 +85,23 @@ fn a_lockdown_log_row_is_the_one_every_writer_wrote() {
     let cases = [
         (
             Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'ban',?,?)", args!["d_x", t, "ctl", "spam"]),
-            stmts::lockdown_log("d_x", t, "ban", "ctl", Some("spam")),
+            crate::private::stmts::lockdown_log("d_x", t, "ban", "ctl", Some("spam")),
         ),
         (
             Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'unban',?,null)", args!["d_x", t, "ctl"]),
-            stmts::lockdown_log("d_x", t, "unban", "ctl", None),
+            crate::private::stmts::lockdown_log("d_x", t, "unban", "ctl", None),
         ),
         (
             Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'ban_locked','ban',?)", args!["d_x", t, "after 72 h"]),
-            stmts::lockdown_log("d_x", t, "ban_locked", "ban", Some("after 72 h")),
+            crate::private::stmts::lockdown_log("d_x", t, "ban_locked", "ban", Some("after 72 h")),
         ),
         (
             Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,'lockdown_completed','recovery',null)", args!["d_x", t]),
-            stmts::lockdown_log("d_x", t, "lockdown_completed", "recovery", None),
+            crate::private::stmts::lockdown_log("d_x", t, "lockdown_completed", "recovery", None),
         ),
         (
             Stmt::new("insert into lockdown_log(drive, at, action, authorized_by, detail) values(?,?,?,?,?)", args!["d_x", t, "lockdown", "m1", "fam"]),
-            stmts::lockdown_log("d_x", t, "lockdown", "m1", Some("fam")),
+            crate::private::stmts::lockdown_log("d_x", t, "lockdown", "m1", Some("fam")),
         ),
     ];
     for (old, new) in cases {
@@ -118,7 +118,7 @@ fn a_payment_event_without_money_is_the_one_both_writers_wrote() {
         args![day, "ck_1", "cash_rejected", "no money arrived"],
     );
     assert_eq!(
-        row(&stmts::payment_without_money(
+        row(&crate::private::stmts::payment_without_money(
             day,
             "ck_1",
             "cash_rejected",
@@ -132,7 +132,7 @@ fn a_payment_event_without_money_is_the_one_both_writers_wrote() {
         args![day, "ck_1", "mandate stopped"],
     );
     assert_eq!(
-        row(&stmts::payment_without_money(
+        row(&crate::private::stmts::payment_without_money(
             day,
             "ck_1",
             "declined",

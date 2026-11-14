@@ -87,7 +87,7 @@ pub(crate) fn rows_of(member: &str, pending: bool, status: &str) -> Vec<(&'stati
 }
 
 /// The needle of the read the token server makes of ONE drive to act on its entitlement (WO-1:
-/// `rowsig::read_drive`, which the tick and the writers use), apart from `find_drive`'s read
+/// `azlin_proto::private::rows::read_drive`, which the tick and the writers use), apart from `find_drive`'s read
 /// (`from drives d`): a script that answers the drive for a handler answers this one separately.
 pub(crate) const READ_DRIVE: &str = "from drives d where d.id";
 

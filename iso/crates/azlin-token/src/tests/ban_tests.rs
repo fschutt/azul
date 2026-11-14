@@ -258,7 +258,9 @@ fn a_rotation_macs_the_drives_bans_again() {
     planted[0] = ("id", json!("d_y"));
     let found = vec![due(T + GRACE, true), planted];
     let (svc, _, sent) = scripted_sent(vec![("from drives where ban_until", found)]);
-    let done = ready(rowsig::remac_token_rows(&svc.db, &held, &next, false));
+    let done = ready(azlin_proto::private::rows::remac_token_rows(
+        &svc.db, &held, &next, false,
+    ));
     let done = done.expect("MAC'd again");
     assert_eq!(done.bans, 1, "{done:?}");
     assert_eq!(done.left, 1, "the planted one stays as it was: {done:?}");

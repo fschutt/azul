@@ -508,10 +508,10 @@ fn x_delta_keys5_5_the_deadline_is_for_a_joining_devices_family_and_the_token_an
         })
         .collect();
     for f in &families {
-        db.stmt(&rowsig::family_insert(&master(), f));
+        db.stmt(&azlin_proto::private::rows::family_insert(&master(), f));
     }
     // a revoked family of a joining device: its own purge's, never the deadline's
-    db.stmt(&rowsig::family_insert(
+    db.stmt(&azlin_proto::private::rows::family_insert(
         &master(),
         &make("f_99", "m_revoked", 0, false, true),
     ));

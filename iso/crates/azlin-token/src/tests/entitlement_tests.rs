@@ -210,7 +210,10 @@ fn wo_1_a_run_that_adopts_nothing_leaves_a_drive_from_before_as_it_is() {
     seed_drive(&db, "active", T + 30 * DAY, T);
     let (m, held) = (master(), vec![master()]);
     let before = stored(&db);
-    let out = ready(rowsig::remac_token_rows(&svc.db, &held, &m, false)).expect("a run");
+    let out = ready(azlin_proto::private::rows::remac_token_rows(
+        &svc.db, &held, &m, false,
+    ))
+    .expect("a run");
     assert_eq!(
         (out.adopted, out.drives, out.drives_left, out.drives_ready),
         (0, 0, 1, false),
@@ -226,7 +229,10 @@ fn wo_1_a_run_that_adopts_nothing_leaves_a_drive_from_before_as_it_is() {
         200,
         "the drive from before is still served"
     );
-    let out = ready(rowsig::remac_token_rows(&svc.db, &held, &m, true)).expect("a run that adopts");
+    let out = ready(azlin_proto::private::rows::remac_token_rows(
+        &svc.db, &held, &m, true,
+    ))
+    .expect("a run that adopts");
     assert_eq!(
         (out.adopted, out.drives_left, out.drives_ready),
         (1, 0, true),
@@ -921,7 +927,10 @@ fn x_delta_schema_money2_2_the_sweep_reads_deleted_rows_and_a_retired_drive_is_n
     let (svc, db) = signed("retired", T - 20 * DAY);
     db.exec("update drives set deleted_at = 5 where id = 'd_x'");
     let (m, held) = (master(), vec![master()]);
-    let out = ready(rowsig::remac_token_rows(&svc.db, &held, &m, false)).expect("a run");
+    let out = ready(azlin_proto::private::rows::remac_token_rows(
+        &svc.db, &held, &m, false,
+    ))
+    .expect("a run");
     assert_eq!(
         (out.drives, out.drives_left, out.drives_ready),
         (1, 0, true),
@@ -1034,7 +1043,10 @@ fn x_delta_schema_money2_2_the_checked_read_and_write_take_a_retired_drive_for_g
         true
     }))
     .expect("the write");
-    assert!(matches!(done, rowsig::DriveWrite::NoDrive), "{done:?}");
+    assert!(
+        matches!(done, azlin_proto::private::rows::DriveWrite::NoDrive),
+        "{done:?}"
+    );
     assert_eq!(
         stored(&db),
         planted,
@@ -1139,7 +1151,10 @@ fn x_delta_schema_money2_1_a_signed_off_knob_lowers_nothing_the_server_holds_and
     svc.cfg.lock().unwrap().drive_mac_required = false;
     let written = pay(&svc).expect("no requirement of its own: the rollout MACs the row");
     assert!(
-        matches!(written, rowsig::DriveWrite::Written { .. }),
+        matches!(
+            written,
+            azlin_proto::private::rows::DriveWrite::Written { .. }
+        ),
         "{written:?}"
     );
     assert_eq!(trust(&db), DriveTrust::Signed, "MAC'd by that write");
@@ -1323,18 +1338,33 @@ fn x_delta_money11_1_a_row_that_does_not_read_takes_every_arm_of_a_row_that_does
     let at = entitlement::day(T);
     // the controls: a row that reads, and no row at all
     let (svc, _db) = signed("read_only", T - 20 * DAY);
-    let reading = ready(rowsig::read_drive(&svc.db, macs(), "d_x")).expect("the read ran");
+    let reading = ready(azlin_proto::private::rows::read_drive(
+        &svc.db,
+        macs(),
+        "d_x",
+    ))
+    .expect("the read ran");
     assert!(
         matches!(reading, rowsig::DriveReading::Read(_)),
         "{reading:?}"
     );
-    let reading = ready(rowsig::read_drive(&svc.db, macs(), "d_nobody")).expect("the read ran");
+    let reading = ready(azlin_proto::private::rows::read_drive(
+        &svc.db,
+        macs(),
+        "d_nobody",
+    ))
+    .expect("the read ran");
     assert_eq!(reading, rowsig::DriveReading::Absent);
     for (what, plant, _) in unreadable_plants() {
         let (svc, db) = signed("read_only", T - 20 * DAY);
         db.exec(plant);
         let planted = stored(&db);
-        let reading = ready(rowsig::read_drive(&svc.db, macs(), "d_x")).expect("the read ran");
+        let reading = ready(azlin_proto::private::rows::read_drive(
+            &svc.db,
+            macs(),
+            "d_x",
+        ))
+        .expect("the read ran");
         assert!(
             matches!(reading, rowsig::DriveReading::Unreadable(_)),
             "{what}: {reading:?}"

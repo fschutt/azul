@@ -869,7 +869,7 @@ async fn mark_rejected(ctl: &Ctl, id: &str, reason: &str) -> anyhow::Result<()> 
         Stmt::new(mark, args![id]),
         format!("checkout {id} changed meanwhile: `azctl payments cash show` again"),
     );
-    tx.push(azlin_proto::stmts::payment_without_money(
+    tx.push(azlin_proto::private::stmts::payment_without_money(
         day,
         id,
         tcash::REJECTED_EVENT,

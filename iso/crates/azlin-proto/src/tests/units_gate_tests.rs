@@ -140,11 +140,13 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-proto/src/placement/map.rs", 3),
     ("azlin-proto/src/placement/sign.rs", 7),
     ("azlin-proto/src/prices.rs", 29),
+    ("azlin-proto/src/private/rows.rs", 2), // ARCH31-4P U1.3: moved from rowsig.rs, `family_revoke(revoked_at)` and `mac_revoked_families(revoked_at)`
+    ("azlin-proto/src/private/stmts.rs", 1), // ARCH31-4P U1.3: moved from stmts.rs
     ("azlin-proto/src/raft.rs", 5),
-    ("azlin-proto/src/rowsig.rs", 18), // X-TESTFIX-REST-5: +1 `update_node_with(now)`, a sibling of `update_node(now)`
+    ("azlin-proto/src/rowsig.rs", 16), // X-TESTFIX-REST-5: +1 `update_node_with(now)`, a sibling of `update_node(now)`; ARCH31-4P U1.3: -2, the two that moved to private/rows.rs
     ("azlin-proto/src/rpc.rs", 2),
     ("azlin-proto/src/s3req.rs", 18),
-    ("azlin-proto/src/stmts.rs", 2),
+    ("azlin-proto/src/stmts.rs", 1),
     ("azlin-proto/src/usage.rs", 2),
     ("azlin-proto/src/watcher.rs", 13),
     ("azlin-tax/src/day.rs", 2),

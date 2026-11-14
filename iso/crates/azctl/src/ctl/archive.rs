@@ -1395,7 +1395,7 @@ async fn record_export(
         ),
         "the archive row of the drive changed meanwhile",
     );
-    tx.push(azlin_proto::stmts::lockdown_log(
+    tx.push(azlin_proto::private::stmts::lockdown_log(
         drive,
         e.at.get(),
         "archive_exported",
@@ -1432,7 +1432,7 @@ async fn record_verified(
         ),
         "the archive row of the drive changed meanwhile",
     );
-    tx.push(azlin_proto::stmts::lockdown_log(
+    tx.push(azlin_proto::private::stmts::lockdown_log(
         drive,
         v.at.get(),
         "archive_verified",
@@ -1539,7 +1539,7 @@ pub async fn verify(ctl: &Ctl, drive: &str, from: Option<&Path>) -> anyhow::Resu
             a.disk_label.as_deref().unwrap_or("?"),
             root.display()
         );
-        let line = azlin_proto::stmts::lockdown_log(
+        let line = azlin_proto::private::stmts::lockdown_log(
             drive,
             now(),
             "archive_verify_failed",
@@ -1790,7 +1790,8 @@ pub async fn release_live_at(
     );
     // the archive row says so since the claim; the log line marks the drop done
     // the marker is written AFTER the purge it vouches for (the claim before it is the intent)
-    let line = azlin_proto::stmts::lockdown_log(drive, t, "archive_released", &by, Some(&detail));
+    let line =
+        azlin_proto::private::stmts::lockdown_log(drive, t, "archive_released", &by, Some(&detail));
     ctl.client.execute(&line.sql, line.args).await?;
     ctl.log_done("ctl", "archive-release-live", Some(drive))
         .await;
@@ -2014,7 +2015,8 @@ pub async fn import(
         c.manifest.objects.len(),
         from.display()
     );
-    let line = azlin_proto::stmts::lockdown_log(drive, t, "archive_imported", &by, Some(&detail));
+    let line =
+        azlin_proto::private::stmts::lockdown_log(drive, t, "archive_imported", &by, Some(&detail));
     ctl.client.execute(&line.sql, line.args).await?;
     ctl.log_done("ctl", "archive-import", Some(drive)).await;
     action.finish(json!({"objects": c.manifest.objects.len(), "opened": true}));

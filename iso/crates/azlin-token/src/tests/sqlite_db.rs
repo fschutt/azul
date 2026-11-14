@@ -720,7 +720,7 @@ pub(crate) fn seed_drive(db: &Sqlite, status: &str, period_until: i64, t: i64) {
         revoked_at: None,
         current_used: true,
     };
-    db.stmt(&rowsig::family_insert(&master, &family));
+    db.stmt(&azlin_proto::private::rows::family_insert(&master, &family));
     db.exec(&format!(
         "insert into drive_members(drive, member, role, added_at) values('d_x', 'owner', 'owner', {})",
         t - 86_400

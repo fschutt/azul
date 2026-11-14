@@ -424,7 +424,7 @@ pub(crate) fn plan_family(
         current_used: false,
     };
     let stmts = vec![
-        rowsig::family_insert(master, &row),
+        azlin_proto::private::rows::family_insert(master, &row),
         // a member removed before and added again is live again
         Stmt::new("insert into drive_members(drive, member, role, added_at) values(?,?,'member',?) on conflict(drive, member) do update set removed_at = null", args![drive, member, day]),
     ];
@@ -582,7 +582,7 @@ async fn authenticate_as<H: HttpPost>(
         // refresh rotates it away anyway)
         if presented == Presented::Current && !f.current_used && usage != Use::Refresh {
             let master = svc.current_master().await?;
-            let mark = rowsig::family_mark_used(&master, &seen);
+            let mark = azlin_proto::private::rows::family_mark_used(&master, &seen);
             svc.db.execute(&mark.sql, mark.args).await.map_err(db_err)?;
         }
         return Ok(Caller {
@@ -621,7 +621,13 @@ async fn authenticate_as<H: HttpPost>(
                     Some(member.clone()),
                     UnixSecs::<WorkerClock>::new(now),
                 ),
-                azlin_proto::stmts::lockdown_log(drive, now, "token_reuse", &member, Some(family)),
+                azlin_proto::private::stmts::lockdown_log(
+                    drive,
+                    now,
+                    "token_reuse",
+                    &member,
+                    Some(family),
+                ),
             ]);
             match svc.db.commit(&with).await {
                 Ok(_) => {
@@ -692,7 +698,7 @@ async fn reanchor<H: HttpPost>(
     let rows = svc
         .db
         .transaction(&[
-            rowsig::family_rotate(&master, seen, &new),
+            azlin_proto::private::rows::family_rotate(&master, seen, &new),
             Stmt::new(
                 "insert into lockdown_log(drive, at, action, authorized_by, detail) select ?, ?, ?, ?, ? where changes() = 1",
                 args![drive, now, "token_reanchored", f.member.as_str(), detail],
@@ -868,7 +874,7 @@ async fn rotation<H: HttpPost>(
     };
     // MAC'd again (AZLINSEC17 F25)
     Ok((
-        rowsig::family_rotate(&master, &caller.seen, &new),
+        azlin_proto::private::rows::family_rotate(&master, &caller.seen, &new),
         token,
         gen,
     ))
@@ -1488,7 +1494,7 @@ pub async fn create_drive<H: HttpPost>(
     };
     let mut stmts = vec![
         rowsig::bucket_insert(&master, &row),
-        rowsig::drive_insert(&master, &fields, block_id, entitlement::day(day)),
+        azlin_proto::private::rows::drive_insert(&master, &fields, block_id, entitlement::day(day)),
     ];
     // its first recovery key, MAC'd (D51, AZLINSEC17 F25)
     if let Some(pk) = recovery_pubkey {
@@ -1614,7 +1620,7 @@ async fn refresh_checks<H: HttpPost>(
         .await?;
         match written {
             // the row as written: the later steps of this refresh are compare-and-sets on it
-            rowsig::DriveWrite::Written {
+            azlin_proto::private::rows::DriveWrite::Written {
                 after,
                 version,
                 mac,
@@ -2039,9 +2045,9 @@ pub async fn remove_member<H: HttpPost>(
             "update drive_members set removed_at = ? where drive = ? and member = ? and removed_at is null",
             args![now, id, target],
         ),
-        rowsig::family_revoke("drive = ? and member = ?", which, now, "removed"),
+        azlin_proto::private::rows::family_revoke("drive = ? and member = ?", which, now, "removed"),
         revocation(&master, id, Some(target.to_string()), UnixSecs::<WorkerClock>::new(now)),
-        azlin_proto::stmts::lockdown_log(id, now, "remove_member", &member, Some(target)),
+        azlin_proto::private::stmts::lockdown_log(id, now, "remove_member", &member, Some(target)),
     ];
     let body = json!({ "removed": target, "removed_at": azlin_proto::time::rfc3339(now) });
     let kept = Kept::Answer {
@@ -2123,9 +2129,15 @@ async fn removal_follow_up<H: HttpPost>(
 ) -> Result<(), Response> {
     let master = svc.current_master().await?;
     let filter = "drive = ? and member = ?";
-    rowsig::mac_revoked_families(&svc.db, &master, filter, args![drive, target], at)
-        .await
-        .map_err(db_err)?;
+    azlin_proto::private::rows::mac_revoked_families(
+        &svc.db,
+        &master,
+        filter,
+        args![drive, target],
+        at,
+    )
+    .await
+    .map_err(db_err)?;
     Ok(())
 }
 
@@ -2256,7 +2268,7 @@ pub async fn claim<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now: 
         args![until, id, taken],
     );
     let mut made = planned.stmts;
-    made.push(azlin_proto::stmts::lockdown_log(
+    made.push(azlin_proto::private::stmts::lockdown_log(
         id,
         now,
         "claim",
@@ -2573,8 +2585,14 @@ async fn device_lockdown<H: HttpPost>(
     .await
     .map_err(db_err)?;
     let mut revoke = vec![
-        azlin_proto::stmts::lockdown_log(id, now, "lockdown", &member, Some(&*planned.family)),
-        rowsig::family_revoke(filter, others, now, "lockdown"),
+        azlin_proto::private::stmts::lockdown_log(
+            id,
+            now,
+            "lockdown",
+            &member,
+            Some(&*planned.family),
+        ),
+        azlin_proto::private::rows::family_revoke(filter, others, now, "lockdown"),
         Stmt::new(
             "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
             args![now, drive.bucket.clone()],
@@ -2639,9 +2657,15 @@ async fn lockdown_follow_ups<H: HttpPost>(
 ) -> Result<(), Response> {
     let master = svc.current_master().await?;
     // the families just revoked, MAC'd as revoked (AZLINSEC17 F25)
-    rowsig::mac_revoked_families(&svc.db, &master, "drive = ?", args![drive.id.clone()], at)
-        .await
-        .map_err(db_err)?;
+    azlin_proto::private::rows::mac_revoked_families(
+        &svc.db,
+        &master,
+        "drive = ?",
+        args![drive.id.clone()],
+        at,
+    )
+    .await
+    .map_err(db_err)?;
     // the rows nodes act on, signed (AZLINSEC17 fix 5): the keys' revocations and the bucket
     let bucket = args![drive.bucket.clone()];
     rowsig::revoke_keys(&svc.db, &master, "bucket = ?", bucket, at)
@@ -2778,7 +2802,7 @@ async fn recovery_lockdown<H: HttpPost>(
     let planned = plan_family(&master, id, RECOVERY_PENDING, now);
     let until = now + LOCKDOWN_PENDING_SECS.to_i64();
     let mut pending = planned.stmts;
-    pending.push(azlin_proto::stmts::lockdown_log(
+    pending.push(azlin_proto::private::stmts::lockdown_log(
         id,
         now,
         "lockdown_pending",
@@ -2961,7 +2985,7 @@ pub async fn lockdown_cancel<H: HttpPost>(
         FAMILIES_CHANGED,
     )
     .await?;
-    with.push(azlin_proto::stmts::lockdown_log(
+    with.push(azlin_proto::private::stmts::lockdown_log(
         id,
         now,
         "lockdown_cancelled",
@@ -3088,7 +3112,11 @@ async fn finish_lockdown<H: HttpPost>(
             let f = rowsig::row_family(&p);
             let mac = p.opt_str("mac");
             if rowsig::mac_ok(&held, &rowsig::family_msg(&f), mac.as_deref()) {
-                with.push(rowsig::family_hand_over(&master, &f, OWNER_MEMBER));
+                with.push(azlin_proto::private::rows::family_hand_over(
+                    &master,
+                    &f,
+                    OWNER_MEMBER,
+                ));
             }
         }
         with.extend([
@@ -3097,7 +3125,13 @@ async fn finish_lockdown<H: HttpPost>(
                 args![now, bucket],
             ),
             revocation(&master, id, None, UnixSecs::<WorkerClock>::new(now)),
-            azlin_proto::stmts::lockdown_log(id, now, "lockdown_completed", "recovery", None),
+            azlin_proto::private::stmts::lockdown_log(
+                id,
+                now,
+                "lockdown_completed",
+                "recovery",
+                None,
+            ),
         ]);
         // the shares the drive received: their credentials end with its devices'
         with.extend(
@@ -3359,7 +3393,13 @@ pub async fn restore<H: HttpPost>(
     .map_err(db_err)?;
     let queue = vec![
         rowsig::restore_insert(&master, &rid, &drive.bucket, &prefix, as_of, now),
-        azlin_proto::stmts::lockdown_log(id, now, "restore_requested", "device", Some(&*rid)),
+        azlin_proto::private::stmts::lockdown_log(
+            id,
+            now,
+            "restore_requested",
+            "device",
+            Some(&*rid),
+        ),
     ];
     let body = json!({"request_id": rid, "status": "queued"});
     let kept = Kept::Answer {

@@ -170,7 +170,7 @@ pub async fn ban_drive<H: HttpPost, C: Clock>(
                 "update public_links set revoked_at = ? where bucket = ? and revoked_at is null",
                 args![secs, bucket],
             ),
-            azlin_proto::stmts::lockdown_log(drive, secs, "ban", by, Some(&*detail)),
+            azlin_proto::private::stmts::lockdown_log(drive, secs, "ban", by, Some(&*detail)),
         ])
         .extend(also.iter().cloned())
         .extend(shares.iter().cloned());
@@ -227,7 +227,7 @@ pub async fn unban_drive<H: HttpPost>(
             args![drive, until, mac],
         ))
         .check(Check::Changed(1), BAN_CHANGED)
-        .push(azlin_proto::stmts::lockdown_log(
+        .push(azlin_proto::private::stmts::lockdown_log(
             drive, now, "unban", by, None,
         ));
         let made = format!("bucket = ? and reason like '{LINK_BLOCK_PREFIX}%'");
@@ -313,7 +313,7 @@ async fn lock_ban<H: HttpPost>(
     )
     .extend([
         drives::revocation(&master, &id, None, UnixSecs::<WorkerClock>::new(now)),
-        azlin_proto::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
+        azlin_proto::private::stmts::lockdown_log(&id, now, "ban_locked", "ban", Some(&*detail)),
     ]);
     // the shares it received: their credentials end with its own
     with.extend(

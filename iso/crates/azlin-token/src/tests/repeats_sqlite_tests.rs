@@ -84,7 +84,7 @@ fn rewrite(db: &Sqlite, f: &FamilyRow) {
         "delete from drive_tokens where family = '{}'",
         f.family
     ));
-    db.stmt(&rowsig::family_insert(&master(), f));
+    db.stmt(&azlin_proto::private::rows::family_insert(&master(), f));
 }
 
 /// The one family the first try granted (live, not the owner's `f_p`).
@@ -231,7 +231,10 @@ fn a_kept_answer_is_never_given_to_another_caller_with_the_same_key() {
         revoked_at: None,
         current_used: true,
     };
-    db.stmt(&rowsig::family_insert(&master(), &laptop));
+    db.stmt(&azlin_proto::private::rows::family_insert(
+        &master(),
+        &laptop,
+    ));
     db.exec("insert into drive_members(drive, member, role, added_at) values('d_x', 'laptop', 'member', 0)");
     db.fail_once("update buckets");
     let r = ask(&svc, lockdown(KEY), T);
@@ -650,7 +653,10 @@ fn held_family() -> FamilyRow {
 fn holding(status: &str, period_until: i64) -> (Service<Sqlite>, Sqlite) {
     let (svc, db) = crate::sqlite_db::sqlite_service();
     crate::sqlite_db::seed_drive(&db, status, period_until, T);
-    db.stmt(&rowsig::family_insert(&master(), &held_family()));
+    db.stmt(&azlin_proto::private::rows::family_insert(
+        &master(),
+        &held_family(),
+    ));
     (svc, db)
 }
 
@@ -1790,7 +1796,10 @@ fn t1_3_one_drive_that_cannot_be_handed_over_does_not_hold_the_others_back() {
         revoked_at: None,
         current_used: false,
     };
-    db.stmt(&rowsig::family_insert(&master(), &pending_q));
+    db.stmt(&azlin_proto::private::rows::family_insert(
+        &master(),
+        &pending_q,
+    ));
     let waiting = "from drives where lockdown_pending_until is not null";
     let marker_of = |id: &str| {
         one(
@@ -1869,7 +1878,10 @@ fn two_drives() -> (Service<Sqlite>, Sqlite) {
         revoked_at: None,
         current_used: true,
     };
-    db.stmt(&rowsig::family_insert(&master(), &device));
+    db.stmt(&azlin_proto::private::rows::family_insert(
+        &master(),
+        &device,
+    ));
     db.exec(&format!(
         "insert into drive_members(drive, member, role, added_at) values('d_y', 'owner', 'owner', {})",
         T - 86_400

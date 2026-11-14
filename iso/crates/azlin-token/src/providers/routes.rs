@@ -974,7 +974,7 @@ async fn end_recurring<H: HttpPost>(
             "update checkouts set recurring_ended = ? where id = ? and recurring_ended is null",
             args![day, id],
         ),
-        azlin_proto::stmts::payment_without_money(day, id, "recurring_cancelled", reason),
+        azlin_proto::private::stmts::payment_without_money(day, id, "recurring_cancelled", reason),
     ];
     stmts.extend(note);
     svc.db.transaction(&stmts).await.map(|_| ()).map_err(db_err)
@@ -1355,7 +1355,7 @@ pub(crate) async fn apply<H: HttpPost>(
     if let Some(why) = short_payment(&c, &o, pays_by_debit(svc, &c)) {
         // no checkout in the line (D37): the declined row names it for the operator
         log_err(&format!("{provider}: {why}; nothing approved"));
-        let stmt = azlin_proto::stmts::payment_without_money(day, &c.id, "declined", &why);
+        let stmt = azlin_proto::private::stmts::payment_without_money(day, &c.id, "declined", &why);
         svc.db
             .transaction(&[stmt, note.clone()])
             .await
@@ -1468,8 +1468,9 @@ pub(crate) async fn apply<H: HttpPost>(
             };
             if c.recurring && !credited {
                 // a month that was never credited: nothing to reverse, the month is not paid
-                let stmt =
-                    azlin_proto::stmts::payment_without_money(day, &c.id, "declined", reason);
+                let stmt = azlin_proto::private::stmts::payment_without_money(
+                    day, &c.id, "declined", reason,
+                );
                 svc.db
                     .transaction(&[stmt, note.clone()])
                     .await
@@ -1680,7 +1681,7 @@ async fn keep_decline<H: HttpPost>(
             "update checkouts set decline_reason = ?, decline_code = ?, decline_text = ? where id = ?",
             args![word, code, text.map(String::from), c.id.clone()],
         ),
-        azlin_proto::stmts::payment_declined(day, &c.id, &said, Some(attempt)),
+        azlin_proto::private::stmts::payment_declined(day, &c.id, &said, Some(attempt)),
     ];
     stmts.extend(then);
     stmts.push(note.clone());

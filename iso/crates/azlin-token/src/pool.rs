@@ -304,7 +304,7 @@ pub async fn provision<H: HttpPost>(
             status: "pool".into(),
             period_until: Some(drives::entitlement::day(until)),
         };
-        stmts.push(rowsig::drive_insert(
+        stmts.push(azlin_proto::private::rows::drive_insert(
             &master,
             &fields,
             block_id,
@@ -323,7 +323,7 @@ pub async fn provision<H: HttpPost>(
             revoked_at: None,
             current_used: false,
         };
-        stmts.push(rowsig::family_insert(&master, &owner));
+        stmts.push(azlin_proto::private::rows::family_insert(&master, &owner));
         // each pick-up its own family later (CASHBAN17): only the ticket's hash, MAC'd
         let ticket_hash = token_hash(&claim_ticket(&token));
         let claim_mac = rowsig::row_mac(&master, &rowsig::claim_msg(&id, &ticket_hash));

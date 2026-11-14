@@ -235,7 +235,7 @@ pub async fn create<H: HttpPost>(svc: &Service<H>, id: &str, req: &Request, now:
     // at once never make one share too many, and a failure leaves neither the grant nor its line
     let mut tx = Tx::new();
     tx.push(rowsig::share_grant_insert(&master, &g))
-        .push(azlin_proto::stmts::lockdown_log(
+        .push(azlin_proto::private::stmts::lockdown_log(
             id,
             now,
             "share_created",
@@ -362,7 +362,7 @@ pub async fn accept<H: HttpPost>(
             QUOTA_TOO_SMALL,
         );
     }
-    with.push(azlin_proto::stmts::lockdown_log(
+    with.push(azlin_proto::private::stmts::lockdown_log(
         id,
         now,
         "share_accepted",
@@ -446,14 +446,14 @@ pub async fn end<H: HttpPost>(
             Some(share_member),
             azlin_proto::units::UnixSecs::<azlin_proto::units::WorkerClock>::new(now),
         ))
-        .push(azlin_proto::stmts::lockdown_log(
+        .push(azlin_proto::private::stmts::lockdown_log(
             &g.owner_drive,
             now,
             action,
             &member,
             Some(&*detail),
         ))
-        .push(azlin_proto::stmts::lockdown_log(
+        .push(azlin_proto::private::stmts::lockdown_log(
             &g.grantee_drive,
             now,
             action,

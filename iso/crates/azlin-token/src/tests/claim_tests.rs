@@ -3,6 +3,7 @@
 //! the first, each logged; a planted or wrong ticket mints nothing.
 
 use azlin_proto::master::MasterKey;
+use azlin_proto::private::rows::remac_token_rows;
 use azlin_proto::rowsig;
 use serde_json::{json, Value as J};
 
@@ -305,7 +306,7 @@ fn a_rotation_macs_the_drives_claim_tickets_again() {
         ("mac", json!(format!("g0:{}", "00".repeat(32)))),
     ];
     let (svc, _, sent) = scripted_sent(vec![("from drive_claims", vec![good, planted])]);
-    let done = ready(rowsig::remac_token_rows(&svc.db, &held, &next, false));
+    let done = ready(remac_token_rows(&svc.db, &held, &next, false));
     let done = done.expect("MAC'd again");
     assert_eq!(done.claims, 1, "{done:?}");
     assert_eq!(done.left, 1, "{done:?}");

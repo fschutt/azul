@@ -86,6 +86,7 @@ pub mod pghealth;
 pub mod pins;
 pub mod placement;
 pub mod prices;
+pub mod private;
 pub mod profile;
 // the typed control-database reads: a const Select of bounded columns, strict rows, NodeWritten / Verified (ARCH31-5)
 pub mod q;
