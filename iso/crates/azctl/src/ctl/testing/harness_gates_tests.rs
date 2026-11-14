@@ -185,7 +185,7 @@ const LEGACY_ALLOWS: &[Allow] = &[
     Allow::exactly(
         "iso/crates/azctl/src/ctl/testing/chaos_v1.rs",
         LEGACY,
-        304,
+        301,
         WHY,
     ),
     Allow::exactly(

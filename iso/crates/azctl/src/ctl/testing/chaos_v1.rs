@@ -22,11 +22,12 @@ use azlin_proto::disklife::monitor::Level;
 use azlin_proto::inventory::BurnInResult;
 use azlin_proto::inventory::SmartSummary;
 use azlin_proto::needle::{shard_needle_size, shard_payload_at, ShardHeader};
-use azlin_proto::pghealth::{ChunkCheck, NodeCheck, ShardState};
+use azlin_proto::outcome::Evidence;
+use azlin_proto::pghealth::{ChunkCheck, NodeCheck, Priority, RepairRun, ShardState};
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::sign::{MapKey, MapRow};
 use azlin_proto::placement::ClusterMap;
-use azlin_proto::units::ByteSize;
+use azlin_proto::units::{ByteSize, Millis};
 use serde_json::{json, Value};
 
 use super::super::canary::pattern;
@@ -35,8 +36,9 @@ use super::chaos::{self, Ctx};
 use super::dev_helpers::{self as dh, DevView};
 use super::invariants::Expect;
 use super::load::LoadGen;
-use super::proof::Unrun;
+use super::proof::{self, Unrun};
 use super::store_view::{self as sv, feature as f, kind as k};
+use super::window::{self, Acted, Verdict, Window};
 use super::{send, Suite};
 
 mod ops;
@@ -178,7 +180,7 @@ pub const CATALOGUE: &[StoreScenario] = &[
     },
     StoreScenario {
         name: "disk-latency-tail",
-        injects: "one disk at 5-25 ms per I/O with 2 % spikes of 2 s",
+        injects: "one disk at 5-25 ms per I/O with spikes of 2 s on half its I/Os",
         expect: "no acknowledgement waits on the slow disk: the writer acks at 5 receipts and sends the sixth shard later; reads use the first 4 of 5 shards; p99 stays far below the spike",
         events: &[],
         alert: None,
@@ -7940,63 +7942,236 @@ async fn fd_cap(r: &Run<'_>, suite: &mut Suite) {
     finish(r, suite, load, exp).await;
 }
 
+/// The disk that joins in upgrade-during-backfill: the 13th, the first free bay.
+const BACKFILL_DISK: &str = "azlin-data12";
+/// What its writer waits per batch (the fault layer is asked once per batch of at most 8 MiB): the
+/// 100 seeded objects give the new disk about 46 shards, at least 6 batches, 48 s at this pace.
+/// The disk monitor's latency rule needs 144 samples, so it does not drain the disk. Faults are in
+/// memory: the node's restart clears this one and the engine goes on at full speed by itself.
+const BACKFILL_PACE: Millis = Millis::new(8000);
+
+/// How much of all shards `label` holds, from a status read: its shards over the shards of every
+/// disk. An error when the node does not report the disk or holds none.
+fn disk_share(st: &sv::StoreStatus, label: &str) -> Result<f64, String> {
+    let total: u64 = st.disks.iter().map(|d| d.shards).sum();
+    let held = st
+        .disk(label)
+        .filter(|d| d.counted)
+        .map(|d| d.shards)
+        .ok_or_else(|| format!("{label} has no shard count"))?;
+    if total == 0 {
+        return Err("the node holds no shard".into());
+    }
+    Ok(held as f64 / total as f64)
+}
+
+/// The epoch a `map apply` answer names; an answer without one is an error, never epoch 0.
+fn applied_epoch(doc: &Value) -> Result<u64, String> {
+    doc["result"]["epoch"]
+        .as_u64()
+        .ok_or_else(|| format!("`map apply` named no epoch: {doc}"))
+}
+
+/// upgrade-during-backfill: a node upgrades while a backfill to a new disk is under way. REVIEW28
+/// C4-4: nothing was seeded, so the "backfill" the check saw was the inner rolling-upgrade's own
+/// load writing on the 13th disk (TR29: 0 shards as the upgrade began, 67 at the end for 92
+/// acknowledged writes), and the upgrade gate's stage-0 exemption for a backfill
+/// (`Priority::Backfill | Balance | Scrub => !alone`, azinit s3d/upgrade.rs) was never exercised.
+/// Now the store is seeded before the disk joins, the new disk's writer is slowed so the backfill
+/// is under way when the node upgrades (the window opens when the slowed writer is first asked), the
+/// plan moves shards, the new disk holds under half its planned share at the upgrade with a
+/// Backfill backlog waiting, and the verdict is that the backfill finished AFTER the upgrade.
 async fn upgrade_during_backfill(r: &Run<'_>, suite: &mut Suite) {
+    let _objs = seed_step(r, suite, 100, 4 * 1024 * 1024).await;
     suite
-        .run_text("a disk joins and backfill starts", || async {
-            disks_confirm(r, &["azlin-data12".to_string()]).await?;
-            apply().await?;
-            Ok("epoch published".to_string())
-        })
+        .run(
+            "a disk joins the draft: rescan, burn-in, `server confirm`",
+            || async {
+                disks_confirm(r, &[BACKFILL_DISK.to_string()]).await?;
+                Evidence::looked(1, "disks", BACKFILL_DISK)
+            },
+        )
         .await;
-    let new_disk = || async {
-        r.status()
-            .await?
-            .disk("azlin-data12")
-            .filter(|d| d.counted)
-            .map(|d| d.shards)
-            .ok_or_else(|| "azlin-data12 has no shard count".to_string())
-    };
-    // the shards the new disk held as the upgrade began: the backfill must still move some
-    // after it, or the upgrade ran beside a finished backfill and proved nothing (ARCH27 K13
-    // upgrade-during-backfill). The node opens the disk once it holds the published epoch, a
-    // few seconds after `map apply` (CHAOSSTORE28: read at once, it had no count yet).
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let at_upgrade = loop {
-        match new_disk().await {
-            Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_secs(1)).await,
-            got => break got,
-        }
-    };
+    // slowed AFTER `disks_confirm` (burn-in runs on the disk there) and BEFORE `map apply`
+    suite
+        .run(
+            &format!(
+                "{BACKFILL_DISK}'s writer waits {} ms a batch",
+                BACKFILL_PACE.get()
+            ),
+            || async {
+                sv::disk_fault(
+                    &r.node,
+                    BACKFILL_DISK,
+                    json!({"slow_io_ms": BACKFILL_PACE.get()}),
+                )
+                .await?;
+                Evidence::looked(1, "faults", "set")
+            },
+        )
+        .await;
+    let (mut planned, mut epoch) = (0.0f64, 0u64);
+    suite
+        .run(
+            "`map plan` moves shards to the new disk, `map apply` publishes the epoch",
+            || async {
+                planned = planned_share(&azctl(&["map", "plan"]).await?);
+                if planned <= 0.0 {
+                    return Err(
+                        "`map plan` moves nothing to the new disk: there is no backfill to span the upgrade"
+                            .into(),
+                    );
+                }
+                epoch = applied_epoch(&apply().await?)?;
+                Evidence::looked(
+                    1,
+                    "epochs",
+                    format!(
+                        "epoch {epoch} planned to move {:.1} % of the shards",
+                        planned * 100.0
+                    ),
+                )
+            },
+        )
+        .await;
+    // the backfill took effect once the slowed writer was first asked: the window it is judged in
+    let underway =
+        Window::of_disk_fault(&r.node, BACKFILL_DISK, Acted::Io, Duration::from_secs(120)).await;
+    // read as the upgrade begins: the backfill is far from done, and the engine still counts it
+    let mut shares: Vec<Millis> = Vec::new();
+    let (mut share_a, mut pid_a) = (f64::NAN, None);
+    suite
+        .run(
+            "the backfill is under way: the new disk holds under half its planned share and a Backfill backlog waits",
+            || async {
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let st = loop {
+                    let st = r.status().await?;
+                    if st.disk(BACKFILL_DISK).is_some_and(|d| d.counted) || Instant::now() > deadline {
+                        break st;
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                };
+                share_a = disk_share(&st, BACKFILL_DISK)?;
+                shares.push(window::now());
+                pid_a = dh::node_pid(&r.node);
+                // collapse-ok: the engine lists the classes that have a group waiting; one it
+                // leaves out has none
+                let backlog = r.pg_report().await?.backlog.get(&Priority::Backfill).copied().unwrap_or(0);
+                if share_a >= planned / 2.0 || backlog == 0 {
+                    return Err(format!(
+                        "the new disk holds {:.1} % of the shards, plan {:.1} %, with {backlog} groups waiting for backfill: the backfill is not under way and far from done",
+                        share_a * 100.0,
+                        planned * 100.0
+                    ));
+                }
+                Evidence::looked(
+                    usize::try_from(backlog).unwrap_or(usize::MAX),
+                    "groups waiting for backfill",
+                    format!("{:.1} % of the shards on the new disk, plan {:.1} %", share_a * 100.0, planned * 100.0),
+                )
+            },
+        )
+        .await;
     let upgrade = chaos::run_scenario(r.cx, "rolling-upgrade").await;
     suite.checks.extend(upgrade.checks);
     suite
-        .run_text("the backfill resumes and finishes", || {
-            sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
+        .run_text("the backfill resumes and finishes", || async {
+            sv::wait_settled(r.dev(), epoch, Duration::from_secs(900)).await?;
+            sv::wait_pgs(r.dev(), 6, Duration::from_secs(60)).await
         })
         .await;
-    let at_end = new_disk().await;
-    suite.add(
-        "the backfill moved shards to the new disk after the upgrade began",
-        Instant::now(),
-        backfill_spanned(at_upgrade, at_end),
+    let started = Instant::now();
+    let after = r
+        .status()
+        .await
+        .and_then(|st| disk_share(&st, BACKFILL_DISK).map(|share| (share, st.repair.bytes_moved)));
+    shares.push(window::now());
+    // the node's own counter of bytes moved restarts at 0 with the process: above 0 means the
+    // engine moved shards AFTER the restart
+    let (verdict, detail) = match (&underway, after) {
+        (Ok(w), Ok((share_b, moved))) => {
+            let judged = match (pid_a, dh::node_pid(&r.node)) {
+                (Some(a), Some(b)) if a != b => backfill_verdict(planned, share_a, share_b, moved),
+                (Some(_), Some(_)) => {
+                    Err("the node did not restart during the upgrade: its pid is the same".to_string())
+                }
+                _ => Err("the node's pid could not be read before and after the upgrade".to_string()),
+            };
+            (
+                w.judge(
+                    &shares,
+                    judged.is_ok(),
+                    "the new disk's share was not read inside the window",
+                ),
+                judged.unwrap_or_else(|e| e),
+            )
+        }
+        (Err(e), _) => (
+            Verdict::NotRun(
+                "the slowed writer of the new disk was never asked: no backfill was under way, so there is none to span the upgrade",
+            ),
+            e.clone(),
+        ),
+        (_, Err(e)) => (
+            Verdict::NotRun("the new disk's share could not be read after the upgrade"),
+            e,
+        ),
+    };
+    suite.judge(
+        "the backfill moved shards to the new disk after the upgrade began and finished",
+        started,
+        verdict,
+        detail,
     );
 }
 
-/// The verdict on a backfill that should span an upgrade, from the new disk's shards when the
-/// upgrade began and once the PGs healed: it went on after the upgrade began (more at the end),
-/// and was not done before (its shards then were fewer than at the end).
-fn backfill_spanned(
-    at_upgrade: Result<u64, String>,
-    at_end: Result<u64, String>,
+/// The verdict on a backfill that should span an upgrade, from what `map plan` moves to the new
+/// disk (`planned`, a share of all shards), the new disk's share as the upgrade began and once the
+/// groups healed, and the bytes the engine moved after the node restarted: there was a backfill
+/// (the plan moves shards), it was far from done when the upgrade began (under half the plan), the
+/// engine moved shards after the restart, and the disk ended within 1.2x of the plan.
+fn backfill_verdict(
+    planned: f64,
+    share_a: f64,
+    share_b: f64,
+    moved_after_restart: u64,
 ) -> Result<String, String> {
-    let (a, b) = (at_upgrade?, at_end?);
-    if b > a {
-        Ok(format!("{a} shards as the upgrade began, {b} at the end"))
-    } else {
-        Err(format!(
-            "{a} shards as the upgrade began, {b} at the end: the backfill was not running during the upgrade"
-        ))
+    if !(share_a.is_finite() && share_b.is_finite()) {
+        return Err("a share of the new disk was not read".into());
     }
+    if planned <= 0.0 {
+        return Err(
+            "`map plan` moves nothing to the new disk: nothing was seeded, so there is no backfill to span the upgrade"
+                .into(),
+        );
+    }
+    if share_a >= planned / 2.0 {
+        return Err(format!(
+            "the new disk held {:.1} % of the shards as the upgrade began, plan {:.1} %: the backfill was done, or never slowed, before the upgrade",
+            share_a * 100.0,
+            planned * 100.0
+        ));
+    }
+    if moved_after_restart == 0 {
+        return Err(
+            "the engine moved no shard after the node restarted: the backfill did not resume"
+                .into(),
+        );
+    }
+    if share_b < planned / 1.2 || share_b > planned * 1.2 {
+        return Err(format!(
+            "the new disk holds {:.1} % at the end, plan {:.1} % (within 1.2x wanted): the backfill never finished",
+            share_b * 100.0,
+            planned * 100.0
+        ));
+    }
+    Ok(format!(
+        "{:.1} % of the shards on the new disk as the upgrade began, {:.1} % at the end, plan {:.1} %, {moved_after_restart} B moved after the restart",
+        share_a * 100.0,
+        share_b * 100.0,
+        planned * 100.0
+    ))
 }
 
 /// The published map, its row and the dev environment's map key: what the map scenarios sign
@@ -8525,12 +8700,28 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
         .run_text("pause repair", || r.pause_repair(true))
         .await;
     kill_disks(r, suite, 2).await;
+    // the damage took effect once the node REPORTS groups at 4 of 6 (repair is paused, so they
+    // wait): the window the repair's order is judged in opens there, on the node's own report
+    // (ARCH31-2), and before repair resumes, or the order would be judged over a repair nobody
+    // saw begin
+    let damage = Window::of_reading("PGs at 4 of 6", Duration::from_secs(120), || async move {
+        let report = r.pg_report().await?;
+        // collapse-ok: the engine lists the classes that have a group waiting; one it leaves out
+        // has none
+        let waiting = report.backlog.get(&Priority::Critical).copied().unwrap_or(0);
+        Ok(waiting)
+    })
+    .await;
     suite
         .run_text("resume repair", || r.pause_repair(false))
         .await;
+    // what the engine reported of the order its heals finished in, and when the harness read it
+    let reported: std::sync::Mutex<Vec<(Millis, Vec<RepairRun>)>> = std::sync::Mutex::default();
     // Repairing a PG at 4 of 6 leaves the count at 5 of 6 the same or higher; only repairing a
     // PG at 5 of 6 lowers it. So while PGs at 4 of 6 wait, that count must not fall, but for the
-    // few repairs already running when the last of them was picked up.
+    // few repairs already running when the last of them was picked up. This samples the counts
+    // BETWEEN passes: it cannot see the order inside one pass (the histogram is the state the pass
+    // found), which the check after it judges from the engine's own log.
     suite
         .run_text(
             "while PGs wait at 4 of 6, no PG at 5 of 6 is repaired; then all heal",
@@ -8548,7 +8739,14 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
                     // chunks in flight are in no exact count: a sample with some is the engine's
                     // estimate at best, and the message says so (read beside the counts, not
                     // with them)
-                    let flying = sv::pg_health(&r.node).await?.map_or(0, |h| h.in_flight);
+                    let health = sv::pg_health(&r.node).await?;
+                    let flying = health.as_ref().map_or(0, |h| h.in_flight);
+                    if let Some(h) = health.filter(|h| !h.repair_order.is_empty()) {
+                        reported
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .push((window::now(), h.repair_order));
+                    }
                     let line = format!("4:{at4} 5:{at5} fl:{flying}");
                     if seen.last().is_none_or(|l| !l.ends_with(&format!(" {line}"))) {
                         seen.push(format!("{} s {line}", started.elapsed().as_secs()));
@@ -8589,6 +8787,18 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
             },
         )
         .await;
+    // the order the heals finished in, from the engine's own log (REVIEW28 C4-3: the check above
+    // reads the histogram, which is the state a pass FOUND, so an inverted order inside one pass
+    // changed nothing it could see)
+    let started = Instant::now();
+    let seen = reported.into_inner().unwrap_or_else(|p| p.into_inner());
+    let (verdict, detail) = repair_order_check(damage.as_ref(), &seen);
+    suite.judge(
+        "the pass healed every group at 4 of 6 before any group at 5 of 6",
+        started,
+        verdict,
+        detail,
+    );
     // the load runs once the order is judged: the invariants below hold the store, two disks dead
     // and healed around, to what a client sees
     let load = r.cx.load(r.sc.name);
@@ -8596,10 +8806,75 @@ async fn repair_priority(r: &Run<'_>, suite: &mut Suite) {
     finish(r, suite, load, expect_of(0, 6)).await;
 }
 
-/// The disk-latency-tail fault: one disk at 5-25 ms per I/O with 2 % spikes of [`SPIKE_MS`].
-const LATENCY_TAIL: &str = r#"{"latency": {"base_ms": 5, "jitter_ms": 20, "spike_per_million": 20000, "spike_ms": 2000}, "seed": 2}"#;
+/// The verdict on the order a repair healed its groups in, from the runs the engine reports
+/// (`PgHealth.repair_order`, the groups that had a shard rebuilt, in the order their heals
+/// finished): every group at 4 of 6 before any group at 5 of 6. A log that has runs of one class
+/// only proves nothing about the order between two, and an empty one is unknown - neither is a
+/// pass.
+fn repair_order_verdict(runs: &[RepairRun]) -> Result<String, String> {
+    let last_critical = runs.iter().rposition(|r| r.priority == Priority::Critical);
+    let first_degraded = runs.iter().position(|r| r.priority == Priority::Degraded);
+    match (last_critical, first_degraded) {
+        (Some(c), Some(d)) if c < d => Ok(format!("{runs:?}")),
+        (Some(_), Some(_)) => Err(format!(
+            "a group at 5 of 6 was healed before the last group at 4 of 6: {runs:?}"
+        )),
+        _ => Err(format!(
+            "the repair rebuilt {runs:?}: groups at 4 of 6 and at 5 of 6 must both have been rebuilt, or the order proves nothing"
+        )),
+    }
+}
+
+/// [`repair_order_verdict`] over what the node reported INSIDE the window of the damage: the newest
+/// log of the reports the harness read after the node showed groups at 4 of 6. Held or Violated on
+/// that log; NotRun when the damage never showed or no report came after it (a node from before
+/// the log, or a repair that rebuilt nothing), never a pass.
+fn repair_order_check(
+    damage: Result<&Window, &String>,
+    reports: &[(Millis, Vec<RepairRun>)],
+) -> (Verdict, String) {
+    let w = match damage {
+        Ok(w) => w,
+        Err(e) => {
+            return (
+                Verdict::NotRun(
+                    "the node never reported PGs at 4 of 6 while repair was paused: the damage did not show, so no order can be judged",
+                ),
+                e.clone(),
+            )
+        }
+    };
+    let Some((_, runs)) = reports.iter().rev().find(|(t, _)| w.contains(*t)) else {
+        return (
+            Verdict::NotRun(
+                "the node reported no repair order after the damage showed (a node from before the log, or a repair that rebuilt nothing)",
+            ),
+            format!("{} reports", reports.len()),
+        );
+    };
+    let stamps: Vec<Millis> = reports.iter().map(|(t, _)| *t).collect();
+    let judged = repair_order_verdict(runs);
+    let holds = judged.is_ok();
+    (
+        w.judge(&stamps, holds, "no report was read inside the window"),
+        judged.unwrap_or_else(|e| e),
+    )
+}
+
+/// The disk-latency-tail fault: one disk at 5-25 ms per I/O with spikes of [`SPIKE_MS`] on half
+/// its I/Os. The rate is 50 %, not 2 %: with 2 % a store that waits on every spike drew about one
+/// spike in the whole measurement (TR29: 48 slowed I/Os, about one spike), so its p99 stayed under
+/// half a spike in 7 runs of 9 and the check passed it (REVIEW28 C4-2).
+const LATENCY_TAIL: &str = r#"{"latency": {"base_ms": 5, "jitter_ms": 20, "spike_per_million": 500000, "spike_ms": 2000}, "seed": 2}"#;
 /// The spike of [`LATENCY_TAIL`].
 const SPIKE_MS: u64 = 2000;
+/// The requests the tail is measured over: the p99 of 400 GETs is the 5th slowest (index 395), of
+/// 100 PUTs the 2nd (index 98), so five spiked GETs or two spiked PUTs fail a store that waits.
+const TAIL_GETS: usize = 400;
+const TAIL_PUTS: usize = 100;
+/// The fewest spikes the fault must have DRAWN while the latency was measured, or the tail was not
+/// exercised and the check did not run.
+const MIN_SPIKES: u64 = 20;
 
 /// The p99 of `ms` (none of an empty list: a percentile of nothing passed any bound).
 fn p99_of(mut ms: Vec<u64>) -> Option<u64> {
@@ -8607,11 +8882,98 @@ fn p99_of(mut ms: Vec<u64>) -> Option<u64> {
     ms.get(ms.len().checked_sub(1)? * 99 / 100).copied()
 }
 
+/// One measured request: when it ended (the harness clock) and how long it took.
+#[derive(Debug, Clone, Copy)]
+struct Timed {
+    at: Millis,
+    took: Millis,
+}
+
+/// The verdict on the p99 of one kind of request, measured while the fault was drawing spikes:
+/// `window` is the fault's (opened when its layer reported a SPIKE, not the base delay every I/O of
+/// a slowed disk carries), `spikes` how many it drew meanwhile. Fewer than [`MIN_SPIKES`], a window
+/// that never opened or no request inside it is NotRun, never a pass; otherwise the p99 of the
+/// requests inside the window must stay under half a spike. A store that waits on the slow disk
+/// takes at least a whole spike on every request that asked it.
+fn tail_verdict(
+    window: Result<&Window, &String>,
+    samples: &[Timed],
+    spikes: Result<u64, String>,
+) -> (Verdict, String) {
+    let w = match window {
+        Ok(w) => w,
+        Err(e) => {
+            return (
+                Verdict::NotRun("the fault never drew a spike, so there is no window to judge in"),
+                e.clone(),
+            )
+        }
+    };
+    let drawn = match spikes {
+        Ok(n) if n >= MIN_SPIKES => n,
+        Ok(n) => {
+            return (
+                Verdict::NotRun("the fault drew too few spikes while the latency was measured: the tail was not exercised"),
+                format!("{n} spikes drawn, {MIN_SPIKES} wanted"),
+            )
+        }
+        Err(e) => {
+            return (
+                Verdict::NotRun("the fault's spike counter could not be read"),
+                e,
+            )
+        }
+    };
+    let inside: Vec<Timed> = samples
+        .iter()
+        .filter(|s| w.contains(s.at))
+        .copied()
+        .collect();
+    let stamps: Vec<Millis> = inside.iter().map(|s| s.at).collect();
+    let n = inside.len();
+    match p99_of(inside.iter().map(|s| s.took.get()).collect()) {
+        None => (
+            Verdict::NotRun("no request was measured inside the spike window"),
+            "no request".to_string(),
+        ),
+        Some(p) => {
+            let holds = p < SPIKE_MS / 2;
+            let detail = if holds {
+                format!("p99 {p} ms over {n}, {drawn} spikes drawn")
+            } else {
+                format!(
+                    "p99 {p} ms over {n}: a request waited on the slow disk ({drawn} spikes drawn)"
+                )
+            };
+            (
+                w.judge(
+                    &stamps,
+                    holds,
+                    "no request was measured inside the spike window",
+                ),
+                detail,
+            )
+        }
+    }
+}
+
+/// How many spikes the fault drew between two readings of its counters.
+fn spikes_between(
+    before: &Result<azlin_proto::admin_doc::DiskFaultState, String>,
+    after: &Result<azlin_proto::admin_doc::DiskFaultState, String>,
+) -> Result<u64, String> {
+    match (before, after) {
+        (Ok(a), Ok(b)) => Ok(b.spikes.saturating_sub(a.spikes)),
+        (Err(e), _) | (_, Err(e)) => Err(e.clone()),
+    }
+}
+
 /// disk-latency-tail: with one disk slow and spiking, no acknowledgement and no read waits on
 /// it - the writer acks at 5 receipts, a read takes the first 4 of 5 shards - so the p99 of the
-/// PUTs and GETs measured while the fault changed that disk's I/Os stays under half a spike. As
+/// PUTs and GETs measured while the fault drew spikes on that disk stays under half a spike. As
 /// a Disks body it proved only that the fault fired, and passed a store that waited on every
-/// spike (ARCH27 K13 disk-latency-tail).
+/// spike (ARCH27 K13 disk-latency-tail); counted on the base delay it still did (REVIEW28 C4-2):
+/// the window of this check opens when the fault's layer reports a SPIKE.
 async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
     let objs = seed_step(r, suite, 20, 1024 * 1024).await;
     let Some([victim]) = r.picked::<1>(suite) else {
@@ -8628,6 +8990,10 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
                 .map(|()| "set".to_string())
         })
         .await;
+    // the fault took effect once its layer says it drew a spike: the load beside the scenario
+    // drives the I/O, and at this rate the first spike comes within seconds
+    let tail =
+        Window::of_disk_fault(&r.node, &victim, Acted::Spike, Duration::from_secs(120)).await;
     let hits = || async {
         fault_counts(r, &victims, |d| d.hits)
             .await?
@@ -8636,23 +9002,30 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
             .ok_or_else(|| format!("{victim} reports no fault"))
     };
     let before = hits().await;
+    let spikes_before = proof::disk_fault_state(&r.node, &victim).await;
     let (mut gets, mut puts, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
-    for (key, hash) in objs.iter().cycle().take(200) {
+    for (key, hash) in objs.iter().cycle().take(TAIL_GETS) {
         let started = Instant::now();
         let got = r.get(key).await;
-        gets.push(started.elapsed().as_millis() as u64);
+        gets.push(Timed {
+            at: window::now(),
+            took: Millis::from_duration(started.elapsed()),
+        });
         match got {
             Ok((200, body)) if blake3::hash(&body).as_bytes() == hash => {}
             Ok((st, _)) => wrong.push(format!("GET {key}: {st}")),
             Err(e) => wrong.push(e),
         }
     }
-    for i in 0..60u32 {
+    for i in 0..TAIL_PUTS {
         let key = format!("chaos-store/{}/tail/{i}", r.sc.name);
         let body = pattern(&key, ByteSize::of_len(256 * 1024));
         let started = Instant::now();
         let put = r.put(&key, body).await;
-        puts.push(started.elapsed().as_millis() as u64);
+        puts.push(Timed {
+            at: window::now(),
+            took: Millis::from_duration(started.elapsed()),
+        });
         match put {
             Ok((200, _)) => {}
             Ok((st, _)) => wrong.push(format!("PUT {key}: {st}")),
@@ -8660,7 +9033,11 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
         }
     }
     let after = hits().await;
-    // the latencies below are the fault's only if it changed I/Os while they were measured
+    let spikes = spikes_between(
+        &spikes_before,
+        &proof::disk_fault_state(&r.node, &victim).await,
+    );
+    // the base delay acted on I/Os while the latency was measured (the spikes are judged below)
     suite.add(
         "the slow disk's fault changed I/Os while the latency was measured",
         Instant::now(),
@@ -8681,18 +9058,14 @@ async fn latency_tail(r: &Run<'_>, suite: &mut Suite) {
             Err(format!("{} failed: {}", wrong.len(), wrong.join("; ")))
         },
     );
-    for (what, ms) in [("GET", gets), ("PUT", puts)] {
-        let n = ms.len();
-        suite.add(
+    for (what, samples) in [("GET", gets), ("PUT", puts)] {
+        let started = Instant::now();
+        let (verdict, detail) = tail_verdict(tail.as_ref(), &samples, spikes.clone());
+        suite.judge(
             &format!("{what} p99 stays under half a {SPIKE_MS} ms spike"),
-            Instant::now(),
-            match p99_of(ms) {
-                Some(p) if p < SPIKE_MS / 2 => Ok(format!("p99 {p} ms over {n}")),
-                Some(p) => Err(format!(
-                    "p99 {p} ms over {n}: a request waited on the slow disk"
-                )),
-                None => Err(format!("no {what} measured")),
-            },
+            started,
+            verdict,
+            detail,
         );
     }
     finish(r, suite, load, expect_of(0, 6)).await;
@@ -9825,17 +10198,47 @@ mod tests {
         assert_eq!(chunk_classes(&checks[1]), vec!["bad_hash", "missing_shard"]);
     }
 
-    /// ARCH27 K13 upgrade-during-backfill: the old check passed once the new disk held any
-    /// shard, a backfill done before the upgrade began included.
+    /// REVIEW28 C4-4 (ARCH27 K13 upgrade-during-backfill): the verdict needs a backfill that WAS
+    /// there - the plan moves shards to the new disk - and was far from done when the upgrade
+    /// began (under half the plan), shards moved by the engine after the node restarted, and the
+    /// new disk within 1.2x of the plan at the end. The old check accepted any growth of the new
+    /// disk's count, which the inner rolling-upgrade's own load satisfies (TR29: 0 shards as the
+    /// upgrade began, 67 at the end, nothing moved by a backfill).
     #[test]
-    fn k13_upgrade_during_backfill_needs_shards_moved_after_the_upgrade_began() {
+    fn c4_4_a_backfill_that_spans_an_upgrade_needs_a_plan_a_start_far_from_done_and_a_move_after_the_restart(
+    ) {
+        const MOVED: u64 = 4 << 20;
+        assert!(backfill_verdict(0.077, 0.0, 0.077, MOVED).is_ok());
         assert!(
-            backfill_spanned(Ok(40), Ok(40)).is_err(),
-            "done before the upgrade"
+            backfill_verdict(0.0, 0.0, 0.05, MOVED).is_err(),
+            "nothing planned: nothing was seeded, there is no backfill"
         );
-        assert!(backfill_spanned(Ok(0), Ok(0)).is_err());
-        assert!(backfill_spanned(Ok(3), Ok(40)).is_ok());
-        assert!(backfill_spanned(Err("no answer".into()), Ok(40)).is_err());
+        assert!(
+            backfill_verdict(0.077, 0.07, 0.077, MOVED).is_err(),
+            "done before the upgrade began"
+        );
+        assert!(
+            backfill_verdict(0.077, 0.03, 0.077, MOVED).is_ok(),
+            "under half the plan is far from done"
+        );
+        assert!(
+            backfill_verdict(0.077, 0.0, 0.077, 0).is_err(),
+            "the engine moved nothing after the restart"
+        );
+        assert!(
+            backfill_verdict(0.077, 0.0, 0.03, MOVED).is_err(),
+            "it never finished"
+        );
+        assert!(
+            backfill_verdict(0.077, f64::NAN, 0.077, MOVED).is_err(),
+            "an unread share"
+        );
+        // the share rule needs a disk the node reports
+        let st = sv::StoreStatus::default();
+        assert!(disk_share(&st, BACKFILL_DISK).is_err());
+        // an answer of `map apply` without an epoch is an error, never epoch 0
+        assert!(applied_epoch(&json!({"result": {}})).is_err());
+        assert_eq!(applied_epoch(&json!({"result": {"epoch": 7}})), Ok(7));
     }
 
     /// ARCH27 K13 disk-latency-tail: its fault is a disk fault, its spike is the one the p99
@@ -9858,6 +10261,179 @@ mod tests {
         assert!(CATALOGUE
             .iter()
             .any(|s| s.name == "disk-latency-tail" && matches!(s.body, Body::Own)));
+    }
+
+    fn timed(at: u64, ms: u64) -> Timed {
+        Timed {
+            at: Millis::new(at),
+            took: Millis::new(ms),
+        }
+    }
+
+    /// REVIEW28 C4-2: the tail of a store that WAITS on the slow disk is seen: with a tenth of its
+    /// GETs and PUTs taking a whole spike the p99 is the spike and both verdicts are Violated. A
+    /// store that hedges (nothing waits) is Held; one measured while the fault drew too few spikes,
+    /// or none inside the window, did not run - the old check passed it on the base delay.
+    #[test]
+    fn c4_2_a_store_that_waits_on_every_spike_fails_the_tail_and_one_that_hedges_passes() {
+        let w = Window::in_tests(0, 1_000_000);
+        let times = |n: usize, every: usize, slow: u64| -> Vec<Timed> {
+            (0..n)
+                .map(|i| timed(i as u64 + 1, if i % every == 0 { slow } else { 12 }))
+                .collect()
+        };
+        let waiting_gets = times(TAIL_GETS, 10, SPIKE_MS + 15);
+        let waiting_puts = times(TAIL_PUTS, 10, SPIKE_MS + 15);
+        for samples in [&waiting_gets, &waiting_puts] {
+            let (v, why) = tail_verdict(Ok(&w), samples, Ok(60));
+            assert!(
+                matches!(v, Verdict::Violated(o) if o.n() == samples.len() as u64),
+                "{v:?} {why}"
+            );
+            assert!(why.contains("waited on the slow disk"), "{why}");
+        }
+        // a hedging store: every request answers in a few hundred ms (a PUT waits its 250 ms grace)
+        let hedging_gets = times(TAIL_GETS, 1, 9);
+        let hedging_puts = times(TAIL_PUTS, 1, 296);
+        assert!(matches!(
+            tail_verdict(Ok(&w), &hedging_gets, Ok(60)).0,
+            Verdict::Held(_)
+        ));
+        assert!(matches!(
+            tail_verdict(Ok(&w), &hedging_puts, Ok(60)).0,
+            Verdict::Held(_)
+        ));
+        // the same slow times with only 3 spikes drawn: the tail was not exercised, no verdict
+        let (v, why) = tail_verdict(Ok(&w), &waiting_gets, Ok(3));
+        assert!(matches!(v, Verdict::NotRun(_)), "{v:?}");
+        assert!(why.contains("3 spikes"), "{why}");
+        // a spike counter that could not be read, or a window that never opened
+        assert!(matches!(
+            tail_verdict(Ok(&w), &waiting_gets, Err("no answer".into())).0,
+            Verdict::NotRun(_)
+        ));
+        let never = "the fault never took effect".to_string();
+        assert!(matches!(
+            tail_verdict(Err(&never), &waiting_gets, Ok(60)).0,
+            Verdict::NotRun(_)
+        ));
+        // requests made before the window opened are not the fault's: none inside is no verdict
+        let late = Window::in_tests(5_000_000, 6_000_000);
+        assert!(matches!(
+            tail_verdict(Ok(&late), &waiting_gets, Ok(60)).0,
+            Verdict::NotRun(_)
+        ));
+        assert!(matches!(
+            tail_verdict(Ok(&w), &[], Ok(60)).0,
+            Verdict::NotRun(_)
+        ));
+    }
+
+    /// P(X >= k) for X ~ Binomial(n, p), by the recurrence pmf(i + 1) = pmf(i) (n - i)/(i + 1) p/(1 - p).
+    fn binom_ge(n: u32, p: f64, k: u32) -> f64 {
+        let mut pmf = (1.0 - p).powi(n as i32);
+        let mut below = 0.0;
+        for i in 0..k {
+            below += pmf;
+            pmf *= f64::from(n - i) / f64::from(i + 1) * p / (1.0 - p);
+        }
+        1.0 - below
+    }
+
+    /// The sample is the bound's calibration (the oracle's second door: a threshold that fits
+    /// today's run): a store that waits needs a few spiked requests among those the p99 index
+    /// reaches (the 5th slowest GET of 400, the 2nd slowest PUT of 100), and at the PESSIMISTIC
+    /// exposure TR29 inferred - 36 of the 400 GETs asked the slow disk, 25 of the 100 PUTs wrote a
+    /// batch to it - a spike on half of its I/Os delivers that many in at least 999 runs of 1000.
+    /// At the old 2 % it delivered five spiked GETs in about 1 run in 1000.
+    #[test]
+    fn c4_2_the_sample_is_large_enough_for_the_p99_to_see_a_store_that_waits() {
+        let spiked = |n: usize| (n - (n - 1) * 99 / 100) as u32;
+        assert_eq!((spiked(TAIL_GETS), spiked(TAIL_PUTS)), (5, 2));
+        let rate = 0.5;
+        assert!(binom_ge(36, rate, spiked(TAIL_GETS)) >= 0.999);
+        assert!(binom_ge(25, rate, spiked(TAIL_PUTS)) >= 0.999);
+        assert!(
+            binom_ge(36, 0.02, spiked(TAIL_GETS)) < 0.01,
+            "at 2 % the same store passed"
+        );
+        let f: Value = serde_json::from_str(LATENCY_TAIL).unwrap();
+        assert_eq!(f["latency"]["spike_per_million"].as_u64(), Some(500_000));
+    }
+
+    fn run(priority: Priority, groups: u32, shards: u64) -> RepairRun {
+        RepairRun {
+            priority,
+            groups,
+            shards,
+        }
+    }
+
+    /// REVIEW28 C4-3 (work order W3): the verdict on the order a repair healed its groups in fails an
+    /// order in which a group at 5 of 6 was healed before the last group at 4 of 6 - inverted or
+    /// interleaved - and a log with runs of one class only; an empty log is unknown, never a pass.
+    #[test]
+    fn c4_3_repair_priority_fails_an_inverted_or_interleaved_order_and_a_log_that_proves_nothing() {
+        use Priority::{Critical as C, Degraded as D};
+        assert!(repair_order_verdict(&[run(C, 15, 30), run(D, 33, 33)]).is_ok());
+        assert!(repair_order_verdict(&[
+            run(C, 15, 30),
+            run(D, 33, 33),
+            run(Priority::Backfill, 2, 2)
+        ])
+        .is_ok());
+        let inverted = repair_order_verdict(&[run(D, 33, 33), run(C, 15, 30)]).unwrap_err();
+        assert!(
+            inverted.contains("before the last group at 4 of 6"),
+            "{inverted}"
+        );
+        assert!(
+            repair_order_verdict(&[run(C, 3, 6), run(D, 1, 1), run(C, 2, 4)]).is_err(),
+            "interleaved: a group at 4 of 6 came after one at 5 of 6"
+        );
+        assert!(
+            repair_order_verdict(&[run(C, 15, 30)]).is_err(),
+            "one class proves nothing"
+        );
+        assert!(repair_order_verdict(&[run(D, 33, 33)]).is_err());
+        assert!(repair_order_verdict(&[]).is_err(), "unknown is not a pass");
+    }
+
+    /// The whole check through the window of the damage: the order the node reported INSIDE it is
+    /// Held when right and Violated when wrong; no report after the damage showed, a report older
+    /// than the window, or a damage the node never reported is NotRun, which fails the run and is
+    /// never a pass.
+    #[test]
+    fn c4_3_the_order_check_judges_what_the_node_reported_inside_the_damage_window() {
+        use Priority::{Critical as C, Degraded as D};
+        let w = Window::in_tests(1_000, 60_000);
+        let ms = Millis::new;
+        let good = vec![run(C, 2, 4), run(D, 1, 1)];
+        let bad = vec![run(D, 1, 1), run(C, 2, 4)];
+        let held = repair_order_check(Ok(&w), &[(ms(5_000), good.clone())]).0;
+        assert!(matches!(held, Verdict::Held(o) if o.n() == 1), "{held:?}");
+        let violated = repair_order_check(Ok(&w), &[(ms(5_000), bad.clone())]).0;
+        assert!(matches!(violated, Verdict::Violated(_)), "{violated:?}");
+        // the newest report inside the window is the one judged
+        let newest = repair_order_check(Ok(&w), &[(ms(2_000), bad), (ms(9_000), good.clone())]).0;
+        assert!(
+            matches!(newest, Verdict::Held(o) if o.n() == 2),
+            "{newest:?}"
+        );
+        // a report from before the window opened says nothing about the repair after the damage
+        assert!(matches!(
+            repair_order_check(Ok(&w), &[(ms(500), good.clone())]).0,
+            Verdict::NotRun(_)
+        ));
+        assert!(matches!(
+            repair_order_check(Ok(&w), &[]).0,
+            Verdict::NotRun(_)
+        ));
+        let never = "no PGs at 4 of 6".to_string();
+        assert!(matches!(
+            repair_order_check(Err(&never), &[(ms(5_000), good)]).0,
+            Verdict::NotRun(_)
+        ));
     }
 
     #[test]
