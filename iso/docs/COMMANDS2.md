@@ -3,7 +3,7 @@
 The operator's command line for the architecture in `planning/architecture.md`. It is the reference the CLI and the
 AzCtl GUI are built against. Where a command does not exist yet, this page is its specification.
 
-- **Grammar**: `azctl <noun> <verb> [arguments] [flags]`. Thirteen nouns run a cluster; four more are for developers
+- **Grammar**: `azctl <noun> <verb> [arguments] [flags]`. Fifteen nouns run a cluster (the thirteen of the table of contents, plus `cluster` and `meta`, 2.2 and 2.4 of the architecture); four more are for developers
   only (section 14).
 - **One library, two faces.** AzCtl links azctl in-process and never shells out. Every GUI page uses the same nouns
   and calls the same operations, so a step in a runbook can name either.
@@ -32,7 +32,7 @@ AzCtl GUI are built against. Where a command does not exist yet, this page is it
 
 Wherever a command takes a cluster or a node:
 - a **name**: `storage.azlin.io` (the seeds from its A/AAAA and TXT records);
-- a **connection string**: `azlin://<ip>:<port>/<node public key>?map=<map key hash>`, as a node's status line prints
+- a **connection string**: `azlin://<ip>:<port>/<node public key>?map=<root key hash>`, as a node's status line prints
   it;
 - an **address with flags**: `<ip> -p 12611 -k <node public key>`;
 - a **server id**: `s1`, `fra2-03`, from the map.
@@ -159,7 +159,7 @@ GUI: **Servers**.
 
 | Verb | Arguments and flags | What it does | R / W |
 |---|---|---|---|
-| `join-code` | `--dc <dc> --profile <profile> [--count <n>] [--name <id>] [--expires 14d] [--replaces <id>] [--provider <name>] [--public-ip <ip>] [--ipmi-addr <ip> --ipmi-user <user> --ipmi-password -] [--link-gbit <n>] [--rent <amount>] [--boot virtual-media\|user-data\|pxe\|rescue] [--net <iface=addr/len,gw>] [--dns <ip,...>] [--format text\|qr\|node-json\|esp] [--out <dir>]` | registers the expected server(s) and makes one-time enrollment secrets. Their hashes go into `ctl` with the profile, datacenter, expiry and, if given, the expected name, provider and addresses; the inventory and costs go into `ops`, the IPMI login into the secrets repo. It prints each server's ticket as text, a QR code, a full `node.json` (with `net` and `dns`), or an `AZLINESP` volume image (`esp`) for servers without a metadata service, plus `boot.txt` (how to boot it for the chosen `--boot`). `--replaces` marks the ticket as the replacement for a server | W `ctl`, `ops`, secrets repo |
+| `join-code` | `--dc <dc> --profile <profile> [--count <n>] [--name <id>] [--expires 14d] [--replaces <id>] [--provider <name>] [--public-ip <ip>] [--ipmi-addr <ip> --ipmi-user <user> --ipmi-password -] [--link-gbit <n>] [--rent <amount>] [--boot virtual-media\|user-data\|pxe\|rescue] [--net <iface=addr/len,gw>] [--dns <ip,...>] [--format kernel-line\|node-json\|user-data\|esp] [--out <dir>]` | registers the expected server(s) and makes each one's `node.json` (architecture 2.2): its one-time join code, the `fleet` address and token, the root key's hash. The codes' hashes go into `ctl` with the profile, datacenter, expiry and, if given, the expected name, provider and addresses; the inventory and costs go into `ops`, the IPMI login into the secrets repo. It prints each server's `node.json` as a kernel-line parameter (`azlin.node=`, the preferred form), as the file, as provider user-data, or as an `AZLINESP` volume image (`esp`) for servers without a metadata service; never as a URL; plus `boot.txt` (how to boot it for the chosen `--boot`). `--replaces` marks the ticket as the replacement for a server | W `ctl`, `ops`, secrets repo |
 | `list` | `[--pending] [--dc <dc>] [--role storage\|voter]` | every server: pending ones first (join requests with fingerprint, inventory, claimed datacenter, burn-in progress), then approved ones with roles, disks by state, last report, release | R `ctl`, `fleet`, `tele` |
 | `show` | `<id>` | one server: hardware report, configuration check, key fingerprint, connection string, burn-in records, roles, disks | R `ctl`, `fleet`, `tele` |
 | `approve` | `<pending id> --role storage\|voter\|storage,voter [--fingerprint <fp>] [--replaces <id>] [--weight <w>]` | **the trust step**. AzCtl shows the fingerprint the server printed on its console and the one in its join request; they must match (typed, or `--fingerprint`). It then signs a map epoch adding the server with the map key (Touch ID). The node receives its database tokens sealed to its key through the endpoints document, opens WireGuard peering and gets shards; rebalancing follows | R `fleet`; W `ctl` (epoch) |
@@ -217,6 +217,9 @@ GUI: **Servers › Map**.
 | `apply` | `[--draft-hash <h>] [--dry-run]` | signs the draft as the next epoch with the map key (Touch ID), writes it to `ctl`, pushes it to every node over `wg0`, then makes DNS match (the seeds' A/AAAA and TXT, the fallback name, reverse DNS) through the typed DNS provider. `--draft-hash` refuses any other draft than the one planned. With no change to sign, it only checks DNS and fixes drift | W `ctl`; DNS provider |
 | `progress` | `[--classes]` | how far the newest epoch has spread; rebalancing; per class, the re-encoding's progress (it runs on the nodes, throttled): packs left, bytes, ETA, paused or running | R `tele`, metadata group |
 | `reencode` | `pause <class>`, `resume <class>` | pauses or resumes a class's re-encoding (a signed config row) | W `ctl` |
+| `azctl cluster create` | | AzCtl's "New cluster": the eight databases (empty; each writer migrates its own), the map key in the Keychain, the cluster's root key, next map key and approver recovery key saved as a recovery-kit PDF (never uploaded), the genesis map with an empty server list, and the DNS TXT records. Approving the first server then makes it storage and the first voter (architecture 2.2, 2.19) | W all databases, `ctl`; Keychain; DNS provider |
+| `azctl meta recover` | `<surviving voter>` | break glass after a voter majority is lost for good: shows the last heartbeats and the provider's status, then, after the operator confirms, signs (map key, Touch ID) that the surviving voter is now the whole group; a restore epoch tells devices to send again what was committed after its last entry (architecture 2.4) | W `ctl` (signed epoch), metadata group |
+| `azctl meta skip` | `<index>` | passes over a committed metadata entry that every voter fails to apply: signed with the map key (Touch ID); every voter records it as skipped (architecture 2.4) | W metadata group |
 
 **The desired state**:
 
@@ -312,7 +315,7 @@ GUI: **Releases & Images**.
 | `upload` | `<slug>` | the signed image's chunks into `rel`, then its rows | W `rel` |
 | `verify` | `<slug>` | everything read back as a node reads it | R `rel` |
 | `activate` | `<slug>` | a verified image goes live after a paired phone approves | W `rel` |
-| `media` | `<profile> <version> [--iso\|--usb\|--pxe] [--metadata-url <url>]` | a new server's boot media from `rel`, checked against the signed manifest. `--pxe` gives a kernel and an iPXE line; `--metadata-url` puts `azlin.metadata_url=` on the kernel line (planned: init does not read that parameter yet, `HARDCODED.md` lists it open) | R `rel` |
+| `media` | `<profile> <version> [--iso\|--usb\|--pxe]` | a new server's boot media from `rel`, checked against the signed manifest. `--pxe` gives a kernel and an iPXE line. `node.json` is never fetched from a URL: it goes on the kernel line (`azlin.node=`), into a provider's user-data or onto an `AZLINESP` volume (`server join-code`) | R `rel` |
 | `push` | `<node> <slug>` | the signed image straight to a node over its admin port on `wg0` (a fix while the control databases are unreachable) | wg0 |
 | `retire` | `<slug>` | no node may be told to run it | W `rel` |
 | `gc` | `[--apply]` | the chunks no node can need (a plan unless `--apply`) | W `rel` |
@@ -392,7 +395,7 @@ Accounts are pseudonymous: ids, kinds, quotas and states, never names or address
 | `link` | `block <link id\|url>`, `unblock <link id>`, `list` | blocks a public link; nodes refuse it | W `ctl` |
 | `content` | `list`, `show <id>`, `add`, `decide <id> --action <...>` | content reports (DSA): the open ones, one with its evidence, a report received by letter, the decision | R/W `ops` |
 | `request` | `list [--all]`, `show <id>`, `add`, `respond <id>` | requests from police, prosecutors and courts: deadline first, what we hold for each id of the scope (pseudonymous ids, sizes, coarse times), the decision and what was handed over (D50) | R/W `ops` |
-| `delete` | `<id>` | deletes an account. On `live` only the operator's own test and canary accounts; early deletion of a customer's data only by court order, recorded through `request respond` | W metadata group |
+| `delete` | `<id>` | deletes an account. A customer deletes their own account with a signed `account_delete` (architecture 5.17: a 14-day cool-off, then the purge); this verb is for the operator's own test and canary accounts on `live`, and for a court order, recorded through `request respond` | W metadata group |
 
 ---
 
