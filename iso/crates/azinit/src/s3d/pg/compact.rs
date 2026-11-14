@@ -40,6 +40,7 @@ use serde_json::json;
 
 use super::overlay::MAINTENANCE_SECS;
 use super::{my_server, PgEngine, PgHost};
+use crate::s3d::store::faults::Faults;
 use crate::s3d::store::shard::index::{Index, IndexConfig, Moved, VolumeRow};
 use crate::s3d::store::shard::volume::{
     advise, names, open_read, read_checked, scan, settle_unread, volume_numbers, volume_path,
@@ -388,6 +389,26 @@ pub struct Work {
     pub index_path: PathBuf,
     pub cfg: ShardConfig,
     pub job: Arc<Job>,
+    /// The store's fault layer and the disk's label in it: a latency fault on the disk
+    /// (`slow_io_ms`, `latency`) slows its compaction as it slows every other I/O of the disk
+    /// (REVIEW28 C4-1: the job asked nobody, so no scenario could keep one running long enough to
+    /// be aborted).
+    pub faults: Arc<Faults>,
+    pub label: String,
+}
+
+/// A disk's latency fault slows its compaction as it slows every other I/O of the disk (the
+/// reader, the writer and the burn-in ask the same hook, once per I/O); an abort cuts the wait
+/// short. One atomic load when no fault is set.
+fn io_pause(w: &Work) {
+    let Some(mut left) = w.faults.io_delay(&w.label) else {
+        return;
+    };
+    while !left.is_zero() && !w.job.abort.load(Ordering::Relaxed) {
+        let step = left.min(Duration::from_millis(100));
+        std::thread::sleep(step);
+        left = left.saturating_sub(step);
+    }
 }
 
 /// Brings a window an interrupted job left behind to an end: before the index commit its new
@@ -696,6 +717,9 @@ pub fn compact(w: &Work, f: &mut JobFile) -> Result<Status, String> {
         let mut again = false;
         loop {
             for it in &round {
+                // the disk's latency fault paces the job; an abort cuts the wait short and is seen
+                // right after it
+                io_pause(w);
                 if w.job.abort.load(Ordering::Relaxed) {
                     abandon_window(w, f, cur.take())?;
                     return Ok(Status::Aborted);
@@ -1296,6 +1320,8 @@ impl PgEngine {
                 index_path,
                 cfg: store.config(),
                 job: job.clone(),
+                faults: store.faults().clone(),
+                label: spec.label(),
             };
             let watcher = self.clone().watch(store.clone(), disk, partners);
             let blocking = tokio::task::spawn_blocking(move || {
@@ -1316,7 +1342,10 @@ impl PgEngine {
         let t = now();
         let (status, why) = match outcome {
             Ok(Status::Done) => (Status::Done, None),
-            Ok(Status::Aborted) => (Status::Aborted, Some("aborted".to_string())),
+            // exactly `aborted`, as `CompactProgress` documents: the reason is in the event
+            // `abort_compaction` raised, and "aborted: aborted" matched no consumer's word
+            // (REVIEW28 C4-1: a real abort failed the scenario that waited for the word)
+            Ok(Status::Aborted) => (Status::Aborted, None),
             Ok(s) => (s, None),
             Err(e) => (Status::Failed, Some(e)),
         };

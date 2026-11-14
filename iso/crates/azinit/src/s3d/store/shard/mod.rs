@@ -283,13 +283,21 @@ pub struct ShardDisk {
     shards: AtomicU64,
 }
 
-impl ShardDisk {
-    fn open(spec: &DiskSpec, cfg: &ShardConfig, faults: Arc<Faults>) -> io::Result<ShardDisk> {
-        let label = spec
-            .dir
+impl DiskSpec {
+    /// The directory's name (`azlin-data3`): the disk's faults and log lines go by it. The one
+    /// derivation: the disk's fault layer, its readers and writers, and a compaction's pause for
+    /// its latency fault ask for the same label.
+    pub fn label(&self) -> String {
+        self.dir
             .file_name()
             .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| format!("disk{}", spec.id));
+            .unwrap_or_else(|| format!("disk{}", self.id))
+    }
+}
+
+impl ShardDisk {
+    fn open(spec: &DiskSpec, cfg: &ShardConfig, faults: Arc<Faults>) -> io::Result<ShardDisk> {
+        let label = spec.label();
         let shard_dir = volume::shard_dir(&spec.dir);
         std::fs::create_dir_all(&shard_dir)?;
         check_identity(&shard_dir, spec.id)?;

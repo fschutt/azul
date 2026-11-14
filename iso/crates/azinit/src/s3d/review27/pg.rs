@@ -183,6 +183,8 @@ async fn r11_a_full_disk_gets_its_space_back_from_volumes_without_live_shards() 
             failed_checks: AtomicU64::new(0),
             over_cap: AtomicBool::new(false),
         }),
+        faults: Arc::new(Faults::default()),
+        label: "d".into(),
     };
     let mut f = JobFile {
         v: 1,

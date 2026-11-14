@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::s3d::pg::tests::{chunk, chunks, put_on, read, skey, write, Chunk, Stage0};
+use crate::s3d::store::faults::DiskFault;
 use crate::s3d::store::shard::{flaky, volume};
 use azlin_proto::shard::Held;
 
@@ -316,6 +317,8 @@ async fn an_aborted_compaction_leaves_the_disk_as_it_was() {
         index_path: ix,
         cfg,
         job: job(true),
+        faults: Arc::new(Faults::default()),
+        label: "d".into(),
     };
     let stop = before.iter().map(|v| v.id).max().unwrap();
     let mut f = file(stop, None);
@@ -331,6 +334,159 @@ async fn an_aborted_compaction_leaves_the_disk_as_it_was() {
             }
         }
     }
+}
+
+/// REVIEW28 C4-1 (work order T1): an aborted compaction reports EXACTLY `aborted`, as
+/// `CompactProgress` documents (`running`, `aborting`, `done`, `aborted` or `failed: <why>`). It
+/// reported `aborted: aborted` (the reason, appended to the word), which no consumer's exact match
+/// ever equalled: the scenario that waited for the word failed after its whole bound on a CORRECT
+/// abort, and only a job that ended before its first watch tick could pass.
+#[tokio::test]
+async fn c4_1_an_aborted_compaction_reports_exactly_aborted() {
+    let s = Stage0::with_volume(64 * 1024);
+    let _live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let r = s.pass(NOW).await;
+    assert!(r.tasks.is_empty(), "every group whole: {:?}", r.tasks);
+    s.engine
+        .start_compaction(s.store.clone(), &s.map, 1, disk, NOW)
+        .unwrap();
+    // no await since the spawn: on this test's current-thread runtime the job has not run yet
+    assert!(s.engine.abort_compaction(disk, "a test"));
+    assert_eq!(wait_end(&s, disk).await.status, "aborted");
+}
+
+/// REVIEW28 C4-1 (work order T2): the watch aborts a running compaction when ANOTHER disk of this
+/// server fails: the local branch of the watch, which no test covered (the partner branch has
+/// `r25_`; the scenario that was this branch's only guard passed with the watch deleted, because
+/// its job was over before the first tick). Red when the branch is gone and the watch never ends.
+#[tokio::test(start_paused = true)]
+async fn c4_1_a_compaction_aborts_when_another_disk_of_this_server_fails() {
+    let s = Stage0::new();
+    let disk: DiskId = 1;
+    let j = job(false);
+    s.engine
+        .compactions
+        .jobs
+        .lock()
+        .unwrap()
+        .insert(disk, j.clone());
+    let watch = s
+        .engine
+        .clone()
+        .watch(s.store.clone(), disk, Partners::default());
+    tokio::time::sleep(WATCH * 3).await;
+    assert!(
+        !j.abort.load(Ordering::Relaxed),
+        "no disk failed: the job runs on"
+    );
+    assert!(s.store.fail_disk(2, "a test"));
+    tokio::time::timeout(WATCH * 2, watch)
+        .await
+        .unwrap_or_else(|_| panic!("disk 2 failed: the watch did not abort the job"))
+        .unwrap();
+    assert!(j.abort.load(Ordering::Relaxed), "the job is aborted");
+    let status = s.engine.compaction(disk).unwrap().status;
+    assert!(status.starts_with("aborting"), "{status}");
+}
+
+/// REVIEW28 C4-1 (work order T3): a disk's latency fault slows its compaction as it slows every
+/// other I/O of the disk - the job asks the fault layer once per shard it reads. It asked nobody,
+/// so `slow_io_ms` on the disk left a compaction as fast as ever and no scenario could keep one
+/// running until it was aborted. Red when the pause is gone: the fault is asked no time at all.
+#[tokio::test]
+async fn c4_1_a_disks_latency_fault_slows_its_compaction() {
+    let s = Stage0::with_volume(64 * 1024);
+    let _live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before = s.store.volumes(disk).await.unwrap();
+    let spec = s.store.spec(disk).unwrap();
+    let (dir, ix) = s.store.paths(disk).unwrap();
+    let cfg = s.store.config();
+    let label = spec.label();
+    s.store.faults().set(
+        &label,
+        DiskFault {
+            slow_io_ms: Some(azlin_proto::units::Millis::new(100)),
+            ..Default::default()
+        },
+    );
+    drop(s.store.detach(disk));
+    let w = Work {
+        disk,
+        shard_dir: dir,
+        index_path: ix,
+        cfg,
+        job: job(false),
+        faults: s.store.faults().clone(),
+        label: label.clone(),
+    };
+    let stop = before.iter().map(|v| v.id).max().unwrap();
+    let mut f = file(stop, None);
+    let began = std::time::Instant::now();
+    assert_eq!(compact(&w, &mut f), Ok(Status::Done));
+    let took = began.elapsed();
+    let hits = s
+        .store
+        .faults()
+        .status()
+        .disks
+        .get(&label)
+        .map_or(0, |d| d.hits);
+    assert!(
+        hits >= 5,
+        "the compaction asked the fault layer {hits} times: it never reads through it"
+    );
+    assert!(
+        took >= Duration::from_millis(100) * u32::try_from(hits).unwrap(),
+        "{hits} paused reads of 100 ms took {took:?}"
+    );
+}
+
+/// The pause of a latency fault does not hold an abort back: it is cut short, and the job ends as
+/// aborted at once instead of waiting out the whole delay (a fault of 5 s an I/O here).
+#[tokio::test]
+async fn c4_1_an_abort_cuts_the_pause_of_a_slowed_compaction_short() {
+    let s = Stage0::with_volume(64 * 1024);
+    let _live = half_deleted(&s).await;
+    let disk = busiest(&s).await;
+    let before = s.store.volumes(disk).await.unwrap();
+    let spec = s.store.spec(disk).unwrap();
+    let (dir, ix) = s.store.paths(disk).unwrap();
+    let cfg = s.store.config();
+    let label = spec.label();
+    s.store.faults().set(
+        &label,
+        DiskFault {
+            slow_io_ms: Some(azlin_proto::units::Millis::new(5000)),
+            ..Default::default()
+        },
+    );
+    drop(s.store.detach(disk));
+    let j = job(false);
+    let w = Work {
+        disk,
+        shard_dir: dir,
+        index_path: ix,
+        cfg,
+        job: j.clone(),
+        faults: s.store.faults().clone(),
+        label,
+    };
+    let stop = before.iter().map(|v| v.id).max().unwrap();
+    let aborter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        j.abort.store(true, Ordering::Relaxed);
+    });
+    let began = std::time::Instant::now();
+    let mut f = file(stop, None);
+    assert_eq!(compact(&w, &mut f), Ok(Status::Aborted));
+    aborter.join().unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(3),
+        "the abort waited out the pause: {:?}",
+        began.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -354,6 +510,8 @@ async fn a_restart_in_the_middle_of_a_window_removes_its_half_written_volume_and
         index_path: ix,
         cfg,
         job: job(false),
+        faults: Arc::new(Faults::default()),
+        label: "d".into(),
     };
     let window = Window {
         lo: first,
@@ -609,6 +767,8 @@ async fn a_restart_after_a_window_relocated_settles_it_and_every_shard_reads() {
         index_path: ix_path,
         cfg,
         job: job(false),
+        faults: Arc::new(Faults::default()),
+        label: "d".into(),
     };
     let window = Window {
         lo,
@@ -1505,6 +1665,8 @@ async fn x_node3_l_3_a_window_with_more_unreadable_needles_than_the_take_out_cap
             index_path,
             cfg,
             job: job(false),
+            faults: Arc::new(Faults::default()),
+            label: "d".into(),
         };
         let mut f = file(*before.last().unwrap(), None);
         let outcome = compact(&w, &mut f);
@@ -2116,6 +2278,8 @@ async fn x_delta_node5_3_a_window_with_more_shards_failing_their_checks_than_the
             index_path,
             cfg,
             job: job(false),
+            faults: Arc::new(Faults::default()),
+            label: "d".into(),
         };
         let mut f = file(*before.last().unwrap(), None);
         let outcome = compact(&w, &mut f);
@@ -2284,6 +2448,8 @@ async fn x_delta_node5_4_the_next_compaction_keeps_the_fresh_needle_of_a_shard_w
             index_path: index_now,
             cfg,
             job: job(false),
+            faults: Arc::new(Faults::default()),
+            label: "d".into(),
         };
         let mut f = file(*before.last().unwrap(), None);
         let outcome = compact(&w, &mut f);

@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use super::tests::{cfg, chunk, key, open, payload, put, put_req, skey, specs};
 use super::*;
-use crate::s3d::store::faults::{CrashArm, DiskFault, PowerCut};
+use crate::s3d::store::faults::{CrashArm, DiskFault, Faults, PowerCut};
 
 /// R02: the nightly compaction moves a disk's live needles into new volumes and deletes the old ones. Within the
 /// hour (the copy is hourly) the index is lost: the SSD that holds it dies, or it is found broken. The disk opens
@@ -64,6 +64,8 @@ async fn r02_an_index_restored_from_a_copy_older_than_a_compaction_still_reads_e
         index_path: shards.join("index.db"),
         cfg: cfg(),
         job,
+        faults: Arc::new(Faults::default()),
+        label: "d".into(),
     };
     let mut file = JobFile {
         v: 1,
