@@ -1556,3 +1556,44 @@ fn x_delta_schema_money2_1_a_locked_drive_without_its_mac_is_not_opened_by_a_ser
         Some("active".to_string())
     );
 }
+
+/// X-DELTA-SCHEMA-MONEY2-1, the restore the server runs itself after a payment or a proof (`restore_due`): its opening is a
+/// signed write over the row it reads AT THE WRITE, and it reads it under the requirement the SERVER holds. A writer who
+/// takes the MAC off the row after the restore's first read found it signed - and before the opening reads it again - finds
+/// the drive still locked and the row as it left it; a server that holds no requirement opens it (the control: the rollout).
+#[test]
+fn x_delta_schema_money2_1_the_servers_own_restore_opens_a_locked_drive_under_the_requirement_it_holds(
+) {
+    use crate::sqlite_db::{seeded, signed_drive_sql};
+    for required in [true, false] {
+        let (svc, db) = locked_drive();
+        db.exec(&signed_drive_sql(&seeded("archived", T + 100 * DAY), 1));
+        db.exec(&format!(
+            "update drive_archives set proof_at = {T} where drive = 'd_x'"
+        ));
+        svc.cfg.lock().unwrap().drive_mac_required = required;
+        // after the restore's read of the drive, before its read of the archive: the MAC is taken off
+        db.interleave(
+            "from drive_archives",
+            "update drives set version = 0, mac = null where id = 'd_x'",
+        );
+        let done = ready(crate::archive::restore_due(&svc, "d_x", T));
+        db.assert_spent();
+        let status = one(&db, "select status from drives where id = 'd_x'");
+        if required {
+            assert!(
+                done.is_err(),
+                "the opening refuses a row nobody vouches for"
+            );
+            assert_eq!(status, Some("archived".to_string()), "still locked");
+            assert_eq!(
+                one(&db, "select mac from drives where id = 'd_x'"),
+                None,
+                "the row is as the writer left it"
+            );
+        } else {
+            assert!(matches!(done, Ok(None)), "no requirement: it opens");
+            assert_eq!(status, Some("active".to_string()));
+        }
+    }
+}

@@ -929,6 +929,56 @@ fn x_delta_schema_money2_2_the_sweep_reads_deleted_rows_and_a_retired_drive_is_n
     );
 }
 
+/// X-DELTA-SCHEMA-MONEY2-2, the sweep's count: the table is cut into slices by the number of EVERY row the slices' reads
+/// return - the retired ones the pool leaves, a row a writer marked deleted - and a count that left them out cut it into too
+/// few: slices longer than the `limit` of their read, whose rows past that limit were never read. Three rows, one of them
+/// retired, in slices of two rows are 32 slices (the two live ones alone would be one: every tick would read the whole table).
+#[test]
+fn x_delta_schema_money2_2_the_sweeps_slices_are_sized_by_every_row_it_reads_the_deleted_ones_too()
+{
+    let (svc, db) = sqlite_service();
+    seed_drive(&db, "active", T - 20 * DAY, T);
+    seed_second_drive(&db, "active", T - 20 * DAY, T);
+    db.exec(&signed_drive_sql(&seeded("active", T - 20 * DAY), 1));
+    let mut peer = seeded("active", T - 20 * DAY);
+    peer.id = "d_y".into();
+    peer.bucket = "d-y".into();
+    db.exec(&signed_drive_sql(&peer, 1));
+    // the pool's retirement: a third row, signed, `retired` and marked deleted with it, in the slice of `a`
+    db.exec(&format!(
+        "insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at, deleted_at) values('d_a', 'd-a', 1, '100GB', {}, 'retired', {}, {}, 5)",
+        1i64 << 30,
+        T - 20 * DAY,
+        T - DAY
+    ));
+    let mut retired = seeded("retired", T - 20 * DAY);
+    retired.id = "d_a".into();
+    retired.bucket = "d-a".into();
+    db.exec(&signed_drive_sql(&retired, 1));
+    // a writer hides the two live drives
+    db.exec(&format!(
+        "update drives set period_until = {FAR} where id != 'd_a'"
+    ));
+    // the tick whose slice is `n` of 32 (as in the test of the slices above), two rows to a slice
+    let tick = |n: i64| {
+        let now = (T / 300 / 32) * 32 * 300 + n * 300;
+        let mut out = crate::drives::Sweep::default();
+        ready(entitlement::sweep_in(
+            &svc,
+            entitlement::day(now),
+            &mut out,
+            2,
+        ))
+        .expect("read");
+        out.end()
+    };
+    assert!(
+        tick(0).is_ok(),
+        "the first slice (below `d_3`) holds none of the three rows: 32 slices, not one that reads the whole table"
+    );
+    assert!(tick(29).is_err(), "the slice of `x` holds the forged d_x");
+}
+
 /// X-DELTA-SCHEMA-MONEY2-2, the share peer's loader (find_drive's twin): a peer a writer marked deleted - a column nobody
 /// signed - still takes a share; a peer the pool retired (status `retired`, MAC'd, `deleted_at` set with it) is no drive to
 /// share with.
