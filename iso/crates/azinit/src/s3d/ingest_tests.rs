@@ -262,6 +262,93 @@ async fn with_two_disks_failing_writes_every_chunk_is_saved_on_substitutes() {
     assert_eq!(read_all(&s, &w).await.unwrap(), b);
 }
 
+/// How many I/Os of `disk`'s fault changed (its `hits`).
+fn hits_of(s: &Stage0, disk: u32) -> u64 {
+    s.faults
+        .status()
+        .disks
+        .get(&label(disk))
+        .map_or(0, |f| f.hits)
+}
+
+/// Waits (3 s at most) until the fault on `disk` changed an I/O: the proof that the fault fired.
+async fn fault_fired(s: &Stage0, disk: u32) -> bool {
+    for _ in 0..60 {
+        if hits_of(s, disk) > 0 {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// A disk that waits `ms` before each I/O.
+fn slow(s: &Stage0, disk: u32, ms: u64) {
+    s.faults.set(
+        &label(disk),
+        DiskFault {
+            slow_io_ms: Some(azlin_proto::units::Millis::new(ms)),
+            ..Default::default()
+        },
+    );
+}
+
+/// REVIEW28 C4-2 (work order T3): a write is ACKNOWLEDGED at five receipts - it does not wait for
+/// the slow disk of the sixth shard. The scenario disk-latency-tail was this property's only guard,
+/// and it passed a store that waited on every spike. Red when the acknowledgement waits for all
+/// six receipts (`ACK_RECEIPTS` raised to `SHARDS`), or the writer lingers seconds for its sixth
+/// shard after the chunk is saved (`SIXTH_GRACE`).
+#[tokio::test]
+async fn c4_2_a_write_is_acknowledged_without_its_slow_sixth_disk() {
+    let s = stage0();
+    let sixth = homes_of(&s, 0)[5];
+    slow(&s, sixth, 2000);
+    let b = body(3 << 20);
+    let began = std::time::Instant::now();
+    let w = write(&s, &b, 1).await.unwrap();
+    let took = began.elapsed();
+    assert!(
+        took < Duration::from_millis(1000),
+        "the write waited {took:?} for the sixth shard's disk, which waits 2 s an I/O"
+    );
+    assert!(
+        fault_fired(&s, sixth).await,
+        "the sixth shard's disk was never asked to write: the fault did not fire"
+    );
+    let saved = w
+        .receipts
+        .iter()
+        .filter(|r| r.chunk == chunk_id(&NONCE, 0, 0))
+        .count();
+    assert!(saved >= 5, "the chunk was saved with {saved} receipts");
+    assert_eq!(read_all(&s, &w).await.unwrap(), b);
+}
+
+/// REVIEW28 C4-2 (work order T3): a whole-chunk read asks five of the six shards and takes the
+/// FIRST FOUR that arrive: it does not wait for the fifth, whose disk is slow. Red when the read
+/// waits for every shard it asked (the `have.len() >= DATA_SHARDS` stop of `read_chunk` deleted).
+#[tokio::test]
+async fn c4_2_a_whole_chunk_read_does_not_wait_for_the_fifth_shard() {
+    let s = stage0();
+    let b = body(3 << 20);
+    let w = write(&s, &b, 1).await.unwrap();
+    // the fifth position of five asked: positions 0-3 answer, the fifth is not needed
+    let fifth = homes_of(&s, 0)[4];
+    slow(&s, fifth, 2000);
+    let began = std::time::Instant::now();
+    let got = read_all(&s, &w).await.unwrap();
+    let took = began.elapsed();
+    assert_eq!(got, b);
+    assert!(
+        took < Duration::from_millis(1000),
+        "the read waited {took:?} for the fifth shard's disk, which waits 2 s an I/O"
+    );
+    assert!(
+        fault_fired(&s, fifth).await,
+        "the fifth shard's disk was never asked to read: the premise (five asked) does not hold"
+    );
+}
+
 /// Two of the first chunk's data shards sit on the disks that go unreadable: the receipts name
 /// them before the faults are set (a shard lay there), and the faults answered a read on at least
 /// one of them while the object was read back (REVIEW28 B3-TS8).
