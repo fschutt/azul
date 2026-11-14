@@ -9279,32 +9279,149 @@ async fn disk_id(r: &Run<'_>, label: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("the PG engine does not report {label}"))
 }
 
-/// Waits until the compaction of `label` reports one of `ends`; its status.
+/// The state word of a compaction status: `failed: no room` is `failed`, `aborting` and
+/// `aborted` are their own words (`CompactProgress::status`: `running`, `aborting`, `done`,
+/// `aborted` or `failed: <why>`).
+fn state_word(status: &str) -> &str {
+    status.split(':').next().unwrap_or(status).trim()
+}
+
+/// Whether the compaction state `word` is an end: nothing more happens to the job.
+fn is_end(word: &str) -> bool {
+    matches!(word, "done" | "aborted" | "failed")
+}
+
+/// The compaction progress the PG engine reports for `label`: none while it reports no job.
+async fn compaction_progress(
+    r: &Run<'_>,
+    label: &str,
+) -> Result<Option<azlin_proto::pghealth::CompactProgress>, String> {
+    Ok(sv::pg_health(&r.node)
+        .await?
+        .and_then(|h| h.disks.into_iter().find(|d| d.label == label))
+        .and_then(|d| d.compaction))
+}
+
+/// Waits until the compaction of `label` reaches the end `want` (a state word), at most `secs`;
+/// its status. An end the caller did not name (`aborted`, `failed: no room`, `done` when an abort
+/// is wanted) is an error AT ONCE, not after the whole bound: the job is over and will not turn
+/// into the one asked for.
 async fn compaction_ends(
     r: &Run<'_>,
     label: &str,
-    ends: &[&str],
+    want: &str,
     secs: u64,
 ) -> Result<String, String> {
     let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
-        let status = sv::pg_health(&r.node)
-            .await?
-            .and_then(|h| h.disks.into_iter().find(|d| d.label == label))
-            .and_then(|d| d.compaction)
-            .map(|c| c.status);
-        if let Some(s) = status.as_ref().filter(|s| ends.contains(&s.as_str())) {
-            return Ok(s.clone());
+        let status = compaction_progress(r, label).await?.map(|c| c.status);
+        if let Some(s) = status.as_ref().filter(|s| is_end(state_word(s))) {
+            return if state_word(s) == want {
+                Ok(s.clone())
+            } else {
+                Err(format!("{label}'s compaction ended {s}, not {want}"))
+            };
         }
         if Instant::now() > deadline {
             return Err(format!("{label}'s compaction is {status:?} after {secs} s"));
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
+/// What the engine said of a compaction at one poll.
+#[derive(Debug, Clone)]
+struct CompactRead {
+    at: Millis,
+    status: String,
+}
+
+/// How long after a disk of the server failed the compaction of another may still be running: the
+/// watch looks every 5 s, one paced item may be in flight, and the disk is attached again.
+const ABORT_WITHIN: Duration = Duration::from_secs(15);
+
+/// The pace of a compaction the scenario holds open: the disk's latency fault is asked once per
+/// shard read, so 100 shards run for minutes and the failure lands in the middle of it.
+const COMPACT_PACE: Millis = Millis::new(1500);
+
+/// The verdict on a compaction that must be ABORTED when another disk of its server fails
+/// (REVIEW28 C4-1): `reads` are the polls of its status, `damage` the window that opened when the
+/// node reported the other disk failed. The compaction must have been `running` when the disk
+/// failed, then end `aborted` within [`ABORT_WITHIN`]; `done` - it ran to its end through the failure -
+/// and `failed` are Violated, as is a job still running at the last poll. A job already over when
+/// the disk failed (or never seen running) is NotRun: nothing was left to abort - the old check
+/// passed exactly that on `done`.
+fn compaction_abort_check(
+    damage: Result<&Window, &String>,
+    reads: &[CompactRead],
+) -> (Verdict, String) {
+    let w =
+        match damage {
+            Ok(w) => w,
+            Err(e) => return (
+                Verdict::NotRun(
+                    "the node never reported the disk failed, so there is no failure to abort on",
+                ),
+                e.clone(),
+            ),
+        };
+    if !reads
+        .iter()
+        .any(|c| c.at < w.from() && state_word(&c.status) == "running")
+    {
+        return (
+            Verdict::NotRun(
+                "the compaction was not running when the disk failed (over before it, or never started): nothing was left to abort",
+            ),
+            format!("{} polls", reads.len()),
+        );
+    }
+    let inside: Vec<&CompactRead> = reads.iter().filter(|c| w.contains(c.at)).collect();
+    let stamps: Vec<Millis> = inside.iter().map(|c| c.at).collect();
+    let ended = inside.iter().find(|c| is_end(state_word(&c.status)));
+    let (holds, detail) = match ended {
+        Some(c) if state_word(&c.status) == "aborted" => {
+            let after = c.at.saturating_sub(w.from()).to_duration();
+            if after <= ABORT_WITHIN {
+                (true, format!("aborted {} s after the failure", after.as_secs()))
+            } else {
+                (
+                    false,
+                    format!(
+                        "aborted {} s after the failure: {} s wanted at most",
+                        after.as_secs(),
+                        ABORT_WITHIN.as_secs()
+                    ),
+                )
+            }
+        }
+        Some(c) => (
+            false,
+            format!(
+                "{} after the failure: the compaction ran to its end through it, nothing aborted it",
+                c.status
+            ),
+        ),
+        None => (
+            false,
+            "still running at the last poll: nothing aborted it".to_string(),
+        ),
+    };
+    (
+        w.judge(
+            &stamps,
+            holds,
+            "no poll of the compaction came after the failure",
+        ),
+        detail,
+    )
+}
+
 async fn compaction(r: &Run<'_>, suite: &mut Suite) {
-    let objs = seed_step(r, suite, 30, 2 * 1024 * 1024).await;
+    // enough shards that every disk has a sealed 64 MiB volume to compact (about 100 MiB a disk:
+    // 1,200 shards over 12): with 30 objects the job had nothing to rewrite, ended before the
+    // watch's first tick and the abort could never be seen (REVIEW28 C4-1)
+    let objs = seed_step(r, suite, 200, 4 * 1024 * 1024).await;
     let Some([first, second, dying]) = r.picked::<3>(suite) else {
         return;
     };
@@ -9318,8 +9435,26 @@ async fn compaction(r: &Run<'_>, suite: &mut Suite) {
         .await;
     suite
         .run_text(&format!("{first}'s compaction is done"), || {
-            compaction_ends(r, &first, &["done"], 900)
+            compaction_ends(r, &first, "done", 900)
         })
+        .await;
+    suite
+        .run(
+            &format!("{first}'s compaction moved the live bytes of its volumes"),
+            || async {
+                let c = compaction_progress(r, &first)
+                    .await?
+                    .ok_or_else(|| format!("the node reports no compaction of {first}"))?;
+                if c.permille == 1000 {
+                    Evidence::looked(1, "compactions", format!("{} permille", c.permille))
+                } else {
+                    Err(format!(
+                        "the job reports {} permille: it moved nothing, seed more (a process-mode volume is 64 MiB)",
+                        c.permille
+                    ))
+                }
+            },
+        )
         .await;
     suite
         .run_text(
@@ -9338,31 +9473,110 @@ async fn compaction(r: &Run<'_>, suite: &mut Suite) {
             sv::wait_pgs(r.dev(), 6, Duration::from_secs(900))
         })
         .await;
-    suite
-        .run_text(
-            &format!("compact {second}; {dying} dies meanwhile"),
+    // the second compaction is held open by the disk's latency fault (the job asks the fault
+    // layer once per shard) so it is still running when `dying` fails
+    let started_second = suite
+        .given(
+            &format!(
+                "compact {second}, paced at {} ms a shard, and it is still running 2 s later",
+                COMPACT_PACE.get()
+            ),
             || async {
+                sv::disk_fault(&r.node, &second, json!({"slow_io_ms": COMPACT_PACE.get()})).await?;
                 let id = disk_id(r, &second).await?;
                 r.admin("/admin/pg/compact", json!({"disk": id, "action": "start"}))
                     .await?;
                 tokio::time::sleep(Duration::from_secs(2)).await;
-                sv::disk_fault(&r.node, &dying, json!({"removed": true})).await?;
-                dh::set_fault(&r.node, json!({"mark_disk_failed": dying})).await?;
-                Ok("both".to_string())
-            },
-        )
-        .await;
-    suite
-        .run_text(
-            &format!("{second}'s compaction stops at once and the disk comes back"),
-            || async {
-                let end = compaction_ends(r, &second, &["aborted", "done"], 120).await?;
-                match r.status().await?.disk(&second) {
-                    Some(d) if d.burnin.is_none() => Ok(format!("{end}; serving")),
-                    other => Err(format!("{end}; not serving: {other:?}")),
+                let status = compaction_progress(r, &second)
+                    .await?
+                    .map(|c| c.status)
+                    .ok_or_else(|| format!("the node reports no compaction of {second}"))?;
+                if state_word(&status) == "running" {
+                    Evidence::looked(1, "compactions", status)
+                } else {
+                    Err(format!(
+                        "{second}'s compaction is `{status}` 2 s after it started: nothing was left to abort, seed more"
+                    ))
                 }
             },
         )
+        .await;
+    let mut polls: Vec<CompactRead> = Vec::new();
+    // the last poll that failed: said in the verdict's words, never read as a job without a status
+    let mut failed_poll: Option<String> = None;
+    let mut damage: Result<Window, String> = Err("the compaction never ran".to_string());
+    if started_second {
+        // the polls before the failure show the job running; then the disk fails
+        suite
+            .run(&format!("{dying} dies while {second} compacts"), || async {
+                for _ in 0..2 {
+                    if let Some(c) = compaction_progress(r, &second).await? {
+                        polls.push(CompactRead {
+                            at: window::now(),
+                            status: c.status,
+                        });
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                sv::disk_fault(&r.node, &dying, json!({"removed": true})).await?;
+                dh::set_fault(&r.node, json!({"mark_disk_failed": dying})).await?;
+                disk_failed(r, &dying).await?;
+                Evidence::looked(polls.len(), "polls before the failure", &dying)
+            })
+            .await;
+        // the failure is the window's opening: the node reports the disk failed
+        damage = Window::of_reading(
+            &format!("{dying} failed"),
+            Duration::from_secs(30),
+            || async {
+                Ok(u64::from(
+                    r.status().await?.disk(&dying).is_some_and(|d| d.failed),
+                ))
+            },
+        )
+        .await;
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            match compaction_progress(r, &second).await {
+                Ok(Some(c)) => {
+                    let over = is_end(state_word(&c.status));
+                    polls.push(CompactRead {
+                        at: window::now(),
+                        status: c.status,
+                    });
+                    if over {
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => failed_poll = Some(e),
+            }
+            if Instant::now() > end {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    let started = Instant::now();
+    let (verdict, mut detail) = compaction_abort_check(damage.as_ref(), &polls);
+    if let Some(e) = &failed_poll {
+        detail = format!("{detail} (the last failed poll: {e})");
+    }
+    suite.judge(
+        &format!("{second}'s compaction is aborted within {} s of {dying}'s failure and the disk comes back", ABORT_WITHIN.as_secs()),
+        started,
+        verdict,
+        detail,
+    );
+    // the pace is lifted and the disk serves again
+    suite
+        .run_text(&format!("{second} is serving again"), || async {
+            sv::disk_fault(&r.node, &second, json!({})).await?;
+            match r.status().await?.disk(&second) {
+                Some(d) if d.burnin.is_none() => Ok("serving".to_string()),
+                other => Err(format!("not serving: {other:?}")),
+            }
+        })
         .await;
     suite
         .run_text(&format!("{dying}'s PGs heal"), || {
@@ -10289,6 +10503,83 @@ mod tests {
         assert!(CATALOGUE
             .iter()
             .any(|s| s.name == "disk-latency-tail" && matches!(s.body, Body::Own)));
+    }
+
+    fn poll(at: u64, status: &str) -> CompactRead {
+        CompactRead {
+            at: Millis::new(at),
+            status: status.to_string(),
+        }
+    }
+
+    /// REVIEW28 C4-1: the verdict on a compaction that must be aborted when another disk of its
+    /// server fails. Aborted within the bound, seen running before the failure: Held. A compaction
+    /// that ran to its end through the failure (`done`) or `failed`, one still running at the last
+    /// poll and one aborted too late are Violated. One that was already over when the disk failed
+    /// - the shape the old check passed on `done` - or never seen running, or with no poll after
+    /// the failure, did not run. The planted faults are the shapes of the old oracle.
+    #[test]
+    fn c4_1_a_compaction_that_finished_before_the_kill_fails_the_check_and_one_aborted_in_time_passes(
+    ) {
+        let w = Window::in_tests(2_000, 200_000);
+        let running = [poll(500, "running"), poll(1_500, "running")];
+        let with = |after: Vec<CompactRead>| -> Vec<CompactRead> {
+            running.iter().cloned().chain(after).collect()
+        };
+        let (v, why) = compaction_abort_check(
+            Ok(&w),
+            &with(vec![poll(2_500, "running"), poll(6_000, "aborted")]),
+        );
+        assert!(matches!(v, Verdict::Held(o) if o.n() == 2), "{v:?} {why}");
+        assert!(why.contains("aborted 4 s after"), "{why}");
+        // the old oracle passed `done`: here it ran through the failure and nothing aborted it
+        let (v, why) = compaction_abort_check(Ok(&w), &with(vec![poll(3_000, "done")]));
+        assert!(matches!(v, Verdict::Violated(_)), "{v:?} {why}");
+        assert!(why.contains("ran to its end"), "{why}");
+        let (v, _) = compaction_abort_check(Ok(&w), &with(vec![poll(3_000, "failed: no room")]));
+        assert!(matches!(v, Verdict::Violated(_)));
+        let (v, why) = compaction_abort_check(
+            Ok(&w),
+            &with(vec![poll(2_500, "running"), poll(61_000, "running")]),
+        );
+        assert!(matches!(v, Verdict::Violated(_)), "{v:?}");
+        assert!(why.contains("still running"), "{why}");
+        // aborted, but after the bound
+        let (v, why) = compaction_abort_check(Ok(&w), &with(vec![poll(40_000, "aborted")]));
+        assert!(matches!(v, Verdict::Violated(_)), "{v:?} {why}");
+        // a job over before the disk failed: nothing was left to abort
+        let over = [poll(500, "done")];
+        assert!(matches!(
+            compaction_abort_check(Ok(&w), &over).0,
+            Verdict::NotRun(_)
+        ));
+        // a job never seen running before the failure
+        assert!(matches!(
+            compaction_abort_check(Ok(&w), &[poll(2_500, "aborted")]).0,
+            Verdict::NotRun(_)
+        ));
+        // no poll after the failure, or no failure the node reported
+        assert!(matches!(
+            compaction_abort_check(Ok(&w), &running).0,
+            Verdict::NotRun(_)
+        ));
+        let never = "the node never reported the disk failed".to_string();
+        assert!(matches!(
+            compaction_abort_check(Err(&never), &with(vec![poll(6_000, "aborted")])).0,
+            Verdict::NotRun(_)
+        ));
+    }
+
+    /// The word a compaction status ends in is its state word: `failed: no room` is `failed`;
+    /// `aborting` is not an end and `aborted: aborted` (the old status text) is still `aborted`.
+    #[test]
+    fn c4_1_the_state_word_of_a_compaction_status_is_the_word_before_its_reason() {
+        assert_eq!(state_word("failed: no room"), "failed");
+        assert_eq!(state_word("aborted"), "aborted");
+        assert_eq!(state_word("aborted: aborted"), "aborted");
+        assert_eq!(state_word("running"), "running");
+        assert!(is_end("done") && is_end("aborted") && is_end("failed"));
+        assert!(!is_end("running") && !is_end("aborting"));
     }
 
     fn timed(at: u64, ms: u64) -> Timed {
