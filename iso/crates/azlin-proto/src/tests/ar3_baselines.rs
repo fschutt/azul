@@ -510,12 +510,6 @@ pub const DECISION_READS: &[Allow] = &[
         "AR3-2 debt of round 30: match the Read, or state `// policy:`",
     ),
     Allow::exactly(
-        "iso/crates/azinit/src/s3d/gc.rs",
-        "a defaulted decision read of the node (s3d)",
-        1,
-        "AR3-2 debt of round 30: match the Read, or state `// policy:`",
-    ),
-    Allow::exactly(
         "iso/crates/azinit/src/s3d/ingest.rs",
         "a defaulted decision read of the node (s3d)",
         1,

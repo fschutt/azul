@@ -34,6 +34,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_proto::ingest::chunk_id;
+use azlin_proto::outcome::Read;
 use azlin_proto::placement::{pg_of, SHARDS};
 use azlin_proto::raft::RaftRequest;
 use azlin_proto::shard::{Held, ShardKey, MAX_PEEK};
@@ -766,36 +767,66 @@ pub async fn gc_loop(node: Arc<Node>) {
 }
 
 /// Where the leader ends the delete queues: the clock rule, held back by any server that has not
-/// completed a clean sweep since (`None`: it did not say), but never further back than `hold` (a
-/// server gone for good must not pin the rows for ever).
-pub fn gc_end_before(t: i64, grace: Secs, hold: Secs, swept_from: &[Option<i64>]) -> i64 {
+/// completed a clean sweep since ([`Read::Absent`]: it said it has none yet) or could not be asked
+/// ([`Read::Failed`]: it is not counted as swept), but never further back than `hold` (a server gone
+/// for good must not pin the rows for ever).
+pub fn gc_end_before(t: i64, grace: Secs, hold: Secs, swept: &[Read<i64>]) -> i64 {
     let by_clock = t.saturating_sub(grace.to_i64());
-    let progress = swept_from
+    let progress = swept
         .iter()
-        .map(|s| s.unwrap_or(i64::MIN))
+        .map(|s| match s {
+            Read::Found(from) => *from,
+            Read::Absent | Read::Failed(_) => i64::MIN,
+        })
         .min()
         .unwrap_or(by_clock);
     by_clock.min(progress).max(t.saturating_sub(hold.to_i64()))
 }
 
-/// What each server of the map says it has swept: this one's own, and the others' over
-/// `GET /rpc/gc` (an old release answers 404, an unreachable one nothing: both `None`, which holds
-/// the rows until [`GC_HOLD_MAX`]). Without a map nothing is known and the rows are held.
-async fn sweep_reports(node: &Node) -> Vec<Option<i64>> {
-    let mut reports = vec![node.gc.swept_from()];
+/// What each server of the map says it has swept, one [`Read`] each: this one's own, and the
+/// others' over `GET /rpc/gc` ([`ask_sweeps`]). A server that answers "none yet" is `Absent`; one
+/// that could not be asked - an old release answers 404, an unreachable one nothing - is `Failed`,
+/// said in the log, and holds the rows until [`GC_HOLD_MAX`] as an absent one does: a failed ask is
+/// not a sweep (it was `.ok().flatten()`, the same `None` as "none yet", and nothing said which).
+/// Without a map nothing is known and the rows are held.
+async fn sweep_reports(node: &Node) -> Vec<Read<i64>> {
+    let mut reports = vec![match node.gc.swept_from() {
+        Some(from) => Read::Found(from),
+        None => Read::Absent,
+    }];
     let Some(current) = node.control.map().and_then(|m| m.current()) else {
-        reports.push(None);
+        reports.push(Read::Failed(
+            "no map: the servers are not known".to_string(),
+        ));
         return reports;
     };
-    for s in current
+    let peers: Vec<u64> = current
         .map
         .servers
         .iter()
-        .filter(|s| u64::from(s.id) != node.node_id)
-    {
-        reports.push(node.cluster.gc_swept(u64::from(s.id)).await.ok().flatten());
-    }
+        .map(|s| u64::from(s.id))
+        .filter(|id| *id != node.node_id)
+        .collect();
+    reports.extend(ask_sweeps(&node.cluster, &peers).await);
     reports
+}
+
+/// What each of `peers` says over `GET /rpc/gc`, in order: the leader time before which its last
+/// clean sweep had seen every row (`Found`), that it has none yet (`Absent`), or why it could not be
+/// asked (`Failed`, said here: the server and the reason).
+async fn ask_sweeps(cluster: &super::cluster::Client, peers: &[u64]) -> Vec<Read<i64>> {
+    let mut out = Vec::with_capacity(peers.len());
+    for server in peers {
+        let said = Read::lookup(cluster.gc_swept(*server).await);
+        if let Some(why) = said.failure() {
+            log::info!(
+                target: "azlin::gc",
+                "server {server}: its sweep of the delete queues could not be read ({why}); the rows are held for it, at most until the cap"
+            );
+        }
+        out.push(said);
+    }
+    out
 }
 
 /// Where the leader ends the delete queues' rows now: a day before `t`, when some row is older
@@ -1444,26 +1475,144 @@ mod tests {
         let h = GC_HOLD_MAX;
         let day = g.to_i64();
         assert_eq!(
-            gc_end_before(t, g, h, &[Some(t - 3600), Some(t - 10)]),
+            gc_end_before(t, g, h, &[Read::Found(t - 3600), Read::Found(t - 10)]),
             t - day,
             "all swept after the clock rule"
         );
         assert_eq!(
-            gc_end_before(t, g, h, &[Some(t - 3600), Some(t - 30 * 3600)]),
+            gc_end_before(
+                t,
+                g,
+                h,
+                &[Read::Found(t - 3600), Read::Found(t - 30 * 3600)]
+            ),
             t - 30 * 3600,
             "one server is 30 h behind"
         );
         assert_eq!(
-            gc_end_before(t, g, h, &[Some(t - 10), None]),
+            gc_end_before(t, g, h, &[Read::Found(t - 10), Read::Absent]),
             t - h.to_i64(),
-            "a server that did not say holds the rows to the cap"
+            "a server that has no clean sweep yet holds the rows to the cap"
         );
         assert_eq!(
-            gc_end_before(t, g, h, &[Some(t - 40 * 86_400)]),
+            gc_end_before(t, g, h, &[Read::Found(t - 10), Read::Failed("no answer".into())]),
+            t - h.to_i64(),
+            "a server that could not be asked is not counted as swept: the rows are held to the cap"
+        );
+        assert_eq!(
+            gc_end_before(t, g, h, &[Read::Found(t - 40 * 86_400)]),
             t - h.to_i64(),
             "never further back than the cap"
         );
         assert_eq!(gc_end_before(t, g, h, &[]), t - day, "no reports");
+    }
+
+    /// X-DELTA-OPS-CMD-11 (gc.rs, `sweep_reports`): the ask of a server's last clean sweep was
+    /// `.await.ok().flatten()`, so "it could not be asked" (an old release's 404, a body that does not
+    /// decode, nothing listening) and "it has no clean sweep yet" were the same `None`, and nothing
+    /// said which. Each ask is a `Read` now - found, absent (it answered: none yet) or failed with
+    /// its reason - and the leader holds the rows for a failed ask as for an absent one: a server
+    /// that could not be asked is never counted as swept. Asked of real cluster peers (the client and
+    /// the server the nodes use, on loopback): one that swept, one with none yet, an old release, a
+    /// body that is no report, and a port nothing listens on. RED on the old code: it returned
+    /// `Option`s (a mutant that collapses the failure again, `.ok().flatten()` in `ask_sweeps`, fails
+    /// the three `Failed` answers; counting a failed ask as swept in `gc_end_before` fails the rows
+    /// held for it).
+    #[tokio::test]
+    async fn x_delta_ops_cmd_11_a_peer_whose_sweep_cannot_be_read_is_failed_not_swept() {
+        use crate::s3d::cluster::{self, Peer, RpcHandler};
+        use hyper::StatusCode;
+        use std::future::Future;
+        use std::pin::Pin;
+
+        /// A peer that answers every `GET /rpc/gc` with `answer`.
+        struct GcPeer((StatusCode, Bytes));
+        impl RpcHandler for GcPeer {
+            fn handle(
+                &self,
+                _: Peer,
+                _: String,
+                path: String,
+                _: http::HeaderMap,
+                _: Bytes,
+            ) -> Pin<Box<dyn Future<Output = (StatusCode, Bytes)> + Send + '_>> {
+                let answer = if path == "/rpc/gc" {
+                    self.0.clone()
+                } else {
+                    (StatusCode::IM_A_TEAPOT, Bytes::new())
+                };
+                Box::pin(async move { answer })
+            }
+        }
+        async fn peer(answer: (StatusCode, Bytes)) -> String {
+            let listener = cluster::bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            tokio::spawn(cluster::serve(listener, None, Arc::new(GcPeer(answer))));
+            addr
+        }
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let control = crate::s3d::control::Control::new(
+            1,
+            None,
+            None,
+            azlin_proto::keys::BoxKey::generate(),
+            Duration::from_secs(10),
+            86_400,
+        );
+        let client = cluster::Client::new(Arc::new(control), None).unwrap();
+        let t = 100 * 86_400;
+        let ok = |body: Bytes| (StatusCode::OK, body);
+        let answers = [
+            (
+                2u64,
+                peer(ok(Bytes::from(azlin_proto::rpc::encode(&Some(t - 3600))))).await,
+            ),
+            (
+                3,
+                peer(ok(Bytes::from(azlin_proto::rpc::encode(&None::<i64>)))).await,
+            ),
+            (
+                4,
+                peer((StatusCode::NOT_FOUND, Bytes::from_static(b"no such route"))).await,
+            ),
+            (5, peer(ok(Bytes::from_static(&[0xff; 3]))).await),
+            // a port below the ephemeral range: nothing listens on it
+            (6, "127.0.0.1:1".to_string()),
+        ];
+        for (id, addr) in &answers {
+            client
+                .addr_override
+                .write()
+                .unwrap()
+                .insert(*id, addr.clone());
+        }
+        let peers: Vec<u64> = answers.iter().map(|(id, _)| *id).collect();
+        let reports = ask_sweeps(&client, &peers).await;
+        assert_eq!(reports.len(), 5, "{reports:?}");
+        assert_eq!(reports[0], Read::Found(t - 3600), "it swept");
+        assert_eq!(reports[1], Read::Absent, "it answered: none yet");
+        for (i, why) in [(2, "404"), (3, "decode"), (4, "not sent")] {
+            match &reports[i] {
+                Read::Failed(said) => assert!(said.contains(why), "{i}: {said}"),
+                other => panic!("peer {} could not be asked and is {other:?}", answers[i].0),
+            }
+        }
+        // a failed ask is not a sweep, whatever else the leader knows: the rows are held to the cap
+        let (g, h) = (GC_GRACE_SECS, GC_HOLD_MAX);
+        assert_eq!(
+            gc_end_before(t, g, h, &reports[..1]),
+            t - g.to_i64(),
+            "the one server that swept holds nothing back"
+        );
+        for failed in &reports[2..] {
+            let both = [Read::Found(t - 10), failed.clone()];
+            assert_eq!(
+                gc_end_before(t, g, h, &both),
+                t - h.to_i64(),
+                "{failed:?} counted as swept"
+            );
+        }
     }
 
     /// REVIEW28 B3-7: the dropped-chunks memory was capped in chunks, and a chunk is one record

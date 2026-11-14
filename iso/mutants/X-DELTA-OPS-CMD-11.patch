@@ -1,0 +1,27 @@
+# row: X-DELTA-OPS-CMD-11
+# why: the leader's ask of a server's sweep of the delete queues is a Read again: `.ok().flatten()` makes "could not be asked" the same value as "none yet" (nothing says which), and a failed ask counts as the newest possible sweep, so the rows it should hold back are ended
+# killers: azinit:s3d::gc::tests::x_delta_ops_cmd_11_a_peer_whose_sweep_cannot_be_read_is_failed_not_swept,
+#   azinit:s3d::gc::tests::b3_3_the_queues_end_at_the_sweep_every_server_finished_not_at_the_clock
+# replay: python3 iso/scripts/mutants.py --patch iso/mutants/X-DELTA-OPS-CMD-11.patch   (on the Mac inside ONE `cg` hold, from iso/)
+# guard: `ask_sweeps` keeps a failed ask of `GET /rpc/gc` as `Read::Failed(why)` (said in the log), and `gc_end_before` counts `Absent` and `Failed` alike as no sweep (holds the rows to the cap); the first hunk collapses the failure back into `None`, the second counts a failed ask as swept
+--- a/iso/crates/azinit/src/s3d/gc.rs
++++ b/iso/crates/azinit/src/s3d/gc.rs
+@@ -776,7 +776,8 @@
+         .iter()
+         .map(|s| match s {
+             Read::Found(from) => *from,
+-            Read::Absent | Read::Failed(_) => i64::MIN,
++            Read::Absent => i64::MIN,
++            Read::Failed(_) => i64::MAX,
+         })
+         .min()
+         .unwrap_or(by_clock);
+@@ -817,7 +818,7 @@
+ async fn ask_sweeps(cluster: &super::cluster::Client, peers: &[u64]) -> Vec<Read<i64>> {
+     let mut out = Vec::with_capacity(peers.len());
+     for server in peers {
+-        let said = Read::lookup(cluster.gc_swept(*server).await);
++        let said = Read::lookup::<std::convert::Infallible>(Ok(cluster.gc_swept(*server).await.ok().flatten()));
+         if let Some(why) = said.failure() {
+             log::info!(
+                 target: "azlin::gc",
