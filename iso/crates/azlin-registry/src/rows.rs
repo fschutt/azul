@@ -1,0 +1,911 @@
+//! The typed model of the registry's tables (planning/architecture.md section 5.3 "Registry:
+//! accounts, members, devices", section 5.13 "the lockdown log", section 2.4 "the metadata group
+//! and the session plane"; build unit S9, lane W1-S9a).
+//!
+//! One struct per table, one typed field per column, declared by one macro that also declares the
+//! column list ([`REGISTRY_COLUMNS`]) and the canonical byte form of each row (`canon`): a field
+//! cannot be added to a row without becoming a column and a part of the state digest.
+//!
+//! | struct | table | what |
+//! |---|---|---|
+//! | [`AccountRow`] | `reg_account` | the account: kind, state, holds, ban, entitlement, quota, policy |
+//! | [`MemberRow`] | `reg_member` | a person or an app in an account (and an app's facts) |
+//! | [`DeviceRow`] | `reg_device` | a device: keys, state, enrollment hold, last seen |
+//! | [`FamilyRow`] | `reg_family` | a rotating token family: current hash, the used hashes, generation |
+//! | [`RevocationRow`] | `reg_revocation` | a revoked family, device, member, credential nonce or key epoch |
+//! | [`LogLine`] | `reg_account_log` | one line of an account's bounded log (the old lockdown log) |
+//! | [`KeyEpochRow`] | `reg_key_epoch` | a metadata group's identity or credential key, sealed to the voters |
+//! | [`GroupRow`] | `reg_group` | a user group (modelled for the schema list; the team-log glue writes it) |
+//!
+//! "Times are day starts (D37) except where a column says otherwise": every time column is a
+//! `DayStart` except `reg_device.hold_until` (exact, "the enrollment hold", section 5.3) and the
+//! windows of the replicated key state. DRIFT D-1 and D-3 of the brief: the columns the plan does
+//! not list are the additions named in `columns` and in the drift register
+//! (`delta/W1S9A.tsv`).
+//!
+//! No row holds key material: a key column is a PUBLIC key, everything secret is a [`SealedBlob`]
+//! (sealed to the voters or to a member) and the registry never opens it (QUALITY rule 26).
+
+use core::fmt;
+
+use azlin_contract::ReadOnlyWhy;
+use azlin_keys::Span;
+use azlin_regbase::{
+    AccountId, AccountKind, AccountRole, BoundError, ClientVersion, CredentialNonce, DayStart,
+    DeviceId, FamilyId, Features, Generation, KeyEpoch, LeaderTime, MemberId, MemberKind,
+    MetaGroupId, PolicyEpoch, PublicKey32, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText,
+    TokenHash, UsedHashes, UserGroupId, VoterId,
+};
+use azlin_seams::ByteCount;
+
+use crate::canon::{Canon, Reader, Writer};
+use crate::error::CanonError;
+use crate::policy::AccountPolicy;
+
+/// The longest [`AppScopes`], in bytes.
+pub const APP_SCOPES_MAX_LEN: usize = 512;
+
+/// The longest [`PqPublic`], in bytes: an ML-KEM-768 encapsulation key is 1,184 bytes.
+pub const PQ_PUBLIC_MAX_LEN: usize = 1184;
+
+/// The most voters of a metadata group (a Raft group of this size is the practical limit).
+pub const VOTERS_MAX: usize = 15;
+
+/// The most sealed blobs of a key epoch row: one per voter.
+pub const KEY_SEALED_MAX: usize = VOTERS_MAX;
+
+// ---- closed sets -------------------------------------------------------------------------------
+
+closed_enum! {
+    /// The state of an account (planning/architecture.md section 5.3 `state`: writable, read-only,
+    /// locked, deleting (the 14-day cool-off, 5.17), archived). The WHY of a read-only account is
+    /// [`Holds`].
+    ///
+    /// Caller: `AccountRow::state`; S9b, S9d (the lifecycle), S9g (`account_access`).
+    AccountState, "account state", {
+        /// Reads and writes.
+        Writable = 0 => "writable",
+        /// Reads and deletes, no writes (see the holds).
+        ReadOnly = 1 => "read_only",
+        /// Nothing is served: the account is locked.
+        Locked = 2 => "locked",
+        /// In the cool-off before its deletion: reads only.
+        Deleting = 3 => "deleting",
+        /// Locked and moved to offline storage.
+        Archived = 4 => "archived",
+    }
+}
+
+closed_enum! {
+    /// The state of a member (planning/architecture.md section 5.3 `reg_member.state`).
+    ///
+    /// Caller: `MemberRow::state`; S9b (a suspended or removed member gets no credential), S9c.
+    MemberState, "member state", {
+        /// A member entry exists, the person has not been invited yet.
+        Pending = 0 => "pending",
+        /// Invited: the invite is out.
+        Invited = 1 => "invited",
+        /// A member in good standing.
+        Active = 2 => "active",
+        /// Suspended: no credentials until reinstated.
+        Suspended = 3 => "suspended",
+        /// Removed from the account.
+        Removed = 4 => "removed",
+    }
+}
+
+closed_enum! {
+    /// The state of a device (planning/architecture.md section 5.3 `reg_device.state`: pending (in
+    /// its hold), active, revoked).
+    ///
+    /// Caller: `DeviceRow::state`; S9b, S9c, S9g.
+    DeviceState, "device state", {
+        /// In its enrollment hold (or not approved yet).
+        Pending = 0 => "pending",
+        /// Active.
+        Active = 1 => "active",
+        /// Revoked: it gets nothing and learns it.
+        Revoked = 2 => "revoked",
+    }
+}
+
+closed_enum! {
+    /// How a device was enrolled (planning/architecture.md section 5.3 `enrolled_by`: own device,
+    /// quorum, recovery code).
+    ///
+    /// Caller: `DeviceRow::enrolled_by`; S9c (the hold applies to quorum and recovery).
+    EnrolledBy, "enrolled by", {
+        /// Approved by another device of the same person: no hold.
+        OwnDevice = 0 => "own_device",
+        /// Approved by a quorum of admins: the hold applies.
+        Quorum = 1 => "quorum",
+        /// Enrolled with a recovery code: the hold applies.
+        RecoveryCode = 2 => "recovery_code",
+    }
+}
+
+closed_enum! {
+    /// The kind of device evidence (planning/architecture.md section 5.3 `evidence`: "device
+    /// evidence kind: MDM certificate tied to the inventory").
+    ///
+    /// Caller: `DeviceRow::evidence`; S9c.
+    DeviceEvidence, "device evidence", {
+        /// A certificate of the company's device management, tied to its inventory.
+        MdmCertificate = 0 => "mdm_certificate",
+    }
+}
+
+closed_enum! {
+    /// Why a family, a device, a member, a credential nonce or a key was revoked (planning/
+    /// architecture.md section 5.3 `reg_family.reason`, `reg_revocation.reason`). A closed set:
+    /// DRIFT X-DELTA-W1S9A-8 (the words are the ones the units' briefs use; an addition is a
+    /// request to this lane).
+    ///
+    /// Caller: `FamilyRow::reason`, `RevocationRow::reason`; S9b, S9c, S9d, S9f.
+    RevokeReason, "revoke reason", {
+        /// An old token was presented again: it leaked.
+        Reuse = 0 => "reuse",
+        /// The family was not used for longer than its idle limit.
+        Idle = 1 => "idle",
+        /// A family nobody ever held passed its join deadline.
+        NeverOpened = 2 => "never_opened",
+        /// An enrollment nobody approved.
+        NeverApproved = 3 => "never_approved",
+        /// An enrollment cancelled by an admin or the person's device.
+        Cancelled = 4 => "cancelled",
+        /// A lockdown revoked every other device of the member.
+        Lockdown = 5 => "lockdown",
+        /// The device was removed.
+        DeviceRemoved = 6 => "device_removed",
+        /// The member was removed.
+        MemberRemoved = 7 => "member_removed",
+        /// The operator revoked it.
+        Operator = 8 => "operator",
+        /// A key is compromised.
+        Compromised = 9 => "compromised",
+    }
+}
+
+closed_enum! {
+    /// What a line of an account's log says (planning/architecture.md section 4.1 "the lockdown
+    /// log" moved into the registry). A closed set of words; the detail of a line is a
+    /// [`SmallText`] from a list of the writing unit. DRIFT X-DELTA-W1S9A-8.
+    ///
+    /// Caller: `LogLine::action`; S9b, S9c, S9d, S9f.
+    LogAction, "log action", {
+        /// An old token was reused and its family revoked.
+        TokenReuse = 0 => "token_reuse",
+        /// A family was re-anchored on a device key proof.
+        TokenReanchored = 1 => "token_reanchored",
+        /// The account went read-only.
+        ReadOnly = 2 => "read_only",
+        /// The account was locked.
+        Locked = 3 => "locked",
+        /// The account was unlocked.
+        Unlocked = 4 => "unlocked",
+        /// The operator banned the account.
+        Ban = 5 => "ban",
+        /// A ban's grace ended and the account was locked.
+        BanLocked = 6 => "ban_locked",
+        /// The ban was lifted.
+        Unban = 7 => "unban",
+        /// A device locked down every other device of its member.
+        Lockdown = 8 => "lockdown",
+        /// A recovery lockdown completed.
+        LockdownCompleted = 9 => "lockdown_completed",
+        /// A device was added.
+        DeviceAdd = 10 => "device_add",
+        /// A device was removed.
+        DeviceRemove = 11 => "device_remove",
+        /// A member was removed.
+        MemberRemove = 12 => "member_remove",
+        /// The account's deletion was requested.
+        DeleteRequested = 13 => "delete_requested",
+        /// The account's deletion was cancelled.
+        DeleteCancelled = 14 => "delete_cancelled",
+        /// The account was archived.
+        Archived = 15 => "archived",
+        /// An archived account was restored.
+        ArchiveRestored = 16 => "archive_restored",
+        /// A key was revoked.
+        KeyRevoked = 17 => "key_revoked",
+        /// The operator set or cleared a hold.
+        OperatorHold = 18 => "operator_hold",
+    }
+}
+
+closed_enum! {
+    /// Which of a metadata group's keys (planning/architecture.md section 2.4: the long-lived
+    /// identity key and the rotating credential key it certifies).
+    ///
+    /// Caller: `KeyEpochRow::kind`, `RevocationSubject::KeyEpoch`; S9f.
+    KeyKind, "key kind", {
+        /// The group's long-lived identity key.
+        Identity = 0 => "identity",
+        /// The credential key, rotated every 30 days.
+        Credential = 1 => "credential",
+    }
+}
+
+closed_enum! {
+    /// Where a key is in its life (planning/architecture.md section 2.4: it is staged, tried, made
+    /// active, stays valid one more period, then retires).
+    ///
+    /// Caller: `KeyEpochRow::state`; S9f.
+    KeyState, "key state", {
+        /// Made and certified, not tried yet.
+        Staged = 0 => "staged",
+        /// Tried by the leader (a read, a signature, a handshake): ready to be activated.
+        Probed = 1 => "probed",
+        /// The key credentials are signed with.
+        Active = 2 => "active",
+        /// The key before the active one: still valid for one more period.
+        Previous = 3 => "previous",
+        /// Past its overlap: its sealed blobs are wiped.
+        Retired = 4 => "retired",
+        /// Revoked.
+        Revoked = 5 => "revoked",
+    }
+}
+
+closed_enum! {
+    /// Why a key could not be used (planning/architecture.md section 1.4 rule 9: "new credentials
+    /// are tested before they are used ... the failure shows in the status line"). DRIFT
+    /// X-DELTA-W1S9A-8.
+    ///
+    /// Caller: `KeyEpochRow::failure`; S9f.
+    KeyFailure, "key failure", {
+        /// The identity key's certificate was refused.
+        CertificateRefused = 0 => "certificate_refused",
+        /// A probe signature could not be made.
+        SignFailed = 1 => "sign_failed",
+        /// A probe signature did not verify.
+        VerifyFailed = 2 => "verify_failed",
+        /// A sealed blob could not be opened by its voter.
+        SealOpenFailed = 3 => "seal_open_failed",
+        /// The probe did not finish in time.
+        ProbeTimedOut = 4 => "probe_timed_out",
+        /// Another failure.
+        Other = 5 => "other",
+    }
+}
+
+// ---- small value types of the rows -------------------------------------------------------------
+
+/// Why an account takes no writes: a small set of the reasons of `azlin_contract::ReadOnlyWhy`
+/// (planning/architecture.md section 5.3 `state`; DRIFT D-3). A bit set indexed by the position of
+/// the reason in `ReadOnlyWhy::ALL` (the enum has no `Ord`, so there is no `BTreeSet`); it iterates
+/// in the order of `ALL`. `ReadOnlyWhy::Unknown` is never a hold.
+///
+/// Caller: `AccountRow::holds`; S9b and S9g (`account_access`), S9d (the lifecycle sets and clears
+/// them).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Holds(u8);
+
+impl Holds {
+    /// No hold.
+    pub const fn empty() -> Holds {
+        Holds(0)
+    }
+
+    /// The bit of a reason; `None` for `ReadOnlyWhy::Unknown`, which is no hold.
+    fn bit(why: ReadOnlyWhy) -> Option<u8> {
+        let position = ReadOnlyWhy::ALL
+            .iter()
+            .position(|candidate| *candidate == why)?;
+        // there are five reasons: the position always fits a shift of a byte
+        1u8.checked_shl(position as u32)
+    }
+
+    /// Whether the reason is held.
+    pub fn contains(self, why: ReadOnlyWhy) -> bool {
+        Holds::bit(why).is_some_and(|bit| self.0 & bit != 0)
+    }
+
+    /// These holds plus `why`; `None` for `ReadOnlyWhy::Unknown`.
+    pub fn with(self, why: ReadOnlyWhy) -> Option<Holds> {
+        Holds::bit(why).map(|bit| Holds(self.0 | bit))
+    }
+
+    /// These holds without `why` (`Unknown` is never held, so nothing changes for it).
+    pub fn without(self, why: ReadOnlyWhy) -> Holds {
+        match Holds::bit(why) {
+            Some(bit) => Holds(self.0 & !bit),
+            None => self,
+        }
+    }
+
+    /// Whether there is no hold.
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The held reasons, in the order of `ReadOnlyWhy::ALL`.
+    pub fn iter(self) -> impl Iterator<Item = ReadOnlyWhy> {
+        ReadOnlyWhy::ALL
+            .into_iter()
+            .filter(move |why| self.contains(*why))
+    }
+
+    /// The bit set as a byte (the canonical form).
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// The holds of a byte; `None` when it has a bit that is no reason.
+    pub fn from_bits(bits: u8) -> Option<Holds> {
+        let all = ReadOnlyWhy::ALL
+            .iter()
+            .enumerate()
+            .fold(0u8, |mask, (position, _)| mask | (1 << position));
+        if bits & !all == 0 {
+            Some(Holds(bits))
+        } else {
+            None
+        }
+    }
+}
+
+impl fmt::Debug for Holds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.iter().map(ReadOnlyWhy::as_str))
+            .finish()
+    }
+}
+
+impl Canon for Holds {
+    fn put(&self, w: &mut Writer) {
+        w.u8(self.0);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Holds, CanonError> {
+        Holds::from_bits(r.u8()?).ok_or(CanonError::BadValue("Holds"))
+    }
+}
+
+/// An app principal's scopes as the canonical bytes azlin-creds' `Scopes` encodes them to:
+/// opaque to the registry, which stores them with the principal and lets S9b and S9g decode them
+/// (an app's credential must carry a subset). At most [`APP_SCOPES_MAX_LEN`] bytes. `Debug` prints
+/// the length only.
+///
+/// Caller: `AppFacts::scopes`; S9b (`GrantFacts.scopes`), S9g (`AppScopeWidened`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct AppScopes(Vec<u8>);
+
+impl AppScopes {
+    /// The scopes' bytes; refused above [`APP_SCOPES_MAX_LEN`].
+    pub fn new(bytes: Vec<u8>) -> Result<AppScopes, BoundError> {
+        if bytes.len() > APP_SCOPES_MAX_LEN {
+            return Err(BoundError::TooLong {
+                what: "AppScopes",
+                len: bytes.len(),
+                max: APP_SCOPES_MAX_LEN,
+            });
+        }
+        Ok(AppScopes(bytes))
+    }
+
+    /// The bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for AppScopes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AppScopes(len {})", self.0.len())
+    }
+}
+
+impl Canon for AppScopes {
+    fn put(&self, w: &mut Writer) {
+        w.blob(&self.0);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<AppScopes, CanonError> {
+        AppScopes::new(r.blob(APP_SCOPES_MAX_LEN)?.to_vec())
+            .map_err(|_| CanonError::BadValue("AppScopes"))
+    }
+}
+
+/// A member's or a device's ML-KEM-768 public key (planning/architecture.md section 5.3
+/// `pq_pub`): public data of at most [`PQ_PUBLIC_MAX_LEN`] bytes, at least one. `Debug` prints the
+/// length only.
+///
+/// Caller: `MemberRow::pq_pub`, `DeviceRow::pq_pub`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PqPublic(Vec<u8>);
+
+impl PqPublic {
+    /// The key's bytes; refused when empty or above [`PQ_PUBLIC_MAX_LEN`].
+    pub fn new(bytes: Vec<u8>) -> Result<PqPublic, BoundError> {
+        if bytes.is_empty() {
+            return Err(BoundError::Empty { what: "PqPublic" });
+        }
+        if bytes.len() > PQ_PUBLIC_MAX_LEN {
+            return Err(BoundError::TooLong {
+                what: "PqPublic",
+                len: bytes.len(),
+                max: PQ_PUBLIC_MAX_LEN,
+            });
+        }
+        Ok(PqPublic(bytes))
+    }
+
+    /// The bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for PqPublic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PqPublic(len {})", self.0.len())
+    }
+}
+
+impl Canon for PqPublic {
+    fn put(&self, w: &mut Writer) {
+        w.blob(&self.0);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<PqPublic, CanonError> {
+        PqPublic::new(r.blob(PQ_PUBLIC_MAX_LEN)?.to_vec())
+            .map_err(|_| CanonError::BadValue("PqPublic"))
+    }
+}
+
+/// Who did what in a log line: the member or device that authorized it, the operator, or the tick.
+///
+/// Caller: `LogLine::by`; S9b to S9f.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LogActor {
+    /// A member.
+    Member(MemberId),
+    /// A device.
+    Device(DeviceId),
+    /// The operator (a signed operator row).
+    Operator,
+    /// The system: a tick or a transition no person asked for.
+    System,
+}
+
+impl Canon for LogActor {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            LogActor::Member(member) => {
+                w.u8(0);
+                member.put(w);
+            }
+            LogActor::Device(device) => {
+                w.u8(1);
+                device.put(w);
+            }
+            LogActor::Operator => w.u8(2),
+            LogActor::System => w.u8(3),
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<LogActor, CanonError> {
+        match r.u8()? {
+            0 => Ok(LogActor::Member(MemberId::get(r)?)),
+            1 => Ok(LogActor::Device(DeviceId::get(r)?)),
+            2 => Ok(LogActor::Operator),
+            3 => Ok(LogActor::System),
+            _ => Err(CanonError::BadTag("LogActor")),
+        }
+    }
+}
+
+/// What a revocation is about (planning/architecture.md section 5.3 `reg_revocation`: "subject
+/// (family, device, member, credential nonce)", plus a key epoch of a metadata group). Ordered by
+/// kind, then by id: the order of the digest.
+///
+/// Caller: `RevocationRow::subject`, `RegistryRead::revocation`; S9b, S9c, S9f, S9g.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RevocationSubject {
+    /// A token family.
+    Family(FamilyId),
+    /// A device.
+    Device(DeviceId),
+    /// A member of an account.
+    Member(AccountId, MemberId),
+    /// One credential, by its nonce.
+    CredentialNonce(CredentialNonce),
+    /// A key epoch of a metadata group.
+    KeyEpoch(MetaGroupId, KeyEpoch),
+}
+
+impl Canon for RevocationSubject {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            RevocationSubject::Family(family) => {
+                w.u8(0);
+                family.put(w);
+            }
+            RevocationSubject::Device(device) => {
+                w.u8(1);
+                device.put(w);
+            }
+            RevocationSubject::Member(account, member) => {
+                w.u8(2);
+                account.put(w);
+                member.put(w);
+            }
+            RevocationSubject::CredentialNonce(nonce) => {
+                w.u8(3);
+                nonce.put(w);
+            }
+            RevocationSubject::KeyEpoch(group, epoch) => {
+                w.u8(4);
+                group.put(w);
+                epoch.put(w);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<RevocationSubject, CanonError> {
+        match r.u8()? {
+            0 => Ok(RevocationSubject::Family(FamilyId::get(r)?)),
+            1 => Ok(RevocationSubject::Device(DeviceId::get(r)?)),
+            2 => Ok(RevocationSubject::Member(
+                AccountId::get(r)?,
+                MemberId::get(r)?,
+            )),
+            3 => Ok(RevocationSubject::CredentialNonce(CredentialNonce::get(r)?)),
+            4 => Ok(RevocationSubject::KeyEpoch(
+                <MetaGroupId as Canon>::get(r)?,
+                <KeyEpoch as Canon>::get(r)?,
+            )),
+            _ => Err(CanonError::BadTag("RevocationSubject")),
+        }
+    }
+}
+
+/// The voters of the metadata group, sorted and without duplicates: replicated state the apply
+/// reads (planning/architecture.md section 2.4; DRIFT D-5: voters hold different map epochs at the
+/// same log index, so the voter set is state of the group, not of a node's map).
+///
+/// Caller: `RegistryRead::voters`, `Change::PutVoters`; S9f (the sealed blobs name the voters),
+/// S9i.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct VoterSet(Vec<VoterId>);
+
+impl VoterSet {
+    /// The set of these voters: sorted and deduplicated; refused above [`VOTERS_MAX`].
+    pub fn new(mut voters: Vec<VoterId>) -> Result<VoterSet, BoundError> {
+        voters.sort();
+        voters.dedup();
+        if voters.len() > VOTERS_MAX {
+            return Err(BoundError::TooMany {
+                what: "VoterSet",
+                count: voters.len(),
+                max: VOTERS_MAX,
+            });
+        }
+        Ok(VoterSet(voters))
+    }
+
+    /// No voter.
+    pub const fn empty() -> VoterSet {
+        VoterSet(Vec::new())
+    }
+
+    /// The voters in order.
+    pub fn as_slice(&self) -> &[VoterId] {
+        &self.0
+    }
+
+    /// Whether `voter` is in the set.
+    pub fn contains(&self, voter: VoterId) -> bool {
+        self.0.binary_search(&voter).is_ok()
+    }
+
+    /// The number of voters.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether the set is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for VoterSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|voter| voter.get()))
+            .finish()
+    }
+}
+
+impl Canon for VoterSet {
+    fn put(&self, w: &mut Writer) {
+        self.0.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<VoterSet, CanonError> {
+        let voters = Vec::<VoterId>::get(r)?;
+        let set = VoterSet::new(voters.clone()).map_err(|_| CanonError::BadValue("VoterSet"))?;
+        if set.as_slice() != voters.as_slice() {
+            return Err(CanonError::BadValue("VoterSet"));
+        }
+        Ok(set)
+    }
+}
+
+// ---- the facts of an app principal -------------------------------------------------------------
+
+canon_struct! {
+    /// The facts only an app principal has (planning/architecture.md section 5.3 `reg_member`:
+    /// "For `kind = app`: `app_name`, `scopes`, `expires_at`, `attestation_policy`").
+    ///
+    /// Caller: `MemberRow::app`; S9b (an expired principal is refused), S9g (scopes only narrow).
+    pub struct AppFacts {
+        /// The app's name (a short printable text).
+        pub app_name: SmallText,
+        /// The scopes the principal may be given: azlin-creds' canonical bytes.
+        pub scopes: AppScopes,
+        /// The day the principal expires.
+        pub expires_at: DayStart,
+        /// What the app must attest, if anything (a word of the attestation units).
+        pub attestation_policy: Option<SmallText>,
+    }
+}
+
+// ---- the tables --------------------------------------------------------------------------------
+
+registry_tables! {
+    /// A row of `reg_account` (planning/architecture.md section 5.3): one account.
+    ///
+    /// Caller: `RegistryRead::account`, `Change::PutAccount`; every unit of the registry.
+    table "reg_account", pub struct AccountRow {
+        /// `account_id`: "contract 4 aliases today's `DriveId`".
+        pub account: AccountId => ["account_id" NotATime Id],
+        /// `kind`: personal, family, team, business.
+        pub kind: AccountKind => ["kind" NotATime Word],
+        /// `meta_group`: which metadata group holds it (one today).
+        pub meta_group: MetaGroupId => ["meta_group" NotATime Id],
+        /// `region`: data residency; `None`: the cluster default.
+        pub region: Option<RegionId> => ["region" NotATime Word],
+        /// `state`: writable, read-only, locked, deleting, archived.
+        pub state: AccountState => ["state" NotATime Word],
+        /// ADDITION (D-3): why the account takes no writes (the reasons of `ReadOnlyWhy`).
+        pub holds: Holds => ["holds" NotATime Word],
+        /// `ban_until`: an operator ban: refresh refuses from that day.
+        pub ban_until: Option<DayStart> => ["ban_until" DayStart Time],
+        /// `links_disabled`: public links paused after reports, until the operator switches them back on.
+        pub links_disabled: bool => ["links_disabled" NotATime Flag],
+        /// `opaque_setup`: the account's own OPAQUE server setup, sealed to the voters.
+        pub opaque_setup: Option<SealedBlob> => ["opaque_setup" NotATime Sealed],
+        /// `entitlement`: the latest entitlement, signed by the payments key.
+        pub entitlement: Option<SignedBytes> => ["entitlement" NotATime Signed],
+        /// ADDITION (D-3): the entitlement's version (the higher wins).
+        pub entitlement_version: u64 => ["entitlement_version" NotATime Count],
+        /// ADDITION (D-3): the day the paid period ends.
+        pub period_until: Option<DayStart> => ["period_until" DayStart Time],
+        /// `quota_bytes`: from the entitlement.
+        pub quota: ByteCount => ["quota_bytes" NotATime Count],
+        /// `seats`: from the entitlement.
+        pub seats: u32 => ["seats" NotATime Count],
+        /// ADDITION (D-3): how long deleted files are kept (a span of days).
+        pub retention: Span => ["retention" NotATime Count],
+        /// ADDITION (D-3): the regions the entitlement allows.
+        pub regions_allowed: RegionSet => ["regions_allowed" NotATime Word],
+        /// ADDITION (D-3): the entitlement's features.
+        pub features: Features => ["features" NotATime Word],
+        /// ADDITION (D-3): the sequence of the last operator row applied (a replayed row is stale).
+        pub operator_seq: u64 => ["operator_seq" NotATime Count],
+        /// ADDITION (D-3): the day a time-driven step of the account's life is due; `None`: none
+        /// (set by the apply that wrote the row; `accounts_step_due` lists the accounts due).
+        pub step_due: Option<DayStart> => ["step_due" DayStart Time],
+        /// `policy`: the account policy (5.10).
+        pub policy: AccountPolicy => ["policy" NotATime Policy],
+        /// `policy_epoch`: a new epoch invalidates credentials.
+        pub policy_epoch: PolicyEpoch => ["policy_epoch" NotATime Count],
+        /// `genesis_hash`: hash of the log's first entry: the account's pin.
+        pub genesis_hash: Option<[u8; 32]> => ["genesis_hash" NotATime Hash],
+        /// `audit_pub`: the team's audit public key.
+        pub audit_pub: Option<PublicKey32> => ["audit_pub" NotATime Key],
+        /// `escrow_pub`: the team's escrow public key.
+        pub escrow_pub: Option<PublicKey32> => ["escrow_pub" NotATime Key],
+        /// `min_client`: a workspace minimum app version on top of the global one.
+        pub min_client: Option<ClientVersion> => ["min_client" NotATime Word],
+    }
+
+    /// A row of `reg_member` (planning/architecture.md section 5.3): a person or an app in an
+    /// account.
+    ///
+    /// Caller: `RegistryRead::member`, `Change::PutMember`; S9b, S9c, S9g.
+    table "reg_member", pub struct MemberRow {
+        /// `account_id`.
+        pub account: AccountId => ["account_id" NotATime Id],
+        /// `member_id` (pseudonymous).
+        pub member: MemberId => ["member_id" NotATime Id],
+        /// `kind`: person or app.
+        pub kind: MemberKind => ["kind" NotATime Word],
+        /// `role`: owner, admin, group_admin, helpdesk, member, guest.
+        pub role: AccountRole => ["role" NotATime Word],
+        /// `admin_scope`: the group subtree a group admin or helpdesk acts in.
+        pub admin_scope: Option<UserGroupId> => ["admin_scope" NotATime Id],
+        /// `managed`: escrow-recoverable.
+        pub managed: bool => ["managed" NotATime Flag],
+        /// `state`: pending, invited, active, suspended, removed.
+        pub state: MemberState => ["state" NotATime Word],
+        /// `sign_pub` (Ed25519).
+        pub sign_pub: PublicKey32 => ["sign_pub" NotATime Key],
+        /// `kx_pub` (X25519).
+        pub kx_pub: [u8; 32] => ["kx_pub" NotATime Key],
+        /// `pq_pub` (ML-KEM-768).
+        pub pq_pub: Option<PqPublic> => ["pq_pub" NotATime Key],
+        /// `quota_cap`: the most this member may use; `None`: no cap.
+        pub quota_cap: Option<ByteCount> => ["quota_cap" NotATime Count],
+        /// `log_seq`: the team-log position of the member's last entry.
+        pub log_seq: u64 => ["log_seq" NotATime Count],
+        /// `added_at`: the day the member was added.
+        pub added_at: DayStart => ["added_at" DayStart Time],
+        /// `removed_at`: the day the member was removed.
+        pub removed_at: Option<DayStart> => ["removed_at" DayStart Time],
+        /// For `kind = app`: `app_name`, `scopes`, `expires_at`, `attestation_policy`.
+        pub app: Option<AppFacts> => [
+            "app_name" NotATime Word,
+            "scopes" NotATime Signed,
+            "expires_at" DayStart Time,
+            "attestation_policy" NotATime Word
+        ],
+    }
+
+    /// A row of `reg_device` (planning/architecture.md section 5.3): one device of a member.
+    ///
+    /// Caller: `RegistryRead::device`, `Change::PutDevice`; S9b, S9c, S9g.
+    table "reg_device", pub struct DeviceRow {
+        /// `device_id`.
+        pub device: DeviceId => ["device_id" NotATime Id],
+        /// `account_id`.
+        pub account: AccountId => ["account_id" NotATime Id],
+        /// `member_id`.
+        pub member: MemberId => ["member_id" NotATime Id],
+        /// `sign_pub`: the device's signing key.
+        pub sign_pub: PublicKey32 => ["sign_pub" NotATime Key],
+        /// `kx_pub`: the device's X25519 key.
+        pub kx_pub: [u8; 32] => ["kx_pub" NotATime Key],
+        /// `pq_pub`: the device's ML-KEM-768 key.
+        pub pq_pub: Option<PqPublic> => ["pq_pub" NotATime Key],
+        /// `state`: pending (in its hold), active, revoked.
+        pub state: DeviceState => ["state" NotATime Word],
+        /// `enrolled_by`: own device, quorum, recovery code.
+        pub enrolled_by: EnrolledBy => ["enrolled_by" NotATime Word],
+        /// `hold_until`: EXACT: the enrollment hold. The one time column section 5.3 says is exact.
+        pub hold_until: Option<LeaderTime> => ["hold_until" Exact Time],
+        /// `evidence`: device evidence kind.
+        pub evidence: Option<DeviceEvidence> => ["evidence" NotATime Word],
+        /// `label_sealed`: the device name, sealed to the member.
+        pub label_sealed: Option<SealedBlob> => ["label_sealed" NotATime Sealed],
+        /// `push_sealed`: the push token, sealed to the push relay's key.
+        pub push_sealed: Option<SealedBlob> => ["push_sealed" NotATime Sealed],
+        /// `p2p_id`: the iroh id for LAN sync and calls.
+        pub p2p_id: Option<[u8; 32]> => ["p2p_id" NotATime Key],
+        /// `wipe_requested_at`: the day a wipe was requested.
+        pub wipe_requested_at: Option<DayStart> => ["wipe_requested_at" DayStart Time],
+        /// `last_seen`: day start.
+        pub last_seen: DayStart => ["last_seen" DayStart Time],
+        /// ADDITION (D-3): the team-log position of the `device_add` entry (`VerifyAt::ChainSeq`).
+        pub added_seq: u64 => ["added_seq" NotATime Count],
+        /// ADDITION (D-3): the team-log position of the `device_remove` entry.
+        pub removed_seq: Option<u64> => ["removed_seq" NotATime Count],
+    }
+
+    /// A row of `reg_family` (planning/architecture.md section 5.3; "today's `drive_tokens`"): a
+    /// rotating token family of a device. DRIFT D-1: the row keeps the used hashes, the generation
+    /// and the `current_used` flag of the code (the specification of the family rules).
+    ///
+    /// Caller: `RegistryRead::family`, `Change::PutFamily`; the `family` rules, S9b, S9c, S9g.
+    table "reg_family", pub struct FamilyRow {
+        /// `family_id`.
+        pub family: FamilyId => ["family_id" NotATime Id],
+        /// `account_id`.
+        pub account: AccountId => ["account_id" NotATime Id],
+        /// `member_id`.
+        pub member: MemberId => ["member_id" NotATime Id],
+        /// `device_id`.
+        pub device: DeviceId => ["device_id" NotATime Id],
+        /// ADDITION (D-1): the hash of the current token ("current ... token hash").
+        pub current: TokenHash => ["current" NotATime Hash],
+        /// ADDITION (D-1): the rotated-away hashes, oldest first, at most 20 ("previous ... token hash").
+        pub used: UsedHashes => ["used" NotATime Hash],
+        /// ADDITION (D-1): how many times the family rotated.
+        pub generation: Generation => ["generation" NotATime Count],
+        /// ADDITION (D-1): whether the current token was presented since it was issued.
+        pub current_used: bool => ["current_used" NotATime Flag],
+        /// ADDITION (D-1): the day the family was made.
+        pub created_at: DayStart => ["created_at" DayStart Time],
+        /// `rotated_at`: the day of the last rotation.
+        pub rotated_at: DayStart => ["rotated_at" DayStart Time],
+        /// ADDITION (D-1): the day of the last use (the idle rule reads it).
+        pub last_used: DayStart => ["last_used" DayStart Time],
+        /// `revoked_at`: the day the family was revoked.
+        pub revoked_at: Option<DayStart> => ["revoked_at" DayStart Time],
+        /// `reason`: why it was revoked.
+        pub reason: Option<RevokeReason> => ["reason" NotATime Word],
+    }
+
+    /// A row of `reg_revocation` (planning/architecture.md section 5.3): a revoked family,
+    /// device, member, credential nonce or key epoch.
+    ///
+    /// Caller: `RegistryRead::revocation`, `Change::PutRevocation`; S9b, S9c, S9f, S9g.
+    table "reg_revocation", pub struct RevocationRow {
+        /// `subject`: family, device, member, credential nonce (or a key epoch).
+        pub subject: RevocationSubject => ["subject" NotATime Id],
+        /// `at`: the day it was revoked.
+        pub at: DayStart => ["at" DayStart Time],
+        /// `reason`.
+        pub reason: RevokeReason => ["reason" NotATime Word],
+        /// ADDITION (D-3): the day from which the row may be pruned (a revoked credential nonce is
+        /// forgotten once the credential has expired); `None`: kept.
+        pub prune_after: Option<DayStart> => ["prune_after" DayStart Time],
+    }
+
+    /// A line of an account's log (planning/architecture.md section 4.1: "Moved out of databases
+    /// into the registry ... the lockdown log"; DRIFT D-3). Bounded per account.
+    ///
+    /// Caller: `Change::AppendLog`, `RegistryRead::log_page`; S9b, S9c, S9d, S9f.
+    table "reg_account_log", pub struct LogLine {
+        /// `account_id`.
+        pub account: AccountId => ["account_id" NotATime Id],
+        /// `at`: the day.
+        pub at: DayStart => ["at" DayStart Time],
+        /// `action`: what happened.
+        pub action: LogAction => ["action" NotATime Word],
+        /// `by`: who authorized it.
+        pub by: Option<LogActor> => ["by" NotATime Id],
+        /// `detail`: a word of the writing unit's closed list.
+        pub detail: SmallText => ["detail" NotATime Word],
+    }
+
+    /// A row of `reg_key_epoch` (DRIFT D-3): one key of a metadata group, sealed to the voters.
+    /// The behaviour is S9f's; the row is this lane's.
+    ///
+    /// Caller: `RegistryRead::key_epochs`, `Change::PutKeyEpoch`; S9f, S9g.
+    table "reg_key_epoch", pub struct KeyEpochRow {
+        /// `meta_group`.
+        pub group: MetaGroupId => ["meta_group" NotATime Id],
+        /// `kind`: identity or credential.
+        pub kind: KeyKind => ["kind" NotATime Word],
+        /// `epoch`.
+        pub epoch: KeyEpoch => ["epoch" NotATime Count],
+        /// `public`: the public key.
+        pub public: PublicKey32 => ["public" NotATime Key],
+        /// `cert`: the identity key's certificate of a credential key (azlin-creds' bytes).
+        pub cert: Option<SignedBytes> => ["cert" NotATime Signed],
+        /// `not_before`: EXACT, the first second of the key's window (a leader stamp).
+        pub not_before: LeaderTime => ["not_before" Exact Time],
+        /// `not_after`: EXACT, the first second after the window.
+        pub not_after: LeaderTime => ["not_after" Exact Time],
+        /// `state`: staged, probed, active, previous, retired, revoked.
+        pub state: KeyState => ["state" NotATime Word],
+        /// `failure`: why the key could not be used.
+        pub failure: Option<KeyFailure> => ["failure" NotATime Word],
+        /// `sealed`: the secret key sealed to each voter, never opened by the registry.
+        pub sealed: Vec<(VoterId, SealedBlob)> => ["sealed" NotATime Sealed],
+    }
+
+    /// A row of `reg_group` (planning/architecture.md section 5.3): a user group. Modelled so
+    /// that the column list is the plan's; the team-log glue (S9-int) writes it, and the store has
+    /// no seam for it yet (DRIFT X-DELTA-W1S9A-14).
+    ///
+    /// Caller: the schema list; none yet.
+    table "reg_group", pub struct GroupRow {
+        /// `group_id`.
+        pub group: UserGroupId => ["group_id" NotATime Id],
+        /// `parent`: the group this one is nested in.
+        pub parent: Option<UserGroupId> => ["parent" NotATime Id],
+        /// `name_sealed`: the group's name, sealed.
+        pub name_sealed: SealedBlob => ["name_sealed" NotATime Sealed],
+        /// `key_epoch`: the group key's epoch.
+        pub key_epoch: azlin_keys::Epoch => ["key_epoch" NotATime Count],
+        /// `log_seq`: the team-log position of the group's last entry.
+        pub log_seq: u64 => ["log_seq" NotATime Count],
+    }
+}

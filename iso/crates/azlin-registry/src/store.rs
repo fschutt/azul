@@ -1,0 +1,1304 @@
+//! The store seam of the registry (planning/architecture.md section 1.4 rule 1 "I/O is a
+//! parameter", section 2.4 "the leader first applies each batch in a scratch transaction", section
+//! 5.3 "All tables are in `meta.db`, ... one transaction covers each applied batch"; build unit S9,
+//! lane W1-S9a).
+//!
+//! - [`RegistryRead`]: every read a transition needs. Every list is a BOUNDED PAGE (a cursor and a
+//!   [`PageLimit`] of at most [`PAGE_MAX`] rows, in key order); a read that fails is an `Err`, never
+//!   "absent" or an empty page (QUALITY rule 4).
+//! - [`Change`]: one write. An apply returns its changes and touches nothing; the caller commits
+//!   them.
+//! - [`RegistryStore`]: a readable store that commits a list of changes in order, atomically. The
+//!   SQLite adapter (the integration unit S9-int) implements it inside the batch's one transaction;
+//!   [`MemRegistry`] is the implementation of every test and of the simulation.
+//! - [`Overlay`]: a scratch view over a base: reads see the pending changes first, then the base;
+//!   dropping it discards them. It is the leader's dry run of a batch (S40a) and the way a batch's
+//!   later entries see its earlier ones.
+//!
+//! The reads that are tick work lists (`devices_hold_due`, `accounts_step_due`,
+//! `families_idle_before`, `revocations_prunable`) answer "oldest due first, ties by id" and at most
+//! `limit` rows; the row that makes them due is the row's own column, so the store needs no business
+//! rule: a device is hold-due when it is `Pending` and `hold_until <= now`, an account is
+//! step-due when `step_due <= now`, a family is idle before `day` when it is not revoked and
+//! `last_used < day`, a revocation is prunable on `day` when `prune_after <= day`.
+
+use core::fmt;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Bound;
+
+use azlin_regbase::{
+    AccountId, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId, MetaGroupId,
+};
+
+use crate::error::StoreError;
+use crate::rows::{
+    AccountRow, DeviceRow, DeviceState, FamilyRow, KeyEpochRow, KeyKind, LogLine, MemberRow,
+    RevocationRow, RevocationSubject, VoterSet, VOTERS_MAX,
+};
+
+/// The most rows of a page, whatever limit was asked for (planning/architecture.md section 1.4
+/// rule 4).
+pub const PAGE_MAX: usize = 1_000;
+
+/// How many lines of an account's log are kept: the oldest line of that account is dropped when a
+/// new one would exceed it.
+pub const LOG_LINES_KEPT: usize = 200;
+
+/// The most device rows one member can have (revoked ones included): a read of more is
+/// [`StoreError::TooLarge`], never truncated.
+pub const MEMBER_DEVICES_MAX: usize = 1_024;
+
+/// The most family rows one device can have: a read of more is [`StoreError::TooLarge`].
+pub const DEVICE_FAMILIES_MAX: usize = 1_024;
+
+/// The most key epoch rows of one metadata group: a read of more is [`StoreError::TooLarge`].
+pub const KEY_EPOCHS_PER_GROUP_MAX: usize = 64;
+
+/// How many rows a page may hold: at least one, at most [`PAGE_MAX`]. A limit of zero is refused
+/// ([`StoreError::BadPage`]); one above the maximum is clamped to it.
+///
+/// Caller: every paged read; the sweeps of S9b to S9d, S9f.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PageLimit(usize);
+
+impl PageLimit {
+    /// The largest page.
+    pub const MAX: PageLimit = PageLimit(PAGE_MAX);
+
+    /// A page of one row.
+    pub const ONE: PageLimit = PageLimit(1);
+
+    /// A page of `rows` rows: `Err(BadPage)` for zero, clamped to [`PAGE_MAX`] above it.
+    pub fn new(rows: usize) -> Result<PageLimit, StoreError> {
+        if rows == 0 {
+            return Err(StoreError::BadPage);
+        }
+        Ok(PageLimit(rows.min(PAGE_MAX)))
+    }
+
+    /// The number of rows.
+    pub const fn get(self) -> usize {
+        self.0
+    }
+}
+
+/// The position of a line in an account's log: a counter that the store assigns when the line is
+/// appended and that only grows (a dropped line leaves a gap in front, never a reused number).
+///
+/// Caller: `RegistryRead::log_page`; azctl's lockdown log view (later).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LogSeq(u64);
+
+impl LogSeq {
+    /// The position with this number.
+    pub const fn new(number: u64) -> LogSeq {
+        LogSeq(number)
+    }
+
+    /// The number.
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The next position; `None` at the largest number.
+    pub fn next(self) -> Option<LogSeq> {
+        self.0.checked_add(1).map(LogSeq)
+    }
+}
+
+impl fmt::Debug for LogSeq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LogSeq({})", self.0)
+    }
+}
+
+/// A line of an account's log with the position the store gave it. DRIFT X-DELTA-W1S9A-6: the
+/// brief's `log_page` answers `Vec<LogLine>`, but a caller pages with the last position, so the
+/// page carries it.
+///
+/// Caller: `RegistryRead::log_page`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoggedLine {
+    /// The position in the account's log.
+    pub seq: LogSeq,
+    /// The line.
+    pub line: LogLine,
+}
+
+/// The key of a key epoch row: its metadata group, kind and epoch, in that order.
+///
+/// Caller: `RegistryRead::key_epochs_page`; the digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyEpochKey {
+    /// The metadata group.
+    pub group: MetaGroupId,
+    /// Identity or credential.
+    pub kind: KeyKind,
+    /// The epoch.
+    pub epoch: KeyEpoch,
+}
+
+impl KeyEpochKey {
+    /// The key of a row.
+    pub fn of(row: &KeyEpochRow) -> KeyEpochKey {
+        KeyEpochKey {
+            group: row.group,
+            kind: row.kind,
+            epoch: row.epoch,
+        }
+    }
+}
+
+// ---- the read trait ------------------------------------------------------------------------------
+
+/// The one table of the read methods: the trait, the blanket impl for references and the wrappers
+/// of the test kit are all written from it, so a method cannot be in one and missing in another.
+macro_rules! registry_read_methods {
+    ($callback:ident) => {
+        $callback! {
+            /// One account, or `None` when there is none.
+            fn account(&self, id: &AccountId) -> Option<AccountRow>;
+            /// One member of an account.
+            fn member(&self, account: &AccountId, member: &MemberId) -> Option<MemberRow>;
+            /// One device.
+            fn device(&self, id: &DeviceId) -> Option<DeviceRow>;
+            /// One token family.
+            fn family(&self, id: &FamilyId) -> Option<FamilyRow>;
+            /// The revocation of a subject.
+            fn revocation(&self, subject: &RevocationSubject) -> Option<RevocationRow>;
+            /// Every device of a member, in device-id order; at most [`MEMBER_DEVICES_MAX`], more
+            /// is `TooLarge`.
+            fn devices_of_member(&self, account: &AccountId, member: &MemberId) -> Vec<DeviceRow>;
+            /// Every family of a device, in family-id order; at most [`DEVICE_FAMILIES_MAX`].
+            fn families_of_device(&self, device: &DeviceId) -> Vec<FamilyRow>;
+            /// The members of an account after `after`, in member-id order.
+            fn members_page(&self, account: &AccountId, after: Option<&MemberId>, limit: PageLimit) -> Vec<MemberRow>;
+            /// The devices of an account after `after`, in device-id order.
+            fn devices_page(&self, account: &AccountId, after: Option<&DeviceId>, limit: PageLimit) -> Vec<DeviceRow>;
+            /// The families of an account after `after`, in family-id order.
+            fn families_page(&self, account: &AccountId, after: Option<&FamilyId>, limit: PageLimit) -> Vec<FamilyRow>;
+            /// The accounts after `after`, in account-id order.
+            fn accounts_page(&self, after: Option<&AccountId>, limit: PageLimit) -> Vec<AccountRow>;
+            /// The lines of an account's log after position `after`, oldest first.
+            fn log_page(&self, account: &AccountId, after: Option<LogSeq>, limit: PageLimit) -> Vec<LoggedLine>;
+            /// The revocations after `after`, in subject order.
+            fn revocations_page(&self, after: Option<&RevocationSubject>, limit: PageLimit) -> Vec<RevocationRow>;
+            /// The keys the voters verify with (replicated state); the empty set if none was
+            /// installed.
+            fn anchors(&self) -> AnchorSet;
+            /// The voters of the group (replicated state); the empty set if none was installed.
+            fn voters(&self) -> VoterSet;
+            /// The key epoch rows of one metadata group in key order; at most
+            /// [`KEY_EPOCHS_PER_GROUP_MAX`].
+            fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;
+            /// The key epoch rows after `after`, in key order.
+            fn key_epochs_page(&self, after: Option<&KeyEpochKey>, limit: PageLimit) -> Vec<KeyEpochRow>;
+            /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
+            /// oldest hold first, ties by id.
+            fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
+            /// The accounts with a step due at `now` (`step_due <= now`), oldest first, ties by id.
+            fn accounts_step_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<AccountId>;
+            /// The families not revoked and last used before `day`, least recently used first,
+            /// ties by id.
+            fn families_idle_before(&self, day: DayStart, limit: PageLimit) -> Vec<FamilyId>;
+            /// The revocations that may be pruned on `day` (`prune_after <= day`), oldest first,
+            /// ties by subject.
+            fn revocations_prunable(&self, day: DayStart, limit: PageLimit) -> Vec<RevocationSubject>;
+        }
+    };
+}
+
+macro_rules! declare_registry_read {
+    ($($(#[$meta:meta])* fn $name:ident(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty;)*) => {
+        /// Every read a transition of the registry needs. A failed read is an error, never an
+        /// absent value; every list is a bounded page.
+        ///
+        /// Implements planning/architecture.md section 1.4 rules 1, 4 and 11 and QUALITY rule 4.
+        ///
+        /// Caller: every `apply_*` function (S9b to S9i), `audience_devices`, the digests, the
+        /// dump; implemented by `MemRegistry`, `Overlay`, the test kit's wrappers and (later) the
+        /// SQLite adapter.
+        pub trait RegistryRead {
+            $(
+                $(#[$meta])*
+                fn $name(&self $(, $arg: $ty)*) -> Result<$ret, StoreError>;
+            )*
+        }
+    };
+}
+
+registry_read_methods!(declare_registry_read);
+
+macro_rules! delegate_registry_read_to_ref {
+    ($($(#[$meta:meta])* fn $name:ident(&self $(, $arg:ident : $ty:ty)*) -> $ret:ty;)*) => {
+        /// A reference reads as what it refers to: a function that takes `impl RegistryRead` takes
+        /// `&store` as well.
+        impl<T: RegistryRead + ?Sized> RegistryRead for &T {
+            $(
+                fn $name(&self $(, $arg: $ty)*) -> Result<$ret, StoreError> {
+                    (**self).$name($($arg),*)
+                }
+            )*
+        }
+    };
+}
+
+registry_read_methods!(delegate_registry_read_to_ref);
+
+// ---- the writes ----------------------------------------------------------------------------------
+
+/// One write to the registry. An apply returns its changes; the dispatcher commits them in order
+/// inside the batch's transaction.
+///
+/// Implements planning/architecture.md section 5.3 (one transaction per applied batch).
+///
+/// Caller: every `apply_*` function; `RegistryStore::commit`, `Overlay::push`, `load_dump`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Writes an account row (replacing the row of the same account).
+    PutAccount(AccountRow),
+    /// Writes a member row.
+    PutMember(MemberRow),
+    /// Writes a device row.
+    PutDevice(DeviceRow),
+    /// Writes a family row.
+    PutFamily(FamilyRow),
+    /// Removes a family row (and nothing else: its revocation row is its own change).
+    DeleteFamily(FamilyId),
+    /// Writes a revocation row.
+    PutRevocation(RevocationRow),
+    /// Removes a revocation row.
+    DeleteRevocation(RevocationSubject),
+    /// Appends a line to an account's log; the store gives it its position and drops the oldest
+    /// line of that account beyond [`LOG_LINES_KEPT`].
+    AppendLog(LogLine),
+    /// Replaces the anchors (DRIFT D-5).
+    PutAnchors(AnchorSet),
+    /// Replaces the voter set (DRIFT D-5).
+    PutVoters(VoterSet),
+    /// Writes a key epoch row.
+    PutKeyEpoch(KeyEpochRow),
+}
+
+/// A readable store that commits changes.
+///
+/// Seam: the SQLite adapter of S9-int implements it inside the batch's one transaction.
+///
+/// Caller: `load_dump`, the dispatcher's commit (S9i), the test kit.
+pub trait RegistryStore: RegistryRead {
+    /// Applies the changes in order, all or none: on an `Err` nothing was written.
+    fn commit(&mut self, changes: &[Change]) -> Result<(), StoreError>;
+}
+
+// ---- the work lists' predicates ----------------------------------------------------------------------
+
+/// The ordering key of a device whose hold is over at `now`.
+fn hold_due_key(row: &DeviceRow, now: LeaderTime) -> Option<(LeaderTime, DeviceId)> {
+    match (row.state, row.hold_until) {
+        (DeviceState::Pending, Some(until)) if until <= now => Some((until, row.device)),
+        _ => None,
+    }
+}
+
+/// The ordering key of an account with a step due at `now`.
+fn step_due_key(row: &AccountRow, now: LeaderTime) -> Option<(DayStart, AccountId)> {
+    match row.step_due {
+        Some(day) if day.start() <= now => Some((day, row.account)),
+        _ => None,
+    }
+}
+
+/// The ordering key of a family that is not revoked and was last used before `day`.
+fn idle_key(row: &FamilyRow, day: DayStart) -> Option<(DayStart, FamilyId)> {
+    if row.revoked_at.is_none() && row.last_used < day {
+        Some((row.last_used, row.family))
+    } else {
+        None
+    }
+}
+
+/// The ordering key of a revocation that may be pruned on `day`.
+fn prunable_key(row: &RevocationRow, day: DayStart) -> Option<(DayStart, RevocationSubject)> {
+    match row.prune_after {
+        Some(after) if after <= day => Some((after, row.subject)),
+        _ => None,
+    }
+}
+
+// ---- MemRegistry -----------------------------------------------------------------------------------
+
+/// The lines of one account's log.
+#[derive(Clone, Debug, Default)]
+struct LogBook {
+    /// The position the next line gets.
+    next: u64,
+    /// The kept lines, oldest first.
+    lines: VecDeque<LoggedLine>,
+}
+
+/// The in-memory registry: the implementation every test and the simulation uses, with the same
+/// answers a SQL store gives (bounded pages in key order, work lists oldest first).
+///
+/// Implements planning/architecture.md section 5.3 (the tables) as ordered maps: deterministic
+/// iteration, no hash map.
+///
+/// Caller: the test kit, the tests of every registry lane, S34b and S40a (as the applier's
+/// state).
+#[derive(Clone, Debug, Default)]
+pub struct MemRegistry {
+    accounts: BTreeMap<AccountId, AccountRow>,
+    members: BTreeMap<(AccountId, MemberId), MemberRow>,
+    devices: BTreeMap<DeviceId, DeviceRow>,
+    devices_by_account: BTreeSet<(AccountId, DeviceId)>,
+    devices_by_member: BTreeSet<(AccountId, MemberId, DeviceId)>,
+    families: BTreeMap<FamilyId, FamilyRow>,
+    families_by_account: BTreeSet<(AccountId, FamilyId)>,
+    families_by_device: BTreeSet<(DeviceId, FamilyId)>,
+    revocations: BTreeMap<RevocationSubject, RevocationRow>,
+    logs: BTreeMap<AccountId, LogBook>,
+    anchors: AnchorSet,
+    voters: VoterSet,
+    key_epochs: BTreeMap<KeyEpochKey, KeyEpochRow>,
+}
+
+/// The smallest member id: the start of an account's members in key order.
+fn min_member() -> MemberId {
+    MemberId::from_bytes([0; 16])
+}
+
+/// The smallest device id.
+fn min_device() -> DeviceId {
+    DeviceId::from_bytes([0; 16])
+}
+
+/// The smallest family id.
+fn min_family() -> FamilyId {
+    FamilyId::from_bytes([0; 16])
+}
+
+impl MemRegistry {
+    /// An empty registry.
+    pub fn new() -> MemRegistry {
+        MemRegistry::default()
+    }
+
+    /// How many accounts there are.
+    pub fn account_count(&self) -> usize {
+        self.accounts.len()
+    }
+
+    /// Checks what a commit can refuse, before anything is written.
+    fn validate(change: &Change) -> Result<(), StoreError> {
+        match change {
+            Change::PutAnchors(anchors) => {
+                anchors.check().map_err(|_| StoreError::TooLarge("anchors"))
+            }
+            Change::PutKeyEpoch(row) if row.sealed.len() > crate::rows::KEY_SEALED_MAX => {
+                Err(StoreError::TooLarge("key epoch sealed blobs"))
+            }
+            Change::PutVoters(voters) if voters.len() > VOTERS_MAX => {
+                Err(StoreError::TooLarge("voters"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn put_device(&mut self, row: &DeviceRow) {
+        if let Some(old) = self.devices.get(&row.device) {
+            self.devices_by_account.remove(&(old.account, old.device));
+            self.devices_by_member
+                .remove(&(old.account, old.member, old.device));
+        }
+        self.devices_by_account.insert((row.account, row.device));
+        self.devices_by_member
+            .insert((row.account, row.member, row.device));
+        self.devices.insert(row.device, row.clone());
+    }
+
+    fn put_family(&mut self, row: &FamilyRow) {
+        if let Some(old) = self.families.get(&row.family) {
+            self.families_by_account.remove(&(old.account, old.family));
+            self.families_by_device.remove(&(old.device, old.family));
+        }
+        self.families_by_account.insert((row.account, row.family));
+        self.families_by_device.insert((row.device, row.family));
+        self.families.insert(row.family, row.clone());
+    }
+
+    fn delete_family(&mut self, id: &FamilyId) {
+        if let Some(old) = self.families.remove(id) {
+            self.families_by_account.remove(&(old.account, old.family));
+            self.families_by_device.remove(&(old.device, old.family));
+        }
+    }
+
+    fn append_log(&mut self, line: &LogLine) {
+        let book = self.logs.entry(line.account).or_default();
+        let seq = LogSeq::new(book.next);
+        // a log that has taken 2^64 lines cannot exist: the counter saturates instead of wrapping
+        book.next = book.next.saturating_add(1);
+        book.lines.push_back(LoggedLine {
+            seq,
+            line: line.clone(),
+        });
+        while book.lines.len() > LOG_LINES_KEPT {
+            book.lines.pop_front();
+        }
+    }
+
+    /// Writes one change (the checks of `commit` have been made).
+    fn apply(&mut self, change: &Change) {
+        match change {
+            Change::PutAccount(row) => {
+                self.accounts.insert(row.account, row.clone());
+            }
+            Change::PutMember(row) => {
+                self.members.insert((row.account, row.member), row.clone());
+            }
+            Change::PutDevice(row) => self.put_device(row),
+            Change::PutFamily(row) => self.put_family(row),
+            Change::DeleteFamily(id) => self.delete_family(id),
+            Change::PutRevocation(row) => {
+                self.revocations.insert(row.subject, row.clone());
+            }
+            Change::DeleteRevocation(subject) => {
+                self.revocations.remove(subject);
+            }
+            Change::AppendLog(line) => self.append_log(line),
+            Change::PutAnchors(anchors) => self.anchors = anchors.clone(),
+            Change::PutVoters(voters) => self.voters = voters.clone(),
+            Change::PutKeyEpoch(row) => {
+                self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
+            }
+        }
+    }
+
+    /// Writes changes WITHOUT the checks of `commit` and without a failure to report: for building
+    /// a registry in a test (the test kit's fixtures and the golden registry); a production writer
+    /// commits.
+    ///
+    /// Seam: `Fixture`, `golden_registry` and the tests that arrange a state.
+    pub fn seed(&mut self, changes: &[Change]) {
+        for change in changes {
+            self.apply(change);
+        }
+    }
+
+    /// The row an index entry points at: a missing row is damage, not absence.
+    fn indexed<'a, K: Ord, V>(
+        map: &'a BTreeMap<K, V>,
+        key: &K,
+        what: &'static str,
+    ) -> Result<&'a V, StoreError> {
+        map.get(key).ok_or(StoreError::Corrupt(what))
+    }
+}
+
+impl RegistryRead for MemRegistry {
+    fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
+        Ok(self.accounts.get(id).cloned())
+    }
+
+    fn member(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+    ) -> Result<Option<MemberRow>, StoreError> {
+        Ok(self.members.get(&(*account, *member)).cloned())
+    }
+
+    fn device(&self, id: &DeviceId) -> Result<Option<DeviceRow>, StoreError> {
+        Ok(self.devices.get(id).cloned())
+    }
+
+    fn family(&self, id: &FamilyId) -> Result<Option<FamilyRow>, StoreError> {
+        Ok(self.families.get(id).cloned())
+    }
+
+    fn revocation(&self, subject: &RevocationSubject) -> Result<Option<RevocationRow>, StoreError> {
+        Ok(self.revocations.get(subject).cloned())
+    }
+
+    fn devices_of_member(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+    ) -> Result<Vec<DeviceRow>, StoreError> {
+        let start = (*account, *member, min_device());
+        let mut rows = Vec::new();
+        for (_, _, device) in self
+            .devices_by_member
+            .range((Bound::Included(start), Bound::Unbounded))
+            .take_while(|(a, m, _)| a == account && m == member)
+        {
+            if rows.len() >= MEMBER_DEVICES_MAX {
+                return Err(StoreError::TooLarge("devices of a member"));
+            }
+            rows.push(MemRegistry::indexed(&self.devices, device, "device index")?.clone());
+        }
+        Ok(rows)
+    }
+
+    fn families_of_device(&self, device: &DeviceId) -> Result<Vec<FamilyRow>, StoreError> {
+        let start = (*device, min_family());
+        let mut rows = Vec::new();
+        for (_, family) in self
+            .families_by_device
+            .range((Bound::Included(start), Bound::Unbounded))
+            .take_while(|(d, _)| d == device)
+        {
+            if rows.len() >= DEVICE_FAMILIES_MAX {
+                return Err(StoreError::TooLarge("families of a device"));
+            }
+            rows.push(MemRegistry::indexed(&self.families, family, "family index")?.clone());
+        }
+        Ok(rows)
+    }
+
+    fn members_page(
+        &self,
+        account: &AccountId,
+        after: Option<&MemberId>,
+        limit: PageLimit,
+    ) -> Result<Vec<MemberRow>, StoreError> {
+        let start = match after {
+            Some(member) => Bound::Excluded((*account, *member)),
+            None => Bound::Included((*account, min_member())),
+        };
+        Ok(self
+            .members
+            .range((start, Bound::Unbounded))
+            .take_while(|((a, _), _)| a == account)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn devices_page(
+        &self,
+        account: &AccountId,
+        after: Option<&DeviceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<DeviceRow>, StoreError> {
+        let start = match after {
+            Some(device) => Bound::Excluded((*account, *device)),
+            None => Bound::Included((*account, min_device())),
+        };
+        let mut rows = Vec::new();
+        for (_, device) in self
+            .devices_by_account
+            .range((start, Bound::Unbounded))
+            .take_while(|(a, _)| a == account)
+            .take(limit.get())
+        {
+            rows.push(MemRegistry::indexed(&self.devices, device, "device index")?.clone());
+        }
+        Ok(rows)
+    }
+
+    fn families_page(
+        &self,
+        account: &AccountId,
+        after: Option<&FamilyId>,
+        limit: PageLimit,
+    ) -> Result<Vec<FamilyRow>, StoreError> {
+        let start = match after {
+            Some(family) => Bound::Excluded((*account, *family)),
+            None => Bound::Included((*account, min_family())),
+        };
+        let mut rows = Vec::new();
+        for (_, family) in self
+            .families_by_account
+            .range((start, Bound::Unbounded))
+            .take_while(|(a, _)| a == account)
+            .take(limit.get())
+        {
+            rows.push(MemRegistry::indexed(&self.families, family, "family index")?.clone());
+        }
+        Ok(rows)
+    }
+
+    fn accounts_page(
+        &self,
+        after: Option<&AccountId>,
+        limit: PageLimit,
+    ) -> Result<Vec<AccountRow>, StoreError> {
+        let start = match after {
+            Some(account) => Bound::Excluded(*account),
+            None => Bound::Unbounded,
+        };
+        Ok(self
+            .accounts
+            .range((start, Bound::Unbounded))
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn log_page(
+        &self,
+        account: &AccountId,
+        after: Option<LogSeq>,
+        limit: PageLimit,
+    ) -> Result<Vec<LoggedLine>, StoreError> {
+        let Some(book) = self.logs.get(account) else {
+            return Ok(Vec::new());
+        };
+        Ok(book
+            .lines
+            .iter()
+            .filter(|line| after.is_none_or(|seq| line.seq > seq))
+            .take(limit.get())
+            .cloned()
+            .collect())
+    }
+
+    fn revocations_page(
+        &self,
+        after: Option<&RevocationSubject>,
+        limit: PageLimit,
+    ) -> Result<Vec<RevocationRow>, StoreError> {
+        let start = match after {
+            Some(subject) => Bound::Excluded(*subject),
+            None => Bound::Unbounded,
+        };
+        Ok(self
+            .revocations
+            .range((start, Bound::Unbounded))
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn anchors(&self) -> Result<AnchorSet, StoreError> {
+        Ok(self.anchors.clone())
+    }
+
+    fn voters(&self) -> Result<VoterSet, StoreError> {
+        Ok(self.voters.clone())
+    }
+
+    fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
+        let rows: Vec<KeyEpochRow> = self
+            .key_epochs
+            .values()
+            .filter(|row| row.group == group)
+            .cloned()
+            .collect();
+        if rows.len() > KEY_EPOCHS_PER_GROUP_MAX {
+            return Err(StoreError::TooLarge("key epochs of a group"));
+        }
+        Ok(rows)
+    }
+
+    fn key_epochs_page(
+        &self,
+        after: Option<&KeyEpochKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<KeyEpochRow>, StoreError> {
+        let start = match after {
+            Some(key) => Bound::Excluded(*key),
+            None => Bound::Unbounded,
+        };
+        Ok(self
+            .key_epochs
+            .range((start, Bound::Unbounded))
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn devices_hold_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<DeviceId>, StoreError> {
+        let due: BTreeMap<(LeaderTime, DeviceId), DeviceId> = self
+            .devices
+            .values()
+            .filter_map(|row| hold_due_key(row, now).map(|key| (key, row.device)))
+            .collect();
+        Ok(due.into_values().take(limit.get()).collect())
+    }
+
+    fn accounts_step_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<AccountId>, StoreError> {
+        let due: BTreeMap<(DayStart, AccountId), AccountId> = self
+            .accounts
+            .values()
+            .filter_map(|row| step_due_key(row, now).map(|key| (key, row.account)))
+            .collect();
+        Ok(due.into_values().take(limit.get()).collect())
+    }
+
+    fn families_idle_before(
+        &self,
+        day: DayStart,
+        limit: PageLimit,
+    ) -> Result<Vec<FamilyId>, StoreError> {
+        let idle: BTreeMap<(DayStart, FamilyId), FamilyId> = self
+            .families
+            .values()
+            .filter_map(|row| idle_key(row, day).map(|key| (key, row.family)))
+            .collect();
+        Ok(idle.into_values().take(limit.get()).collect())
+    }
+
+    fn revocations_prunable(
+        &self,
+        day: DayStart,
+        limit: PageLimit,
+    ) -> Result<Vec<RevocationSubject>, StoreError> {
+        let due: BTreeMap<(DayStart, RevocationSubject), RevocationSubject> = self
+            .revocations
+            .values()
+            .filter_map(|row| prunable_key(row, day).map(|key| (key, row.subject)))
+            .collect();
+        Ok(due.into_values().take(limit.get()).collect())
+    }
+}
+
+impl RegistryStore for MemRegistry {
+    fn commit(&mut self, changes: &[Change]) -> Result<(), StoreError> {
+        // all or none: what a commit can refuse is checked before the first write
+        for change in changes {
+            MemRegistry::validate(change)?;
+        }
+        self.seed(changes);
+        Ok(())
+    }
+}
+
+// ---- Overlay -------------------------------------------------------------------------------------------
+
+/// The rows of a merged page: the base's page, each row replaced or removed by the overlay's entry
+/// of the same key, and the overlay's other entries in key order. `overlay` maps a key to its
+/// row, or to `None` for a row the overlay removed.
+fn merge_page<K, V>(
+    after: Option<&K>,
+    limit: PageLimit,
+    overlay: &BTreeMap<K, Option<V>>,
+    mut base_page: impl FnMut(Option<&K>, PageLimit) -> Result<Vec<V>, StoreError>,
+    key_of: impl Fn(&V) -> K,
+) -> Result<Vec<V>, StoreError>
+where
+    K: Ord + Clone,
+    V: Clone,
+{
+    let wanted = limit.get();
+    let mut out: Vec<V> = Vec::new();
+    let mut cursor: Option<K> = after.cloned();
+    let lower = match &cursor {
+        Some(key) => Bound::Excluded(key.clone()),
+        None => Bound::Unbounded,
+    };
+    let mut pending = overlay.range((lower, Bound::Unbounded)).peekable();
+    loop {
+        let page = base_page(cursor.as_ref(), limit)?;
+        let exhausted = page.len() < wanted;
+        let last_key = page.last().map(&key_of);
+        for row in page {
+            let key = key_of(&row);
+            // the overlay's entries below this key come first
+            while matches!(pending.peek(), Some((overlay_key, _)) if **overlay_key < key) {
+                if let Some((_, Some(value))) = pending.next() {
+                    out.push(value.clone());
+                    if out.len() >= wanted {
+                        return Ok(out);
+                    }
+                }
+            }
+            // the overlay's entry for the same key replaces (or removes) the base row
+            if matches!(pending.peek(), Some((overlay_key, _)) if **overlay_key == key) {
+                if let Some((_, Some(value))) = pending.next() {
+                    out.push(value.clone());
+                }
+            } else {
+                out.push(row);
+            }
+            if out.len() >= wanted {
+                return Ok(out);
+            }
+        }
+        if exhausted {
+            break;
+        }
+        cursor = last_key;
+    }
+    // the base has no more rows: the rest of the overlay
+    for (_, entry) in pending {
+        if let Some(value) = entry {
+            out.push(value.clone());
+            if out.len() >= wanted {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A scratch view over a base registry: the leader's dry run of a batch (planning/architecture.md
+/// section 2.4: "the leader first applies each batch in a scratch transaction") and the way a
+/// batch's later entries see its earlier ones. Reads answer the pending changes first, then the
+/// base; the base is never written; dropping the overlay discards everything; `into_changes` gives
+/// the changes to commit.
+///
+/// Implements planning/architecture.md section 2.4 and section 1.4 rule 11.
+///
+/// Caller: S40a (the dry run, `azlin-metasafety`), S9i (`apply_batch`).
+pub struct Overlay<'a, R: RegistryRead> {
+    base: &'a R,
+    changes: Vec<Change>,
+    accounts: BTreeMap<AccountId, AccountRow>,
+    members: BTreeMap<(AccountId, MemberId), MemberRow>,
+    devices: BTreeMap<DeviceId, DeviceRow>,
+    families: BTreeMap<FamilyId, Option<FamilyRow>>,
+    revocations: BTreeMap<RevocationSubject, Option<RevocationRow>>,
+    logs: BTreeMap<AccountId, Vec<LogLine>>,
+    anchors: Option<AnchorSet>,
+    voters: Option<VoterSet>,
+    key_epochs: BTreeMap<KeyEpochKey, KeyEpochRow>,
+}
+
+impl<'a, R: RegistryRead> Overlay<'a, R> {
+    /// An overlay with no pending change over `base`.
+    pub fn new(base: &'a R) -> Overlay<'a, R> {
+        Overlay {
+            base,
+            changes: Vec::new(),
+            accounts: BTreeMap::new(),
+            members: BTreeMap::new(),
+            devices: BTreeMap::new(),
+            families: BTreeMap::new(),
+            revocations: BTreeMap::new(),
+            logs: BTreeMap::new(),
+            anchors: None,
+            voters: None,
+            key_epochs: BTreeMap::new(),
+        }
+    }
+
+    /// Adds changes, in order: later reads see them (the last write of a key wins).
+    pub fn push(&mut self, changes: &[Change]) {
+        for change in changes {
+            match change {
+                Change::PutAccount(row) => {
+                    self.accounts.insert(row.account, row.clone());
+                }
+                Change::PutMember(row) => {
+                    self.members.insert((row.account, row.member), row.clone());
+                }
+                Change::PutDevice(row) => {
+                    self.devices.insert(row.device, row.clone());
+                }
+                Change::PutFamily(row) => {
+                    self.families.insert(row.family, Some(row.clone()));
+                }
+                Change::DeleteFamily(id) => {
+                    self.families.insert(*id, None);
+                }
+                Change::PutRevocation(row) => {
+                    self.revocations.insert(row.subject, Some(row.clone()));
+                }
+                Change::DeleteRevocation(subject) => {
+                    self.revocations.insert(*subject, None);
+                }
+                Change::AppendLog(line) => {
+                    self.logs
+                        .entry(line.account)
+                        .or_default()
+                        .push(line.clone());
+                }
+                Change::PutAnchors(anchors) => self.anchors = Some(anchors.clone()),
+                Change::PutVoters(voters) => self.voters = Some(voters.clone()),
+                Change::PutKeyEpoch(row) => {
+                    self.key_epochs.insert(KeyEpochKey::of(row), row.clone());
+                }
+            }
+            self.changes.push(change.clone());
+        }
+    }
+
+    /// The changes pushed so far, in order.
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// The pushed changes, by value: what to commit to the base.
+    pub fn into_changes(self) -> Vec<Change> {
+        self.changes
+    }
+
+    /// How many extra rows a work list must fetch from the base so that rows the overlay removed
+    /// from the list do not leave it short (clamped to a page).
+    fn margin(&self, limit: PageLimit, overlay_rows: usize) -> Result<PageLimit, StoreError> {
+        PageLimit::new(limit.get().saturating_add(overlay_rows))
+    }
+}
+
+impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
+    fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
+        match self.accounts.get(id) {
+            Some(row) => Ok(Some(row.clone())),
+            None => self.base.account(id),
+        }
+    }
+
+    fn member(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+    ) -> Result<Option<MemberRow>, StoreError> {
+        match self.members.get(&(*account, *member)) {
+            Some(row) => Ok(Some(row.clone())),
+            None => self.base.member(account, member),
+        }
+    }
+
+    fn device(&self, id: &DeviceId) -> Result<Option<DeviceRow>, StoreError> {
+        match self.devices.get(id) {
+            Some(row) => Ok(Some(row.clone())),
+            None => self.base.device(id),
+        }
+    }
+
+    fn family(&self, id: &FamilyId) -> Result<Option<FamilyRow>, StoreError> {
+        match self.families.get(id) {
+            Some(entry) => Ok(entry.clone()),
+            None => self.base.family(id),
+        }
+    }
+
+    fn revocation(&self, subject: &RevocationSubject) -> Result<Option<RevocationRow>, StoreError> {
+        match self.revocations.get(subject) {
+            Some(entry) => Ok(entry.clone()),
+            None => self.base.revocation(subject),
+        }
+    }
+
+    fn devices_of_member(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+    ) -> Result<Vec<DeviceRow>, StoreError> {
+        let mut rows: BTreeMap<DeviceId, DeviceRow> = BTreeMap::new();
+        for row in self.base.devices_of_member(account, member)? {
+            rows.insert(row.device, row);
+        }
+        for (id, row) in &self.devices {
+            rows.insert(*id, row.clone());
+        }
+        let rows: Vec<DeviceRow> = rows
+            .into_values()
+            .filter(|row| row.account == *account && row.member == *member)
+            .collect();
+        if rows.len() > MEMBER_DEVICES_MAX {
+            return Err(StoreError::TooLarge("devices of a member"));
+        }
+        Ok(rows)
+    }
+
+    fn families_of_device(&self, device: &DeviceId) -> Result<Vec<FamilyRow>, StoreError> {
+        let mut rows: BTreeMap<FamilyId, FamilyRow> = BTreeMap::new();
+        for row in self.base.families_of_device(device)? {
+            rows.insert(row.family, row);
+        }
+        for (id, entry) in &self.families {
+            match entry {
+                Some(row) => {
+                    rows.insert(*id, row.clone());
+                }
+                None => {
+                    rows.remove(id);
+                }
+            }
+        }
+        let rows: Vec<FamilyRow> = rows
+            .into_values()
+            .filter(|row| row.device == *device)
+            .collect();
+        if rows.len() > DEVICE_FAMILIES_MAX {
+            return Err(StoreError::TooLarge("families of a device"));
+        }
+        Ok(rows)
+    }
+
+    fn members_page(
+        &self,
+        account: &AccountId,
+        after: Option<&MemberId>,
+        limit: PageLimit,
+    ) -> Result<Vec<MemberRow>, StoreError> {
+        let overlay: BTreeMap<MemberId, Option<MemberRow>> = self
+            .members
+            .iter()
+            .filter(|((a, _), _)| a == account)
+            .map(|((_, member), row)| (*member, Some(row.clone())))
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.members_page(account, cursor, l),
+            |row| row.member,
+        )
+    }
+
+    fn devices_page(
+        &self,
+        account: &AccountId,
+        after: Option<&DeviceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<DeviceRow>, StoreError> {
+        let overlay: BTreeMap<DeviceId, Option<DeviceRow>> = self
+            .devices
+            .iter()
+            .filter(|(_, row)| row.account == *account)
+            .map(|(id, row)| (*id, Some(row.clone())))
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.devices_page(account, cursor, l),
+            |row| row.device,
+        )
+    }
+
+    fn families_page(
+        &self,
+        account: &AccountId,
+        after: Option<&FamilyId>,
+        limit: PageLimit,
+    ) -> Result<Vec<FamilyRow>, StoreError> {
+        let overlay: BTreeMap<FamilyId, Option<FamilyRow>> = self
+            .families
+            .iter()
+            .filter(|(_, entry)| entry.as_ref().is_none_or(|row| row.account == *account))
+            .map(|(id, entry)| (*id, entry.clone()))
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.families_page(account, cursor, l),
+            |row| row.family,
+        )
+    }
+
+    fn accounts_page(
+        &self,
+        after: Option<&AccountId>,
+        limit: PageLimit,
+    ) -> Result<Vec<AccountRow>, StoreError> {
+        let overlay: BTreeMap<AccountId, Option<AccountRow>> = self
+            .accounts
+            .iter()
+            .map(|(id, row)| (*id, Some(row.clone())))
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.accounts_page(cursor, l),
+            |row| row.account,
+        )
+    }
+
+    fn log_page(
+        &self,
+        account: &AccountId,
+        after: Option<LogSeq>,
+        limit: PageLimit,
+    ) -> Result<Vec<LoggedLine>, StoreError> {
+        // the base's whole log (it is bounded by LOG_LINES_KEPT), then the pushed lines with the
+        // positions a commit would give them
+        let mut lines: Vec<LoggedLine> = Vec::new();
+        let mut cursor: Option<LogSeq> = None;
+        loop {
+            let page = self.base.log_page(account, cursor, PageLimit::MAX)?;
+            let exhausted = page.len() < PAGE_MAX;
+            cursor = page.last().map(|line| line.seq);
+            lines.extend(page);
+            if exhausted {
+                break;
+            }
+        }
+        let mut next = match lines.last() {
+            Some(last) => last
+                .seq
+                .next()
+                .ok_or(StoreError::TooLarge("log sequence"))?,
+            None => LogSeq::new(0),
+        };
+        for line in self.logs.get(account).into_iter().flatten() {
+            lines.push(LoggedLine {
+                seq: next,
+                line: line.clone(),
+            });
+            next = next.next().ok_or(StoreError::TooLarge("log sequence"))?;
+        }
+        let excess = lines.len().saturating_sub(LOG_LINES_KEPT);
+        lines.drain(..excess);
+        Ok(lines
+            .into_iter()
+            .filter(|line| after.is_none_or(|seq| line.seq > seq))
+            .take(limit.get())
+            .collect())
+    }
+
+    fn revocations_page(
+        &self,
+        after: Option<&RevocationSubject>,
+        limit: PageLimit,
+    ) -> Result<Vec<RevocationRow>, StoreError> {
+        merge_page(
+            after,
+            limit,
+            &self.revocations,
+            |cursor, l| self.base.revocations_page(cursor, l),
+            |row| row.subject,
+        )
+    }
+
+    fn anchors(&self) -> Result<AnchorSet, StoreError> {
+        match &self.anchors {
+            Some(anchors) => Ok(anchors.clone()),
+            None => self.base.anchors(),
+        }
+    }
+
+    fn voters(&self) -> Result<VoterSet, StoreError> {
+        match &self.voters {
+            Some(voters) => Ok(voters.clone()),
+            None => self.base.voters(),
+        }
+    }
+
+    fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
+        let mut rows: BTreeMap<KeyEpochKey, KeyEpochRow> = BTreeMap::new();
+        for row in self.base.key_epochs(group)? {
+            rows.insert(KeyEpochKey::of(&row), row);
+        }
+        for (key, row) in &self.key_epochs {
+            if key.group == group {
+                rows.insert(*key, row.clone());
+            }
+        }
+        if rows.len() > KEY_EPOCHS_PER_GROUP_MAX {
+            return Err(StoreError::TooLarge("key epochs of a group"));
+        }
+        Ok(rows.into_values().collect())
+    }
+
+    fn key_epochs_page(
+        &self,
+        after: Option<&KeyEpochKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<KeyEpochRow>, StoreError> {
+        let overlay: BTreeMap<KeyEpochKey, Option<KeyEpochRow>> = self
+            .key_epochs
+            .iter()
+            .map(|(key, row)| (*key, Some(row.clone())))
+            .collect();
+        merge_page(
+            after,
+            limit,
+            &overlay,
+            |cursor, l| self.base.key_epochs_page(cursor, l),
+            KeyEpochKey::of,
+        )
+    }
+
+    fn devices_hold_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<DeviceId>, StoreError> {
+        let fetch = self.margin(limit, self.devices.len())?;
+        let mut due: BTreeMap<(LeaderTime, DeviceId), DeviceId> = BTreeMap::new();
+        for id in self.base.devices_hold_due(now, fetch)? {
+            // the overlay's row decides for a device it has
+            if let Some(row) = self.device(&id)? {
+                if let Some(key) = hold_due_key(&row, now) {
+                    due.insert(key, id);
+                }
+            }
+        }
+        for row in self.devices.values() {
+            if let Some(key) = hold_due_key(row, now) {
+                due.insert(key, row.device);
+            }
+        }
+        Ok(due.into_values().take(limit.get()).collect())
+    }
+
+    fn accounts_step_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<AccountId>, StoreError> {
+        let fetch = self.margin(limit, self.accounts.len())?;
+        let mut due: BTreeMap<(DayStart, AccountId), AccountId> = BTreeMap::new();
+        for id in self.base.accounts_step_due(now, fetch)? {
+            if let Some(row) = self.account(&id)? {
+                if let Some(key) = step_due_key(&row, now) {
+                    due.insert(key, id);
+                }
+            }
+        }
+        for row in self.accounts.values() {
+            if let Some(key) = step_due_key(row, now) {
+                due.insert(key, row.account);
+            }
+        }
+        Ok(due.into_values().take(limit.get()).collect())
+    }
+
+    fn families_idle_before(
+        &self,
+        day: DayStart,
+        limit: PageLimit,
+    ) -> Result<Vec<FamilyId>, StoreError> {
+        let fetch = self.margin(limit, self.families.len())?;
+        let mut idle: BTreeMap<(DayStart, FamilyId), FamilyId> = BTreeMap::new();
+        for id in self.base.families_idle_before(day, fetch)? {
+            if let Some(row) = self.family(&id)? {
+                if let Some(key) = idle_key(&row, day) {
+                    idle.insert(key, id);
+                }
+            }
+        }
+        for row in self.families.values().flatten() {
+            if let Some(key) = idle_key(row, day) {
+                idle.insert(key, row.family);
+            }
+        }
+        Ok(idle.into_values().take(limit.get()).collect())
+    }
+
+    fn revocations_prunable(
+        &self,
+        day: DayStart,
+        limit: PageLimit,
+    ) -> Result<Vec<RevocationSubject>, StoreError> {
+        let fetch = self.margin(limit, self.revocations.len())?;
+        let mut due: BTreeMap<(DayStart, RevocationSubject), RevocationSubject> = BTreeMap::new();
+        for subject in self.base.revocations_prunable(day, fetch)? {
+            if let Some(row) = self.revocation(&subject)? {
+                if let Some(key) = prunable_key(&row, day) {
+                    due.insert(key, subject);
+                }
+            }
+        }
+        for row in self.revocations.values().flatten() {
+            if let Some(key) = prunable_key(row, day) {
+                due.insert(key, row.subject);
+            }
+        }
+        Ok(due.into_values().take(limit.get()).collect())
+    }
+}

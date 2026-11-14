@@ -1,0 +1,309 @@
+//! The state digest of the registry (planning/architecture.md section 5.9 "the checkpoint's hash of
+//! the registry state", section 2.4 "an account moves to another group whole" and the leader's
+//! divergence check; build unit S9, lane W1-S9a).
+//!
+//! Two digests, both BLAKE3 over the canonical bytes of the rows ([`crate::canon`]) in a fixed
+//! order, so equal states give equal digests whatever order the rows were written in:
+//!
+//! - [`account_digest`] (domain `azlin-account-state-v1`): ONE account: its row, its members,
+//!   devices and families in key order, the revocations tied to them, and its log lines in order
+//!   (their content, not their positions: a log keeps the newest lines and the position is the
+//!   store's own count). It does not change when another account changes. A revocation is tied to
+//!   an account through its subject: a family or device row of the account, or a member of it; a
+//!   credential nonce or a key epoch is tied to none (DRIFT X-DELTA-W1S9A-13: a revocation row of a
+//!   family or device whose row was deleted is not part of its account's digest or dump).
+//! - [`registry_digest`] (domain `azlin-registry-state-v1`): the whole registry: the digest of
+//!   every account in id order, every revocation, the anchors, the voters and the key epochs. The
+//!   checkpoint's state hash and the divergence check of S40.
+//!
+//! The hashed message starts with the domain (the bytes, no length) and a version byte, then the
+//! sections: each section is `0x01` and a row for every row, then `0x00`. The format is pinned by a
+//! golden digest: a change of any field's encoding fails it.
+
+use std::collections::BTreeSet;
+
+use azlin_regbase::AccountId;
+
+use crate::canon::{Canon, Writer};
+use crate::error::StoreError;
+use crate::rows::{
+    AccountRow, DeviceRow, FamilyRow, LogLine, MemberRow, RevocationRow, RevocationSubject,
+};
+use crate::store::{KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
+
+/// The domain of the whole-registry digest.
+pub const REGISTRY_STATE_DOMAIN: &str = "azlin-registry-state-v1";
+
+/// The domain of the one-account digest.
+pub const ACCOUNT_STATE_DOMAIN: &str = "azlin-account-state-v1";
+
+/// The version byte after the domain: the format of the rows' bytes and of the sections.
+pub const DIGEST_VERSION: u8 = 1;
+
+/// The most rows of one table of one account a read collects: a larger account is `TooLarge`,
+/// never truncated (planning/architecture.md section 1.4 rule 4).
+pub const COLLECT_ROWS_MAX: usize = 1_000_000;
+
+/// A row follows in a section.
+const ROW_FOLLOWS: u8 = 1;
+
+/// The end of a section.
+const END_OF_SECTION: u8 = 0;
+
+/// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
+pub(crate) trait Sink {
+    /// Appends bytes to the message.
+    fn put(&mut self, bytes: &[u8]);
+}
+
+impl Sink for blake3::Hasher {
+    fn put(&mut self, bytes: &[u8]) {
+        self.update(bytes);
+    }
+}
+
+impl Sink for Vec<u8> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.extend_from_slice(bytes);
+    }
+}
+
+/// Every row of a table that pages by `key_of`, in key order: pages of the largest size until a
+/// short page. A page that does not advance is damage; more than [`COLLECT_ROWS_MAX`] rows is
+/// `TooLarge`.
+pub(crate) fn collect_pages<K, V>(
+    mut fetch: impl FnMut(Option<&K>, PageLimit) -> Result<Vec<V>, StoreError>,
+    key_of: impl Fn(&V) -> K,
+) -> Result<Vec<V>, StoreError>
+where
+    K: Ord + Clone,
+{
+    let mut out: Vec<V> = Vec::new();
+    let mut cursor: Option<K> = None;
+    loop {
+        let page = fetch(cursor.as_ref(), PageLimit::MAX)?;
+        let last = page.last().map(&key_of);
+        if let (Some(previous), Some(next)) = (&cursor, &last) {
+            if next <= previous {
+                return Err(StoreError::Corrupt("a page did not advance"));
+            }
+        }
+        let done = page.len() < PAGE_MAX;
+        out.extend(page);
+        if out.len() > COLLECT_ROWS_MAX {
+            return Err(StoreError::TooLarge("rows of a table"));
+        }
+        if done {
+            return Ok(out);
+        }
+        cursor = last;
+    }
+}
+
+/// Every row of one account (the account row, if there is one), in canonical order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AccountRows {
+    pub(crate) account: Option<AccountRow>,
+    pub(crate) members: Vec<MemberRow>,
+    pub(crate) devices: Vec<DeviceRow>,
+    pub(crate) families: Vec<FamilyRow>,
+    pub(crate) revocations: Vec<RevocationRow>,
+    pub(crate) log: Vec<LogLine>,
+}
+
+/// Reads every row of one account through the bounded pages of `r`.
+pub(crate) fn collect_account(
+    r: &impl RegistryRead,
+    id: &AccountId,
+) -> Result<AccountRows, StoreError> {
+    let account = r.account(id)?;
+    let members = collect_pages(
+        |after, limit| r.members_page(id, after, limit),
+        |row| row.member,
+    )?;
+    let devices = collect_pages(
+        |after, limit| r.devices_page(id, after, limit),
+        |row| row.device,
+    )?;
+    let families = collect_pages(
+        |after, limit| r.families_page(id, after, limit),
+        |row| row.family,
+    )?;
+
+    // the revocations tied to the account's families, devices and members
+    let mut subjects: BTreeSet<RevocationSubject> = BTreeSet::new();
+    for row in &families {
+        subjects.insert(RevocationSubject::Family(row.family));
+    }
+    for row in &devices {
+        subjects.insert(RevocationSubject::Device(row.device));
+    }
+    for row in &members {
+        subjects.insert(RevocationSubject::Member(*id, row.member));
+    }
+    let mut revocations = Vec::new();
+    for subject in &subjects {
+        if let Some(row) = r.revocation(subject)? {
+            revocations.push(row);
+        }
+    }
+
+    // the log, oldest first
+    let mut log: Vec<LogLine> = Vec::new();
+    let mut after: Option<LogSeq> = None;
+    loop {
+        let page = r.log_page(id, after, PageLimit::MAX)?;
+        let last = page.last().map(|line| line.seq);
+        if let (Some(previous), Some(next)) = (after, last) {
+            if next <= previous {
+                return Err(StoreError::Corrupt("a page did not advance"));
+            }
+        }
+        let done = page.len() < PAGE_MAX;
+        log.extend(page.into_iter().map(|line| line.line));
+        if log.len() > COLLECT_ROWS_MAX {
+            return Err(StoreError::TooLarge("log lines"));
+        }
+        if done {
+            break;
+        }
+        after = last;
+    }
+    Ok(AccountRows {
+        account,
+        members,
+        devices,
+        families,
+        revocations,
+        log,
+    })
+}
+
+/// A section: `0x01` and the row, for every row, then `0x00`.
+fn section<T: Canon>(sink: &mut impl Sink, rows: &[T]) {
+    let mut w = Writer::new();
+    for row in rows {
+        w.u8(ROW_FOLLOWS);
+        row.put(&mut w);
+        sink.put(w.as_bytes());
+        w.clear();
+    }
+    sink.put(&[END_OF_SECTION]);
+}
+
+/// The message of one account's digest.
+pub(crate) fn write_account(sink: &mut impl Sink, id: &AccountId, rows: &AccountRows) {
+    let mut w = Writer::new();
+    w.raw(ACCOUNT_STATE_DOMAIN.as_bytes());
+    w.u8(DIGEST_VERSION);
+    id.put(&mut w);
+    match &rows.account {
+        Some(account) => {
+            w.u8(ROW_FOLLOWS);
+            account.put(&mut w);
+        }
+        None => w.u8(END_OF_SECTION),
+    }
+    sink.put(w.as_bytes());
+    section(sink, &rows.members);
+    section(sink, &rows.devices);
+    section(sink, &rows.families);
+    section(sink, &rows.revocations);
+    section(sink, &rows.log);
+}
+
+/// The digest of an account's rows as collected.
+pub(crate) fn digest_of_rows(id: &AccountId, rows: &AccountRows) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    write_account(&mut hasher, id, rows);
+    *hasher.finalize().as_bytes()
+}
+
+/// The digest of one account: its rows, the revocations tied to them and its log (see the module
+/// documentation). An account that does not exist has a digest too (of nothing): it differs from
+/// the digest of any account that does.
+///
+/// Implements planning/architecture.md section 2.4 (an account moves whole, and the receiving group
+/// compares the digest of what it imported).
+///
+/// Caller: `dump_account`, `registry_digest`; S34b (`RegistryPart::digest`).
+pub fn account_digest(r: &impl RegistryRead, id: &AccountId) -> Result<[u8; 32], StoreError> {
+    let rows = collect_account(r, id)?;
+    Ok(digest_of_rows(id, &rows))
+}
+
+/// The message of the whole registry's digest.
+fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), StoreError> {
+    let mut w = Writer::new();
+    w.raw(REGISTRY_STATE_DOMAIN.as_bytes());
+    w.u8(DIGEST_VERSION);
+    sink.put(w.as_bytes());
+
+    // the accounts, one digest each, in id order
+    let mut after: Option<AccountId> = None;
+    loop {
+        let page = r.accounts_page(after.as_ref(), PageLimit::MAX)?;
+        let last = page.last().map(|row| row.account);
+        if let (Some(previous), Some(next)) = (after, last) {
+            if next <= previous {
+                return Err(StoreError::Corrupt("a page did not advance"));
+            }
+        }
+        let done = page.len() < PAGE_MAX;
+        for row in &page {
+            let digest = account_digest(r, &row.account)?;
+            sink.put(&[ROW_FOLLOWS]);
+            sink.put(row.account.as_bytes());
+            sink.put(&digest);
+        }
+        if done {
+            break;
+        }
+        after = last;
+    }
+    sink.put(&[END_OF_SECTION]);
+
+    // every revocation, in subject order
+    let revocations = collect_pages(
+        |after, limit| r.revocations_page(after, limit),
+        |row| row.subject,
+    )?;
+    section(sink, &revocations);
+
+    // the replicated key state: anchors and voters, then the key epochs
+    let mut w = Writer::new();
+    r.anchors()?.put(&mut w);
+    r.voters()?.put(&mut w);
+    sink.put(w.as_bytes());
+    let keys = collect_pages(
+        |after, limit| r.key_epochs_page(after, limit),
+        KeyEpochKey::of,
+    )?;
+    section(sink, &keys);
+    Ok(())
+}
+
+/// The digest of the whole registry state: every account's digest in id order, every revocation,
+/// the anchors, the voters and the key epochs, under the domain `azlin-registry-state-v1`.
+///
+/// Implements planning/architecture.md section 5.9 (the checkpoint's "hash of the registry
+/// state") and section 2.4 (S40's divergence check between voters).
+///
+/// Caller: the checkpoint writer and the divergence check (S40a, S9i), `Fixture` and the tests of
+/// every registry lane (determinism of an apply).
+pub fn registry_digest(r: &impl RegistryRead) -> Result<[u8; 32], StoreError> {
+    let mut hasher = blake3::Hasher::new();
+    write_registry(r, &mut hasher)?;
+    Ok(*hasher.finalize().as_bytes())
+}
+
+/// The message [`registry_digest`] hashes, for a test that reads it (it starts with the domain and
+/// the version byte).
+///
+/// Seam: the test of the digest format (S9A-08) and `Fixture`.
+#[cfg(any(test, feature = "testkit"))]
+pub fn registry_message(r: &impl RegistryRead) -> Result<Vec<u8>, StoreError> {
+    let mut message: Vec<u8> = Vec::new();
+    write_registry(r, &mut message)?;
+    Ok(message)
+}
