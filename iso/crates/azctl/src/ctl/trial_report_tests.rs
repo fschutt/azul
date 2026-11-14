@@ -364,7 +364,7 @@ async fn green(ctl: &Ctl, leave_out: &[&str]) {
         let sql = "update restore_requests set status = 'done' where id = 'r1'";
         ctl.client.execute(sql, vec![]).await.unwrap();
         // ... and latched by the token server (ARCH29 9.11): the end item 5 counts is the latch's, never the word of the row
-        latch_done(&ctl, "r1", "b1", "", 0, 0).await;
+        latch_done(ctl, "r1", "b1", "", 0, 0).await;
     }
     if has("lockdown") {
         let sql = "insert into lockdown_log(drive, at, action, authorized_by) values('d1', 1, 'lock', 'ctl')";
