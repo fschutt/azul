@@ -328,7 +328,15 @@ pub struct StoreSeedReport {
     pub writes: u64,
     pub acked: u64,
     pub failed: u64,
+    /// The faults scheduled inside the fault period: each must fire.
     pub faults: usize,
+    /// Of [`StoreSeedReport::faults`], the ones the run applied (REVIEW28 C4-TS4: the report only
+    /// said how many were scheduled, and the ones past the end of the fault period were dropped
+    /// without a word, the stale disk's return most often of all).
+    pub faults_fired: usize,
+    /// Faults the schedule drew past the end of the fault period: they could change nothing, so
+    /// they are not scheduled, and counted here instead of passing for faults the run survived.
+    pub faults_late: usize,
     pub repaired: u64,
     pub refused_maps: u64,
     /// Commits the metadata group refused: the writer's view of the overlay differed from the
@@ -448,6 +456,16 @@ fn stage_servers(stage: u8) -> u32 {
         2 => 6,
         _ => 9,
     }
+}
+
+/// The faults of `drawn` that fall inside the fault period (before `faults_end`), and how many fall
+/// past it: those can change nothing - the run heals everything at `faults_end` - so they are not
+/// scheduled, and are counted instead of passing for faults the run survived (REVIEW28 C4-TS4).
+fn split_late(drawn: Vec<(Ms, Fault)>, faults_end: Ms) -> (Vec<(Ms, Fault)>, usize) {
+    let all = drawn.len();
+    let inside: Vec<(Ms, Fault)> = drawn.into_iter().filter(|(t, _)| *t < faults_end).collect();
+    let late = all - inside.len();
+    (inside, late)
 }
 
 /// The fault schedule of a seed. Disks die at least two hours apart and at most two within six
@@ -642,8 +660,10 @@ impl Sim {
             sim.at(t, Event::ClientWrite);
         }
         let disk_ids: Vec<DiskId> = sim.disks.keys().copied().collect();
-        let faults = schedule(&mut sim.rng, o, &disk_ids, &ids);
+        let drawn = schedule(&mut sim.rng, o, &disk_ids, &ids);
+        let (faults, late) = split_late(drawn, faults_end);
         sim.report.faults = faults.len();
+        sim.report.faults_late = late;
         for (t, f) in faults {
             sim.at(t, Event::Fault(f));
         }
@@ -2050,6 +2070,7 @@ impl Sim {
             Event::Fault(f) => {
                 if self.now < self.faults_end {
                     self.fault(f);
+                    self.report.faults_fired += 1;
                 }
             }
             Event::Heal(f) => self.heal(f),
@@ -2186,7 +2207,11 @@ fn shard_ok(c: &CommittedChunk, pos: u8, bytes: &[u8]) -> bool {
 
 /// Runs one seed to the end and checks the invariants.
 pub fn run_seed(seed: u64, o: &StoreSimOpts) -> StoreSeedReport {
-    let mut sim = Sim::new(seed, o);
+    run_sim(Sim::new(seed, o))
+}
+
+/// Runs `sim` to the end and checks the invariants.
+fn run_sim(mut sim: Sim) -> StoreSeedReport {
     let mut healed = false;
     while let Some(((t, _), ev)) = sim.queue.pop_first() {
         if t > sim.end {
@@ -2208,6 +2233,13 @@ pub fn run_seed(seed: u64, o: &StoreSimOpts) -> StoreSeedReport {
         r.problems
             .push("nothing was acknowledged: the checks judged nothing".into());
     }
+    // every fault of the schedule fired: one that did not judged a store it never touched
+    if r.faults_fired != r.faults {
+        r.problems.push(format!(
+            "{} of {} scheduled faults fired: the rest judged a store they never touched",
+            r.faults_fired, r.faults
+        ));
+    }
     r.ok = r.problems.is_empty();
     r
 }
@@ -2224,11 +2256,13 @@ pub fn run(o: &StoreSimOpts) -> Suite {
             first_trace = Some((seed, r.trace.clone()));
         }
         let detail = format!(
-            "{} writes, {} acked, {} failed, {} faults, {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
+            "{} writes, {} acked, {} failed, {} of {} faults fired ({} drawn past the fault period), {} repaired, {} maps refused, {} commits refused, {} alerts, {} events at most{}",
             r.writes,
             r.acked,
             r.failed,
+            r.faults_fired,
             r.faults,
+            r.faults_late,
             r.repaired,
             r.refused_maps,
             r.refused_commits,
@@ -2294,6 +2328,70 @@ mod tests {
         assert_eq!(a.acked, b.acked);
         let c = run_seed(4, &o);
         assert_ne!(a.trace, c.trace, "another seed, another run");
+    }
+
+    /// REVIEW28 C4-TS4: the report says how many faults FIRED, not how many were scheduled. The
+    /// schedule drew faults past the end of the fault period and the run dropped them without a
+    /// word (the stale disk's return, scheduled up to three and a half hours after the death it
+    /// followed, mostly): a seed "survived" faults that never happened. Now only faults that can
+    /// fire are scheduled, the late ones are counted apart, and a seed whose fired count differs
+    /// from its scheduled count fails.
+    #[test]
+    fn c4_ts4_every_scheduled_fault_fires_and_the_late_ones_are_counted_not_hidden() {
+        let o = quick(0);
+        let mut late = 0;
+        for seed in 1..=12 {
+            let r = run_seed(seed, &o);
+            assert!(r.faults > 0, "seed {seed}: no fault was scheduled: {r:?}");
+            assert_eq!(
+                r.faults_fired, r.faults,
+                "seed {seed}: a scheduled fault never fired: {r:?}"
+            );
+            late += r.faults_late;
+        }
+        assert!(
+            late > 0,
+            "no seed of 12 drew a fault past the fault period: the late ones are not exercised"
+        );
+    }
+
+    /// The split keeps what fires and counts what cannot; a fault at the very end of the period
+    /// (the run heals everything there) cannot fire.
+    #[test]
+    fn c4_ts4_a_fault_past_the_fault_period_is_late_and_not_scheduled() {
+        let drawn = vec![
+            (10, Fault::Jitter(5)),
+            (99, Fault::Jitter(5)),
+            (100, Fault::Jitter(5)),
+            (500, Fault::DiskReturnsStale(1)),
+        ];
+        let (inside, late) = split_late(drawn, 100);
+        assert_eq!(inside.len(), 2);
+        assert_eq!(late, 2);
+        assert_eq!(inside.iter().map(|(t, _)| *t).max(), Some(99));
+    }
+
+    /// A seed whose run dropped a scheduled fault fails: the planted fault is a late fault put
+    /// into the queue the way the old schedule did.
+    #[test]
+    fn c4_ts4_a_seed_that_dropped_a_scheduled_fault_fails() {
+        let o = quick(0);
+        let clean = run_seed(5, &o);
+        assert!(clean.ok, "{:?}", clean.problems);
+        let mut sim = Sim::new(5, &o);
+        let end = sim.faults_end;
+        sim.report.faults += 1;
+        sim.at(end + MIN, Event::Fault(Fault::Jitter(MIN)));
+        let r = run_sim(sim);
+        assert!(!r.ok, "a scheduled fault that never fired passed: {r:?}");
+        assert!(
+            r.problems
+                .iter()
+                .any(|p| p.contains("scheduled faults fired")),
+            "{:?}",
+            r.problems
+        );
+        assert_eq!(r.faults_fired + 1, r.faults);
     }
 
     #[test]
