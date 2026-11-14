@@ -62,11 +62,13 @@ use azlin_proto::master::{self, MasterKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub const SCHEMA_SQL: &str = include_str!("../../../schema/control.sql");
+/// Every table of the set: the five schema files in one script (`azlin_proto::schema::all()`), the schema of the ONE
+/// physical database that holds all of it until the physical split (ARCH29 9.12.4).
+pub const SCHEMA_SQL: &str = azlin_proto::schema::all();
 
-/// The `create table` statement of `table` as control.sql has it (RCONTROL17 RC22): the one
+/// The `create table` statement of `table` as the schema files have it (RCONTROL17 RC22): the one
 /// definition of the token server's tables, for the calls that make one a database `schema
-/// apply` has not reached yet. A name control.sql lacks gives a statement that does nothing.
+/// apply` has not reached yet. A name no schema file has gives a statement that does nothing.
 pub fn schema_table(table: &str) -> String {
     static TABLES: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
     let tables = TABLES.get_or_init(|| {
@@ -78,7 +80,9 @@ pub fn schema_table(table: &str) -> String {
     match tables.iter().find(|(t, _)| t == table) {
         Some((_, sql)) => sql.clone(),
         None => {
-            log_err(&format!("schema_table: control.sql has no table {table}"));
+            log_err(&format!(
+                "schema_table: no schema file has the table {table}"
+            ));
             "select 1".to_string()
         }
     }
@@ -1824,10 +1828,6 @@ impl<H: HttpPost> Service<H> {
     pub async fn ensure_schema(&self) -> Result<(), String> {
         self.db
             .apply_schema(SCHEMA_SQL)
-            .await
-            .map_err(|e| e.to_string())?;
-        // PRICES §28: the tax tables
-        tax::ensure_tables(&self.db)
             .await
             .map_err(|e| e.to_string())?;
         // the plaintext handoff from before CLAIM CONTRACT v1 goes (payments::migrate_handoff)

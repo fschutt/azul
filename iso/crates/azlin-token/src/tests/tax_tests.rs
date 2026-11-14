@@ -135,9 +135,34 @@ fn sanctioned_destinations_stay_blocked_whatever_the_setting() {
     assert_eq!(policy_from(None, c("CU")), Policy::Sell);
 }
 
+/// The table a statement of a schema file is about: the one a `create table` makes, the one an index or a trigger is `on`.
+fn table_of_statement(stmt: &str) -> Option<String> {
+    if let Some(t) = azlin_proto::hrana::table_of(stmt) {
+        return Some(t);
+    }
+    let words: Vec<&str> = stmt.split_whitespace().collect();
+    let on = words.iter().position(|w| w.eq_ignore_ascii_case("on"))?;
+    Some(words.get(on + 1)?.split('(').next()?.to_string())
+}
+
+/// The statements of `biz.sql` that belong to the five tax tables (the tables, their indexes and their triggers).
+fn tax_statements() -> Vec<String> {
+    const TAX: [&str; 5] = [
+        "tax_evidence",
+        "tax_journal",
+        "tax_filings",
+        "tax_settings",
+        "books_journal",
+    ];
+    azlin_proto::hrana::split_sql(azlin_proto::schema::BIZ)
+        .into_iter()
+        .filter(|s| table_of_statement(s).is_some_and(|t| TAX.contains(&t.as_str())))
+        .collect()
+}
+
 #[test]
 fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
-    let stmts = azlin_proto::hrana::split_sql(TAX_SQL);
+    let stmts = tax_statements();
     let created = |what: &str| stmts.iter().filter(|s| s.starts_with(what)).count();
     // the sales' tables and the books' journal
     assert_eq!(created("create table if not exists"), 5);
@@ -148,9 +173,11 @@ fn the_tax_schema_splits_into_whole_statements_with_its_triggers_intact() {
     assert_eq!(stmts.len(), 5 + 6 + 5, "and five indexes");
     // the same count from the file's own lines, which no splitter is in: a trigger cut at the `;`
     // inside its body leaves pieces that start no line with `create`
-    let starts = TAX_SQL.lines().filter(|l| l.starts_with("create ")).count();
+    // (over the whole of biz.sql: the tax tables share the file with the payer side's)
+    let biz = azlin_proto::schema::BIZ;
+    let starts = biz.lines().filter(|l| l.starts_with("create ")).count();
     assert_eq!(
-        stmts.len(),
+        azlin_proto::hrana::split_sql(biz).len(),
         starts,
         "every statement is one `create`: none is cut"
     );
@@ -215,7 +242,7 @@ fn day_of(p: &Paid) -> i64 {
     Day::parse(p.day).expect("a day").unix()
 }
 
-/// The token server's database as [`post`] meets it: a real SQLite with control.sql and tax.sql
+/// The token server's database as [`post`] meets it: a real SQLite with the schema files
 /// (`tests/sqlite_db.rs`), where the journal's queries run as written - the events' cursor, the
 /// joins, the totals' four arguments, the ledger a reversal is capped by. TESTREVIEW27
 /// tax_tests.rs:472: the `Books` fake before it re-implemented each query by the words of its

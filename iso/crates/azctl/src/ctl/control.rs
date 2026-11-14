@@ -23,10 +23,10 @@ use azinit::util::http::{control_client, ControlClient};
 use azinit::util::now;
 use azlin_proto::control::rows::row_status;
 
-pub const SCHEMA_SQL: &str = include_str!("../../../../schema/control.sql");
-
-/// Azlin's own VAT records (iso/docs/PRICES.md §31), applied after [`SCHEMA_SQL`].
-pub const TAX_SQL: &str = include_str!("../../../../schema/tax.sql");
+/// Every table of the set: the five schema files in one script (`azlin_proto::schema::all()`), the schema of the ONE physical
+/// database that holds all of it, which is what `schema apply` makes until the physical split (ARCH29 9.12.4). Azlin's own VAT
+/// records (iso/docs/PRICES.md §31) are `biz.sql`'s.
+pub const SCHEMA_SQL: &str = azlin_proto::schema::all();
 
 /// `(table, column, type)` added since the first schema; `schema apply` adds the missing ones.
 pub const MIGRATIONS: &[(&str, &str, &str)] = &[
@@ -80,6 +80,10 @@ pub const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("pages", "delivered_at", "integer"),
     ("pages", "resolved_sent_at", "integer"),
     ("pages", "clear_since", "integer"),
+    // ARCH31-4P (version 5): the ban's lock moment (a field of the ban's MAC) and the two columns of the token tick's counters
+    ("drives", "ban_locked_at", "integer"),
+    ("service_status", "value", "integer"),
+    ("service_status", "detail", "text"),
 ];
 
 /// A sentence when this computer's clock differs from the control database's by more than the lead of
@@ -249,12 +253,11 @@ impl Ctl {
         Ok(rowsig::DriveMacs::new(held, required))
     }
 
-    /// control.sql and tax.sql, then the schema's version (M51, [`super::schema::VERSION`]) once
-    /// both applied.
+    /// The schema files of the set ([`SCHEMA_SQL`]), then the schema's version (M51, [`super::schema::VERSION`]) once
+    /// they applied.
     pub async fn apply_schema(&self) -> anyhow::Result<usize> {
         self.copy_target_columns().await?;
-        let control = self.client.apply_schema(SCHEMA_SQL).await?;
-        let n = control + self.client.apply_schema(TAX_SQL).await?;
+        let n = self.client.apply_schema(SCHEMA_SQL).await?;
         self.client
             .execute_many(&[super::schema::record_version(now())])
             .await?;
@@ -2358,17 +2361,17 @@ pub fn quota_column(quota: ByteSize) -> anyhow::Result<ByteSize> {
 mod schema_tests {
     use super::*;
 
-    /// RCONTROL17 RC13: `schema apply` adds what control.sql names; the hand list is only a check.
+    /// RCONTROL17 RC13: `schema apply` adds what the schema files name; the hand list is only a check.
     #[test]
     fn the_schema_names_every_column_a_migration_adds() {
-        let cols = azlin_proto::hrana::schema_columns(&format!("{SCHEMA_SQL}\n{TAX_SQL}"));
+        let cols = azlin_proto::hrana::schema_columns(SCHEMA_SQL);
         for (table, col, _) in MIGRATIONS {
             let found = cols
                 .iter()
                 .any(|(t, c, _)| t.as_str() == *table && c.as_str() == *col);
             assert!(
                 found,
-                "{table}.{col} is in MIGRATIONS but not in control.sql"
+                "{table}.{col} is in MIGRATIONS but not in the schema files"
             );
         }
         let has = |t: &str, c: &str| cols.iter().any(|(a, b, _)| a == t && b == c);
@@ -2378,7 +2381,13 @@ mod schema_tests {
             has("node_status", "raft_protocol"),
             "the heartbeat's Raft protocol (bucket move, OD21)"
         );
-        assert!(has("tax_journal", "prev_hash"), "tax.sql too");
+        assert!(has("tax_journal", "prev_hash"), "biz.sql's tax tables too");
+        assert!(
+            has("drives", "ban_locked_at")
+                && has("service_status", "value")
+                && has("service_status", "detail"),
+            "the three columns of version 5"
+        );
     }
 }
 

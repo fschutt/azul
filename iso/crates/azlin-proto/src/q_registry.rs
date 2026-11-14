@@ -35,13 +35,14 @@ use crate::q::{self, Col, Entry, Kind, What};
 
 /// The schemas the registry keeps, oldest first, each with its version (`schema_meta.version`): a
 /// fixture for every version before the current one (`iso/schema/fixtures/control-v2.sql`, the schema
-/// before 6583142ed, which azctl's migration tests read too: one copy), and the live `control.sql` as
-/// the current one. A schema change that raises [`hrana::SCHEMA_VERSION`] adds the schema it leaves
+/// before 6583142ed, which azctl's migration tests read too: one copy), and the live schema (`schema::all()`: the five files
+/// in one script, since version 5 the schema of one database that holds the whole set) as the current one. A schema change that raises [`hrana::SCHEMA_VERSION`] adds the schema it leaves
 /// behind here, in the same commit.
 pub const SCHEMAS: &[(u32, &str)] = &[
     (2, include_str!("../../../schema/fixtures/control-v2.sql")),
     (3, include_str!("../../../schema/fixtures/control-v3.sql")),
-    (4, include_str!("../../../schema/control.sql")),
+    (4, include_str!("../../../schema/fixtures/control-v4.sql")),
+    (5, crate::schema::all()),
 ];
 
 /// The oldest schema version the registry keeps.

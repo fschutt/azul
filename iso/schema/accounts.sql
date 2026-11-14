@@ -1,0 +1,138 @@
+-- schema/accounts.sql: the `accounts` database, the DRIVE side (D37): written by the token server (the payments service in the target) and by AzCtl's operator commands, never reached by a node token. Applied after common.sql.
+
+create table if not exists public_links (
+  id text primary key, bucket text not null, object_key text not null,
+  expires_at integer, max_downloads integer, bandwidth_cap_bytes integer,
+  downloads integer not null default 0, created_at integer not null, revoked_at integer);
+
+-- The token server's tables (§10.1, §18.2). Drive side and payment side are never joined (D37).
+create table if not exists drives (            -- drive side: no payer information, ever; times are day starts (D37)
+  id text primary key, bucket text not null, block_id integer not null, tier text not null,
+  quota_bytes integer not null, status text not null default 'active',   -- pool | active | read_only | archived (locked: unpaid past its read-only time) | restore_pending (proven and paid, the operator brings its files back) | closed (rows from before the archive) | cancelled | retired
+  recovery_pubkey text,                                    -- Ed25519 derived from the recovery code (§18.7)
+  recovery_mac text,                                       -- AZLINSEC17 F25: a token master's MAC of the key
+  period_until integer,                                    -- paid until (extended by redeemed period tokens)
+  lockdown_at integer, lockdown_by text, lockdown_pending_until integer,   -- §18.7
+  ban_reason text, ban_until integer,                      -- CONTRACT ban v1: shown to the user; the grace's end
+  ban_mac text,                                            -- a token master's MAC of (id, ban_reason, ban_until, ban_locked_at): rowsig::ban_msg (version 5: `drives.ban.v2`)
+  ban_locked_at integer,                                   -- ARCH29 9.12 A2: when the ban's grace-end lock was made; a field of the ban's MAC, read by no SQL predicate
+  created_at integer not null, deleted_at integer,
+  version integer not null default 0,                      -- WO-1 / RC5: the row's version, one more with every change (rowsig::update_drive)
+  mac text);                                               -- a token master's MAC of (id, bucket, tier, quota_bytes, status, period_until, version) (rowsig::drive_msg): what the unpaid hold, the credentials and the lockdown's end decide with; null on rows from before the re-signing run
+create table if not exists drive_tokens (      -- refresh-token families (§4.9): rotated on every use
+  family text primary key, drive text not null references drives(id), member text not null,
+  current_hash text not null, generation integer not null default 0,
+  used_hashes text not null default '',                    -- recent previous hashes, reuse means a leak
+  created_at integer not null, last_used_at integer, revoked_at integer, revoked_reason text,
+  mac text,                                                -- AZLINSEC17 F25: a token master's MAC of the row
+  current_used integer not null default 1);                -- 0 until the current token is presented: the one before may refresh again (a lost answer)
+create table if not exists recovery_nonces (   -- AZLINSEC17 F14: a recovery lockdown's nonce counts once; no time (D37)
+  drive text not null, nonce_hash text not null, primary key (drive, nonce_hash));
+create table if not exists recovery_keys (     -- §18.7, D51: a drive's recovery keys (the kit, a passkey, ...); any one locks it down
+  id text primary key,                                     -- rk_<random>; a key from before, in drives.recovery_pubkey, is listed as rk_legacy
+  drive text not null references drives(id),
+  pubkey text not null,                                    -- Ed25519, standard base64 with padding (the lookup compares it so)
+  label text not null default '',                          -- the owner's name for it, up to 64 characters
+  created_at integer not null,                             -- a day start (D37)
+  mac text);                                               -- a token master's MAC of (id, drive, pubkey, label): rowsig::recovery_key_msg
+create index if not exists recovery_keys_drive on recovery_keys(drive);
+create index if not exists recovery_keys_pubkey on recovery_keys(pubkey);   -- POST /v1/recovery/lookup
+create unique index if not exists recovery_keys_drive_pubkey on recovery_keys(drive, pubkey);   -- a drive holds each key once (two adds at once)
+create index if not exists drives_recovery_pubkey on drives(recovery_pubkey);
+create table if not exists drive_claims (      -- CASHBAN17: a paid drive's pick-ups, each its own token family; day starts (D37)
+  drive text primary key references drives(id),
+  ticket_hash text not null,                               -- blake3 of the claim ticket the sealed signup carries
+  claims integer not null default 0,                       -- at most 3 (pool::CLAIMS_MAX)
+  until integer,                                           -- the first pick-up's day + 30 days
+  mac text);                                               -- a token master's MAC of (drive, ticket_hash): rowsig::claim_msg
+create table if not exists drive_members (
+  drive text not null references drives(id), member text not null, role text not null default 'member',
+  added_at integer not null, removed_at integer, primary key (drive, member));
+create table if not exists idempotent_answers (  -- a grant's first answer, given again to the same request after it was lost; 30 days
+  scope text not null,                                     -- the kind of request (azlin_contract::IdempotentScope)
+  key_hash text not null, caller_hash text not null,       -- SHA-256 of the client's key and of what the caller proved
+  answer text not null,                                    -- the answer; one with a drive token names only its family
+  mac text not null,                                       -- a token master's MAC of the request and the answer
+  day integer not null,                                    -- the day it was written (unix seconds / 86400)
+  primary key (scope, key_hash, caller_hash));
+create table if not exists drive_pool (        -- D37: drives made ahead of any purchase; a slot names its drive only sealed
+  slot text primary key, tier text not null,
+  gen integer not null,                                    -- the token-master generation whose pool key sealed it
+  sealed text not null,                                    -- the drive id and its first token (azlin-token pool.rs)
+  day integer not null);                                   -- the day it was made (unix seconds / 86400): retired after 7
+create table if not exists period_tokens (     -- redeemed blind tokens (D37): the nonce hash, the tier and the drive that redeemed it (a retry gets its answer again); no time
+  nonce_hash text primary key, tier text not null, drive text);
+create table if not exists issuer_keys (       -- one blind-RSA issuer key per tier and year (public half here)
+  tier text not null, year integer not null, pubkey_pem text not null, primary key (tier, year));
+create table if not exists lockdown_log (      -- `ctl incident drive <id>` reads this (§18.7)
+  id integer primary key, drive text not null, at integer not null, action text not null,
+  authorized_by text not null, detail text);
+create table if not exists drive_archives (    -- the cold archive's index: a drive locked unpaid past its read-only time, where its files went (one offline copy, by hand); no date is promised and nothing deletes a row or an archive on its own; times are day starts (D37)
+  drive text not null references drives(id), bucket text not null,
+  locked_at integer not null,                    -- when it was locked (its period end + grace + read-only time); a drive locked again later gets a row of its own
+  period_until integer,                          -- its period when it was locked
+  state text not null default 'locked',          -- locked | restore_pending | restored
+  keep_until integer,                            -- unused (no date is promised, the owner 2026-10-29): NULL; an older token server still writes one during a rollout
+  disk_label text, disk_path text,               -- the offline disk and the folder on it (azctl archive export)
+  exported_at integer, exported_by text,
+  objects integer, bytes integer,                -- what the archive holds
+  manifest_blake3 text,                          -- BLAKE3 of the archive's manifest as written
+  verified_at integer,                           -- azctl archive verify read every object back against the manifest
+  released_at integer,                           -- the live copy dropped after the verified export: a move, the archive holds every object
+  mac text,                                      -- a token master's MAC of the export's facts (azctl archive::export_msg): release-live trusts no other
+  proof_at integer, proof_key text,              -- the owner's proof: when, and which key (recovery_key:<id> | device_key:<id>)
+  restore_requested_at integer,                  -- proven and paid through the day it was locked: the operator's task
+  restored_at integer, restored_by text,
+  primary key (drive, locked_at));
+create index if not exists drive_archives_state on drive_archives(state);
+create table if not exists device_keys (       -- a device's Ed25519 key for a drive, for a restore of the locked drive ONLY: never a recovery key, never a lockdown
+  id text primary key,                           -- dk_<random>
+  drive text not null references drives(id),
+  family text not null,                          -- the token family (device) that registered it: a revoked family's key proves nothing
+  pubkey text not null,                          -- Ed25519, standard base64 with padding
+  created_at integer not null,                   -- a day start (D37)
+  mac text);                                     -- a token master's MAC of (id, drive, family, pubkey): azlin_token::archive::device_key_msg
+create index if not exists device_keys_drive on device_keys(drive);
+create unique index if not exists device_keys_drive_pubkey on device_keys(drive, pubkey);
+create index if not exists drives_lockdown_due on drives(lockdown_pending_until) where lockdown_pending_until is not null;  -- the tick
+create index if not exists drives_ban_due on drives(ban_until) where ban_until is not null;  -- the tick
+create index if not exists drive_tokens_drive on drive_tokens(drive);          -- lockdowns, reuse, MACs
+create index if not exists public_links_bucket on public_links(bucket);        -- lockdowns
+create index if not exists drives_tier on drives(tier, status);                 -- the capacity gate's sold quota
+
+-- ARCH29 9.12.2 B2.1: the approval's reservation of a pool slot: the ticket is a keyed hash of the checkout id, the checkout sealed in `detail`; blanked at done, kept 2 days.
+create table if not exists claim_reservations (
+  ticket text primary key,
+  gen integer not null,                 -- the token-master generation whose pool key sealed `sealed`
+  sealed text not null,                 -- the slot's own sealed blob (the drive and its first token); '' once done
+  detail text not null,                 -- the checkout id, sealed under the token server's secret; '' once done
+  day integer not null,                 -- the day it was made (unix seconds / 86400)
+  done integer not null default 0);
+-- ARCH29 9.12.2 B2.2-B2.4: the marks of the flows that apply an entitlement in `accounts` and book it in `biz`: a voucher (finished 0 applied, 1 spent) and a credit (the state machine: 0 open, 1 applied, 2 returned).
+create table if not exists entitlement_marks (
+  kind text not null,                   -- voucher | credit
+  key text not null,                    -- a voucher: the code's hash; a credit: H(drive, period_until, n)
+  drive text,                           -- a credit's drive, in the clear (accounts holds drives); the checkout stays sealed in `detail`
+  period integer,                       -- a credit: the drive's period_until the key was derived from
+  n integer,                            -- a credit: the key's n, stored (1 + max over the marks at this period)
+  detail text,                          -- sealed under the token server's secret, its generation in a prefix
+  at integer not null,                  -- unix seconds, this database's clock
+  finished integer not null default 0,
+  primary key (kind, key));
+create index if not exists entitlement_marks_drive on entitlement_marks(kind, drive, finished);
+create index if not exists entitlement_marks_open on entitlement_marks(kind, finished, at);
+-- ARCH29 9.12.2 B1: the transactional outbox of the bucket mirror: pending steps for `ctl`, written in the same transaction as the guard that justified them; every row MAC'd.
+create table if not exists mirror_outbox (
+  id integer primary key autoincrement, -- autoincrement: a deleted highest id is never given again (a stale flusher would delete a newer row)
+  drive text not null,
+  step text not null,                   -- Hold | Lift | Unban | Delete | LockdownUntil | Revoke | Quota | LockDue
+  arg integer,
+  since integer not null,               -- unix seconds, this database's clock (LockDue: the ban's grace end)
+  tries integer not null default 0,     -- 100: quarantined (a row whose MAC does not verify)
+  nonce text not null unique,
+  mac text not null);                   -- a token master's MAC of (drive, step, arg, nonce, since)
+create index if not exists mirror_outbox_drive on mirror_outbox(drive, id);
+create index if not exists mirror_outbox_page on mirror_outbox(tries, id);
+create index if not exists mirror_outbox_step on mirror_outbox(step, since);
+-- the lapse sweeps read signed columns only (ARCH29 9.12.2 A1, A4)
+create index if not exists drives_lapse on drives(status, period_until);

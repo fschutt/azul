@@ -47,8 +47,8 @@ use crate::localdb::{self, Standin};
 
 use super::control::{jwt_public_pem, mint_jwt, mint_node_jwt};
 
-/// The schema the nodes and the token server run on.
-const CONTROL_SQL: &str = include_str!("../../../../schema/control.sql");
+/// The schema the nodes and the token server run on: every schema file, in the one sqld database of this fixture.
+const CONTROL_SQL: &str = azlin_proto::schema::all();
 
 /// The sqld versions the facts below were seen on: the review's and the one CI downloads.
 const OBSERVED_ON: [&str; 2] = ["0.24.31", "0.24.32"];
@@ -377,7 +377,7 @@ async fn provision(sqld: Option<Sqld>, url: &str, seed: Seed, t: Tokens) -> Proo
     admin
         .apply_schema(CONTROL_SQL)
         .await
-        .expect("control.sql applies");
+        .expect("the schema files apply");
     for sql in [
         "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'B', 1)",
         "insert into drives(id, bucket, block_id, tier, quota_bytes, created_at) values('d1', 'd-1', 1, 'personal', 1, 1)",

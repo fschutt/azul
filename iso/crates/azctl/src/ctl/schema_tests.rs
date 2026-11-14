@@ -8,28 +8,53 @@ use std::sync::{Arc, Mutex};
 use super::*;
 use crate::ctx::{self, Io};
 
-/// The pin of control.sql (ARCH27 RF12, C45): computed here, written here under `UPDATE_PINS=1`
-/// (iso/docs/TESTING.md "Pins"), never by hand or by a replica of [`schema_hash`]. A changed
-/// control.sql is repinned only at a higher [`VERSION`] than the pin's, or a later [`EPOCH`] (a
-/// squash: [`repin`]).
+/// The pins of the schema files (ARCH27 RF12, C45; version 5: one hash per database, `common.sql` and its own file, ARCH29
+/// 9.12.3): computed here, written here under `UPDATE_PINS=1` (iso/docs/TESTING.md "Pins"), never by hand or by a replica of
+/// [`schema_hash`]. A changed file is repinned only at a higher [`VERSION`] than the pins', or a later [`EPOCH`] (a
+/// squash: [`repin`]), and only its own database's pin moves.
 #[test]
-fn rf12_pin_control_sql_schema_hash() {
-    // UPDATE_PINS where CI runs fails here, whether or not the pin holds
+fn rf12_pin_schema_hashes() {
+    // UPDATE_PINS where CI runs fails here, whether or not the pins hold
     azlin_proto::pins::updating();
-    let now = schema_hash(SCHEMA_SQL);
-    match repin(SCHEMA_SHA256_AT, SCHEMA_SHA256, (EPOCH, VERSION), &now) {
-        Ok(None) => {}
-        Ok(Some(((epoch, version), hash))) => {
-            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ctl/schema.rs");
-            azlin_proto::pins::rust_const(&file, "SCHEMA_SHA256", &format!("{hash:?}"));
-            azlin_proto::pins::rust_const(
-                &file,
-                "SCHEMA_SHA256_AT",
-                &format!("({epoch}, {version})"),
-            );
+    let mut moves = Vec::new();
+    let mut refused = Vec::new();
+    for (db, name, pinned) in SCHEMA_PINS {
+        let sql = azlin_proto::schema::sql(*db).expect("a database with a pin has a schema");
+        match repin(
+            SCHEMA_SHA256_AT,
+            pinned,
+            (EPOCH, VERSION),
+            &schema_hash(sql),
+        ) {
+            Ok(None) => {}
+            Ok(Some((at, hash))) => moves.push((*name, at, hash)),
+            Err(why) => refused.push(format!(
+                "{} ({}): {why}",
+                db.name(),
+                azlin_proto::schema::file_name(*db).unwrap_or("?")
+            )),
         }
-        Err(why) => panic!("{why}"),
     }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ctl/schema.rs");
+    for (name, _, hash) in &moves {
+        azlin_proto::pins::rust_const(&file, name, &format!("{hash:?}"));
+    }
+    if let Some((_, (epoch, version), _)) = moves.first() {
+        azlin_proto::pins::rust_const(&file, "SCHEMA_SHA256_AT", &format!("({epoch}, {version})"));
+    }
+}
+
+/// Every database that has a schema file has a pin, and no pin names a database without one (ARCH29 9.12.3): a file added to
+/// `azlin_proto::schema::BUILT` without its pin is no change the pin test could see.
+#[test]
+fn every_built_database_has_a_schema_pin() {
+    let pinned: Vec<Db> = SCHEMA_PINS.iter().map(|(db, _, _)| *db).collect();
+    assert_eq!(pinned, azlin_proto::schema::BUILT);
+    let mut names: Vec<&str> = SCHEMA_PINS.iter().map(|(_, name, _)| *name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), SCHEMA_PINS.len(), "one const per pin");
 }
 
 /// C45: the pin follows a control.sql change only with its version bump. The same version with
@@ -582,6 +607,17 @@ const V2_SQL: &str = include_str!("../../../../schema/fixtures/control-v2.sql");
 /// control.sql as version 3 had it, before the restore latch (ARCH31-4R, version 4). Never edited: [`FIXTURES`] pins its hash.
 const V3_SQL: &str = include_str!("../../../../schema/fixtures/control-v3.sql");
 
+/// control.sql as version 4 had it, before the private databases (ARCH31-4P, version 5). Never edited: [`FIXTURES`] pins its hash.
+const V4_SQL: &str = include_str!("../../../../schema/fixtures/control-v4.sql");
+
+/// tax.sql as version 4 had it: the file the five tax tables were in until version 5 moved them into biz.sql, which a database of
+/// version 4 (or older: the file did not change) has beside the tables of [`V4_SQL`]. Never edited: its hash is pinned in
+/// [`t2_12_every_step_starts_from_a_fixture_that_is_never_edited`].
+const V4_TAX_SQL: &str = include_str!("../../../../schema/fixtures/tax-v4.sql");
+
+/// SHA-256 of [`V4_TAX_SQL`]'s statements ([`schema_hash`]).
+const V4_TAX_SHA256: &str = "f68f50ec056636daa3285d8c2a53a2f131e0daa5ffeeffcdf438a03b2792cd34";
+
 /// The schema each fixture holds: `(version, its text, the hash control.sql had at that version)`.
 /// A step is tested from the fixture of the version before it: when VERSION goes up, the control.sql
 /// of the old version is copied to `schema/fixtures/control-v<old>.sql` and listed here.
@@ -596,7 +632,23 @@ const FIXTURES: &[(i64, &str, &str)] = &[
         V3_SQL,
         "3bae3ca69c6a2ff5927f65fb0db96a1bc0eecb17f820c5a442fc883058f4b157",
     ),
+    (
+        4,
+        V4_SQL,
+        "9e76edf22549c0553ce2a12dd9cb3bd7ce7a94b71af107ea738630d2a745f63a",
+    ),
 ];
+
+/// A table an older schema made and this one does not (version 5: `token_rate_limits`, which no statement reads or writes): `migrate` never drops a
+/// table (§7.7 rule 1), so a migrated database keeps it and a fresh one has none. The one difference a migrated database may have.
+const LEFT_BEHIND: &[&str] = &["token_rate_limits"];
+
+/// Whether a line of [`shape`] is about one of [`LEFT_BEHIND`].
+fn left_behind(line: &str) -> bool {
+    LEFT_BEHIND
+        .iter()
+        .any(|t| line.starts_with(&format!("table {t}:")))
+}
 
 fn squash(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -673,7 +725,7 @@ fn t2_12_a_database_migrated_from_version_2_has_the_schema_a_fresh_one_has() {
     let out = migrated.clone();
     with_db(dir.path(), "trial", |ctl| async move {
         ctl.client.apply_schema(V2_SQL).await.unwrap();
-        ctl.client.apply_schema(TAX_SQL).await.unwrap();
+        ctl.client.apply_schema(V4_TAX_SQL).await.unwrap();
         ctl.client
             .execute(
                 "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, 2, 1)",
@@ -707,7 +759,11 @@ fn t2_12_a_database_migrated_from_version_2_has_the_schema_a_fresh_one_has() {
     let only_in = |a: &[String], b: &[String]| -> Vec<String> {
         a.iter().filter(|x| !b.contains(x)).cloned().collect()
     };
-    let (extra, missing) = (only_in(&migrated, &fresh), only_in(&fresh, &migrated));
+    let extra: Vec<String> = only_in(&migrated, &fresh)
+        .into_iter()
+        .filter(|l| !left_behind(l))
+        .collect();
+    let missing = only_in(&fresh, &migrated);
     assert!(
         extra.is_empty() && missing.is_empty(),
         "a database migrated from version 2 differs from a fresh one.\nonly in the migrated one: {extra:#?}\nonly in the fresh one: {missing:#?}"
@@ -725,7 +781,7 @@ fn t2_12_a_database_migrated_from_version_3_has_the_schema_a_fresh_one_has() {
     let out = migrated.clone();
     with_db(dir.path(), "trial", |ctl| async move {
         ctl.client.apply_schema(V3_SQL).await.unwrap();
-        ctl.client.apply_schema(TAX_SQL).await.unwrap();
+        ctl.client.apply_schema(V4_TAX_SQL).await.unwrap();
         ctl.client
             .execute(
                 "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, 3, 1)",
@@ -759,10 +815,71 @@ fn t2_12_a_database_migrated_from_version_3_has_the_schema_a_fresh_one_has() {
     let only_in = |a: &[String], b: &[String]| -> Vec<String> {
         a.iter().filter(|x| !b.contains(x)).cloned().collect()
     };
-    let (extra, missing) = (only_in(&migrated, &fresh), only_in(&fresh, &migrated));
+    let extra: Vec<String> = only_in(&migrated, &fresh)
+        .into_iter()
+        .filter(|l| !left_behind(l))
+        .collect();
+    let missing = only_in(&fresh, &migrated);
     assert!(
         extra.is_empty() && missing.is_empty(),
         "a database migrated from version 3 differs from a fresh one.\nonly in the migrated one: {extra:#?}\nonly in the fresh one: {missing:#?}"
+    );
+}
+
+/// ARCH31-4P (version 5): the same comparison from the fixture of version 4: a database made before the private databases (control.sql and tax.sql
+/// as they were, in ONE database), brought up by step 5 (a comment), `MIGRATIONS` (the ban's lock moment and the two columns of `service_status`) and the
+/// schema files' additive apply (the five new tables, their indexes, `drives_lapse`), has the schema a fresh one has, object for object, except the table this
+/// version stopped creating ([`LEFT_BEHIND`]).
+#[test]
+fn t2_12_a_database_migrated_from_version_4_has_the_schema_a_fresh_one_has() {
+    let migrated = Arc::new(Mutex::new(Vec::new()));
+    let fresh = Arc::new(Mutex::new(Vec::new()));
+    let dir = tempfile::tempdir().unwrap();
+    let out = migrated.clone();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.client.apply_schema(V4_SQL).await.unwrap();
+        ctl.client.apply_schema(V4_TAX_SQL).await.unwrap();
+        ctl.client
+            .execute(
+                "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, 4, 1)",
+                azlin_proto::args![EPOCH],
+            )
+            .await
+            .unwrap();
+        assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: 4 });
+        *out.lock().unwrap() = shape(&ctl).await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let out = fresh.clone();
+    with_db(dir.path(), "trial", |ctl| async move {
+        ctl.apply_schema().await.unwrap();
+        *out.lock().unwrap() = shape(&ctl).await;
+    });
+    let (migrated, fresh) = (migrated.lock().unwrap(), fresh.lock().unwrap());
+    // the listing reads the whole schema: at least one object for every statement control.sql has
+    // that makes one (a floor of the schema's own, not a number picked: it was 200 once, and the
+    // schema made 168)
+    let made = split_sql(SCHEMA_SQL)
+        .iter()
+        .filter(|s| s.trim_start().to_ascii_lowercase().starts_with("create "))
+        .count();
+    assert!(made > 100, "the schema's statements were read: {made}");
+    assert!(
+        fresh.len() >= made,
+        "the listing reads the schema: {} objects of the {made} its statements make",
+        fresh.len()
+    );
+    let only_in = |a: &[String], b: &[String]| -> Vec<String> {
+        a.iter().filter(|x| !b.contains(x)).cloned().collect()
+    };
+    let extra: Vec<String> = only_in(&migrated, &fresh)
+        .into_iter()
+        .filter(|l| !left_behind(l))
+        .collect();
+    let missing = only_in(&fresh, &migrated);
+    assert!(
+        extra.is_empty() && missing.is_empty(),
+        "a database migrated from version 4 differs from a fresh one.\nonly in the migrated one: {extra:#?}\nonly in the fresh one: {missing:#?}"
     );
 }
 
@@ -778,6 +895,11 @@ fn t2_12_every_step_starts_from_a_fixture_that_is_never_edited() {
             "schema/fixtures/control-v{version}.sql was edited: it is the schema of version {version}, as it was"
         );
     }
+    assert_eq!(
+        schema_hash(V4_TAX_SQL),
+        V4_TAX_SHA256,
+        "schema/fixtures/tax-v4.sql was edited: it is the tax file of version 4, as it was"
+    );
     assert_eq!(
         FIXTURES.last().map(|(v, _, _)| *v),
         Some(VERSION - 1),
@@ -910,7 +1032,7 @@ fn migration_3_keeps_the_rows_of_the_tables_it_makes_again() {
     let dir = tempfile::tempdir().unwrap();
     with_db(dir.path(), "trial", |ctl| async move {
         ctl.client.apply_schema(V2_SQL).await.unwrap();
-        ctl.client.apply_schema(TAX_SQL).await.unwrap();
+        ctl.client.apply_schema(V4_TAX_SQL).await.unwrap();
         for sql in [
             "insert into schema_meta(id, epoch, version, applied_at) values(1, 1, 2, 1)",
             "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'B', 1)",

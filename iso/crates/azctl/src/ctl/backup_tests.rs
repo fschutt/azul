@@ -441,14 +441,11 @@ fn turso_in(dir: &std::path::Path) -> Client<Direct> {
     Client::new(Direct(std::sync::Arc::new(db)), "http://db.test", None)
 }
 
-/// The control plane's schema (control.sql and tax.sql, triggers and all) with rows of every
+/// The control plane's schema (every schema file, triggers and all) with rows of every
 /// kind of value, a child table whose foreign key names its parent, and a table with a trigger
 /// that refuses updates.
 async fn fill(db: &Client<Direct>) {
     db.apply_schema(super::super::control::SCHEMA_SQL)
-        .await
-        .unwrap();
-    db.apply_schema(super::super::control::TAX_SQL)
         .await
         .unwrap();
     for sql in [
@@ -1153,13 +1150,10 @@ async fn a_count_that_fails_refuses_the_restore() {
 
 // ---- X-DELTA-OPS-CMD-7: the disaster restore as the runbook describes it ------------------------
 
-/// A database as `schema apply` leaves it: control.sql and tax.sql applied and the schema's version
+/// A database as `schema apply` leaves it: the schema files applied and the schema's version
 /// row written, nothing else.
 async fn applied(db: &Client<Direct>) {
     db.apply_schema(super::super::control::SCHEMA_SQL)
-        .await
-        .unwrap();
-    db.apply_schema(super::super::control::TAX_SQL)
         .await
         .unwrap();
     db.execute_many(&[super::super::schema::record_version(1_790_000_000)])

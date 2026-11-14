@@ -18,9 +18,6 @@ use serde_json::{json, Value as Json};
 use crate::providers::Providers;
 use crate::{db_err, log_err, Request, Response};
 
-/// The tax tables (`iso/schema/tax.sql`), applied after `control.sql`.
-pub const TAX_SQL: &str = include_str!("../../../schema/tax.sql");
-
 /// The currency the books and the returns are kept in: a payment in another currency is booked
 /// at the euros its provider settled it for (`payment_fx`).
 pub const BOOKS_CURRENCY: &str = "EUR";
@@ -231,9 +228,10 @@ pub fn policy_from(setting: Option<&str>, country: Country) -> Policy {
 
 // ---- the database --------------------------------------------------------------------------
 
-/// Creates the tax tables (`schema apply` does it too; this covers a database it has not reached).
+/// Creates the tax tables (PRICES §28), which are `biz.sql`'s with the payer side's (`schema apply` does it too; this covers a database it
+/// has not reached).
 pub async fn ensure_tables<H: HttpPost>(db: &Client<H>) -> Result<usize, HranaError> {
-    db.apply_schema(TAX_SQL).await
+    db.apply_schema(azlin_proto::schema::BIZ).await
 }
 
 /// A `tax_settings` value. A database without the table (or a column of it) is an error and no

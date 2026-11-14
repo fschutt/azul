@@ -1037,8 +1037,7 @@ mod tests {
     #[test]
     fn logships_statements_run_against_the_control_schema() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("../../../../schema/control.sql"))
-            .unwrap();
+        db.execute_batch(azlin_proto::schema::CTL_SET).unwrap();
         let recs: Vec<Record> = (1..=300).map(|i| rec(i, Level::Info, 20)).collect();
         let cs = chunks(&recs);
         for s in log_stmts(7, "boot-x", &cs) {
@@ -1090,8 +1089,7 @@ mod tests {
     #[test]
     fn b2_7_boot_rows_and_log_chunks_are_stamped_by_the_database() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("../../../../schema/control.sql"))
-            .unwrap();
+        db.execute_batch(azlin_proto::schema::CTL_SET).unwrap();
         let recs: Vec<Record> = (1..=3).map(|i| rec(i, Level::Info, 20)).collect();
         for s in log_stmts(7, "boot-x", &chunks(&recs)) {
             run(&db, &s).unwrap();
@@ -1135,8 +1133,7 @@ mod tests {
     #[test]
     fn retention_deletes_only_this_nodes_old_rows() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("../../../../schema/control.sql"))
-            .unwrap();
+        db.execute_batch(azlin_proto::schema::CTL_SET).unwrap();
         let month = 30 * 86_400;
         let now = 1_790_000_000 + month + 10;
         let old: Vec<Record> = (1..=300).map(|i| rec(i, Level::Info, 20)).collect();

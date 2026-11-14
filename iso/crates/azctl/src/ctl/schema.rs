@@ -16,10 +16,13 @@
 //!   the local stack's is rebuilt and a trial or live one refused.
 //!
 //! The version is [`VERSION`], in `schema_meta` (Turso has no `pragma user_version` to write),
-//! with the epoch beside it once there was a squash. [`SCHEMA_SHA256`] pins control.sql at
-//! [`SCHEMA_SHA256_AT`] (epoch, version): changing it fails a test until the version is bumped and
-//! a migration for it added, or the epoch raised by a squash; then `UPDATE_PINS=1` writes the new
-//! hash (`repin`; never by hand: iso/docs/TESTING.md "Pins").
+//! with the epoch beside it once there was a squash. Since version 5 the schema is five files
+//! (`azlin_proto::schema`, ARCH29 9.12: `common.sql` and the files of `ctl`, `ops`, `accounts` and `biz`):
+//! [`SCHEMA_SQL`] is all of them, applied to the one database until the physical split, with ONE version for
+//! the set and one pin per database ([`SCHEMA_PINS`]: its file and `common.sql`) at [`SCHEMA_SHA256_AT`]
+//! (epoch, version): changing a file fails a test until the version is bumped and a migration for it added,
+//! or the epoch raised by a squash; then `UPDATE_PINS=1` writes the new hash of exactly the files that changed
+//! (`repin`; never by hand: iso/docs/TESTING.md "Pins").
 //!
 //! The token server and the nodes read the database without this check, on purpose: they run
 //! older builds while a rollout moves through them (the database first), and control.sql only
@@ -30,14 +33,14 @@ use std::sync::Mutex;
 
 use azlin_proto::backup::Export;
 use azlin_proto::hrana::{split_sql, table_of, ColumnError, HranaError, Stmt, StmtKind, Value};
-use azlin_proto::q::{self, Checked, Col, FromRow, Kind, Select, Strict, TrustedCol};
+use azlin_proto::q::{self, Checked, Col, Db, FromRow, Kind, Select, Strict, TrustedCol};
 
-use super::control::{Ctl, SCHEMA_SQL, TAX_SQL};
+use super::control::{Ctl, SCHEMA_SQL};
 
-/// The schema this build writes and expects. Bump it with every change of control.sql, add
-/// `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
-/// beyond control.sql's additive apply; a comment alone when nothing) and its line in [`STEPS`],
-/// then regenerate the pin ([`SCHEMA_SHA256`], `UPDATE_PINS=1`).
+/// The schema this build writes and expects, one for the whole set of databases. Bump it with every change of a schema
+/// file, add `schema/migrations/<VERSION as 3 digits>.sql` (what a database of the version before needs
+/// beyond the schema files' additive apply; a comment alone when nothing) and its line in [`STEPS`],
+/// then regenerate the pins ([`SCHEMA_PINS`], `UPDATE_PINS=1`).
 pub const VERSION: i64 = azlin_proto::hrana::SCHEMA_VERSION;
 
 /// The schema's epoch. Epoch 0 was the lineage of migrations 001..008 (its `schema_meta` had no
@@ -53,16 +56,46 @@ pub const EPOCH: i64 = azlin_proto::hrana::SCHEMA_EPOCH;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const FIRST: i64 = 1;
 
-/// SHA-256 of control.sql's statements ([`schema_hash`]: comments do not count), written by the
-/// test `rf12_pin_control_sql_schema_hash` under `UPDATE_PINS=1`, never by hand.
+/// SHA-256 of the statements of `ctl`'s schema, `common.sql` and `control.sql` ([`schema_hash`]: comments do not count),
+/// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
+/// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "9e76edf22549c0553ce2a12dd9cb3bd7ce7a94b71af107ea738630d2a745f63a";
+pub const SCHEMA_SHA256: &str = "5fb222f79aff7abb902c5872f83d5b6590cb2c7611aefa2a37601ff504e44776";
 
-/// The (epoch, version) [`SCHEMA_SHA256`] was made at: a changed control.sql is pinned only at a
+/// The same for `ops`: `common.sql` and `ops.sql`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_OPS: &str =
+    "4ca02d1c6363aa0529b094c8d2a8035ea7547f179cf64430f63fe4b8db2176f0";
+
+/// The same for `accounts`: `common.sql` and `accounts.sql`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_ACCOUNTS: &str =
+    "0dc33a6e4d1d6a7e3e25696abdada7d3f0305a980b424ba6e5cfc8bae5d09861";
+
+/// The same for `biz`: `common.sql` and `biz.sql` (the five tables of the former tax.sql are in it).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_SHA256_BIZ: &str =
+    "72c8e0dd1960741f16008b944429aa5fb36ad2509a8cc492b89ca1f6841d9cca";
+
+/// The pin of every database that has a schema file, with the name of its const (the test writes a pin by that name): one
+/// pin per file, so a change to `accounts.sql` is not covered by a bump made for `biz.sql` (ARCH29 9.12.3).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
+    (Db::Ctl, "SCHEMA_SHA256", SCHEMA_SHA256),
+    (Db::Ops, "SCHEMA_SHA256_OPS", SCHEMA_SHA256_OPS),
+    (
+        Db::Accounts,
+        "SCHEMA_SHA256_ACCOUNTS",
+        SCHEMA_SHA256_ACCOUNTS,
+    ),
+    (Db::Biz, "SCHEMA_SHA256_BIZ", SCHEMA_SHA256_BIZ),
+];
+
+/// The (epoch, version) the pins were made at: a changed schema file is pinned only at a
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 4);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 5);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).
@@ -70,6 +103,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (2, include_str!("../../../../schema/migrations/002.sql")),
     (3, include_str!("../../../../schema/migrations/003.sql")),
     (4, include_str!("../../../../schema/migrations/004.sql")),
+    (5, include_str!("../../../../schema/migrations/005.sql")),
 ];
 
 /// What a database says about its schema.
@@ -198,10 +232,10 @@ pub fn record_version(now: i64) -> Stmt {
     )
 }
 
-/// What `UPDATE_PINS=1` does with the schema pin: control.sql hashing to `now` at `ours` (epoch,
+/// What `UPDATE_PINS=1` does with the pin of one schema file: the file hashing to `now` at `ours` (epoch,
 /// version), the pin `pinned` made at `at`. `None`: the pin holds. `Some`: the new pin `(ours,
 /// now)` - a higher version of the epoch, or a later epoch at any version (a squash). An error:
-/// why it cannot be repinned - control.sql changed and neither moved (bump the version and add
+/// why it cannot be repinned - the file changed and neither moved (bump the version and add
 /// its migration first), or they went down.
 #[cfg(test)]
 pub fn repin(
@@ -215,13 +249,13 @@ pub fn repin(
     }
     if ours < at {
         return Err(format!(
-            "schema::(EPOCH, VERSION) is {ours:?}, below the {at:?} SCHEMA_SHA256 was made at: neither ever goes down"
+            "schema::(EPOCH, VERSION) is {ours:?}, below the {at:?} the schema pins were made at: neither ever goes down"
         ));
     }
     if ours == at {
         let (version, next) = (ours.1, ours.1 + 1);
         return Err(format!(
-            "control.sql's statements changed (they hash to {now}), but schema::VERSION is still {version}, the version SCHEMA_SHA256 was made at: bump VERSION to {next}, add schema/migrations/{next:03}.sql (what a database of version {version} needs beyond control.sql's additive apply; a comment when nothing) and its line in STEPS, then regenerate the pin: {}",
+            "a schema file's statements changed (they hash to {now}), but schema::VERSION is still {version}, the version the pins were made at (SCHEMA_SHA256_AT): bump VERSION to {next}, add schema/migrations/{next:03}.sql (what a database of version {version} needs beyond the schema files' additive apply; a comment when nothing) and its line in STEPS, then regenerate the pins: {}",
             azlin_proto::pins::REGENERATE
         ));
     }
@@ -471,17 +505,16 @@ pub(crate) async fn gate_at(ctl: &Ctl, applying: bool, ours: (i64, i64)) -> anyh
 }
 
 /// An older trial or live database: the steps after `from` (each in a transaction, after
-/// control.sql's tables and columns and tax.sql's tables, so a step may fill a new column or read
-/// the books), then control.sql applied whole, which records [`VERSION`]. A failure leaves the
+/// the tables and columns of the schema files, the tax tables among them, so a step may fill a new column or read
+/// the books), then the schema files applied whole, which records [`VERSION`]. A failure leaves the
 /// version as it was: the next connect runs the steps again (each written so a second run changes
 /// nothing).
 pub async fn migrate(ctl: &Ctl, from: i64) -> anyhow::Result<Gated> {
     let steps = steps_after(from, STEPS, VERSION).map_err(|e| anyhow::Error::new(Mismatch(e)))?;
-    // control.sql's tables and tax.sql's (a step may read the books: 007 keeps the copy of a
+    // the schema files' tables, the tax tables among them (a step may read the books: 007 keeps the copy of a
     // payment event the tax journal booked)
     let tables: Vec<Stmt> = split_sql(SCHEMA_SQL)
         .into_iter()
-        .chain(split_sql(TAX_SQL))
         .filter(|s| table_of(s).is_some())
         .map(|s| Stmt::new(s, vec![]))
         .collect();

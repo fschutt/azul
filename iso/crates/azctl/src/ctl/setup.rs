@@ -275,11 +275,7 @@ async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Vec<(u32, S
 /// table is made whole by the schema itself, so none of its columns is listed.
 #[must_use]
 pub fn schema_gap(have: &[(String, String)]) -> (Vec<String>, Vec<String>) {
-    let wanted = azlin_proto::hrana::schema_columns(&format!(
-        "{}\n{}",
-        super::control::SCHEMA_SQL,
-        super::control::TAX_SQL
-    ));
+    let wanted = azlin_proto::hrana::schema_columns(super::control::SCHEMA_SQL);
     let has_table = |t: &str| have.iter().any(|(x, _)| x.as_str() == t);
     let has_column =
         |t: &str, c: &str| have.iter().any(|(x, y)| x.as_str() == t && y.as_str() == c);

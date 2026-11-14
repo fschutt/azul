@@ -1,0 +1,9 @@
+-- 005: ARCH31-4P, the private databases (ARCH29 9.12), schema version 5: nothing for this step to run beyond the schema files' additive apply and
+-- `MIGRATIONS` (azctl ctl/control.rs):
+--   - the three new columns (drives.ban_locked_at, service_status.value, service_status.detail) come from `MIGRATIONS` and from the additive apply
+--     over the schema files (alter table add column);
+--   - the five new tables (claim_reservations, entitlement_marks, mirror_outbox, payer_answers, credit_spends) and the new indexes (drives_lapse and the
+--     indexes of mirror_outbox, entitlement_marks and credit_spends) come from accounts.sql and biz.sql (create ... if not exists);
+--   - nothing moves out of a database that has it and nothing is dropped: `token_rate_limits` (no statement anywhere reads or writes it) is no longer
+--     created, and a database of version 4 keeps it, unused (§7.7 rule 1: `migrate` never drops a table).
+-- A reader of the previous release never selects the new columns or the new tables: a database of version 5 runs as it ran.

@@ -31,7 +31,7 @@ fn the_registry_keeps_every_schema_version_up_to_the_one_the_code_expects() {
     );
     let (_, older) = SCHEMAS.first().expect("the oldest schema");
     let (_, live) = SCHEMAS.last().expect("the live schema");
-    assert_eq!(*live, include_str!("../../../../schema/control.sql"));
+    assert_eq!(*live, crate::schema::all());
     // as the first column of a line: `recovery_mac text` and `ban_mac text` are older and are not `mac`
     let has = |schema: &str, column: &str| drives(schema).contains(&format!("\n  {column}"));
     assert!(has(live, "version integer") && has(live, "mac text"));

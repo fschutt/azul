@@ -9,8 +9,9 @@ use crate::pins::gate::{self, Allow, Needle, Root};
 use crate::pins::source::{self, Tok};
 use crate::stamps::{looks_like_time, schema_tables, Stamper, PAIR_ALLOWS, STAMPS};
 
+/// Every schema file in one text (ARCH29 9.12: the schema is five files since version 5, each table once).
 fn control_sql() -> String {
-    std::fs::read_to_string(gate::repo().join("iso/schema/control.sql")).unwrap()
+    crate::schema::all().to_string()
 }
 
 #[test]
@@ -32,8 +33,8 @@ fn the_parser_reads_the_schema_it_is_pinned_to() {
         "tables read against `create table` statements"
     );
     assert!(
-        tables.len() >= 96,
-        "control.sql has at least the 96 tables of round 30"
+        tables.len() >= 106,
+        "the schema files have at least the 106 tables of version 5"
     );
     let blocks = tables.iter().find(|t| t.name == "blocks").unwrap();
     let names: Vec<&str> = blocks.columns.iter().map(|c| c.name.as_str()).collect();

@@ -7,7 +7,7 @@
 //! its clock tag, [`crate::control::Heard`], [`crate::control::DB_NOW_SQL`]); what was missing is
 //! the statement, per column, of whose clock it is. [`STAMPS`] is that statement.
 //!
-//! One row per integer time column of `iso/schema/control.sql` (found by [`looks_like_time`]); the
+//! One row per integer time column of the schema files (`iso/schema/`, [`crate::schema::all()`]; found by [`looks_like_time`]); the
 //! tests keep the registry and the schema the same set, both ways, so a new time column cannot be
 //! added without a row. A row says who stamps it ([`Stamper`]), which other clocks read it
 //! ([`Stamp::judged_on`]: only where they do, to our knowledge), and, for a node's stamp, the
@@ -72,7 +72,7 @@ pub const PAIR_ALLOWS: &[(&str, &str)] = &[
     ("node_status.token_until", "X-AR2-C3 (RF17 step 3: spans)"),
 ];
 
-/// Every integer time column of `iso/schema/control.sql`.
+/// Every integer time column of the schema files (`iso/schema/`).
 pub const STAMPS: &[Stamp] = &[
     s("blocks", "created_at", Stamper::Operator, &[], None),
     s(
@@ -325,6 +325,7 @@ pub const STAMPS: &[Stamp] = &[
         None,
     ),
     s("drives", "ban_until", Stamper::Calendar, &[], None),
+    s("drives", "ban_locked_at", Stamper::Worker, &[], None),
     s("drives", "created_at", Stamper::Calendar, &[], None),
     s("drives", "deleted_at", Stamper::Calendar, &[], None),
     s("drive_tokens", "created_at", Stamper::Calendar, &[], None),
@@ -440,13 +441,6 @@ pub const STAMPS: &[Stamp] = &[
         &[],
         None,
     ),
-    s(
-        "token_rate_limits",
-        "window_start",
-        Stamper::Worker,
-        &[],
-        None,
-    ),
     s("webhook_events", "day", Stamper::Calendar, &[], None),
     s(
         "leases",
@@ -507,6 +501,19 @@ pub const STAMPS: &[Stamp] = &[
         None,
     ),
     s("assets", "updated_at", Stamper::Operator, &[], None),
+    // version 5 (ARCH31-4P): the former tax.sql's tables (days of the books) and the five new tables of the private databases
+    s("books_journal", "day", Stamper::Calendar, &[], None),
+    s("tax_evidence", "day", Stamper::Calendar, &[], None),
+    s("tax_filings", "filed_day", Stamper::Calendar, &[], None),
+    s("tax_filings", "paid_day", Stamper::Calendar, &[], None),
+    s("tax_journal", "booked_day", Stamper::Calendar, &[], None),
+    s("tax_journal", "day", Stamper::Calendar, &[], None),
+    s("tax_settings", "day", Stamper::Calendar, &[], None),
+    s("claim_reservations", "day", Stamper::Calendar, &[], None),
+    s("payer_answers", "day", Stamper::Calendar, &[], None),
+    s("entitlement_marks", "at", Stamper::Db, &[], None),
+    s("credit_spends", "at", Stamper::Db, &[], None),
+    s("mirror_outbox", "since", Stamper::Db, &[], None),
 ];
 
 /// Whether a column's name is that of a point in time (`at`, `created_at`, `until`,
@@ -582,7 +589,7 @@ fn skip_blanks(s: &str, i: usize) -> usize {
 /// The tables of a schema file and their columns: each `create table [if not exists] name ( ... )`,
 /// its parts cut at the commas outside parentheses and quotes, a part that starts with a constraint
 /// word (`primary`, `unique`, `foreign`, `check`, `constraint`) left out. Reads the form
-/// `iso/schema/control.sql` has (the tests pin 96 tables there); it is not a SQL parser.
+/// the schema files have (the tests pin 106 tables over them); it is not a SQL parser.
 #[must_use]
 pub fn schema_tables(sql: &str) -> Vec<SchemaTable> {
     let text = strip_comments(sql);

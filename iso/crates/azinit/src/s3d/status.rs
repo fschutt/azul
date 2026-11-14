@@ -4347,8 +4347,7 @@ mod tests {
             args![r#"{"dns_stale_since":5}"#, 7i64],
             "the JSON, then the node"
         );
-        let cols =
-            azlin_proto::hrana::schema_columns(include_str!("../../../../schema/control.sql"));
+        let cols = azlin_proto::hrana::schema_columns(azlin_proto::schema::CTL_SET);
         assert!(cols
             .iter()
             .any(|(t, c, _)| t == "node_status" && c == "conditions"));
@@ -4951,8 +4950,7 @@ mod tests {
     #[test]
     fn b2_7_every_report_row_is_stamped_by_the_database() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
-        db.execute_batch(include_str!("../../../../schema/control.sql"))
-            .unwrap();
+        db.execute_batch(azlin_proto::schema::CTL_SET).unwrap();
         let ahead = crate::util::now() + 6 * 3600;
         let smart = super::super::repair::Smart {
             healthy: true,

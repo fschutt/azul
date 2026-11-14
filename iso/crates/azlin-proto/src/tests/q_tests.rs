@@ -9,7 +9,7 @@ use std::pin::Pin;
 use serde_json::json;
 
 use super::*;
-use crate::authority::{self, Role};
+use crate::authority::{self, Home, Role};
 use crate::hrana::{ready, rows_from_json, Client, ColumnError, HttpPost, Rows, Value};
 use crate::outcome::Read;
 
@@ -148,19 +148,32 @@ fn a_filter_orders_nothing_limits_nothing_and_names_no_rowid() {
     }
 }
 
-/// `db_of` is the matrix: a table a node token can write is the nodes' (`Fleet`), any other the token
-/// server's and the operator's (`Ctl`) - for every table of it, not for the tables of an example.
+/// `db_of` is the matrix: a table of a private database is that database's (`ops`, `accounts`, `biz`: its `Home`, ARCH29 9.12.1), a
+/// table a node token can write is the nodes' (`Fleet`), any other the token server's and the operator's (`Ctl`) - for every table
+/// of it, not for the tables of an example.
 #[test]
 fn db_of_follows_the_authority_matrix_for_every_table() {
     for t in authority::TABLES {
         let writes = t.verbs(Role::Node).writes();
-        let want = if writes { Db::Fleet } else { Db::Ctl };
+        let want = match t.home {
+            Home::One(db) if db != Db::Ctl => db,
+            _ if writes => Db::Fleet,
+            _ => Db::Ctl,
+        };
         assert_eq!(db_of(t.name), want, "{}", t.name);
         assert_eq!(Col::new(t.name, "x", Kind::Int).db, want);
     }
     assert_eq!(db_of("restore_requests"), Db::Fleet);
     assert_eq!(db_of("node_tokens"), Db::Ctl);
-    assert_eq!(db_of("drives"), Db::Ctl);
+    assert_eq!(db_of("drives"), Db::Accounts);
+    assert_eq!(db_of("checkouts"), Db::Biz);
+    assert_eq!(db_of("sites"), Db::Ops);
+    assert_eq!(db_of("tax_journal"), Db::Biz);
+    assert_eq!(
+        db_of("leases"),
+        Db::Ctl,
+        "a table of every database reads as ctl's"
+    );
     // the row number is never signed: the one cursor a node renumbers
     assert!(!Col::rowid("restore_requests").signed);
 }

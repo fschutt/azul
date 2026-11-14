@@ -20,22 +20,22 @@ fn names(v: Vec<&str>) -> BTreeSet<String> {
     v.into_iter().map(String::from).collect()
 }
 
-/// (1) Every `create table` of control.sql has a row, and every row a table.
+/// (1) Every `create table` of the schema files has a row, and every row a table.
 #[test]
 fn every_create_table_has_a_row_and_every_row_a_table() {
-    let schema = schema_tables(&read("iso/schema/control.sql"));
+    let schema = schema_tables(crate::schema::all());
     let in_schema: BTreeSet<String> = schema.iter().map(|t| t.name.clone()).collect();
     let in_matrix: BTreeSet<String> = TABLES.iter().map(|t| t.name.to_string()).collect();
     assert_eq!(in_matrix.len(), TABLES.len(), "a table has two rows");
     assert!(
-        in_schema.len() >= 96,
-        "the schema reader finds the tables of round 30"
+        in_schema.len() >= 106,
+        "the schema reader finds the tables of version 5"
     );
     let missing: Vec<_> = in_schema.difference(&in_matrix).collect();
     let stale: Vec<_> = in_matrix.difference(&in_schema).collect();
     assert!(
         missing.is_empty() && stale.is_empty(),
-        "tables of control.sql without a row in authority::TABLES: {missing:?}; rows without a table: {stale:?}"
+        "tables of the schema files without a row in authority::TABLES: {missing:?}; rows without a table: {stale:?}"
     );
 }
 
@@ -254,7 +254,7 @@ fn a_node_changes_only_its_own_reports() {
 /// has a signature column the matrix ignores.
 #[test]
 fn a_table_with_a_signature_column_says_what_signs_it() {
-    let schema = schema_tables(&read("iso/schema/control.sql"));
+    let schema = schema_tables(crate::schema::all());
     for t in &schema {
         let signed = t.columns.iter().any(|c| {
             c.name == "sig"
@@ -390,4 +390,118 @@ fn x_delta_node_data_2_the_judge_fails_a_closed_or_missing_row() {
     ] {
         assert_eq!(judge_allows(&[allow(bad)], &register).len(), 1, "{bad:?}");
     }
+}
+
+/// The private tables the matrix still lets the watcher read: `payment_events`, which the watcher's reversal alert reads today. The token tick writes
+/// the two counters into `ctl.service_status` and the watcher reads those instead (ARCH29 9.12.3, call 10; unit U4), and the grant goes with that
+/// change: this list only goes down, and a table that is listed and no longer granted fails the test as a stale allowance.
+const WATCHER_READS_PRIVATE_UNTIL_U4: &[&str] = &["payment_events"];
+
+/// ARCH31-4P U1 (ARCH29 9.12.1, 4.1 one writer each): every table's home is the file that creates it, once. A
+/// table of `ops`, `accounts` or `biz` is created in that database's file and in no other; `schema_meta` and
+/// `leases` in `common.sql` alone; every other table in `control.sql`; and the five files together create each
+/// table once.
+#[test]
+fn arch31_4p_every_tables_home_is_the_file_that_creates_it() {
+    use crate::authority::Home;
+    use crate::q::Db;
+    use crate::schema;
+    let names_of = |sql: &str| -> BTreeSet<String> {
+        schema_tables(sql).into_iter().map(|t| t.name).collect()
+    };
+    let common = names_of(schema::COMMON);
+    let per_db: Vec<(Db, BTreeSet<String>)> = schema::BUILT
+        .iter()
+        .map(|db| {
+            (
+                *db,
+                names_of(schema::own_sql(*db).expect("a built database has a file")),
+            )
+        })
+        .collect();
+    let mut seen: BTreeSet<String> = common.clone();
+    for (db, names) in &per_db {
+        for n in names {
+            assert!(
+                seen.insert(n.clone()),
+                "{n} is created twice (second in {})",
+                db.name()
+            );
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        TABLES.len(),
+        "the files create exactly the matrix's tables: {seen:?}"
+    );
+    for t in TABLES {
+        match t.home {
+            Home::Every => assert!(
+                common.contains(t.name),
+                "{} says every database and is not in common.sql",
+                t.name
+            ),
+            Home::One(db) => {
+                let (_, names) = per_db
+                    .iter()
+                    .find(|(d, _)| *d == db)
+                    .unwrap_or_else(|| panic!("{}: no file for {}", t.name, db.name()));
+                assert!(
+                    names.contains(t.name),
+                    "{}: its home is {} and {}'s file does not create it",
+                    t.name,
+                    db.name(),
+                    db.name()
+                );
+            }
+        }
+    }
+    // the private three hold no table a node touches (the launch gate's premise, 9.12.1)
+    for (db, names) in &per_db {
+        if db.node_scope() != crate::authority::Access::None {
+            continue;
+        }
+        for n in names {
+            let t = table(n).unwrap_or_else(|| panic!("{n}"));
+            assert_eq!(
+                t.verbs(Role::Node),
+                Verb::NONE,
+                "{n} lives in {}, which no node token reaches, but the matrix gives the node a grant",
+                db.name()
+            );
+            let listed = WATCHER_READS_PRIVATE_UNTIL_U4.contains(&t.name);
+            assert_eq!(
+                listed,
+                t.verbs(Role::Watcher) != Verb::NONE,
+                "{n} lives in {}, which no watcher token reaches: the matrix gives the watcher {:?}, and the list of what ends with unit U4 says {listed}",
+                db.name(),
+                t.verbs(Role::Watcher)
+            );
+        }
+    }
+}
+
+/// ARCH31-4P U1 (ARCH29 9.12.3): the token table has no row that gives a node or the export node a token for a
+/// private database, `Db::node_scope` agrees with it, and the schema files exist for the databases that are built.
+#[test]
+fn arch31_4p_a_node_holds_no_token_for_a_private_database() {
+    use crate::authority::{access, Access, TOKENS};
+    use crate::q::Db;
+    for db in [Db::Ops, Db::Accounts, Db::Biz] {
+        assert_eq!(db.node_scope(), Access::None, "{}", db.name());
+        for role in [Role::Node, Role::Exporter, Role::Watcher] {
+            assert_eq!(access(role, db), Access::None, "{role:?} on {}", db.name());
+        }
+    }
+    for (role, db, a) in TOKENS {
+        if matches!(role, Role::Node | Role::Exporter) {
+            assert!(
+                db.node_scope() != Access::None,
+                "{role:?} holds {a:?} on {}",
+                db.name()
+            );
+        }
+    }
+    assert_eq!(access(Role::Node, Db::Ctl), Db::Ctl.node_scope());
+    assert_eq!(access(Role::Operator, Db::Ops), Access::ReadWrite);
 }

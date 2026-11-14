@@ -9,7 +9,8 @@
 //! silence unless its node signed it), `restore_requests.status` triggers the leader, `bucket_frozen`
 //! authorized.
 //!
-//! [`TABLES`] is the policy, one row per `create table` of `iso/schema/control.sql`: the verbs each
+//! [`TABLES`] is the policy, one row per `create table` of the schema files (`iso/schema/`: since version 5 `control.sql` is
+//! the `ctl` database only, and `ops.sql`, `accounts.sql`, `biz.sql` and `common.sql` hold the rest: [`Home`] says which): the verbs each
 //! role holds today, how a reader knows the row is genuine ([`Auth`]), the columns a reader acts on
 //! that the signature does not cover ([`Table::mutable_unsigned`]: the goal is none), and what
 //! readers decide with a row ([`Use`]). Turso enforces grants per table and per verb, never per row
@@ -27,6 +28,8 @@
 
 use serde_json::{json, Value};
 
+use crate::q::Db;
+
 /// Who writes the control database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Role {
@@ -40,6 +43,115 @@ pub enum Role {
     Node,
     /// The node that exports the database every day, with a read-only token of all of it.
     Exporter,
+}
+
+/// Where a table lives in the database set (planning/architecture.md 4.1; ARCH29 9.12.1). A table no node reads
+/// or writes lives in `ops`, `accounts` or `biz` ([`HOMES`]); `schema_meta` and `leases` live in every database;
+/// every other table, the node-touched and the ones that stay with them, lives in `ctl` until 4b and 4c.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Home {
+    One(Db),
+    Every,
+}
+
+/// What a role's token may do on a whole database. The verbs of [`TABLES`] are the policy WITHIN a database
+/// (Turso cannot enforce them: D-C04A); this is the boundary a provider enforces, one token per database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    None,
+    Read,
+    ReadWrite,
+}
+
+/// Every table that does not live in `ctl`, and where it lives (ARCH29 9.12.1): the 39 tables that moved, the five
+/// new ones, and the two that every database has. A table not listed lives in `ctl`.
+pub const HOMES: &[(&str, Home)] = &[
+    ("assets", Home::One(Db::Ops)),
+    ("authority_requests", Home::One(Db::Ops)),
+    ("operator_inventory", Home::One(Db::Ops)),
+    ("operator_keys", Home::One(Db::Ops)),
+    ("reports", Home::One(Db::Ops)),
+    ("rollout_log", Home::One(Db::Ops)),
+    ("sites", Home::One(Db::Ops)),
+    ("price_drafts", Home::One(Db::Ops)),
+    ("price_rates", Home::One(Db::Ops)),
+    ("competitor_tables", Home::One(Db::Ops)),
+    ("drives", Home::One(Db::Accounts)),
+    ("drive_tokens", Home::One(Db::Accounts)),
+    ("drive_claims", Home::One(Db::Accounts)),
+    ("drive_members", Home::One(Db::Accounts)),
+    ("drive_pool", Home::One(Db::Accounts)),
+    ("drive_archives", Home::One(Db::Accounts)),
+    ("device_keys", Home::One(Db::Accounts)),
+    ("recovery_keys", Home::One(Db::Accounts)),
+    ("recovery_nonces", Home::One(Db::Accounts)),
+    ("period_tokens", Home::One(Db::Accounts)),
+    ("issuer_keys", Home::One(Db::Accounts)),
+    ("idempotent_answers", Home::One(Db::Accounts)),
+    ("lockdown_log", Home::One(Db::Accounts)),
+    ("public_links", Home::One(Db::Accounts)),
+    ("claim_reservations", Home::One(Db::Accounts)),
+    ("entitlement_marks", Home::One(Db::Accounts)),
+    ("mirror_outbox", Home::One(Db::Accounts)),
+    ("checkouts", Home::One(Db::Biz)),
+    ("refund_requests", Home::One(Db::Biz)),
+    ("provider_objects", Home::One(Db::Biz)),
+    ("payment_events", Home::One(Db::Biz)),
+    ("payment_fx", Home::One(Db::Biz)),
+    ("vouchers", Home::One(Db::Biz)),
+    ("webhook_events", Home::One(Db::Biz)),
+    ("capacity_refusals", Home::One(Db::Biz)),
+    ("signup_handoff", Home::One(Db::Biz)),
+    ("token_issues", Home::One(Db::Biz)),
+    ("tax_evidence", Home::One(Db::Biz)),
+    ("tax_journal", Home::One(Db::Biz)),
+    ("tax_filings", Home::One(Db::Biz)),
+    ("tax_settings", Home::One(Db::Biz)),
+    ("books_journal", Home::One(Db::Biz)),
+    ("payer_answers", Home::One(Db::Biz)),
+    ("credit_spends", Home::One(Db::Biz)),
+    ("schema_meta", Home::Every),
+    ("leases", Home::Every),
+];
+
+/// The home of `table`: [`HOMES`], else `ctl`.
+#[must_use]
+pub const fn home_of(table: &str) -> Home {
+    let mut i = 0;
+    while i < HOMES.len() {
+        if crate::q::str_eq(HOMES[i].0, table) {
+            return HOMES[i].1;
+        }
+        i += 1;
+    }
+    Home::One(Db::Ctl)
+}
+
+/// Who holds a token for which database and what it may do there (planning/architecture.md 4.1, the token table;
+/// ARCH29 9.12.3). A node and the export node hold none for `ops`, `accounts` and `biz`, and never will: the
+/// launch gate (no node token for money, drives, tax or keys) is the absence of those rows. AzCtl holds
+/// read-write on every database today and on `accounts` and `biz` until the operator commands are requests to the
+/// payments service (X-DELTA-4P-1); the token server holds `accounts` and `biz` as the payments service.
+pub const TOKENS: &[(Role, Db, Access)] = &[
+    (Role::Node, Db::Ctl, Access::ReadWrite),
+    (Role::Exporter, Db::Ctl, Access::Read),
+    (Role::Watcher, Db::Ctl, Access::ReadWrite),
+    (Role::TokenServer, Db::Ctl, Access::ReadWrite),
+    (Role::TokenServer, Db::Accounts, Access::ReadWrite),
+    (Role::TokenServer, Db::Biz, Access::ReadWrite),
+    (Role::Operator, Db::Ctl, Access::ReadWrite),
+    (Role::Operator, Db::Ops, Access::ReadWrite),
+    (Role::Operator, Db::Accounts, Access::ReadWrite),
+    (Role::Operator, Db::Biz, Access::ReadWrite),
+];
+
+/// What `role` may do on `db` ([`TOKENS`]); none for a pair that is not listed.
+#[must_use]
+pub fn access(role: Role, db: Db) -> Access {
+    TOKENS
+        .iter()
+        .find(|(r, d, _)| *r == role && *d == db)
+        .map_or(Access::None, |(_, _, a)| *a)
 }
 
 /// A set of verbs on a table: Turso's four, `data_read`, `data_add`, `data_update`, `data_delete`.
@@ -141,6 +253,8 @@ pub struct Table {
     /// The columns a reader acts on that the signature does not cover. The goal is none.
     pub mutable_unsigned: &'static [&'static str],
     pub uses: &'static [Use],
+    /// Which database it lives in ([`HOMES`]).
+    pub home: Home,
 }
 
 impl Table {
@@ -167,6 +281,7 @@ const fn row(
         auth,
         mutable_unsigned,
         uses,
+        home: home_of(name),
     }
 }
 
@@ -899,13 +1014,6 @@ pub const TABLES: &[Table] = &[
         &[Use::Display],
     ),
     row(
-        "token_rate_limits",
-        GRANTS_NONE_NONE,
-        Auth::RoleOnly,
-        &[],
-        &[Use::Authorize],
-    ),
-    row(
         "webhook_events",
         GRANTS_NONE_NONE,
         Auth::RoleOnly,
@@ -981,6 +1089,77 @@ pub const TABLES: &[Table] = &[
         Auth::RoleOnly,
         &[],
         &[Use::Display],
+    ),
+    // ---- version 5 (ARCH31-4P): the five tables of the former tax.sql and the five new tables of the private databases
+    row(
+        "tax_evidence",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "tax_journal",
+        GRANTS_NONE_NONE,
+        Auth::AppendOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "tax_filings",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "tax_settings",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "books_journal",
+        GRANTS_NONE_NONE,
+        Auth::AppendOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "claim_reservations",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "entitlement_marks",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "mirror_outbox",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "payer_answers",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_spends",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
     ),
 ];
 

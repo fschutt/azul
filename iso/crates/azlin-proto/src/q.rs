@@ -31,7 +31,7 @@
 //! money family follows inside ARCH31-3 and `restore_requests` after OFFSITE8. The lenient accessors
 //! of `hrana::Row` stay until each crate has moved.
 
-use crate::authority::{self, Role};
+use crate::authority::{self, Access, Home, Role};
 use crate::hrana::{Client, ColumnError, HranaError, HttpPost, Row, Rows, Value};
 use crate::outcome::Read;
 
@@ -83,6 +83,19 @@ impl Db {
         Db::Tele,
         Db::Bulk,
     ];
+
+    /// What a NODE's token may do on this database (planning/architecture.md 4.1; ARCH29 9.12.3): read-write on
+    /// the databases whose tables carry the nodes' own signed rows, read-only on `rel`, and NOTHING on `ops`,
+    /// `accounts` and `biz`, for ever. The token server's mint and the export's mint refuse a database whose scope
+    /// is [`Access::None`].
+    #[must_use]
+    pub const fn node_scope(self) -> Access {
+        match self {
+            Db::Ctl | Db::Fleet | Db::Tele | Db::Bulk => Access::ReadWrite,
+            Db::Rel => Access::Read,
+            Db::Ops | Db::Accounts | Db::Biz => Access::None,
+        }
+    }
 
     /// Who writes it.
     #[must_use]
@@ -215,7 +228,7 @@ const fn longest(words: &[&str]) -> u64 {
 }
 
 /// `a == b`, for a `const fn`.
-const fn str_eq(a: &str, b: &str) -> bool {
+pub(crate) const fn str_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;
@@ -230,7 +243,7 @@ const fn str_eq(a: &str, b: &str) -> bool {
     true
 }
 
-/// The database `table` lives in, as far as [`authority::TABLES`] tells until the split exists
+/// The database `table` lives in: the private three from [`authority::HOMES`] (ARCH29 9.12.1, since version 5), the rest as far as [`authority::TABLES`] tells until the node databases exist
 /// (architecture 4.1): the matrix records only whether a node token can write the table, so a table a node
 /// can write is the first of the node databases ([`Db::Fleet`]: `tele` and `bulk` have the same writer, the
 /// nodes) and any other the first of AzCtl's ([`Db::Ctl`]). What the kit's rules read is the WRITER
@@ -243,6 +256,12 @@ const fn str_eq(a: &str, b: &str) -> bool {
     reason = "a table the matrix lacks fails the constant it is in (E0080): the compile error is the point"
 )]
 pub const fn db_of(table: &str) -> Db {
+    // a table that lives in a private database (ARCH29 9.12.1: `ops`, `accounts`, `biz`), or in every one
+    match authority::home_of(table) {
+        Home::One(Db::Ctl) => {}
+        Home::One(db) => return db,
+        Home::Every => return Db::Ctl,
+    }
     let mut i = 0;
     while i < authority::TABLES.len() {
         let t = &authority::TABLES[i];

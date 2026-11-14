@@ -79,11 +79,10 @@ fn a_provider_without_a_documented_link_to_one_payment_gets_none_made_up() {
 const DAY: i64 = 86_400;
 const NOW: i64 = 1_791_590_400;
 
-/// An in-memory database with the control and tax schemas.
+/// An in-memory database with the schema files (the control and tax tables among them).
 fn control_db() -> rusqlite::Connection {
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(azlin_token::SCHEMA_SQL).unwrap();
-    db.execute_batch(azlin_token::tax::TAX_SQL).unwrap();
     db
 }
 

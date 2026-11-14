@@ -1,6 +1,6 @@
 //! A real SQLite under the token server's tests (TESTREVIEW27): Hrana's pipeline - `execute`, the
 //! transaction `batch` with its step conditions, `close` - answered by rusqlite in memory, with
-//! control.sql and tax.sql applied. Unlike [`crate::tests::Scripted`], which answers by a script,
+//! the schema files applied. Unlike [`crate::tests::Scripted`], which answers by a script,
 //! the SQL runs: `insert or ignore`, `where status = ...`, `changes()`, UNIQUE and NOT NULL, the
 //! transactions' checks (`hrana::Check`) and their rollbacks.
 
@@ -14,10 +14,6 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde_json::{json, Value as J};
 
 use crate::Service;
-
-/// The tax tables (`tax_journal`, `books_journal`, ...) the payment side writes beside
-/// control.sql's.
-const TAX_SQL: &str = include_str!("../../../../schema/tax.sql");
 
 /// One in-memory database; clones share it. Every statement it ran, in order, in `sent`.
 #[derive(Clone)]
@@ -77,11 +73,11 @@ impl How {
 }
 
 impl Sqlite {
-    /// A database with control.sql and tax.sql applied.
+    /// A database with the schema files applied (the tax tables, `tax_journal` and `books_journal` among them, are `biz.sql`'s).
     pub(crate) fn new() -> Sqlite {
         let conn = rusqlite::Connection::open_in_memory().expect("an in-memory database");
-        conn.execute_batch(crate::SCHEMA_SQL).expect("control.sql");
-        conn.execute_batch(TAX_SQL).expect("tax.sql");
+        conn.execute_batch(crate::SCHEMA_SQL)
+            .expect("the schema files");
         // and the version `azctl schema apply` writes after them (the tick compares it)
         conn.execute(
             "insert into schema_meta(id, epoch, version, applied_at) values(1, ?1, ?2, 1)",

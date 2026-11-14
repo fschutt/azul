@@ -316,13 +316,11 @@ fn a_stand_in_without_a_key_takes_every_request_as_sqld_without_one_does() {
 async fn the_control_planes_schema_applies_on_the_stand_in() {
     let db = standin();
     let c = client(&db, Some(rw()));
-    let control = include_str!("../../../schema/control.sql");
-    let tax = include_str!("../../../schema/tax.sql");
-    let n = c.apply_schema(control).await.unwrap();
+    let schema = azlin_proto::schema::all();
+    let n = c.apply_schema(schema).await.unwrap();
     assert!(n > 20, "{n} statements");
-    c.apply_schema(tax).await.unwrap();
     assert_eq!(
-        c.apply_schema(control).await.unwrap(),
+        c.apply_schema(schema).await.unwrap(),
         n,
         "again: nothing breaks"
     );
@@ -339,9 +337,7 @@ async fn re_registering_a_covered_profile_unchanged_is_taken_and_changed_hardwar
     use crate::ctl::profiles;
     let db = standin();
     let c = client(&db, Some(rw()));
-    c.apply_schema(include_str!("../../../schema/control.sql"))
-        .await
-        .unwrap();
+    c.apply_schema(azlin_proto::schema::all()).await.unwrap();
     let mut p = profiles::get("t640-x86-v4-xfs12disk").unwrap();
     p.draft = false;
     let row =
@@ -564,9 +560,7 @@ const DAY: i64 = 86_400;
 async fn control_db(nodes: &[i64]) -> (Arc<Standin>, Client<Direct>) {
     let db = standin();
     let c = client(&db, Some(rw()));
-    c.apply_schema(include_str!("../../../schema/control.sql"))
-        .await
-        .unwrap();
+    c.apply_schema(azlin_proto::schema::all()).await.unwrap();
     c.execute(
         "insert into blocks(id, name, endpoint, box_pubkey, created_at) values(1, 'b1', 'http://b1', 'x', 0)",
         vec![],
@@ -1348,9 +1342,7 @@ async fn k2_7_a_node_event_batch_sent_again_writes_each_event_once() {
     use azlin_proto::stmts::{node_event, node_event_once};
     let db = standin();
     let c = client(&db, Some(rw()));
-    c.apply_schema(include_str!("../../../schema/control.sql"))
-        .await
-        .unwrap();
+    c.apply_schema(azlin_proto::schema::all()).await.unwrap();
     let batch = [
         node_event_once(
             7,
@@ -1443,7 +1435,7 @@ async fn c41_model_the_watchers_run_goes_through_on_its_own_tables_alone() {
     let db = model_standin();
     let admin = client(&db, Some(rw()));
     admin
-        .apply_schema(include_str!("../../../schema/control.sql"))
+        .apply_schema(azlin_proto::schema::all())
         .await
         .unwrap();
     let now = azinit::util::now();

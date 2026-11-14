@@ -286,8 +286,7 @@ fn m41_a_leaders_rounds_come_well_inside_the_stall_and_land_in_canary_runs() {
 /// them.
 fn control_db() -> rusqlite::Connection {
     let db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch(include_str!("../../../../schema/control.sql"))
-        .unwrap();
+    db.execute_batch(azlin_proto::schema::CTL_SET).unwrap();
     db
 }
 
