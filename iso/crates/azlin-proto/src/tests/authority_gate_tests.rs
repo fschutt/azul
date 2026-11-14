@@ -200,8 +200,8 @@ fn an_advisory_table_decides_nothing_but_alerts_and_displays_without_a_named_fin
         "tables with an unsigned column that decides vs UNSIGNED_ACTED_ON"
     );
     assert!(
-        UNSIGNED_ACTED_ON.len() <= 2,
-        "UNSIGNED_ACTED_ON only shrinks (2 at the start of round 30: restore_requests and drives; drives left it with its MAC, WO-1, and bucket_frozen joins until its leader signs and its node checks, B2-6)"
+        UNSIGNED_ACTED_ON.len() <= 1,
+        "UNSIGNED_ACTED_ON only shrinks (2 at the start of round 30: restore_requests and drives; drives left it with its MAC, WO-1, and bucket_frozen left it when its node began to judge every row, X-DELTA-SCHEMA-MONEY2-28)"
     );
 }
 

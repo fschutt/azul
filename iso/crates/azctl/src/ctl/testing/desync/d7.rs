@@ -25,6 +25,18 @@ pub(super) const T0: i64 = 1_760_000_000;
 /// `count` epochs of cluster `eu1`, each signed by `key` and chained to the one before; `tweak` makes
 /// a history of its own (a fork from the first epoch on).
 pub(super) fn history(key: &MapKey, count: u64, tweak: i64) -> Vec<MapRow> {
+    history_with(key, count, tweak, 1, "")
+}
+
+/// [`history`] of a cluster whose one server is node `server`, listed with its identity key `sign_pubkey` (base64; the
+/// key a node checks that server's signed rows with, `azinit::s3d::placed::map_pins`).
+pub(super) fn history_with(
+    key: &MapKey,
+    count: u64,
+    tweak: i64,
+    server: u32,
+    sign_pubkey: &str,
+) -> Vec<MapRow> {
     let mut m = ClusterMap::first("eu1", Rule::ONE_SERVER, T0 + tweak);
     m.dcs.push(Dc {
         id: 1,
@@ -32,17 +44,17 @@ pub(super) fn history(key: &MapKey, count: u64, tweak: i64) -> Vec<MapRow> {
         metro: "ams".into(),
     });
     m.servers.push(Server {
-        id: 1,
+        id: server,
         dc: 1,
         name: "s1".into(),
-        sign_pubkey: String::new(),
+        sign_pubkey: sign_pubkey.into(),
         cluster_addr: "10.0.0.1:9001".into(),
         public_url: String::new(),
     });
     for i in 1..=12 {
         m.disks.push(Disk {
             id: i,
-            server: 1,
+            server,
             tag: format!("t{i}"),
             capacity_gb: 16_000,
             state: DiskState::In,

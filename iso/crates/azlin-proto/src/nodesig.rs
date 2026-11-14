@@ -138,12 +138,14 @@ pub fn keyed_message(
 /// index commits on a frozen drive may go a fixed allowance past them, so a row any node token could
 /// write was a quota line any node token could set. The leader signs what it records
 /// ([`frozen_insert`], called by azinit's `frozen_stmts`) and the node's poll reads the signature
-/// ([`crate::control::FrozenBytes`]). The node is to count a row only when [`judge_frozen`] takes it
-/// (signed by a node of its cluster, for that bucket, with these bytes at that time), and the leader
-/// is to delete and rewrite a row it refuses (X-AR2-A9). Wiring the judge into the node's install
-/// needs the signer's key: the snapshot holds the `nodes` rows of the node's own block only, and the
-/// leader may stand in another block of the cluster. That, and the rewrite, are B30-N-NODE's; until
-/// they land the matrix lists the table in `UNSIGNED_ACTED_ON` under B2-6.
+/// ([`crate::control::FrozenBytes`]). The node counts a row only when [`judge_frozen`] takes it
+/// (signed by a node of its cluster, for that bucket, with these bytes at that time): `Control::install`
+/// judges every poll, with the signer's key from the master-verified `nodes` rows of the node's own
+/// block ([`NodeSignKey::of`]) or, for a leader standing in another block of the cluster, from the
+/// signed cluster map's server list (`placed::map_pins`), and the leader deletes and rewrites a row
+/// that was refused (X-AR2-A9, `status::refused_records`). Not covered: the record is not bound to the
+/// freeze it belongs to (it carries no bucket row version, and `at` is never compared), so a genuine
+/// old row put back while the bucket is writable still verifies (X-DELTA-SCHEMA-MONEY2-28, open).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenRecord {
     /// The node that recorded it.
@@ -241,6 +243,12 @@ impl NodeSignKey {
     /// The node this is the key of.
     pub fn node_id(&self) -> u64 {
         self.node_id
+    }
+
+    /// The key, base64, for a check that takes the key as text ([`judge_frozen`]'s lookup): it is the master-verified row's, as
+    /// [`NodeSignKey::of`] made it.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     /// A key for a test: the production constructor needs a verified snapshot.

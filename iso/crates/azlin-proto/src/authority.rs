@@ -264,12 +264,6 @@ pub const ADVISORY_ALLOWS: &[Allow] = &[
 /// The tables with a column a reader acts on that no signature covers. Exactly the tables of
 /// [`TABLES`] whose `mutable_unsigned` is not empty; it only goes down.
 pub const UNSIGNED_ACTED_ON: &[Allow] = &[
-    Allow {
-        table: "bucket_frozen",
-        used: None,
-        basis: Basis::Open("B2-6"),
-        why: "the node unseals the bytes of a freeze and takes them as the cutoff of an owner's index commits, though nobody judges the row: the leader signs its rows (nodesig::frozen_insert) and the poll reads the signature, but the install is still to keep only nodesig::judge_frozen's verified rows - the signer's key comes from the cluster's signed nodes rows, which the snapshot holds for the node's own block only - and the leader is to delete and rewrite a refused row (X-AR2-A9; B30-N-NODE, B30-N-STATUS)",
-    },
     // ARCH31-4R (ARCH29 9.11): the leader's report (status, done_at, objects, error) is signed by its node key (report_node,
     // report_sig) and the token server's tick latches the first verified terminal report into `restore_outcomes`, which a token
     // master signs: the poll, the cap and the leader read that latch and never the word (X-AR2-A4 for the word route,
@@ -809,16 +803,15 @@ pub const TABLES: &[Table] = &[
         &[Use::Alert],
     ),
     // The columns exist (node_id, sig), the type is nodesig::FrozenRecord, the leader signs what it
-    // records and the poll reads it; the node does not judge the rows yet (nodesig::judge_frozen,
-    // B30-N-NODE, B30-N-STATUS): until it does the row is a value a node reads and trusts that no
-    // verified signature covers, which is what UNSIGNED_ACTED_ON says. The commit that judges them
-    // empties this list and deletes the allowance (the gate fails once B2-6 is closed in the
-    // register).
+    // records and every poll is judged by nodesig::judge_frozen in Control::install (X-DELTA-SCHEMA-MONEY2-28): a node
+    // counts a row only when a node of its cluster signed it, so no column a reader acts on is left
+    // unsigned. What the signature does not bind is the freeze the record belongs to (the bucket's
+    // row version): a genuine old row put back while the bucket is writable still verifies.
     row(
         "bucket_frozen",
         GRANTS_ALL_NONE,
         Auth::NodeSigned,
-        &["sealed", "at"],
+        &[],
         &[Use::Authorize],
     ),
     row(

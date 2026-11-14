@@ -9,12 +9,15 @@
 //! signed yet (the target signs it, 4.1). The kit's `NodeWritten`/`Verifier` pair (`azlin-proto/src/q.rs`) has
 //! no production verifier yet, so a reader's check is the row's own `verify`, as the code has it.
 
+use azinit::s3d::map::MapState;
 use azlin_proto::alerts::{self, Alert};
 use azlin_proto::keys::Seed;
 use azlin_proto::nodesig;
+use azlin_proto::placement::sign::MapKey;
 use azlin_proto::units::UnixSecs;
 use azlin_proto::watcher;
 
+use super::d7::{history_with, T0};
 use super::*;
 
 /// The bytes a record says, sealed to the block's key as the leader seals them.
@@ -37,12 +40,12 @@ async fn record(c: &Cluster, seed: &Seed, node: u64, bucket: &str, bytes: &str, 
 /// bucket, signed by that node, read by the whole block): the node counts a row only when a node of the
 /// cluster signed it - not an unsigned row, not one with a signature that is not a signature, not one signed
 /// with a key the cluster does not list, not one that names another node, not one whose bytes were swapped
-/// under a good signature. RED BY DESIGN today: the leader's own writer signs (`nodesig::frozen_insert`) and
-/// [`nodesig::judge_frozen`] is the reader's check, but no reader calls it - `Control::install` unseals every
-/// row it reads and counts it (X-DELTA-SCHEMA-MONEY2-28; B2-6 and X-AR2-A9 stay PARTIAL). The genuine row is
-/// counted, so the test fails exactly on the forged ones and names them.
+/// under a good signature. A node token writes every row of the table, so the signature is all that tells the
+/// leader's record from another node's: `Control::install` judges every poll with [`nodesig::judge_frozen`]
+/// (X-DELTA-SCHEMA-MONEY2-28; it counted all five forged rows before), keeps the verified rows only in what the
+/// leader reads as recorded, and names the buckets of the refused ones for the leader to rewrite (X-AR2-A9).
+/// The genuine row is counted, so the test fails exactly on the forged ones and names them.
 #[test]
-#[ignore = "X-DELTA-SCHEMA-MONEY2-28"]
 fn d8_a_node_counts_a_frozen_record_only_when_a_node_of_the_cluster_signed_it() {
     world(|master| async move {
         let t = Turso::start(1, false).await;
@@ -104,21 +107,87 @@ fn d8_a_node_counts_a_frozen_record_only_when_a_node_of_the_cluster_signed_it() 
             Some(4096),
             "the leader's own record counts"
         );
-        let counted: Vec<&str> = [
+        let forged = [
             ("bk2", "unsigned"),
             ("bk3", "a bad signature"),
             ("bk4", "signed with a key the cluster does not list"),
             ("bk5", "names another node"),
             ("bk6", "bytes swapped under a good signature"),
-        ]
-        .into_iter()
-        .filter(|(bucket, _)| st.frozen_bytes(bucket).is_some())
-        .map(|(_, why)| why)
-        .collect();
+        ];
+        let counted: Vec<&str> = forged
+            .into_iter()
+            .filter(|(bucket, _)| st.frozen_bytes(bucket).is_some())
+            .map(|(_, why)| why)
+            .collect();
         assert!(
             counted.is_empty(),
             "the node counted forged records: {counted:?}"
         );
+        // what the leader reads as recorded is the verified rows alone, and the refused ones are named for it to rewrite
+        let recorded: Vec<&str> = forged
+            .into_iter()
+            .map(|(bucket, _)| bucket)
+            .filter(|bucket| st.snap.frozen_recorded(bucket))
+            .collect();
+        assert!(
+            recorded.is_empty(),
+            "a forged row is no record: {recorded:?}"
+        );
+        assert!(st.snap.frozen_recorded("bk1"), "the genuine one is");
+        let mut refused = st.frozen_refused.clone();
+        refused.sort();
+        assert_eq!(refused, ["bk2", "bk3", "bk4", "bk5", "bk6"]);
+    });
+}
+
+/// D8, the signer is a node of ANOTHER block (2.16: one metadata group per cluster, whose leader stands in any block, signs the freeze
+/// records of every bucket and is no row of this block's `nodes`): the signed cluster map lists every server with its identity key
+/// (`map_pins`: the operator's map key vouches for it as the `nodes` rows do), so a record that leader signed counts on a node that
+/// holds the map. A node that holds none cannot know the key: the record counts for nothing there (it fails closed, and the leader
+/// rewrites a row that was refused) - the control, which also shows the first half is the map and not the lack of a judge.
+#[test]
+fn d8_a_record_of_a_leader_in_another_block_counts_when_the_signed_cluster_map_lists_its_key() {
+    world(|master| async move {
+        let t = Turso::start(1, false).await;
+        let c = Cluster::make(&t, &master).await;
+        let at = azinit::util::now();
+        let leader = Seed([55; 32]);
+        let leader_id = c.toml.node_id + 40;
+        let key = MapKey::from_seed(0, [9; 32]);
+        let root = key.root_row(T0);
+        c.ctl
+            .client
+            .execute(
+                "insert into map_keys (gen, pubkey, vouched_by, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?)",
+                args![root.gen, root.pubkey.as_str(), root.vouched_by, root.vouch.clone(), root.activated_at, T0],
+            )
+            .await
+            .expect("the map key");
+        let server = u32::try_from(leader_id).expect("an id");
+        let epochs = history_with(&key, 1, 0, server, &leader.public_keys().0);
+        crate::ctl::map::publish(&c.ctl, &epochs[0])
+            .await
+            .expect("the map");
+        let state = Arc::new(MapState::load("eu1", vec![key.pin(0)], false, None));
+        let reader = t.client(Some(t.node_token("n1")));
+        assert_eq!(state.poll(&reader, T0 + 10).await.took, Some(1));
+        record(&c, &leader, leader_id, "bk1", "4096", at).await;
+
+        let with_map = c.node(&t, None).with_map(state);
+        with_map.poll_once().await.expect("a poll");
+        assert_eq!(
+            with_map.get().frozen_bytes("bk1"),
+            Some(4096),
+            "the map lists the key of the node that signed the record"
+        );
+        let alone = c.node(&t, None);
+        alone.poll_once().await.expect("a poll");
+        assert_eq!(
+            alone.get().frozen_bytes("bk1"),
+            None,
+            "a node that knows no key of that signer counts nothing"
+        );
+        assert_eq!(alone.get().frozen_refused, ["bk1"]);
     });
 }
 

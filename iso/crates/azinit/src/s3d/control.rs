@@ -26,6 +26,7 @@ use azlin_proto::creds::{self, EpochSecret};
 use azlin_proto::hrana::HranaError;
 use azlin_proto::keys::{ed, BoxKey};
 use azlin_proto::master::{self, AccessKeyFields, GenerationRow, Pin, Trust};
+use azlin_proto::nodesig::{self, FrozenJudged, NodeSignKey};
 use azlin_proto::outcome::Read;
 use azlin_proto::rowsig::{self, Sticky};
 use serde::{Deserialize, Serialize};
@@ -50,8 +51,13 @@ pub struct Unsealed {
     /// no generation is known).
     pub access_keys: HashMap<String, (String, AccessKey, Option<u32>)>,
     /// The read-only buckets' stored bytes at their freeze (`bucket_frozen`), unsealed with their
-    /// block's key: bucket -> bytes.
+    /// block's key: bucket -> bytes. Only the rows a node of the cluster signed count
+    /// ([`Control::judged_frozen`]).
     pub frozen_bytes: HashMap<String, u64>,
+    /// The buckets whose `bucket_frozen` row the poll refused (no node of the cluster signed it: a
+    /// node token's write): their bytes count for nothing here, and the leader deletes the row and
+    /// records the freeze again ([`super::status::refused_records`], X-AR2-A9).
+    pub frozen_refused: Vec<String>,
     /// Which slot this node holds, from its `nodes` row.
     pub my_slot: Option<u32>,
     /// This node's own `nodes` row. None before the first poll that found it; s3d waits for it at
@@ -363,6 +369,7 @@ impl Control {
             cluster_secrets: BTreeMap::new(),
             access_keys: HashMap::new(),
             frozen_bytes: HashMap::new(),
+            frozen_refused: Vec::new(),
             my_slot: None,
             my_node: None,
             trust: master::evaluate(&[], &[], &[]),
@@ -781,7 +788,21 @@ impl Control {
         for why in verified.refused() {
             self.log_once(format!("row refused: {why}"));
         }
+        // The freeze records count only when a node of the cluster signed them, and the leader reads the same verified rows as the ones
+        // it has recorded ([`Self::judged_frozen`]).
+        let frozen = self.judged_frozen(&verified);
         let (mut snap, sticky, _) = verified.into_parts();
+        for (bucket, why) in &frozen.refused {
+            self.log_once(format!(
+                "bucket_frozen of {bucket} refused: {why}: its owner's index commits wait until the leader records the freeze again"
+            ));
+        }
+        let frozen_refused: Vec<String> = frozen
+            .refused
+            .into_iter()
+            .map(|(bucket, _)| bucket)
+            .collect();
+        snap.frozen = frozen.verified;
         if sticky != before {
             if let Some(p) = &self.sticky_path {
                 save_sticky(p, &sticky);
@@ -945,10 +966,43 @@ impl Control {
             cluster_secrets,
             access_keys,
             frozen_bytes,
+            frozen_refused,
             trust,
             overlap: cfg.overlap,
         };
         *self.state.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(unsealed);
+    }
+
+    /// The `bucket_frozen` rows of `verified` that a node of the cluster signed ([`nodesig::judge_frozen`]), and the buckets of those
+    /// it refuses (X-DELTA-SCHEMA-MONEY2-28): any node token writes any row of the table, so a row counts only with the signature of a
+    /// node whose key the node knows from a master-verified row. The signer is a node of this block ([`NodeSignKey::of`]) or, for a
+    /// leader standing in another block of the cluster, a server of the signed cluster map ([`super::placed::map_pins`]: the map is
+    /// signed with the operator's map key, so it vouches for a server's key as the `nodes` rows do). Under legacy trust (no generation
+    /// known: no row of the poll was checked) the rows are taken as they are, as every other row is.
+    fn judged_frozen(&self, verified: &rowsig::Verified) -> FrozenJudged {
+        let rows = &verified.snap().frozen;
+        if verified.legacy() {
+            return FrozenJudged {
+                verified: rows.clone(),
+                refused: Vec::new(),
+            };
+        }
+        let map_keys = self
+            .map
+            .as_ref()
+            .and_then(|m| m.current())
+            .map(|c| super::placed::map_pins(&c.map))
+            .unwrap_or_default();
+        nodesig::judge_frozen(rows, |node| {
+            NodeSignKey::of(verified, node)
+                .map(|k| k.key().to_string())
+                .or_else(|| {
+                    map_keys
+                        .iter()
+                        .find(|(id, _, _)| *id == node)
+                        .map(|(_, _, key)| azlin_proto::b64(key))
+                })
+        })
     }
 
     /// The box key of another block of the cluster, unsealed with this node's key; none (logged

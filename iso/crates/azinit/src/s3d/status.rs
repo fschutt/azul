@@ -2256,6 +2256,27 @@ pub(crate) fn refrozen(
         .collect()
 }
 
+/// The refused `bucket_frozen` rows the leader deletes ([`frozen_stmts`]): those of a bucket of its cluster that is not deleted
+/// (`refused`: the buckets whose row the install did not take because no node of the cluster signed it, [`super::control::Unsealed`]
+/// `frozen_refused`). The row of a read-only bucket is written again in the same batch, by the leader's own signature; one of a bucket
+/// that takes writes is dropped as a thawed record is. The record is written with `insert or ignore`, so a row a node token wrote would
+/// otherwise stand and the freeze would never be recorded (X-AR2-A9). A row of another cluster's bucket is left alone.
+pub(crate) fn refused_records(
+    buckets: &[azlin_proto::control::Bucket],
+    refused: &[String],
+    ours: impl Fn(&azlin_proto::control::Bucket) -> bool,
+) -> Vec<String> {
+    refused
+        .iter()
+        .filter(|name| {
+            buckets
+                .iter()
+                .any(|b| &b.name == *name && b.deleted_at.is_none() && ours(b))
+        })
+        .cloned()
+        .collect()
+}
+
 /// The freeze records' row versions ([`refrozen`]), kept in the state home: a restart or a new
 /// term keeps knowing which freeze each record is of.
 pub const FROZEN_FILE: &str = "frozen-generations.json";
@@ -2290,6 +2311,8 @@ fn bucket_generation(control: &super::control::Unsealed, name: &str) -> Option<i
 /// cluster that has no record gets its stored bytes now (as the state machine counts them for the
 /// quota), sealed to the bucket's block key so the control database holds no bucket's usage in
 /// the clear; written once ("insert or ignore") and dropped once the bucket takes writes again.
+/// A bucket has a record when its row VERIFIED (the install keeps only the rows a node of the
+/// cluster signed in `snap.frozen`); a row it refused is deleted first ([`refused_records`]).
 async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTreeMap<String, i64>) {
     let control = node.control.get();
     let mut kept = node.frozen_gens.get();
@@ -2297,6 +2320,7 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
         return (Vec::new(), kept);
     };
     let key_of = |block: i64| block_box_key(&control, &own, block);
+    // the rows that verified: `snap.frozen` holds no other (a forged row is no record, X-DELTA-SCHEMA-MONEY2-28)
     let recorded: std::collections::BTreeSet<String> = control
         .snap
         .frozen
@@ -2338,9 +2362,11 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
         // unread: nothing recorded or dropped, the next heartbeat tries again
         Read::Absent | Read::Failed(_) => return (Vec::new(), kept),
     };
-    // a record of another freeze goes first; the insert below writes this one's bytes
+    // a record of another freeze goes first; the insert below writes this one's bytes. So does a row nobody of the cluster signed
     let mut stmts = Vec::new();
-    for (bucket, _) in &again {
+    let ours = |b: &azlin_proto::control::Bucket| key_of(b.block_id).is_some();
+    let forged = refused_records(&control.snap.buckets, &control.frozen_refused, ours);
+    for bucket in again.iter().map(|(bucket, _)| bucket).chain(&forged) {
         stmts.push(Stmt::new(
             "delete from bucket_frozen where bucket = ?1",
             args![bucket.clone()],
@@ -7115,6 +7141,52 @@ mod tests {
         let (record, drop) = frozen_changes(&buckets, &recorded, |b| b.block_id == 1, held);
         assert_eq!(record, vec![("d-new".to_string(), 900 << 20)]);
         assert_eq!(drop, vec!["d-paid".to_string()]);
+    }
+
+    /// X-AR2-A9 with X-DELTA-SCHEMA-MONEY2-28 (`planning/architecture.md` 4.1: a node-written row is judged by its signature): the rows the
+    /// install refused (a node token wrote them) are deleted by the leader - those of buckets of its cluster that exist, whether the
+    /// bucket is read-only (the record is written again in the same batch, the insert being `insert or ignore`) or takes writes - and
+    /// never one of another cluster's bucket or of a deleted one. A refused row is no record: `recorded` holds the verified rows only, so
+    /// the read-only bucket with a forged row is recorded.
+    #[test]
+    fn x_ar2_a9_the_leader_deletes_the_rows_nobody_of_the_cluster_signed_and_records_the_freeze_again(
+    ) {
+        use azlin_proto::control::{Bucket, ReadOnlyWhy};
+        let bucket = |name: &str, block_id: i64, read_only: bool| Bucket {
+            name: name.into(),
+            block_id,
+            quota_bytes: azlin_proto::units::ByteSize::tib(1),
+            read_only,
+            canary: false,
+            created_at: 0,
+            deleted_at: None,
+            retention_days: azlin_proto::units::Days::new(14),
+            lockdown_until: None,
+            ban_until: None,
+            read_only_reason: ReadOnlyWhy::Unpaid,
+        };
+        let mut gone = bucket("d-gone", 1, true);
+        gone.deleted_at = Some(5);
+        let buckets = vec![
+            bucket("d-frozen", 1, true),
+            bucket("d-open", 1, false),
+            bucket("d-elsewhere", 9, true),
+            gone,
+        ];
+        let refused: Vec<String> = ["d-frozen", "d-open", "d-elsewhere", "d-gone", "d-unknown"]
+            .map(String::from)
+            .into();
+        let ours = |b: &Bucket| b.block_id == 1;
+        assert_eq!(
+            refused_records(&buckets, &refused, ours),
+            vec!["d-frozen".to_string(), "d-open".to_string()],
+            "the rows of its cluster's buckets that exist: a read-only one and one that takes writes"
+        );
+        // the forged row of the read-only bucket is no record: the bucket is recorded, by the leader's own signature
+        let recorded = std::collections::BTreeSet::new();
+        let (record, thawed) = frozen_changes(&buckets, &recorded, ours, |_| Read::Found(7));
+        assert_eq!(record, vec![("d-frozen".to_string(), 7)]);
+        assert!(thawed.is_empty());
     }
 
     /// DURABLE27 round 2 (a K4 pattern): a freeze record had no generation. A thaw and a refreeze
