@@ -17,7 +17,7 @@
 //!   presented) opens nothing once [`JOIN_DEADLINE`] has passed since it was made, paid or not
 //!   (DRIFT D-4: the token of an enrollment that never reached its device).
 //!
-//! The refresh enforces both at every presentation of a token ([`lapse_of`] is the one derivation);
+//! The refresh enforces both at every presentation of a token (`lapse_of` is the one derivation);
 //! [`sweep_families`] is the tick's housekeeping pass that REVOKES the families that lapsed, a
 //! bounded number per pass, so that they stop counting as live.
 

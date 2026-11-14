@@ -1,5 +1,5 @@
 //! Who refreshes and what they prove (planning/architecture.md section 2.4 "refresh: device key or
-//! token -> short-lived credentials", section 5.3 "App principals never [rotate]: ... They
+//! token -> short-lived credentials", section 5.3 "App principals never do: ... They
 //! authenticate with a non-rotating, scoped, expiring key pair instead", section 5.11 "SSO
 //! attestation"; build unit S9, lane W1-S9b).
 //!
