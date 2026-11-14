@@ -232,6 +232,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("config show"),
     local("config set").on(CONFIG),
     change("schema apply").on(ENV).asks(),
+    read("db check-scope"),
+    change("db setup").on(ENV),
     change("block create").on(BLOCK),
     read("block list"),
     read("block placement"),

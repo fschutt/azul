@@ -935,6 +935,7 @@ mod tests {
             env: "dev".into(),
             url,
             drive_mac_setting: None,
+            split: false,
         };
         let errors = renew_errors(&ctl, 0).await;
         assert!(

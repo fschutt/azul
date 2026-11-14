@@ -183,6 +183,16 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "select chunk_id from missing where slot = ?1",
         &["missing"],
     ),
+    (
+        "each statement of a script starts afresh (the second create table, a drop after it)",
+        "create table a (x); create table b (y); drop table if exists c;",
+        &["a", "b", "c"],
+    ),
+    (
+        "the statements of a trigger's body start afresh too",
+        "create trigger tg after insert on t begin insert into log(x) values (1); update u set y = 1; end",
+        &["t", "log", "u"],
+    ),
 ];
 
 #[test]

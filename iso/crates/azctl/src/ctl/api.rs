@@ -356,6 +356,37 @@ pub fn setup_schema_apply(io: Io, env: Option<&str>, dry_run: bool) -> Result<Ac
     )
 }
 
+/// The check of every stored token on every database of the set (`db check-scope`, ARCH29 9.12.3): the pair lines and ONE verdict line.
+pub fn databases_check(io: Io, env: Option<&str>) -> Result<super::dbsetup::DatabasesDoc, Failure> {
+    call(
+        io,
+        env,
+        "db check-scope",
+        false,
+        move |cfg, env, _admitted| async move {
+            let mut extra = super::dbsetup::role_subjects(&cfg, &env);
+            extra.extend(super::dbsetup::minted_subjects(&cfg, &env).await);
+            let report = super::dbcheck::check(&cfg, &env, extra).await?;
+            Ok(super::dbsetup::DatabasesDoc::of_check(&report))
+        },
+    )
+}
+
+/// "Make and check the databases" (`db setup`, ARCH29 9.12.6): makes the databases the environment lacks, applies each its schema, checks every token and probes
+/// whether revoking one database's tokens reaches its group. The owner's one check is this call's verdict line and group line.
+pub fn databases_setup(io: Io, env: Option<&str>) -> Result<super::dbsetup::DatabasesDoc, Failure> {
+    call(
+        io,
+        env,
+        "db setup",
+        false,
+        move |mut cfg, env, _admitted| async move {
+            let outcome = super::dbsetup::run(&mut cfg, &env).await?;
+            Ok(outcome.doc())
+        },
+    )
+}
+
 /// Makes the environment's first cluster-map key (`map key init`); its plan (`dry_run`) unlocks
 /// nothing and changes nothing.
 pub fn setup_map_key_init(io: Io, env: Option<&str>, dry_run: bool) -> Result<Action, Failure> {

@@ -167,6 +167,9 @@ pub struct Ctl {
     /// wrangler.toml's with the environment's own settings over it), as the text it is; none where no token server is deployed - the local
     /// stack, a [`Ctl::with_token`]. What a drive row's MAC is read against beside the knob's row ([`Ctl::drive_macs`], X-DELTA-MONEY11-4).
     pub drive_mac_setting: Option<String>,
+    /// Whether the other databases of the set (`ops`, `accounts`, `biz`) have providers of their own (ARCH29 9.12.4): this connection is then to `ctl`
+    /// alone, and its schema is `ctl`'s file ([`Ctl::schema_sql`]) and not the whole set in one database.
+    pub split: bool,
 }
 
 impl Ctl {
@@ -216,6 +219,7 @@ impl Ctl {
             env: env.to_string(),
             url,
             drive_mac_setting: super::workers::deployed_drive_mac_setting(cfg, env)?,
+            split: super::dbcheck::is_split(cfg, env),
         })
     }
 
@@ -227,6 +231,17 @@ impl Ctl {
             env: env.into(),
             url: url.into(),
             drive_mac_setting: None,
+            split: false,
+        }
+    }
+
+    /// The schema this connection applies: the whole set in one database, or `ctl`'s own file once the other databases are split off.
+    #[must_use]
+    pub fn schema_sql(&self) -> &'static str {
+        if self.split {
+            azlin_proto::schema::CTL_SET
+        } else {
+            SCHEMA_SQL
         }
     }
 
@@ -257,7 +272,7 @@ impl Ctl {
     /// they applied.
     pub async fn apply_schema(&self) -> anyhow::Result<usize> {
         self.copy_target_columns().await?;
-        let n = self.client.apply_schema(SCHEMA_SQL).await?;
+        let n = self.client.apply_schema(self.schema_sql()).await?;
         self.client
             .execute_many(&[super::schema::record_version(now())])
             .await?;
@@ -304,6 +319,13 @@ impl Ctl {
     pub async fn apply_migrations(&self) -> anyhow::Result<usize> {
         let mut added = 0;
         for (table, col, ty) in MIGRATIONS {
+            // a split `ctl` does not hold the tables that moved: their columns are the other databases' schema files' (fresh)
+            if self.split
+                && azlin_proto::authority::home_of(table)
+                    != azlin_proto::authority::Home::One(azlin_proto::q::Db::Ctl)
+            {
+                continue;
+            }
             let has: bool = self
                 .rows(&format!("pragma table_info({table})"), vec![])
                 .await?

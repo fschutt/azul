@@ -20,6 +20,7 @@ Commands:
   init         Interactive first-time setup: Turso, keys, secrets repo; secrets go to the OS keychain
   config       Show or change ctl's configuration (`config set secrets.repo <url|path>`)
   schema       Apply `schema/control.sql` to the environment's database
+  db           The control plane's databases (`ctl`, `ops`, `accounts`, `biz`): which token opens which
   block        Blocks: create, list, rotate secrets
   node         Nodes: add (seed + node.toml), list
   bucket       Buckets: create, list, set flags, delete
@@ -183,6 +184,52 @@ Options:
 
 ```
 azctl schema apply [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+### `azctl db`
+
+The control plane's databases (`ctl`, `ops`, `accounts`, `biz`): which token opens which
+
+```
+azctl db [OPTIONS] <COMMAND>
+
+Commands:
+  check-scope  Try every stored token on every database it must NOT open, and say ONE line: `ALL GOOD`, `STOP: <token> opened <database>` or `NOT SPLIT`
+  setup        Make the databases the environment lacks, apply each its schema, check every token and probe the group: ONE verdict line and the GROUP-REVOKE line
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl db check-scope`
+
+Try every stored token on every database it must NOT open, and say ONE line: `ALL GOOD`, `STOP: <token> opened <database>` or `NOT SPLIT`
+
+```
+azctl db check-scope [OPTIONS]
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl db setup`
+
+Make the databases the environment lacks, apply each its schema, check every token and probe the group: ONE verdict line and the GROUP-REVOKE line
+
+```
+azctl db setup [OPTIONS]
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -475,6 +522,7 @@ Options:
       --meta-disk <META_DISK>  The server's SSD for the metadata group (formatted azlin-meta, node.toml [meta]; the Raft log mirrored on azlin-data0). Without it the metadata stays on the data disks, mirrored
       --plain-http             Plain HTTP on :9000 until the block's certificate is loaded (before `azctl cert issue`)
       --no-offsite             Write no [offsite] into node.toml (a node that keeps no off-site copy). Without it the secrets repo's <env>/offsite.url, .user and .password are required
+      --wipe-labelled          The server held an azlin node before: format its disks that carry a node's label too. Without it the script stops, before it writes, at a disk that carries one (it is another node's unless that node is gone)
       --dry-run                
   -h, --help                   Print help
 ```
@@ -511,6 +559,7 @@ Options:
       --no-boot-disk-data      The boot disk holds only the image (default on a dedicated server: the rest of it is azlin-data0)
       --meta-disk <META_DISK>  The new server's metadata SSD (required when the node's node.toml names [meta] dir)
       --keep-data              The data disks were moved or copied (labels azlin-data*): no mkfs, the node catches up from the log
+      --wipe-labelled          The new server held an azlin node before: format its disks that carry a node's label too (as for `node provision`). The node's own server needs no flag
       --ssh-key <SSH_KEY>      
       --host-key <HOST_KEY>    The new server's rescue system's SSH host key fingerprint (SHA256:...) as the provider's console shows it, as for `node provision`
       --cancel-old             
@@ -610,6 +659,7 @@ Options:
       --data-disk <DATA_DISK>  The new server's data disks, once per disk (`node provision --data-disk`; a dedicated server has no default)
       --json                   One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --meta-disk <META_DISK>  The new server's metadata SSD (`node provision --meta-disk`). Without it the metadata stays on the data disks, mirrored
+      --wipe-labelled          The new server held an azlin node before: format its disks that carry a node's label too (as for `node provision`). The old node's own server needs no flag
       --cancel-old             
       --dry-run                
   -h, --help                   Print help
@@ -660,7 +710,7 @@ Buckets: create, list, set flags, delete
 azctl bucket [OPTIONS] <COMMAND>
 
 Commands:
-  move    Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy
+  move    Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy after 7 days or the bucket's version retention, if longer (`--yes`: earlier). Refused between two blocks of one cluster, and for a bucket with long-lived access keys
   sweep   Finish a bucket move whose sweep is pending (`bucket list` names it; the watcher pages move-sweep-pending; AzCtl: Buckets, Finish move): runs the sweep that brings the old block's late writes and deletes over, once every node of both clusters reads its entries
   create  
   list    
@@ -676,7 +726,7 @@ Options:
 
 #### `azctl bucket move`
 
-Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy
+Move a bucket to another block (§7.10): copy, switch, redirect; `--finish` deletes the old copy after 7 days or the bucket's version retention, if longer (`--yes`: earlier). Refused between two blocks of one cluster, and for a bucket with long-lived access keys
 
 ```
 azctl bucket move [OPTIONS] --to <TO> <NAME>
@@ -689,6 +739,7 @@ Options:
       --to <TO>    
       --finish     
       --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    The plan: what would be copied and switched (or deleted with --finish), and what the run would refuse; nothing is changed
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
@@ -1981,7 +2032,7 @@ Commands:
   status   Sites, their nodes, blocks, buckets and fill, pending moves, and where new buckets go
   set      
   prefer   "We now prefer these servers": this site gets --weight, every other site at most --others
-  drain    No new buckets at this site; --move moves its buckets to the best other block, --finish deletes the old copies
+  drain    Plans a site's drain, changing nothing; --move marks the site draining (no new buckets) and moves its buckets to the best other block, --finish deletes the old copies. --dry-run plans whatever else is given
   undrain  
 
 Options:
@@ -2078,7 +2129,7 @@ Options:
 
 #### `azctl site drain`
 
-No new buckets at this site; --move moves its buckets to the best other block, --finish deletes the old copies
+Plans a site's drain, changing nothing; --move marks the site draining (no new buckets) and moves its buckets to the best other block, --finish deletes the old copies. --dry-run plans whatever else is given
 
 ```
 azctl site drain [OPTIONS] <NAME>
@@ -2091,6 +2142,7 @@ Options:
       --move       
       --finish     
       --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --dry-run    
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help       Print help
 ```
@@ -3207,11 +3259,14 @@ Commands:
   list               The reversals of the last days (open ones first) with their checkout; `--all` every kind
   show               One event, its checkout, the checkout's other events, its mandate's reversals
   accept             Record that a reversal's loss is accepted (§18.2: a reversal costs at most one period)
+  keep               Record that a late payment was served by hand, or is kept on purpose: it no longer counts for the `late-payment` page, which resolves once none is left. No refund is asked. Only a payment that still waits takes it: one a refund booked after it answers is refused, and the refusal names the one that waits
   stop-mandate       No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2)
+  restore            Undo a reversal that did not stand (a refund that failed, a dispute the merchant won, a failure event of an earlier attempt that reversed a paid checkout): books the correction and approves the checkout again once no other reversal of it stands
   cash               Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code
   unsettled          The payments and reversals in another currency still waiting for their euros
   refund             Refunds a payment (`paid` event) at its provider, all of it or `--amount` in the checkout's currency, once per payment; the provider's webhook then books the refund as a reversal
   import-settlement  The euros of every payment, refund and chargeback in a dLocal or EBANX settlement report (settled in euros), each event once; a report imported again changes nothing
+  reconcile          What a dLocal or EBANX settlement report says against the books, offline and read-only: the rows the provider reports that no payment event of ours stands for (a refund or a dispute whose webhook never booked), the rows that wait for `import-settlement` and the ones that differ
   settle             The euros a payment in another currency became, from the provider's settlement report (dLocal, EBANX: their APIs do not say); the books post it with them
 
 Options:
@@ -3274,6 +3329,25 @@ Options:
   -h, --help         Print help
 ```
 
+#### `azctl payments keep`
+
+Record that a late payment was served by hand, or is kept on purpose: it no longer counts for the `late-payment` page, which resolves once none is left. No refund is asked. Only a payment that still waits takes it: one a refund booked after it answers is refused, and the refusal names the one that waits
+
+```
+azctl payments keep [OPTIONS] <ID>
+
+Arguments:
+  <ID>  The late `paid` event (`payments list --kind paid`)
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --note <NOTE>  Why (kept with the decision)
+      --dry-run      Show the plan; change nothing
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help         Print help
+```
+
 #### `azctl payments stop-mandate`
 
 No more period tokens for the event's mandate (the plan's rule for a repeat, §18.2)
@@ -3292,6 +3366,25 @@ Options:
   -h, --help       Print help
 ```
 
+#### `azctl payments restore`
+
+Undo a reversal that did not stand (a refund that failed, a dispute the merchant won, a failure event of an earlier attempt that reversed a paid checkout): books the correction and approves the checkout again once no other reversal of it stands
+
+```
+azctl payments restore [OPTIONS] <ID>
+
+Arguments:
+  <ID>  
+
+Options:
+      --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
+      --note <NOTE>  Why (kept in the audit row)
+      --dry-run      Show the plan; change nothing
+      --yes          Answer yes to confirmations (scripted tests against a test account only)
+      --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help         Print help
+```
+
 #### `azctl payments cash`
 
 Cash by post (CONTRACT cash v1): read, activate or reject a customer's activation code
@@ -3304,6 +3397,7 @@ Commands:
   show      Read and check a code (`AZC1-...`, any case, spaces or dashes): its MAC, its checkout, the amount, the status
   activate  The cash arrived: mark the checkout paid the provider's way; the customer's app finds its drive at its next poll (nobody tells the customer)
   reject    Reject it; the customer's app shows the reason at its next poll
+  refund    The cash went back to the customer (a withdrawal, a drive that could not be handed over): book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales journal and the VAT return take the sale back and the checkout stops issuing months. It sends no money
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -3382,6 +3476,25 @@ Options:
   -h, --help             Print help
 ```
 
+##### `azctl payments cash refund`
+
+The cash went back to the customer (a withdrawal, a drive that could not be handed over): book the refund - a signed `refund` event, the mirror of `activate`'s `paid` - so the sales journal and the VAT return take the sale back and the checkout stops issuing months. It sends no money
+
+```
+azctl payments cash refund [OPTIONS] <CODE>
+
+Arguments:
+  <CODE>  
+
+Options:
+      --amount <AMOUNT>  The cents that go back; default everything not refunded yet
+      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
+      --dry-run          Show the plan; post nothing
+      --yes              Answer yes to confirmations (scripted tests against a test account only)
+      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help             Print help
+```
+
 #### `azctl payments unsettled`
 
 The payments and reversals in another currency still waiting for their euros
@@ -3411,8 +3524,9 @@ Options:
       --payment <PAYMENT>  The provider's payment, where the checkout has several (a renewal's months)
       --amount <AMOUNT>    Part of it, in the checkout's currency (`12.50`); default all of it
       --yes                Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run            Show the plan; ask nothing of the provider
       --json               One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --retry              Ask again for a refund whose answer was lost (its request is on record): the provider gets the same key, so the amount is the one asked before (`--amount`), on the day of that ask; a refund booked since is not asked again. Look at the provider's dashboard first
+      --dry-run            Show the plan; ask nothing of the provider
   -h, --help               Print help
 ```
 
@@ -3429,6 +3543,24 @@ Arguments:
 
 Options:
       --dry-run    Show what it would record; record nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl payments reconcile`
+
+What a dLocal or EBANX settlement report says against the books, offline and read-only: the rows the provider reports that no payment event of ours stands for (a refund or a dispute whose webhook never booked), the rows that wait for `import-settlement` and the ones that differ
+
+```
+azctl payments reconcile [OPTIONS] <PROVIDER> <FILE>
+
+Arguments:
+  <PROVIDER>  ebanx | dlocal
+  <FILE>      The report (CSV) as the provider sends it
+
+Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
       --yes        Answer yes to confirmations (scripted tests against a test account only)
       --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
@@ -3880,13 +4012,14 @@ Arguments:
   <DRIVE>  
 
 Options:
-      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
-      --reason <REASON>  Shown to the user: one line, up to 300 characters
-      --grace <GRACE>    Hours the drive still reads (0: it locks at once; at most 720)
-      --yes              Answer yes to confirmations (scripted tests against a test account only)
-      --dry-run          Show the plan; change nothing
-      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help             Print help
+      --env <ENV>             Environment: trial | live (dev commands use their own `dev` environment)
+      --reason <REASON>       Shown to the user: one line, up to 300 characters
+      --grace <GRACE>         Hours the drive still reads (0: it locks at once; at most 720), counted from the confirmation
+      --yes                   Answer yes to confirmations (scripted tests against a test account only)
+      --json                  One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --without-share-blocks  Ban although the drive's share manifests could not be listed: they are not blocked
+      --dry-run               Show the plan; change nothing
+  -h, --help                  Print help
 ```
 
 #### `azctl drives unban`
@@ -4657,6 +4790,8 @@ Options:
           
       --special-prepayment <SPECIAL_PREPAYMENT>
           
+      --corrected
+          The UStVA replaces the one recorded for the period (Kz 10): a new row that is then the return in effect. A period recorded already is otherwise not recorded again; its payment day, reference or note are added to its row
       --dry-run
           
   -h, --help
@@ -4891,13 +5026,15 @@ Arguments:
   <DISK>  
 
 Options:
-      --env <ENV>            Environment: trial | live (dev commands use their own `dev` environment)
-      --limit <LIMIT>        [default: 200]
-      --after-pg <AFTER_PG>  Continue from this placement group (the last answer's `next_pg`)
-      --yes                  Answer yes to confirmations (scripted tests against a test account only)
-      --cluster <CLUSTER>    [default: eu1]
-      --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-  -h, --help                 Print help
+      --env <ENV>                  Environment: trial | live (dev commands use their own `dev` environment)
+      --limit <LIMIT>              [default: 200]
+      --after-pg <AFTER_PG>        Continue from this placement group (the last answer's `next_pg`)
+      --yes                        Answer yes to confirmations (scripted tests against a test account only)
+      --after-chunk <AFTER_CHUNK>  With `--after-pg` and `--after-pos`: continue after this shard of the group (the last answer's `next_chunk`), for a group with more shards on the disk than a page
+      --json                       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --after-pos <AFTER_POS>      The position of the shard `--after-chunk` names (the last answer's `next_pos`)
+      --cluster <CLUSTER>          [default: eu1]
+  -h, --help                       Print help
 ```
 
 ### `azctl watch`
@@ -4928,6 +5065,7 @@ Commands:
   test     A test alert: the watcher sends it on its next run through every channel it has
   mute     Mute a class: its pages open and show in AzCtl, nobody is told until the mute ends
   unmute   Lift a mute; an open page of the class is told on the watcher's next run
+  resolve  Close an open page by hand, with an audit row: only a page of a class this AzCtl does not know (a newer watcher wrote it) or one a release retired; a page of a known class is closed by its rule
   rules    Every alert class: its severity, when it opens, its notice and what to do
   silence  Silences: alerts matching labels open and show as silenced, but page nobody until the silence ends (at most 90 days)
 
@@ -5005,6 +5143,24 @@ Options:
       --yes            Answer yes to confirmations (scripted tests against a test account only)
       --json           One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help           Print help
+```
+
+#### `azctl alerts resolve`
+
+Close an open page by hand, with an audit row: only a page of a class this AzCtl does not know (a newer watcher wrote it) or one a release retired; a page of a known class is closed by its rule
+
+```
+azctl alerts resolve [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  The page's key, as `alerts list` shows it (`node-down:n7`)
+
+Options:
+      --dry-run    Show the plan; change nothing
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
 ```
 
 #### `azctl alerts rules`
@@ -5097,17 +5253,18 @@ The secrets repo (D26): age-encrypted YAML per environment, your identity in the
 azctl secrets [OPTIONS] <COMMAND>
 
 Commands:
-  init           Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
-  edit           Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk
-  get            A value: `trial/cloudflare.token`
-  set            
-  list           
-  push           Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
-  rotate         A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
-  anchor         The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
-  add-recipient  
-  status         The presence and age of every secret ctl rotates or renews (never a value)
-  issuer-keys    The blind-RSA issuer keys of every tier for a year, added to the token server's set
+  init              Your age identity (in the keychain; a new one's private key printed once, to keep) and the repo layout; `--local` without a remote
+  edit              Decrypt a file into $EDITOR, re-encrypt on save; plaintext never stays on disk
+  get               A value: `trial/cloudflare.token`
+  set               
+  list              
+  push              Install a Worker's secrets from the secrets repo: `push token-server` or `push watcher`
+  rotate            A new value for what ctl mints itself: `token-master` (a new generation, §4.9), `node-admin <node>|--all` (through the node, §7.2); provider keys rotate at the provider
+  anchor            The keychain's token-master generation as the nodes' trust anchor (node.toml `master_keys`, through each node's admin token); they drop their pinned trust (§4.9)
+  add-recipient     A key that opens the secrets repo and the servers' daily exports of the control database: its `age1...` public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
+  remove-recipient  A key that no longer opens them: it leaves the repo's recipients and the servers' row. What it could read stays readable by it (the repo's history, the exports already made)
+  status            The presence and age of every secret ctl rotates or renews (never a value)
+  issuer-keys       The blind-RSA issuer keys of every tier for a year, added to the token server's set
 
 Options:
       --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
@@ -5253,8 +5410,27 @@ Options:
 
 #### `azctl secrets add-recipient`
 
+A key that opens the secrets repo and the servers' daily exports of the control database: its `age1...` public key joins the repo's recipients, every file is encrypted again, and the servers are told (node_config backup_recipients)
+
 ```
 azctl secrets add-recipient [OPTIONS] <PUBKEY>
+
+Arguments:
+  <PUBKEY>  
+
+Options:
+      --env <ENV>  Environment: trial | live (dev commands use their own `dev` environment)
+      --yes        Answer yes to confirmations (scripted tests against a test account only)
+      --json       One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+  -h, --help       Print help
+```
+
+#### `azctl secrets remove-recipient`
+
+A key that no longer opens them: it leaves the repo's recipients and the servers' row. What it could read stays readable by it (the repo's history, the exports already made)
+
+```
+azctl secrets remove-recipient [OPTIONS] <PUBKEY>
 
 Arguments:
   <PUBKEY>  
@@ -5807,6 +5983,7 @@ Options:
       --enabled <ENABLED>        `true` or `false` [possible values: true, false]
       --json                     One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
       --admin-from <ADMIN_FROM>  Where the admin port answers from while the firewall is on (IPv4 ranges, comma separated; "" opens it to anyone, the token still guards it). Without it each node keeps its own
+      --lock-out                 Apply an --admin-from that holds no range with this machine's address (as the node sees it). A node refuses such a list otherwise: the admin port would close to you and only the rescue system would reach the node's settings again
       --dry-run                  
   -h, --help                     Print help
 ```

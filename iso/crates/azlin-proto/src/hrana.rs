@@ -414,6 +414,14 @@ pub enum HranaError {
     },
     #[error("bad response: {0}")]
     Protocol(String),
+    /// A statement that names a table of another database than the handle's (ARCH29 9.12.3): refused by the guard of a
+    /// [`crate::dbs::Handle`] before anything was sent, so nothing was written and a retry changes nothing.
+    #[error("wrong database: {table} lives in {home}, not in {handle}: nothing was sent")]
+    WrongDatabase {
+        table: String,
+        home: &'static str,
+        handle: &'static str,
+    },
 }
 
 /// The schema epoch this build writes and expects: `schema_meta`'s `epoch` after `azctl schema
@@ -558,7 +566,10 @@ impl HranaError {
         match self {
             HranaError::Stmt(msg, _) => Some(StmtKind::of_message(msg)),
             HranaError::Partial { cause, .. } => cause.kind(),
-            HranaError::Transport(_) | HranaError::Http(..) | HranaError::Protocol(_) => None,
+            HranaError::Transport(_)
+            | HranaError::Http(..)
+            | HranaError::Protocol(_)
+            | HranaError::WrongDatabase { .. } => None,
         }
     }
 
@@ -631,6 +642,8 @@ impl crate::outcome::Classified for HranaError {
             HranaError::Transport(_) | HranaError::Protocol(_) | HranaError::Partial { .. } => {
                 Failure::NoAnswer
             }
+            // refused before it was sent: the statement is wrong, and sending it again is wrong again
+            HranaError::WrongDatabase { .. } => Failure::Rejected,
             HranaError::Http(status, _) => match *status {
                 400 | 413 | 414 | 415 | 422 => Failure::Rejected,
                 408 | 425 | 429 => Failure::Busy,
@@ -766,6 +779,20 @@ impl Tx {
     pub fn merge(&mut self, other: Tx) -> &mut Tx {
         self.steps.extend(other.steps);
         self
+    }
+
+    /// The SQL of every step, the writes and the checks, in order: what a guard reads before the transaction is sent ([`crate::dbs::Handle::commit`]).
+    pub fn sqls(&self) -> Vec<&str> {
+        self.steps
+            .iter()
+            .map(|s| match s {
+                Step::Write(w) => w.sql.as_str(),
+                Step::Check(Check::Exists(q, _) | Check::Absent(q, _), _) => q.as_str(),
+                // a check on the changes of the write before it names no table
+                Step::Check(_, _) => "",
+            })
+            .filter(|q| !q.is_empty())
+            .collect()
     }
 
     /// Whether it writes nothing.
@@ -1542,7 +1569,7 @@ pub fn tables_of(sql: &str) -> Vec<String> {
             ctes.push(name);
         }
     }
-    let first = t.iter().find_map(|x| match x {
+    let mut first = t.iter().find_map(|x| match x {
         SqlTok::Word(w) => Some(w.as_str()),
         _ => None,
     });
@@ -1580,6 +1607,12 @@ pub fn tables_of(sql: &str) -> Vec<String> {
                     for f in &mut stack {
                         *f = SqlFrame::default();
                     }
+                    // the next statement of the text starts afresh (a script, a trigger's body)
+                    (want_on, table_kw_seen, renamed) = (false, false, false);
+                    first = t[i + 1..].iter().find_map(|x| match x {
+                        SqlTok::Word(w) => Some(w.as_str()),
+                        _ => None,
+                    });
                 }
                 _ => stack[top].expect = false,
             }

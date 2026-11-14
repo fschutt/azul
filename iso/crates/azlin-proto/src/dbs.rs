@@ -1,0 +1,475 @@
+//! One database, one handle (ARCH29 9.12.3, lane ARCH31-4P; planning/architecture.md 4.1 one writer each, D37).
+//!
+//! The control database was one place and `hrana::Client` its one door. Since version 5 its tables live in four databases (`ctl`, `ops`,
+//! `accounts`, `biz`: [`crate::authority::HOMES`]) and a process holds one door for each it may open. A [`Handle`] is a [`Client`] tagged with its
+//! [`Db`] and a GUARD: every statement that goes through it is read with [`crate::hrana::tables_of`], the one reading of a statement's tables, and a
+//! table that lives in another database is a statement for another handle (`Home::Every` tables, `schema_meta` and `leases`, are any handle's; a name
+//! the matrix does not list is neutral). [`Dbs`] holds the handles a process has: the token server's are `ctl`, `accounts` and `biz`; AzCtl's are all four
+//! (`ops`, `accounts` and `biz` on first use, so a command that needs only `ctl` needs no other token).
+//!
+//! The guard has two modes ([`Mode`]). `Count` lets the statement through and counts it (and keeps the first few, to say which): the mode of the
+//! logical split, while a statement that joins two databases is still being replaced (`private_gates_tests::CROSS_ALLOWED`, 9.12.2 A1..A11). `Refuse`
+//! answers [`HranaError::WrongDatabase`] BEFORE anything is sent, in production too (13): it is what unit U5 turns on, when the allowlist is empty.
+//!
+//! The probe at the end is the one question every check of a token asks (`azctl db check-scope`, the Worker's start): one harmless `select 1`, and the
+//! answer sorted into opens, refused and unreachable.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::authority::{home_of, table, Home};
+use crate::hrana::{
+    split_sql, tables_of, Client, HranaError, HttpPost, Rows, Stmt, Tx, TxError, Value,
+};
+use crate::outcome::{Classified, Failure};
+use crate::q::Db;
+use crate::secret::Secret;
+
+/// What the guard does with a statement that names a table of another database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Count it and send it (the logical split: all four handles may be one physical database).
+    Count,
+    /// Answer [`HranaError::WrongDatabase`] and send nothing.
+    Refuse,
+}
+
+/// The first table of `sql` that does not live in `db`, with the database it lives in. A table of every database, and a name no schema file has (a node's
+/// own SQLite tables), is none.
+#[must_use]
+pub fn foreign_table(db: Db, sql: &str) -> Option<(String, Db)> {
+    let here = physical(db);
+    tables_of(sql).into_iter().find_map(|t| {
+        table(&t)?;
+        match home_of(&t) {
+            Home::One(home) if home != here => Some((t, home)),
+            _ => None,
+        }
+    })
+}
+
+/// The database whose schema file holds the tables of `db`: the node databases that do not exist before 4b and 4c (`fleet`, `tele`, `bulk`, and `rel`) are
+/// `ctl`'s file.
+#[must_use]
+pub const fn physical(db: Db) -> Db {
+    match db {
+        Db::Ops | Db::Accounts | Db::Biz => db,
+        Db::Ctl | Db::Rel | Db::Fleet | Db::Tele | Db::Bulk => Db::Ctl,
+    }
+}
+
+/// What a guard has seen, for the tests that say "the token server's foreign statements go to zero" and for a check that says which.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Counts {
+    /// The statements that went through the guard.
+    pub seen: u64,
+    /// Those that named a table of another database.
+    pub foreign: u64,
+    /// The first of them, `(the table, the database it lives in, the statement)`, at most [`LOG_MAX`].
+    pub first: Vec<(String, Db, String)>,
+}
+
+/// How many foreign statements a guard keeps for the report.
+pub const LOG_MAX: usize = 50;
+
+#[derive(Default)]
+struct Seen {
+    seen: AtomicU64,
+    foreign: AtomicU64,
+    first: Mutex<Vec<(String, Db, String)>>,
+}
+
+/// A [`Client`] of one database, with its guard.
+#[derive(Clone)]
+pub struct Handle<H> {
+    db: Db,
+    client: Client<H>,
+    mode: Mode,
+    seen: Arc<Seen>,
+}
+
+impl<H: HttpPost> Handle<H> {
+    /// The handle of `db` over `client`, in `mode`.
+    pub fn new(db: Db, client: Client<H>, mode: Mode) -> Handle<H> {
+        Handle {
+            db,
+            client,
+            mode,
+            seen: Arc::new(Seen::default()),
+        }
+    }
+
+    #[must_use]
+    pub fn db(&self) -> Db {
+        self.db
+    }
+
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// The transport, for what is about the door and not about a statement: its URL, its token. A statement sent through it is NOT guarded, which is why
+    /// it is a method of its own that the source gate can name.
+    #[must_use]
+    pub fn client(&self) -> &Client<H> {
+        &self.client
+    }
+
+    /// What the guard has seen so far (clones of a handle share it).
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        Counts {
+            seen: self.seen.seen.load(Ordering::Relaxed),
+            foreign: self.seen.foreign.load(Ordering::Relaxed),
+            first: self
+                .seen
+                .first
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        }
+    }
+
+    /// Reads each statement: counts it, and in [`Mode::Refuse`] refuses the first that is not this database's.
+    fn guard<'a>(&self, sqls: impl IntoIterator<Item = &'a str>) -> Result<(), HranaError> {
+        for sql in sqls {
+            self.seen.seen.fetch_add(1, Ordering::Relaxed);
+            let Some((table, home)) = foreign_table(self.db, sql) else {
+                continue;
+            };
+            self.seen.foreign.fetch_add(1, Ordering::Relaxed);
+            {
+                let mut first = self
+                    .seen
+                    .first
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if first.len() < LOG_MAX {
+                    first.push((table.clone(), home, sql.to_string()));
+                }
+            }
+            if self.mode == Mode::Refuse {
+                return Err(HranaError::WrongDatabase {
+                    table,
+                    home: home.name(),
+                    handle: self.db.name(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// [`Client::execute_many`], guarded.
+    ///
+    /// # Errors
+    /// [`HranaError::WrongDatabase`] (nothing was sent) or the client's.
+    pub async fn execute_many(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
+        self.guard(stmts.iter().map(|s| s.sql.as_str()))?;
+        self.client.execute_many(stmts).await
+    }
+
+    /// [`Client::query`], guarded.
+    ///
+    /// # Errors
+    /// As [`Handle::execute_many`].
+    pub async fn query(&self, sql: &str, args: Vec<Value>) -> Result<Rows, HranaError> {
+        self.guard([sql])?;
+        self.client.query(sql, args).await
+    }
+
+    /// [`Client::execute`], guarded.
+    ///
+    /// # Errors
+    /// As [`Handle::execute_many`].
+    pub async fn execute(&self, sql: &str, args: Vec<Value>) -> Result<u64, HranaError> {
+        self.guard([sql])?;
+        self.client.execute(sql, args).await
+    }
+
+    /// [`Client::transaction`], guarded: one foreign statement refuses the whole transaction.
+    ///
+    /// # Errors
+    /// As [`Handle::execute_many`].
+    pub async fn transaction(&self, stmts: &[Stmt]) -> Result<Vec<Rows>, HranaError> {
+        self.guard(stmts.iter().map(|s| s.sql.as_str()))?;
+        self.client.transaction(stmts).await
+    }
+
+    /// [`Client::commit`], guarded: every statement and every check of the transaction is read first.
+    ///
+    /// # Errors
+    /// [`TxError::Failed`] of a refusal (nothing was sent) or the client's.
+    pub async fn commit(&self, tx: &Tx) -> Result<Vec<Rows>, TxError> {
+        self.guard(tx.sqls()).map_err(TxError::Failed)?;
+        self.client.commit(tx).await
+    }
+
+    /// [`Client::apply_schema`], guarded: a `create table` of a table of another database is refused.
+    ///
+    /// # Errors
+    /// As [`Handle::execute_many`].
+    pub async fn apply_schema(&self, sql: &str) -> Result<usize, HranaError> {
+        let stmts = split_sql(sql);
+        self.guard(stmts.iter().map(String::as_str))?;
+        self.client.apply_schema(sql).await
+    }
+
+    /// [`Client::add_missing_columns`], guarded.
+    ///
+    /// # Errors
+    /// As [`Handle::execute_many`].
+    pub async fn add_missing_columns(
+        &self,
+        sql: &str,
+    ) -> Result<Vec<(String, String)>, HranaError> {
+        let stmts = split_sql(sql);
+        self.guard(stmts.iter().map(String::as_str))?;
+        self.client.add_missing_columns(sql).await
+    }
+}
+
+/// The handles a process holds, by database. A process that may not open a database has no handle for it: the token server holds `ctl`, `accounts` and
+/// `biz`, a node holds `ctl` alone, AzCtl all four.
+#[derive(Clone)]
+pub struct Dbs<H> {
+    handles: Vec<Handle<H>>,
+}
+
+impl<H: HttpPost> Dbs<H> {
+    /// No handle yet.
+    #[must_use]
+    pub fn new() -> Dbs<H> {
+        Dbs {
+            handles: Vec::new(),
+        }
+    }
+
+    /// Adds `handle` (a second handle of one database replaces the first).
+    #[must_use]
+    pub fn with(mut self, handle: Handle<H>) -> Dbs<H> {
+        self.handles.retain(|h| h.db != handle.db);
+        self.handles.push(handle);
+        self
+    }
+
+    /// The four logical databases over ONE physical one (the dev stack and the expand phase of 9.12.4): a handle of each over `client`, in `mode`.
+    #[must_use]
+    pub fn one_physical(client: &Client<H>, mode: Mode) -> Dbs<H>
+    where
+        H: Clone,
+    {
+        [Db::Ctl, Db::Ops, Db::Accounts, Db::Biz]
+            .into_iter()
+            .fold(Dbs::new(), |dbs, db| {
+                dbs.with(Handle::new(db, client.clone(), mode))
+            })
+    }
+
+    /// The handle of `db`, if this process has one.
+    #[must_use]
+    pub fn get(&self, db: Db) -> Option<&Handle<H>> {
+        self.handles.iter().find(|h| h.db == db)
+    }
+
+    /// The databases this process holds a handle for.
+    #[must_use]
+    pub fn held(&self) -> Vec<Db> {
+        self.handles.iter().map(|h| h.db).collect()
+    }
+}
+
+impl<H: HttpPost> Default for Dbs<H> {
+    fn default() -> Dbs<H> {
+        Dbs::new()
+    }
+}
+
+/// What one probe of a token on a database found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// The database answered the `select 1`: the token opens it.
+    Opens,
+    /// The database refused the token (the one classifier of `HranaError`: `Failure::Denied`, a 401 or a 403 among others): it does not open it. The error's words.
+    Refused(String),
+    /// No answer that says either: the database could not be reached, or answered something else (the report says what). A check that gets this does not
+    /// know, and says so; it never reads it as `Refused`.
+    Unreachable(String),
+}
+
+/// One `select 1` on the database at `url` with `token`: the one question of every check of a token (`azctl db check-scope`; the Worker's start). It
+/// writes nothing and creates nothing, so it cannot leave a table in a database it should not reach; authentication is per database, so a write would
+/// prove no more.
+pub async fn probe<H: HttpPost>(http: H, url: &str, token: &str) -> Probe {
+    let client = Client::new(http, url, Some(token.to_string()));
+    match client.query("select 1", Vec::new()).await {
+        Ok(_) => Probe::Opens,
+        // the classifier of the error type is the one place that says what an answer means (ARCH28 AR3-1): a refused token is `Denied`, no answer is not
+        Err(e) => match Classified::failure(&e) {
+            Failure::Denied => Probe::Refused(e.to_string()),
+            _ => Probe::Unreachable(e.to_string()),
+        },
+    }
+}
+
+/// A database of the set and where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub db: Db,
+    pub url: String,
+}
+
+/// A token under test: whose it is (`azctl operator ops`, `token server accounts`, `watcher ctl`, `node-shaped`, `export-shaped`), the database it is FOR,
+/// and the token itself (never printed: the report names the label).
+pub struct Subject {
+    pub label: String,
+    pub own: Db,
+    pub token: Secret<String>,
+}
+
+impl std::fmt::Debug for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subject")
+            .field("label", &self.label)
+            .field("own", &self.own)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a probe of one token on one database must find: its own database opens, every other refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    Opens,
+    Refused,
+}
+
+/// One probe of the check: `who` on `on`, what was expected and what was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub who: String,
+    pub on: Db,
+    pub expected: Expect,
+    pub found: Probe,
+}
+
+impl Pair {
+    /// What is wrong with the pair, as the sentence after `STOP: `, none when it is as expected.
+    #[must_use]
+    pub fn stop(&self) -> Option<String> {
+        match (self.expected, &self.found) {
+            (Expect::Opens, Probe::Opens) | (Expect::Refused, Probe::Refused(_)) => None,
+            (Expect::Opens, Probe::Refused(said)) => Some(format!(
+                "{} does not open its own database {} (refused: {said}; mistyped, expired or revoked?)",
+                self.who,
+                self.on.name()
+            )),
+            (Expect::Refused, Probe::Opens) => {
+                Some(format!("{} opened {}", self.who, self.on.name()))
+            }
+            (_, Probe::Unreachable(why)) => Some(format!(
+                "{} could not be tried on {}: {why}",
+                self.who,
+                self.on.name()
+            )),
+        }
+    }
+}
+
+/// The databases of the set that share a URL, as `(the first, the second)`: a set that is not split, whose check cannot tell anything (a token of one is
+/// the token of both).
+#[must_use]
+pub fn shared_urls(targets: &[Target]) -> Vec<(Db, Db)> {
+    let mut out = Vec::new();
+    for (i, a) in targets.iter().enumerate() {
+        for b in &targets[i + 1..] {
+            if crate::hrana::normalize_url(&a.url) == crate::hrana::normalize_url(&b.url) {
+                out.push((a.db, b.db));
+            }
+        }
+    }
+    out
+}
+
+/// The verdict of a check of the tokens of a set: every pair that was probed, and the one line that says it (ARCH29 9.12.3, 4PD-6; the owner's check of 9.12.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verdict {
+    pub pairs: Vec<Pair>,
+    /// Databases that share a URL: nothing was probed across them.
+    pub not_split: Vec<(Db, Db)>,
+    /// The first thing that is wrong, as the sentence after `STOP: `.
+    pub stop: Option<String>,
+}
+
+impl Verdict {
+    /// The ONE verdict line: `ALL GOOD`, `STOP: <token> opened <database>` (or the other sentences of a STOP), or `NOT SPLIT: ...` for a set whose databases
+    /// are one. Never `ALL GOOD` for a set with a shared URL, nor with a pair that could not be tried.
+    #[must_use]
+    pub fn line(&self) -> String {
+        if let Some(why) = &self.stop {
+            return format!("STOP: {why}");
+        }
+        if !self.not_split.is_empty() {
+            let names: Vec<String> = self
+                .not_split
+                .iter()
+                .map(|(a, b)| format!("{} and {}", a.name(), b.name()))
+                .collect();
+            return format!(
+                "NOT SPLIT: {} are the same database: a token cannot be tried across them",
+                names.join(", ")
+            );
+        }
+        "ALL GOOD".to_string()
+    }
+
+    /// Whether the check passed: no STOP and a split set.
+    #[must_use]
+    pub fn good(&self) -> bool {
+        self.stop.is_none() && self.not_split.is_empty()
+    }
+}
+
+/// The check of the tokens of a set (`azctl db check-scope`; the Worker's start with its own three): every token on EVERY database. A token is first tried on its
+/// OWN database and must open it (the positive control: without it a `refused` is also what a mistyped, expired or revoked token prints); then on every other,
+/// where it must be refused. A set whose databases share a URL is not tried across them. The pairs are in order; the first thing wrong is the verdict.
+pub async fn check_scope<H: HttpPost + Clone>(
+    http: &H,
+    targets: &[Target],
+    subjects: &[Subject],
+) -> Verdict {
+    let not_split = shared_urls(targets);
+    let mut pairs = Vec::new();
+    for s in subjects {
+        // its own database first
+        let mut order: Vec<&Target> = targets.iter().filter(|t| t.db == s.own).collect();
+        order.extend(targets.iter().filter(|t| t.db != s.own));
+        for t in order {
+            let own = t.db == s.own;
+            // a database that shares its URL with the token's own opens for the token whatever it is: not a probe of anything
+            if !own
+                && not_split
+                    .iter()
+                    .any(|(a, b)| (*a == s.own && *b == t.db) || (*b == s.own && *a == t.db))
+            {
+                continue;
+            }
+            let found = probe(http.clone(), &t.url, s.token.expose()).await;
+            pairs.push(Pair {
+                who: s.label.clone(),
+                on: t.db,
+                expected: if own { Expect::Opens } else { Expect::Refused },
+                found,
+            });
+        }
+    }
+    let stop = pairs.iter().find_map(Pair::stop);
+    Verdict {
+        pairs,
+        not_split,
+        stop,
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/dbs_tests.rs"]
+mod tests;

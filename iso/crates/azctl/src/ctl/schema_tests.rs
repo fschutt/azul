@@ -883,6 +883,45 @@ fn t2_12_a_database_migrated_from_version_4_has_the_schema_a_fresh_one_has() {
     );
 }
 
+/// ARCH31-4P U2d (ARCH29 9.12.4): a connection to a SPLIT environment's ctl (the other databases have providers of their own) applies ctl's schema file alone: the tables
+/// of ops, accounts and biz are not made in it, `schema_meta` has the version, and the hand list of added columns skips the tables that moved.
+#[test]
+fn arch31_4p_a_split_ctl_applies_its_own_schema_file_only() {
+    let dir = tempfile::tempdir().unwrap();
+    with_db(dir.path(), "trial", |mut ctl| async move {
+        ctl.split = true;
+        ctl.apply_schema().await.unwrap();
+        ctl.apply_migrations().await.unwrap();
+        let has = |name: &'static str| {
+            let ctl = &ctl;
+            async move {
+                ctl.client
+                    .query(
+                        "select count(*) as n from sqlite_master where type = 'table' and name = ?",
+                        azlin_proto::args![name],
+                    )
+                    .await
+                    .unwrap()
+                    .first()
+                    .unwrap()
+                    .i64("n")
+                    == 1
+            }
+        };
+        assert!(has("blocks").await && has("schema_meta").await && has("leases").await);
+        for moved in [
+            "drives",
+            "checkouts",
+            "sites",
+            "tax_journal",
+            "mirror_outbox",
+        ] {
+            assert!(!has(moved).await, "{moved} is not a table of ctl");
+        }
+        assert_eq!(version(&ctl).await, VERSION);
+    });
+}
+
 /// The fixtures are what they claim: each is the control.sql of its version (its hash is the pin it was
 /// made at), and the newest step starts from a fixture, so a step cannot be written without the schema
 /// it starts from.

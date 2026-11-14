@@ -143,6 +143,8 @@ pub enum Capability {
     Dns,
     /// An S3 bucket: the overflow block's chunks (`overflow up`).
     ObjectStorage,
+    /// A database of the control plane's set (`ctl`, `ops`, `accounts`, `biz`): where it is and AzCtl's own token of it (`db check-scope`).
+    Database,
 }
 
 impl Capability {
@@ -157,6 +159,7 @@ impl Capability {
             Capability::Costs => "price its servers",
             Capability::Dns => "keep DNS records",
             Capability::ObjectStorage => "store objects (S3)",
+            Capability::Database => "reach a database of the control plane's set",
         }
     }
 }
@@ -322,12 +325,71 @@ pub const S3_COMPATIBLE: ProviderType = ProviderType {
     ],
 };
 
+/// A database of the control plane's set at Turso Cloud (ARCH29 9.12.3): `ops`, `accounts` or `biz`; `ctl` is the environment's own Turso URL and token.
+pub const TURSO_DATABASE: ProviderType = ProviderType {
+    id: "turso-database",
+    label: "Turso database",
+    help: "One database of the control plane's set at Turso Cloud: where it is and AzCtl's own full-access token of it. \
+           `Make and check the databases` makes the three new ones and fills this in; `azctl db check-scope` tries every \
+           token on every database it must not open.",
+    capabilities: &[Capability::Database],
+    pager: Pager::None,
+    fields: &[
+        FieldSpec::choice(
+            "database",
+            "Database",
+            &["ops", "accounts", "biz"],
+            "Which database of the set this is.",
+        ),
+        FieldSpec::text(
+            "url",
+            "Address",
+            "libsql://<name>-<org>.turso.io, as `turso db show --url` says.",
+        ),
+        FieldSpec::secret(
+            "token",
+            "AzCtl's token",
+            "A full-access database token of THIS database only (never a group token); stored encrypted.",
+        ),
+    ],
+};
+
+/// A database of the control plane's set served by a self-hosted sqld (or the local stand-in): its own process and its own key.
+pub const SQLD_DATABASE: ProviderType = ProviderType {
+    id: "sqld-database",
+    label: "sqld database",
+    help: "One database of the control plane's set served by a self-hosted sqld: a process of its own with its own \
+           `--auth-jwt-key-file`, never a namespace of another database.",
+    capabilities: &[Capability::Database],
+    pager: Pager::None,
+    fields: &[
+        FieldSpec::choice(
+            "database",
+            "Database",
+            &["ops", "accounts", "biz"],
+            "Which database of the set this is.",
+        ),
+        FieldSpec::text(
+            "url",
+            "Address",
+            "libsql://host:port?tls=0 for a sqld on this computer, https://... for one behind TLS.",
+        ),
+        FieldSpec::secret(
+            "token",
+            "AzCtl's token",
+            "A token signed by THIS database's key; stored encrypted.",
+        ),
+    ],
+};
+
 /// Every provider type, in the order the type list shows them: by hand first, then the types with
-/// an API, then storage.
+/// an API, then storage, then the databases of the control plane's set.
 pub fn types() -> Vec<&'static ProviderType> {
     let mut v: Vec<&'static ProviderType> = vec![&MANUAL];
     v.extend(super::adapters::TYPES.iter().copied());
     v.push(&S3_COMPATIBLE);
+    v.push(&TURSO_DATABASE);
+    v.push(&SQLD_DATABASE);
     v
 }
 

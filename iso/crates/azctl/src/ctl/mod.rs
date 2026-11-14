@@ -33,6 +33,8 @@ pub mod command_spec;
 pub mod config;
 pub mod connections;
 pub mod control;
+pub mod dbcheck;
+pub mod dbsetup;
 pub mod dev;
 pub mod devenv;
 pub mod devsim;
@@ -103,6 +105,7 @@ pub mod target;
 pub mod testing;
 pub mod tools;
 pub mod trial;
+pub mod turso;
 pub mod verify;
 pub mod vm;
 pub mod voucher;
@@ -204,6 +207,11 @@ pub enum Cmd {
     Schema {
         #[command(subcommand)]
         cmd: SchemaCmd,
+    },
+    /// The control plane's databases (`ctl`, `ops`, `accounts`, `biz`): which token opens which.
+    Db {
+        #[command(subcommand)]
+        cmd: DbCmd,
     },
     /// Blocks: create, list, rotate secrets.
     Block {
@@ -2490,6 +2498,14 @@ pub enum SchemaCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum DbCmd {
+    /// Try every stored token on every database it must NOT open, and say ONE line: `ALL GOOD`, `STOP: <token> opened <database>` or `NOT SPLIT`.
+    CheckScope,
+    /// Make the databases the environment lacks, apply each its schema, check every token and probe the group: ONE verdict line and the GROUP-REVOKE line.
+    Setup,
+}
+
+#[derive(Subcommand, Debug)]
 pub enum SiteCmd {
     /// Register a site: a provider's location or our own rack, with the image its servers boot.
     Create {
@@ -4414,6 +4430,47 @@ async fn run(
                 json!({"statements": n, "column_additions": m, "url": ctl.url}),
             );
             out::emit(&a, |a| format!("{}\n", a.summary))?;
+        }
+        Cmd::Db {
+            cmd: DbCmd::CheckScope,
+        } => {
+            let e = env_of(&cfg, &env)?;
+            let report = dbcheck::check(&cfg, &e, Vec::new()).await?;
+            let pairs = report.pair_lines();
+            for line in &pairs {
+                outln!("{line}");
+            }
+            let a = done(
+                "db check-scope",
+                report.line(),
+                json!({"verdict": report.line(), "good": report.good(), "pairs": pairs}),
+            );
+            out::emit(&a, |a| format!("{}\n", a.summary))?;
+            if !report.good() {
+                return Ok(1);
+            }
+        }
+        Cmd::Db { cmd: DbCmd::Setup } => {
+            let e = env_of(&cfg, &env)?;
+            let mut cfg = cfg.clone();
+            let outcome = dbsetup::run(&mut cfg, &e).await?;
+            for line in &outcome.lines {
+                outln!("{line}");
+            }
+            for line in outcome.check.pair_lines() {
+                outln!("{line}");
+            }
+            let verdict = outcome.check.line();
+            let group = outcome.group.line();
+            let a = done(
+                "db setup",
+                format!("{verdict}\n{group}"),
+                json!({"verdict": verdict, "good": outcome.check.good(), "group_revoke": group, "steps": outcome.lines}),
+            );
+            out::emit(&a, |a| format!("{}\n", a.summary))?;
+            if !outcome.check.good() {
+                return Ok(1);
+            }
         }
         Cmd::Block { cmd } => {
             let e = env_of(&cfg, &env)?;

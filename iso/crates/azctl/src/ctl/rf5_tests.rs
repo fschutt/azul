@@ -3082,6 +3082,7 @@ async fn bucket_row(ctl: &Ctl) -> rowsig::BucketRow {
 fn deployed(ctl: Ctl, setting: &str) -> Ctl {
     Ctl {
         drive_mac_setting: Some(setting.into()),
+        split: false,
         ..ctl
     }
 }

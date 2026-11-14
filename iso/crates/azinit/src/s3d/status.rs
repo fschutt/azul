@@ -6066,6 +6066,15 @@ mod tests {
             HranaError::Http(s, m) => HranaError::Http(*s, m.clone()),
             HranaError::Stmt(m, sql) => HranaError::Stmt(m.clone(), sql.clone()),
             HranaError::Protocol(m) => HranaError::Protocol(m.clone()),
+            HranaError::WrongDatabase {
+                table,
+                home,
+                handle,
+            } => HranaError::WrongDatabase {
+                table: table.clone(),
+                home,
+                handle,
+            },
             HranaError::Partial { at, of, cause } => HranaError::Partial {
                 at: *at,
                 of: *of,

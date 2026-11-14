@@ -49,6 +49,7 @@ pub mod contract4;
 pub mod control;
 pub mod creds;
 pub mod ct;
+pub mod dbs;
 pub mod der;
 pub mod disklife;
 pub mod errors;
