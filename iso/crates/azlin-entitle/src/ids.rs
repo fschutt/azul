@@ -160,10 +160,10 @@ impl Day {
     /// The day a unix time falls on; none for a time before 1970 or past the last day that fits.
     #[must_use]
     pub fn of<C: Clock>(time: UnixSecs<C>) -> Option<Day> {
-        if time.get() < 0 {
-            return None;
-        }
-        match u32::try_from(time.get() / SECS_PER_DAY) {
+        // where a day begins is `azlin_proto::time::day_start`'s, the one derivation (D37); a time before 1970 has a
+        // negative day number and no `Day`
+        let start = azlin_proto::time::day_start(time.get());
+        match u32::try_from(start / SECS_PER_DAY) {
             Ok(days) => Some(Day(days)),
             Err(_) => None,
         }

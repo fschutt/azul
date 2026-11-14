@@ -22,6 +22,7 @@
 
 use std::collections::BTreeMap;
 
+use azlin_proto::retry::Backoff;
 use azlin_proto::units::{Secs, UnixSecs, WorkerClock};
 
 use crate::ids::{AccountId, Day};
@@ -211,22 +212,20 @@ impl OutboxConfig {
     }
 }
 
-/// The delay before try number `attempts` (1: after the first failure): `base` doubling to `max`, less up to
-/// [`MAX_JITTER_PERCENT`] percent (`jitter_percent` is clamped): the cap is a hard bound, a delay is never over `max`
-/// (N13; drift row X-DELTA-W1S13A-17: the jitter only SUBTRACTS).
+/// The delay before try number `attempts` (1: after the first failure): `base` doubling to `max` (the shared schedule
+/// of `azlin_proto::retry`, one derivation for the node, `ctl` and the services), less up to [`MAX_JITTER_PERCENT`]
+/// percent (`jitter_percent` is clamped): the cap is a hard bound, a delay is never over `max` (N13; drift row
+/// X-DELTA-W1S13A-17: the jitter only SUBTRACTS).
 ///
 /// Caller: [`Outbox::report`] in this crate.
 #[must_use]
 pub fn backoff(config: &OutboxConfig, attempts: u32, jitter_percent: u8) -> Secs {
-    let mut delay = config.base;
-    let mut tries = 1u32;
-    while tries < attempts && delay < config.max {
-        delay = delay.saturating_mul(2);
-        tries += 1;
-    }
-    if delay > config.max {
-        delay = config.max;
-    }
+    let schedule = Backoff::doubling(
+        config.base.to_duration(),
+        config.max.to_duration(),
+        u32::MAX,
+    );
+    let delay = Secs::from_duration(schedule.after_failures(attempts.saturating_sub(1)));
     let percent = u64::from(jitter_percent.min(MAX_JITTER_PERCENT));
     let cut = delay.get().saturating_mul(percent) / 100;
     Secs::new(delay.get().saturating_sub(cut))
