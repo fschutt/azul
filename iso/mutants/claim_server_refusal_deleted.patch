@@ -2,6 +2,7 @@
 # why: the run-time refusal of `claim_server` is deleted (three lines): a server another node sits on, or a provider list that stopped reading between the plan and the run, is claimed
 # killers: azctl:ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_another_nodes_server_at_run_time
 #   azctl:ctl::target::tests::x_delta_ops_cmd_9_claim_server_refuses_when_the_providers_list_cannot_be_read
+# note: replayed 2026-11-14 on 4e745430c (the Mac, one cg hold): KILLED - both killers red with the patch (first failures: target_tests.rs:1351, the claim of n2's server went through; target_tests.rs:1420, "failed" where "refused" is asserted), green without it
 # replay: iso/scripts/mutants.sh --patch iso/mutants/claim_server_refusal_deleted.patch   (apply: git apply from the repository root; undo: git apply -R)
 # mutant: claim_server_refusal_deleted
 # guard: the run-time refusal of `claim_server` (the question may have waited for hours: a server that became

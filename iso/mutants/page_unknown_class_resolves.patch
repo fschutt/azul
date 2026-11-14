@@ -2,6 +2,7 @@
 # why: `reconcile` resolves a page of a class this build does not know instead of leaving it open: a rolled-back Worker closes live pages of newer classes without a notice
 # killers: azlin-proto:alerts::tests::x_ar3_nd1_a_page_of_a_class_this_build_does_not_know_stays_open_and_is_never_resolved
 #   azlin-proto:watcher::alerts_run_tests::x_ar3_nd1_a_rolled_back_watcher_leaves_a_page_of_a_newer_class_open_and_says_so
+# note: replayed 2026-11-14 on d33de89d5 (the Mac, one cg hold): KILLED - both killers red with the patch (first failures: alerts_tests.rs:2357 left [Resolve { id: 1 }] right []; watcher_alerts_tests.rs:308 left ["zz-newer:n7", "block:b1:down"] right ["block:b1:down"]), green without it
 # replay: iso/scripts/mutants.sh --patch iso/mutants/page_unknown_class_resolves.patch   (apply: git apply from the repository root; undo: git apply -R)
 # mutant: page_unknown_class_resolves
 # guard: a page whose class this build does not know (a newer watcher or azctl wrote it) stays open: `reconcile` leaves it
