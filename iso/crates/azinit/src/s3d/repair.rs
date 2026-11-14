@@ -6784,8 +6784,12 @@ mod tests {
     /// column to both ends of the table and of the integers, the word to every word and to values no leader writes, the report,
     /// each signed column and the signature) applied by the node token to R BETWEEN two sweeps, with a thousand junk rows
     /// ahead of R at its stamp. An edit that leaves R signed leaves it FOUND by the second sweep and run; an edit that breaks the
-    /// signature leaves nothing to run, and nothing is. On the code it replaces the five `rowid` edits that put R on the read
-    /// side of the cursor (and no others) fail the first assertion.
+    /// signature leaves nothing to run, and nothing is. The `rowid` edits are asked more: R is found by the VERY NEXT sweep, in the
+    /// page after the cursor. On the code it replaces (the cursor on the `rowid`) the two edits that put R above the cursor ("the
+    /// rowid above every other row", "the largest rowid") lose R for that sweep: its page is empty, the pass ends, and the pass
+    /// that begins at the top finds R a sweep later. The test asked only whether R was proposed in either of two sweeps after the
+    /// edit, and stayed GREEN under that mutant (the replay of `iso/mutants/X-DELTA-OFFSITE7-1.patch` said SURVIVED); the
+    /// question about the very next sweep is the one that fails there.
     #[tokio::test]
     async fn x_delta_offsite7_1_no_edit_of_a_node_token_between_two_sweeps_hides_a_signed_request()
     {
@@ -6820,10 +6824,15 @@ mod tests {
                 e.name
             );
             let mut ran = Vec::new();
+            // whether R is proposed by the sweep right after the change: the one a cursor on the `rowid` loses it in
+            let mut next = false;
             for n in 1..=2u64 {
                 let run = bed
                     .pass(&control, sweep_round(&mut restores, base, n), bed.t)
                     .await;
+                if n == 1 {
+                    next = run.ids.contains(&RestoreBed::first_page("r_edited"));
+                }
                 ran.extend(run.ids);
             }
             let proposed = |id: &str| ran.contains(&RestoreBed::first_page(id));
@@ -6841,6 +6850,13 @@ mod tests {
                     e.name
                 );
                 assert_eq!(bed.live("p/a"), 1, "{}", e.name);
+                if e.column == "rowid" {
+                    assert!(
+                        next,
+                        "{}: the signed request is found by the VERY NEXT sweep, wherever its rowid is (a cursor on the rowid reaches it a sweep later, when the pass wraps)",
+                        e.name
+                    );
+                }
                 moved += usize::from(e.column == "rowid");
             }
             assert_eq!(bed.live("q/x"), 0, "{}: no junk row ran", e.name);
