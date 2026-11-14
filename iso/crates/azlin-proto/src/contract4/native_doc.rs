@@ -4,9 +4,10 @@
 //! native_protocol` writes it), and the doc-table tests hold the tables it is built from to the plan.
 
 use azlin_contract::native::{
-    LimitId, LimitValue, Status, Verb, VerbRange, FEATURES_KNOWN, FLAG_IDEMPOTENT, FLAG_ZERO_RTT,
-    KEY_CRIT, READ_BEFORE_REPEAT, REQUEST_LAYOUT, REQUEST_PREFIX_BYTES, RESERVED_RANGE,
-    RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS, ZERO_RTT_VERBS,
+    FrameError, LimitId, LimitValue, RequestFrame, ResponseFrame, Status, Verb, VerbRange,
+    FEATURES_KNOWN, FLAG_IDEMPOTENT, FLAG_ZERO_RTT, KEY_CRIT, READ_BEFORE_REPEAT, REQUEST_LAYOUT,
+    REQUEST_PREFIX_BYTES, RESERVED_RANGE, RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS,
+    ZERO_RTT_VERBS,
 };
 use azlin_contract::signed::{DomainSource, SIGNED_DOMAINS};
 
@@ -25,6 +26,51 @@ fn names(verbs: &[Verb]) -> String {
         .map(|v| format!("`{}`", v.name()))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn frame_hex(frame: Result<Vec<u8>, FrameError>) -> String {
+    match frame {
+        Ok(bytes) => hex(&bytes),
+        Err(e) => format!("(not a frame: {e})"),
+    }
+}
+
+/// The golden frames of the document: the name of each and its bytes, built by the contract's own `join`.
+/// The test holds them to the strings assembled by hand from the plan's layout.
+#[must_use]
+pub fn golden_frames() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "request `hello`, no flags, the empty header `a0`, no body",
+            frame_hex(RequestFrame::join(Verb::Hello, 0, &[0xa0], &[])),
+        ),
+        (
+            "request `pack_put`, idempotent, the header `{2: \"x\"}`, the body `ab`",
+            frame_hex(RequestFrame::join(
+                Verb::PackPut,
+                FLAG_IDEMPOTENT,
+                &[0xa1, 0x02, 0x61, 0x78],
+                b"ab",
+            )),
+        ),
+        (
+            "request `shard_put`, idempotent and 0-RTT, the empty header, the body `x`",
+            frame_hex(RequestFrame::join(
+                Verb::ShardPut,
+                FLAG_IDEMPOTENT | FLAG_ZERO_RTT,
+                &[0xa0],
+                b"x",
+            )),
+        ),
+        (
+            "response `conflict`, the empty header, the body `z`",
+            frame_hex(ResponseFrame::join(Status::Conflict, &[0xa0], b"z")),
+        ),
+    ]
 }
 
 /// The document's text.
@@ -57,6 +103,15 @@ pub fn render() -> String {
     ));
     line("- the body is everything after the header, up to the end of the stream.");
     line("");
+    line("Golden frames (hex; `fixtures/c4/native_protocol.json` of `azlin-contract` holds these and the refused ones,");
+    line("each with the status a node answers):");
+    line("");
+    line("| Frame | Bytes |");
+    line("|---|---|");
+    for (what, bytes) in golden_frames() {
+        line(&format!("| {what} | `{bytes}` |"));
+    }
+    line("");
     line("**Flags** (a request's `u16 flags`):");
     line("");
     line("| Bit | Mask | Meaning |");
@@ -70,6 +125,26 @@ pub fn render() -> String {
         names(ZERO_RTT_VERBS)
     ));
     line("harmless).");
+    line("");
+    line("A frame that is not one is refused, and the status a node answers is part of the contract:");
+    line("");
+    line("| Refusal | What | Answer |");
+    line("|---|---|---|");
+    for e in [
+        FrameError::UnknownVerb(0),
+        FrameError::ReservedFlags(0x0004),
+        FrameError::ZeroRttNotAllowed(Verb::PackPut),
+        FrameError::HeaderTooLong(16_385),
+        FrameError::Truncated,
+        FrameError::UnknownStatus(16),
+    ] {
+        line(&format!(
+            "| `{}` | {} | `{}` |",
+            e.kind(),
+            e,
+            e.status().name()
+        ));
+    }
     line("");
     line("## The header and `crit`");
     line("");
@@ -196,6 +271,12 @@ pub fn render() -> String {
             }
         ));
     }
+    line("");
+    line("## What is not here");
+    line("");
+    line("The CBOR codec is `azlin-cbor`'s. The formats of section 5 (keys and envelopes, content, the team log, spaces,");
+    line("links, sync, the registry) are the crates of their units; X-DELTA-W1S5-20 says where each lives. This file holds");
+    line("only what section 2.5 tables: the frame, the verbs, the statuses, the limits and the signed domains.");
     out
 }
 

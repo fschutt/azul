@@ -42,3 +42,28 @@ fn the_document_names_every_verb_and_status_and_limit_and_says_it_is_generated()
     assert!(text.contains("do not edit it by hand"));
     assert!(text.ends_with('\n'));
 }
+
+/// The golden frames of the document are the plan's layout assembled by hand, not whatever `join` makes.
+#[test]
+fn the_golden_frames_are_the_plans_layout_written_out_by_hand() {
+    let by_hand = [
+        // u16 verb 0x0001 | u16 flags 0 | u32 header length 1 | header a0
+        "0001000000000001a0",
+        // verb 0x0101 | flags 0x0001 | header length 4 | header a1 02 61 78 | body "ab"
+        "0101000100000004a10261786162",
+        // verb 0x0102 | flags 0x0003 | header length 1 | header a0 | body "x"
+        "0102000300000001a078",
+        // u16 status 1 | u32 header length 1 | header a0 | body "z"
+        "000100000001a07a",
+    ];
+    let frames = crate::contract4::native_doc::golden_frames();
+    assert_eq!(frames.len(), by_hand.len());
+    let doc = render();
+    for ((what, bytes), want) in frames.iter().zip(by_hand) {
+        assert_eq!(bytes, want, "{what}");
+        assert!(
+            doc.contains(&format!("`{want}`")),
+            "{what}: not in the document"
+        );
+    }
+}

@@ -16,6 +16,16 @@ second flow-control layer. All integers are big-endian (X-DELTA-W1S5-3).
 - response: `u16 status | u32 header length | header | body` (6 fixed bytes before the header);
 - the body is everything after the header, up to the end of the stream.
 
+Golden frames (hex; `fixtures/c4/native_protocol.json` of `azlin-contract` holds these and the refused ones,
+each with the status a node answers):
+
+| Frame | Bytes |
+|---|---|
+| request `hello`, no flags, the empty header `a0`, no body | `0001000000000001a0` |
+| request `pack_put`, idempotent, the header `{2: "x"}`, the body `ab` | `0101000100000004a10261786162` |
+| request `shard_put`, idempotent and 0-RTT, the empty header, the body `x` | `0102000300000001a078` |
+| response `conflict`, the empty header, the body `z` | `000100000001a07a` |
+
 **Flags** (a request's `u16 flags`):
 
 | Bit | Mask | Meaning |
@@ -26,6 +36,17 @@ second flow-control layer. All integers are big-endian (X-DELTA-W1S5-3).
 Every other bit is reserved: a request that sets one is answered `bad_request`. The 0-RTT flag is allowed
 only on `shard_put` (a shard is named by (pack id, position) and verified by its BLAKE3 hash, so a repeated write is
 harmless).
+
+A frame that is not one is refused, and the status a node answers is part of the contract:
+
+| Refusal | What | Answer |
+|---|---|---|
+| `unknown_verb` | verb 0x0000 is not in the verb table | `unsupported_verb` |
+| `reserved_flags` | flag bits 0x0004 are reserved | `bad_request` |
+| `zero_rtt_not_allowed` | `pack_put` may not be sent in 0-RTT | `bad_request` |
+| `header_too_long` | a header of 16385 bytes is over the limit | `bad_request` |
+| `truncated` | the frame ends before its prefix or its header | `bad_request` |
+| `unknown_status` | status 16 is not in the status table | `bad_request` |
 
 ## The header and `crit`
 
@@ -170,3 +191,9 @@ which the plan names without fields or a domain (X-DELTA-W1S5-5).
 | `azlin-envelope-v2` | an envelope's `sig` (5.5): `signer`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-pointer-v2` | a pointer's `sig` (5.7): `author_device`, `sig` | proposed (X-DELTA-W1S5-9) |
 | `azlin-log-record-v1` | an append-log record's signature (5.13): `author_device` | proposed (X-DELTA-W1S5-9) |
+
+## What is not here
+
+The CBOR codec is `azlin-cbor`'s. The formats of section 5 (keys and envelopes, content, the team log, spaces,
+links, sync, the registry) are the crates of their units; X-DELTA-W1S5-20 says where each lives. This file holds
+only what section 2.5 tables: the frame, the verbs, the statuses, the limits and the signed domains.
