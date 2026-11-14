@@ -737,3 +737,115 @@ fn the_page_statement_has_a_mark_for_every_argument_whatever_clock_cuts_it() {
         }
     }
 }
+
+/// P-C (4.1): the report's MESSAGE - the bytes the node signs - begins with its domain tag and carries every field. The signature test above flips a field and
+/// asks `verify` to refuse, and for the node id `NodeSigned::verify` refuses by its own check of the claimed node, so a message without the node id would pass it;
+/// this reads the message itself: the tag first (`restore_report`: no other table's record, built over the same fields, signs the same bytes), then each of the
+/// seven fields, each of which changes the bytes when it changes.
+#[test]
+fn each_field_of_the_report_is_in_the_message_that_is_signed_after_its_domain_tag() {
+    use crate::rowsig::Msg;
+    assert_eq!(RestoreReport::TABLE, "restore_report");
+    let base = report(2);
+    let message = base.message();
+    assert!(
+        message.starts_with(&Msg::new(RestoreReport::TABLE).bytes()),
+        "the domain tag comes first"
+    );
+    let flipped = [
+        (
+            "node id",
+            RestoreReport {
+                node_id: 3,
+                ..base.clone()
+            },
+        ),
+        (
+            "request id",
+            RestoreReport {
+                request_id: "r_other".into(),
+                ..base.clone()
+            },
+        ),
+        (
+            "digest",
+            RestoreReport {
+                digest: "0".repeat(base.digest.len()),
+                ..base.clone()
+            },
+        ),
+        (
+            "status",
+            RestoreReport {
+                status: ReportStatus::Failed,
+                ..base.clone()
+            },
+        ),
+        (
+            "done_at",
+            RestoreReport {
+                done_at: Some(UnixSecs::new(1_790_000_201)),
+                ..base.clone()
+            },
+        ),
+        (
+            "objects",
+            RestoreReport {
+                objects: Some(43),
+                ..base.clone()
+            },
+        ),
+        (
+            "error",
+            RestoreReport {
+                error: Some("x".into()),
+                ..base.clone()
+            },
+        ),
+    ];
+    for (what, other) in flipped {
+        assert_ne!(other.message(), message, "the {what} is not in the message");
+    }
+}
+
+/// P-C (4.1, ARCH29 9.11.7): the matrix lists the leader's six report columns of `restore_requests` as unsigned and mutable - a node token writes them beside a signed
+/// request, which is why nothing acts on them - and the latch table as a table a token master signs, the nodes read and no node writes; neither table is left out.
+#[test]
+fn the_matrix_lists_the_report_columns_and_the_latch_table() {
+    use crate::authority::{Auth, Role, Verb, TABLES};
+    let table = |name: &str| {
+        TABLES
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("{name} is no table of the matrix"))
+    };
+    let requests = table("restore_requests");
+    for column in [
+        "status",
+        "done_at",
+        "objects",
+        "error",
+        "report_node",
+        "report_sig",
+    ] {
+        assert!(
+            requests.mutable_unsigned.contains(&column),
+            "the report column {column} is a node token's to write and is listed as such"
+        );
+    }
+    let latch = table("restore_outcomes");
+    assert_eq!(
+        latch.auth,
+        Auth::MasterSigned,
+        "a token master signs a latch row"
+    );
+    assert!(
+        latch.mutable_unsigned.is_empty(),
+        "no column of a latch row is left unsigned"
+    );
+    assert_eq!(
+        latch.verbs(Role::Node),
+        Verb::READ,
+        "the leader reads the latch"
+    );
+}
