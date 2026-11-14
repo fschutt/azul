@@ -4,6 +4,6 @@
 # github.com/fschutt/azul: CI has no sibling checkout and fetches this one as ../azul
 # (.github/actions/azul-sibling). A pin (iso/docs/TESTING.md "Pins"): never edit the three lines by
 # hand; azlin-proto's rf12_pin_azul_contract checks them and writes them under UPDATE_PINS=1.
-contract = 3
-fixtures = fnv1a64:aa27efdfaa8c9d78
-commit = 5286760c2a751a54c2a71a69e94a84e114b86a9f
+contract = 4
+fixtures = fnv1a64:84e9bd8fe0d8a0ef
+commit = 92cbb9500dba7ff982e6dfd8d8412ce9077f445a
