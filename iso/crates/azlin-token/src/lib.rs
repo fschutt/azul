@@ -591,13 +591,15 @@ pub struct Config {
     pub dev: bool,
     /// Return long-lived keys for today's AzDrive (`{"type": "keyring"}`), §10.1.
     pub long_lived: bool,
-    /// Every drive row must carry its MAC (WO-1), held HERE - the Worker var `DRIVE_MAC_REQUIRED` (`1` or `true`) or this
-    /// field of `token.json` - and not in the control database. The knob's row there (`node_config.drive_mac_required`,
-    /// which the signing run sets) can raise the requirement; no row can lower what this says: a requirement that lives in
-    /// the database it guards is no requirement, whoever can write the database deletes it (X-DELTA-SCHEMA-MONEY2-1). Off
-    /// until S9 (D-ARCH29-1): a server that never set it reads the knob's row alone, as before. Set it once `azctl secrets
-    /// anchor` reports no drive row left without its MAC: a server that has it refuses (500) a drive row without one and
-    /// the tick holds that drive's bucket as unpaid.
+    /// Every drive row must carry its MAC (WO-1), held HERE - the Worker var `DRIVE_MAC_REQUIRED` (`0`, `false`, `1` or `true`,
+    /// read by [`Config::from_settings`], which refuses to start without one of them) or this field of `token.json` - and not
+    /// in the control database. The knob's row there (`node_config.drive_mac_required`, which the signing run sets) can raise
+    /// the requirement; no row can lower what this says: a requirement that lives in the database it guards is no requirement,
+    /// whoever can write the database deletes it (X-DELTA-SCHEMA-MONEY2-1). It ships `1` in every environment of the Worker's
+    /// wrangler.toml and `azctl golive worker deploy` refuses a live deploy without it (X-DELTA-MONEY11-2, D-MONEY11 point 3:
+    /// nothing is launched, no row without a MAC exists anywhere); a `token.json` from before the field and a configuration
+    /// a unit test builds read as off. A server that has it refuses (500) a drive row without a MAC and the tick holds that
+    /// drive's bucket as unpaid.
     #[serde(default)]
     pub drive_mac_required: bool,
     /// Blind-RSA issuer keys per tier: PEM private keys (one per tier and year, D37).
@@ -628,6 +630,31 @@ pub struct Config {
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
 fn default_year() -> i64 {
     0
+}
+
+/// The Worker setting that holds [`Config::drive_mac_required`].
+pub const DRIVE_MAC_REQUIRED_VAR: &str = "DRIVE_MAC_REQUIRED";
+
+/// A switch that guards money (X-DELTA-MONEY11-2): `0`, `false`, `1` or `true`, those spellings exactly. A setting that is not
+/// there, is empty or is anything else - `" 1"`, `yes`, `on`, `True` - is no answer: a money switch that a missing line or a
+/// typo turns off is no switch, so the caller refuses to start.
+///
+/// # Errors
+/// The setting is absent or is none of the four spellings; the text names it and says what to write.
+pub fn money_switch(name: &str, value: Option<&str>) -> Result<bool, String> {
+    match value {
+        Some("1" | "true") => Ok(true),
+        Some("0" | "false") => Ok(false),
+        Some(other) => {
+            let shown: String = other.chars().take(24).collect();
+            Err(format!(
+                "{name} is {shown:?}: it must be 0, false, 1 or true - this switch guards money and is never read as off by guessing"
+            ))
+        }
+        None => Err(format!(
+            "{name} is not set: it must be 0, false, 1 or true (wrangler.toml names it in every environment) - this switch guards money and is never off by being missing"
+        )),
+    }
 }
 
 /// The master to mint with (§4.9 "Generations"): the newest generation of `rows` (`(gen, public
@@ -732,6 +759,78 @@ pub fn dev_refusal(dev: bool, base_url: &str) -> Option<String> {
 }
 
 impl Config {
+    /// The configuration a Worker starts with, from its settings: `get` answers a setting by name (the Worker's secrets first,
+    /// then its vars), none when there is none. Every name the Worker reads for the configuration is read HERE, so the step
+    /// from a setting to a field is native code a test runs - the Worker's own part is the getter and nothing else; its line
+    /// `drive_mac_required: flag("DRIVE_MAC_REQUIRED")` was exercised by no test (X-DELTA-MONEY11-2).
+    ///
+    /// `DRIVE_MAC_REQUIRED` is read strictly ([`money_switch`]): absent, empty or mistyped is an error and the Worker does not
+    /// start - every request is answered 500 with the one line this says - never one with the requirement silently off.
+    /// `DEV` and `LONG_LIVED` are the loose switches they were: anything but `1` and `true` is off.
+    ///
+    /// # Errors
+    /// A setting the server cannot start with: `TOKEN_MASTER` missing or not a master list, `ISSUER_KEYS` that is not the JSON
+    /// of `azctl token keys`, `DRIVE_MAC_REQUIRED` absent or none of `0`, `false`, `1`, `true`.
+    pub fn from_settings(get: &dyn Fn(&str) -> Option<String>) -> Result<Config, String> {
+        let masters_text = get("TOKEN_MASTER").ok_or("TOKEN_MASTER missing")?;
+        // every generation it was given; it mints with the newest one master_generations lists (§4.9)
+        let masters =
+            MasterKey::parse_list(&masters_text).map_err(|e| format!("TOKEN_MASTER: {e}"))?;
+        // parse_list answers at least one master (else an error), newest first
+        let token_master = masters
+            .first()
+            .map(|m| m.key.clone())
+            .ok_or("TOKEN_MASTER: no master")?;
+        let token_masters: Vec<azlin_proto::Secret<String>> =
+            masters.iter().map(|m| m.entry().into()).collect();
+        // a malformed ISSUER_KEYS says so (RCONTROL17 RC24), not "no key for <tier>"
+        let issuer_keys: BTreeMap<String, azlin_proto::Secret<String>> = match get("ISSUER_KEYS") {
+            // serde's message without the values it quotes: they are the private issuer keys (K11)
+            Some(j) => serde_json::from_str(&j).map_err(|e| {
+                format!(
+                    "ISSUER_KEYS is not the JSON of `azctl token keys`: {}",
+                    azlin_proto::scrub::serde_message(&e.to_string())
+                )
+            })?,
+            None => BTreeMap::new(),
+        };
+        let flag =
+            |name: &str| get(name).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        // 0, unset or no number: the clock's year (AZLINSEC17 F31); a number pins it
+        let year = match get("ISSUER_YEAR").map(|y| y.parse::<i64>()) {
+            Some(Ok(year)) => year,
+            // policy: a year that is no number pins nothing, the clock's year is the safe reading (as it was in the Worker)
+            Some(Err(_)) | None => 0,
+        };
+        Ok(Config {
+            token_master,
+            token_masters,
+            dev: flag("DEV"),
+            long_lived: flag("LONG_LIVED"),
+            // the requirement that drive rows carry their MAC, held in the Worker's own settings and not in the database it
+            // guards (X-DELTA-SCHEMA-MONEY2-1); strict, X-DELTA-MONEY11-2
+            drive_mac_required: money_switch(
+                DRIVE_MAC_REQUIRED_VAR,
+                get(DRIVE_MAC_REQUIRED_VAR).as_deref(),
+            )?,
+            issuer_keys,
+            base_url: get("BASE_URL").unwrap_or_default(),
+            state_dir: None,
+            year,
+            webhook_secret: get("WEBHOOK_SECRET")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(Into::into),
+            // cash by post (CONTRACT cash v1): the codes' key and the operator's postal address; a broken address turns cash
+            // off (and says so), not the whole server
+            cash: cash::CashConfig::from_parts(get("CASH_KEY"), get("CASH_MAIL_TO").as_deref())
+                .unwrap_or_else(|e| {
+                    log_err(&format!("CASH_MAIL_TO: {e}; cash payments are off"));
+                    None
+                }),
+        })
+    }
+
     /// This config with the dev switches off unless [`dev_allowed`] (AZLINSEC17 F28).
     pub fn dev_scoped(mut self) -> Config {
         if self.dev && !dev_allowed(&self.base_url) {

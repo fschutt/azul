@@ -1440,3 +1440,38 @@ fn x_delta_money11_3_a_banned_drive_a_writer_marked_deleted_is_still_locked_at_t
         "and the drive's log says so"
     );
 }
+
+// ---- X-DELTA-MONEY11-2: the one state in which the requirement protects nothing is said ---------------------------------
+
+/// X-DELTA-MONEY11-2, the sweep's note. Property (planning/architecture.md section 2.4, the account plane: entitlements): the
+/// operator is told when the requirement protects nothing. The database's knob says rows must carry a MAC (the signing run set
+/// it) and this server does not hold the requirement itself - whoever writes the database deletes the knob's row and a row
+/// without a MAC is believed again. The sweep says so, with a line that names the flag, once a tick.
+#[test]
+fn x_delta_money11_2_the_sweep_says_when_the_knob_requires_macs_and_the_server_does_not() {
+    let (svc, _db) = signed("active", T + 30 * DAY);
+    ready(rowsig::set_config(
+        &svc.db,
+        &master(),
+        rowsig::DRIVE_MAC_REQUIRED_KEY,
+        "1",
+        T,
+    ))
+    .expect("the knob");
+    assert!(!svc.drive_mac_required(), "setup: the server's flag is off");
+    let logs = crate::tests::captured_logs();
+    let before = logs.lock().unwrap_or_else(|p| p.into_inner()).len();
+    let mut out = crate::drives::Sweep::default();
+    ready(entitlement::sweep(&svc, entitlement::day(T), &mut out)).expect("read");
+    let said = logs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .skip(before)
+        .filter(|l| l.contains("does not hold the requirement itself"))
+        .count();
+    assert!(
+        said >= 1,
+        "the sweep says that the knob requires MACs and the server's own flag does not"
+    );
+}

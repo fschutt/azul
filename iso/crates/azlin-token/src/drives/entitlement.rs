@@ -21,7 +21,10 @@
 //! - **The requirement** that a row carries a MAC is the server's own ([`macs`]: the flag of its
 //!   configuration) and the knob's row in the database can only raise it: a requirement that lives in
 //!   the database it guards is no requirement, whoever writes the database deletes it
-//!   (X-DELTA-SCHEMA-MONEY2-1).
+//!   (X-DELTA-SCHEMA-MONEY2-1). The flag ships on and the Worker does not start without a clear
+//!   answer for it ([`crate::Config::from_settings`]); the tick's sweep says so, once a tick, when the
+//!   knob requires MACs and the server's flag does not - the one state in which this protects nothing
+//!   (X-DELTA-MONEY11-2).
 
 use azlin_proto::control::ReadOnlyWhy;
 use azlin_proto::hrana::HttpPost;
@@ -345,6 +348,12 @@ pub(crate) async fn sweep_in<H: HttpPost>(
     let required = rowsig::drive_mac_required(&svc.db, macs(svc, &held))
         .await
         .map_err(db_err)?;
+    // the one state in which the requirement protects nothing: the database says rows must carry a MAC (the signing run set
+    // its knob) and this server does not hold the requirement itself - whoever writes the database deletes the knob's row and
+    // a row without a MAC is believed again (X-DELTA-MONEY11-2). Said once per tick, here, where the slice is judged
+    if required && !svc.drive_mac_required() {
+        crate::log_err("the database requires MACs on its drive rows (its knob is set) and this server does not hold the requirement itself (DRIVE_MAC_REQUIRED is not 1 here): a writer of the database who deletes the knob's row lowers it; set DRIVE_MAC_REQUIRED to 1 and deploy");
+    }
     // the slice's bounds are arguments, an end that is none is no bound
     let sql = "select * from drives where (?1 is null or id >= ?1) and (?2 is null or id < ?2) order by id limit 5000";
     let rows = svc

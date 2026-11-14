@@ -22,7 +22,7 @@ npx wrangler deploy --env trial
 Besides the secrets, the vars in `wrangler.toml` must be set per environment: `MAP_KEYS` (the operator's map key
 anchors, `azctl map key show`; without them a production Worker sells nothing), `CLUSTER`, `PROVIDERS` and the
 providers' public values ([PRICES.md](../../docs/PRICES.md) §13), `BASE_URL`, `ISSUER_YEAR`,
-`CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code compiles for wasm32, and locally the Worker
+`DRIVE_MAC_REQUIRED` (below: the Worker does not start without it), `CHALLENGE_ZONE`. Nothing has been deployed yet; the provider code compiles for wasm32, and locally the Worker
 runs in workerd (`local/fullsim.sh --worker-token`) against the payment sandbox only.
 
 The rate limits across isolates (M03, `azlin_token::limits`) are the `[[ratelimits]]` bindings
@@ -62,9 +62,14 @@ The requirement must not live only in the database it guards: whoever can write 
 row, and a drive row with no MAC is believed again (X-DELTA-SCHEMA-MONEY2-1). `DRIVE_MAC_REQUIRED=1` (a var in
 `wrangler.toml`, or a secret; a native server: `"drive_mac_required": true` in its `token.json`) makes the server refuse -
 500, and the tick holds the drive's bucket as unpaid - every drive row without a valid MAC whatever the knob says, and no row
-lowers it. Set it once `azctl secrets anchor` has reported no drive row left without its MAC (`azctl config set
-envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 1`, then `azctl golive worker deploy`). It is off until S9 (D-ARCH29-1): a Worker without it
-reads the knob's row alone, as before.
+lowers it. It ships `1` in every environment of `wrangler.toml`: nothing is launched, so no row without a MAC exists
+anywhere (D-MONEY11 point 3, X-DELTA-MONEY11-2). The Worker does not start without a clear answer for it - only `0`, `false`,
+`1` and `true` are read (`azlin_token::Config::from_settings`); absent or anything else, every request is answered 500 and the log
+names the setting: a money switch is never silently off. `azctl golive worker deploy` refuses a live deploy whose value is not
+`1`. A deployment that really holds drive rows from before the MACs sets `0` for itself (`azctl config set
+envs.<env>.worker_vars.token-server.DRIVE_MAC_REQUIRED 0`, then `azctl golive worker deploy`) until `azctl secrets anchor`
+has reported no drive row left without its MAC; the tick's sweep says, once a tick, when the database's knob requires MACs and
+the server's own flag does not - the one state in which the requirement protects nothing.
 
 ## The nodes' certificates
 

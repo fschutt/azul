@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use azlin_proto::master::MasterKey;
 
 use crate::{
-    create_state_file, create_state_file_with, remove_state_leftovers, tighten_state_file,
-    write_state_file, Config,
+    create_state_file, create_state_file_with, money_switch, remove_state_leftovers,
+    tighten_state_file, write_state_file, Config,
 };
 
 fn mode(p: &Path) -> u32 {
@@ -782,4 +782,138 @@ fn x_delta_schema_money2_1_token_json_holds_the_requirement_and_a_start_never_lo
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- X-DELTA-MONEY11-2: the Worker's settings become the configuration in native code, and the money switch is read strictly ----
+
+/// The settings of a Worker as `Config::from_settings` takes them: the token master it must have, and `more`.
+fn settings<'a>(more: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    let master = MasterKey::new(0, [3; 32]).entry();
+    move |name: &str| {
+        if name == "TOKEN_MASTER" {
+            return Some(master.clone());
+        }
+        more.iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| (*v).to_string())
+    }
+}
+
+/// X-DELTA-MONEY11-2. Property (planning/architecture.md section 2.4, the account plane: entitlements): a money switch is never
+/// off by being missing or mistyped. `0`, `false`, `1` and `true` are the four answers; everything else - absent, empty, a space
+/// before the digit, `yes`, `on`, `True` - is an error that names the setting, and the Worker that meets it does not start.
+/// `flag()` of the Worker read `unwrap_or(false)` with exact spellings only: a mistyped value was silently OFF.
+#[test]
+fn x_delta_money11_2_the_money_switch_has_four_spellings_and_nothing_else_is_read_as_off() {
+    for (value, want) in [("1", true), ("true", true), ("0", false), ("false", false)] {
+        assert_eq!(
+            money_switch("DRIVE_MAC_REQUIRED", Some(value)),
+            Ok(want),
+            "{value}"
+        );
+    }
+    for value in [
+        " 1", "1 ", "yes", "on", "enabled", "True", "TRUE", "FALSE", "2", "-1", "", "00", "1\n",
+    ] {
+        let e = money_switch("DRIVE_MAC_REQUIRED", Some(value)).expect_err(value);
+        assert!(e.contains("DRIVE_MAC_REQUIRED"), "{value:?}: {e}");
+    }
+    let e = money_switch("DRIVE_MAC_REQUIRED", None).expect_err("absent");
+    assert!(
+        e.contains("DRIVE_MAC_REQUIRED") && e.contains("not set"),
+        "{e}"
+    );
+    // a value that is long is shown cut: a setting never fills a log
+    let e = money_switch("X", Some("y".repeat(500).as_str())).expect_err("long");
+    assert!(e.len() < 250, "{e}");
+}
+
+/// X-DELTA-MONEY11-2, the Worker's wiring, natively: the setting `DRIVE_MAC_REQUIRED` becomes `Config::drive_mac_required` -
+/// `1` and `true` on, `0` and `false` off - and a Worker that has none, or one that is mistyped, does not start (the error is the
+/// answer to every request). The other settings keep the readings they had in the Worker: `DEV` and `LONG_LIVED` are the loose
+/// switches (anything but `1` and `true` is off), the year is a number or the clock's, a missing master is the message it was.
+#[test]
+fn x_delta_money11_2_the_workers_settings_become_the_configuration_and_the_requirement_is_never_missing(
+) {
+    for (value, want) in [("1", true), ("true", true), ("0", false), ("false", false)] {
+        let set = [
+            ("DRIVE_MAC_REQUIRED", value),
+            ("DEV", "1"),
+            ("BASE_URL", "http://127.0.0.1:8081"),
+            ("ISSUER_YEAR", "2027"),
+        ];
+        let cfg = Config::from_settings(&settings(&set)).expect(value);
+        assert_eq!(cfg.drive_mac_required, want, "{value}");
+        assert!(cfg.dev && !cfg.long_lived, "{value}: the loose switches");
+        assert_eq!(
+            (cfg.base_url.as_str(), cfg.year),
+            ("http://127.0.0.1:8081", 2027)
+        );
+        assert_eq!(cfg.masters().len(), 1, "the token master it was given");
+    }
+    for (what, set) in [
+        ("absent", vec![]),
+        ("empty", vec![("DRIVE_MAC_REQUIRED", "")]),
+        ("a typo", vec![("DRIVE_MAC_REQUIRED", "yes")]),
+        ("a space", vec![("DRIVE_MAC_REQUIRED", " 1")]),
+    ] {
+        let e = Config::from_settings(&settings(&set)).expect_err(what);
+        assert!(e.contains("DRIVE_MAC_REQUIRED"), "{what}: {e}");
+    }
+    let on = [("DRIVE_MAC_REQUIRED", "1")];
+    let cfg = Config::from_settings(&settings(&[
+        ("DRIVE_MAC_REQUIRED", "1"),
+        ("DEV", "yes"),
+        ("LONG_LIVED", "TRUE"),
+        ("ISSUER_YEAR", "not a year"),
+    ]))
+    .expect("loose switches and a loose year");
+    assert!(!cfg.dev, "DEV: anything but 1 and true is off");
+    assert!(cfg.long_lived, "LONG_LIVED: true in any case is on");
+    assert_eq!(cfg.year, 0, "no year: the clock's");
+    let no_master = |name: &str| (name == "DRIVE_MAC_REQUIRED").then(|| "1".to_string());
+    assert_eq!(
+        Config::from_settings(&no_master).expect_err("no master"),
+        "TOKEN_MASTER missing"
+    );
+    let bad_keys = |name: &str| match name {
+        "ISSUER_KEYS" => Some("[1, 2".to_string()),
+        _ => settings(&on)(name),
+    };
+    let e = Config::from_settings(&bad_keys).expect_err("issuer keys that are no JSON");
+    assert!(e.starts_with("ISSUER_KEYS is not the JSON"), "{e}");
+}
+
+/// X-DELTA-MONEY11-2, the deployed settings: every environment of the Worker's wrangler.toml - the top level, trial, live and
+/// local - ships the requirement ON, and the file's own value starts a Worker. Nothing is launched, so no row without a MAC
+/// exists anywhere (D-MONEY11 point 3); the local stack has no reason to keep it off (its drives are born with a MAC,
+/// `wo_1_a_dev_drive_is_born_with_a_signed_row`). A test of the file itself, not of a copy of it.
+#[test]
+fn x_delta_money11_2_every_environment_of_the_token_worker_ships_the_requirement_on() {
+    let toml = include_str!("../../../../azworker/token/wrangler.toml");
+    // the value of DRIVE_MAC_REQUIRED in the section `header` opens: the top-level `[vars]` table or an environment's own
+    // `vars = { .. }` line, up to the next table
+    let value_in = |header: &str| -> Option<String> {
+        let at = toml.find(header)?;
+        let rest = &toml[at + header.len()..];
+        let section = &rest[..rest.find("\n[").unwrap_or(rest.len())];
+        let after = section.split("DRIVE_MAC_REQUIRED = \"").nth(1)?;
+        Some(after.split('"').next()?.to_string())
+    };
+    for header in ["\n[vars]", "\n[env.trial]", "\n[env.live]", "\n[env.local]"] {
+        let value = value_in(header);
+        assert_eq!(
+            value.as_deref(),
+            Some("1"),
+            "{header}: the requirement ships on"
+        );
+        let set = [("DRIVE_MAC_REQUIRED", value.as_deref().unwrap_or(""))];
+        let cfg = Config::from_settings(&settings(&set)).expect("the file's value starts a Worker");
+        assert!(cfg.drive_mac_required, "{header}");
+    }
+    assert_eq!(
+        toml.matches("DRIVE_MAC_REQUIRED = ").count(),
+        4,
+        "no fifth section ships it otherwise"
+    );
 }

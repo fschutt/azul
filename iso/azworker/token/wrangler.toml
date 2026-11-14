@@ -22,8 +22,11 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 # address as JSON {"name", "lines"}; without both, method "cash" is refused).
 # wrangler does not inherit `vars` into an [env.*]: every environment below names all of them
 # (`azctl`'s tests check it). ISSUER_YEAR "0": the clock's year (a number pins it, AZLINSEC17 F31).
-# DRIVE_MAC_REQUIRED "1": every drive row must carry its MAC whatever the control database's knob says (the knob's
-# row can be deleted by whoever writes the database; README, X-DELTA-SCHEMA-MONEY2-1). "0" until S9 (D-ARCH29-1).
+# DRIVE_MAC_REQUIRED: "1" in every environment - every drive row must carry its MAC whatever the control database's
+# knob says (the knob's row can be deleted by whoever writes the database; README, X-DELTA-SCHEMA-MONEY2-1). Nothing is
+# launched, so no row without a MAC exists anywhere (D-MONEY11 point 3, X-DELTA-MONEY11-2). Only 0, false, 1 or true
+# start the Worker: absent or mistyped, every request is answered 500 (azlin_token::Config::from_settings), and
+# `azctl golive worker deploy` refuses a live deploy whose value is not 1.
 # MAP_KEYS: the operator's map key anchors (`azctl map key show`, comma-separated `g<N>:<base64>`),
 # public like node.toml's: only the price ladders and the cluster map that key signed count, and
 # with none set a production Worker sells nothing. CLUSTER: the map whose capacity it sells against.
@@ -51,7 +54,7 @@ command = "cargo install -q worker-build --version 0.8.7 --locked && worker-buil
 BASE_URL = "https://token.azlin.io"
 DEV = "0"
 LONG_LIVED = "0"
-DRIVE_MAC_REQUIRED = "0"
+DRIVE_MAC_REQUIRED = "1"
 ISSUER_YEAR = "0"
 MAP_KEYS = ""
 CLUSTER = "eu1"
@@ -89,7 +92,7 @@ simple = { limit = 60, period = 60 }
 
 [env.trial]
 name = "azlin-token-trial"
-vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
+vars = { BASE_URL = "https://token-trial.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "1", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
 routes = [{ pattern = "token-trial.azlin.io", custom_domain = true }]
 
 [[env.trial.ratelimits]]
@@ -104,7 +107,7 @@ simple = { limit = 60, period = 60 }
 
 [env.live]
 name = "azlin-token"
-vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
+vars = { BASE_URL = "https://token.azlin.io", DEV = "0", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "1", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "", CHALLENGE_DNS_API = "", CHALLENGE_ZONE = "", CHALLENGE_ZONE_ID = "", PROVIDERS = "", PAY_BASE_URL = "https://pay.azlin.io", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "https://pay.azlin.io/fields/stripe/v1" }
 routes = [{ pattern = "token.azlin.io", custom_domain = true }, { pattern = "pay.azlin.io", custom_domain = true }]
 
 [[env.live.ratelimits]]
@@ -130,7 +133,7 @@ simple = { limit = 60, period = 60 }
 # PROVIDER_FAKE_*_API addresses with --var and their test keys in .dev.vars.
 [env.local]
 name = "azlin-token-local"
-vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "0", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "http://127.0.0.1:8785/acme/directory", CHALLENGE_DNS_API = "http://127.0.0.1:8785/client/v4", CHALLENGE_ZONE = "acme.azlin.test", CHALLENGE_ZONE_ID = "local", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
+vars = { BASE_URL = "http://127.0.0.1:8081", DEV = "1", LONG_LIVED = "0", DRIVE_MAC_REQUIRED = "1", ISSUER_YEAR = "0", MAP_KEYS = "", CLUSTER = "eu1", ACME_DIRECTORY = "http://127.0.0.1:8785/acme/directory", CHALLENGE_DNS_API = "http://127.0.0.1:8785/client/v4", CHALLENGE_ZONE = "acme.azlin.test", CHALLENGE_ZONE_ID = "local", PROVIDERS = "", PAY_BASE_URL = "", PROVIDER_STRIPE_PUBLIC = "", PROVIDER_STRIPE_FIELDS_PAGE = "" }
 
 [[env.local.ratelimits]]
 name = "RATE_STRICT"
