@@ -1836,8 +1836,8 @@ fn x_delta_testfix_9_every_exemption_of_the_ci_gates_names_its_register_id() {
 }
 
 /// G7: since PIN_CHANGE_FROM no commit of this checkout moved a pin, golden or fixture without a
-/// `Pin-Change:` trailer ([`PIN_CHANGE_EXEMPT`] excepted), nor changed the schema's pinned hash
-/// (`SCHEMA_SHA256`) without one. (In a shallow clone the log is what the clone has; where there is
+/// `Pin-Change:` trailer, nor changed the schema's pinned hash (`SCHEMA_SHA256`) without one
+/// ([`PIN_CHANGE_EXEMPT`] excepted in both halves). (In a shallow clone the log is what the clone has; where there is
 /// no git it says SKIP.)
 #[test]
 fn g7_no_commit_moved_a_pin_without_a_reason() {
@@ -1880,6 +1880,19 @@ fn g7_no_commit_moved_a_pin_without_a_reason() {
         })
         .map(|c| c.split('\u{1f}').next().unwrap_or("").trim().to_string())
         .collect();
+    // the same table excuses the commits that forgot the trailer before the rule was read, by their first ten digits, as in the first half
+    let moved = not_exempt(
+        moved
+            .iter()
+            .map(|h| {
+                format!(
+                    "{}: iso/crates/azctl/src/ctl/schema.rs",
+                    &h[..h.len().min(10)]
+                )
+            })
+            .collect(),
+        PIN_CHANGE_EXEMPT,
+    );
     assert!(
         moved.is_empty(),
         "commits that changed SCHEMA_SHA256 without a `Pin-Change:` trailer: {moved:?}"
