@@ -789,6 +789,7 @@ const CUT_COVERED: &[&str] = &[
     "image_upload",
     "incident_revoke",
     "lockdown_cancel",
+    "node_config_set_many",
     "payments_refund_ask",
     "pool_retire",
     "redeem_voucher",
