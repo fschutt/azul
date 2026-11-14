@@ -42,6 +42,7 @@ pub mod announce;
 pub mod approval;
 pub mod authority;
 pub mod backup;
+pub mod bucket;
 pub mod budget;
 pub mod cadence;
 pub mod claim;
