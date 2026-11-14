@@ -10,6 +10,7 @@ use azlin_proto::args;
 use azlin_proto::hrana::{Tx, TxError};
 use azlin_proto::master::MasterKey;
 use azlin_proto::outcome::MayHaveApplied;
+use azlin_proto::restore_latch as rl;
 use azlin_proto::rowsig;
 use azlin_proto::time::rfc3339;
 use azlin_proto::units::{OperatorClock, UnixSecs};
@@ -158,10 +159,16 @@ pub struct RestoreRow {
     pub prefix: String,
     pub as_of: Option<i64>,
     pub requested_at: i64,
+    /// What the token server's latch says (`done`, `failed`, `running`), else `queued` or `unreported`; `altered` for a row that is no request the token server signed.
     pub status: String,
+    /// When the token server latched the end (its clock), never a node's `done_at`.
     pub done_at: Option<i64>,
     pub objects: Option<i64>,
     pub error: Option<String>,
+    /// The node whose key signed the report the latch carries.
+    pub node: Option<i64>,
+    /// What the row itself says when that differs from `status`: a node's word, shown and never believed.
+    pub row_says: Option<String>,
 }
 
 /// One restore announcement; `verified` when a generation the keychain holds signed it (only
@@ -291,31 +298,201 @@ impl Standing {
         }
     }
 
-    /// The word to show for a row whose stored `status` is `stored`: what the row says only when the token
-    /// server signed it.
-    fn status(&self, stored: String) -> String {
-        match self {
-            Standing::Signed => stored,
-            Standing::Altered => "altered".into(),
-            Standing::Unchecked(_) => format!("{stored} (unchecked)"),
-        }
-    }
-
-    /// Whether the report beside the request (done_at, objects, error) may be shown.
-    fn shows_report(&self) -> bool {
-        !matches!(self, Standing::Altered)
-    }
-
-    /// The error to show: the stored one for a request the token server signed, a sentence for one it
-    /// did not (never a node's text).
-    fn error(&self, stored: Option<String>) -> Option<String> {
+    /// The sentence to show for a row that is no signed request: a sentence, never a node's text.
+    fn error(&self) -> Option<String> {
         match self {
             Standing::Altered => Some(
                 "the row does not verify under any token-master generation: a node token wrote it or edited a signed column (the token server's poll answers refused)".into(),
             ),
             Standing::Unchecked(why) => Some(format!("not checked: {why}")),
-            Standing::Signed => stored,
+            Standing::Signed => None,
         }
+    }
+}
+
+/// How a request ended, as the TOKEN SERVER'S LATCH says it (ARCH29 9.11, P-C; X-DELTA-OFFSITE6-1 named this reader of the word): the furthest row of
+/// `restore_outcomes` a token-master generation `azctl` holds signed for this request's digest. The word, the time, the objects and the error of the
+/// request's own row are a node's to write and are never what the operator is shown; `word` is none while no latch row verifies (a restore that just ended
+/// waits for the token server's tick, five minutes; an old request nobody began never gets one).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Ended {
+    /// `done`, `failed` or `running`.
+    pub word: Option<String>,
+    /// When the token server latched the report, on its clock.
+    pub latched_at: Option<i64>,
+    /// The node whose key signed the report the latch carries.
+    pub node: Option<i64>,
+    pub objects: Option<i64>,
+    pub error: Option<String>,
+}
+
+/// How many requests one read of the latch names.
+const ENDS_PER_READ: usize = 100;
+
+/// The latch of every signed request among `rows`, a read per [`ENDS_PER_READ`] of them, each row verified by the generations `azctl` holds: a row that does
+/// not verify is none (a node token can write the table). A database without the table has no latch; any other failure is an error, never an empty answer.
+pub(crate) async fn ends_read(
+    ctl: &Ctl,
+    rows: &azlin_proto::hrana::Rows,
+    standing: &[Standing],
+) -> anyhow::Result<Vec<Ended>> {
+    let mut ends = vec![Ended::default(); rows.rows.len()];
+    let Ok(held) = ctl.token_masters() else {
+        // no generation held: every row stands `unchecked` and has no latch to show
+        return Ok(ends);
+    };
+    let mut asked: Vec<(usize, azlin_proto::restore_status::Request)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        if standing.get(i) == Some(&Standing::Signed) {
+            if let Some(request) = azlin_proto::restore_status::Request::of_row(&r) {
+                asked.push((i, request));
+            }
+        }
+    }
+    for chunk in asked.chunks(ENDS_PER_READ) {
+        let sql = format!(
+            "select {} from restore_outcomes o where o.request_id in ({}) and o.status in ({})",
+            rl::outcome_columns_sql("o", "o_"),
+            vec!["?"; chunk.len()].join(", "),
+            rl::LATCH_STATUSES
+        );
+        let ids = chunk
+            .iter()
+            .map(|(_, q)| azlin_proto::hrana::Value::Text(q.id.clone()))
+            .collect();
+        let latch = match ctl.client.query(&sql, ids).await {
+            Ok(rows) => rows,
+            Err(e) if e.is_schema_gap() => continue,
+            Err(e) => return Err(anyhow::anyhow!("the restore latch does not read: {e}")),
+        };
+        for r in latch.iter() {
+            let Some(o) = rl::Outcome::of_row(&r, "o_") else {
+                continue;
+            };
+            for (i, request) in chunk.iter().filter(|(_, q)| q.id == o.request_id) {
+                let digest = rl::request_digest(request);
+                if !rowsig::signed_by_any(&held, &rl::outcome_msg(&o, &digest), o.sig.as_deref()) {
+                    continue;
+                }
+                // the furthest: an end over a running row
+                let better = match ends[*i].word.as_deref() {
+                    None => true,
+                    Some(w) => w == "running" && o.status.terminal(),
+                };
+                if better {
+                    ends[*i] = Ended {
+                        word: Some(o.status.as_str().to_string()),
+                        latched_at: Some(o.latched_at.get()),
+                        node: Some(o.node_id),
+                        objects: o.objects,
+                        error: o.error.clone(),
+                    };
+                }
+            }
+        }
+    }
+    Ok(ends)
+}
+
+/// Whether the row `r` of a join of a request and its latch row (`select {leader columns}, {outcome columns "o_"}`) is a request the token server signed
+/// whose end a token master signed too: what the trial's item 5 counts.
+pub(crate) fn latched_end_verifies(held: &[MasterKey], r: &azlin_proto::hrana::Row<'_>) -> bool {
+    let Some(request) = azlin_proto::restore_status::Request::of_row(r) else {
+        return false;
+    };
+    let Some(o) = rl::Outcome::of_row(r, "o_") else {
+        return false;
+    };
+    o.request_id == request.id
+        && rowsig::restore_signed(held, r)
+        && rowsig::signed_by_any(
+            held,
+            &rl::outcome_msg(&o, &rl::request_digest(&request)),
+            o.sig.as_deref(),
+        )
+}
+
+/// A `done` latch row for `request`, signed by `master` as the token server's tick signs it: a test's way of finishing a restore (ARCH29 9.11).
+#[cfg(test)]
+pub(crate) async fn insert_done_latch(
+    ctl: &Ctl,
+    master: &MasterKey,
+    request: &azlin_proto::restore_status::Request,
+    node: i64,
+    objects: i64,
+    latched_at: i64,
+) {
+    let mut o = rl::Outcome {
+        request_id: request.id.clone(),
+        status: rl::ReportStatus::Done,
+        done_at: Some(UnixSecs::new(latched_at)),
+        objects: Some(objects),
+        error: None,
+        node_id: node,
+        report_sig: "A".repeat(azlin_proto::keys::ed::SIG_B64_LEN),
+        latched_at: UnixSecs::new(latched_at),
+        sig: None,
+    };
+    o.sig = Some(master.sign_row(&rl::outcome_msg(&o, &rl::request_digest(request))));
+    ctl.client
+        .execute(
+            rl::OUTCOME_INSERT_SQL,
+            args![
+                o.request_id.clone(),
+                "done",
+                o.done_at.map(UnixSecs::get),
+                o.objects,
+                None::<String>,
+                o.node_id,
+                o.report_sig.clone(),
+                o.latched_at.get(),
+                o.sig.clone()
+            ],
+        )
+        .await
+        .unwrap();
+}
+
+/// What an operator is shown of one request: its standing and its latch decide, the word of the row never does.
+struct Shown {
+    status: String,
+    done_at: Option<i64>,
+    objects: Option<i64>,
+    error: Option<String>,
+    node: Option<i64>,
+    /// What the row itself says when that differs: a node's word, told and never believed.
+    row_says: Option<String>,
+}
+
+fn shown(r: &azlin_proto::hrana::Row<'_>, standing: &Standing, ended: &Ended) -> Shown {
+    let stored = azlin_proto::restore_status::status_of(r);
+    let none = |status: &str, error: Option<String>, row_says: Option<String>| Shown {
+        status: status.to_string(),
+        done_at: None,
+        objects: None,
+        error,
+        node: None,
+        row_says,
+    };
+    match standing {
+        Standing::Altered => none("altered", standing.error(), None),
+        Standing::Unchecked(_) => none("unchecked", standing.error(), Some(stored)),
+        Standing::Signed => match &ended.word {
+            Some(word) => Shown {
+                status: word.clone(),
+                done_at: ended.latched_at.filter(|_| word != "running"),
+                objects: ended.objects,
+                error: ended.error.clone(),
+                node: ended.node,
+                row_says: (stored != *word).then_some(stored),
+            },
+            None => {
+                let old = now().saturating_sub(r.i64("requested_at")) > rl::RESTORE_REACH.to_i64();
+                let status = if old { "unreported" } else { "queued" };
+                let error = old.then(|| "no verified report of a leader and no latch for it: no leader began it, or the token server's tick has not latched it yet".to_string());
+                none(status, error, (stored != status).then_some(stored))
+            }
+        },
     }
 }
 
@@ -341,18 +518,20 @@ pub(crate) async fn restores_read(
     Ok((rows, standing))
 }
 
-fn restore_row(r: &azlin_proto::hrana::Row<'_>, standing: &Standing) -> RestoreRow {
-    let report = standing.shows_report();
+fn restore_row(r: &azlin_proto::hrana::Row<'_>, standing: &Standing, ended: &Ended) -> RestoreRow {
+    let s = shown(r, standing, ended);
     RestoreRow {
         id: r.i64("id"),
         // the text columns are the hex of their bytes (`report_columns_sql`): shown lossily, never acted on
         prefix: azlin_proto::restore_status::lossy_of(r, "prefix").unwrap_or_default(),
         as_of: r.opt_i64("as_of"),
         requested_at: r.i64("requested_at"),
-        status: standing.status(azlin_proto::restore_status::status_of(r)),
-        done_at: r.opt_i64("done_at").filter(|_| report),
-        objects: r.opt_i64("objects").filter(|_| report),
-        error: standing.error(azlin_proto::restore_status::error_of(r)),
+        status: s.status,
+        done_at: s.done_at,
+        objects: s.objects,
+        error: s.error,
+        node: s.node,
+        row_says: s.row_says,
     }
 }
 
@@ -412,6 +591,7 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
         args![bucket.clone()],
     )
     .await?;
+    let restore_ends = ends_read(ctl, &restores, &restore_standing).await?;
     // an older database without these tables shows none of them
     let announcements = ctl
         .client
@@ -493,7 +673,8 @@ pub async fn drive_doc(ctl: &Ctl, id: &str) -> anyhow::Result<DriveDoc> {
         restores: restores
             .iter()
             .zip(&restore_standing)
-            .map(|(r, s)| restore_row(&r, s))
+            .zip(&restore_ends)
+            .map(|((r, s), e)| restore_row(&r, s, e))
             .collect(),
         restore_announcements: announcement_rows(&announcements, &masters),
         shares: share_rows(&shares, &masters),
@@ -596,6 +777,12 @@ pub fn drive_text(doc: &DriveDoc) -> String {
                 .map(|e| format!(" error: {e}"))
                 .unwrap_or_default()
         ));
+        // the word of the row is a node's: shown beside what the latch says, never as it
+        if let Some(says) = &r.row_says {
+            out.push_str(&format!(
+                "      the row itself says '{says}' (a node's word: no signed report of it is latched)\n"
+            ));
+        }
     }
     out.push_str(&format!(
         "\nrestore announcements ({}):\n",
@@ -694,10 +881,14 @@ pub struct DriveRevocationRow {
 pub struct BucketRestoreRow {
     pub id: i64,
     pub bucket: String,
+    /// What the token server's latch says, else `queued` or `unreported`; `altered` for a row that is no request the token server signed.
     pub status: String,
     pub requested_at: i64,
+    /// When the token server latched the end (its clock), never a node's.
     pub done_at: Option<i64>,
     pub error: Option<String>,
+    /// What the row itself says when that differs from `status`: a node's word, shown and never believed.
+    pub row_says: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -743,6 +934,7 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
         args![since],
     )
     .await?;
+    let restore_ends = ends_read(ctl, &restores, &restore_standing).await?;
     let reuse = ctl
         .rows(
             "select drive, member, revoked_at, revoked_reason from drive_tokens where revoked_at >= ? order by revoked_at desc limit 200",
@@ -779,13 +971,18 @@ pub async fn list_doc(ctl: &Ctl, days: azlin_proto::units::Days) -> anyhow::Resu
         restores: restores
             .iter()
             .zip(&restore_standing)
-            .map(|(r, s)| BucketRestoreRow {
-                id: r.i64("id"),
-                bucket: azlin_proto::restore_status::lossy_of(&r, "bucket").unwrap_or_default(),
-                status: s.status(azlin_proto::restore_status::status_of(&r)),
-                requested_at: r.i64("requested_at"),
-                done_at: r.opt_i64("done_at").filter(|_| s.shows_report()),
-                error: s.error(azlin_proto::restore_status::error_of(&r)),
+            .zip(&restore_ends)
+            .map(|((r, s), e)| {
+                let shown = shown(&r, s, e);
+                BucketRestoreRow {
+                    id: r.i64("id"),
+                    bucket: azlin_proto::restore_status::lossy_of(&r, "bucket").unwrap_or_default(),
+                    status: shown.status,
+                    requested_at: r.i64("requested_at"),
+                    done_at: shown.done_at,
+                    error: shown.error,
+                    row_says: shown.row_says,
+                }
             })
             .collect(),
         token_reuse: reuse
@@ -848,6 +1045,11 @@ pub fn list_text(doc: &ListDoc) -> String {
                 .map(|e| format!(" error: {e}"))
                 .unwrap_or_default()
         ));
+        if let Some(says) = &r.row_says {
+            out.push_str(&format!(
+                "      the row itself says '{says}' (a node's word)\n"
+            ));
+        }
     }
     out.push_str(&format!(
         "\nrefresh-token reuse ({}):\n",
@@ -1393,6 +1595,22 @@ mod revoke_tests {
         ] {
             ctl.client.execute(&ins.sql, ins.args).await.unwrap();
         }
+        // finished by the leader and latched by the token server: the end the views show is the latch's
+        insert_done_latch(
+            ctl,
+            &master(),
+            &azlin_proto::restore_status::Request {
+                id: "r_ok".into(),
+                bucket: "d-x".into(),
+                prefix: "docs/".into(),
+                as_of: at - 30,
+                requested_at: UnixSecs::new(at),
+            },
+            4,
+            7,
+            at + 5,
+        )
+        .await;
         for sql in [
             format!("update restore_requests set status = 'done', done_at = {}, objects = 7 where id = 'r_ok'", at + 5),
             format!("insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_forged', 'd-x', 'docs/', 1, {}, 'done', {}, 99)", at + 1, at + 6),
@@ -1461,6 +1679,118 @@ mod revoke_tests {
                 1,
                 "{words:?}"
             );
+        });
+    }
+
+    /// X-DELTA-OFFSITE6-1 (ARCH29 9.11, P-C): the last reader of the word. A signed request whose row says `done` with objects of its own and no latch row
+    /// behind it is shown as `queued` (`unreported` once it is older than the reach) with the row's word beside it, never as done and never with the node's
+    /// numbers; a request whose end the token server latched is shown as the latch says it, with the latch's time, its objects and the node that signed the
+    /// report; a latch row a node token forged (a signature no master made) is none. On the old code the word of the row is shown as it is (first failing
+    /// assertion: `queued` expected, `done` shown).
+    #[test]
+    fn x_delta_offsite6_1_incident_shows_the_latch_and_never_the_word_of_a_signed_request() {
+        with_db(|ctl| async move {
+            seed(&ctl).await;
+            let at = now() - 600;
+            let request = |id: &str, requested: i64| azlin_proto::restore_status::Request {
+                id: id.into(),
+                bucket: "d-x".into(),
+                prefix: "docs/".into(),
+                as_of: requested - 30,
+                requested_at: UnixSecs::new(requested),
+            };
+            let stamps = [
+                ("r_latched", at),
+                ("r_word", at - 5),
+                ("r_old", at - 4 * 3_600),
+                ("r_forged_latch", at - 10),
+            ];
+            for (id, requested) in stamps {
+                let ins = rowsig::restore_insert(
+                    &master(),
+                    id,
+                    "d-x",
+                    "docs/",
+                    requested - 30,
+                    requested,
+                );
+                ctl.client.execute(&ins.sql, ins.args).await.unwrap();
+            }
+            // every row says done with objects of its own: a node token's word
+            ctl.client
+                .execute(
+                    "update restore_requests set status = 'done', done_at = 5, objects = 99",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            insert_done_latch(&ctl, &master(), &request("r_latched", at), 4, 7, at + 5).await;
+            // a latch row a node token wrote: no master signed it
+            ctl.client
+                .execute(
+                    "insert into restore_outcomes(request_id, status, done_at, objects, error, node_id, report_sig, latched_at, sig) values('r_forged_latch', 'done', 5, 99, null, 4, 'x', 5, 'forged')",
+                    vec![],
+                )
+                .await
+                .unwrap();
+            let drive = drive_doc(&ctl, "d_x").await.unwrap();
+            let by = |requested: i64| {
+                drive
+                    .restores
+                    .iter()
+                    .find(|r| r.requested_at == requested)
+                    .unwrap_or_else(|| panic!("no row made at {requested}: {:?}", drive.restores))
+            };
+            let latched = by(at);
+            assert_eq!(
+                (
+                    latched.status.as_str(),
+                    latched.objects,
+                    latched.done_at,
+                    latched.node,
+                    latched.row_says.as_deref()
+                ),
+                ("done", Some(7), Some(at + 5), Some(4), None),
+                "{latched:?}"
+            );
+            for (requested, status) in [
+                (at - 5, "queued"),
+                (at - 10, "queued"),
+                (at - 4 * 3_600, "unreported"),
+            ] {
+                let r = by(requested);
+                assert_eq!(r.status, status, "{r:?}");
+                assert!(
+                    r.objects.is_none() && r.done_at.is_none() && r.node.is_none(),
+                    "a node's numbers are not shown: {r:?}"
+                );
+                assert_eq!(r.row_says.as_deref(), Some("done"), "{r:?}");
+            }
+            assert!(
+                by(at - 4 * 3_600)
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("no verified report")),
+                "{:?}",
+                by(at - 4 * 3_600)
+            );
+            let text = drive_text(&drive);
+            assert!(
+                text.contains("the row itself says 'done'") && !text.contains("(99 objects)"),
+                "{text}"
+            );
+            // the list across drives says the same
+            let list = list_doc(&ctl, azlin_proto::units::Days::new(7))
+                .await
+                .unwrap();
+            let words: Vec<&str> = list.restores.iter().map(|r| r.status.as_str()).collect();
+            for (word, n) in [("done", 1), ("queued", 2), ("unreported", 1)] {
+                assert_eq!(
+                    words.iter().filter(|w| **w == word).count(),
+                    n,
+                    "{word}: {words:?}"
+                );
+            }
         });
     }
 

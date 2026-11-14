@@ -363,6 +363,8 @@ async fn green(ctl: &Ctl, leave_out: &[&str]) {
         ctl.client.execute(&signed.sql, signed.args).await.unwrap();
         let sql = "update restore_requests set status = 'done' where id = 'r1'";
         ctl.client.execute(sql, vec![]).await.unwrap();
+        // ... and latched by the token server (ARCH29 9.11): the end item 5 counts is the latch's, never the word of the row
+        latch_done(&ctl, "r1", "b1", "", 0, 0).await;
     }
     if has("lockdown") {
         let sql = "insert into lockdown_log(drive, at, action, authorized_by) values('d1', 1, 'lock', 'ctl')";
@@ -374,8 +376,37 @@ async fn green(ctl: &Ctl, leave_out: &[&str]) {
     }
 }
 
+/// The end of request `id` latched by the token server, as its tick writes it (ARCH29 9.11): what item 5 counts.
+async fn latch_done(
+    ctl: &crate::ctl::control::Ctl,
+    id: &str,
+    bucket: &str,
+    prefix: &str,
+    as_of: i64,
+    requested_at: i64,
+) {
+    let request = azlin_proto::restore_status::Request {
+        id: id.into(),
+        bucket: bucket.into(),
+        prefix: prefix.into(),
+        as_of,
+        requested_at: azlin_proto::units::UnixSecs::new(requested_at),
+    };
+    crate::ctl::incident::insert_done_latch(
+        ctl,
+        &token_master(),
+        &request,
+        4,
+        7,
+        azinit::util::now(),
+    )
+    .await;
+}
+
 /// One more thing the seeded database holds.
 enum Extra {
+    /// A request the token server signed whose row says `done` and that no latch covers: a node's word over a signed request (X-DELTA-OFFSITE6-1).
+    SignedDoneWord,
     /// A `rollout_log` row, newer than the green ones.
     Row(&'static str, String),
     /// A page opened a day ago.
@@ -418,6 +449,19 @@ fn run_report(leave_out: &'static [&'static str], extra: Vec<Extra>) -> TrialDoc
                 Extra::DropTable(table) => {
                     let sql = format!("drop table {table}");
                     ctl.client.execute(&sql, vec![]).await.unwrap();
+                }
+                Extra::SignedDoneWord => {
+                    let signed = azlin_proto::rowsig::restore_insert(
+                        &token_master(),
+                        "r_word",
+                        "b1",
+                        "",
+                        0,
+                        1,
+                    );
+                    ctl.client.execute(&signed.sql, signed.args).await.unwrap();
+                    let sql = "update restore_requests set status = 'done', done_at = 1, objects = 99 where id = 'r_word'";
+                    ctl.client.execute(sql, vec![]).await.unwrap();
                 }
                 Extra::ForgedRestore => {
                     let sql = "insert into restore_requests(id, bucket, prefix, as_of, requested_at, status, done_at, objects) values('r_forged', 'b1', '', 0, 0, 'done', 1, 99)";
@@ -569,7 +613,37 @@ fn x_delta_offsite4_6_a_done_row_a_node_token_wrote_does_not_tick_item_5() {
         five.evidence.contains("1 restores done")
             && five
                 .evidence
-                .contains("1 row(s) say done and do not verify"),
+                .contains("1 row(s) say done and no verified latch covers them"),
+        "{five:?}"
+    );
+}
+
+/// X-DELTA-OFFSITE6-1 (ARCH29 9.11, P-C): item 5 counts the ends the token server LATCHED, not the word of a request the token server signed. A signed
+/// request whose row says `done` and that no latch covers leaves the item open and says it is not counted; beside the one the token server latched it is
+/// said and not counted. On the old code the signed row with the word ticks the item (first failing assertion: the item is held).
+#[test]
+fn x_delta_offsite6_1_a_signed_request_that_says_done_and_has_no_latch_does_not_tick_item_5() {
+    let doc = run_report(&["restore"], vec![Extra::SignedDoneWord]);
+    assert!(!doc.ready, "{doc:#?}");
+    assert_eq!(not_held(&doc), vec![5], "{doc:#?}");
+    let five = &doc.items[4];
+    assert_eq!(five.state, State::NotHeld, "{five:?}");
+    assert!(
+        five.evidence.contains("0 restores done")
+            && five
+                .evidence
+                .contains("1 row(s) say done and no verified latch covers them"),
+        "{five:?}"
+    );
+    // the control: beside a request the token server latched, the word is said and not counted
+    let doc = run_report(&[], vec![Extra::SignedDoneWord]);
+    let five = &doc.items[4];
+    assert_eq!(five.state, State::Held, "{five:?}");
+    assert!(
+        five.evidence.contains("1 restores done")
+            && five
+                .evidence
+                .contains("1 row(s) say done and no verified latch covers them"),
         "{five:?}"
     );
 }
