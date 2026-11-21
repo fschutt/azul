@@ -326,6 +326,16 @@ pub struct CpuBackend {
     /// (A10-06) Frames to pass before a frame is promoted again, after a promoted frame's
     /// surface was not complete when its frame was painted.
     pub present_layer_backoff: u32,
+    /// (A10-28) The layer above the promoted frame: what the lists paint after it inside its
+    /// clip, on transparent pixels, in a pixmap of the frame's size (transparent from the
+    /// allocator: only what is painted costs memory). `None` when nothing is painted over
+    /// the promoted frame, and when none is promoted.
+    pub above_target: Option<crate::cpurender::AzulPixmap>,
+    /// (A10-28) The stamp of `above_target`'s pixels (`PresentAbove::generation`).
+    pub above_generation: u64,
+    /// (A10-27) The surface and the stamp the last reported layer had: what `painted` of the
+    /// next report is relative to.
+    pub reported_picture: Option<(u64, u64)>,
 }
 
 
@@ -396,6 +406,9 @@ impl CpuBackend {
             last_present_layer: None,
             promoted: None,
             present_layer_backoff: 0,
+            above_target: None,
+            above_generation: 0,
+            reported_picture: None,
         }
     }
 
@@ -417,6 +430,19 @@ impl CpuBackend {
             self.last_present_layer = None;
             self.force_full_repaint = true;
         }
+        self.above_target = None;
+        self.reported_picture = None;
+    }
+
+    /// (A10-28) The pixmap of the layer above the promoted frame (`PresentLayer::above`:
+    /// the window frame's size and coordinates, RGBA8 premultiplied, transparent outside
+    /// `boxes`), handed to `read`. `None` without one.
+    pub fn with_present_above<R>(
+        &self,
+        read: impl FnOnce(&crate::cpurender::AzulPixmap) -> R,
+    ) -> Option<R> {
+        self.last_present_layer.as_ref()?.above.as_ref()?;
+        self.above_target.as_ref().map(read)
     }
 
     /// (A10-06) The surface `last_present_layer` shows (RGBA8 premultiplied, top row first,
@@ -1256,26 +1282,23 @@ impl CpuBackend {
         let layer_paint_margin = layer_plan.as_ref().and_then(|plan| {
             cpurender::present_layer::paint_margin_for(layer_missing.as_deref(), plan.needed)
         });
+        // What shows of the layer's surface and is not painted: passes over these rects
+        // paint it. They change no pixel of the window's frame (under the layer it holds
+        // what is painted before the promoted frame, before and after), so they are painted
+        // and not presented, and they do not concern the layer above.
+        let mut layer_surface_damage: Vec<azul_core::geom::LogicalRect> = Vec::new();
         if is_incremental {
-            let same_layer = |a: &cpurender::present_layer::LayerPlan,
-                              b: &cpurender::present_layer::LayerPlan| {
-                a.transform_key == b.transform_key && a.clip == b.clip
-            };
             if let Some(plan) = layer_plan.as_ref() {
-                // What shows of the layer's surface and is not painted: its passes paint it.
-                all_damage.extend(cpurender::present_layer::damage_of_plan(
-                    plan,
-                    layer_missing,
-                    dpi_factor,
-                ));
+                layer_surface_damage =
+                    cpurender::present_layer::damage_of_plan(plan, layer_missing, dpi_factor);
                 // The promotion starts: the window's frame holds the picture under the clip.
-                if !old_plan.as_ref().is_some_and(|old| same_layer(old, plan)) {
+                if !old_plan.as_ref().is_some_and(|old| old.same_layer(plan)) {
                     all_damage.push(plan.clip_rect(dpi_factor));
                 }
             }
             if let Some(old) = old_plan.as_ref() {
                 // The promotion stops: the window's frame holds nothing of the picture there.
-                if !layer_plan.as_ref().is_some_and(|plan| same_layer(old, plan)) {
+                if !layer_plan.as_ref().is_some_and(|plan| old.same_layer(plan)) {
                     all_damage.push(old.clip_rect(dpi_factor));
                 }
             }
@@ -1617,6 +1640,7 @@ impl CpuBackend {
             transform_key: plan.transform_key,
             composite: false,
             paint_margin: layer_paint_margin,
+            pass: cpurender::PromotePass::All,
         });
         // The kept group surfaces of lists this frame does not paint any more (a view that
         // rendered again, a list that was patched) are dropped, and those lists let go of.
@@ -1660,7 +1684,52 @@ impl CpuBackend {
         // damage told everything downstream that a diagonal pan had repainted
         // the whole scrollport.
         let requested_damage = all_damage.clone();
-        if is_incremental {
+        // (A10-06, A10-28) What a promoted frame's passes painted, and whether they failed.
+        let mut promoted_paint: Option<cpurender::present_layer::PromotedPaint> = None;
+        let mut promoted_paint_failed = false;
+        if let (true, Some(plan)) = (is_incremental, layer_plan.as_ref()) {
+            // The damage split three ways: outside the layer's clip, under the layer, and
+            // the layer above it (`present_layer::paint_promoted`).
+            let same = old_plan.as_ref().is_some_and(|old| old.same_layer(plan));
+            let above_before: &[(i32, i32, i32, i32)] = old_plan
+                .as_ref()
+                .filter(|_| same)
+                .map_or(&[][..], |old| old.above.as_slice());
+            match cpurender::present_layer::paint_promoted(
+                display_list,
+                &mut output,
+                &mut self.above_target,
+                dpi_factor,
+                renderer_resources,
+                &layout_window.font_manager,
+                &mut self.glyph_cache,
+                &mut render_state,
+                plan,
+                above_before,
+                &all_damage,
+                &layer_surface_damage,
+                &present_extra,
+                false,
+                !same,
+            ) {
+                Ok(paint) => {
+                    all_damage = paint.frame.clone();
+                    promoted_paint = Some(paint);
+                }
+                Err(e) => {
+                    eprintln!("[CpuBackend] layer present: {e}");
+                    promoted_paint_failed = true;
+                }
+            }
+            if zombies_active {
+                layout_window.composite_zombies_cpu(
+                    &mut output,
+                    dpi_factor,
+                    renderer_resources,
+                    &mut self.glyph_cache,
+                );
+            }
+        } else if is_incremental {
             if !all_damage.is_empty() {
                 // Incremental: render only damaged regions
                 if let Ok(painted) = cpurender::render_display_list_damaged(
@@ -1737,6 +1806,34 @@ impl CpuBackend {
             ) {
                 eprintln!("[CpuBackend] render_display_list_whole error: {e}");
             }
+            // (A10-28) A full frame with a promoted frame: under the layer's clip the frame
+            // holds what comes before the promoted frame alone, the rest of it is in the
+            // layer above.
+            if let Some(plan) = layer_plan.as_ref() {
+                match cpurender::present_layer::paint_promoted(
+                    display_list,
+                    &mut output,
+                    &mut self.above_target,
+                    dpi_factor,
+                    renderer_resources,
+                    &layout_window.font_manager,
+                    &mut self.glyph_cache,
+                    &mut render_state,
+                    plan,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    true,
+                    true,
+                ) {
+                    Ok(paint) => promoted_paint = Some(paint),
+                    Err(e) => {
+                        eprintln!("[CpuBackend] layer present: {e}");
+                        promoted_paint_failed = true;
+                    }
+                }
+            }
             // The design doc's invariant: the rendered frame is B ∪ zombies.
             layout_window.composite_zombies_cpu(
                 &mut output,
@@ -1756,20 +1853,54 @@ impl CpuBackend {
         // surface composited - nothing is promoted for a while, and the next frame is
         // painted in full, in place.
         self.last_present_layer = None;
+        if layer_plan.is_none() {
+            self.above_target = None;
+        }
         if let Some(plan) = layer_plan {
-            let complete = self
-                .retained_frames
-                .missing(&plan.key, plan.shown)
-                .is_some_and(|missing| missing.is_empty());
+            let complete = !promoted_paint_failed
+                && self
+                    .retained_frames
+                    .missing(&plan.key, plan.shown)
+                    .is_some_and(|missing| missing.is_empty());
             let stamp = if complete {
                 self.retained_frames.kept(&plan.key).map(|(_, stamp)| stamp)
             } else {
                 None
             };
             if let Some(stamp) = stamp {
-                self.last_present_layer = Some(plan.layer(stamp));
+                // (A10-27) What changed of the surface since the layer reported before.
+                let surface_id = plan.surface_id();
+                let (painted, valid, _) = self
+                    .retained_frames
+                    .take_painted(&plan.key)
+                    .unwrap_or_default();
+                let painted_from = match self.reported_picture {
+                    Some((id, generation)) if id == surface_id => generation,
+                    _ => 0,
+                };
+                self.reported_picture = Some((surface_id, stamp));
+                // (A10-28) The layer above, with what this frame repainted of it.
+                let above = if plan.above.is_empty() {
+                    None
+                } else {
+                    let paint = promoted_paint.take().unwrap_or_default();
+                    let before = self.above_generation;
+                    if paint.above_is_new || !paint.above.is_empty() {
+                        self.above_generation += 1;
+                    }
+                    Some(cpurender::present_layer::PresentAbove {
+                        boxes: plan.above.clone(),
+                        generation: self.above_generation,
+                        painted: paint.above,
+                        painted_from: if paint.above_is_new { 0 } else { before },
+                    })
+                };
+                self.last_present_layer =
+                    Some(plan.layer(stamp, painted, painted_from, valid, above));
                 self.promoted = Some(plan);
             } else {
+                self.above_target = None;
+                self.reported_picture = None;
                 eprintln!(
                     "[CpuBackend] layer present: the surface of the promoted frame is not complete \
                      after its frame; this frame is presented without a layer"
@@ -1778,9 +1909,15 @@ impl CpuBackend {
                     transform_key: plan.transform_key,
                     composite: true,
                     paint_margin: None,
+                    pass: cpurender::PromotePass::All,
                 });
                 let clip = plan.clip_rect(dpi_factor);
-                if cpurender::render_display_list_damaged(
+                // The clip, and - when the frame's own passes failed - all it was to paint.
+                let mut repair = vec![clip];
+                if promoted_paint_failed {
+                    repair.extend(requested_damage.iter().copied());
+                }
+                if let Ok(painted) = cpurender::render_display_list_damaged(
                     display_list,
                     &mut output,
                     dpi_factor,
@@ -1788,11 +1925,9 @@ impl CpuBackend {
                     &layout_window.font_manager,
                     &mut self.glyph_cache,
                     &render_state,
-                    &[clip],
-                )
-                .is_ok()
-                {
-                    all_damage.push(clip);
+                    &repair,
+                ) {
+                    all_damage.extend(painted);
                 }
                 self.retained_frames.commit();
                 self.present_layer_backoff = 60;

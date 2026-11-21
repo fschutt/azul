@@ -2628,6 +2628,32 @@ pub struct PromoteFrame {
     /// of a layer) paints further ahead: every strip is one more copy of the surface handed
     /// to the window system.
     pub paint_margin: Option<i32>,
+    /// What of the lists a pass paints ([`PromotePass`]); only read without `composite`.
+    pub pass: PromotePass,
+}
+
+/// What a pass paints of the lists of a window whose promoted frame the shell composites
+/// (A10-06, the layer above: `present_layer`). In painter's order the lists are: what is
+/// painted before the promoted frame, the frame, what is painted after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromotePass {
+    /// Everything but the frame's composite: a pass outside the frame's clip, and every
+    /// pass while nothing is painted over the frame.
+    All,
+    /// What is painted before the frame, and the frame's surface: a pass of the window's
+    /// frame inside the frame's clip (what is painted after the frame there is in the layer
+    /// above it). The pass ends where the frame ends.
+    Below,
+    /// What is painted after the frame, alone: a pass of the layer above it, on transparent
+    /// pixels. The frame itself is stepped over.
+    Above,
+}
+
+thread_local! {
+    /// (A10-06) Where the pass this thread runs is, against the promoted frame: 0 before
+    /// its push, 1 inside it, 2 past its pop. Reset by [`paint_damage_rect`]; only read for
+    /// a frame that is promoted and not composited.
+    static PROMOTED_PASSED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 impl CpuRenderState {
@@ -3033,6 +3059,9 @@ pub(crate) fn walk_range(
     let mut frames: Option<std::sync::Arc<crate::solver3::display_list::FrameIndex>> = None;
     // The frames this walk is painting whose surface is kept when they close (`retained`).
     let mut keeping: Vec<(usize, RetainedCandidate)> = Vec::new();
+    // (A10-06) The frame the shell composites, and what this pass paints around it.
+    let layer = render_state.promote.filter(|p| !p.composite);
+    let layer_pass = layer.map(|p| p.pass);
     // The opacity groups this walk is painting whose picture is kept when they close.
     let mut keeping_fades: Vec<(usize, FadeCandidate)> = Vec::new();
     let mut next = range.start;
@@ -3061,6 +3090,13 @@ pub(crate) fn walk_range(
         cursors.extend(grid.cursor_for_walk(range.start, end, rect));
     }
     while next < end {
+        // (A10-06) A pass of the window's frame inside the promoted frame's clip ends where
+        // the frame ends: what is painted after it there is in the layer above. (Around a
+        // promoted frame only clips, scroll frames, moved frames and views are open: scopes
+        // whose pops write no pixel.)
+        if layer_pass == Some(PromotePass::Below) && PROMOTED_PASSED.with(std::cell::Cell::get) == 2 {
+            return Ok((painted, skipped));
+        }
         if let Some(grid) = grid.as_deref() {
             // Out of the levels that ended; in the innermost one left, on to the next child
             // that can paint (or to the level's end, whose pop is the walk's to make).
@@ -3094,6 +3130,7 @@ pub(crate) fn walk_range(
                         // (A10-06) The frame the shell shows as a layer is painted and kept,
                         // not composited: a group that lands nowhere composites nothing.
                         if candidate.layer {
+                            PROMOTED_PASSED.with(|c| c.set(2));
                             if let ReferenceFrameGroup::Isolated(isolated) = &mut group {
                                 isolated.lands = false;
                             }
@@ -3156,7 +3193,21 @@ pub(crate) fn walk_range(
         // A frame nothing of which can paint under the clip is stepped over whole, from its
         // push to past its pop: a map's list is two thousand label frames, each of a handful
         // of items, of which a pass reaches a few.
+        // (A10-06) Is this the push of the frame the shell composites?
+        let promoted_here = match (layer, item) {
+            (Some(p), DisplayListItem::PushReferenceFrame { transform_key, .. }) => {
+                p.transform_key == transform_key.id
+            }
+            _ => false,
+        };
         if let Some(frame) = frame {
+            // (A10-06) A pass of the layer above steps over the promoted frame.
+            if promoted_here && layer_pass == Some(PromotePass::Above) {
+                PROMOTED_PASSED.with(|c| c.set(2));
+                skipped += 1;
+                next = frame.end + 1;
+                continue;
+            }
             let below = surfaces
                 .last()
                 .map_or((pixmap.width, pixmap.height), |s| (s.width, s.height));
@@ -3173,6 +3224,9 @@ pub(crate) fn walk_range(
                 text_shadow_stack,
                 render_state,
             ) {
+                if promoted_here {
+                    PROMOTED_PASSED.with(|c| c.set(2));
+                }
                 skipped += 1;
                 next = frame.end + 1;
                 continue;
@@ -3225,7 +3279,9 @@ pub(crate) fn walk_range(
                     if let Some(surface) = retained.lookup(&candidate.key, candidate.needed) {
                         crate::cpu_counters::count(crate::cpu_counters::Counter::RetainedHits, 1);
                         // (A10-06) The frame the shell shows as a layer is not composited.
-                        if !candidate.layer {
+                        if candidate.layer {
+                            PROMOTED_PASSED.with(|c| c.set(2));
+                        } else {
                             candidate.group.finish(&surface, pixmap);
                         }
                         skipped += 1;
@@ -3233,9 +3289,23 @@ pub(crate) fn walk_range(
                         continue;
                     }
                     crate::cpu_counters::count(crate::cpu_counters::Counter::RetainedMisses, 1);
+                    if candidate.layer {
+                        PROMOTED_PASSED.with(|c| c.set(1));
+                    }
                     keeping.push((frame.end, candidate));
                 }
             }
+        }
+        // (A10-06) A pass of the layer above paints nothing of what comes before the
+        // promoted frame: the scopes are opened and closed (on transparent pixels), a view is
+        // entered (the frame may be in it), no item is painted.
+        if layer_pass == Some(PromotePass::Above)
+            && PROMOTED_PASSED.with(std::cell::Cell::get) == 0
+            && !item.is_state_management()
+            && !matches!(item, DisplayListItem::VirtualView { .. })
+        {
+            skipped += 1;
+            continue;
         }
         // An opacity group whose picture is kept from an earlier frame is blended again, at
         // its live opacity, not painted: a fade writes one value (`fade_candidate`).
@@ -4696,6 +4766,8 @@ pub fn refresh_retained_surfaces(
             }
             entry.key.list = std::sync::Arc::as_ptr(&new) as usize;
             entry.list = new;
+            // (A10-27) What a presenter that holds a copy of the surface has to copy again.
+            entry.painted.extend_from_slice(&boxes);
             Some(Ok(()))
         })();
         match repaired {
@@ -5307,6 +5379,8 @@ pub(crate) fn paint_damage_rect(
     // full repaint fills the frame once).
     clear: Option<(u8, u8, u8, u8)>,
 ) -> Result<(usize, usize), String> {
+    // (A10-06) A new pass: it is before the promoted frame (`PromotePass`).
+    PROMOTED_PASSED.with(|c| c.set(0));
     if let Some((cr, cg, cb, ca)) = clear {
         crate::cpu_counters::count(crate::cpu_counters::Counter::PxCleared, u64::from((sr.x1 - sr.x0) as u32) * u64::from((sr.y1 - sr.y0) as u32));
         pixmap.fill_rect(sr.x0, sr.y0, sr.x1 - sr.x0, sr.y1 - sr.y0, cr, cg, cb, ca);

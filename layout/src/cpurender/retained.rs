@@ -151,6 +151,23 @@ pub(crate) struct Entry {
     /// merged a painted part into it, a repair ([`RetainedFrames::put_back`]). What a
     /// presenter that shows the surface itself compares ([`RetainedFrames::kept`]).
     painted_at: u64,
+    /// (A10-27) The boxes whose pixels changed since a presenter last asked
+    /// ([`RetainedFrames::take_painted`]): the parts merged in by `commit`, the boxes a
+    /// repair repainted (`raster::refresh_retained_surfaces` adds them). At most
+    /// [`MAX_PAINTED_LOG`]; more are the whole surface.
+    pub(crate) painted: Vec<[i32; 4]>,
+}
+
+/// The most boxes of [`Entry::painted`]: nobody may ever ask (no presenter), and a log
+/// longer than this says no more than "all of it".
+const MAX_PAINTED_LOG: usize = 64;
+
+/// Keeps [`Entry::painted`] bounded.
+fn bound_painted_log(entry: &mut Entry) {
+    if entry.painted.len() > MAX_PAINTED_LOG {
+        let (w, h) = entry.key.size;
+        entry.painted = vec![[0, 0, i32::try_from(w).unwrap_or(i32::MAX), i32::try_from(h).unwrap_or(i32::MAX)]];
+    }
 }
 
 /// Where a kept picture was painted from, for a repaint of a part of it when its list is
@@ -372,6 +389,15 @@ impl RetainedFrames {
         Some((Arc::clone(&entry.surface), entry.painted_at))
     }
 
+    /// (A10-27) What changed of the surface kept for `key` since the last call, for a
+    /// presenter that holds a copy of its pixels: the boxes whose pixels changed (emptied
+    /// by this call), the boxes that hold the picture, and the stamp of the pixels now.
+    pub(crate) fn take_painted(&self, key: &SurfaceKey) -> Option<(Vec<[i32; 4]>, Vec<[i32; 4]>, u64)> {
+        let mut inner = self.inner.lock().ok()?;
+        let entry = inner.entries.iter_mut().find(|entry| entry.key == *key)?;
+        Some((core::mem::take(&mut entry.painted), entry.valid.clone(), entry.painted_at))
+    }
+
     /// Whether a surface of `bytes` bytes can be kept at all.
     pub(crate) fn can_keep(&self, bytes: usize) -> bool {
         let max_bytes = self.inner.lock().map_or(0, |inner| inner.max_bytes);
@@ -454,6 +480,7 @@ impl RetainedFrames {
                 // (A10-06) A repaired surface holds other pixels than it did.
                 inner.clock += 1;
                 entry.painted_at = inner.clock;
+                bound_painted_log(&mut entry);
                 inner.entries.push(entry);
             }
         }
@@ -483,6 +510,8 @@ impl RetainedFrames {
                     }
                     entry.last_used = clock;
                     entry.painted_at = clock;
+                    entry.painted.push(painted.part);
+                    bound_painted_log(entry);
                     continue;
                 }
             }
@@ -542,6 +571,7 @@ impl RetainedFrames {
                 fade,
                 last_used: clock,
                 painted_at: clock,
+                painted: vec![painted.part],
             });
         }
     }
