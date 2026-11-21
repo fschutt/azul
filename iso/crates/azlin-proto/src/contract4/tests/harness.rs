@@ -1,20 +1,75 @@
-//! The reader of planning/architecture.md's tables, for the doc-table tests of contract 4 (build unit S5,
-//! planning/architecture.md 11 "Keeping the build on this plan" rule 1: "tests also parse this document's
-//! own tables ... so a table edit or a code drift fails a test", as `local/sync-chaos/test_synchaos.py`
-//! reads 6.10's rules).
+//! The reader of the plan, for the doc-table tests of contract 4 (build unit S5, planning/architecture.md 11
+//! "Keeping the build on this plan" rule 1: the tests parse the plan's own tables, so a table edit or a code
+//! drift fails a test, as `local/sync-chaos/test_synchaos.py` reads 6.10's rules).
 //!
-//! `AZ_PLAN` names a copy of the plan with a table row edited: the hand mutants of these tests read it, and
-//! the plan itself is never touched.
+//! The plan is two files: planning/architecture.md holds the text (bullets and sentences) under the numbered
+//! headings, and planning/tables.md holds every table under a `### <section> table: <what it lists>` heading.
+//! [`plan`] reads the text and [`plan_tables`] the tables; [`section`] cuts a section of the text and
+//! [`section_tables`] gathers every table block of a section.
+//!
+//! `AZ_PLAN` names a copy of tables.md with a table row edited, and `AZ_PLAN_TEXT` a copy of architecture.md
+//! with a sentence edited: the hand mutants of these tests read them, and the plan itself is never touched.
 
 use std::path::PathBuf;
 
-/// planning/architecture.md, as committed (or the copy `AZ_PLAN` names).
-pub fn plan() -> String {
-    let path = match std::env::var("AZ_PLAN") {
+fn read(var: &str, committed: &str) -> String {
+    let path = match std::env::var(var) {
         Ok(p) if !p.is_empty() => PathBuf::from(p),
-        _ => crate::pins::gate::repo().join("planning/architecture.md"),
+        _ => crate::pins::gate::repo().join(committed),
     };
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// planning/architecture.md, the text, as committed (or the copy `AZ_PLAN_TEXT` names).
+pub fn plan() -> String {
+    read("AZ_PLAN_TEXT", "planning/architecture.md")
+}
+
+/// planning/tables.md, the tables, as committed (or the copy `AZ_PLAN` names).
+pub fn plan_tables() -> String {
+    read("AZ_PLAN", "planning/tables.md")
+}
+
+/// Every table block of section `number` (`"2.5"`) in tables.md, in order: each block runs from its
+/// `### 2.5 table: ...` heading to the next heading (a line inside a code fence is no heading).
+pub fn section_tables(tables_md: &str, number: &str) -> String {
+    let prefix = format!("### {number} table:");
+    let mut out = String::new();
+    let mut inside = false;
+    let mut fence = false;
+    for line in tables_md.lines() {
+        if line.starts_with("```") {
+            fence = !fence;
+        }
+        if !fence && line.starts_with('#') {
+            inside = line.starts_with(&prefix);
+        }
+        if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    assert!(!out.is_empty(), "tables.md has no heading {prefix:?}");
+    out
+}
+
+/// `text` with its footnote markers (`[^key]`) taken out and every run of white space made one space, so a
+/// sentence of the plan is found whatever its line breaks.
+pub fn squash(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("[^") {
+        out.push_str(&rest[..at]);
+        match rest[at..].find(']') {
+            Some(end) => rest = &rest[at + end + 1..],
+            None => {
+                rest = &rest[at..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The text of the section whose heading line starts with `heading` (`### 2.5 `), up to the next heading
@@ -134,6 +189,30 @@ mod reader_tests {
     use super::*;
 
     const SAMPLE: &str = "# T\n\n### 1.1 One\n\n| A | B |\n|---|---|\n| `x`, `y` | 1 |\n| z | 2 |\n\n```\n| not | a table |\n```\n\n### 1.2 Two\n\n| C |\n|---|\n| 3 |\n";
+
+    const TABLES: &str = "# Tables\n\n### 1.1 table: first\n\n| A |\n|---|\n| 1 |\n\n### 1.1 table: second\n\n| B |\n|---|\n| 2 |\n\n### 1.10 table: not 1.1\n\n| C |\n|---|\n| 3 |\n\n### 1.2 table: next\n\n| D |\n|---|\n| 4 |\n";
+
+    #[test]
+    fn a_sections_tables_are_every_block_of_that_section_and_no_other() {
+        let s = section_tables(TABLES, "1.1");
+        let all = tables(&s);
+        let firsts: Vec<&str> = all.iter().map(|t| t.header[0].as_str()).collect();
+        assert_eq!(firsts, ["A", "B"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "no heading")]
+    fn a_section_without_tables_is_a_defect_of_the_plan() {
+        section_tables(TABLES, "9.9");
+    }
+
+    #[test]
+    fn a_squashed_sentence_has_no_footnote_markers_or_line_breaks() {
+        assert_eq!(
+            squash("Key 0 (`crit`)[^crit] lists\n  the keys."),
+            "Key 0 (`crit`) lists the keys."
+        );
+    }
 
     #[test]
     fn a_section_runs_to_the_next_heading_of_its_level() {

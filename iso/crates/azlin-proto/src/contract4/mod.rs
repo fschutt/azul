@@ -7,8 +7,9 @@
 //!
 //! - [`limits`]: the limits typed with [`crate::units`], and the status a request over one is answered with;
 //! - [`native_doc`]: `iso/docs/NATIVE-PROTOCOL.md`, generated from the tables;
-//! - the doc-table tests (`tests/`): they parse `planning/architecture.md` and fail when a row of one of its
-//!   tables and a constant differ (`AZ_PLAN` names a copy of the plan with a row edited: the hand mutants).
+//! - the doc-table tests (`tests/`): they parse the plan's tables in `planning/tables.md` and its sentences in
+//!   `planning/architecture.md`, and fail when a row or a sentence and a constant differ (`AZ_PLAN` names a copy
+//!   of tables.md with a row edited, `AZ_PLAN_TEXT` a copy of architecture.md: the hand mutants).
 //!
 //! The CBOR codec is `azlin-cbor`'s (azul); the types of the content and key formats are `azlin-content`'s
 //! and `azlin-keys`' (azul); the registry, sync and team families are their units' crates. This module adds

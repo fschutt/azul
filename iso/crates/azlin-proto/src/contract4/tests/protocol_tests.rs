@@ -1,23 +1,30 @@
-//! The doc-table tests of the protocol (planning/architecture.md 2.5; build unit S5, "Keeping the build on
-//! this plan" rule 1): the plan's verb table, status table and limits table, and the sentences that name
-//! verbs, features and the frame, held to `azlin_contract::native` row by row. A table edit in the plan, or
-//! a constant that drifts, fails one of them (`AZ_PLAN` names a copy of the plan with a row edited).
+//! The doc-table tests of the protocol (planning/architecture.md 2.5, its tables in planning/tables.md; build
+//! unit S5, "Keeping the build on this plan" rule 1): the plan's verb table, status table and limits table,
+//! and the sentences that name verbs, features and the frame, held to `azlin_contract::native` row by row. A
+//! table edit in the plan, or a constant that drifts, fails one of them (`AZ_PLAN` names a copy of tables.md
+//! with a row edited, `AZ_PLAN_TEXT` a copy of architecture.md with a sentence edited).
 
 use azlin_contract::native::*;
 use azlin_contract::signed::{DomainSource, SIGNED_DOMAINS};
 
-use crate::contract4::harness::{plain, plan, section, table_with, ticks};
+use crate::contract4::harness::{
+    plain, plan, plan_tables, section, section_tables, squash, table_with, ticks,
+};
 
 fn s25(plan: &str) -> &str {
     section(plan, "### 2.5 ")
+}
+
+/// The tables of 2.5, from tables.md.
+fn t25() -> String {
+    section_tables(&plan_tables(), "2.5")
 }
 
 /// C2: every verb of the plan's verb table is in the enum with the number its range and position give, and
 /// the enum has no other (the plan: "the only verb table; numbers per range").
 #[test]
 fn the_verbs_and_their_numbers_are_the_plans_verb_table() {
-    let plan = plan();
-    let table = table_with(s25(&plan), "Range");
+    let table = table_with(&t25(), "Range");
     assert_eq!(table.header, ["Range", "Verbs"]);
     let mut expected: Vec<(String, u16)> = Vec::new();
     let mut ranges_in_plan: Vec<u8> = Vec::new();
@@ -61,8 +68,7 @@ fn the_verbs_and_their_numbers_are_the_plans_verb_table() {
 /// C3: the status table: the names in reading order, each with its class; the number is the position.
 #[test]
 fn the_statuses_and_their_classes_are_the_plans_status_table() {
-    let plan = plan();
-    let table = table_with(s25(&plan), "Status");
+    let table = table_with(&t25(), "Status");
     assert_eq!(table.header, ["Status", "Class", "The client"]);
     let mut expected: Vec<(String, Option<String>)> = Vec::new();
     for row in &table.rows {
@@ -88,6 +94,7 @@ fn the_statuses_and_their_classes_are_the_plans_status_table() {
         "the status enum and the plan's table differ"
     );
     // the four classes, as the plan's bullets name them
+    let plan = plan();
     let classes: Vec<&str> = s25(&plan)
         .lines()
         .filter_map(|l| l.strip_prefix("- **"))
@@ -128,8 +135,7 @@ fn limit_default(text: &str) -> LimitValue {
 /// C3: the limits table: every row's default and the status at the limit are the code's, row for row.
 #[test]
 fn the_limits_and_their_defaults_are_the_plans_limits_table() {
-    let plan = plan();
-    let table = table_with(s25(&plan), "Limit");
+    let table = table_with(&t25(), "Limit");
     assert_eq!(
         table.rows.len(),
         LimitId::ALL.len(),
@@ -163,24 +169,29 @@ fn the_limits_and_their_defaults_are_the_plans_limits_table() {
 fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     let plan = plan();
     let sec = s25(&plan);
-    let hello_line = sec
-        .lines()
-        .find(|l| l.contains("`hello` returns `features`"))
+    let flat = squash(sec);
+    let hello_at = flat
+        .find("`hello` returns `features` (")
         .expect("the plan's sentence about hello");
-    let named: Vec<String> = ticks(hello_line)
+    let hello = &flat[hello_at..];
+    let hello = &hello[..hello
+        .find(") and `limits`")
+        .expect("the end of the features list")];
+    let named: Vec<String> = ticks(hello)
         .into_iter()
-        .filter(|t| t != "hello" && t != "features" && t != "limits")
+        .filter(|t| t != "hello" && t != "features")
         .collect();
     assert_eq!(named, FEATURES_KNOWN, "the features of hello");
     assert!(
-        sec.contains("Retries are bounded (five attempts **est.**, with jittered backoff)"),
+        flat.contains("Retries are bounded: five attempts (est.), with jittered backoff."),
         "the retry bound moved"
     );
     assert_eq!(RETRY_ATTEMPTS, 5);
-    let reads = sec
-        .lines()
-        .find(|l| l.starts_with("(`head_cas`"))
+    let reads_at = flat
+        .find("For the others (`head_cas`")
         .expect("the verbs whose write is read before it is repeated");
+    let reads = &flat[reads_at..];
+    let reads = &reads[..reads.find(')').expect("the end of the list")];
     let verbs: Vec<Verb> = ticks(reads)
         .iter()
         .map(|n| Verb::from_name(n).expect("a verb"))
@@ -196,7 +207,7 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     let frame = |label: &str| -> String {
         let line = sec
             .lines()
-            .find(|l| l.trim_start().starts_with(&format!("- {label}:")))
+            .find(|l| l.trim_start().starts_with(&format!("- A {label} is `")))
             .unwrap_or_else(|| panic!("the plan's {label} frame"));
         ticks(line).first().cloned().unwrap_or_default()
     };
@@ -205,11 +216,11 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     // the flag bits: exactly the two the code defines, in the plan's order
     let flags_line = sec
         .lines()
-        .find(|l| l.trim_start().starts_with("- flag bits:"))
+        .map(squash)
+        .find(|l| l.starts_with("- The flag bits are:"))
         .expect("the plan's flag bits");
     let flags: Vec<&str> = flags_line
-        .trim_start()
-        .trim_start_matches("- flag bits:")
+        .trim_start_matches("- The flag bits are:")
         .trim()
         .trim_end_matches('.')
         .split(',')
@@ -219,7 +230,9 @@ fn the_sentences_of_the_protocol_section_that_the_code_holds() {
     assert_eq!(usize::try_from(FLAGS_KNOWN.count_ones()), Ok(flags.len()));
     assert_eq!((FLAG_IDEMPOTENT, FLAG_ZERO_RTT), (0x0001, 0x0002));
     assert!(
-        sec.contains("Key 0 (`crit`) lists keys the receiver must understand, or refuse."),
+        flat.contains(
+            "Key 0 (`crit`) lists the keys that the receiver must understand, or else refuse the message."
+        ),
         "the sentence about crit moved"
     );
     assert_eq!(KEY_CRIT, 0);

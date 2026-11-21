@@ -1,5 +1,6 @@
-//! The doc-table test of the link options (planning/architecture.md 5.12, build unit S5): the plan's table
-//! of options (group, option, values, strength) held to `azlin_contract::links`, row by row.
+//! The doc-table test of the link options (planning/architecture.md 5.12, its table in planning/tables.md;
+//! build unit S5): the plan's table of options (group, option, values, strength) held to
+//! `azlin_contract::links`, row by row.
 
 use std::collections::BTreeSet;
 
@@ -7,7 +8,7 @@ use azlin_contract::links::{
     LinkAudience, LinkGroup, LinkKind, LinkNotify, LinkRights, Strength, LINK_OPTIONS,
 };
 
-use crate::contract4::harness::{plan, section, table_with, ticks};
+use crate::contract4::harness::{plan, plan_tables, section, section_tables, table_with, ticks};
 
 /// The strengths a cell names, as words (`key`, `server`, `app`).
 fn strengths_of(cell: &str) -> BTreeSet<Strength> {
@@ -20,9 +21,8 @@ fn strengths_of(cell: &str) -> BTreeSet<Strength> {
 /// one choice), its strengths, and the values of the enumerated options.
 #[test]
 fn the_link_options_are_the_plans_table() {
-    let plan = plan();
-    let sec = section(&plan, "### 5.12 ");
-    let table = table_with(sec, "Group");
+    let sec = section_tables(&plan_tables(), "5.12");
+    let table = table_with(&sec, "Group");
     assert_eq!(table.header, ["Group", "Option", "Values", "Strength"]);
     assert_eq!(
         table.rows.len(),
@@ -54,9 +54,8 @@ fn the_link_options_are_the_plans_table() {
 /// The values of the enumerated options, and the strength of each audience.
 #[test]
 fn the_values_of_the_enumerated_options_and_the_audiences_strengths_are_the_plans() {
-    let plan = plan();
-    let sec = section(&plan, "### 5.12 ");
-    let table = table_with(sec, "Group");
+    let sec = section_tables(&plan_tables(), "5.12");
+    let table = table_with(&sec, "Group");
     let row_of = |option: &str| {
         table
             .rows

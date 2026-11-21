@@ -1,5 +1,6 @@
-//! The typed limits (planning/architecture.md 2.5 "Limits"): the defaults are the table's, a set of limits
-//! is read whole or refused, and a request over a limit is answered with the status the plan names.
+//! The typed limits (planning/architecture.md 2.5 "Limits", the table in planning/tables.md): the defaults
+//! are the table's, a set of limits is read whole or refused, and a request over a limit is answered with the
+//! status the plan names.
 
 use azlin_contract::native::{LimitId, Status};
 

@@ -1,19 +1,19 @@
-//! The doc-table tests of the databases and their tokens (planning/architecture.md 4.1, build unit S5): the
-//! plan's two tables held to `azlin_contract::dbtokens`, cell by cell.
+//! The doc-table tests of the databases and their tokens (planning/architecture.md 4.1, its tables in
+//! planning/tables.md; build unit S5): the plan's two tables held to `azlin_contract::dbtokens`, cell by cell.
 
 use azlin_contract::dbtokens::{access, Access, Database, NodeToken, Principal, Writer, DB_TABLE};
 
-use crate::contract4::harness::{plain, plan, section, table_with, tables, ticks};
+use crate::contract4::harness::{plain, plan_tables, section_tables, table_with, tables, ticks};
 
-fn s41(plan: &str) -> &str {
-    section(plan, "### 4.1 ")
+/// The tables of 4.1, from tables.md.
+fn t41() -> String {
+    section_tables(&plan_tables(), "4.1")
 }
 
 /// C4: the first table of 4.1: each database, its writer and what a node's token reaches.
 #[test]
 fn the_databases_their_writers_and_node_tokens_are_the_plans_first_table() {
-    let plan = plan();
-    let table = table_with(s41(&plan), "DB");
+    let table = table_with(&t41(), "DB");
     assert_eq!(
         table.header,
         ["DB", "Writer", "Holds", "Node token", "If full or lost"]
@@ -42,8 +42,7 @@ fn the_databases_their_writers_and_node_tokens_are_the_plans_first_table() {
 /// C4: the second table of 4.1: who holds a token for which database, cell by cell.
 #[test]
 fn the_token_matrix_is_the_plans_second_table() {
-    let plan = plan();
-    let table = table_with(s41(&plan), "");
+    let table = table_with(&t41(), "");
     let columns: Vec<String> = table.header[1..].iter().map(|h| plain(h)).collect();
     let databases: Vec<&str> = Database::ALL.iter().map(|d| d.name()).collect();
     assert_eq!(
@@ -83,8 +82,7 @@ fn the_token_matrix_is_the_plans_second_table() {
 /// instead of one of them).
 #[test]
 fn the_sections_two_tables_are_the_only_ones_with_these_headers() {
-    let plan = plan();
-    let all = tables(s41(&plan));
+    let all = tables(&t41());
     let count = |first: &str| {
         all.iter()
             .filter(|t| t.header.first().map(String::as_str) == Some(first))

@@ -2,7 +2,7 @@
 
 Scenarios that prove a folder sync is safe: one TOML file per scenario under `scenarios/`, run
 against a pluggable client. The rules they prove (ids like `D3`, `S2`) are in
-`planning/architecture.md` §6.10; the competitors' bugs they stand
+`planning/architecture.md` §6.10, whose tables the tests read from `planning/tables.md`; the competitors' bugs they stand
 for (`sources`) are in SYNCRESEARCH25's `planning/research/sync-bugs/catalogue.toml`.
 
 ```sh

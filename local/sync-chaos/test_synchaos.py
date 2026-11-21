@@ -18,18 +18,20 @@ from synchaos import names  # noqa: E402
 from synchaos.refsync import IGNORE_FILE, MUTANTS, Rules, link_target_safe  # noqa: E402
 from synchaos.scenario import load_all  # noqa: E402
 
-PLAN = os.path.join(HERE, "..", "..", "planning", "architecture.md")
-# The sync rules are one section of the architecture document: from this heading to the next heading of the same
-# or a higher level. The rest of the document has its own ids (build units S1..., decisions D1...) that are not rules.
-PLAN_SECTION = "### 6.10 AzDrive's sync engine"
+PLAN = os.environ.get("SYNCCHAOS_PLAN", os.path.join(HERE, "..", "..", "planning", "tables.md"))
+# The sync rules are the tables of section 6.10 of the architecture, kept in planning/tables.md as one block per table
+# under a "### 6.10 table: ..." heading, each running to the next heading. The other tables have their own ids (build
+# units S1..., decisions D1...) that are not rules.
+PLAN_SECTION = "### 6.10 table: "
 
 
 def plan_text():
     with open(PLAN, encoding="utf-8") as f:
         text = f.read()
-    start = text.index(PLAN_SECTION)
-    end = re.search(r"^#{1,3} ", text[start + len(PLAN_SECTION):], re.M)
-    return text[start:] if end is None else text[start:start + len(PLAN_SECTION) + end.start()]
+    blocks = re.findall(r"^" + re.escape(PLAN_SECTION) + r".*?(?=^#{1,3} |\Z)", text, re.M | re.S)
+    if not blocks:
+        raise AssertionError(f"no {PLAN_SECTION!r} heading in {PLAN}")
+    return "".join(blocks)
 CATALOGUE = os.environ.get(
     "SYNCCHAOS_CATALOGUE", os.path.join(HERE, "..", "..", "planning", "research", "sync-bugs", "catalogue.toml")
 )
