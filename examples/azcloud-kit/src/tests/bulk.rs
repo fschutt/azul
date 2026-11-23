@@ -861,15 +861,19 @@ mod encrypted {
         .with_packing(PackOptions::default());
         let here = Folder::new("crash");
         here.write_all(&files("old/", 200, 50));
-        here.sync(&drive).unwrap();
+        let first_run = here.sync(&drive).unwrap();
+        eprintln!("AZ-DIAG first run: {first_run:#?}");
         fs::remove_dir_all(here.path("old")).unwrap();
         here.write_all(&files("new/", 200, 50));
         // The first commit of the run fails: the pack of new files is named by nothing.
         index.fail_next.store(1, Ordering::SeqCst);
-        assert!(here.sync(&drive).is_err());
+        let failed = here.sync(&drive);
+        eprintln!("AZ-DIAG failed run: {:?}", failed.as_ref().map(|r| r.summary()).map_err(|e| e.to_string()));
+        assert!(failed.is_err());
         assert_eq!(on_drive(&drive, "new/"), 0, "no name without its bytes");
         assert_eq!(on_drive(&drive, "old/"), 200, "nothing deleted");
         let again = here.sync(&drive).unwrap();
+        eprintln!("AZ-DIAG third run: {again:#?}");
         assert_eq!((again.files_up, again.deleted_there), (200, 200), "{}", again.summary());
         assert_eq!((on_drive(&drive, "new/"), on_drive(&drive, "old/")), (200, 0));
     }
