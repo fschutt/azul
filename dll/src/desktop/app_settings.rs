@@ -14,8 +14,14 @@
 //! (`AppShared::new`).
 //!
 //! The settings of the other layers hang on this struct as a field each, with one line in
-//! [`AppSettings::from_lookup`]: the platform lookups, the Linux shell's and the extras' switches
-//! (the platform layer's group D3 and D5), and the css and core settings.
+//! [`AppSettings::from_lookup`]: the css and core settings (the libraries' own, which
+//! [`AppSettings::install_libraries`] puts where their context-free code finds them), the
+//! platform lookups ([`PlatformEnv`]: the session, the desktop, the user's directories) and,
+//! where the X11 backend is built, the Linux shell's switches (`LinuxSettings`: the Wayland
+//! trace, the backbuffer probes, the GNOME menus). The extras (media keys, sensors, the pagination
+//! tokens, the screen capture) are context-free C-ABI services without an app to carry anything:
+//! each reads its switches once at its entry (`ExtraSettings::of_process`, the platform lookups
+//! `PlatformEnv::of_process`) and carries them below it.
 //!
 //! The settings of azul-layout ([`LayoutSettings`]: the solver, the text, and the groups of the
 //! window, the render path, the services and the E2E engine) reach every window through
