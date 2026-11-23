@@ -8009,7 +8009,7 @@ jobs:
           out=target/package/maven/target
           jna="$(find "$HOME/.m2/repository/net/java/dev/jna/jna/5.14.0" -name 'jna-5.14.0.jar' | head -1)"
           [ -n "$jna" ] || { echo "::error::jna-5.14.0.jar not in ~/.m2 after the Java build"; exit 1; }
-          kotlinc -J-Xmx4g -cp "$jna" target/codegen/kotlin/Azul.kt -d "$out/azul-kotlin-$V.jar"
+          kotlinc -J-Xmx10g -cp "$jna" target/codegen/kotlin/Azul.kt -d "$out/azul-kotlin-$V.jar"
           jar uf "$out/azul-kotlin-$V.jar" -C target/package/maven/src/main/resources .
           classes="$(unzip -l "$out/azul-kotlin-$V.jar" | grep -cE '\.class$')"
           [ "$classes" -gt 1000 ] || { echo "::error::azul-kotlin-$V.jar has $classes classes"; exit 1; }
