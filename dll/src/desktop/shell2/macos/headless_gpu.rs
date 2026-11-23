@@ -1278,6 +1278,49 @@ mod retained_list_tests {
             "every halo is drawn in the first frame: nothing is owed"
         );
         let whole = (0, 0, last.width, last.height);
+        // DIAGNOSTIC (ci-wip only, not for master): what the 7 pixels are.
+        {
+            for by in [0u8, 1, 2, 4, 8, 16] {
+                let (n, (largest, at)) = pixels_differing(&last, &reference, whole, by);
+                eprintln!("HALO-DIAG by={by}: differing={n} largest={largest} at={at:?}");
+            }
+            eprintln!("HALO-DIAG sizes last={}x{} ref={}x{} first={}x{}", last.width, last.height, reference.width, reference.height, first.width, first.height);
+            let mut exact = 0u32;
+            let mut maxd = 0u8;
+            let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+            let mut shown = 0;
+            for py in 0..last.height.min(reference.height) {
+                for px in 0..last.width.min(reference.width) {
+                    let i = ((py * last.width + px) * 4) as usize;
+                    let j = ((py * reference.width + px) * 4) as usize;
+                    let a = &last.data()[i..i + 4];
+                    let b = &reference.data()[j..j + 4];
+                    let d = (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+                    if d > 0 {
+                        exact += 1;
+                        maxd = maxd.max(d);
+                        x0 = x0.min(px);
+                        y0 = y0.min(py);
+                        x1 = x1.max(px);
+                        y1 = y1.max(py);
+                        if shown < 40 {
+                            eprintln!("HALO-DIAG px ({px},{py}) last={a:?} ref={b:?}");
+                            shown += 1;
+                        }
+                    }
+                }
+            }
+            eprintln!("HALO-DIAG exact-differing={exact} max-channel-diff={maxd} bbox=({x0},{y0})-({x1},{y1})");
+            let fl = pixels_differing(&first, &last, whole, 0);
+            eprintln!("HALO-DIAG first-vs-last differing={} largest={:?}", fl.0, fl.1);
+            if let Some(dir) = std::env::var_os("AZ_GPU_PIXELS_DIR") {
+                for (name, pm) in [("last", &last), ("reference", &reference), ("first", &first)] {
+                    if let Ok(png) = pm.encode_png() {
+                        let _ = std::fs::write(std::path::Path::new(&dir).join(format!("halo-{name}.png")), png);
+                    }
+                }
+            }
+        }
         assert!(
             pixels_differing(&first, &last, whole, 0).0 > 0,
             "the first frame lacked halos, the last one has them"
