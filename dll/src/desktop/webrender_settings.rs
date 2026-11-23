@@ -3,10 +3,18 @@
 //! (the group D2 of the env pass).
 //!
 //! Nothing here reads the process: [`WebRenderSettings::from_lookup`] takes a `&dyn EnvSource`. The
-//! app start builds it once, inside [`super::app_settings::AppSettings`], and the code that builds
-//! the renderer and translates the display lists reads a plain field of it.
+//! app start builds it once, inside [`super::app_settings::AppSettings`].
 //! [`WebRenderSettings::default`] is the behaviour of an EMPTY environment: the switches that are on
 //! unless the variable says `0` are on, the numbers have the defaults the variables name.
+//!
+//! WHO READS WHICH FIELD today. The sites that have the app at hand read their field:
+//! `sync_scene` (the frame pass of the macOS shell) and `hit_tester` (macOS window creation). The
+//! others - `hit_test_items`, `view_slice` and `zoom_tiles` (`compositor2`), `atlas_size`, the two
+//! budgets and `walk_gpu_values` (`wr_translate2`) - are asked by context-free functions the
+//! windows do not reach with their settings yet (the display-list translation takes none): those
+//! still read the process themselves, once, on first use (they are the entries of the env gate's
+//! W4 array that remain), and the fields here are the values they take when the translation
+//! carries the app's settings. Until then the field and the site read the same variable.
 
 use azul_css::env::EnvSource;
 
