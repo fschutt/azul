@@ -133,6 +133,8 @@ azul-css = { path = "css" }
 # published fork rustls-rustcrypto-azul by a `package =` rename (crypto-bigint 0.7.6+, no rustls-webpki 0.102).
 azul-core = { path = "core" }
 azul-layout = { path = "layout" }
+# TEMPORARY (release of azul 0.0.21): the printpdf 0.13.0 candidate that requires azul 0.0.21; delete with third_party/printpdf once 0.13 is published
+printpdf = { path = "third_party/printpdf" }
 # agg-rust-azul (our fork) is never [patch]ed: publish the fork, then bump the pin in layout/Cargo.toml.
 # printpdf comes from crates.io (0.12.13 — requires azul-css/core/layout
 # 0.0.20, all published). The azul-* path patches above redirect
