@@ -2073,7 +2073,7 @@ version = "0.7.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.lopdf]]
-version = "0.44.0"
+version = "0.47.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.lru]]
@@ -2938,6 +2938,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.primeorder]]
 version = "0.14.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.printpdf]]
+version = "0.12.13"
 criteria = "safe-to-deploy"
 
 [[exemptions.proc-macro-crate]]
