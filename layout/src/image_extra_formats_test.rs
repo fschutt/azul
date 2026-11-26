@@ -16,7 +16,7 @@ const QOI: [u8; 27] = [
 ];
 
 /// 2 x 1 (farbfeld.org): "farbfeld", the size as big-endian u32, then RGBA of 16 bits each.
-const FARBFELD: [u8; 24] = [
+const FARBFELD: [u8; 32] = [
     b'f', b'a', b'r', b'b', b'f', b'e', b'l', b'd', 0, 0, 0, 2, 0, 0, 0, 1, // magic, width, height
     0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, // red, opaque
     0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0x80, 0x00, // (0, 0x8000, 0xffff, 0x8000)
@@ -132,10 +132,11 @@ fn a_dds_file_decodes_in_a_build_that_asks_for_it_and_is_an_error_in_one_that_do
         let RawImageData::U8(pixels) = &image.pixels else {
             panic!("8-bit samples");
         };
-        let channels = pixels.len() / 16;
+        let samples: &[u8] = pixels.as_ref();
+        let channels = samples.len() / 16;
         assert!(channels >= 3, "colour samples: {channels} per pixel");
         // sixteen red pixels (RGB565 red expands to 255 in the red channel)
-        for pixel in pixels.as_ref().chunks_exact(channels) {
+        for pixel in samples.chunks_exact(channels) {
             assert!(pixel[0] >= 248 && pixel[1] <= 8 && pixel[2] <= 8, "{pixel:?}");
         }
     }
