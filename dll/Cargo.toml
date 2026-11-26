@@ -958,12 +958,14 @@ _internal_deps = [
     "icu_windows",
     # Fluent localization support
     "fluent",
-    # NOTE: `http` (rustls + rustls-rustcrypto + the elliptic-curve/getrandom
-    # crypto stack) is deliberately NOT in the shared gate. Like db-sqlite/pdf
-    # it belongs to build-dll only, so the `link-static` mobile/cross gate — and
-    # wasm32-unknown-unknown — stay free of the crypto stack and cross-compile
-    # cleanly. Consumers that need HTTPS enable the `http` feature explicitly
-    # (e.g. azul-doc).
+    # NOTE: `http` is not named in this shared list, but the HTTP client is in every build
+    # that has azul-layout all the same: the `azul-layout` dependency above names `updater` and
+    # `auth_session`, and `updater` implies azul-layout's `http`. ureq, rustls 0.23,
+    # rustls-rustcrypto-azul (the pure-Rust provider: no ring, no C), sha2 and minisign-verify are
+    # in the default build, in `engine` and in the iOS and Android `link-static` builds (cargo tree,
+    # 2026-11-26); only wasm32-unknown-unknown is free of them, because azul-layout declares them
+    # for non-wasm targets. So the dll feature `http` changes nothing on any other target (it
+    # forwards `azul-layout?/http` for a `link-dynamic` build and `map-tiles`).
     # ZIP file manipulation
     "zip",
     # JSON support
