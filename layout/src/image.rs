@@ -1570,3 +1570,7 @@ pub mod encode {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "image_formats_test.rs"]
+mod formats_tests;
