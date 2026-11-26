@@ -5,6 +5,7 @@
                                        release-page generator agree (fails with every disagreement)
     demo_apps.py plan [--e2e]          the build matrices of a `demos` run, as GITHUB_OUTPUT lines (--e2e: also the
                                        artifact-only QA variant of the phone libazul and the apps that ask for it)
+    demo_apps.py features <leg> <variant>   the cargo features of one phone library of the plan (android-x86_64 mobile-e2e, ...)
     demo_apps.py assets [<package>]    the file names every app is built as, one per line
     demo_apps.py weights <status.json> the weight the measured build seconds of a run suggest for each app
     demo_apps.py status <dir> ...      merge the result files of a run into demo-status.json / .md
@@ -20,8 +21,11 @@ import sys
 
 try:
     import tomllib
-except ImportError:  # pragma: no cover
-    sys.exit("demo_apps.py needs Python 3.11 or later (tomllib)")
+except ImportError:  # pragma: no cover  (Python 3.10: a runner's default; the backport has the same API)
+    try:
+        import tomli as tomllib
+    except ImportError:
+        sys.exit("demo_apps.py needs Python 3.11 or later (tomllib), or the tomli package (python3 -m pip install --user tomli)")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "demo_apps.toml"
@@ -47,6 +51,13 @@ LEG_RUNNER = {
 }
 LEG_CODEGEN_OS = {"linux": "Linux", "macos-arm64": "macOS", "macos-intel": "macOS", "windows": "Windows"}
 MAX_DESCRIPTION = 110
+# The Info.plist text iOS wants for what an Android permission stands for (the engine refuses the feature without it, naming the key).
+IOS_KEY_OF_PERMISSION = {
+    "android.permission.CAMERA": "NSCameraUsageDescription",
+    "android.permission.RECORD_AUDIO": "NSMicrophoneUsageDescription",
+    "android.permission.ACCESS_FINE_LOCATION": "NSLocationWhenInUseUsageDescription",
+    "android.permission.ACCESS_COARSE_LOCATION": "NSLocationWhenInUseUsageDescription",
+}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -161,6 +172,10 @@ def check(m=None):
     if all(isinstance(android.get(k), int) for k in ("min_sdk", "target_sdk")) and android["target_sdk"] < android["min_sdk"]:
         err(f"[android] target_sdk {android['target_sdk']} is below min_sdk {android['min_sdk']}")
     libs = m.get("lib", {})
+    for name, lib in libs.items():
+        if "test-hooks" in str(lib.get("features", "")).split(",") and not lib.get("artifact_only"):
+            err(f"lib {name} has the cargo feature test-hooks and is not artifact_only: a build that reads stand-ins and failure "
+                f"injections from the environment must never ship (scripts/check_no_test_hooks.py)")
     for name, lib in artifact_only_libs(m).items():
         bad = [t for t in lib.get("targets", []) if t not in MOBILE_TARGETS]
         if bad or not lib.get("targets"):
@@ -192,6 +207,27 @@ def check(m=None):
                     f"{[k for k in libs if k != 'desktop']}, not {lib!r}")
             elif libs[lib].get("artifact_only"):
                 err(f"{where} mobile_lib {lib!r} is artifact_only: a shipped app never links a QA variant of the library")
+        # [app.smoke] after_tap / after_tap_gone: lists of texts for the screen after the button `tap` was pressed
+        smoke = a.get("smoke") or {}
+        for key in ("after_tap", "after_tap_gone"):
+            if key in smoke:
+                if not isinstance(smoke[key], list) or not all(isinstance(t, str) and t.strip() for t in smoke[key]):
+                    err(f"{where} [app.smoke] {key} must be a list of texts")
+                elif not smoke.get("tap"):
+                    err(f"{where} [app.smoke] {key} is looked for after a button was pressed and the app names no `tap`")
+        # the purpose strings of iOS: a usage key is `NS...UsageDescription` with a text, and an app that asks for a sensor on
+        # Android has its key for iOS (the permissions are the list of what the app is allowed to use on a phone)
+        usage = (a.get("ios") or {}).get("usage") or {}
+        for key, text in usage.items():
+            if not re.fullmatch(r"NS[A-Za-z]+UsageDescription", key):
+                err(f"{where} [app.ios.usage] {key!r} is no NS...UsageDescription key")
+            elif not str(text).strip():
+                err(f"{where} [app.ios.usage] {key} has no text: the prompt of the system shows it")
+        if "ios" in a["platforms"]:
+            for perm in (a.get("android") or {}).get("permissions") or []:
+                key = IOS_KEY_OF_PERMISSION.get(perm)
+                if key and key not in usage:
+                    err(f"{where} asks for {perm} on Android but has no {key} in [app.ios.usage]: iOS refuses it without the text")
         if a.get("e2e"):
             qa_columns = {c for lib_ in artifact_only_libs(m).values() for c in lib_.get("targets", [])}
             if not set(columns_of(a)) & qa_columns:
@@ -362,6 +398,10 @@ def plan(m=None, e2e=False):
                                     if (a.get("smoke") or {}).get("tap")}, sort_keys=True)
     out["smoke_expects"] = json.dumps({a["package"]: a["smoke"]["expect"] for a in m["app"]
                                        if (a.get("smoke") or {}).get("expect")}, sort_keys=True)
+    # what must be on the screen once the button was pressed, and what must be gone: {package: {"found": [...], "gone": [...]}}
+    out["smoke_after"] = json.dumps({a["package"]: {"found": a["smoke"].get("after_tap", []), "gone": a["smoke"].get("after_tap_gone", [])}
+                                     for a in m["app"] if (a.get("smoke") or {}).get("tap")
+                                     and (a["smoke"].get("after_tap") or a["smoke"].get("after_tap_gone"))}, sort_keys=True)
     return out
 
 
@@ -472,6 +512,17 @@ def boot_text(r):
         if not r["pass"]:
             return "BOOT FAILED: " + str(r.get("reason") or "no reason given")[:110]
         text = "boots"
+        # the platform's own launch number: informational, never part of the verdict
+        if r.get("displayed_ms") is not None:
+            text += f", first window {r['displayed_ms']} ms (the platform's own number)"
+        elif r.get("launch_ms") is not None:
+            text += f", launched in {r['launch_ms']} ms (the platform's own number)"
+        # the engine's own mark (AZ_STARTUP=1): the first frame it handed to the OS, counted from the process creation
+        if r.get("first_present_ms") is not None:
+            text += f", first present {r['first_present_ms']:.0f} ms (the engine's mark)"
+        backend = re.search(r"backend=(\w+)", str(r.get("render_backend") or ""))
+        if backend:
+            text += f", {backend.group(1)} renderer"
     elif r.get("alive") and not r.get("fatal"):
         text = "boots" + ("" if r.get("screen_nonblank") else " (blank screen)")
     else:
@@ -618,6 +669,20 @@ def main(argv):
         for line in write_github_output(out):
             print(line)
         return 0
+    if cmd == "features":
+        # demo_apps.py features <leg> <variant>: the cargo features of one phone library of the plan (the QA variant included), for the
+        # scripts that build one by hand (scripts/ci/ios_build_qa.sh)
+        if len(rest) != 2:
+            print("usage: demo_apps.py features <leg> <variant>   (leg: android-arm64, android-x86_64, ios-device, ios-sim)", file=sys.stderr)
+            return 2
+        planned = plan(e2e=True)
+        for key in ("libs_android", "libs_ios"):
+            for entry in planned[key]:
+                if entry["leg"] == rest[0] and entry["variant"] == rest[1]:
+                    print(entry["features"])
+                    return 0
+        print(f"demo_apps: the plan builds no library {rest[1]} for {rest[0]}", file=sys.stderr)
+        return 1
     if cmd == "assets":
         m = load()
         for a in m["app"]:
