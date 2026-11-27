@@ -6,12 +6,14 @@
 #   MOBILE_APPS_ONLY=<step>,<step> in front of the command runs those steps only (the RED of the layout tests builds no azul-dll:
 #   no --codegen; the checks of the dll, the apps and the two phone shells are the quick first run after a change).
 #
-# A runner job ends after 120 minutes and the whole gate is longer than that on a cold cache: three runs, in this order,
-#   G1 (the crates' tests, the REDs, the lints, the type-checks of dll, apps and both phone shells, autofix of api.json):
-#     MOBILE_APPS_ONLY=css_lib,core_lib,layout_lib,layout_tests,layout_fluent,phone_tests,red_layout_on_the_previous_files,red_ribbon_without_the_file_row,red_solver_root_position,clippy,dll_check,apps_check,android_check,ios_cross_check,autofix
-#   G2a (the headless-shell tests of the dll, with the RED of the safe-area guard and of the menu's touch row):
-#     MOBILE_APPS_ONLY=red_safe_area_without_the_guard,green_dll_tests
-#   G2b (the C ABI library and the apps over it):
+# A runner job ends after 120 minutes and the whole gate is longer than that on a cold cache: runs of their own, two at a time at most,
+#   G1 (the layout side: the CI's workspace test command of css, core, layout and webrender, the by-name tests of the phone work,
+#       the three REDs of the layout tests, clippy of the three crates; builds no azul-dll: no --codegen):
+#     MOBILE_APPS_ONLY=workspace_tests,layout_fluent,phone_tests,red_layout_on_the_previous_files,red_ribbon_without_the_file_row,red_solver_root_position,clippy
+#   G2a (the dll side: the RED of the safe-area guard and of the menu's touch row, the headless tests, the CI's `cd dll && cargo test`,
+#       the source gates, the type-checks of dll, apps and both phone shells, autofix of api.json TWICE, azul-doc check):
+#     MOBILE_APPS_ONLY=red_safe_area_without_the_guard,green_dll_tests,dll_default_tests,srcgate,dll_check,apps_check,android_check,ios_cross_check,autofix,doc_check
+#   G2b (the C ABI library and the apps over it, on the pushed SHA):
 #     MOBILE_APPS_ONLY=cabi_build,cabi_exports,appkit_tests,azpaint_tests,azmaps_tests,azmeet_tests,azwriter_tests,azwidgets_tests
 # Needs the bindings (remote.sh --codegen) for every step that builds azul-dll. A step that fails does not stop the ones after
 # it, so one run says everything that is wrong; the last lines are one `STEP <name> <exit>` each and the exit code of the script
@@ -60,10 +62,17 @@ must_fail() {
 
 # 1. the engine crates' own tests IN FULL (the safe area, the touch floor, the localizer slot and the ribbon touch every
 #    widget and every window: a filtered run would not see what they broke), then the tests of the phone work by name
-run css_lib cargo test -p azul-css --lib
-run core_lib cargo test -p azul-core --lib
-run layout_lib cargo test -p azul-layout --lib
-run layout_tests cargo test -p azul-layout --test all
+workspace_tests() {
+  # the CI's own command (the job "Run workspace lib + integration tests"), with the fonts its layout tests measure
+  sudo apt-get update -qq || true
+  sudo apt-get install -y fonts-liberation fonts-dejavu-core || true
+  AZ_REQUIRE_TEST_FONTS=1 cargo test -p azul-css -p azul-core -p azul-layout -p webrender --lib --tests \
+    --features "$features" --no-fail-fast 2>&1 | tee workspace-tests.txt
+  local code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh workspace-tests.txt || code=1
+  return "$code"
+}
+run workspace_tests workspace_tests
 run layout_fluent cargo test -p azul-layout --lib --features fluent -- fluent
 run phone_tests cargo test -p azul-layout --test all -- safe_area_inset azul_widgets_video azul_widgets_mail azul_maps_sidebar azul_maps_drive azul_paint_toolbar azul_writer_phone a_button_is_a_touch azul_widgets_toolbar
 
@@ -216,6 +225,23 @@ PY
 run red_safe_area_without_the_guard red_safe_area
 run green_dll_tests cargo test -p azul-dll --features build-dll --no-fail-fast --test headless_safe_area_moved --test localization_headless --test android_language_contract --test menu_rows_are_a_touch_target_on_a_phone
 
+# 2b. what the CI's job "DLL tests + feature check" runs (the default features, the lib and every test file; the website run of
+#     2026-11-26 failed two lib tests nobody had run) and the source gates
+dll_default_tests() {
+  (cd dll && cargo test --no-fail-fast 2>&1 | tee ../dll-default-tests.txt)
+  local code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh dll-default-tests.txt || code=1
+  return "$code"
+}
+run dll_default_tests dll_default_tests
+srcgate() {
+  cargo test -p azul-srcgate --no-fail-fast 2>&1 | tee azul-srcgate-tests.txt
+  local code=${PIPESTATUS[0]}
+  ./scripts/zero_test_guard.sh --strict azul-srcgate-tests.txt || code=1
+  return "$code"
+}
+run srcgate srcgate
+
 # 3. lints of the three engine crates, as the CI's second clippy step runs them
 run clippy cargo clippy -p azul-core -p azul-css -p azul-layout --all-targets --features "$features" -- -D warnings
 
@@ -239,17 +265,34 @@ run azwidgets_tests cargo test -p AzWidgets --lib --no-fail-fast
 run android_check bash scripts/ci/android_check.sh
 run ios_cross_check bash scripts/ci/ios_cross_check.sh
 
-# 6. api.json against the source: autofix must find nothing more (the file the CI's autofix_check runs)
-autofix() {
+# 6. api.json against the source: autofix must find nothing more (the CI's autofix_check), and a SECOND round on the same tree must
+#    change nothing either (autofix.diff is the tree after round 1, autofix2.diff after round 2: both must be empty)
+autofix_round() {
   cargo run -r -p azul-doc -- autofix &&
     cargo run -r -p azul-doc -- autofix explain &&
     cargo run -r -p azul-doc -- patch safe target/autofix/patches &&
     cargo run -r -p azul-doc -- patch target/autofix/patches &&
-    cargo run -r -p azul-doc -- normalize &&
-    git diff --quiet
+    cargo run -r -p azul-doc -- normalize
+}
+autofix() {
+  autofix_round || return 1
+  git diff > autofix.diff
+  autofix_round || return 1
+  git diff > autofix2.diff
+  if [ -s autofix.diff ]; then
+    echo "autofix round 1 changed the tree (autofix.diff)"
+    return 1
+  fi
+  if [ -s autofix2.diff ]; then
+    echo "autofix round 2 changed the tree (autofix2.diff)"
+    return 1
+  fi
+  return 0
 }
 run autofix autofix
-git diff > autofix.diff || true
+
+# 7. the double-drop invariant and the guide links (the CI's azul-doc job)
+run doc_check cargo run -r -p azul-doc -- check
 
 echo
 bad=0
