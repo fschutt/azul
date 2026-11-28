@@ -16,7 +16,7 @@
 #   workspace  the CI's workspace line (azul-css, azul-core, azul-layout, webrender: --lib --tests), the zero-test guard
 #   srcgate    the repository's source rules alone (cargo test -p azul-srcgate): no libazul, no codegen
 #   dll_check  codegen of the bindings from the api.json as it stands, cargo check of azul-dll, the srcgate tests
-#   apps       the two apps over the bindings: cargo check --lib --tests and the apps' own unit tests (no engine crate builds in them)
+#   apps       the two apps over the bindings: cargo check --lib --tests and the apps' own unit tests, and the shared kit's (azul-appkit) tests (no engine crate builds in them)
 #   apps_clippy  clippy -D warnings of the two apps
 # A step that fails does not stop the ones after it; the last lines are one `STEP <name> <exit>` each, and the exit code of the script is 0
 # only when every step that ran passed.
@@ -209,6 +209,10 @@ apps() {
   cargo test -p AzMaps --lib --no-fail-fast 2>&1 | tee azmaps-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict azmaps-tests.txt || code=1
+  # the apps' shared kit (the settings dialog's narrow form, the insets): its own tests, as the CI's azul-appkit step runs them
+  cargo test -p azul-appkit --features azul --no-fail-fast 2>&1 | tee appkit-tests.txt
+  [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
+  ./scripts/zero_test_guard.sh --strict appkit-tests.txt || code=1
   cargo test -p AzCode --lib --no-fail-fast 2>&1 | tee azcode-tests.txt
   [ "${PIPESTATUS[0]}" -eq 0 ] || code=1
   ./scripts/zero_test_guard.sh --strict azcode-tests.txt || code=1
