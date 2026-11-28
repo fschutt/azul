@@ -11,7 +11,7 @@ use crate::desktop::startup_timeline::StartupTimeline;
 use azul_layout::window::DiffFirstStep;
 
 /// The last `layout_exit` line of the timeline: the exit of the last pass and the exits it refused.
-fn last_exit(timeline: &StartupTimeline) -> String {
+pub(super) fn last_exit(timeline: &StartupTimeline) -> String {
     timeline
         .marks()
         .into_iter()
@@ -22,7 +22,7 @@ fn last_exit(timeline: &StartupTimeline) -> String {
 }
 
 /// A timed window of a page of `rows` rows (`2 + 3 * rows` nodes), laid out and settled, and the app's state.
-fn rows_window(rows: usize) -> (HeadlessWindow, Arc<StartupTimeline>, Arc<RefCell<RefAny>>) {
+pub(super) fn rows_window(rows: usize) -> (HeadlessWindow, Arc<StartupTimeline>, Arc<RefCell<RefAny>>) {
     let state = df_state_with(rows, false);
     let (mut window, timeline) = timed_window_with(df_layout, Arc::clone(&state));
     window.regenerate_layout().expect("the first layout");
@@ -128,42 +128,70 @@ fn with_the_tree_step_off_the_full_path_says_so() {
     assert!(line.contains(" | refused tree: not tried: the step is off"), "{line}");
 }
 
-/// The page of the icon: a body of `rows` rows and an icon of the name the state holds.
-struct IconPage {
-    name: &'static str,
+/// The page of the handler: a body of `rows` rows, the fifth of which hears when its content is updated and wears the
+/// class the state holds.
+struct UpdatingPage {
+    class: &'static str,
     rows: usize,
 }
 
-extern "C" fn icon_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
-    let (name, rows) = data
-        .downcast_ref::<IconPage>()
-        .map(|page| (page.name, page.rows))
+/// The `Updated` handler of the page's fifth row: it answers nothing.
+extern "C" fn hears_the_update(
+    _data: RefAny,
+    _info: azul_layout::callbacks::CallbackInfo,
+) -> azul_core::callbacks::Update {
+    azul_core::callbacks::Update::DoNothing
+}
+
+extern "C" fn updating_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    use azul_core::{
+        callbacks::{CoreCallback, CoreCallbackData},
+        events::{ComponentEventFilter, EventFilter},
+    };
+
+    let (class, rows) = data
+        .downcast_ref::<UpdatingPage>()
+        .map(|page| (page.class, page.rows))
         .expect("app state");
     let mut body = Dom::create_body();
     for i in 0..rows {
-        body = body.with_child(Dom::create_div().with_class("row".into()).with_child(
+        let mut row = Dom::create_div().with_class("row".into());
+        if i == 4 {
+            row = row.with_class(class.into()).with_callbacks(
+                vec![CoreCallbackData {
+                    event: EventFilter::Component(ComponentEventFilter::Updated),
+                    callback: CoreCallback {
+                        cb: hears_the_update as usize,
+                        ctx: OptionRefAny::None,
+                    },
+                    refany: RefAny::new(()),
+                }]
+                .into(),
+            );
+        }
+        body = body.with_child(row.with_child(
             Dom::create_text_do_not_use_without_block_level_wrapper(format!("row {i}")),
         ));
     }
-    body.with_child(Dom::create_icon(name).with_class("i".into()))
+    body
 }
 
-/// An icon that changes name is a changed node the passes around the cascade treat specially: the line names the node and
-/// the reason it cannot be written where it stands.
+/// A class on a node that hears `Updated` is a changed node a full rebuild owes more than a restyle (the reconciliation
+/// tells the handler that its content moved): the line names the node and the reason it cannot be written where it stands.
 #[test]
-fn a_changed_icon_names_the_node_and_the_reason_it_cannot_be_written_in_place() {
-    let state = Arc::new(RefCell::new(RefAny::new(IconPage {
-        name: "play_arrow",
+fn a_changed_node_with_an_updated_handler_names_the_node_and_the_reason() {
+    let state = Arc::new(RefCell::new(RefAny::new(UpdatingPage {
+        class: "idle",
         rows: 20,
     })));
-    let (mut window, timeline) = timed_window_with(icon_layout, Arc::clone(&state));
+    let (mut window, timeline) = timed_window_with(updating_layout, Arc::clone(&state));
     window.regenerate_layout().expect("the first layout");
     window.regenerate_layout().expect("settle");
     let _ = window.common.take_regeneration();
     {
         let mut guard = state.borrow_mut();
         let any: &mut RefAny = &mut guard;
-        any.downcast_mut::<IconPage>().expect("app state").name = "pause";
+        any.downcast_mut::<UpdatingPage>().expect("app state").class = "busy";
     }
 
     df_rebuild(&mut window, &DiffFirstStep::ALL);
@@ -173,10 +201,8 @@ fn a_changed_icon_names_the_node_and_the_reason_it_cannot_be_written_in_place() 
         line.contains(" | refused nodes: 1 nodes changed where they stand, but node "),
         "{line}"
     );
-    assert!(
-        line.contains("cannot be written there: an image, icon, view, probe or localizable text"),
-        "{line}"
-    );
+    assert!(line.contains("cannot be written there: it has an Updated handler"), "{line}");
+    assert!(line.starts_with("exit tree "), "the reconciliation serves the handler: {line}");
 }
 
 /// A window whose frame is drawn by the engine (decorations injected after the build) is refused every exit that keeps the
@@ -194,8 +220,43 @@ fn a_window_with_injected_decorations_says_the_kept_dom_holds_more_nodes_than_th
     assert!(line.starts_with("exit full ") || line.starts_with("exit tree "), "{line}");
     assert!(
         line.contains(" | refused skip: the builds read alike, but the kept DOM holds Some(")
-            && line.contains(" nodes and the build 122 (decorations are injected after the build)"),
+            && line.contains(" nodes and the build 122 (a window frame the engine draws"),
         "{line}"
     );
     assert!(line.contains(" | refused tree: not tried: decorations are injected"), "{line}");
+}
+
+/// The bars of a phone arrive after the first frame: a rebuild that comes with them cannot keep the cascade of the tree
+/// before it, because the selector context the tree before was cascaded under (`env(safe-area-inset-*)` is read from it) is
+/// not the one the new tree is, and the line says which fields moved.
+#[test]
+fn a_rebuild_that_comes_with_the_bars_of_a_phone_says_the_safe_area_moved() {
+    use azul_css::{
+        props::basic::pixel::{OptionPixelValue, PixelValue},
+        system::SafeAreaInsets,
+    };
+
+    let (mut window, timeline, state) = rows_window(40);
+    df_change(&state, |page| page.rows[7].text = "changed".to_string());
+    window
+        .common
+        .layout_window
+        .as_mut()
+        .expect("a layout window")
+        .safe_area_insets = SafeAreaInsets {
+        top: OptionPixelValue::Some(PixelValue::px(48.0)),
+        bottom: OptionPixelValue::Some(PixelValue::px(42.0)),
+        ..SafeAreaInsets::default()
+    };
+
+    df_rebuild(&mut window, &DiffFirstStep::ALL);
+
+    let line = last_exit(&timeline);
+    assert!(line.starts_with("exit full "), "the cascade of the tree before cannot be kept: {line}");
+    assert!(
+        line.contains(
+            " | refused tree: the reconciliation needs both cascades: the tree before was cascaded under another selector context (moved: safe_area_top, safe_area_bottom)"
+        ),
+        "{line}"
+    );
 }

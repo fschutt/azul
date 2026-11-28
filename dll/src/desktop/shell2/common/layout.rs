@@ -275,7 +275,7 @@ fn why_the_build_is_not_the_one_before(
         return azul_core::diff::describe_difference(before, build);
     }
     format!(
-        "the builds read alike, but the kept DOM holds {kept_nodes:?} nodes and the build {} (decorations are injected after the build)",
+        "the builds read alike, but the kept DOM holds {kept_nodes:?} nodes and the build {} (a window frame the engine draws, or an icon that resolves to several nodes, is added after the build)",
         build.structure.len()
     )
 }
@@ -1265,7 +1265,7 @@ pub fn regenerate_layout(
                         .to_string(),
                 },
                 Some(_) if kept != built => format!(
-                    "the kept DOM holds {kept:?} nodes against the build's {built:?} (decorations are injected after the build)"
+                    "the kept DOM holds {kept:?} nodes against the build's {built:?} (a window frame the engine draws, or an icon that resolves to several nodes, is added after the build)"
                 ),
                 Some(changed) => format!(
                     "{} texts changed; one has a handler or is localizable, or a node declares a move",
@@ -1461,7 +1461,7 @@ pub fn regenerate_layout(
                     _ => "no build before this one".to_string(),
                 },
                 Some(_) if retained.map(<[_]>::len) != built => format!(
-                    "the kept DOM holds {:?} nodes against the build's {built:?} (decorations are injected after the build)",
+                    "the kept DOM holds {:?} nodes against the build's {built:?} (a window frame the engine draws, or an icon that resolves to several nodes, is added after the build)",
                     retained.map(<[_]>::len)
                 ),
                 Some(changed) => match retained.and_then(|retained| {
@@ -1932,8 +1932,13 @@ pub fn regenerate_layout(
     if !reconciled_first {
         phases.refused("tree", || {
             if reconciles_first {
-                return "the reconciliation needs both cascades (a node that declares a move or an exit animation, or another selector context than the kept DOM was cascaded under)"
-                    .to_string();
+                return format!(
+                    "the reconciliation needs both cascades: {}",
+                    layout_window.why_not_reconciled_before_styling(
+                        azul_core::dom::DomId::ROOT_ID,
+                        &styled_dom
+                    )
+                );
             }
             let mut why: Vec<&str> = Vec::new();
             if !layout_window

@@ -21519,6 +21519,35 @@ impl LayoutWindow {
         })
     }
 
+    /// Why [`Self::begin_reconciliation_before_styling`] answers `None` for `styled_dom`, in words: the startup timeline
+    /// prints it for a pass that had to style the tree in full and reconcile it after, which is the pass that costs.
+    ///
+    /// Reads the guards the function opens with, in its order; the one it cannot read without the diff (a departing node
+    /// that declares an exit animation) is what is left.
+    #[must_use]
+    pub fn why_not_reconciled_before_styling(&self, dom_id: DomId, styled_dom: &StyledDom) -> String {
+        let Some(old) = self.layout_results.get(&dom_id).map(|result| &result.styled_dom) else {
+            return "there is no layout before this one".to_string();
+        };
+        let (before, now) = (
+            old.css_property_cache.ptr.dynamic_context.as_deref(),
+            styled_dom.css_property_cache.ptr.dynamic_context.as_deref(),
+        );
+        if before != now {
+            return match (before, now) {
+                (Some(before), Some(now)) => format!(
+                    "the tree before was cascaded under another selector context (moved: {})",
+                    before.differs_in(now).join(", ")
+                ),
+                _ => "the tree before or this one has no selector context".to_string(),
+            };
+        }
+        if styled_dom_declares_a_move(old) {
+            return "a node of the tree before declares `animation: move`".to_string();
+        }
+        "a departing node declares an exit animation".to_string()
+    }
+
     /// The cascade of a tree [`Self::begin_reconciliation_before_styling`] reconciled, and
     /// the rest of the reconciliation, which reads both cascades. `styled_dom` is still
     /// unstyled and its nodes are in the runtime states the caller raised on it.

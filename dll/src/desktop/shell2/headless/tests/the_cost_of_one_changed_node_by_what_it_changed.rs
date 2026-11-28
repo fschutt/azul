@@ -1,0 +1,250 @@
+//! What a rebuild that changed ONE node costs, by what it changed (E78, 2026-11-28): the table.
+//!
+//! The phone's emulator spent 0.3 to 0.9 s on the rebuild that follows a one-node change of a page of 2,700 nodes, and the
+//! diff-first design (`audit/diff-first.md`) estimates 1 to 5 ms for it. This test applies each kind of change to the page of
+//! the diff-first tests (rows of three nodes) and prints, for each, the exit the pass took, the phases it spent its time in
+//! (`layout_phases`, as the timeline prints them) and the spans that took the most (`Probe`, what `AZ_PROFILE=cpu` prints).
+//!
+//! The always-run test pins the EXIT of each kind of change on a small page (a change that takes a slower exit than the
+//! design says is a failure of its own); the ignored one measures at the size of AzWidgets (about 2,700 nodes) and is run in a
+//! release build with `--include-ignored --nocapture`: its output is the table the ledger holds.
+
+use super::{a_pass_names_the_exit_it_took_and_why_not_the_others::rows_window, *};
+use crate::desktop::startup_timeline::StartupTimeline;
+use azul_layout::window::DiffFirstStep;
+
+/// One kind of change, applied to the settled page.
+#[derive(Clone, Copy)]
+enum Change {
+    /// The app asks for its DOM again and builds the same one.
+    Nothing,
+    /// The characters of one text.
+    Text,
+    /// The class of one row.
+    Class,
+    /// One row, with its two nodes, comes in the middle.
+    RowCame,
+    /// One row, with its two nodes, goes from the middle.
+    RowWent,
+    /// The bars of a phone arrive with the rebuild (the safe area moves) and one text changed.
+    BarsAndText,
+}
+
+impl Change {
+    const ALL: [Self; 6] = [
+        Self::Nothing,
+        Self::Text,
+        Self::Class,
+        Self::RowCame,
+        Self::RowWent,
+        Self::BarsAndText,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "identical build",
+            Self::Text => "one text",
+            Self::Class => "one class",
+            Self::RowCame => "one row came",
+            Self::RowWent => "one row went",
+            Self::BarsAndText => "bars + one text",
+        }
+    }
+
+    /// The exit the diff-first design gives this change when every step is on.
+    fn designed_exit(self) -> &'static str {
+        match self {
+            Self::Nothing => "exit skip",
+            Self::Text => "exit texts",
+            Self::Class => "exit nodes",
+            Self::RowCame | Self::RowWent => "exit tree",
+            Self::BarsAndText => "exit full",
+        }
+    }
+
+    fn apply(self, window: &mut HeadlessWindow, state: &Arc<RefCell<RefAny>>) {
+        use azul_css::{
+            props::basic::pixel::{OptionPixelValue, PixelValue},
+            system::SafeAreaInsets,
+        };
+
+        df_change(state, |page| {
+            let middle = page.rows.len() / 2;
+            match self {
+                Self::Nothing => {}
+                Self::Text | Self::BarsAndText => {
+                    page.rows[middle].text = "changed".to_string();
+                }
+                Self::Class => page.rows[middle].kind = (page.rows[middle].kind + 1) % 4,
+                Self::RowCame => page.rows.insert(
+                    middle,
+                    DfRow {
+                        text: "came".to_string(),
+                        kind: 1,
+                        place: 0,
+                        id: 0,
+                        extra: 0,
+                    },
+                ),
+                Self::RowWent => {
+                    let _ = page.rows.remove(middle);
+                }
+            }
+        });
+        if matches!(self, Self::BarsAndText) {
+            window
+                .common
+                .layout_window
+                .as_mut()
+                .expect("a layout window")
+                .safe_area_insets = SafeAreaInsets {
+                top: OptionPixelValue::Some(PixelValue::px(48.0)),
+                bottom: OptionPixelValue::Some(PixelValue::px(42.0)),
+                ..SafeAreaInsets::default()
+            };
+        }
+    }
+}
+
+/// What one rebuild did.
+struct Pass {
+    /// The `layout_exit` line.
+    exit: String,
+    /// The `layout_phases` line of the pass.
+    phases: String,
+    /// Its total, in ms (`layout_phases`: what `regenerate_layout` spent).
+    total_ms: f64,
+    /// The whole call of the rebuild, in ms: the pass, what the window does around it (the hit tester, the callbacks it
+    /// queued) and the lifecycle passes it loops over.
+    wall_ms: f64,
+    /// The spans that took the longest, `name x count = ms`, by total time (nested spans count in their parents too).
+    spans: Vec<String>,
+    /// How many passes the rebuild made (one is the design).
+    passes: usize,
+}
+
+/// The ms after `total ` in a `layout_phases` line.
+fn total_of(phases: &str) -> f64 {
+    phases
+        .split("total ")
+        .nth(1)
+        .and_then(|rest| rest.split("ms").next())
+        .and_then(|ms| ms.trim().parse().ok())
+        .unwrap_or(f64::NAN)
+}
+
+/// The marks named `name` of `timeline` after the first `skip` marks, their details in order.
+fn details(timeline: &StartupTimeline, name: &str, skip: usize) -> Vec<String> {
+    timeline
+        .marks()
+        .into_iter()
+        .skip(skip)
+        .filter(|mark| mark.name == name)
+        .map(|mark| mark.detail)
+        .collect()
+}
+
+/// One rebuild of a page of `rows` rows after `change`, with `steps` of the diff-first pipeline on.
+fn measure(rows: usize, change: Change, steps: &[DiffFirstStep]) -> Pass {
+    use azul_layout::probe::{EventKind, Probe};
+    use std::collections::BTreeMap;
+
+    let (mut window, timeline, state) = rows_window(rows);
+    change.apply(&mut window, &state);
+    let before = timeline.marks().len();
+
+    let _recording = Probe::record_on_this_thread(true);
+    let _ = Probe::drain();
+    let started = std::time::Instant::now();
+    df_rebuild(&mut window, steps);
+    let wall_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let events = Probe::drain();
+
+    let mut spans: BTreeMap<&'static str, (u64, u64)> = BTreeMap::new();
+    for event in &events {
+        if let EventKind::Span { dur_ns } = event.kind {
+            let entry = spans.entry(event.name).or_default();
+            entry.0 += 1;
+            entry.1 += dur_ns;
+        }
+    }
+    let mut by_time: Vec<_> = spans.into_iter().collect();
+    by_time.sort_by(|a, b| b.1 .1.cmp(&a.1 .1));
+    let spans = by_time
+        .into_iter()
+        .take(12)
+        .map(|(name, (count, ns))| format!("{name} x{count} = {:.1}ms", ns as f64 / 1.0e6))
+        .collect();
+
+    let phases = details(&timeline, "layout_phases", before);
+    Pass {
+        exit: details(&timeline, "layout_exit", before)
+            .pop()
+            .unwrap_or_else(|| "no exit named".to_string()),
+        total_ms: phases.iter().map(|line| total_of(line)).sum(),
+        wall_ms,
+        passes: phases.len(),
+        phases: phases.last().cloned().unwrap_or_default(),
+        spans,
+    }
+}
+
+/// Every kind of change takes the exit the design gives it, on a page of 40 rows.
+///
+/// Mutation: a gate of the exits that sends a change down a slower one (a node count that does not agree, a context that
+/// is said to have moved when it has not) is the failure this test is for: the line names the exit it took.
+#[test]
+fn every_kind_of_change_takes_the_exit_the_design_gives_it() {
+    for change in Change::ALL {
+        let pass = measure(40, change, &DiffFirstStep::ALL);
+        assert!(
+            pass.exit.starts_with(change.designed_exit()),
+            "{}: {} (designed: {})",
+            change.name(),
+            pass.exit,
+            change.designed_exit()
+        );
+        assert_eq!(pass.passes, 1, "{}: one pass is the design: {}", change.name(), pass.exit);
+    }
+}
+
+/// The table, at the size of AzWidgets: a page of 900 rows (2,702 nodes). Release build, `--include-ignored --nocapture`.
+#[test]
+#[ignore = "measures, prints the table of E78; run in a release build with --include-ignored --nocapture"]
+fn the_table_of_what_one_changed_node_costs() {
+    const ROWS: usize = 900;
+    const REPEAT: usize = 5;
+
+    println!(
+        "[E78 table] page of {ROWS} rows ({} nodes); each line is the median of {REPEAT} rebuilds, every step of the diff-first pipeline on unless the line says off",
+        2 + 3 * ROWS
+    );
+    let all: &[DiffFirstStep] = &DiffFirstStep::ALL;
+    let off: &[DiffFirstStep] = &[];
+    let mut cases: Vec<(Change, &[DiffFirstStep], &str)> =
+        Change::ALL.iter().map(|change| (*change, all, "")).collect();
+    for change in [Change::Text, Change::Class, Change::RowCame] {
+        cases.push((change, off, " (every step off)"));
+    }
+    let mut lines = Vec::new();
+    for (change, steps, label) in cases {
+        let mut runs: Vec<Pass> = (0..REPEAT).map(|_| measure(ROWS, change, steps)).collect();
+        runs.sort_by(|a, b| a.total_ms.total_cmp(&b.total_ms));
+        let median = &runs[REPEAT / 2];
+        lines.push(format!(
+            "[E78 table] {:<30} | layout {:>8.1} ms | call {:>8.1} ms | passes {} | {}",
+            format!("{}{label}", change.name()),
+            median.total_ms,
+            median.wall_ms,
+            median.passes,
+            median.exit
+        ));
+        lines.push(format!("[E78 table]   phases: {}", median.phases));
+        lines.push(format!("[E78 table]   spans: {}", median.spans.join(" | ")));
+    }
+    for line in &lines {
+        println!("{line}");
+    }
+    // Something was measured: every line names a pass.
+    assert!(lines.iter().all(|line| !line.contains("no exit named")), "every rebuild names its exit");
+}

@@ -13407,6 +13407,10 @@ mod tests {
     // E78).
     mod a_pass_names_the_exit_it_took_and_why_not_the_others;
 
+    // What a rebuild that changed one node costs, by what it changed: the table of E78
+    // (`tests/the_cost_of_one_changed_node_by_what_it_changed.rs`).
+    mod the_cost_of_one_changed_node_by_what_it_changed;
+
     // A file drop is one event, a drag move one hover, however many passes they cost
     // (`tests/file_drop.rs`).
     mod file_drop;

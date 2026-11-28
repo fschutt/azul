@@ -3916,7 +3916,12 @@ pub fn first_node_not_adoptable(
         let Some(old) = retained.get(*index) else {
             return Some((*index, "no such node in the kept arena"));
         };
-        let reason = if core::mem::discriminant(old.get_node_type())
+        // The nodes the passes around the cascade treat specially are named first: the arena holds
+        // what such a node RESOLVED to (an icon is replaced by the artwork it names), so asking
+        // whether the kind is the same would blame the resolution and not the node.
+        let reason = if special(old) || special(new) {
+            "an image, icon, view, probe or localizable text"
+        } else if core::mem::discriminant(old.get_node_type())
             != core::mem::discriminant(new.get_node_type())
         {
             "the node is another kind of node"
@@ -3926,8 +3931,6 @@ pub fn first_node_not_adoptable(
             "its classes changed and the app's identity remounts on that"
         } else if has_update_callback(new) {
             "it has an Updated handler"
-        } else if special(old) || special(new) {
-            "an image, icon, view, probe or localizable text"
         } else if old.get_localization_key().is_some() {
             "it has a localization key"
         } else if has_hint(old) || has_hint(new) {
