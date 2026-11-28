@@ -198,6 +198,144 @@ fn measure(rows: usize, change: Change, steps: &[DiffFirstStep]) -> Pass {
     }
 }
 
+// -- E77: a step of the phone's soft keyboard --------------------------------------------------------------------------
+
+/// The page of the diff-first tests with an editor after the rows: `body > list > rows..., editor > "hello"`.
+extern "C" fn typing_layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
+    df_layout(data, info).with_child(
+        Dom::create_div()
+            .with_contenteditable(true)
+            .with_child(Dom::create_text_do_not_use_without_block_level_wrapper("hello")),
+    )
+}
+
+/// A settled window of [`typing_layout`] over `rows` rows whose editor holds the focus and a caret at its start.
+fn typing_window(rows: usize) -> HeadlessWindow {
+    use azul_core::{
+        dom::{DomId, DomNodeId, NodeId},
+        selection::{CursorAffinity, GraphemeClusterId, TextCursor},
+        styled_dom::NodeHierarchyItemId,
+    };
+
+    let state = df_state_with(rows, false);
+    let mut window = make_window_sized(&state, typing_layout, 400.0, 600.0);
+    window.regenerate_layout().expect("the first layout");
+    window.regenerate_layout().expect("settle");
+    let _ = window.common.take_regeneration();
+    // The editor stands after the list: the list's subtree is `1 + 3 * rows` nodes from index 1.
+    let (dom, field) = (DomId { inner: 0 }, NodeId::new(3 * rows + 2));
+    let lw = window.common.layout_window.as_mut().expect("a layout window");
+    lw.focus_manager.set_focused_node(Some(DomNodeId {
+        dom,
+        node: NodeHierarchyItemId::from_crate_internal(Some(field)),
+    }));
+    assert!(
+        lw.start_editing_at(
+            TextCursor {
+                cluster_id: GraphemeClusterId {
+                    source_run: 0,
+                    start_byte_in_run: 0,
+                },
+                affinity: CursorAffinity::Leading,
+            },
+            dom,
+            field,
+            0,
+        ),
+        "premise: a session opens in the editor"
+    );
+    window
+}
+
+/// How a shell follows a step of an input method's composition.
+#[derive(Clone, Copy)]
+enum Follows {
+    /// What the Android shell did: the preedit is set and the app's whole `layout()` runs again.
+    ARebuildOfTheDom,
+    /// What every desktop shell and the iOS shell do: the composed glyphs are shaped into the editing node, the pass is
+    /// classified and followed at the weight it has.
+    TheLadder,
+}
+
+/// One step of a composition (`"ka"`, then `"kai"`): `(ms it took, what the pass classified, how many times the app's DOM was
+/// built)`.
+fn composing_step(
+    window: &mut HeadlessWindow,
+    text: &str,
+    how: Follows,
+) -> (f64, azul_core::events::ProcessEventResult, u32) {
+    use crate::desktop::shell2::common::event::{IncrementalRelayout, PlatformWindow};
+
+    let built = |window: &HeadlessWindow| {
+        window
+            .common
+            .layout_window
+            .as_ref()
+            .map_or(0, |lw| lw.frame_report.dom_regenerations)
+    };
+    let before = built(window);
+    let started = std::time::Instant::now();
+    window.snapshot_window_state_baseline("test.ime_composing");
+    let caret = i32::try_from(text.len()).unwrap_or(i32::MAX);
+    let mut result = azul_core::events::ProcessEventResult::DoNothing;
+    match how {
+        Follows::ARebuildOfTheDom => {
+            if let Some(lw) = window.common.layout_window.as_mut() {
+                lw.text_edit_manager.set_preedit(text.to_string(), caret, caret);
+            }
+            window
+                .common
+                .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+            window.regenerate_layout().expect("the rebuild");
+            let _ = window.common.take_regeneration();
+        }
+        Follows::TheLadder => {
+            if let Some(lw) = window.common.layout_window.as_mut() {
+                lw.text_edit_manager.set_preedit(text.to_string(), caret, caret);
+                if let Some((dom_id, node_id)) = lw
+                    .text_edit_manager
+                    .get_editing_dom_id()
+                    .zip(lw.text_edit_manager.get_editing_node_id())
+                {
+                    lw.apply_preedit_to_text_cache(dom_id, node_id);
+                }
+            }
+            result = window.process_window_events(0);
+            if matches!(
+                result,
+                azul_core::events::ProcessEventResult::ShouldIncrementalRelayout
+            ) {
+                let mut debug_messages = None;
+                window
+                    .incremental_relayout_dispatching(IncrementalRelayout::Restyle, &mut debug_messages)
+                    .expect("the incremental relayout");
+            }
+        }
+    }
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    (ms, result, built(window).saturating_sub(before))
+}
+
+/// A step of a composition, followed at the weight the pass classified it, builds the app's DOM no time: the shell of today
+/// builds it once per step. The step's pass is no DOM regeneration, and nothing is left pending.
+///
+/// Mutation: a composing step that asks the window for a new DOM (the Android shell's arm of today) builds it once.
+#[test]
+fn a_composing_step_followed_at_its_weight_builds_the_apps_dom_no_time() {
+    let mut window = typing_window(40);
+    let (_, _, built) = composing_step(&mut window, "ka", Follows::ARebuildOfTheDom);
+    assert_eq!(built, 1, "premise: the step of today's Android arm builds the app's DOM once");
+
+    let mut window = typing_window(40);
+    let (_, result, built) = composing_step(&mut window, "ka", Follows::TheLadder);
+    assert_eq!(built, 0, "a composing step builds no DOM (the pass classified it {result:?})");
+    assert!(
+        result < azul_core::events::ProcessEventResult::ShouldRegenerateDomCurrentWindow,
+        "a composing step is no DOM regeneration: {result:?}"
+    );
+    assert!(!window.common.regeneration_pending(), "nothing is left pending");
+}
+
 /// Every kind of change takes the exit the design gives it, on a page of 40 rows.
 ///
 /// Mutation: a gate of the exits that sends a change down a slower one (a node count that does not agree, a context that
@@ -250,6 +388,26 @@ fn the_table_of_what_one_changed_node_costs() {
         ));
         lines.push(format!("[E78 table]   phases: {}", median.phases));
         lines.push(format!("[E78 table]   spans: {}", median.spans.join(" | ")));
+    }
+    for how in [Follows::ARebuildOfTheDom, Follows::TheLadder] {
+        let mut runs: Vec<(f64, azul_core::events::ProcessEventResult, u32)> = (0..REPEAT)
+            .map(|_| {
+                let mut window = typing_window(ROWS);
+                // A composition is a run of steps; the third is the one measured, the first two warm what a start leaves cold.
+                let _ = composing_step(&mut window, "k", how);
+                let _ = composing_step(&mut window, "ka", how);
+                composing_step(&mut window, "kai", how)
+            })
+            .collect();
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (ms, result, built) = runs[REPEAT / 2];
+        lines.push(format!(
+            "[E78 table] {:<44} | call {ms:>8.1} ms | the app's DOM built {built} times | the pass classified: {result:?}",
+            match how {
+                Follows::ARebuildOfTheDom => "one composing step, Android shell of today",
+                Follows::TheLadder => "one composing step, followed at its weight",
+            }
+        ));
     }
     for line in &lines {
         println!("{line}");
