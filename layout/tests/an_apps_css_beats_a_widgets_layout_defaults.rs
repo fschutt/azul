@@ -34,7 +34,7 @@ use azul_layout::widgets::{
 /// What the app says about the widget's root.
 const APPS_CSS: &str = "width: 123px; height: 45px; min-width: 7px; min-height: 8px; \
                         max-width: 999px; max-height: 888px; flex-grow: 3; flex-shrink: 2; \
-                        flex-basis: 50px; align-self: flex-end;";
+                        flex-basis: 50px; align-self: center;";
 
 fn names(words: &[&str]) -> StringVec {
     StringVec::from_vec(words.iter().map(|w| AzString::from(*w)).collect())
