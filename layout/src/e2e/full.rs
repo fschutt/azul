@@ -18752,7 +18752,13 @@ fn serve_debug_event(
                 .iter()
                 .find(|c| c.name.as_str() == name.as_str())
                 .map(|c| azul_layout::callbacks::E2eCommandCallback::from_core(&c.callback));
-            let out = if let Some(command) = command {
+            // The engine's own ops of the keyring and the biometric stand-in answer before the
+            // app's commands (`standin_user`, `keyring`, `biometric_prompt`).
+            let builtin =
+                super::standin_ops::engine_op(callback_info.get_layout_window(), name, args);
+            let out = if let Some(out) = builtin {
+                out
+            } else if let Some(command) = command {
                 // The window's own CallbackInfo (it is Copy): the command
                 // starts threads and timers and changes the UI through it,
                 // and those changes are applied after this op like any
@@ -23586,17 +23592,11 @@ fn serve_debug_event(
             let result = {
                 #[cfg(target_os = "macos")]
                 {
-                    // macOS `open` doesn't support line numbers, so try `code --goto` first for
-                    // precision
-                    if *line > 0 {
-                        std::process::Command::new("open")
-                            .arg(file.as_str())
-                            .spawn()
-                    } else {
-                        std::process::Command::new("open")
-                            .arg(file.as_str())
-                            .spawn()
-                    }
+                    // macOS `open` takes no line number: the file opens in its default app
+                    // (`line` is only informative here, as on the other desktops).
+                    std::process::Command::new("open")
+                        .arg(file.as_str())
+                        .spawn()
                 }
                 #[cfg(target_os = "linux")]
                 {
