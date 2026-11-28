@@ -3878,6 +3878,79 @@ pub fn changed_nodes_are_adoptable(
     first_node_not_adoptable(retained, fresh, changed, identity).is_none()
 }
 
+/// A node the passes around the cascade treat specially (see [`changed_nodes_are_adoptable`]).
+fn is_special_to_the_passes_around_the_cascade(node: &NodeData) -> bool {
+    match node.get_node_type() {
+        NodeType::Image(_)
+        | NodeType::Icon(_)
+        | NodeType::VirtualView
+        | NodeType::GeolocationProbe(_) => true,
+        NodeType::Text(text) => text.as_ref().is_localizable(),
+        _ => false,
+    }
+}
+
+/// A presentational hint among the node's own rules: any rule below the inline priority.
+fn has_a_presentational_hint(node: &NodeData) -> bool {
+    node.style
+        .rules
+        .as_ref()
+        .iter()
+        .any(|rule| rule.priority < azul_css::css::rule_priority::INLINE)
+}
+
+/// Why `new` cannot be written onto the node `old` of the arena where it stands, `None` when it can. The nodes the passes around
+/// the cascade treat specially are named first: the arena holds what such a node RESOLVED to (an icon is replaced by the artwork
+/// it names), so asking whether the kind is the same would blame the resolution and not the node.
+fn why_a_node_cannot_be_written_where_it_stands(
+    old: &NodeData,
+    new: &NodeData,
+    identity: NodeIdentityConfig,
+) -> Option<&'static str> {
+    if is_special_to_the_passes_around_the_cascade(old) || is_special_to_the_passes_around_the_cascade(new) {
+        return Some("an image, icon, view, probe or localizable text");
+    }
+    if core::mem::discriminant(old.get_node_type()) != core::mem::discriminant(new.get_node_type()) {
+        return Some("the node is another kind of node");
+    }
+    if identity.terminal_key(old) != identity.terminal_key(new) {
+        return Some("its key or id changed");
+    }
+    if identity.classes_differ(old, new) {
+        return Some("its classes changed and the app's identity remounts on that");
+    }
+    if has_update_callback(new) {
+        return Some("it has an Updated handler");
+    }
+    if old.get_localization_key().is_some() {
+        return Some("it has a localization key");
+    }
+    if has_a_presentational_hint(old) || has_a_presentational_hint(new) {
+        return Some("it has a presentational hint");
+    }
+    if crate::generated_content::node_generates_nodes(new) {
+        return Some("its style generates nodes");
+    }
+    if !crate::layout_inputs::NodeField::Callbacks.reads_alike(old, new) {
+        return Some("its handlers' events changed");
+    }
+    if !crate::layout_inputs::NodeField::FluentArgs.reads_alike(old, new) {
+        return Some("its Fluent arguments changed");
+    }
+    if old.get_dataset().is_some() != new.get_dataset().is_some() {
+        return Some("a dataset came or went");
+    }
+    if new
+        .attributes()
+        .as_ref()
+        .iter()
+        .any(|attr| matches!(attr, AttributeType::Custom(_)))
+    {
+        return Some("it has a custom attribute");
+    }
+    None
+}
+
 /// [`changed_nodes_are_adoptable`] with its reason: the first of `changed` that cannot be written
 /// where it stands, as `(its pre-order index, why)`, `None` when they all can. What the startup
 /// timeline prints for a rebuild that took a slower exit than the nodes it changed call for.
@@ -3888,26 +3961,6 @@ pub fn first_node_not_adoptable(
     changed: &[usize],
     identity: NodeIdentityConfig,
 ) -> Option<(usize, &'static str)> {
-    /// A node the passes around the cascade treat specially (see above).
-    fn special(node: &NodeData) -> bool {
-        match node.get_node_type() {
-            NodeType::Image(_)
-            | NodeType::Icon(_)
-            | NodeType::VirtualView
-            | NodeType::GeolocationProbe(_) => true,
-            NodeType::Text(text) => text.as_ref().is_localizable(),
-            _ => false,
-        }
-    }
-    /// A presentational hint among the node's own rules: any rule below the inline priority.
-    fn has_hint(node: &NodeData) -> bool {
-        node.style
-            .rules
-            .as_ref()
-            .iter()
-            .any(|rule| rule.priority < azul_css::css::rule_priority::INLINE)
-    }
-
     let nodes = nodes_at(fresh, changed);
     if nodes.len() != changed.len() {
         return changed.get(nodes.len()).map(|index| (*index, "no such node in the new build"));
@@ -3916,44 +3969,7 @@ pub fn first_node_not_adoptable(
         let Some(old) = retained.get(*index) else {
             return Some((*index, "no such node in the kept arena"));
         };
-        // The nodes the passes around the cascade treat specially are named first: the arena holds
-        // what such a node RESOLVED to (an icon is replaced by the artwork it names), so asking
-        // whether the kind is the same would blame the resolution and not the node.
-        let reason = if special(old) || special(new) {
-            "an image, icon, view, probe or localizable text"
-        } else if core::mem::discriminant(old.get_node_type())
-            != core::mem::discriminant(new.get_node_type())
-        {
-            "the node is another kind of node"
-        } else if identity.terminal_key(old) != identity.terminal_key(new) {
-            "its key or id changed"
-        } else if identity.classes_differ(old, new) {
-            "its classes changed and the app's identity remounts on that"
-        } else if has_update_callback(new) {
-            "it has an Updated handler"
-        } else if old.get_localization_key().is_some() {
-            "it has a localization key"
-        } else if has_hint(old) || has_hint(new) {
-            "it has a presentational hint"
-        } else if crate::generated_content::node_generates_nodes(new) {
-            "its style generates nodes"
-        } else if !crate::layout_inputs::NodeField::Callbacks.reads_alike(old, new) {
-            "its handlers' events changed"
-        } else if !crate::layout_inputs::NodeField::FluentArgs.reads_alike(old, new) {
-            "its Fluent arguments changed"
-        } else if old.get_dataset().is_some() != new.get_dataset().is_some() {
-            "a dataset came or went"
-        } else if new
-            .attributes()
-            .as_ref()
-            .iter()
-            .any(|attr| matches!(attr, AttributeType::Custom(_)))
-        {
-            "it has a custom attribute"
-        } else {
-            return None;
-        };
-        Some((*index, reason))
+        why_a_node_cannot_be_written_where_it_stands(old, new, identity).map(|reason| (*index, reason))
     })
 }
 
