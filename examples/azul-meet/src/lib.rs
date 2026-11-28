@@ -2440,6 +2440,10 @@ fn bind_endpoint(relay: &Relay, relay_only: bool) -> IrohEndpoint {
             .with_relay_mode(IrohRelayMode::Custom)
             .with_relay_url(url.as_str()),
     };
+    // Local-network discovery (mDNS) is what makes iOS and macOS ask for the Local Network permission, and the
+    // endpoint is bound before the first screen: it is on only where it is the way peers find each other (no relay
+    // at all). With a relay they meet through it and still form direct paths over the LAN.
+    let config = config.with_local_discovery(matches!(relay, Relay::Off));
     IrohEndpoint::bind(config.with_relay_only(relay_only))
 }
 
