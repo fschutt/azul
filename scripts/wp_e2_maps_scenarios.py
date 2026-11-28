@@ -90,6 +90,11 @@ def window(name, width, height, preset):
     return [op("set_display_preset", preset=preset), op("resize", width=float(width), height=float(height))] + frames(3) + [op("wait_settled")]
 
 
+def expire_notice():
+    """The notice shows for 30 ticks of the app's 100 ms timer (3 s); the runner runs a timer once per `tick_ms`, so 32 steps of 100 ms."""
+    return [op("tick_ms", ms=100) for _ in range(32)] + frames(2)
+
+
 def press(key):
     """A key down and up on the window: with nothing focused the window's own key handler hears it (the system's Back arrives as an Escape)."""
     return [op("key_down", key=key), op("key_up", key=key)] + frames(2)
@@ -116,6 +121,7 @@ def desktop_steps():
     s += type_search("Stuttgart") + [op("assert_exists", selector="#__azmaps_results")] + shot()          # 2 results
     s += click("#__azmaps_suggestion-0") + [op("assert_exists", selector="#__azmaps_place")] + tiles() + shot()  # 3 the place (the map flew there: its tiles)
     s += click("#__azmaps_place-share") + [op("assert_exists", selector="#__azmaps_link-copied")] + shot()   # 3b Share: the notice
+    s += expire_notice() + [op("assert_not_exists", selector="#__azmaps_link-copied")]                      # it goes by itself
     s += click("#__azmaps_place-route") + [op("assert_exists", selector="#__azmaps_travel")] + shot()  # 4 the way
     s += click("#__azmaps_back") + click("#__azmaps_back") + [op("assert_exists", selector="#__azmaps_chips")]
     s += click("#__azmaps_chip-0") + results_in() + [op("assert_exists", selector="#__azmaps_results")] + shot()   # 5 a chip's search
