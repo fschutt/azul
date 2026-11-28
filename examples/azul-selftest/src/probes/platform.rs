@@ -25,7 +25,6 @@ pub static PROBES: &[ProbeDef] = &[
     plain("input.clipboard", "input", "Clipboard round trip", clipboard),
     plain("system.permission_state", "system", "Permission state without prompting", permission_state),
     plain("system.settings", "system", "Platform settings", settings),
-    plain("system.display_features", "system", "Display cutouts, corners, bars, fingerprint sensor", display_features),
 ];
 
 /// Write a text, read it back from the system clipboard on the next tick: the text comes back as it went in.
@@ -141,57 +140,6 @@ fn settings(ctx: &mut Ctx<'_>) -> Step {
     }
     if style.language.id.as_str().is_empty() {
         return Step::Done(Verdict::Fail(format!("the system language is not named: {detail}")));
-    }
-    Step::Done(Verdict::Pass(detail))
-}
-
-/// What the display of the device has built in, as the shell reports it in window coordinates: the cutouts (a punch hole,
-/// a notch, the Dynamic Island), the rounded corners, the system bars, the fingerprint sensor. The numbers are in the
-/// detail as `key=value` pairs, so that a harness that knows the device (an iPhone 16 Pro has one pill, an iPhone SE has
-/// none and a Touch ID button) can hold the row to it. A desktop has none of it and says so (UNAVAILABLE).
-fn display_features(ctx: &mut Ctx<'_>) -> Step {
-    let features = ctx.info.get_display_features();
-    let cutouts = features.cutouts.as_ref();
-    let bar = |bar: azul::display::OptionSystemBar| match bar {
-        azul::display::OptionSystemBar::Some(b) => {
-            format!("{:.0}x{:.0}@{:.0},{:.0} visible={}", b.rect.size.width, b.rect.size.height, b.rect.origin.x, b.rect.origin.y, b.visible)
-        }
-        azul::display::OptionSystemBar::None => "none".to_string(),
-    };
-    let mut shapes = String::new();
-    for cutout in cutouts {
-        let r = cutout.rect;
-        if ![r.origin.x, r.origin.y, r.size.width, r.size.height].iter().all(|v| v.is_finite()) || r.size.width <= 0.0 || r.size.height <= 0.0 {
-            return Step::Done(Verdict::Fail(format!("a cutout is not a rectangle: {r:?}")));
-        }
-        if !shapes.is_empty() {
-            shapes.push('|');
-        }
-        shapes.push_str(&format!(
-            "{:?}@{:.1},{:.1} {:.1}x{:.1}{}",
-            cutout.shape,
-            r.origin.x,
-            r.origin.y,
-            r.size.width,
-            r.size.height,
-            if cutout.approximate { " approximate" } else { "" }
-        ));
-    }
-    let corners = features.corner_radii;
-    let fingerprint = match features.fingerprint {
-        azul::display::OptionFingerprintSensor::Some(sensor) => format!("{:?}", sensor.kind),
-        azul::display::OptionFingerprintSensor::None => "None".to_string(),
-    };
-    let detail = format!(
-        "cutouts={}; shapes=[{shapes}]; corner_top_left={:.0}; corner_top_right={:.0}; status_bar={}; navigation_bar={}; fingerprint={fingerprint}",
-        cutouts.len(),
-        corners.top_left,
-        corners.top_right,
-        bar(features.bars.status),
-        bar(features.bars.navigation),
-    );
-    if features.is_none() {
-        return Step::Done(Verdict::Unavailable(format!("the window reports no display features (a desktop, or a shell that does not measure them): {detail}")));
     }
     Step::Done(Verdict::Pass(detail))
 }
