@@ -65,6 +65,9 @@ const SHORTCUTS: [Shortcut; 5] = [
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
+mod pointer;
+#[cfg(test)]
+mod pointer_test;
 
 /// Every DOM id and marker AzPaint sets, defined ONCE with the app's prefix
 /// (`__azpaint_`, like the widgets' `__azul_`).
@@ -179,6 +182,9 @@ struct PaintState {
     close_after_export: bool,
     /// A picture named on the command line, read once the window is up.
     picture_to_open: Option<std::path::PathBuf>,
+    /// Which of the two pipes a phone's finger arrives in (touch, and the mouse the shell mirrors it into)
+    /// owns the gesture in progress: the other one is its echo ([`pointer`]).
+    gesture: pointer::Gesture,
 }
 
 impl PaintState {
@@ -207,6 +213,7 @@ impl PaintState {
             asking_close: false,
             close_after_export: false,
             picture_to_open: None,
+            gesture: pointer::Gesture::default(),
         }
     }
 
@@ -1202,34 +1209,34 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     .with_callback(
         EventFilter::Hover(HoverEventFilter::MouseDown),
         data.clone(),
-        on_pointer_down,
+        on_mouse_down,
     )
     // Movement: `MouseMove` (W3C `mouseover` fires once, on entry - with it
     // the strokes got no points between press and release).
     .with_callback(
         EventFilter::Hover(HoverEventFilter::MouseMove),
         data.clone(),
-        on_pointer_move,
+        on_mouse_move,
     )
     .with_callback(
         EventFilter::Hover(HoverEventFilter::MouseUp),
         data.clone(),
-        on_pointer_up,
+        on_mouse_up,
     )
     .with_callback(
         EventFilter::Hover(HoverEventFilter::TouchStart),
         data.clone(),
-        on_pointer_down,
+        on_touch_down,
     )
     .with_callback(
         EventFilter::Hover(HoverEventFilter::TouchMove),
         data.clone(),
-        on_pointer_move,
+        on_touch_move,
     )
     .with_callback(
         EventFilter::Hover(HoverEventFilter::TouchEnd),
         data.clone(),
-        on_pointer_up,
+        on_touch_up,
     )
     .with_callback(
         EventFilter::Hover(HoverEventFilter::MouseLeave),
@@ -1576,9 +1583,41 @@ fn poke_canvas(info: &mut CallbackInfo) {
     }
 }
 
-extern "C" fn on_pointer_down(mut data: RefAny, mut info: CallbackInfo) -> Update {
+extern "C" fn on_mouse_down(data: RefAny, info: CallbackInfo) -> Update {
+    pointer_down(data, info, pointer::Source::Mouse)
+}
+
+extern "C" fn on_touch_down(data: RefAny, info: CallbackInfo) -> Update {
+    pointer_down(data, info, pointer::Source::Touch)
+}
+
+extern "C" fn on_mouse_move(data: RefAny, info: CallbackInfo) -> Update {
+    pointer_move(data, info, pointer::Source::Mouse)
+}
+
+extern "C" fn on_touch_move(data: RefAny, info: CallbackInfo) -> Update {
+    pointer_move(data, info, pointer::Source::Touch)
+}
+
+extern "C" fn on_mouse_up(data: RefAny, info: CallbackInfo) -> Update {
+    pointer_up(data, info, pointer::Source::Mouse)
+}
+
+extern "C" fn on_touch_up(data: RefAny, info: CallbackInfo) -> Update {
+    pointer_up(data, info, pointer::Source::Touch)
+}
+
+/// A press of the pointer from `from`: the start of a stroke, unless it is the echo of a gesture the other
+/// source owns (a phone's finger raises both).
+fn pointer_down(mut data: RefAny, mut info: CallbackInfo, from: pointer::Source) -> Update {
+    let mine = data
+        .downcast_mut::<PaintState>()
+        .is_some_and(|mut s| s.gesture.press(from, pointer::now_ms()));
+    if !mine {
+        return Update::DoNothing;
+    }
     if std::env::var("AZ_PAINT_DEBUG").is_ok() {
-        eprintln!("[paint] t={}ms on_pointer_down FIRED", dbg_ms());
+        eprintln!("[paint] t={}ms pointer_down {from:?} FIRED", dbg_ms());
     }
     {
         let ms = info.get_current_mouse_state();
@@ -1607,7 +1646,14 @@ extern "C" fn on_pointer_down(mut data: RefAny, mut info: CallbackInfo) -> Updat
     Update::DoNothing
 }
 
-extern "C" fn on_pointer_move(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// A move of the pointer from `from`: a point of the stroke, unless it is the echo of the other source's.
+fn pointer_move(mut data: RefAny, mut info: CallbackInfo, from: pointer::Source) -> Update {
+    let mine = data
+        .downcast_mut::<PaintState>()
+        .is_some_and(|mut s| s.gesture.moves(from, pointer::now_ms()));
+    if !mine {
+        return Update::DoNothing;
+    }
     let hud = hud_from(&info);
     let point = extract_point(&info);
     let pushed = push_pressure_to_meter(&mut info);
@@ -1648,11 +1694,18 @@ extern "C" fn on_pointer_move(mut data: RefAny, mut info: CallbackInfo) -> Updat
     }
 }
 
-extern "C" fn on_pointer_up(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// A release of the pointer from `from`: the end of the stroke, unless it is the echo of the other source's.
+fn pointer_up(mut data: RefAny, mut info: CallbackInfo, from: pointer::Source) -> Update {
+    let mine = data
+        .downcast_mut::<PaintState>()
+        .is_some_and(|mut s| s.gesture.release(from, pointer::now_ms()));
+    if !mine {
+        return Update::DoNothing;
+    }
     if std::env::var("AZ_PAINT_DEBUG").is_ok() {
         let ms = info.get_current_mouse_state();
         eprintln!(
-            "[paint] t={}ms on_pointer_up FIRED (left_down={})",
+            "[paint] t={}ms pointer_up {from:?} FIRED (left_down={})",
             dbg_ms(),
             ms.left_down
         );
@@ -1684,6 +1737,7 @@ extern "C" fn on_pointer_gone(mut data: RefAny, _info: CallbackInfo) -> Update {
     };
     let had_hud = state.hud.take().is_some();
     let had_stroke = state.current.is_some();
+    state.gesture.gone();
     if had_stroke {
         state.end_stroke();
         say_strokes(&state);
