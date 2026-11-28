@@ -968,14 +968,19 @@ fn source_index(source: &Source) -> usize {
 /// Settings > Navigation > Location: where the position comes from, the device or the file,
 /// the live fix-quality indicator, and the note on what each source is.
 pub(crate) fn location_section(s: &MapState, app: &RefAny, platform_accuracy: Option<f32>) -> kit::AppSection {
-    let mut content = Dom::create_div().with_css(SETTINGS_COLUMN).with_child(kit::row(
-        "azmaps-gps-source",
-        Segmented::create(labels(&SOURCES))
-            .with_selected_index(source_index(&s.drive.source))
-            .with_on_change(app.clone(), on_source_kind as SegmentedOnChangeCallbackType)
-            .dom()
-            .with_id(ids::GPS_SOURCE),
-    ));
+    let mut content = Dom::create_div().with_css(SETTINGS_COLUMN);
+    // A phone has its own GPS and nothing else to read a position from (no gpsd, no serial receiver, no file to replay), and a window
+    // as narrow as a phone's has no room for four choices in a row: the source is the platform's, which the note says.
+    if !phone_like(s) {
+        content.add_child(kit::row(
+            "azmaps-gps-source",
+            Segmented::create(labels(&SOURCES))
+                .with_selected_index(source_index(&s.drive.source))
+                .with_on_change(app.clone(), on_source_kind as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id(ids::GPS_SOURCE),
+        ));
+    }
     match &s.drive.source {
         Source::Nmea(_) => {
             let devices = gnss::serial_devices();
@@ -1023,6 +1028,11 @@ pub(crate) fn location_section(s: &MapState, app: &RefAny, platform_accuracy: Op
         title: t_args("azmaps-gps-title", &[]),
         content,
     }
+}
+
+/// Whether the settings page is a phone's: the system is one, or the window is as narrow as one.
+fn phone_like(s: &MapState) -> bool {
+    cfg!(any(target_os = "android", target_os = "ios")) || azul_appkit::look::narrow(s.size.get().0)
 }
 
 /// Chooses `source`: kept in settings.json and read from now on.

@@ -498,6 +498,17 @@
         "selector": "#appkit-settings"
       },
       {
+        "op": "assert_layout",
+        "selector": "#appkit-settings-pane",
+        "property": "width",
+        "expected": 382.0,
+        "tolerance": 6.0
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmaps_gps-source"
+      },
+      {
         "op": "wait_frame"
       },
       {

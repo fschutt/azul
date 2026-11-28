@@ -73,11 +73,17 @@ def tiles():
     return [op("wait", ms=3000, real=True)] + frames(3)
 
 
-def settings_page():
+def settings_page(window_width=None):
     """The gear opens azul-appkit's settings page in the window itself (a full-window view with an OK and a Cancel): a picture of it, then
-    Cancel, which closes it on every device (a phone has no Escape)."""
-    return (click("#__azmaps_settings") + [op("assert_exists", selector="#appkit-settings")] + shot()
-            + click("#appkit-settings-cancel") + [op("assert_not_exists", selector="#appkit-settings"), op("assert_exists", selector="#__azmaps_map")])
+    Cancel, which closes it on every device (a phone has no Escape). `window_width`, in a narrow window (a phone's): the dialog stacks (the
+    options pane runs across the window, 200 px of a 360 px one when it stood beside the list) and the GPS source chooser, four choices in
+    a row, is not offered (a phone has its own GPS)."""
+    s = click("#__azmaps_settings") + [op("assert_exists", selector="#appkit-settings")]
+    if window_width is not None:
+        s += [op("assert_layout", selector="#appkit-settings-pane", property="width", expected=window_width - 20.0, tolerance=6.0),
+              op("assert_not_exists", selector="#__azmaps_gps-source")]
+    return (s + shot() + click("#appkit-settings-cancel")
+            + [op("assert_not_exists", selector="#appkit-settings"), op("assert_exists", selector="#__azmaps_map")])
 
 
 def window(name, width, height, preset):
@@ -143,7 +149,7 @@ def sheet_at(height, root_top, root_height, tolerance=1.5):
             op("assert_layout", selector="#__azmaps_sheet", property="height", expected=height, tolerance=tolerance)]
 
 
-def phone_steps(root_top=None, root_height=None):
+def phone_steps(root_top=None, root_height=None, width=None):
     """The walk of a phone upright. `root_top` / `root_height`: where the window's root starts and how tall it is when a display
     preset stands for the bars (a host test), None on a device (its own bars): with them the boxes of the bar and the sheet are
     asserted, which is what keeps a full sheet from reaching over the search bar."""
@@ -174,7 +180,7 @@ def phone_steps(root_top=None, root_height=None):
     s += [op("assert_exists", selector="#__azmaps_results")] + shot()                                # 7 a chip's search
     s += [op("set_mode", mode="dark")] + map_redrawn() + shot()                                      # 8 dark
     s += [op("set_mode", mode="light")]
-    s += settings_page()                                                                             # 9 the settings page
+    s += settings_page(width)                                                                        # 9 the settings page
     return s
 
 
@@ -218,7 +224,7 @@ def phone_files():
             "description": f"AzMaps in a {w} x {h} window ({preset}), as a phone shows it: the search bar and the chips on top of the map, "
                            f"the sheet from the bottom (peek, half, full). Pictures, in order: {PICTURES}.",
             "only_on": DESKTOPS,
-            "steps": window(tag, w, h, preset) + phone_steps(root_top=top, root_height=h - top - bottom),
+            "steps": window(tag, w, h, preset) + phone_steps(root_top=top, root_height=h - top - bottom, width=float(w)),
         }]
     out["maps_back_phone.json"] = [{
         "name": "azul_maps_back_steps_out_one_view_at_a_time_phone_host",
