@@ -16,6 +16,7 @@ use azul::prelude::*;
 use crate::report::{RowResult, Verdict};
 
 pub mod device;
+pub mod network;
 pub mod pending;
 pub mod platform;
 pub mod protected;
@@ -103,6 +104,7 @@ pub fn all() -> Vec<&'static ProbeDef> {
         protected::PROBES,
         system::PROBES,
         platform::PROBES,
+        network::PROBES,
         render::PROBES,
         pending::PROBES,
     ]
