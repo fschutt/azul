@@ -114,6 +114,7 @@ use azul::{
     },
     css::{ColorU, CssProperty, CssPropertyWithConditions, DarkLightMode, LayoutWidth, PixelValue, SystemColorRef},
     dom::{DomId, GeolocationProbeConfig, VirtualKeyCode},
+    misc::{Capability, PermissionState},
     option::OptionString,
     prelude::*,
     sensor::SensorKind,
@@ -566,6 +567,7 @@ impl MapState {
         if self.locating {
             self.locate_failed = false;
             self.locate_ticks = 0;
+            self.notice.clear();
         }
     }
 
@@ -2254,6 +2256,11 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
         .get_sensor_reading(SensorKind::Magnetometer)
         .into_option();
     let fix = info.callback_info.get_location_fix().into_option();
+    // Asked and refused, or restricted by a policy: told on the screen (below), not only by the key's icon.
+    let location_refused = matches!(
+        info.callback_info.get_permission_status(Capability::Geolocation),
+        PermissionState::Denied | PermissionState::Restricted
+    );
     let mut changed = false;
     let mut moved_fix = false;
     let mut travel_changed = false;
@@ -2303,6 +2310,10 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
                     if s.locate_ticks > LOCATE_TIMEOUT_TICKS {
                         s.locating = false;
                         s.locate_failed = true;
+                        if location_refused {
+                            // The system will not ask again by itself: the person turns it on in the settings.
+                            s.notice = t_args("azmaps-location-denied", &[]);
+                        }
                         changed = true;
                     }
                 }
