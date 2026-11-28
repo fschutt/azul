@@ -1096,6 +1096,11 @@ impl CellGrid {
     /// carrying both looks, each in its `@theme(<name>)` block.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         use crate::widgets::themes::UiTheme;
         let theme = self.theme.into_option();
         let resolved = resolve(self);

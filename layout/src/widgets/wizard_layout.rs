@@ -563,7 +563,7 @@ impl WizardLayout {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::wizard_layout(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::wizard_layout(self),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -571,7 +571,7 @@ impl WizardLayout {
                 crate::widgets::themes::flat::wizard_layout,
                 crate::widgets::themes::flora::wizard_layout,
             ),
-        }
+        })
     }
 }
 

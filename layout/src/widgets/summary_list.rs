@@ -925,7 +925,7 @@ impl SummaryList {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::summary_list(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::summary_list(self),
             None => crate::widgets::themes::theme_blocks::follow_app_theme(
@@ -933,7 +933,7 @@ impl SummaryList {
                 crate::widgets::themes::flat::summary_list,
                 crate::widgets::themes::flora::summary_list,
             ),
-        }
+        })
     }
 }
 
