@@ -5571,4 +5571,99 @@ mod audit_diff_first_tests {
         // the node's own, so it is written where it stands.
         assert!(adoptable(&unread(3, "a"), &unread(3, "b")));
     }
+
+    // -- E78: what a rebuild differs in, in words (the startup timeline's `layout_exit` line) ------
+
+    /// Builds that read alike have no window; a class on the row is a window of that node alone,
+    /// with every node before and after it what it was.
+    #[test]
+    fn a_window_holds_the_nodes_two_builds_differ_in() {
+        let fingerprints = |dom: &Dom| fingerprint_dom(dom).0;
+        let old = fingerprints(&page("row", &CELLS));
+
+        assert_eq!(changed_window(&old, &fingerprints(&page("row", &CELLS))), None, "alike");
+
+        let classed = changed_window(&old, &fingerprints(&page("wide", &CELLS)))
+            .expect("the row's class differs");
+        assert_eq!(
+            classed,
+            ChangedWindow { prefix: 1, suffix: 6, old_len: 1, new_len: 1 },
+            "the row (#1) alone: the body before it, its six descendants after it"
+        );
+
+        // A text of the last cell: the window is that text.
+        let texted = [("a", "", "one"), ("b", "left: 4px;", "two"), ("c", "", "THREE")];
+        let text = changed_window(&old, &fingerprints(&page("row", &texted)))
+            .expect("a text differs");
+        assert_eq!((text.prefix, text.suffix, text.old_len, text.new_len), (7, 0, 1, 1));
+
+        // Two nodes of the same page are the stretch between them, whatever lies in the middle.
+        let two = [("x", "", "one"), ("b", "left: 4px;", "two"), ("c", "", "THREE")];
+        let both = changed_window(&old, &fingerprints(&page("row", &two)))
+            .expect("two nodes differ");
+        assert_eq!((both.prefix, both.suffix, both.old_len, both.new_len), (2, 0, 6, 6));
+    }
+
+    /// Nodes that came or went move the nodes after them to other indices; the suffix is counted
+    /// from the end of each build, so the window is the nodes in between.
+    #[test]
+    fn a_window_follows_nodes_that_came_or_went() {
+        let fingerprints = |dom: &Dom| fingerprint_dom(dom).0;
+        let two = fingerprints(&page("row", &CELLS[..2]));
+        let three = fingerprints(&page("row", &CELLS));
+        let window = changed_window(&two, &three).expect("a cell more");
+        // The row's child count moved (its own hash), so the window starts at the row.
+        assert_eq!(window.prefix, 1);
+        assert_eq!(window.new_len + window.suffix + window.prefix, three.structure.len());
+        assert_eq!(window.old_len + window.suffix + window.prefix, two.structure.len());
+        let line = describe_difference(&two, &three);
+        assert!(line.contains("6 nodes before, 8 now"), "{line}");
+        assert!(line.contains("the tree changed its shape"), "{line}");
+    }
+
+    /// The line says the counts, the window, the shape and the sheets.
+    #[test]
+    fn the_difference_is_described_in_a_line() {
+        let fingerprints = |dom: &Dom| fingerprint_dom(dom).0;
+        let old = fingerprints(&page("row", &CELLS));
+        let line = describe_difference(&old, &fingerprints(&page("wide", &CELLS)));
+        assert!(line.starts_with("8 nodes, they differ in a window of 1 nodes at #1"), "{line}");
+        assert!(line.contains("the tree keeps its shape"), "{line}");
+        assert!(!line.contains("sheet"), "{line}");
+        let same = describe_difference(&old, &fingerprints(&page("row", &CELLS)));
+        assert!(same.contains("the builds read alike"), "{same}");
+
+        let sheet = |rule: &str| {
+            page("row", &CELLS).with_component_css(azul_css::css::Css::from_string(rule.into()))
+        };
+        let line = describe_difference(
+            &fingerprints(&sheet(".a { color: red; }")),
+            &fingerprints(&sheet(".a { color: blue; }")),
+        );
+        assert!(line.contains("an attached sheet changed"), "{line}");
+    }
+
+    /// The reason a changed node cannot be written where it stands is named with its index.
+    #[test]
+    fn a_node_that_cannot_be_adopted_says_why() {
+        let identity = NodeIdentityConfig::default();
+        let old = page("row", &CELLS);
+        // A class on a plain node: adoptable, no reason.
+        let classed = page("wide", &CELLS);
+        let changed = changes(&old, &classed).expect("the row's class differs");
+        assert_eq!(first_node_not_adoptable(&arena(&old), &classed, &changed, identity), None);
+        assert!(changed_nodes_are_adoptable(&arena(&old), &classed, &changed, identity));
+
+        // An icon: the passes between the callback and the cascade resolve it.
+        let with_icon = |name: &str| {
+            Dom::create_body().with_child(Dom::create_icon(name).with_class("i".into()))
+        };
+        let (before, after) = (with_icon("play_arrow"), with_icon("pause"));
+        let changed = changes(&before, &after).expect("the icon differs");
+        assert_eq!(
+            first_node_not_adoptable(&arena(&before), &after, &changed, identity),
+            Some((1, "an image, icon, view, probe or localizable text"))
+        );
+        assert!(!changed_nodes_are_adoptable(&arena(&before), &after, &changed, identity));
+    }
 }

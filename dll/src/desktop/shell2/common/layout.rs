@@ -155,6 +155,11 @@ struct PhaseTimer<'a> {
     marks: Vec<(&'static str, f64)>,
     /// The startup timeline (`AZ_STARTUP=1`): the pass's phases are marked on it as one line.
     startup: &'a crate::desktop::startup_timeline::StartupTimeline,
+    /// The way out this pass took and how much of the page it redid (the timeline's
+    /// `layout_exit` line, E78); `None` until the pass has left.
+    exit: Option<String>,
+    /// The ways out it turned down, each with the reason, in the order they are tried.
+    refused: Vec<String>,
 }
 
 impl<'a> PhaseTimer<'a> {
@@ -171,7 +176,33 @@ impl<'a> PhaseTimer<'a> {
             last: now,
             marks: Vec::new(),
             startup,
+            exit: None,
+            refused: Vec::new(),
         }
+    }
+
+    /// This pass leaves by `exit`; `detail` says how much of the page it was asked to redo
+    /// (built only when the pass is timed).
+    fn took(&mut self, exit: &'static str, detail: impl FnOnce() -> String) {
+        if !self.enabled {
+            return;
+        }
+        let detail = detail();
+        self.exit = Some(if detail.is_empty() {
+            exit.to_string()
+        } else {
+            format!("{exit} ({detail})")
+        });
+    }
+
+    /// This pass did not leave by `exit`, for the reason `why` gives (built only when the pass
+    /// is timed): the lines that make a pass of 900 ms say why it was not one of 20.
+    fn refused(&mut self, exit: &'static str, why: impl FnOnce() -> String) {
+        if !self.enabled {
+            return;
+        }
+        let why = why();
+        self.refused.push(format!("{exit}: {why}"));
     }
 
     fn mark(&mut self, name: &'static str) {
@@ -207,7 +238,46 @@ impl<'a> PhaseTimer<'a> {
         line.push_str(&format!(" rest {rest:.1}ms"));
         self.startup.mark_with("layout_phases", || line.clone());
         log_debug!(LogCategory::Window, "{}", line);
+        if let Some(exit) = &self.exit {
+            let mut said = format!("exit {exit}");
+            for refused in &self.refused {
+                said.push_str(" | refused ");
+                said.push_str(refused);
+            }
+            self.startup.mark_with("layout_exit", || said.clone());
+            log_debug!(LogCategory::Window, "{}", said);
+        }
     }
+}
+
+/// Why a build is not the one before, in words: the reason the exit `skip` of
+/// `regenerate_layout` was turned down (built only for a timed pass, `PhaseTimer::refused`).
+fn why_the_build_is_not_the_one_before(
+    build: Option<&azul_core::diff::DomFingerprints>,
+    before: Option<&azul_core::diff::DomFingerprints>,
+    theme_rebuild: bool,
+    decorations_changed: bool,
+    kept_nodes: Option<usize>,
+) -> String {
+    let Some(build) = build else {
+        return "an e2e mount stands in for the app's DOM".to_string();
+    };
+    let Some(before) = before else {
+        return "no build before this one".to_string();
+    };
+    if theme_rebuild {
+        return "a theme or mode rebuild".to_string();
+    }
+    if decorations_changed {
+        return "the decoration mode changed with the rebuild".to_string();
+    }
+    if build.structure_root != before.structure_root || build.style_root != before.style_root {
+        return azul_core::diff::describe_difference(before, build);
+    }
+    format!(
+        "the builds read alike, but the kept DOM holds {kept_nodes:?} nodes and the build {} (decorations are injected after the build)",
+        build.structure.len()
+    )
 }
 
 /// Should `regenerate_layout` block on `FcFontRegistry::request_fonts()` for
@@ -834,6 +904,7 @@ pub fn regenerate_layout(
     let span_form_controls = azul_layout::probe::Probe::span("regen_form_controls");
     let _ = layout_window.resolve_form_controls_keeping_flat(&mut user_dom);
     drop(span_form_controls);
+    phases.mark("after_form_controls");
 
     // 1.4. PRE-CASCADE DIFF (user directive 2026-08-08: "the start should just
     // scan over the NodeHierarchy to discover anything that changed, which is
@@ -870,6 +941,7 @@ pub fn regenerate_layout(
         None
     };
     drop(span_fingerprint);
+    phases.mark("after_fingerprint");
     let window_size_changed_precheck = {
         let old_dims = layout_window.current_window_state.size.dimensions;
         let new_dims = current_window_state.size.dimensions;
@@ -941,6 +1013,20 @@ pub fn regenerate_layout(
         }
         _ => false,
     };
+    if !precascade_skip {
+        phases.refused("skip", || {
+            why_the_build_is_not_the_one_before(
+                precascade.as_ref().map(|(fp, _)| fp),
+                layout_window.last_dom_fingerprints.as_ref(),
+                theme_rebuild,
+                csd_changed_precheck,
+                layout_window
+                    .layout_results
+                    .get(&azul_core::dom::DomId::ROOT_ID)
+                    .map(|lr| lr.styled_dom.node_data.as_ref().len()),
+            )
+        });
+    }
 
     if precascade_skip {
         let _span_exit = azul_layout::probe::Probe::span("regen_precascade_exit");
@@ -1050,6 +1136,7 @@ pub fn regenerate_layout(
             );
             azul_layout::probe::emit_phase_heap("end_precascade_unchanged");
             phases.mark("end_precascade_unchanged");
+            phases.took("skip", || "an identical build: the kept layout stands".to_string());
             phases.report();
             // The DOM did not change, but the popup set may have: a callback's
             // `set_transient_window_open` changes NOTHING in the tree (that is
@@ -1101,6 +1188,10 @@ pub fn regenerate_layout(
             "[regenerate_layout] COMPLETE (pre-cascade skip, warm relayout)"
         );
         phases.mark("end_precascade_relayout");
+        phases.took("skip", || {
+            "an identical build, laid out again: the size, a state, the theme or the safe area moved"
+                .to_string()
+        });
         phases.report();
         // The warm path returns BEFORE the tail of this function, so the
         // popup reconcile must run here too — or a rebuild that happens to be
@@ -1155,6 +1246,34 @@ pub fn regenerate_layout(
                     && !azul_layout::window::styled_dom_declares_a_move(&lr.styled_dom)
             })
     });
+    if !texts_adoptable {
+        phases.refused("texts", || {
+            let kept = layout_window
+                .layout_results
+                .get(&azul_core::dom::DomId::ROOT_ID)
+                .map(|lr| lr.styled_dom.node_data.as_ref().len());
+            let built = precascade.as_ref().map(|(fp, _)| fp.structure.len());
+            match &changed_texts {
+                None => match (&precascade, layout_window.last_dom_fingerprints.as_ref()) {
+                    (Some((fp, _)), Some(before))
+                        if fp.structure_root == before.structure_root
+                            && fp.style_root == before.style_root =>
+                    {
+                        "the builds read alike".to_string()
+                    }
+                    _ => "more than texts changed, or the step is off, or the window's context moved with the rebuild"
+                        .to_string(),
+                },
+                Some(_) if kept != built => format!(
+                    "the kept DOM holds {kept:?} nodes against the build's {built:?} (decorations are injected after the build)"
+                ),
+                Some(changed) => format!(
+                    "{} texts changed; one has a handler or is localizable, or a node declares a move",
+                    changed.len()
+                ),
+            }
+        });
+    }
     if let (true, Some(changed)) = (texts_adoptable, changed_texts) {
         let _span_texts = azul_layout::probe::Probe::span("regen_texts_only");
         let (fp, transfers) = precascade.expect("a diff of two builds has this build's");
@@ -1258,6 +1377,7 @@ pub fn regenerate_layout(
             "[regenerate_layout] COMPLETE (texts only, the cascade kept)"
         );
         phases.mark("end_texts_only");
+        phases.took("texts", || format!("{} nodes", changed.len()));
         phases.report();
         reconcile_transient_windows(layout_window, current_window_state);
         return Ok(LayoutRegenerateResult::LayoutChanged);
@@ -1316,6 +1436,66 @@ pub fn regenerate_layout(
                     && layout_window.rebuild_can_restyle_in_place(&lr.styled_dom, changed)
             })
     });
+    if !nodes_adoptable {
+        phases.refused("nodes", || {
+            if theme_rebuild
+                || csd_changed_precheck
+                || theme_changed_precheck
+                || window_size_changed_precheck
+                || safe_area_moved_precheck
+            {
+                return "the window's context moved with the rebuild (theme, decorations, size or safe area)"
+                    .to_string();
+            }
+            let retained = layout_window
+                .layout_results
+                .get(&azul_core::dom::DomId::ROOT_ID)
+                .map(|lr| lr.styled_dom.node_data.as_ref());
+            let built = precascade.as_ref().map(|(fp, _)| fp.structure.len());
+            match &changed_nodes {
+                None => match (&precascade, layout_window.last_dom_fingerprints.as_ref()) {
+                    (Some((fp, _)), Some(before)) => format!(
+                        "not a change of nodes where they stand (or the step is off): {}",
+                        azul_core::diff::describe_difference(before, fp)
+                    ),
+                    _ => "no build before this one".to_string(),
+                },
+                Some(_) if retained.map(<[_]>::len) != built => format!(
+                    "the kept DOM holds {:?} nodes against the build's {built:?} (decorations are injected after the build)",
+                    retained.map(<[_]>::len)
+                ),
+                Some(changed) => match retained.and_then(|retained| {
+                    azul_core::diff::first_node_not_adoptable(
+                        retained,
+                        &user_dom,
+                        changed,
+                        layout_window.node_identity,
+                    )
+                }) {
+                    Some((index, why)) => {
+                        let node = layout_window
+                            .layout_results
+                            .get(&azul_core::dom::DomId::ROOT_ID)
+                            .map_or_else(
+                                || format!("node {index}"),
+                                |lr| azul_layout::dom_lint::describe_node(
+                                    &lr.styled_dom,
+                                    azul_core::id::NodeId::new(index),
+                                ),
+                            );
+                        format!(
+                            "{} nodes changed where they stand, but {node} cannot be written there: {why}",
+                            changed.len()
+                        )
+                    }
+                    None => format!(
+                        "{} nodes changed where they stand, but the kept DOM cannot be restyled in place (an animation or a declared move, generated content, a flora theme)",
+                        changed.len()
+                    ),
+                },
+            }
+        });
+    }
     if let (true, Some(changed)) = (nodes_adoptable, changed_nodes) {
         let _span_nodes = azul_layout::probe::Probe::span("regen_nodes_changed");
         let (fp, transfers) = precascade.expect("a diff of two builds has this build's");
@@ -1440,6 +1620,13 @@ pub fn regenerate_layout(
             "[regenerate_layout] COMPLETE (nodes changed, the styled DOM kept)"
         );
         phases.mark("end_nodes_changed");
+        phases.took("nodes", || {
+            format!(
+                "{} nodes changed where they stand, {} reached by the restyle",
+                changed.len(),
+                reached.iter().filter(|reached| **reached).count()
+            )
+        });
         phases.report();
         reconcile_transient_windows(layout_window, current_window_state);
         return Ok(LayoutRegenerateResult::LayoutChanged);
@@ -1742,6 +1929,48 @@ pub fn regenerate_layout(
         None
     };
     let reconciled_first = reconciled_before_styling.is_some();
+    if !reconciled_first {
+        phases.refused("tree", || {
+            if reconciles_first {
+                return "the reconciliation needs both cascades (a node that declares a move or an exit animation, or another selector context than the kept DOM was cascaded under)"
+                    .to_string();
+            }
+            let mut why: Vec<&str> = Vec::new();
+            if !layout_window
+                .switches
+                .diff_first_step(azul_layout::window::DiffFirstStep::Tree)
+            {
+                why.push("the step is off");
+            }
+            if precascade.is_none() {
+                why.push("an e2e mount stands in for the app's DOM");
+            }
+            if prev_dom_fingerprints.is_none() {
+                why.push("no build before this one");
+            }
+            if theme_rebuild {
+                why.push("a theme or mode rebuild");
+            }
+            if csd_changed_precheck
+                || !matches!(
+                    csd::csd_injection_for(
+                        current_window_state.flags.has_decorations,
+                        current_window_state.flags.decorations,
+                    ),
+                    csd::CsdInjection::None
+                )
+            {
+                why.push("decorations are injected");
+            }
+            if !layout_window
+                .layout_results
+                .contains_key(&azul_core::dom::DomId::ROOT_ID)
+            {
+                why.push("no layout before this one");
+            }
+            format!("not tried: {}", why.join(", "))
+        });
+    }
     let mut pending = match reconciled_before_styling {
         Some(pending) => pending,
         None => {
@@ -2092,6 +2321,9 @@ pub fn regenerate_layout(
                 );
                 azul_layout::probe::emit_phase_heap("end_unchanged");
                 phases.mark("end_unchanged");
+                phases.took(if reconciled_first { "tree" } else { "full" }, || {
+                    "styled in full, the styled DOM read alike: the kept layout stands".to_string()
+                });
                 phases.report();
                 // Same reason as the pre-cascade exit above: the popup set can
                 // change while the tree does not.
@@ -2400,6 +2632,12 @@ pub fn regenerate_layout(
     log_debug!(LogCategory::Layout, "[regenerate_layout] COMPLETE");
     azul_layout::probe::emit_phase_heap("end");
     phases.mark("end");
+    phases.took(if reconciled_first { "tree" } else { "full" }, || {
+        match &precascade {
+            Some((fp, _)) => format!("{} nodes in the build", fp.structure.len()),
+            None => String::new(),
+        }
+    });
     phases.report();
 
     // A focus parked before the FIRST layout (a create callback, most

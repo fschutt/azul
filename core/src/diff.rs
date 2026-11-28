@@ -3737,6 +3737,109 @@ pub fn same_tree_changes(prev: &DomFingerprints, next: &DomFingerprints) -> Opti
     (!changed.is_empty()).then_some(changed)
 }
 
+/// The stretch of the pre-order that holds every difference between two builds: the nodes before
+/// it and the nodes after it read alike, node for node ([`changed_window`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangedWindow {
+    /// How many leading nodes are what they were (equal `structure` and `style` hashes).
+    pub prefix: usize,
+    /// How many trailing nodes are what they were: the same, counted from the end of each
+    /// build, so a build that grew or shrank in the middle still has them.
+    pub suffix: usize,
+    /// How many nodes of the build before lie between the two (0: only nodes came).
+    pub old_len: usize,
+    /// How many nodes of this build lie between the two (0: only nodes went).
+    pub new_len: usize,
+}
+
+/// The smallest pre-order window that holds every difference between the build before and this
+/// one, from the two fingerprints alone: `None` for builds that read alike.
+///
+/// A node is "what it was" when its `structure` hash (its type, text, ids and classes, flags,
+/// handlers' events, child count) and its `style` hash (its inline style and attached sheets)
+/// are equal at the index it holds in each build; the common prefix and the common suffix
+/// of that comparison bound the window, and a node inserted, removed or replaced somewhere
+/// shows as a window of that place alone (the nodes after it are the suffix, whatever their
+/// index became). The ancestors of the window read alike in both builds, and so does a node
+/// whose subtree changed but whose own fields did not.
+///
+/// What it does not say: the reach of a sheet. A sheet that changed (`DomFingerprints::sheets`)
+/// styles the whole subtree of the node it hangs on, which can lie outside the window, so a
+/// caller that scopes work to the window asks that the lists of sheets are equal.
+#[must_use]
+pub fn changed_window(prev: &DomFingerprints, next: &DomFingerprints) -> Option<ChangedWindow> {
+    let (old_n, new_n) = (prev.structure.len(), next.structure.len());
+    if prev.style.len() != old_n || next.style.len() != new_n {
+        // Not the fingerprints of a walk: no window to name.
+        return Some(ChangedWindow {
+            prefix: 0,
+            suffix: 0,
+            old_len: old_n,
+            new_len: new_n,
+        });
+    }
+    let same = |old: usize, new: usize| {
+        prev.structure[old] == next.structure[new] && prev.style[old] == next.style[new]
+    };
+    let shared = old_n.min(new_n);
+    let mut prefix = 0;
+    while prefix < shared && same(prefix, prefix) {
+        prefix += 1;
+    }
+    if prefix == old_n && prefix == new_n {
+        return None;
+    }
+    let mut suffix = 0;
+    while suffix < shared - prefix && same(old_n - 1 - suffix, new_n - 1 - suffix) {
+        suffix += 1;
+    }
+    Some(ChangedWindow {
+        prefix,
+        suffix,
+        old_len: old_n - prefix - suffix,
+        new_len: new_n - prefix - suffix,
+    })
+}
+
+/// How two builds differ, in a line of words, from their fingerprints: what the startup
+/// timeline prints when a rebuild takes no exit that keeps the retained DOM, so that a pass
+/// of 900 ms says WHAT it was asked to do (a text, three nodes, 500 rows at the end).
+///
+/// The node counts, the window of nodes that holds the difference ([`changed_window`]), whether
+/// the tree kept its shape (`subtree_len`) and whether the attached sheets are what they were.
+/// A walk over the arrays: asked for only where the timeline is on.
+#[must_use]
+pub fn describe_difference(prev: &DomFingerprints, next: &DomFingerprints) -> String {
+    let (old_n, new_n) = (prev.structure.len(), next.structure.len());
+    let mut parts = alloc::vec![
+        if old_n == new_n {
+            alloc::format!("{new_n} nodes")
+        } else {
+            alloc::format!("{old_n} nodes before, {new_n} now")
+        },
+        match changed_window(prev, next) {
+            None => String::from("the builds read alike"),
+            Some(window) => alloc::format!(
+                "they differ in a window of {} nodes at #{} (the build before had {} there; {} nodes before it and {} after it are what they were)",
+                window.new_len,
+                window.prefix,
+                window.old_len,
+                window.prefix,
+                window.suffix,
+            ),
+        },
+        String::from(if old_n == new_n && prev.subtree_len == next.subtree_len {
+            "the tree keeps its shape"
+        } else {
+            "the tree changed its shape"
+        }),
+    ];
+    if prev.sheets != next.sheets {
+        parts.push(String::from("an attached sheet changed"));
+    }
+    parts.join(", ")
+}
+
 /// Whether [`adopt_changed_nodes`] can write the nodes of `fresh` at `changed` onto `retained` so
 /// that the arena reads as a full rebuild would leave it.
 ///
@@ -3772,6 +3875,19 @@ pub fn changed_nodes_are_adoptable(
     changed: &[usize],
     identity: NodeIdentityConfig,
 ) -> bool {
+    first_node_not_adoptable(retained, fresh, changed, identity).is_none()
+}
+
+/// [`changed_nodes_are_adoptable`] with its reason: the first of `changed` that cannot be written
+/// where it stands, as `(its pre-order index, why)`, `None` when they all can. What the startup
+/// timeline prints for a rebuild that took a slower exit than the nodes it changed call for.
+#[must_use]
+pub fn first_node_not_adoptable(
+    retained: &[NodeData],
+    fresh: &crate::dom::Dom,
+    changed: &[usize],
+    identity: NodeIdentityConfig,
+) -> Option<(usize, &'static str)> {
     /// A node the passes around the cascade treat specially (see above).
     fn special(node: &NodeData) -> bool {
         match node.get_node_type() {
@@ -3793,31 +3909,49 @@ pub fn changed_nodes_are_adoptable(
     }
 
     let nodes = nodes_at(fresh, changed);
-    nodes.len() == changed.len()
-        && changed.iter().zip(nodes.iter()).all(|(index, new)| {
-            let Some(old) = retained.get(*index) else {
-                return false;
-            };
-            core::mem::discriminant(old.get_node_type())
-                == core::mem::discriminant(new.get_node_type())
-                && identity.terminal_key(old) == identity.terminal_key(new)
-                && !identity.classes_differ(old, new)
-                && !has_update_callback(new)
-                && !special(old)
-                && !special(new)
-                && old.get_localization_key().is_none()
-                && !has_hint(old)
-                && !has_hint(new)
-                && !crate::generated_content::node_generates_nodes(new)
-                && crate::layout_inputs::NodeField::Callbacks.reads_alike(old, new)
-                && crate::layout_inputs::NodeField::FluentArgs.reads_alike(old, new)
-                && old.get_dataset().is_some() == new.get_dataset().is_some()
-                && !new
-                    .attributes()
-                    .as_ref()
-                    .iter()
-                    .any(|attr| matches!(attr, AttributeType::Custom(_)))
-        })
+    if nodes.len() != changed.len() {
+        return changed.get(nodes.len()).map(|index| (*index, "no such node in the new build"));
+    }
+    changed.iter().zip(nodes.iter()).find_map(|(index, new)| {
+        let Some(old) = retained.get(*index) else {
+            return Some((*index, "no such node in the kept arena"));
+        };
+        let reason = if core::mem::discriminant(old.get_node_type())
+            != core::mem::discriminant(new.get_node_type())
+        {
+            "the node is another kind of node"
+        } else if identity.terminal_key(old) != identity.terminal_key(new) {
+            "its key or id changed"
+        } else if identity.classes_differ(old, new) {
+            "its classes changed and the app's identity remounts on that"
+        } else if has_update_callback(new) {
+            "it has an Updated handler"
+        } else if special(old) || special(new) {
+            "an image, icon, view, probe or localizable text"
+        } else if old.get_localization_key().is_some() {
+            "it has a localization key"
+        } else if has_hint(old) || has_hint(new) {
+            "it has a presentational hint"
+        } else if crate::generated_content::node_generates_nodes(new) {
+            "its style generates nodes"
+        } else if !crate::layout_inputs::NodeField::Callbacks.reads_alike(old, new) {
+            "its handlers' events changed"
+        } else if !crate::layout_inputs::NodeField::FluentArgs.reads_alike(old, new) {
+            "its Fluent arguments changed"
+        } else if old.get_dataset().is_some() != new.get_dataset().is_some() {
+            "a dataset came or went"
+        } else if new
+            .attributes()
+            .as_ref()
+            .iter()
+            .any(|attr| matches!(attr, AttributeType::Custom(_)))
+        {
+            "it has a custom attribute"
+        } else {
+            return None;
+        };
+        Some((*index, reason))
+    })
 }
 
 /// Writes the nodes a rebuild changed onto the arena the window keeps, and answers the nodes
