@@ -11,8 +11,8 @@
 //!   (`MIN_PSNR_Y_MEAN` on average, `MIN_PSNR_Y_EACH` for the worst one) and of the RGB (`MIN_PSNR_RGB_MEAN`).
 //!   35 dB is where flat synthetic content stops looking compressed at 0.4 bit a pixel, which any conforming
 //!   H.264 encoder, hardware or software, beats by 5 dB or more; 28 dB on RGB leaves room for the chroma
-//!   subsampling at the box's edges (about 34 dB) and still fails a swapped U and V (a green and magenta box,
-//!   about 15 dB) or a wrong matrix.
+//!   subsampling at the box's edges (about 40 dB for this clip) and still fails a swapped U and V (a blue
+//!   box where the yellow one is, about 15 dB) or a wrong matrix.
 //!
 //! The numbers go into the verdict: frames, bytes, PSNR, the latency to the first packet and the first frame,
 //! the milliseconds a frame takes, and whether the encoder runs in hardware.
