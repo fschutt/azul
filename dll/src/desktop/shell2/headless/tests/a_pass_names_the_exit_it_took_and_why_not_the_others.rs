@@ -226,28 +226,29 @@ fn a_window_with_injected_decorations_says_the_kept_dom_holds_more_nodes_than_th
     assert!(line.contains(" | refused tree: not tried: decorations are injected"), "{line}");
 }
 
-/// The bars of a phone arrive after the first frame: a rebuild that comes with them cannot keep the cascade of the tree
-/// before it, because the selector context the tree before was cascaded under (`env(safe-area-inset-*)` is read from it) is
-/// not the one the new tree is, and the line says which fields moved.
+/// A rebuild that comes with a flip of the window's mode cannot keep the cascade of the tree before it, because that tree was
+/// cascaded under another selector context (the palette and the mode are read by the cascade of every node), and the line says
+/// which fields moved.
 #[test]
-fn a_rebuild_that_comes_with_the_bars_of_a_phone_says_the_safe_area_moved() {
-    use azul_css::{
-        props::basic::pixel::{OptionPixelValue, PixelValue},
-        system::SafeAreaInsets,
-    };
-
+fn a_rebuild_that_comes_with_another_mode_says_the_selector_context_moved() {
     let (mut window, timeline, state) = rows_window(40);
-    df_change(&state, |page| page.rows[7].text = "changed".to_string());
-    window
-        .common
-        .layout_window
-        .as_mut()
-        .expect("a layout window")
-        .safe_area_insets = SafeAreaInsets {
-        top: OptionPixelValue::Some(PixelValue::px(48.0)),
-        bottom: OptionPixelValue::Some(PixelValue::px(42.0)),
-        ..SafeAreaInsets::default()
-    };
+    // A row more: the tree changes its shape, so the exits that keep the kept DOM are not the question (a changed text alone
+    // would leave by the exit `texts`, which lets the layout pass re-cascade for the new mode).
+    df_change(&state, |page| {
+        page.rows.insert(
+            10,
+            DfRow {
+                text: "came".to_string(),
+                kind: 1,
+                place: 0,
+                id: 0,
+                extra: 0,
+            },
+        );
+    });
+    window.common.update_window_state(event::WindowStateSource::Os, |ws| {
+        ws.mode = azul_css::system::DarkLightMode::Dark;
+    });
 
     df_rebuild(&mut window, &DiffFirstStep::ALL);
 
@@ -255,7 +256,7 @@ fn a_rebuild_that_comes_with_the_bars_of_a_phone_says_the_safe_area_moved() {
     assert!(line.starts_with("exit full "), "the cascade of the tree before cannot be kept: {line}");
     assert!(
         line.contains(
-            " | refused tree: the reconciliation needs both cascades: the tree before was cascaded under another selector context (moved: safe_area_top, safe_area_bottom)"
+            " | refused tree: the reconciliation needs both cascades: the tree before was cascaded under another selector context (moved: mode"
         ),
         "{line}"
     );

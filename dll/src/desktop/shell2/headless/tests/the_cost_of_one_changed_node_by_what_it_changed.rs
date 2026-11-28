@@ -28,16 +28,20 @@ enum Change {
     RowWent,
     /// The bars of a phone arrive with the rebuild (the safe area moves) and one text changed.
     BarsAndText,
+    /// The window is 3 px taller (a keyboard, a rotation animation's frame) and one text changed; no condition of the page
+    /// names a height.
+    ResizedAndText,
 }
 
 impl Change {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Nothing,
         Self::Text,
         Self::Class,
         Self::RowCame,
         Self::RowWent,
         Self::BarsAndText,
+        Self::ResizedAndText,
     ];
 
     fn name(self) -> &'static str {
@@ -48,17 +52,19 @@ impl Change {
             Self::RowCame => "one row came",
             Self::RowWent => "one row went",
             Self::BarsAndText => "bars + one text",
+            Self::ResizedAndText => "3 px taller + one text",
         }
     }
 
-    /// The exit the diff-first design gives this change when every step is on.
+    /// The exit the diff-first design gives this change when every step is on. A window context that moved in a field
+    /// no condition of the page reads (the safe area where no rule names `env()`, a height where no `@media` names one) is no
+    /// reason to cascade the page again: the rebuild is reconciled before it is styled, as any other.
     fn designed_exit(self) -> &'static str {
         match self {
             Self::Nothing => "exit skip",
             Self::Text => "exit texts",
             Self::Class => "exit nodes",
-            Self::RowCame | Self::RowWent => "exit tree",
-            Self::BarsAndText => "exit full",
+            Self::RowCame | Self::RowWent | Self::BarsAndText | Self::ResizedAndText => "exit tree",
         }
     }
 
@@ -72,7 +78,7 @@ impl Change {
             let middle = page.rows.len() / 2;
             match self {
                 Self::Nothing => {}
-                Self::Text | Self::BarsAndText => {
+                Self::Text | Self::BarsAndText | Self::ResizedAndText => {
                     page.rows[middle].text = "changed".to_string();
                 }
                 Self::Class => page.rows[middle].kind = (page.rows[middle].kind + 1) % 4,
@@ -91,6 +97,9 @@ impl Change {
                 }
             }
         });
+        if matches!(self, Self::ResizedAndText) {
+            window.simulate_resize(400.0, 303.0);
+        }
         if matches!(self, Self::BarsAndText) {
             window
                 .common
