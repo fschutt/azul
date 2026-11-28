@@ -228,6 +228,11 @@ impl PathInput {
     /// The widget's DOM.
     #[must_use]
     pub fn dom(self) -> Dom {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(self.dom_with_defaults())
+    }
+
+    /// [`Self::dom`] before the layout defaults of its root move below the app's css.
+    fn dom_with_defaults(self) -> Dom {
         let look = dialog_kit::look_for(self.theme);
         build(self, &look)
     }

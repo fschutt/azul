@@ -300,7 +300,7 @@ impl Avatar {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::avatar(self),
             Some(UiTheme::Flora) => flora::avatar(self),
             // No theme: follow the app theme - both looks in one DOM, each
@@ -308,7 +308,7 @@ impl Avatar {
             // (The two avatars look alike today, so the blocks collapse to
             // the one unconditioned look.)
             None => theme_blocks::follow_app_theme(self, flat::avatar, flora::avatar),
-        }
+        })
     }
 }
 

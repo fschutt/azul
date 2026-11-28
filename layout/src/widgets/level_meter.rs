@@ -187,11 +187,11 @@ impl LevelMeter {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::level_meter(self),
             Some(UiTheme::Flora) => flora::level_meter(self),
             None => theme_blocks::follow_app_theme(self, flat::level_meter, flora::level_meter),
-        }
+        })
     }
 
     /// Moves the meter built at `node` (the root of its `dom()`) to `level` percent in place: the

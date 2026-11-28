@@ -537,7 +537,7 @@ impl Chip {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::chip(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::chip(self),
             // No theme: follow the app theme - both looks in one DOM, each
@@ -547,7 +547,7 @@ impl Chip {
                 crate::widgets::themes::flat::chip,
                 crate::widgets::themes::flora::chip,
             ),
-        }
+        })
     }
 }
 

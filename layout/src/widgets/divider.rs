@@ -193,11 +193,11 @@ impl Divider {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => flora::divider(self),
             Some(UiTheme::Flat) => flat::divider(self),
             None => theme_blocks::follow_app_theme(self, flat::divider, flora::divider),
-        }
+        })
     }
 }
 

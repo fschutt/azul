@@ -337,6 +337,7 @@ pub mod ribbon_file_menu;
 /// segmented control, tabs, list view, tree view, date grid): one Tab stop per
 /// group, arrow keys move within it; see `roving.rs`.
 pub(crate) mod roving;
+pub(crate) mod ua_layout;
 /// Screen-capture widget (P6) — identical "dumb widget" architecture to the
 /// camera widget, capturing a display/window instead.
 ///

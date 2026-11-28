@@ -317,7 +317,7 @@ impl Badge {
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flora) => crate::widgets::themes::flora::badge(self),
             Some(UiTheme::Flat) => crate::widgets::themes::flat::badge(self),
             // No theme: follow the app theme - both looks in one DOM, each
@@ -327,7 +327,7 @@ impl Badge {
                 crate::widgets::themes::flat::badge,
                 crate::widgets::themes::flora::badge,
             ),
-        }
+        })
     }
 }
 

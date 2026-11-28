@@ -6,10 +6,10 @@
 //! rail of a 300 px track until the first touch moved it. The thumb's `margin-left` is a percentage of the room it
 //! has (the track's width less the thumb's) now, so it is at the right place at any width.
 //!
-//! The track's 200 px is a default, not an inline declaration: `.dom().with_css("width: 100%")` of the
-//! app makes the track as wide as its row (a node's inline style beats every selector-matched rule,
-//! `Dom::with_css`'s too, so the width could not be the widget's own inline declaration). A track the
-//! app styled itself keeps the width the app wrote.
+//! The track's 200 px is a default below the app's css (`widgets::ua_layout`): `.dom().with_css("width: 100%")`
+//! makes the track as wide as its row (a node's inline style beats every rule matched to it, `Dom::with_css`'s
+//! too, so a size the widget declares inline could not be changed by the app). A track the app styled itself
+//! keeps the width the app wrote.
 
 use azul_core::{
     dom::{Dom, DomId, NodeId},

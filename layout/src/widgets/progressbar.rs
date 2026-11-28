@@ -404,11 +404,11 @@ impl ProgressBar {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, UiTheme};
-        match self.theme.into_option() {
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::progressbar(self),
             Some(UiTheme::Flora) => flora::progressbar(self),
             None => mount(self, render_virtual_view_following),
-        }
+        })
     }
 
     pub fn update_progress(info: &mut CallbackInfo, node_id: DomNodeId, percent_done: f32) -> bool {

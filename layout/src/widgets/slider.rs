@@ -210,56 +210,6 @@ static SLIDER_TRACK_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_background_content(RAIL_BG)),
 ];
 
-/// The class of the track, the root of the widget.
-const TRACK_CLASS_NAME: &str = "__azul-native-slider";
-
-/// The design width of the track as a DEFAULT: `.__azul-native-slider { width: 200px }` at
-/// `rule_priority::UA`, below every style the app gives the track, the way a browser's own sheet
-/// gives an `<input type=range>` its width.
-///
-/// It cannot be an inline declaration of the track: a node's inline style beats every
-/// selector-matched rule, `Dom::with_css`'s included, so a track that an app made as wide as its
-/// row (`.dom().with_css("width: 100%")`: the scrubber of a book under a phone's page) kept its
-/// 200 px whatever the app said. `text_input::field_font_default` is the same answer for the
-/// font size of a field.
-fn track_width_default() -> azul_css::css::Css {
-    use azul_css::css::{
-        rule_priority, Css, CssDeclaration, CssPath, CssPathSelector, CssRuleBlock,
-    };
-    Css {
-        rules: alloc::vec![CssRuleBlock {
-            path: CssPath {
-                selectors: alloc::vec![CssPathSelector::Class(AzString::from_const_str(
-                    TRACK_CLASS_NAME,
-                ))]
-                .into(),
-            },
-            declarations: alloc::vec![CssDeclaration::Static(CssProperty::const_width(
-                LayoutWidth::const_px(TRACK_WIDTH),
-            ))]
-            .into(),
-            conditions: Vec::new().into(),
-            priority: rule_priority::UA,
-        }]
-        .into(),
-        ..Css::default()
-    }
-}
-
-/// `style` (the track style of a slider whose track the app did not style) without its design
-/// width: the track gets that from [`track_width_default`], a rule the app's own css can beat.
-/// The theme builders call it on the widget's own track only; a track style the app wrote is the
-/// app's, width and all.
-#[must_use]
-pub(crate) fn without_design_width(
-    style: Vec<CssPropertyWithConditions>,
-) -> Vec<CssPropertyWithConditions> {
-    style
-        .into_iter()
-        .filter(|p| !matches!(p.property, CssProperty::Width(_)))
-        .collect()
-}
-
 /// Maps a value to a `[0, 1]` fraction along the track.
 fn value_to_fraction(value: f32, min: f32, max: f32) -> f32 {
     if max <= min {
@@ -464,18 +414,13 @@ impl Slider {
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
-        // A track the app styled keeps the width the app wrote (inline). The widget's own track
-        // has its design width as a default (`track_width_default`): the app's css beats it.
-        let own_track = self.track_style.is_none();
-        let mut dom = match self.theme.into_option() {
+        // The track's size and flex declarations are defaults below the app's own css
+        // (`widgets::ua_layout`): `.dom().with_css("width: 100%")` makes it as wide as its row.
+        crate::widgets::ua_layout::defaults_below_the_apps_css(match self.theme.into_option() {
             Some(UiTheme::Flat) => flat::slider(self),
             Some(UiTheme::Flora) => flora::slider(self),
             None => theme_blocks::follow_app_theme(self, flat::slider, flora::slider),
-        };
-        if own_track {
-            dom.add_component_css(track_width_default());
-        }
-        dom
+        })
     }
 }
 
@@ -2355,47 +2300,11 @@ mod autotest_generated {
             properties(&s.resolved_thumb_style()),
         );
         let dom = s.dom();
-        // The design width is not inline: it is a UA-priority rule on the track's class
-        // (`track_width_default`), so an app's own css can beat it.
-        let track_inline: Vec<CssProperty> = track_props
-            .into_iter()
-            .filter(|p| !matches!(p, CssProperty::Width(_)))
-            .collect();
-        assert_eq!(theme_probe::unthemed(&dom), track_inline);
+        assert_eq!(theme_probe::unthemed(&dom), track_props);
         assert_eq!(
             theme_probe::unthemed(&dom.children.as_ref()[0]),
             thumb_props
         );
-        let sheets = dom.css.as_ref();
-        assert_eq!(sheets.len(), 1, "the track's width default is one sheet");
-        let rules = sheets[0].rules.as_ref();
-        assert_eq!(rules.len(), 1);
-        assert_eq!(rules[0].priority, azul_css::css::rule_priority::UA);
-        assert_eq!(
-            rules[0].declarations.as_ref(),
-            &[azul_css::css::CssDeclaration::Static(CssProperty::const_width(
-                LayoutWidth::const_px(TRACK_WIDTH)
-            ))]
-        );
-    }
-
-    #[test]
-    fn a_track_the_app_styled_keeps_its_inline_width_and_gets_no_default() {
-        let mut s = Slider::create(75.0, 0.0, 100.0).with_theme(crate::widgets::themes::UiTheme::Flat);
-        let mut style = s.resolved_track_style().as_slice().to_vec();
-        style.push(CssPropertyWithConditions::simple(CssProperty::const_width(
-            LayoutWidth::const_px(120),
-        )));
-        s.track_style = OptionCssPropertyWithConditionsVec::Some(
-            CssPropertyWithConditionsVec::from_vec(style),
-        );
-        let dom = s.dom();
-        assert!(
-            dom.css.as_ref().is_empty(),
-            "a track the app styled has no default sheet"
-        );
-        assert!(inline_properties(&dom)
-            .contains(&CssProperty::const_width(LayoutWidth::const_px(120))));
     }
 
     #[test]
