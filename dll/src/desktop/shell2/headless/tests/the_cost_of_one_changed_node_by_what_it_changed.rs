@@ -28,9 +28,9 @@ enum Change {
     RowWent,
     /// The bars of a phone arrive with the rebuild (the safe area moves) and one text changed.
     BarsAndText,
-    /// The window is 3 px taller (a keyboard, a rotation animation's frame) and one text changed; no condition of the page
-    /// names a height.
-    ResizedAndText,
+    /// The window is 3 px taller (a keyboard, a rotation animation's frame) and one class changed; no condition of the page
+    /// names a height. (A changed text alone is no question: the exit `texts` lets the layout pass take the new size.)
+    ResizedAndClass,
 }
 
 impl Change {
@@ -41,7 +41,7 @@ impl Change {
         Self::RowCame,
         Self::RowWent,
         Self::BarsAndText,
-        Self::ResizedAndText,
+        Self::ResizedAndClass,
     ];
 
     fn name(self) -> &'static str {
@@ -52,7 +52,7 @@ impl Change {
             Self::RowCame => "one row came",
             Self::RowWent => "one row went",
             Self::BarsAndText => "bars + one text",
-            Self::ResizedAndText => "3 px taller + one text",
+            Self::ResizedAndClass => "3 px taller + one class",
         }
     }
 
@@ -64,7 +64,7 @@ impl Change {
             Self::Nothing => "exit skip",
             Self::Text => "exit texts",
             Self::Class => "exit nodes",
-            Self::RowCame | Self::RowWent | Self::BarsAndText | Self::ResizedAndText => "exit tree",
+            Self::RowCame | Self::RowWent | Self::BarsAndText | Self::ResizedAndClass => "exit tree",
         }
     }
 
@@ -78,10 +78,12 @@ impl Change {
             let middle = page.rows.len() / 2;
             match self {
                 Self::Nothing => {}
-                Self::Text | Self::BarsAndText | Self::ResizedAndText => {
+                Self::Text | Self::BarsAndText => {
                     page.rows[middle].text = "changed".to_string();
                 }
-                Self::Class => page.rows[middle].kind = (page.rows[middle].kind + 1) % 4,
+                Self::Class | Self::ResizedAndClass => {
+                    page.rows[middle].kind = (page.rows[middle].kind + 1) % 4;
+                }
                 Self::RowCame => page.rows.insert(
                     middle,
                     DfRow {
@@ -97,7 +99,7 @@ impl Change {
                 }
             }
         });
-        if matches!(self, Self::ResizedAndText) {
+        if matches!(self, Self::ResizedAndClass) {
             window.simulate_resize(400.0, 303.0);
         }
         if matches!(self, Self::BarsAndText) {
