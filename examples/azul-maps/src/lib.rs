@@ -734,6 +734,10 @@ impl MapState {
 
     /// What a Back does now (see [`flow::back_step`]): a phone's sheet is raised when it stands above its peek.
     fn back_step(&self) -> flow::BackStep {
+        // While a navigation runs the panel and the sheet are not shown (the banner and the bar are): nothing there to step out of.
+        if self.drive.nav.is_some() {
+            return flow::BackStep::Leave;
+        }
         let phone = !self.frame_of().wide();
         let searching = !self.travel.to.is_empty() || self.suggestions.is_some();
         flow::back_step(self.flow.panel, searching, phone && self.sheet != SheetDetent::Peek)
