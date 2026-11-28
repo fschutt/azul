@@ -18,6 +18,8 @@
 set -uo pipefail
 
 app="${1:-AzSelfTest}"
+# The commit this job actually checked out (the ref is read when the job STARTS, which may be much later than the dispatch): the report names it.
+echo "CHECKED_OUT_SHA=$(git rev-parse HEAD)"
 target=aarch64-apple-ios-sim
 col=ios-sim
 status=0
