@@ -189,11 +189,8 @@ pub const MAX_HVIF_ICON_BYTES: usize = 64 * 1024;
 #[cfg_attr(not(feature = "cpurender"), allow(dead_code))] // only the rasteriser reads it
 const UNSIZED_HVIF_ICON_SIZE: f32 = 32.0;
 
-/// Register an HVIF icon (Haiku Vector Icon Format) under `icon_name` in
-/// `pack_name`, with its metadata ([`IconMeta::for_image`] for full-colour
-/// artwork). It is drawn when resolved, at the size it is shown at. Returns
-/// `false`, registering nothing, when the bytes are too large or no HVIF
-/// icon.
+/// Registers an HVIF (Haiku Vector Icon Format) icon from `hvif_bytes` in `pack_name` with `meta` (use `IconMeta::create_for_image` for full-color artwork).
+/// Returns `false` if the input is too large or not a valid HVIF icon.
 pub fn register_hvif_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -249,11 +246,8 @@ pub fn default_svg_icon_meta(svg: &[u8]) -> IconMeta {
         .with_monochrome(monochrome)
 }
 
-/// Register an SVG document as an icon, with its metadata (see
-/// [`default_svg_icon_meta`] for what a plain `currentColor` icon wants).
-///
-/// Returns `false`, registering nothing, when `svg` is larger than
-/// [`MAX_SVG_ICON_BYTES`] or is not an SVG document.
+/// Registers an SVG icon from `svg_bytes` in `pack_name` with `meta` (use `IconMeta::create_for_svg` to infer tinting from `currentColor`).
+/// Returns `false` if the input is too large or not valid SVG.
 pub fn register_svg_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -925,7 +919,8 @@ fn apply_font_icon_color(
 
 // IconProviderHandle Helper Functions
 
-/// Register an image icon in a pack
+/// Registers a bitmap image as an icon in `pack_name` using the image's pixel size as its layout size.
+/// For high-DPI images whose logical layout size differs from their pixel dimensions, use `register_image_icon_sized`.
 pub fn register_image_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -947,19 +942,10 @@ pub fn register_image_icon(
     );
 }
 
-/// Register an image icon whose NATURAL SIZE differs from its bitmap's.
+/// Registers a bitmap image as an icon in `pack_name` with an explicit logical layout size (`width` x `height` px).
 ///
-/// `width`/`height` are the logical px the icon occupies in layout; the
-/// bitmap may be larger (an SVG rasterised at 2x or 3x so it stays crisp when
-/// the display or the zoom scales it up). This is the difference between
-/// "how big is this picture" and "how big is this icon", and only the caller
-/// that rasterised it knows the second: a freedesktop theme states it in the
-/// directory the file came from (`actions/16`, `actions/22`, ...), and a
-/// `scalable` icon has whatever size its consumer intends.
-///
-/// A non-finite or non-positive size is IGNORED in favour of the bitmap's own
-/// - a zero-sized icon is invisible, which is a worse failure than a
-/// wrong-sized one, and NaN would poison layout.
+/// Useful for high-DPI bitmaps whose pixel dimensions are larger than their intended layout size.
+/// Non-finite or non-positive dimensions fall back to the image's own size.
 pub fn register_image_icon_sized(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -985,11 +971,7 @@ pub fn register_image_icon_sized(
     provider.register_icon(pack_name, icon_name, RefAny::new(data));
 }
 
-/// Register an image icon with metadata: how it may be recoloured
-/// ([`IconMeta::for_mask`] for monochrome ink on alpha, which a tint floods
-/// through its own alpha), the mode it was drawn for and its variants for
-/// other modes. The bitmap's own size is the natural size, as in
-/// [`register_image_icon`].
+/// Registers a bitmap image icon in `pack_name` with explicit `IconMeta` (recoloring rules and color-mode variants), using the image's pixel dimensions as its layout size.
 pub fn register_image_icon_with_meta(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -1035,19 +1017,8 @@ pub fn register_icons_from_zip(
     });
 }
 
-/// Register a font icon in a pack
-/// Register an arbitrary `Dom` as an icon.
-///
-/// The general case: an icon is just a DOM, and image / font icons are special
-/// cases of it. Whatever you register is spliced in wherever that icon name is
-/// used - an `<icon>` node, a tray icon, an app icon - and it keeps its own
-/// styling, because the DOM carries both inline properties and its own
-/// stylesheets (`Dom::css`).
-///
-/// That is what makes colour work without a tint parameter: an icon that should
-/// be red says so itself, once, instead of every call site having to thread a
-/// colour down to the renderer. Sizing still comes from the call site, since the
-/// caller is the one who knows how big the icon has to be.
+/// Registers a custom `Dom` subtree as an icon in `pack_name`.
+/// The subtree is spliced wherever `icon_name` is used (such as `<icon>` nodes, tray icons, or app icons) and keeps its inline styles and stylesheets.
 pub fn register_dom_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -1057,6 +1028,7 @@ pub fn register_dom_icon(
     provider.register_icon(pack_name, icon_name, RefAny::new(DomIconData::new(dom)));
 }
 
+/// Registers a font glyph (`icon_char` from `font`) as an icon in `pack_name`.
 pub fn register_font_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,

@@ -226,7 +226,7 @@ impl Default for TransientWindowConfig {
 }
 
 impl TransientWindowConfig {
-    /// Closed, with every other field at its default.
+    /// Creates a closed transient window configuration with default settings.
     #[must_use]
     pub const fn closed() -> Self {
         Self {
@@ -241,7 +241,7 @@ impl TransientWindowConfig {
         }
     }
 
-    /// Open, with every other field at its default.
+    /// Creates an open transient window configuration with default settings.
     #[must_use]
     pub const fn opened() -> Self {
         Self {
@@ -297,12 +297,8 @@ impl TransientWindowConfig {
 }
 
 impl TransientWindowConfig {
-    /// Apply one XML/HTML attribute. Returns `true` if the key was one of ours.
-    ///
-    /// `size="WxH"` in logical px; anything else for a known key degrades to
-    /// the default rather than erroring - a typo must not make a popup refuse
-    /// to open. Unknown keys return `false` so the caller can treat them as
-    /// ordinary attributes (id, class, ...).
+    /// Applies an XML/HTML attribute to this configuration, returning `true` if the attribute name was recognized.
+    /// Supports `size="WxH"` in logical pixels; invalid values for known attributes fall back to defaults, and unknown keys return `false`.
     pub fn apply_attr(&mut self, key: &str, value: &str) -> bool {
         match key {
             "open" => {

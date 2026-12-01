@@ -403,7 +403,7 @@ impl Default for IconMeta {
 }
 
 impl IconMeta {
-    /// The default for font icons: the glyph IS the text colour.
+    /// Creates default icon metadata for font icons, tinting the glyph to match the current text color.
     #[must_use]
     pub fn for_font() -> Self {
         Self {
@@ -414,7 +414,7 @@ impl IconMeta {
         }
     }
 
-    /// The default for images: full-colour artwork, never recoloured.
+    /// Creates default icon metadata for bitmap images, preserving original colors without recoloring.
     #[must_use]
     pub fn for_image() -> Self {
         Self {
@@ -912,17 +912,13 @@ impl IconProviderInner {
 }
 
 impl IconProviderHandle {
-    /// Create a new empty icon provider with the default (no-op) resolver.
-    ///
-    /// Note: The default resolver in core crate returns an empty `StyledDom`.
-    /// Use `set_resolver()` to set a proper resolver from the layout crate,
-    /// or use `with_resolver()` to create with a custom resolver.
+    /// Creates an empty icon provider with the default resolver.
     #[must_use]
     pub fn new() -> Self {
         Self::with_resolver(default_icon_resolver)
     }
 
-    /// Create with a custom resolver callback
+    /// Creates an icon provider with a custom resolver callback.
     pub fn with_resolver(resolver: IconResolverCallbackType) -> Self {
         Self {
             inner: ManuallyDrop::new(Box::new(IconProviderInner {
@@ -945,19 +941,17 @@ impl IconProviderHandle {
         Arc::new(Mutex::new(*inner))
     }
 
-    /// Set the resolver callback
+    /// Sets the resolver callback for this icon provider.
     pub fn set_resolver(&mut self, resolver: IconResolverCallbackType) {
         self.inner.resolver = resolver;
     }
 
-    /// Register a single icon in a pack (creates pack if needed).
-    ///
-    /// Note: `pack_name` is case-sensitive, while `icon_name` is normalized to lowercase.
+    /// Registers an icon in `pack_name` under `icon_name`, creating the pack if needed.
     pub fn register_icon(&mut self, pack_name: &str, icon_name: &str, data: RefAny) {
         self.inner.insert_icon(pack_name, icon_name, data);
     }
 
-    /// Unregister a single icon from a pack
+    /// Removes `icon_name` from `pack_name`.
     pub fn unregister_icon(&mut self, pack_name: &str, icon_name: &str) {
         let now_empty = self.inner.icons.get_mut(pack_name).is_some_and(|pack| {
             pack.remove(&icon_name.to_lowercase());
@@ -968,35 +962,21 @@ impl IconProviderHandle {
         }
     }
 
-    /// Unregister an entire icon pack
+    /// Removes all icons in `pack_name`.
     pub fn unregister_pack(&mut self, pack_name: &str) {
         self.inner.remove_pack(pack_name);
     }
 
-    /// Rank a pack: packs are searched in rank order (lower first), packs of
-    /// equal rank in registration order, and packs without a rank after
-    /// every ranked one. The user's theme packs rank by their theme's place
-    /// in the theme chain, so they beat the app's packs although the app
-    /// registered first.
+    /// Sets the search priority (`rank`) for `pack_name`.
+    /// Lower ranks are searched first, equal ranks follow registration order, and unranked packs are searched last.
     pub fn set_pack_rank(&mut self, pack_name: &str, rank: u32) {
         self.inner.pack_ranks.insert(pack_name.to_string(), rank);
     }
 
-    /// Let a pack take part in the search for a bare icon name only while
-    /// `apply_if` holds ([`parse_icon_apply_if`]: `theme=flora`, `mode=dark`,
-    /// `os=...`, `contrast=high`, `app=...`; the comma is AND). It is
-    /// evaluated at every lookup against the window's live context, so a
-    /// theme switch brings the pack in or takes it out with the next frame.
-    /// The flora theme's own icons, searched first under flora and not at
-    /// all under any other theme: `set_pack_rank(pack, 0)` and
-    /// `set_pack_condition(pack, "theme=flora")`.
+    /// Restricts unqualified icon lookups for `pack_name` to contexts where `apply_if` matches (empty removes the condition).
     ///
-    /// A pack-qualified spec (`pack:name`) still reaches the pack, the
-    /// user's remap rules still come first, and a lookup without a window
-    /// context (`lookup`, `has_icon`) passes the pack by. A term nobody
-    /// understands never holds: a typo keeps the pack out instead of making
-    /// it unconditional. An empty `apply_if` removes the condition; like the
-    /// rank, the condition belongs to the pack NAME.
+    /// Conditions use comma-separated `key=value` terms where all terms must match (such as `theme=flora`, `mode=dark`, `os=...`, `contrast=high`, or `app=...`).
+    /// Unrecognized terms evaluate to `false`, pack-qualified lookups (`pack:name`) bypass conditions, and lookups without a window context skip conditional packs.
     pub fn set_pack_condition(&mut self, pack_name: &str, apply_if: &str) {
         let conditions = parse_icon_apply_if(apply_if);
         if conditions.is_empty() {
@@ -1008,11 +988,8 @@ impl IconProviderHandle {
         }
     }
 
-    /// Add a global remap rule: while `apply_if` holds
-    /// ([`parse_icon_apply_if`]; empty = always), `icon_name` is drawn as
-    /// `target_spec`. Rules for one name are tried in the order they were
-    /// added; the first that applies and resolves wins. Evaluated at lookup
-    /// against the live window context, so `mode=dark` follows a mode switch.
+    /// Adds a global remap rule that renders `icon_name` as `target_spec` while `apply_if` matches (empty applies unconditionally).
+    /// Rules are evaluated in insertion order against the live window context, and the first matching target wins.
     pub fn add_icon_remap_rule(&mut self, icon_name: &str, apply_if: &str, target_spec: &str) {
         self.inner.add_remap_rule(
             icon_name,
@@ -1024,10 +1001,8 @@ impl IconProviderHandle {
         );
     }
 
-    /// [`Self::add_icon_remap_rule`] for a rule of the THEME `theme`
-    /// (`xyz:pink`): it applies only while that theme is in the window's
-    /// theme chain, and beats the rules of the themes after it in the chain
-    /// and the global table - whatever order the rules were added in.
+    /// Adds an icon remap rule scoped to `theme`, matching while that theme is in the window's active theme chain.
+    /// Rules for earlier themes in the chain take precedence over later themes and global rules.
     pub fn add_theme_icon_remap_rule(
         &mut self,
         theme: &str,
@@ -1045,7 +1020,7 @@ impl IconProviderHandle {
         );
     }
 
-    /// The application's name, which `app=` rule terms compare against.
+    /// Sets the application name matched by `app=` terms in icon remap and pack conditions.
     pub fn set_app_name(&mut self, app_name: &str) {
         self.inner.app_name = app_name.to_string();
     }
@@ -1057,14 +1032,13 @@ impl IconProviderHandle {
         self.inner.find_in_packs(&icon_name.to_lowercase(), None)
     }
 
-    /// Look up an icon by spec (bare name, `pack:name`, or a comma-separated
-    /// fallback list of either form; first match wins).
+    /// Looks up `icon_name` across all packs and returns the first match.
     #[must_use]
     pub fn lookup(&self, icon_name: &str) -> Option<RefAny> {
         self.inner.lookup_spec(icon_name)
     }
 
-    /// Check if an icon spec resolves in any pack
+    /// Returns whether `icon_name` exists in any pack.
     #[must_use]
     pub fn has_icon(&self, icon_name: &str) -> bool {
         self.inner.lookup_spec(icon_name).is_some()
@@ -1086,7 +1060,7 @@ impl IconProviderHandle {
             .unwrap_or_default()
     }
 
-    /// Debug lookup: returns detailed info about an icon's `RefAny` contents
+    /// Returns a debug description of the resolved entry for `icon_name`.
     #[allow(clippy::used_underscore_binding)] // intentional `_`-prefix (FFI/api.json pub field, or cfg-gated binding); access is deliberate
     #[must_use]
     pub fn debug_lookup(&self, icon_name: &str) -> AzString {

@@ -80,15 +80,12 @@ fn cap(available: bool, backend: &'static str, reason: &'static str) -> Platform
 }
 
 impl PlatformCapability {
-    /// Probe the `WebTransport` client. Always available on native targets
-    /// (the QUIC engine is in-process); on web it is the browser's own
-    /// WebTransport API.
+    /// Checks whether WebTransport networking is available (in-process QUIC natively, browser WebTransport API on web).
     pub fn webtransport() -> PlatformCapability {
         cap(true, "native (in-process QUIC)", "")
     }
 
-    /// Probe peer-to-peer QUIC (`IrohEndpoint`). Native: the in-process iroh engine when the
-    /// `iroh` feature is compiled in. Web: not yet, until iroh runs over WebTransport.
+    /// Checks whether peer-to-peer QUIC networking (`IrohEndpoint`) is available in this build.
     pub fn iroh() -> PlatformCapability {
         if cfg!(az_iroh_engine) {
             cap(true, "iroh (QUIC, ring)", "")
@@ -101,23 +98,17 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe user background threads (`Thread::create`). Always available on
-    /// native targets; on web there is no worker mode yet, so a created
-    /// thread reports dead-on-arrival and this probe says `false`.
+    /// Checks whether background threads (`Thread::create`) are supported on the current platform.
     pub fn thread() -> PlatformCapability {
         cap(true, "std::thread", "")
     }
 
-    /// Probe the file system (`FilePath::*`). Native: the OS file system.
-    /// Web: a virtual origin-private file system plus files the user picked.
+    /// Checks whether file system access (`FilePath`) is available (native OS file system or browser origin-private storage on web).
     pub fn file_system() -> PlatformCapability {
         cap(true, "std::fs", "")
     }
 
-    /// Probe native dialogs (`FileDialog`, `ColorPickerDialog`, `MsgBox`).
-    /// Desktop: `tfd`. Mobile: the OS document picker for files, no color
-    /// picker and no message boxes. Web: the browser pickers, gated on a
-    /// user gesture.
+    /// Checks whether system dialogs (`FileDialog`, `ColorPickerDialog`, `MsgBox`) are available.
     pub fn dialogs() -> PlatformCapability {
         if cfg!(any(target_os = "android", target_os = "ios")) {
             cap(
@@ -130,9 +121,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe the HTTP client (`HttpRequestConfig::*`). Native: `ureq` with
-    /// rustls when the `http` feature is compiled in. Web: `fetch()`, subject
-    /// to CORS.
+    /// Checks whether the HTTP client (`HttpRequestConfig`) is available on the current target.
     pub fn http() -> PlatformCapability {
         if cfg!(feature = "http") {
             cap(true, "ureq + rustls", "")
@@ -145,9 +134,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe multi-window support (`CallbackInfo::create_window`). Desktop:
-    /// yes. Mobile and web: one window per app / page, `create_window` is a
-    /// no-op.
+    /// Checks whether opening additional windows (`CallbackInfo::create_window`) is supported (desktop only; single-window targets treat it as a no-op).
     pub fn multi_window() -> PlatformCapability {
         if cfg!(any(target_os = "android", target_os = "ios")) {
             cap(false, "none", "one window per app on mobile")
@@ -156,10 +143,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe raw SQL access. Never available through the API: the `Db`
-    /// surface is a key/value + index store, and its desktop engine (turso)
-    /// is an internal detail. Reported so an app can tell "no SQL by
-    /// design" from a missing engine.
+    /// Checks raw SQL access availability. Always returns unavailable because `Db` exposes a key/value and index API rather than raw SQL.
     pub fn sql() -> PlatformCapability {
         if cfg!(az_db_engine) {
             cap(
@@ -172,8 +156,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe `Db` backup sync (`DbConfig::with_backup_sync_url`). Needs the
-    /// HTTP client: the row-level oplog travels over HTTPS on every target.
+    /// Checks whether database backup sync (`DbConfig::with_backup_sync_url`) is available (requires HTTP client support).
     pub fn sync() -> PlatformCapability {
         if cfg!(all(feature = "http", az_db_engine)) {
             cap(true, "oplog over ureq", "")
@@ -188,8 +171,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe camera capture. On Linux a real check for a `/dev/video*` node;
-    /// elsewhere reports the backend (device presence confirmed at `open()`).
+    /// Checks whether camera capture is available and reports the active backend.
     pub fn camera() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = (0..8).any(|i| std::path::Path::new(&format!("/dev/video{}", i)).exists());
@@ -219,10 +201,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe screen capture (`ScreenCaptureWidget`). Linux: xdg-desktop-portal
-    /// ScreenCast + PipeWire (the portal dialog grants access at `open()`).
-    /// macOS: ScreenCaptureKit, present iff the framework exists (12.3+);
-    /// needs the Screen-Recording TCC grant. Windows: not yet implemented.
+    /// Checks whether screen capture is available and reports the active backend.
     pub fn screen_capture() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             cap(
@@ -260,7 +239,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe microphone capture.
+    /// Checks whether microphone input is available and reports the active backend.
     pub fn microphone() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = std::path::Path::new("/dev/snd").exists();
@@ -280,7 +259,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe audio output (`AudioSink`).
+    /// Checks whether audio output (`AudioSink`) is available and reports the active backend.
     pub fn audio_output() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = std::path::Path::new("/dev/snd").exists();
@@ -300,8 +279,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe motion sensors. Linux checks the iio sysfs tree; desktops usually
-    /// have no accelerometer (reported, not crashed); phones do.
+    /// Checks whether device motion sensors are available and reports the active backend.
     pub fn sensors() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = std::fs::read_dir("/sys/bus/iio/devices")
@@ -354,9 +332,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe gamepad input. Reports the backend without initialising gilrs
-    /// (whose libudev/evdev enumeration is the suspect for the Linux double-free
-    /// C5); a connected pad is detected when `poll()` runs.
+    /// Checks whether a gamepad input backend is available.
     pub fn gamepad() -> PlatformCapability {
         if cfg!(any(
             target_os = "linux",
@@ -385,9 +361,8 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe geolocation. Real backends: geoclue D-Bus loop (Linux),
-    /// CLLocationManager (macOS/iOS), classic COM Location API (Windows,
-    /// MWA-C-geolocation), the platform `LocationManager` through `AzulGeolocation.java` (Android).
+    /// Checks whether geolocation is available on this platform (geoclue D-Bus on Linux,
+    /// CoreLocation on macOS/iOS, COM Location API on Windows, LocationManager on Android).
     pub fn geolocation() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             cap(
@@ -419,18 +394,8 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe system-wide (global) hotkeys - what
-    /// `LayoutCallbackInfo::add_global_hotkey` declares.
-    ///
-    /// macOS: Carbon `RegisterEventHotKey`, no permission needed. Windows:
-    /// `RegisterHotKey`. Linux under X11: `XGrabKey` (needs `$DISPLAY`).
-    /// Linux under Wayland: the xdg-desktop-portal `GlobalShortcuts`
-    /// interface, asked for REAL (one D-Bus round trip, cached) - vanilla
-    /// setups without a backend implementing it report `false` with the
-    /// reason. iOS / Android / web: `false`. A headless run reports the
-    /// simulation. Pure: probing installs nothing and grabs nothing.
-    /// `available` is about the platform; a combination can still be
-    /// refused (another app owns it) when it is declared.
+    /// Checks whether system-wide hotkeys (`CallbackInfo::register_global_hotkey`) are supported on this platform.
+    /// Individual key combinations can still be rejected at registration if already claimed by another application.
     pub fn global_hotkeys() -> PlatformCapability {
         let probe = crate::desktop::global_hotkey::probe();
         PlatformCapability {
@@ -440,8 +405,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe the secret keyring. Backend presence; the actual store may still be
-    /// locked/absent (delivered async as `KeyringResult::Unavailable`).
+    /// Checks whether the OS credential keyring backend is available.
     pub fn keyring() -> PlatformCapability {
         if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
             cap(
@@ -464,8 +428,7 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe biometric auth — uses the real sync availability probe
-    /// (`probe_availability`), so this reflects actual device/enrolment state.
+    /// Checks whether biometric authentication is available and enrolled on this device.
     pub fn biometric() -> PlatformCapability {
         use azul_core::biometric::BiometricKind;
         match super::biometric::probe_availability() {
@@ -480,32 +443,18 @@ impl PlatformCapability {
         }
     }
 
-    /// Probe native desktop notifications (`CallbackInfo::post_notification`).
-    /// macOS: `UNUserNotificationCenter`, available only when the process runs
-    /// from a `.app` bundle with a `CFBundleIdentifier` (an unbundled binary
-    /// reports `false` and says why - UN would abort it). Linux: a real query
-    /// of `org.freedesktop.Notifications` on the session bus (cached 10 s).
-    /// Windows: a notification-area balloon (no buttons, one at a time).
-    /// Headless, mobile and web: `false`.
+    /// Checks whether native desktop notifications (`CallbackInfo::post_notification`) are available.
+    /// On macOS, requires running from a `.app` bundle with a `CFBundleIdentifier`.
     pub fn notifications() -> PlatformCapability {
         crate::desktop::notifications::probe()
     }
 
-    /// Probe whether a notification with a delivery time
-    /// (`Notification::deliver_at`) is SCHEDULED with the OS - shown at its
-    /// time even while the app is not running.
+    /// Checks whether scheduled notifications (`Notification::deliver_at`) can be queued with the OS for delivery while the app is closed.
     pub fn scheduled_notifications() -> PlatformCapability {
         scheduling_of(std::env::consts::OS, Self::notifications())
     }
 
-    /// Probe H.264 decode as `VideoDecoder` does it in THIS build: unavailable
-    /// where the build has no decode engine (whatever the GPU could do), else
-    /// the hardware probe (see
-    /// [`crate::desktop::extra::video_codec::provision`]): VideoToolbox on
-    /// Apple, on Linux/Windows a live Vulkan `VK_KHR_video_decode_h264`
-    /// device-extension probe. When unavailable, the reason says whether the
-    /// build or the machine is missing it, and whether a driver install could
-    /// enable it (the full command list lives in `ProvisionPlan`).
+    /// Checks whether hardware video codec support is available (currently unimplemented on all platforms).
     pub fn video_codec() -> PlatformCapability {
         use crate::desktop::extra::video_codec;
         // The engine, proven: on Android a codec of the device is really created and named, so
