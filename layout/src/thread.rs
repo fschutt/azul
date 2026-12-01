@@ -310,7 +310,7 @@ pub struct ThreadSenderDestructorCallback {
 
 impl_callback_traits!(ThreadSenderDestructorCallback);
 
-/// Callback that runs when a thread receives a `WriteBack` message
+/// Callback that runs when a thread receives a `WriteBack` message.
 ///
 /// This callback runs on the main UI thread and has access to:
 /// - The thread's original data

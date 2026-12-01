@@ -69,8 +69,7 @@ pub struct InfoBar {
     /// The strip's colour: the `Alert`
     /// palette (info by default).
     pub kind: AlertKind,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

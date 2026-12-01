@@ -84,14 +84,9 @@ struct Inner {
     warnings: Vec<String>,
 }
 
-/// A PDF parsed once: page count, page sizes, page N as SVG, the text of a
-/// page, the title and the outline.
+/// Immutable, reference-counted (`Send + Sync`) handle to a parsed PDF document exposing page counts, dimensions, text, outlines, and SVG rendering.
 ///
-/// Reference counted (clones share one parse) and immutable, so it is
-/// `Send + Sync`: parse on a `Thread`, hand the handle to the UI thread,
-/// render pages on threads. Bytes that are not a PDF give a handle that is
-/// not valid (`is_valid` false, `get_error` says why) with no pages - never
-/// a null handle.
+/// - Safe to parse on a background thread and render across worker or UI threads; invalid PDF bytes yield an empty handle (`is_valid() == false`, reason in `get_error()`) rather than null.
 #[repr(C)]
 #[derive(Debug)]
 pub struct ParsedPdf {
@@ -308,13 +303,11 @@ impl ParsedPdf {
         }
     }
 
-    /// The fields of the PDF's interactive form (AcroForm), in document order;
-    /// none for a PDF without a form. Their rects are in points from each
-    /// page's top-left corner (the page SVG's user space).
+    /// Returns interactive AcroForm fields in document order, or an empty vector if the PDF has no form; field rectangles are in points from each page's top-left corner.
     ///
     /// # Returns
     ///
-    /// Resulting `PdfFormFieldVec` value from `ParsedPdf::form_fields`.
+    /// `PdfFormFieldVec` listing all interactive form fields in document order.
     #[must_use]
     pub fn form_fields(&self) -> PdfFormFieldVec {
         #[cfg(feature = "pdf")]

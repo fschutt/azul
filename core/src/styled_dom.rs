@@ -247,20 +247,17 @@ pub struct StyledNodeState {
     pub dragging: bool,
     /// A dragged element is over this drop target (:drag-over)
     pub drag_over: bool,
-    /// The PROMPT of an empty editable is being styled (`::placeholder`).
+    /// Internal flag set when resolving `::placeholder` pseudo-element styles for an empty
+    /// editable node.
     ///
-    /// A pseudo-ELEMENT rather than a state of the node: it is never set on
-    /// a real node during the cascade. The engine turns it on for the single
-    /// resolve that produces the prompt's own style, so `::placeholder`
-    /// rules travel the same bucketing/inheritance/lookup path as `:hover`
-    /// and `:focus` instead of needing storage of their own.
+    /// Never set on real DOM nodes during cascade; temporarily enabled during placeholder style
+    /// resolution so `::placeholder` rules reuse standard state bucketing and lookup.
     pub placeholder: bool,
-    /// A NON-primary pointer seat focuses this node (`:seat-focus`,
-    /// 9b-ii-a-i-d-iii-a). Independent of `focused`, which is the primary's.
+    /// Whether a non-primary pointer seat focuses this node (`:seat-focus`), independent of
+    /// primary `focused`.
     pub seat_focused: bool,
-    /// The node's focus should be SEEN (`:focus-visible`): it came from the
-    /// keyboard or assistive technology, not a click. Raised only with
-    /// `focused`, from `FocusManager::focus_is_visible`; focus rings read it.
+    /// Whether the node's focus indicator should be shown (`:focus-visible`, set from
+    /// `FocusManager::focus_is_visible` for keyboard or assistive-technology focus alongside `focused`).
     pub focus_visible: bool,
 }
 
@@ -603,11 +600,11 @@ impl StyleFontFamiliesHash {
 /// # Difference from `NodeId`
 ///
 /// - **`NodeId`**: A 0-based array index. `NodeId::new(0)` refers to the first node. Use directly
-///  for array indexing: `nodes[node_id.index()]`.
+///   for array indexing: `nodes[node_id.index()]`.
 ///
 /// - **`NodeHierarchyItemId`**: A 1-based encoded `Option<NodeId>`. `inner = 0` means `None`,
-///  `inner = 1` means `Some(NodeId(0))`. **Never use `inner` as an array index!** Always decode
-///  first.
+///   `inner = 1` means `Some(NodeId(0))`. **Never use `inner` as an array index!** Always decode
+///   first.
 ///
 /// # Warning
 ///
@@ -1123,10 +1120,9 @@ pub struct StyledDom {
     pub nodes_with_window_callbacks: NodeHierarchyItemIdVec,
     /// Indices of nodes carrying attached `RefAny` user datasets.
     pub nodes_with_datasets: NodeHierarchyItemIdVec,
-    /// Every node that can take focus (`NodeData::is_focusable`: a link, a
-    /// button, an input, a contenteditable node, a node with a tab index or
-    /// a focus callback), ascending. Derived from `node_data`
-    /// (`DerivedNodeLists`): a Tab press reads this list, not every node.
+    /// Sorted list of focusable node IDs (`NodeData::is_focusable`: links, buttons, inputs,
+    /// contenteditable elements, `tabindex` nodes, or focus-callback nodes), precomputed in
+    /// `DerivedNodeLists` for Tab traversal.
     pub focusable_nodes: NodeHierarchyItemIdVec,
     /// Every node with a marker (`NodeData::get_marker`), ascending. Derived
     /// from `node_data` (`DerivedNodeLists`): a lookup by marker compares

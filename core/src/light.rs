@@ -29,9 +29,8 @@ pub struct SunLight {
     /// screen: 0 = right, 90 = above, 180 = left, 270 = below. Read by
     /// `Light::direction_at`.
     pub azimuth_deg: f32,
-    /// How high it stands over the screen, degrees: 90 = straight in front
-    /// (nothing casts a shadow), small = grazing (long shadows, strong
-    /// relief). Clamped to 1..=90 where it is read.
+    /// Sun elevation angle above the screen plane in degrees (`90.0` is directly overhead with
+    /// no cast shadow; lower angles give longer shadows and stronger relief; clamped to `1.0..=90.0` when read).
     pub elevation_deg: f32,
 }
 

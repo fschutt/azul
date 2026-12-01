@@ -25,11 +25,9 @@ pub enum TrustRootSet {
     /// the app set none. The default, so one setting hardens the whole app.
     #[default]
     AppDefault,
-    /// The public web PKI: Mozilla's roots, compiled in.
+    /// Built-in Mozilla root certificates for the public web PKI.
     PublicRoots,
-    /// Only these roots, PEM text (each entry one or more `CERTIFICATE` blocks). An entry that
-    /// does not parse makes every connection fail and say so; it never falls back to the
-    /// public roots.
+    /// Explicit PEM-encoded root certificates (one or more `CERTIFICATE` blocks per entry); unparseable entries fail all connections without falling back to public roots.
     Pinned(StringVec),
 }
 
@@ -41,11 +39,10 @@ pub struct TrustRoots {
     /// The set the connection starts from: the app's (the default), the public roots, or a
     /// pinned set.
     pub roots: TrustRootSet,
-    /// Roots taken out of that set, PEM text: a root is dropped when its public key is the
-    /// key of one of these certificates, so a re-issued copy of a distrusted root is dropped
-    /// too. A root of the app's set stays distrusted when a config adds its own. An entry
-    /// that does not parse fails every connection, as a broken pinned set does; one that
-    /// is not in the set changes nothing.
+    /// PEM-encoded certificates whose public keys are excluded from the trusted root set.
+    ///
+    /// - Matches by public key (so re-issued certificates sharing the same key are also rejected) and stays excluded even when nested configs add roots.
+    /// - An unparseable entry fails all connections; an entry absent from the root set has no effect.
     pub distrusted: StringVec,
 }
 

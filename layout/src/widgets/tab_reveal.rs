@@ -29,12 +29,7 @@ use crate::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabClickBehaviour {
-    /// Closed until a tab is hovered for `HOVER_OPEN_MS`; then the content
-    /// follows the pointer from tab to tab and closes `LEAVE_CLOSE_MS`
-    /// after the pointer left the tabs and the content (not while a menu
-    /// opened from it is up). A click only selects a tab; a double click
-    /// locks the content open, and a double click on the locked tab (or the
-    /// chevron) closes it again.
+    /// Opens tab content after hovering for `HOVER_OPEN_MS` and closes `LEAVE_CLOSE_MS` after the pointer leaves tabs, content, and open menus; single clicks select tabs, and double-clicking locks or unlocks the content open (also closed by the chevron).
     #[default]
     HoverRevealDoubleClickLock,
     /// Closed until a click, which opens the content and locks it; a click
@@ -390,9 +385,7 @@ struct RevealShared {
     built: usize,
 }
 
-/// Where a tab strip's content stands, kept by the app between rebuilds (as
-/// it keeps the active tab) and handed to the ribbon or the tab bar on every
-/// build. Clones share one state.
+/// Shared, app-retained visibility and lock state for a ribbon or tab bar across DOM rebuilds (clones share the same state).
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TabReveal {

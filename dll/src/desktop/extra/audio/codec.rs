@@ -157,8 +157,7 @@ impl Default for AudioEncoder {
 }
 
 impl AudioEncoder {
-    /// An Opus encoder for frames in `config` (sample rate, 1 or 2 channels) at `bitrate_kbps`
-    /// (32 is good for one voice). A closed handle wherever this build has no Opus engine.
+    /// Creates an Opus encoder for `config` (sample rate and 1 or 2 channels) at `bitrate_kbps` (32 kbps is suitable for speech), returning a closed handle when built without Opus support.
     ///
     /// # Arguments
     ///
@@ -329,8 +328,7 @@ impl Default for AudioDecoder {
 }
 
 impl AudioDecoder {
-    /// An Opus decoder that hands frames out in `config` (the output's sample rate, 1 or 2
-    /// channels). A closed handle wherever this build has no Opus engine.
+    /// Creates an Opus decoder outputting frames matching `config` (sample rate and 1 or 2 channels), returning a closed handle when built without Opus support.
     ///
     /// # Arguments
     ///

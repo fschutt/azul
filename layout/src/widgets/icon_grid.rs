@@ -131,7 +131,7 @@ pub(crate) const ICON_GRID_CLICK_SLOP_PX: f32 = 4.0;
 
 // ==== Types ====
 
-/// One item - what the DATA callback answers for an index.
+/// Single grid item returned by the data callback for an index.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconGridItem {
@@ -146,9 +146,7 @@ pub struct IconGridItem {
     pub badge: AzString,
     /// The thumbnail, once the app has it (it replaces the icon).
     pub image: OptionImageRef,
-    /// Extra lines under the label, in the secondary ink (an e-reader's
-    /// author and reading progress), or empty for none. The app gives the
-    /// cells the height they need (`IconGrid::with_cell_size`).
+    /// Optional secondary lines shown beneath the label (sized via `IconGrid::with_cell_size`), or empty for label-only items.
     pub lines: StringVec,
     /// The colour of the tile an item without a thumbnail shows its glyph
     /// on (a book without a cover), the glyph in black or white, whichever
@@ -360,8 +358,7 @@ impl Default for IconGridDrag {
     }
 }
 
-/// The state of a grid the APP keeps. Every `IconGridEvent` carries the
-/// next one; store it and rebuild.
+/// Application-owned grid view state; each `IconGridEvent` carries the updated `IconGridView` to store before rebuilding.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct IconGridView {
@@ -376,7 +373,7 @@ pub struct IconGridView {
 }
 
 impl IconGridView {
-    /// Nothing selected, at the top.
+    /// Creates a default `IconGridView` scrolled to the top with an empty selection.
     ///
     /// # Returns
     ///
@@ -473,7 +470,7 @@ pub struct IconGridEvent {
 }
 
 impl IconGridEvent {
-    /// A `kind` event leaving `view`, nothing else set.
+    /// Creates an `IconGridEvent` of `kind` carrying `view` with all optional fields cleared to defaults.
     ///
     /// # Arguments
     ///
@@ -558,9 +555,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: IconGridEvent ],
 }
 
-/// A group of the grid's items under a header ("Today", "Folders"): from
-/// item `start` up to the next group's start (or the end). Groups are in
-/// the order of their starts; items before the first group have no header.
+/// Contiguous item group under a section header (such as `"Today"` or `"Folders"`), spanning from `start` until the next group's `start` in ascending order; leading items before the first group have no header.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IconGridGroup {
@@ -633,8 +628,7 @@ pub struct IconGrid {
     pub cell_height: f32,
     /// The icon's (and the thumbnail's box's) size, px.
     pub icon_size: f32,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The groups the items fall into, each under its header; none: one
     /// run of items.
@@ -642,9 +636,7 @@ pub struct IconGrid {
 }
 
 impl IconGrid {
-    /// A grid of `count` items in a `width` x `height` px viewport: 96 x
-    /// 104 px cells with 48 px icons, nothing selected, no data until
-    /// `with_data_source`.
+    /// Creates an `IconGrid` with `count` items in a `width` x `height` px viewport (96 x 104 px cells, 48 px icons, unselected, empty until `with_data_source`).
     ///
     /// # Arguments
     ///

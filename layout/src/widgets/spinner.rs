@@ -152,22 +152,16 @@ const FADE_OUT_TRACK: &str = "__azul-spinner-fade-out";
 pub struct Spinner {
     /// The indicator's diameter, in logical px.
     pub size: isize,
-    /// The container's CSS, or `None` for "no opinion" - in which case the
-    /// container is sized from `size` and fades in and out.
+    /// CSS properties for the outer spinner container (the inner indicator is always drawn).
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none. The indicator inside is drawn either way.
+    /// - `None` sizes the container from `size` with fade transitions; `Some(empty)` applies no container CSS properties.
     pub spinner_style: OptionCssPropertyWithConditionsVec,
     /// Which native indicator to draw; `Auto` lets the theme pick.
     pub indicator: SpinnerStyle,
     /// The widget theme, or `None` to follow the app theme
     /// (`AppConfig::with_theme`, flat by default).
     pub theme: crate::widgets::themes::OptionUiTheme,
-    /// The indicator's ink - the spokes, or the ring's arc - or `None` for the
-    /// native one: pure black / white spokes (flora: its ink), the desktop
-    /// accent ring (flora: its accent stone). A colour given here is used in
-    /// both the light and the dark theme.
+    /// Indicator color (spokes or ring arc) used in both light and dark modes, or `None` for the theme default.
     pub color: OptionColorU,
     /// The ring's track, drawn under the arc, or `None` for none (the Windows
     /// ring has none). The spokes have no track.
@@ -336,13 +330,9 @@ impl Spinner {
         s
     }
 
-    /// Converts this spinner into its DOM, root classed
-    /// `__azul-native-spinner`. The look comes from the theme module
-    /// (`themes::flat::spinner` / `themes::flora::spinner`). Unpinned
-    /// (`None`), the spinner follows the APP theme: built in the structure of
-    /// the theme its DOM is built for (flat's ring, flora's spokes for
-    /// `Auto`), every node the two share carrying flat's and flora's blocks
-    /// (`themes::theme_blocks::follow_app_theme`).
+    /// Renders this spinner into a DOM rooted with class `__azul-native-spinner` using the active theme (`theme` if set, otherwise the app theme).
+    ///
+    /// - When following the app theme (`None`), adapts between flat's ring and flora's spokes (`Auto`) via `themes::theme_blocks::follow_app_theme`.
     ///
     /// # Returns
     ///

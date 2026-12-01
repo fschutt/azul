@@ -64,9 +64,7 @@ pub struct DisplayCutout {
     pub rect: LogicalRect,
     /// What the cutout looks like inside its rect.
     pub shape: CutoutShape,
-    /// `true` when the rect is not measured by the system: it comes from a table of the model or
-    /// from a simulation and may be off by a few px. An app that must not draw under the cutout
-    /// keeps a margin around an approximate one.
+    /// `true` when the cutout rectangle is estimated from a device table or simulation (within a few px) rather than measured by the OS, signaling apps to add a safety margin.
     pub approximate: bool,
 }
 
@@ -107,8 +105,7 @@ pub struct CornerRadii {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct SystemBar {
-    /// Where the bar is WHEN SHOWN. A bar the app or the system has hidden keeps its rect, so an
-    /// app that takes the bar's place (a tab strip in the status bar's band) knows the band.
+    /// System bar bounds when visible; retained even when hidden so layouts replacing the bar (such as a tab strip in the status bar band) know the reserved geometry.
     pub rect: LogicalRect,
     /// Whether the bar is on screen at the moment.
     pub visible: bool,
@@ -183,18 +180,14 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq]
 );
 
-/// The fingerprint sensor of the device.
+/// Device fingerprint sensor descriptor.
 ///
-/// Android gives the kind where the platform's public API knows it and never the place of an
-/// under-display sensor (the call that returns it is hidden): `spot` is `None` then, and an
-/// app that wants a symbol puts it above the bottom edge or lets the system prompt draw it.
-/// iOS has none (Face ID has no place, Touch ID is a button).
+/// - Android reports sensor kind when available via public API, with `spot` set to `None` for under-display sensors whose coordinates are restricted.
+/// - iOS reports no sensor entry.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct FingerprintSensor {
-    /// Where it is on the display. `None` where the sensor is not under the display, or the
-    /// system does not tell. (First: the larger alignment goes first in a `repr(C)` struct, so
-    /// that no padding sits between the fields.)
+    /// On-display sensor location, or `None` if not under-display or not exposed by the OS.
     pub spot: OptionFingerprintSpot,
     /// What kind of sensor it is.
     pub kind: FingerprintKind,
@@ -206,11 +199,9 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq]
 );
 
-/// Everything the display has built in and the system draws over the window: the cutouts, the
-/// rounded corners, the system bars, the fingerprint sensor. See the module docs.
+/// Hardware display features and system overlays (cutouts, rounded corners, system bars, and fingerprint sensor), updated by the shell on rotation and window changes.
 ///
-/// The shell writes it after each rotation and each change of the window; `none()` (and the
-/// default) is a window that has none of it.
+/// `DisplayFeatures::none()` and `Default::default()` represent a display with no reported features.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct DisplayFeatures {
@@ -346,7 +337,7 @@ const fn lane(x: f32, y: f32, width: f32, height: f32) -> LogicalRect {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum DisplayPreset {
-    /// No simulation: the window has what the shell reports (nothing, on a desktop).
+    /// No simulated preset; uses only the features reported by the platform shell (empty on desktop).
     #[default]
     Off,
     /// A Pixel 8: one punch hole in the middle of the top edge, a 48 dp status bar, a gesture
@@ -643,9 +634,7 @@ pub enum SystemBarMode {
     /// Hidden. A swipe from the edge of the screen shows the bar for a moment and it hides again
     /// by itself (Android `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`).
     HiddenTransient,
-    /// Hidden. A swipe from the edge shows the bar and it stays until the app or the user hides
-    /// it again (Android `BEHAVIOR_DEFAULT` after `hide()`). iOS has no such mode and treats it
-    /// as `HiddenTransient`.
+    /// Hidden bar that reappears on edge swipe and remains visible until hidden again (Android `BEHAVIOR_DEFAULT` after `hide()`; treated as `HiddenTransient` on iOS).
     HiddenSticky,
 }
 
@@ -662,11 +651,7 @@ pub enum SystemBarIcons {
     Dark,
 }
 
-/// What the app asks of the system bars and the cutout area (`WindowFlags::system_bars`).
-///
-/// A tab strip that takes the place of the clock and the battery icons asks for
-/// `status: HiddenTransient` and `draw_into_cutout: true` (and `extend_into_safe_area`, so that
-/// the layout starts at the top edge of the window).
+/// Application preferences for system bar visibility and cutout intrusion (`WindowFlags::system_bars`); placing tabs in the status bar band typically sets `status: HiddenTransient`, `draw_into_cutout: true`, and `extend_into_safe_area`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct SystemBarsOptions {
@@ -676,9 +661,7 @@ pub struct SystemBarsOptions {
     pub navigation: SystemBarMode,
     /// The colour of the icons in the bars.
     pub icons: SystemBarIcons,
-    /// Let the window draw into the area of the cutouts: Android
-    /// `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS` (`SHORT_EDGES` before Android 11), edge to edge.
-    /// `false`: the system's default for the window (the area stays black in landscape).
+    /// Allows the window to render edge-to-edge into display cutout areas (`LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`, or `SHORT_EDGES` prior to Android 11); `false` leaves cutout bands unextended.
     pub draw_into_cutout: bool,
 }
 

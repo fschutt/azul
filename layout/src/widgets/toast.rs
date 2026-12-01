@@ -279,9 +279,7 @@ impl ToastKind {
     }
 }
 
-/// The one action a toast offers beside its message - an "Undo" - and what
-/// it does. A click runs `on_action` with the toast's state, then the toast
-/// closes as its "x" closes it (its `on_dismiss` runs too).
+/// Optional action button shown beside a toast message (e.g. `"Undo"`); clicking runs `on_action` with the toast state and then dismisses the toast (also invoking `on_dismiss`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ToastAction {
@@ -311,17 +309,9 @@ pub struct Toast {
     /// Whether to render the "x" close button (default `true` - the only way to
     /// dismiss; see the module-level auto-dismiss TODO2).
     pub dismissible: bool,
-    /// The computed inline style for the (absolutely-positioned) container.
-    /// The container's CSS, or `None` for "no opinion" - in which case the style
-    /// is derived from `kind` at render time.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// CSS override for the absolutely-positioned container (`None` derives styling from `kind`; `Some` with an empty list clears all properties).
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the card, message and
-    /// close button are built from, so switching it rebuilds the toast.
+    /// Widget theme selecting the card, message, and close-button skin, or `None` to follow `AppConfig::with_theme` (changing it requires rebuilding the DOM).
     pub theme: OptionUiTheme,
     /// How long the toast stays once it is on screen, in ms (3200 for a
     /// notice, 6000 when it offers an action); 0 keeps it until it is
@@ -1045,12 +1035,7 @@ impl Toast {
         s
     }
 
-    /// Converts this toast into a DOM subtree with the `__azul-native-toast` class.
-    ///
-    /// Rendering goes through the theme modules (as `Button::dom` does): each
-    /// hands `build` its skin. Unpinned (`theme: None`), the toast
-    /// follows the APP theme: built in the look of the theme its DOM is built
-    /// for.
+    /// Renders the toast into a DOM subtree with class `__azul-native-toast`, following the app theme when `theme` is `None`.
     ///
     /// # Returns
     ///

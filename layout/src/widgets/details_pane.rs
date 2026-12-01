@@ -70,8 +70,8 @@ pub struct DetailsPane {
     pub subtitle: AzString,
     /// The properties, in order: each key is written with a colon after it.
     pub properties: StringPairVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme this details pane is pinned to (`with_theme`), or `None` to follow the
+    /// application theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

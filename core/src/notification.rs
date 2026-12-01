@@ -39,18 +39,15 @@ use azul_css::{AzString, OptionString, OptionU64};
 
 use crate::{callbacks::CoreCallback, refany::RefAny};
 
-/// One button on a notification.
+/// Action button displayed on a notification.
 ///
-/// Where the platform shows buttons: macOS (as `UNNotificationAction`s of a
-/// category) and freedesktop servers that advertise the `actions` capability.
-/// Windows balloons have none; the actions are dropped there, and
-/// `PlatformCapability::notifications()` says so.
+/// Supported on macOS (`UNNotificationAction`) and freedesktop servers advertising `actions`;
+/// omitted on Windows balloons (reported by `PlatformCapability::notifications()`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NotificationAction {
-    /// Stable id, reported back as `NotificationEvent::action_id`. Must be
-    /// non-empty; `"default"` is reserved (it is the freedesktop key of a
-    /// click on the notification's body).
+    /// Stable identifier returned in `NotificationEvent::action_id`; must be non-empty
+    /// (`"default"` is reserved for freedesktop body clicks).
     pub id: AzString,
     /// The button's text.
     pub label: AzString,
@@ -113,14 +110,10 @@ pub enum NotificationSound {
     Named(AzString),
 }
 
-/// The callback a notification reports to, and the data it gets.
+/// Callback and user data invoked for notification events.
 ///
-/// The same pair a tray / window menu item carries
-/// (`CoreMenuCallback`), and invoked through the same path:
-/// the event is routed to it by the run loop and it runs with a
-/// `CallbackInfo` built from the app's most recently focused window (else its
-/// oldest), which is what lets it change app state and return
-/// `Update::RefreshDom`.
+/// Routed on the run loop like `CoreMenuCallback` using a `CallbackInfo` from the most
+/// recently focused window (or oldest window), allowing state updates and `Update::RefreshDom`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NotificationCallback {
@@ -141,44 +134,36 @@ impl_option!(
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct Notification {
-    /// The app's name for this notification. Posting another notification
-    /// with the same id REPLACES this one; `withdraw_notification` takes it;
-    /// every event carries it. An empty id is given a unique generated one,
-    /// which such a notification can then not be withdrawn by.
+    /// Application-assigned notification identifier (`withdraw_notification` key and replacement
+    /// key; empty strings receive a generated ID that cannot be withdrawn).
     pub id: AzString,
     /// The bold first line.
     pub title: AzString,
     /// The text under the title. May be empty.
     pub body: AzString,
-    /// Path of an image file to show with the notification (PNG is the safe
-    /// choice; on Windows only a `.ico` file is shown). On Linux a
-    /// freedesktop icon-theme name is accepted too. The platform's app icon
-    /// is always shown by the system regardless.
+    /// Path to an icon image file (PNG is widely supported; Windows uses `.ico`) or a freedesktop
+    /// icon-theme name on Linux; the system still displays the app icon.
     pub icon: OptionString,
     /// Buttons, in order. See `NotificationAction` for where they appear.
     pub actions: NotificationActionVec,
     /// Sound cue policy played when the OS presents this notification.
     pub sound: NotificationSound,
-    /// App data handed back in every `NotificationEvent::payload` of this
-    /// notification - a message id, a route, a document path. Unlike the
-    /// callback's `RefAny` it survives the process: it rides along with the
-    /// notification itself (UN `userInfo`, the Android `Intent`, the toast's
-    /// launch arguments), so the app-level handler of a freshly launched
-    /// process can still tell which notification was tapped. Empty = none.
+    /// Persistent application payload echoed back in `NotificationEvent::payload` (empty for none).
+    ///
+    /// Unlike `RefAny`, this string travels with the notification across process restarts (via
+    /// macOS/iOS `userInfo`, Android `Intent`, or Windows toast launch arguments).
     pub payload: AzString,
-    /// Where events for this notification go. `None`: events go to the
-    /// app-level handler (`AppConfig::notification_handler`) if the app set
-    /// one, and nowhere otherwise (a fire-and-forget notification).
+    /// Per-notification event callback; `None` falls back to `AppConfig::notification_handler` if
+    /// set, or ignores events otherwise.
     pub callback: OptionNotificationCallback,
-    /// When to show it: an instant in milliseconds since 1970 (UTC). `None`
-    /// (the default) shows it at once, and so does a time in the past or
-    /// less than a second away. A later time SCHEDULES it: the OS keeps it
-    /// and shows it then - also while the app is not running - where it can
-    /// (macOS and iOS: a `UNTimeIntervalNotificationTrigger`; Windows: a
-    /// scheduled toast, delivered within about five minutes); elsewhere
-    /// (Linux, Android, the Windows balloon) the running process holds it and
-    /// posts it when it is due. Withdrawing the id cancels it. Repeats are
-    /// the app's: it schedules each occurrence (same id = replaced).
+    /// Scheduled delivery timestamp in UTC milliseconds since the Unix epoch (`None` or timestamps
+    /// under 1 second away deliver immediately).
+    ///
+    /// - OS-scheduled even after exit on macOS/iOS (`UNTimeIntervalNotificationTrigger`) and
+    ///   Windows (scheduled toast, ~5-minute window); held in-process on Linux, Android, and
+    ///   Windows balloons.
+    /// - Withdrawing the notification ID cancels delivery; repeating notifications must be
+    ///   scheduled per occurrence.
     pub deliver_at: OptionU64,
 }
 
@@ -348,14 +333,12 @@ pub enum NotificationEventType {
     Activated,
     /// The user clicked a button; `NotificationEvent::action_id` says which.
     ActionInvoked,
-    /// The notification went away without being clicked: closed by the user,
-    /// expired, or hidden by the system. `NotificationEvent::reason` says
-    /// which where the platform tells (freedesktop, Windows). macOS reports a
-    /// dismissal only when the user clears it from Notification Center.
+    /// Notification closed without clicking (user-dismissed, expired, or hidden);
+    /// `NotificationEvent::reason` gives details on freedesktop and Windows (macOS reports only
+    /// manual Notification Center clears).
     Dismissed,
-    /// The notification could not be shown. `NotificationEvent::reason`
-    /// says why (no notification server, an unbundled macOS binary, the user
-    /// denied the permission, an unsupported target, ...).
+    /// Notification could not be displayed; `NotificationEvent::reason` gives the cause (such as
+    /// missing server, unbundled macOS binary, denied permission, or unsupported target).
     Failed,
 }
 
@@ -372,22 +355,17 @@ pub struct NotificationEvent {
     /// For `Dismissed` and `Failed`: a human-readable why, where known.
     /// Empty otherwise.
     pub reason: AzString,
-    /// The `Notification::payload` the notification was posted with. Filled
-    /// in from the platform where it carries it back (macOS/iOS `userInfo`,
-    /// Android extras, toast arguments) - which is what makes it reach an
-    /// app-level handler in a process that did not post the notification -
-    /// and from the posting process's own record otherwise.
+    /// `Notification::payload` associated with this notification, restored from platform launch
+    /// data (`userInfo`, Android extras, or toast arguments) when launching a new process.
     pub payload: AzString,
     /// What happened.
     pub kind: NotificationEventType,
-    /// `true` when this event is what started the process: a tap on a
-    /// notification of an app that was not running. Set where the platform
-    /// says so (the Android launch `Intent`, macOS's
-    /// `NSApplicationLaunchUserNotificationKey`, a Windows toast activator
-    /// that COM started the app for with `-ToastActivated`) and on iOS, which
-    /// names nothing for a local notification, for the first response that
-    /// arrives before the app first became active. `false` elsewhere (on
-    /// Linux a click on a notification of an exited app reaches no process).
+    /// `true` if tapping this notification launched the application process.
+    ///
+    /// Set from platform launch metadata on Android (`Intent`), macOS
+    /// (`NSApplicationLaunchUserNotificationKey`), and Windows COM toast activation
+    /// (`-ToastActivated`), and on iOS for the first response arriving before initial activation
+    /// (`false` on Linux).
     pub launched_app: bool,
 }
 

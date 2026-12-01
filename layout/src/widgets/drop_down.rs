@@ -83,9 +83,7 @@ azul_core::impl_managed_callback! {
 pub struct DropDown {
     /// The list of choices presented in the popup menu.
     pub choices: StringVec,
-    /// HTML `<optgroup>`s: labelled, NON-selectable headings over runs of
-    /// `choices`. A heading is never a choice, so every index the widget
-    /// reports still counts options only. Empty for an ungrouped list.
+    /// Optional HTML `<optgroup>` headings spanning ranges of `choices` (empty for an ungrouped list); non-selectable headings do not shift choice indices.
     pub groups: DropDownOptGroupVec,
     /// Zero-based index of the currently selected choice.
     pub selected: usize,
@@ -97,14 +95,9 @@ pub struct DropDown {
     pub label_style: OptionCssPropertyWithConditionsVec,
     /// Style of the drop-down arrow icon.
     pub arrow_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible label exposed to assistive technology via the widget's generated accessibility declaration.
     pub accessibility_name: OptionString,
-    /// The widget theme this drop-down is PINNED to (`with_theme`), or
-    /// `None` to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

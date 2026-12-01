@@ -33,35 +33,25 @@ pub enum SensorKind {
     // ones — they need real per-OS backends and have them. Most of what
     // follows is DERIVED by the OS from those three, which is exactly why it
     // is worth exposing rather than making every app redo the fusion badly.
-    /// Device orientation as a unit quaternion, x/y/z carrying the vector
-    /// part (Android `TYPE_ROTATION_VECTOR`, iOS `CMAttitude.quaternion`).
+    /// Device orientation as a unit quaternion with the vector component in `x`/`y`/`z` (Android `TYPE_ROTATION_VECTOR`, iOS `CMAttitude.quaternion`).
     ///
-    /// The OS fuses accelerometer, gyroscope and magnetometer to produce it,
-    /// with drift correction an app cannot reproduce from the raw three.
+    /// Fused by the OS from accelerometer, gyroscope, and magnetometer with drift correction.
     RotationVector,
     /// Gravity alone, in **m/s ** - the accelerometer with device motion
     /// removed (Android `TYPE_GRAVITY`, iOS `CMDeviceMotion.gravity`).
     Gravity,
-    /// Device motion alone, in **m/s ** - the accelerometer with gravity
-    /// removed (Android `TYPE_LINEAR_ACCELERATION`,
-    /// iOS `CMDeviceMotion.userAcceleration`).
+    /// Device linear acceleration in `m/s^2` with gravity removed (Android `TYPE_LINEAR_ACCELERATION`, iOS `CMDeviceMotion.userAcceleration`).
     ///
-    /// `Gravity` and this always sum to `Accelerometer`; they are separate
-    /// kinds because the split is what the OS's fusion buys you.
+    /// Combines with `Gravity` to equal the raw `Accelerometer` reading via OS sensor fusion.
     LinearAcceleration,
     /// Illuminance in **lux**, in `x`. `y`/`z` unused.
     ///
     /// The signal behind "adapt to a dark room" - a UI dimming itself,
     /// a camera view raising exposure.
     AmbientLight,
-    /// Proximity in **cm**, in `x`. `y`/`z` unused. The raw distance, where
-    /// the platform reports one (Android, Linux iio).
+    /// Raw proximity distance in `cm` in `x` (`y` and `z` unused) on platforms that report continuous distances (Android, Linux iio).
     ///
-    /// Many phone sensors are binary and report only their maximum range or
-    /// `0.0`; the TYPED answer - `Proximity::Near`, `Proximity::Far` or a
-    /// `Proximity::Distance` - is `CallbackInfo::get_proximity`, which is
-    /// also the only form the boolean sensors (iOS, Windows `IsDetected`)
-    /// can fill (8e-i-a-i, 8e-i-a-ii).
+    /// Binary sensors (iOS, Windows `IsDetected`) only report `0.0` or maximum range here; prefer `CallbackInfo::get_proximity`, which returns a typed `Proximity` (`Near`, `Far`, or `Distance`).
     Proximity,
     /// Atmospheric pressure in **hPa**, in `x`. `y`/`z` unused. Used for
     /// relative altitude, which GPS gives poorly.
@@ -71,13 +61,9 @@ pub enum SensorKind {
     /// Monotonic and not resettable - an app takes differences against its
     /// own baseline rather than expecting it to start at zero.
     StepCounter,
-    /// Foldable hinge angle in **degrees**, in `x`: `0.0` fully closed,
-    /// `180.0` flat. `y`/`z` unused.
+    /// Foldable device hinge angle in degrees in `x`, from `0.0` (closed) to `180.0` (flat); `y` and `z` are unused.
     ///
-    /// A LAYOUT input more than a sensor. Android exposes it as
-    /// `TYPE_HINGE_ANGLE` and the web as `DevicePosture`, and it is the only
-    /// way to tell a book-posture fold from a laptop-posture one - which
-    /// decides whether a two-pane layout should split across the crease.
+    /// Exposed by Android (`TYPE_HINGE_ANGLE`) and the web (`DevicePosture`) so responsive layouts can distinguish book vs. laptop postures across the crease.
     HingeAngle,
 }
 
@@ -148,9 +134,7 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq]
 );
 
-/// The length unit of a `ProximityDistance` - the sensor's NATIVE unit,
-/// kept rather than converted so no precision is invented: Windows reports
-/// millimetres, Android centimetres, Linux iio metres.
+/// Native length unit of a `ProximityDistance` reading, preserved without conversion: millimetres on Windows, centimetres on Android, and metres on Linux iio.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DistanceUnit {
@@ -162,8 +146,7 @@ pub enum DistanceUnit {
     Meters,
 }
 
-/// A measured distance to the nearest object, from a RANGING proximity
-/// sensor (8e-i-a-i, 8e-i-a-ii).
+/// Measured distance to the nearest object reported by a ranging proximity sensor.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProximityDistance {
@@ -209,14 +192,10 @@ impl ProximityDistance {
     }
 }
 
-/// What the proximity sensor says: a proper model instead of a distance with
-/// a made-up value for "far".
+/// Proximity sensor reading distinguishing binary near/far sensors from ranging distance sensors.
 ///
-/// Most phone sensors are BINARY - iOS exposes only
-/// `UIDevice.proximityState`, Windows only `IsDetected` unless the sensor
-/// also ranges - and answer `Near` / `Far`. A ranging sensor
-/// answers `Distance` in its native unit, and whether that is "near"
-/// is the app's call: a distance is a measurement, not a verdict.
+/// - Binary sensors (`UIDevice.proximityState` on iOS, `IsDetected` on Windows) return `Near` or `Far`.
+/// - Ranging sensors return `Distance` in their native unit so the application can define its own distance threshold.
 #[repr(C, u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 // `Distance` carries a reading and the other two are bare tags; that asymmetry
@@ -226,7 +205,7 @@ impl ProximityDistance {
 pub enum Proximity {
     /// Something is close - a phone at the ear, a hand over the sensor.
     Near,
-    /// Nothing within the sensor's range.
+    /// No object detected within the sensor's range.
     Far,
     /// A measured distance (ranging sensors only).
     Distance(ProximityDistance),

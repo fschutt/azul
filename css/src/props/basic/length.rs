@@ -218,16 +218,7 @@ impl FloatValue {
         }
     }
 
-    /// `value` to the NEAREST thousandth (a half away from zero: `0.0005`
-    /// is `0.001`, `-0.0005` is `-0.001`). `NaN` is 0, an infinity or a
-    /// value past the range the nearest bound, as the cast has them.
-    ///
-    /// It used to cut the fourth decimal off: a value a float operation
-    /// left one step under a thousandth lost that whole thousandth - a
-    /// scale of `0.99999994` (a zoom in and back out) became `0.999`, which
-    /// is no identity for a renderer, and 923 of the three-decimal texts
-    /// between -20 and 100 (`"0.251"`, `"2.001"`, ...) parsed one
-    /// thousandth short.
+    /// Converts `value` to fixed-point thousandths rounded to nearest (half away from zero: `0.0005` -> `0.001`, `-0.0005` -> `-0.001`), mapping `NaN` to `0` and saturating infinities or out-of-range values to the nearest `isize` bound.
     #[inline]
     #[must_use]
     pub fn new(value: f32) -> Self {

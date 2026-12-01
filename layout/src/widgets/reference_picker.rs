@@ -88,8 +88,7 @@ pub const DEFAULT_DEBOUNCE_MS: u32 = 150;
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReferencePickerItem {
-    /// What the record is called ("ACME `GmbH`") - the field shows it once
-    /// picked.
+    /// Display name of the record (for example `"Acme GmbH"`), shown in the input once selected.
     pub label: AzString,
     /// A quieter second line ("Customer 1042, Berlin"); empty for none.
     pub detail: AzString,
@@ -239,10 +238,9 @@ pub struct ReferencePicker {
     pub create_label: OptionString,
     /// The hook every action reports to.
     pub on_event: OptionReferencePickerOnEvent,
-    /// What this control is CALLED, for assistive technology.
+    /// Accessible name of this control for assistive technology.
     pub accessibility_name: OptionString,
-    /// The id of the record picked, if any: the field shows its label while
-    /// nothing is typed.
+    /// ID of the selected record, if any; its label is displayed while the query input is empty.
     pub selected: OptionU64,
     /// The records listed at most (0: all).
     pub max_rows: usize,
@@ -263,7 +261,7 @@ impl Default for ReferencePicker {
 }
 
 impl ReferencePicker {
-    /// A picker over `items`, filtering them itself, nothing typed.
+    /// Creates a picker that filters `items` locally with an empty initial query.
     ///
     /// # Arguments
     ///
@@ -345,7 +343,7 @@ impl ReferencePicker {
         self
     }
 
-    /// The record picked (its label shows while nothing is typed).
+    /// Sets the selected record ID (its label displays while the query input is empty).
     pub const fn set_selected(&mut self, id: u64) {
         self.selected = OptionU64::Some(id);
     }

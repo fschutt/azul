@@ -137,10 +137,9 @@ const TITLE_PX: isize = 12;
 
 // -- Theme --
 
-/// Color palette from which a full `QuickAccessStyle` is derived via
-/// `QuickAccessStyle::from_theme`. All fields are plain colors, so themes
-/// are trivially constructible over FFI. Preset:
-/// `QuickAccessTheme::office_2013` (the default).
+/// Color palette used by `QuickAccessStyle::from_theme` to derive quick-access bar styling (defaults to `QuickAccessTheme::office_2013`).
+///
+/// All fields are plain colors for direct FFI construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct QuickAccessTheme {
@@ -470,77 +469,30 @@ fn theme_close_button(t: &QuickAccessTheme) -> CssPropertyWithConditionsVec {
 
 // -- Style --
 
-/// All part styles of the title band. Every part defaults to the the Office-2013-era look
-/// look; replace any field for finer control (the same override API as
-/// `super::ribbon::RibbonStyle`).
+/// Per-part CSS style overrides for `QuickAccessBar`, defaulting to the Office-2013 look (same override pattern as `super::ribbon::RibbonStyle`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct QuickAccessStyle {
     /// The palette this style bundle was derived from. Kept for consumers
     /// deriving matching custom parts.
     pub theme: QuickAccessTheme,
-    /// The band itself (horizontal row).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the outer horizontal title band (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub bar_style: OptionCssPropertyWithConditionsVec,
-    /// Wrapper around the leading slot.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the wrapper around the leading slot (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub leading_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into one quick-access `Button`.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Container style injected into each quick-access `Button` (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub action_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the quick-access `Button`s.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the quick-access `Button`s (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub action_icon_style: OptionCssPropertyWithConditionsVec,
-    /// The customize chevron after the quick-access actions.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the customize chevron after the quick-access actions (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub menu_arrow_style: OptionCssPropertyWithConditionsVec,
-    /// The centered window title.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the centered window title (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub title_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the window `Button`s.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Container style injected into the window control `Button`s (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub window_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the window `Button`s.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the window control `Button`s (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub window_icon_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the close `Button` (caption-red hover).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Extra style appended to the close `Button` such as caption-red hover (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub close_button_style: OptionCssPropertyWithConditionsVec,
 }
 
@@ -822,29 +774,12 @@ pub struct QuickAccessBar {
     /// Renders the close window button.
     pub show_close: bool,
 
-    /// Safe-area inset above the band, in logical px.
+    /// Safe-area inset above the band in logical pixels (defaults to `0.0`), typically fed from `CallbackInfo::get_safe_area_insets().top` via `PixelValue::to_pixels_absolute()`.
     ///
-    /// On a phone the status bar (or a notch) occupies the top of the window,
-    /// and a band drawn at y=0 renders UNDER the clock. Padding alone cannot
-    /// fix that: the band root carries a FIXED `height: BAR_HEIGHT`, so
-    /// `padding-top` squashes 28px of content into what is left rather than
-    /// moving it down. That was measured - a padding-only attempt left first
-    /// content on the same pixel row.
-    ///
-    /// So the inset ADDS to the band height and pads by the same amount: the
-    /// content box stays exactly `BAR_HEIGHT` tall and the band grows upward
-    /// into the status bar, which is also what makes the band's own background
-    /// colour fill the notch area instead of leaving a gap.
-    ///
-    /// Feed it from `CallbackInfo::get_safe_area_insets().top`, via
-    /// `PixelValue::to_pixels_absolute()`. `0.0` (the default) is exactly the
-    /// old behaviour, so desktop callers need change nothing.
+    /// Adds `top_inset` to both the band height and top padding so the content area stays `BAR_HEIGHT` (28 px) tall below a phone status bar or notch while the band background fills the inset area.
     pub top_inset: f32,
 
-    /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). Flat is the Office look `style`
-    /// describes; flora lays flora's recessed band and paper keys on the same
-    /// metrics. A part the caller set in `style` wins in either theme.
+    /// Widget theme override, or `None` to follow `AppConfig::with_theme` (`UiTheme::Flat` uses the Office look in `style`; `UiTheme::Flora` applies Flora's recessed band and paper keys on the same metrics; explicit `style` overrides win in either theme).
     pub theme: OptionUiTheme,
 }
 
@@ -914,9 +849,7 @@ impl QuickAccessBar {
         self
     }
 
-    /// The the Office-2013-era look band: save / undo / redo quick-access actions (inert
-    /// until callbacks are set), the customize chevron, and help before the
-    /// window buttons.
+    /// Creates an Office-2013-styled quick-access bar with save, undo, redo, customize chevron, help, and window buttons.
     ///
     /// # Arguments
     ///
@@ -968,10 +901,7 @@ impl QuickAccessBar {
         self
     }
 
-    /// Renders the band in its theme: a pinned theme is that look; no theme
-    /// follows the app theme (both looks in one tree, each inside its
-    /// `@theme(<name>)` block, in the structure of the theme the DOM is built
-    /// for).
+    /// Renders the quick-access bar into a DOM tree using its configured theme, or emitting both `@theme(...)` blocks when `theme` is `None`.
     ///
     /// # Returns
     ///

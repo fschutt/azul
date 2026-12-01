@@ -484,9 +484,7 @@ impl MessageBoxKind {
     }
 }
 
-/// A message box: a glyph, a title, the text, the steps of what it
-/// confirms, a detail line, the buttons (one of them may be destructive)
-/// and an optional "Don't ask again".
+/// Confirmation or alert message box with glyph, title, body text, numbered action steps, detail line, buttons (optionally destructive), and an optional "Don't ask again" checkbox.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct MessageBox {
@@ -515,7 +513,7 @@ pub struct MessageBox {
     pub default_button: usize,
     /// What it tells (the glyph).
     pub kind: MessageBoxKind,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether "Don't ask again" is ticked.
     pub dont_ask: bool,
@@ -781,9 +779,7 @@ fn described(mut boxed: Dom, description: AzString) -> Dom {
 // AboutDialog
 // ---------------------------------------------------------------------------
 
-/// The About box: the icon, the name, the version, a line about the app,
-/// the copyright, and the credits (the libraries it is built on and their
-/// licenses).
+/// About dialog displaying the app icon, name, version, description, copyright, and third-party library credits.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct AboutDialog {
@@ -805,7 +801,7 @@ pub struct AboutDialog {
     pub credits: StringPairVec,
     /// Hears `Button(0)` (the close button).
     pub on_event: OptionStandardDialogOnEvent,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
 }
 
@@ -1099,7 +1095,7 @@ pub struct ProgressDialog {
     pub on_event: OptionStandardDialogOnEvent,
     /// How far along, 0 to 100 (unused while `indeterminate`).
     pub percent: f32,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether the end is unknown (a spinner in the bar's place).
     pub indeterminate: bool,
@@ -1265,11 +1261,9 @@ fn build_progress_dialog(p: ProgressDialog, look: &DialogKitLook) -> Dom {
 // LoginDialog
 // ---------------------------------------------------------------------------
 
-/// A login dialog: a message, the user name and password, "Remember me",
-/// an error line, Sign in / Cancel. It STORES nothing: the app keeps the
-/// two texts from the `FieldChanged` reports, hands them on at `Submit`
-/// (to the server, to the OS keyring when "Remember me" is ticked) and
-/// clears the password.
+/// Login dialog with message, username, password, "Remember me", error line, and Sign in / Cancel buttons.
+///
+/// - Stateless: the application tracks inputs from `FieldChanged`, handles credentials on `Submit` (including OS keyring storage when selected), and clears the password.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct LoginDialog {
@@ -1296,7 +1290,7 @@ pub struct LoginDialog {
     /// Hears `FieldChanged` (0 user, 1 password), `OptionToggled` (0
     /// remember), `Submit` and `Cancel`.
     pub on_event: OptionStandardDialogOnEvent,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether "Remember me" is ticked.
     pub remember: bool,
@@ -1533,11 +1527,9 @@ pub struct FindReplaceDialog {
     pub replace_all_label: AzString,
     /// "Close".
     pub close_label: AzString,
-    /// Hears `FieldChanged` (0 find, 1 replace), `OptionToggled` (0 match
-    /// case, 1 whole word), `FindNext`, `FindPrevious`, `Replace`,
-    /// `ReplaceAll` and `Cancel`.
+    /// Event callback receiving `FieldChanged` (0: find, 1: replace), `OptionToggled` (0: match case, 1: whole word), `FindNext`, `FindPrevious`, `Replace`, `ReplaceAll`, and `Cancel`.
     pub on_event: OptionStandardDialogOnEvent,
-    /// The widget theme this dialog is PINNED to, or `None` to follow.
+    /// Explicit widget theme for this dialog, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether the replace field and buttons show.
     pub show_replace: bool,

@@ -2700,7 +2700,7 @@ pub enum AnimationTiming {
     EaseOut,
     /// Built-in animation easing curve `ease-in-out`.
     EaseInOut,
-    /// The engine's default spring (SMOOTH).
+    /// Built-in default spring easing curve (`SpringCurve::SMOOTH`).
     Spring,
     /// Built-in animation easing curve `spring-gentle`.
     SpringGentle,
@@ -2830,9 +2830,7 @@ impl Default for AnimationIterationCount {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct StyleAnimation {
-    /// What runs: `all` / a property name (for `animation`, the diff-driven
-    /// transition scope), a `@keyframes` name, or a registered native
-    /// animation function name.
+    /// Target name: `all` or a property name (for `animation` transitions), a `@keyframes` name, or a registered native animation callback name.
     pub name: crate::AzString,
     /// How long one iteration takes. Springs ignore this for settling (they
     /// run on physics) but use it as the retarget time base.

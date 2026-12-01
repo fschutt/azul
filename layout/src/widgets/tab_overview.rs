@@ -175,7 +175,7 @@ pub struct TabOverview {
     /// The row the keyboard highlights (the one after the last tab is the
     /// "New tab" row); past the end, none.
     pub highlighted: usize,
-    /// The header ("TABS").
+    /// Header label text (defaults to `"Tabs"`).
     pub title: AzString,
     /// The "New tab" row's words.
     pub new_tab: AzString,
@@ -391,8 +391,7 @@ fn text(words: AzString, ink: (ColorU, ColorU), px: isize, extra: Vec<C>) -> Dom
 }
 
 impl TabOverview {
-    /// The overview of `items`, `current` being the window's tab, nothing
-    /// highlighted, its words in English (set them from the app's own).
+    /// Creates a tab overview for `items` with `current` active, no row highlighted, and default English labels.
     ///
     /// # Arguments
     ///

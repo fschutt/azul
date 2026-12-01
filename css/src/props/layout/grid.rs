@@ -24,11 +24,7 @@ use crate::{
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GridMinMax {
-    /// `ManuallyDrop` so the owned `Box` is freed only while `run_destructor`
-    /// is still set (see `Drop`): the codegen FFI mirror of the enclosing
-    /// `GridTrackSizing` embeds this by value and drops the real type first,
-    /// then Rust's drop glue drops the field a second time on the same bytes.
-    /// Layout is unchanged - `ManuallyDrop<Box<T>>` is a single pointer.
+    /// Lower bound track-sizing constraint in `minmax(min, max)`, wrapped in `ManuallyDrop<Box<...>>` so `Drop` frees it once when `run_destructor` is set without changing pointer layout.
     pub min: ManuallyDrop<Box<GridTrackSizing>>,
     /// Upper bound track-sizing constraint in `minmax(min, max)`.
     pub max: ManuallyDrop<Box<GridTrackSizing>>,
@@ -84,8 +80,7 @@ impl core::fmt::Debug for GridMinMax {
 pub enum GridTrackSizing {
     /// Fixed pixel/percent size
     Fixed(PixelValue),
-    /// fr units (value multiplied by `FR_SCALING_FACTOR` to allow fractional
-    /// values while satisfying Eq/Ord/Hash - e.g. `1fr` = `Fr(100)`, `0.5fr` = `Fr(50)`)
+    /// Flexible `fr` unit scaled by `FR_SCALING_FACTOR` for integer `Eq`/`Ord`/`Hash` comparison (for example `1fr` = `Fr(100)`, `0.5fr` = `Fr(50)`).
     Fr(i32),
     /// min-content
     MinContent,

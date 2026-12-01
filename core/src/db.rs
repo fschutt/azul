@@ -17,16 +17,11 @@ use azul_css::{corety::OptionString, AzString, StringVec, U8Vec};
 
 use crate::refany::{OptionRefAny, RefAny};
 
-/// A single SQL value - a bound statement parameter or a result cell.
-/// Mirrors `SQLite`'s storage classes (Null / Integer / Real / Text / Blob)
-/// but names nothing engine-specific.
+/// Engine-agnostic SQL value representing a bound statement parameter or result cell across SQLite-style storage classes (`Null`, `Integer`, `Real`, `Text`, `Blob`).
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum DbValue {
-    /// SQL `NULL`. Also the `Default`: the Python binding's callback
-    /// trampolines return `<ReturnType>::default()` when the Python side
-    /// cannot be reached, and a callback that yields a `DbValue` has to have
-    /// one - without it `python_api.rs` failed to compile on all three OSes.
+    /// SQL `NULL`, also serving as the `Default` fallback value for FFI and binding callbacks.
     #[default]
     Null,
     /// 64-bit signed integer.
@@ -274,8 +269,7 @@ impl Default for DbSchema {
     }
 }
 
-/// A key range: `None` bounds are unbounded, `*_open` excludes the bound itself. Keys
-/// order the way SQLite orders values (Null < numbers < text < blobs).
+/// Key range where `None` bounds are unbounded and `*_open` excludes the boundary key, ordered with SQLite collation (`Null` < numbers < text < blobs).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DbKeyRange {
@@ -620,11 +614,10 @@ pub struct DbConfig {
     pub backup_sync_url: OptionString,
     /// Bearer token sent with every sync request.
     pub auth_token: OptionString,
-    /// The certificate authorities the sync's TLS trusts: the app's set by default
-    /// (`AppConfig::trust_roots`, the public roots unless the app hardened them), or the
-    /// backup endpoint's own (a hosted database's provider), so a forged certificate is
-    /// refused before the token or a row leaves. On web the browser's roots apply: `fetch`
-    /// cannot pin.
+    /// Certificate authorities trusted for sync TLS connections (defaults to `AppConfig::trust_roots`).
+    ///
+    /// - Can be narrowed to a hosted database provider's root so forged certificates are rejected before sending tokens or rows.
+    /// - On web targets, browser trust roots apply because `fetch` cannot pin custom certificates.
     pub trust_roots: crate::tls::TrustRoots,
     /// Database stores and index definitions.
     pub schema: DbSchema,

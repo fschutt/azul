@@ -159,7 +159,7 @@ azul_core::impl_managed_callback! {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum CloseGuardDocumentState {
-    /// Nothing unsaved: the window closes.
+    /// No unsaved changes remain; the window may close.
     #[default]
     Saved,
     /// Unsaved work: the close is held and the app hears `Ask`.
@@ -173,9 +173,7 @@ impl azul_core::host_invoker::HostOut for CloseGuardDocumentState {
     }
 }
 
-/// Callback the guard asks when a close is requested: is the document
-/// dirty now? (The `dirty` flag is what the app knew when it built the
-/// DOM; this is what it knows when the close arrives.)
+/// Callback invoked when a window close is requested to query whether the document currently has unsaved changes (evaluated at close time rather than DOM build time).
 ///
 /// # Arguments
 ///
@@ -231,8 +229,7 @@ pub struct CloseGuard {
     /// Asked when a close is requested: does the document have unsaved
     /// work now? Set, it decides instead of `dirty`.
     pub dirty_check: OptionCloseGuardDirtyCheck,
-    /// The widget theme the question is PINNED to, or `None` to follow the
-    /// app theme.
+    /// Widget theme override, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The document has unsaved work: a close request is held and asked.
     pub dirty: bool,

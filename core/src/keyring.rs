@@ -37,19 +37,13 @@ use alloc::string::ToString;
 
 use azul_css::AzString;
 
-/// Which keyring service an entry lives in.
+/// Keyring namespace (service) isolating stored entries.
 ///
-/// An app sees only the entries of the namespaces it names. The default (an empty service) is the app's own id
-/// (`AppConfig::app_id`, or what its bundle / package declares), so two azul
-/// apps never read each other's secrets by accident; apps that share entries
-/// (the Azlin apps, `io.azlin.shared`) name the same service.
-///
-/// On macOS and iOS the service is the Keychain item's service, on Linux the
-/// libsecret schema, on Windows the credential's target prefix. Android keeps
-/// every app's entries in the app's own storage already, so there the
-/// namespace changes nothing. On Linux and Windows any program of the same
-/// user can still read every entry: a namespace stops accidental sharing, not
-/// a hostile program.
+/// - An empty service defaults to `AppConfig::app_id` (or bundle/package ID) so apps do not
+///   read each other's secrets; cooperating apps can share a common service string.
+/// - Maps to Keychain service on macOS/iOS, libsecret schema on Linux, and credential target
+///   prefix on Windows; ignored on Android where storage is already app-private.
+/// - On Linux and Windows, any process running as the same user can still access entries.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct KeyringNamespace {
@@ -107,11 +101,10 @@ impl KeyringNamespace {
     }
 }
 
-/// How a stored secret is guarded when it is read back. Chosen when it is stored and kept with the
-/// item (a record readable without a user check says which level it has: `KeyringNeed`).
+/// Guard level enforced when reading back a stored secret.
 ///
-/// The brief called the first level `None`; it is `DeviceUnlocked` here because `None` is a macro
-/// of X11 (the C binding) and a keyword of Python.
+/// Chosen at store time and persisted with the item; `KeyringNeed` reports this level without
+/// triggering a prompt.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum KeyringProtection {
@@ -157,11 +150,11 @@ impl KeyringProtection {
     }
 }
 
-/// The text of the OS sheet an op may show.
+/// Text displayed on the OS authentication prompt (iOS `localizedReason`/`localizedCancelTitle`,
+/// Android `PromptInfo`, Windows Hello, or polkit).
 ///
-/// iOS `localizedReason` and `localizedCancelTitle`, Android `PromptInfo`, the Windows Hello
-/// message, the polkit message. An empty `reason` is "Unlock" and the app's name; an empty
-/// `cancel_label` is the platform's own, localised "Cancel".
+/// Empty `reason` defaults to `"Unlock"` with the app name; empty `cancel_label` uses the
+/// localized system cancel label.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KeyringPrompt {
@@ -264,11 +257,8 @@ impl KeyringRequest {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// The outcome of a `KeyringRequest`, delivered to the result channel
-/// and read by callbacks via `CallbackInfo::get_keyring_result()`.
-///
-/// The first seven variants are the ones of the first version and keep their numbers; the six
-/// after `Error` say WHY an op did not go through, where `Denied` once said all of it.
+/// Outcome of a `KeyringRequest`, delivered to callbacks via `CallbackInfo::get_keyring_result()`.
+/// Variants after `Error` indicate specific failure reasons.
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringResult {
@@ -280,9 +270,8 @@ pub enum KeyringResult {
     Deleted,
     /// The requested key was not present in the keyring.
     NotFound,
-    /// The SYSTEM refused this app: another app's item, an access-control list, a policy. Never
-    /// "the user cancelled" (`Cancelled`) and never "a check would be needed"
-    /// (`WouldPrompt`).
+    /// System policy, ACL, or ownership refused access (distinct from user cancellation
+    /// `Cancelled` and prompt-required `WouldPrompt`).
     Denied,
     /// No keyring backend is available on this platform / it isn't
     /// configured (e.g. Linux without a running secret service).
@@ -338,18 +327,18 @@ impl KeyringResult {
     }
 }
 
-/// What a read of a key needs, asked quietly (never a sheet, from the item's record alone):
-/// what an app looks at before it calls `Unlock`, to explain the sheet that will come.
+/// Quiet pre-check indicating what reading a key requires (inspected from item metadata
+/// without showing a system prompt).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum KeyringNeed {
-    /// Nothing is stored under the key (a read answers `NotFound`).
+    /// No entry is stored under this key (reads return `NotFound`).
     #[default]
     NotFound,
     /// A read answers at once, no sheet (`DeviceUnlocked`).
     Nothing,
-    /// The system keyring itself is locked (a locked libsecret collection, a locked keychain): a
-    /// read shows the system's own unlock dialog unless it is quiet.
+    /// System keyring collection or keychain is locked; non-quiet reads trigger the OS unlock
+    /// dialog.
     Unlock,
     /// `Unlock` shows a sheet that takes a biometric or the device passcode.
     UserPresence,
@@ -368,14 +357,14 @@ pub enum KeyringNeed {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum KeyringSupport {
-    /// The OS or the secure hardware (Secure Enclave, the Keystore's TEE / `StrongBox`, a TPM)
-    /// releases the secret only after the user check.
+    /// OS or secure hardware (Secure Enclave, Android Keystore TEE/`StrongBox`, or TPM) gates
+    /// secret release behind user verification.
     Hardware,
     /// azul runs the user check and then reads an item that is not itself bound to it: a
     /// boolean gate. Another process of the same user can read the item without the check.
     Library,
-    /// The device has the means but nothing is set up: no biometric enrolled, no passcode / PIN,
-    /// no Hello key.
+    /// Device supports user verification, but no biometric, passcode, PIN, or Windows Hello
+    /// credential is enrolled.
     NotEnrolled,
     /// This device cannot do it: no sensor, no backend, or the platform has no such level (Windows
     /// Hello cannot require a biometric over the PIN).

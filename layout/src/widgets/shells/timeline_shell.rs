@@ -46,14 +46,13 @@ pub const TRACKS_CLASS: &str = "__azul-native-timeline-shell-tracks";
 /// The meters host's class.
 pub const METERS_CLASS: &str = "__azul-native-timeline-shell-meters";
 
-/// S3: media | source | program | inspector over the timeline.
+/// Timeline editor shell preset arranging media, source, program, and inspector panes above the timeline.
 ///
-/// The preset holds its panes and slots; the chrome (the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
-/// `TimelineShell::create(..).office_shell().with_status_bar(s)`.
+/// Holds the panes and slots; wrap via `TimelineShell::create(..).office_shell().with_status_bar(s)` for `OfficeShell` chrome (F6 focus cycling, splitters, and theme).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct TimelineShell {
-    /// The in-window menu bar (or nothing under a native one).
+    /// Optional in-window menu bar, or `None` when using a native menu bar.
     pub menu_bar: OptionDom,
     /// The media bin.
     pub media: Dom,

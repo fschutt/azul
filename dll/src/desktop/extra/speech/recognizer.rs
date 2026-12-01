@@ -64,7 +64,7 @@ impl Word {
 pub enum Outcome {
     /// Something was understood.
     Heard,
-    /// The time was up and nothing was said.
+    /// Listening window elapsed with no speech detected.
     NothingHeard,
     /// The user (or an administrator) said no to the microphone or to speech recognition.
     Denied,

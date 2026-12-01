@@ -305,7 +305,7 @@ pub enum MenuPopupPosition {
 pub enum MenuItemState {
     /// Normal menu item (default)
     Normal,
-    /// Menu item is greyed out and clicking it does nothing
+    /// Menu item is disabled (greyed out) and ignores clicks.
     Greyed,
     /// Menu item is non-clickable while keeping its normal appearance.
     Disabled,
@@ -357,8 +357,7 @@ pub struct StringMenuItem {
     /// Label of the menu
     /// (ex. "File", "Edit", "View")
     pub label: AzString,
-    /// Optional accelerator combination
-    /// (ex. "CTRL + X" = [`VirtualKeyCode::Ctrl`, `VirtualKeyCode::X`]) for keyboard shortcut
+    /// Optional keyboard shortcut accelerator (for example, "Ctrl + X" as `[VirtualKeyCode::Ctrl, VirtualKeyCode::X]`).
     pub accelerator: OptionVirtualKeyCodeCombo,
     /// Optional callback to call
     pub callback: OptionCoreMenuCallback,
@@ -477,11 +476,9 @@ impl_option!(
 // IMPORTANT: Memory layout must be identical to the real callback types!
 // Tests for this are in azul-layout/src/callbacks.rs
 
-/// Menu callback using usize placeholder for function pointer.
+/// Menu callback storing a function pointer as a `usize` placeholder.
 ///
-/// This type is used in `azul-core` to represent menu item callbacks without
-/// creating circular dependencies with `azul-layout`. The actual function pointer
-/// is stored as a `usize` and converted via unsafe code in `azul-layout`.
+/// Used in `azul-core` to avoid circular dependencies with `azul-layout`, where the stored address is converted back to the concrete callback function pointer.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub struct CoreMenuCallback {

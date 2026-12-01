@@ -35,10 +35,7 @@ use crate::callbacks::{Callback, CallbackInfo};
 
 // -- Callback type via macro --
 
-/// Callback invoked when a tree node is clicked.
-///
-/// The `usize` parameter is the depth-first index of the clicked node
-/// (0 = root, then incremented in pre-order traversal).
+/// Callback invoked when a tree node is clicked, receiving its depth-first pre-order index (`0` = root).
 ///
 /// # Arguments
 ///
@@ -71,14 +68,9 @@ azul_core::impl_managed_callback! {
     extra_args:     [ node_index: usize ],
 }
 
-/// Callback invoked when the keyboard asks to open or close a node (WAI-ARIA
-/// APG tree view: Right on a closed parent, Left on an open one).
+/// Callback invoked when keyboard navigation requests expanding or collapsing a tree node (Right on a closed parent, Left on an open one; WAI-ARIA APG).
 ///
-/// `node_index` is the node's depth-first index, exactly as for
-/// `TreeViewOnNodeClickCallbackType`; `expand` is the state asked for -
-/// `true` to open, `false` to close. The tree does not own expansion: the app
-/// stores it and rebuilds with `TreeViewNode::with_expanded`. A click is
-/// still reported through `on_node_click` only.
+/// - Expansion state is application-owned: update state and rebuild with `TreeViewNode::with_expanded`; pointer clicks continue to fire `on_node_click` only.
 ///
 /// # Arguments
 ///
@@ -113,14 +105,9 @@ azul_core::impl_managed_callback! {
     extra_args:     [ node_index: usize, expand: bool ],
 }
 
-/// Callback invoked when a drag is dropped on a row: a task on a list, a
-/// message on a folder, a file on a folder.
+/// Callback invoked when a drag operation is dropped onto a tree row (for example dropping a file or message onto a folder).
 ///
-/// `node_index` is the row's depth-first index, exactly as for
-/// `TreeViewOnNodeClickCallbackType`. The tree knows nothing of what is
-/// dragged: the app kept it when the drag started, or reads it
-/// (`CallbackInfo::get_drag_data`). With the hook set, every row accepts a
-/// drag over it.
+/// - Setting this callback enables drop acceptance on every row; inspect the payload via `CallbackInfo::get_drag_data` or application drag state.
 ///
 /// # Arguments
 ///
@@ -250,20 +237,14 @@ pub struct TreeViewNode {
     /// An icon shown between the disclosure arrow and the label (a
     /// `Dom::create_icon` name: "home", "folder", "cloud"), or empty for none.
     pub icon: AzString,
-    /// A short count or mark drawn after the label in the accent ("3": a
-    /// mail folder's unread messages), or empty for none. It is part of the
-    /// row's text, so the row's name reads "Inbox 3".
+    /// Optional accent badge text shown after the label (for example `"3"` for unread count), included in the row's accessible text (such as `"Inbox 3"`).
     pub badge: AzString,
     /// Whether children are visible (only meaningful when the node has
     /// children, loaded or not).
     pub is_expanded: bool,
     /// Whether this node is visually selected.
     pub is_selected: bool,
-    /// The node HAS children the app has not loaded yet (a folder that was
-    /// never listed): it shows the disclosure arrow like a parent, and opening
-    /// it - a click on the arrow, a double-click on the row, Right on the
-    /// focused row - asks the app through `on_node_toggle`, which loads the
-    /// children and rebuilds the tree with them (and this flag cleared).
+    /// Marks a node with lazily loaded children (such as an unlisted directory): renders a disclosure arrow and fires `on_node_toggle` on expand so the app can populate children and clear this flag.
     pub has_unloaded_children: bool,
 }
 
@@ -387,16 +368,12 @@ pub struct TreeView {
     pub root: TreeViewNode,
     /// Optional callback fired when any node is clicked.
     pub on_node_click: OptionTreeViewOnNodeClick,
-    /// Optional callback fired when the keyboard asks to open or close a node
-    /// (Right on a closed parent, Left on an open one). Without it those two
-    /// keys do nothing; every other key of the tree works regardless.
+    /// Optional callback invoked when Left/Right arrow keys request toggling a parent node (no-op for those two keys when `None`; other keyboard navigation still works).
     pub on_node_toggle: OptionTreeViewOnNodeToggle,
     /// Optional callback fired when a drag is dropped on a row; with it, the
     /// tree is a drop target (every row accepts a drag over it).
     pub on_node_drop: OptionTreeViewOnNodeDrop,
-    /// The widget theme this tree is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -551,15 +528,11 @@ impl TreeView {
 
     /// Renders the tree view into a `Dom` subtree.
     ///
-    /// The look comes from the theme module (`themes::flat::tree_view_look` /
-    /// `themes::flora::tree_view_look`); with no theme pinned every part
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks. The rows, the roving Tab stop, the click and the arrow
-    /// keys are the same in every theme.
+    /// - Applies `themes::flat::tree_view_look` or `themes::flora::tree_view_look`; when `theme` is `None`, embeds both looks inside `@theme(<name>)` blocks while preserving identical row structure, roving tab index, and click/keyboard behavior.
     ///
     /// # Returns
     ///
-    /// Resulting `Dom` value from `TreeView::dom`.
+    /// Rendered `Dom` subtree for this `TreeView`.
     #[must_use]
     pub fn dom(self) -> Dom {
         const TREE_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TREE_CLASS_NAME))];

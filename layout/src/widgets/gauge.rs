@@ -228,8 +228,7 @@ pub struct Gauge {
     pub value_text: OptionString,
     /// The unit written after the value ("%", " GB"); empty for none.
     pub unit: AzString,
-    /// What this gauge is CALLED, for assistive technology (`None`: the
-    /// label).
+    /// Accessible name announced for this gauge by assistive technology (`None` defaults to `label`).
     pub accessibility_name: OptionString,
     /// The diameter (radial) or the width (linear), in px.
     pub size: f32,

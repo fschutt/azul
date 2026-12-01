@@ -44,13 +44,9 @@ pub struct AccessibilityInfo {
     pub labelled_by: OptionDomNodeId,
     /// ID of another node that describes this one (for `aria-describedby`).
     pub described_by: OptionDomNodeId,
-    /// A grid or table cell's row in the WHOLE grid, 1-based
-    /// (`aria-rowindex`): a virtualised grid renders a window of its rows, so
-    /// the DOM position does not say which row a cell is in. Maps to
-    /// accesskit's `row_index`.
+    /// 1-based row index in the full grid or table (`aria-rowindex`, mapped to accesskit `row_index`), used when virtualized rendering omits earlier rows from the DOM.
     pub row_index: OptionUsize,
-    /// A grid or table cell's column in the WHOLE grid, 1-based
-    /// (`aria-colindex`). Maps to accesskit's `column_index`.
+    /// 1-based column index in the full grid or table (`aria-colindex`, mapped to accesskit `column_index`).
     pub column_index: OptionUsize,
     /// The element's role (e.g., link, static text, checkbox).
     pub role: AccessibilityRole,
@@ -421,18 +417,11 @@ pub enum AccessibilityRole {
     Nothing,
     /// Unknown or unspecified role.
     Unknown,
-    /// Represents an interactive grid of cells the user moves a cell cursor
-    /// through and edits in place - a spreadsheet (WAI-ARIA `grid`). APPENDED
-    /// at the end for ABI stability.
+    /// Interactive cell grid navigated by cell cursor and edited in place, such as a spreadsheet (WAI-ARIA `grid`).
     Grid,
-    /// Represents one cell of a `Grid` (WAI-ARIA `gridcell`); pair it with
-    /// `AccessibilityInfo::row_index` / `column_index`. APPENDED at the end
-    /// for ABI stability.
+    /// Single cell within a `Grid` (WAI-ARIA `gridcell`), paired with `AccessibilityInfo::row_index` and `column_index`.
     GridCell,
-    /// Represents an on/off switch (WAI-ARIA `switch`): a two-state control
-    /// a screen reader announces as "switch, on", where a `CheckButton` is a
-    /// check box. Pair it with `CheckedTrue` / `CheckedFalse`. APPENDED at the
-    /// end for ABI stability.
+    /// Two-state on/off toggle switch (WAI-ARIA `switch`), announced as a switch rather than a `CheckButton` checkbox; pair with `CheckedTrue` or `CheckedFalse`.
     Switch,
 }
 
@@ -514,11 +503,7 @@ impl_vec_eq!(AccessibilityState, AccessibilityStateVec);
 impl_vec_ord!(AccessibilityState, AccessibilityStateVec);
 impl_vec_hash!(AccessibilityState, AccessibilityStateVec);
 
-/// Compact accessibility information for common use cases.
-///
-/// This is a lighter-weight alternative to `AccessibilityInfo` for cases where
-/// only basic accessibility properties are needed. Developers must explicitly
-/// pass `None` if they choose not to provide accessibility information.
+/// Lightweight accessibility metadata alternative to `AccessibilityInfo` for basic controls; pass `None` explicitly when omitting accessibility metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct SmallAriaInfo {
@@ -609,10 +594,7 @@ impl SmallAriaInfo {
     }
 }
 
-/// Accessibility information for a `<progress>` indicator.
-///
-/// Mirrors HTML's `<progress value max>` plus an `indeterminate` flag for
-/// progress bars whose end is unknown. Maps to `AccessibilityRole::ProgressBar`.
+/// Accessibility metadata for a `<progress>` indicator (`value`, `max`, and `indeterminate`), mapped to `AccessibilityRole::ProgressBar`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ProgressAriaInfo {
@@ -746,11 +728,7 @@ impl ProgressAriaInfo {
     }
 }
 
-/// Accessibility information for a `<meter>` gauge.
-///
-/// Unlike `<progress>`, `<meter>` always carries a known `value`/`min`/`max`
-/// triple, so those fields are required at construction time. Maps to
-/// `AccessibilityRole::Indicator`.
+/// Accessibility metadata for a `<meter>` gauge requiring known `value`, `min`, and `max` fields at construction, mapped to `AccessibilityRole::Indicator`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct MeterAriaInfo {
@@ -887,12 +865,7 @@ impl MeterAriaInfo {
     }
 }
 
-/// Accessibility information for a `<dialog>` element.
-///
-/// Captures the modal/non-modal distinction and a reference to a separate
-/// node that describes the dialog (`aria-describedby`). The `role` defaults
-/// to `AccessibilityRole::Dialog` but can be overridden (e.g., for alert
-/// dialogs).
+/// Accessibility metadata for a `<dialog>` element capturing modal state, `aria-describedby` target node, and an overridable `role` (defaulting to `AccessibilityRole::Dialog`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DialogAriaInfo {

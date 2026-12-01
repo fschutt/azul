@@ -121,9 +121,9 @@ impl IrohEndpoint {
         }
     }
 
-    /// Binds an endpoint. On failure `is_bound` is false and the first `recv` returns the `Error` event.
-    /// On Android a bind before the activity exists (from the library's constructor, or from `main`)
-    /// fails that way too, and never aborts the process: bind from a callback once the window exists.
+    /// Binds an endpoint; on failure, `is_bound` is `false` and the first `recv` yields an `Error` event.
+    ///
+    /// On Android, calling this before the activity exists (such as from a constructor or `main`) fails in the same way instead of aborting; bind from a callback after the window is created.
     ///
     /// # Arguments
     ///
@@ -412,10 +412,7 @@ impl IrohEndpoint {
         false
     }
 
-    /// Accepts incoming connections from every peer again, from the next connection on: the
-    /// list of `with_allowed_peers` or `set_allowed_peers` is cleared (an app that accepts only
-    /// its paired devices opens its pairing window this way, and closes it again with
-    /// `set_allowed_peers`). Returns false when nothing is bound.
+    /// Clears the peer allowlist configured by `with_allowed_peers` or `set_allowed_peers` so future connections are accepted from any peer; returns `false` if unbound.
     ///
     /// # Returns
     ///
@@ -428,10 +425,7 @@ impl IrohEndpoint {
         false
     }
 
-    /// Changes what this endpoint tells the computers on the local network about itself while it
-    /// is bound (`IrohConfig::advertised` sets the first text): the same cleaning and the same
-    /// 245 bytes apply, and `local_discovery_status` says when the text was cut. An empty text
-    /// advertises nothing again. Returns false when nothing is bound.
+    /// Updates the local-network advertisement text while bound (applying the same sanitization and 245-byte limit as `IrohConfig::advertised`; `local_discovery_status` reports truncation). Passing an empty string stops advertising; returns `false` if unbound.
     ///
     /// # Arguments
     ///
@@ -450,11 +444,9 @@ impl IrohEndpoint {
         false
     }
 
-    /// The endpoints that announced themselves on the local network and are still announcing,
-    /// by endpoint id: what they advertise about themselves and the addresses a dial can use (at
-    /// most 64 endpoints, 16 addresses each). It is the state behind the `NearbyAppeared` and
-    /// `NearbyGone` events, filled while local discovery is on; nothing is dialed by it: an app
-    /// that wants to join one passes its endpoint id to `connect`. Empty when nothing is bound.
+    /// Returns endpoints currently announcing on the local network (up to 64 peers with 16 addresses each) backing `NearbyAppeared` and `NearbyGone` events, or empty if unbound.
+    ///
+    /// Does not initiate connections; pass a peer's endpoint ID to `connect` to dial it.
     ///
     /// # Returns
     ///
@@ -473,10 +465,7 @@ impl IrohEndpoint {
         IrohNearbyPeerVec::from_vec(Vec::new())
     }
 
-    /// What local-network discovery does for this endpoint: `off` (switched off by the config,
-    /// or `relay_only`), `on`, or `unavailable: <reason>` when the network or the OS refused it
-    /// (no multicast, no permission): the endpoint works without it. Empty when nothing is
-    /// bound.
+    /// Returns local-network discovery status (`"off"`, `"on"`, or `"unavailable: <reason>"` when multicast or permissions are denied), or empty if unbound; the endpoint operates normally without local discovery.
     ///
     /// # Returns
     ///

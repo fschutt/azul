@@ -168,11 +168,7 @@ pub struct FluentLanguageInfo {
 /// Vec of `FluentLanguageInfo`
 pub type FluentLanguageInfoVec = Vec<FluentLanguageInfo>;
 
-/// A single failure encountered while loading a Fluent language pack.
-///
-/// Each variant carries a human-readable detail message; the variant itself
-/// classifies *what* went wrong so callers can match on the category instead
-/// of parsing strings.
+/// Failure encountered while loading a Fluent language pack, categorized by variant with a human-readable detail message.
 #[derive(Debug, Clone)]
 #[repr(C, u8)]
 pub enum FluentLoadError {
@@ -367,14 +363,10 @@ pub struct FluentLocalizerInner {
     pub known_languages: Vec<azul_css::system::SystemLanguage>,
 }
 
-/// A thread-safe cache of Fluent localizers for multiple locales.
+/// Thread-safe cache of Fluent localizers across multiple locales.
 ///
-/// This is the main entry point for Fluent-based localization.
-/// It can load translations from:
-/// - Individual .fluent strings
-/// - ZIP archives containing .fluent files
-///
-/// All methods are thread-safe and can be called from multiple threads.
+/// - Loads translations from individual `.fluent` strings or ZIP archives containing `.fluent` files.
+/// - Safe to call concurrently from multiple threads.
 #[repr(C)]
 pub struct FluentLocalizerHandle {
     /// Opaque shared pointer to the underlying Fluent localization bundle store.
@@ -1061,19 +1053,10 @@ impl_option!(
     [Debug, Clone]
 );
 
-/// The window's own Fluent localizer, as the layout pass hands it to a `layout()` callback
-/// (`LayoutCallbackInfo.get_fluent_localizer` of the C API): the one the pass translates the DOM's
-/// `AzString::tr` texts with, made from the app's `AppConfig::fluent_locales`. A handle is a
-/// counted reference (`Clone` takes one, the bundles are shared) and is `Send` and `Sync`, so
-/// words said with it are the window's words on any thread - which is the point of asking: an
-/// app says some words as plain text, in the callback (a placeholder, an accessible name, a
-/// widget's label, which the widget measures and wraps), and a library that keeps its own state
-/// per thread loses it when the loop runs on another thread than the one the app started on
-/// (Android: the app starts on the thread that loads the library, the loop runs on the
-/// activity's thread). `None` for an app that registered no translations.
+/// Returns the window's reference-counted, `Send + Sync` Fluent localizer built from `AppConfig::fluent_locales`, or `None` if no translations are registered.
 ///
-/// Does not declare a dependency on the locale: `get_locale()` does, and a layout that says
-/// words reads it.
+/// - Allows translating plain text (placeholders, accessible names, labels) from any thread, including when the event loop runs on a different thread than app startup (e.g. Android).
+/// - Does not record a locale layout dependency; call `get_locale()` to subscribe to locale changes.
 ///
 /// # Returns
 ///

@@ -96,7 +96,7 @@ pub const fn gallery_columns(count: usize) -> usize {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct CallShell {
-    /// The header (the call clock, REC, the signal), or nothing.
+    /// Optional header DOM (such as call timer, recording indicator, and signal quality), or `None` when omitted.
     pub header: OptionDom,
     /// The tiles (the camera, the remote videos, a shared screen).
     pub tiles: DomVec,
@@ -106,15 +106,11 @@ pub struct CallShell {
     pub devices: OptionDom,
     /// The controls bar.
     pub controls: Dom,
-    /// The stage (a shared screen, the active speaker), or nothing. With a
-    /// stage the main pane shows it large over a filmstrip of the tiles
-    /// (the speaker / presentation layout); without one the tiles are an
-    /// even gallery.
+    /// Optional primary stage DOM (shared screen or active speaker); when `Some`, shows the stage above a participant filmstrip, and when `None`, renders participants as an even gallery.
     pub stage: OptionDom,
     /// The tiles' share of the width beside the side column (default 0.75).
     pub tiles_ratio: f32,
-    /// The widget theme this shell is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 

@@ -66,13 +66,13 @@ pub struct UtilityShell {
     pub min_width: f32,
     /// The window's compact minimum height in px (0: none).
     pub min_height: f32,
-    /// The widget theme this shell is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme this shell is pinned to (`with_theme`), or `None` to follow the application
+    /// theme.
     pub theme: OptionUiTheme,
 }
 
 impl UtilityShell {
-    /// A shell around `content`, nothing else.
+    /// Creates a minimal shell wrapping `content` with title and mode rows unset.
     #[must_use]
     pub const fn create(content: Dom) -> Self {
         Self {

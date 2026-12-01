@@ -236,19 +236,13 @@ pub struct DialogState {
     pub open: bool,
     /// Shown with `show_modal` (covering its window) rather than `show`.
     pub modal: bool,
-    /// What the dialog was closed with: the value `Dialog::close_from` was
-    /// given. Unchanged by Escape, a light dismiss and the close button
-    /// (HTML: `close()` without an argument). Empty again when the dialog is
-    /// shown anew.
+    /// Value passed to `Dialog::close_from`, left unchanged on Escape, light dismiss, or close button (`close()` without an argument), and cleared when shown again.
     pub return_value: AzString,
 }
 
-/// The `cancel` event: a close request (Escape, a light dismiss the dialog
-/// sees, `Dialog::request_close_from`) is about to close the dialog. Call
-/// `info.prevent_default()` to keep it open.
+/// Callback invoked before a close request (Escape, light dismiss, or `Dialog::request_close_from`) closes the dialog; call `info.prevent_default()` to keep it open.
 ///
-/// Runs in the dialog's own window: a `RefreshDom` it returns is widened to
-/// `RefreshDomAllWindows`, so the app's window rebuilds too.
+/// Runs in the dialog's window; returning `Update::RefreshDom` promotes to `Update::RefreshDomAllWindows` so the parent application window also updates.
 ///
 /// # Arguments
 ///
@@ -281,9 +275,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: DialogState ],
 }
 
-/// The `close` event: the dialog closed (any way but the app's `open`
-/// going false). `DialogState::return_value` says with what. Runs in the
-/// app's window.
+/// Callback invoked in the parent application window after the dialog closes (except when hidden solely by setting `open` to `false`); check `DialogState::return_value` for the close result.
 ///
 /// # Arguments
 ///
@@ -330,9 +322,7 @@ pub struct DialogStateWrapper {
     pub on_close: OptionDialogOnClose,
 }
 
-/// An HTML `<dialog>`: a titled panel holding arbitrary content, shown
-/// modally (in a dialog window of its own, centred over its parent) or as a
-/// popup below its invoker. See the module docs for the semantics.
+/// HTML `<dialog>` widget rendered either modally in a centered dialog window or as a popup anchored to its invoker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Dialog {
@@ -349,8 +339,7 @@ pub struct Dialog {
     /// Whether the dialog has a "x" close button (top right, last in tab
     /// order).
     pub show_close_button: bool,
-    /// Where a NON-modal dialog opens, relative to its invoker. A modal one
-    /// always opens centred over its window.
+    /// Anchor placement relative to the invoker for non-modal dialogs (modal dialogs always open centered over their parent window).
     pub anchor: TransientAnchor,
     /// Style of the dialog panel, or `None` for the default panel.
     pub panel_style: OptionCssPropertyWithConditionsVec,
@@ -663,13 +652,7 @@ impl Dialog {
         s
     }
 
-    /// Renders the dialog: a wrapper holding the invoker (if any) and the
-    /// dialog's `<transient-window>`.
-    ///
-    /// Rendering goes through the theme modules (as `Button::dom` does):
-    /// each hands `build` its skin. Unpinned (`theme: None`), the
-    /// dialog follows the APP theme: built in the look of the theme its DOM
-    /// is built for.
+    /// Renders the dialog wrapper containing any invoker and `<transient-window>`, using the pinned theme or following the application theme when `theme` is `None`.
     ///
     /// # Returns
     ///

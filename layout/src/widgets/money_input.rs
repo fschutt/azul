@@ -109,10 +109,9 @@ pub enum MoneyGrouping {
     Indian,
 }
 
-/// How a locale writes an amount: its decimal point, its grouping separator
-/// and where the currency goes. Separators are Unicode code points (`u32`,
-/// as `TextInputState::text` holds them); a grouping separator of `0` means
-/// the locale does not group.
+/// Locale formatting rules for monetary amounts (decimal point, grouping separator, and currency placement).
+///
+/// - Separators are Unicode code points (`u32`, matching `TextInputState::text`); a grouping separator of `0` disables grouping.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MoneyLocale {
@@ -159,7 +158,7 @@ impl Default for MoneyCurrency {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum MoneyInputError {
-    /// Nothing: the text is an amount (or empty).
+    /// Input text is a valid monetary amount or empty.
     #[default]
     None,
     /// Not an amount yet, but it can become one (`-`, `1,` in en).
@@ -199,7 +198,7 @@ pub struct MoneyInputState {
     pub min: OptionI64,
     /// The largest amount the app accepts (minor units), `None` = no bound.
     pub max: OptionI64,
-    /// What is wrong with the field's text (`None`: nothing).
+    /// Validation error for the current field text (`MoneyInputError::None` when valid).
     pub error: MoneyInputError,
     /// Whether a negative amount may be typed (default: yes).
     pub allow_negative: bool,
@@ -1114,8 +1113,7 @@ pub struct MoneyInput {
     pub text_input: TextInput,
     /// The currency: its minor digits and the code the addon shows.
     pub currency: MoneyCurrency,
-    /// What this control is CALLED, for assistive technology (the field is
-    /// announced as "<name> (<code>)").
+    /// Accessible name for assistive technology (announced as `"<name> (<code>)"`).
     pub accessibility_name: OptionString,
     /// How the amount is written.
     pub locale: MoneyLocale,

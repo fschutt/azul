@@ -354,16 +354,11 @@ pub struct ListView {
     /// What to do when the user left-clicks a row
     /// (usually used for selecting the row depending on the state)
     pub on_row_click: OptionListViewOnRowClick,
-    /// The selected row, if any (default = None).
+    /// Currently selected row index (`None` by default), acting as the roving focus target in the tab order (WAI-ARIA `listbox`).
     ///
-    /// The list is one stop in the Tab order (WAI-ARIA listbox): Tab lands on
-    /// this row, or on the first row when none is selected, and the arrow keys
-    /// move between the rows from there. Up/Down/Home/End report the row they
-    /// land on through `on_row_click`, like a click - store it here on rebuild.
+    /// Up, Down, Home, and End keys move selection and report the new row through `on_row_click` to be persisted on rebuild.
     pub selected_row: OptionUsize,
-    /// The widget theme this list is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: OptionUiTheme,
 }
 
@@ -686,14 +681,7 @@ impl ListView {
         .into();
     }
 
-    /// The list's DOM: [header [column [title, arrow?]..], rows [row
-    /// [cell..]..]].
-    ///
-    /// The look comes from the theme module (`themes::flat::list_view_look` /
-    /// `themes::flora::list_view_look`); with no theme pinned every part
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks. The rows, the roving Tab stop, the clicks, the arrow keys
-    /// and the lazy-load hook are the same in every theme.
+    /// Builds the list view DOM (`[header [column [title, arrow?]..], rows [row [cell..]..]]`) using the pinned theme or both `@theme(<name>)` rule sets when `theme` is `None`.
     ///
     /// # Returns
     ///

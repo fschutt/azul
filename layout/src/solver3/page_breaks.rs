@@ -46,8 +46,7 @@ pub struct PageBreakPosition {
     /// when known. `None` in the display-list-only path - the display list
     /// records only the Y positions of forced breaks.
     pub causing_node: OptionNodeId,
-    /// Document-space Y where the page ENDS (content at or below `y` belongs
-    /// to the next page).
+    /// Document-space Y coordinate where the page ends; content at or below `y` moves to the next page.
     pub y: f32,
     /// Break classification (forced, avoid, auto, or column break).
     pub kind: BreakKind,
@@ -111,19 +110,12 @@ impl PageConstraints {
 /// duplicate would produce a zero-height page.
 const MERGE_WINDOW_PX: f32 = 1.0;
 
-/// Break-awareness policy.
-///
-/// all flags off (the default) reproduces the plain forced interval
-/// algorithm exactly - that is how this type can ship ahead of the behaviors
-/// it gates (each lands in its own stage and flips on in printpdf with a
-/// changelog entry, never silently).
+/// Pagination break-awareness policy; disabling all flags reproduces the plain fixed-interval break algorithm.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // independent feature flags; mirrors the C-ABI struct layout
 #[repr(C)] // in the C API through `FakePageConfig` (9g-ii-f-i); the f32 first
 pub struct BreakPolicy {
-    /// Upper bound on how far a break may be pushed UP to satisfy
-    /// avoid-rules, as a fraction of the page height (guards pathological
-    /// cascades; beyond it the plain candidate snap applies).
+    /// Maximum fraction of page height a break may be pushed upward to satisfy avoid-rules before falling back to the unadjusted candidate position.
     pub max_push_distance: f32,
     /// Honor `break-inside: avoid` (push boxes below the break intact).
     pub honor_break_inside: bool,

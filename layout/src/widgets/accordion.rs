@@ -224,10 +224,7 @@ pub enum AccordionVariant {
     /// Windows 11 expander, the Bootstrap accordion).
     #[default]
     Panel,
-    /// Borderless GROUPS on the page: each header is its title and count, a
-    /// hairline rule to the end of the row and the disclosure indicator - the
-    /// groups of a file manager ("Hard Disk Drives (2)", "Network Locations
-    /// (3)"), whose bodies hold tiles or rows.
+    /// Borderless grouped sections whose headers show a title, item count, hairline rule, and disclosure indicator (similar to file manager groups such as `"Hard Disk Drives (2)"`).
     Groups,
 }
 
@@ -262,14 +259,9 @@ pub struct Accordion {
     pub sections: AccordionSectionVec,
     /// Optional callback fired when any section header is toggled.
     pub on_toggle: OptionAccordionOnToggle,
-    /// How the sections are drawn: one bordered panel (the default) or
-    /// borderless groups with a rule after each title. Before `theme` (a
-    /// one-byte option): a `repr(C)` enum is int-sized, so this order pads
-    /// nothing.
+    /// Visual style for the sections: a single bordered panel (default) or borderless titled groups (placed before the 1-byte `theme` option to avoid struct padding).
     pub variant: AccordionVariant,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; defaults to `flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

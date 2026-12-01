@@ -226,11 +226,7 @@ pub struct ProgressBar {
     pub bar_background: StyleBackgroundContentVec,
     /// Background fill layers drawn for the unfilled outer track.
     pub container_background: StyleBackgroundContentVec,
-    /// What this bar is CALLED, for assistive technology ("Upload",
-    /// "Battery"). The bar's node announces its role and its value itself;
-    /// only the caller knows what it measures. Carried by the WIDGET because
-    /// the node that carries the role is rendered inside the `VirtualView`,
-    /// where a name patched onto the finished `Dom` never arrives.
+    /// Accessible name for assistive technology (e.g. `"Upload"`, `"Battery"`), stored on the widget because the progress role node lives inside `VirtualView` where outer `Dom` patches do not reach.
     pub accessibility_name: OptionString,
     /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: crate::widgets::themes::OptionUiTheme,

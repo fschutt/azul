@@ -138,26 +138,15 @@ impl PrintAsCssValue for StyleBackfaceVisibility {
     }
 }
 
-/// Whether dragging this element moves the WINDOW - azul's `app-region`.
-///
-/// Modelled on Electron's `-webkit-app-region`, and accepted under both
-/// `-azul-app-region` and `-webkit-app-region` so existing CSS ports over
-/// unchanged.
+/// Controls whether dragging an element moves the host window (`-azul-app-region` or `-webkit-app-region`).
 ///
 /// ```css
 /// .titlebar { -azul-app-region: drag; }
 /// .titlebar button { -azul-app-region: no-drag; }
 /// ```
 ///
-/// This is what lets an application turn window decorations off and draw its
-/// own title bar without losing what a native one does: drag to move,
-/// double-click to maximize.
-///
-/// It does not cascade. A drag region names the exact element that is
-/// draggable, and inheriting it would make every button, label and icon inside
-/// a title bar drag the window instead of doing its own job - which is the bug
-/// `no-drag` exists to undo in Electron. Here the default simply never
-/// propagates, so children opt IN rather than out.
+/// - Enables custom frameless title bars with native window dragging and double-click maximize behavior.
+/// - Does not inherit: only elements explicitly marked `drag` move the window, so child buttons and labels handle input normally without needing `no-drag`.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleAppRegion {

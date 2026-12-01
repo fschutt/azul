@@ -1852,11 +1852,10 @@ fn wayland_output_to_display(out: &WaylandOutput, is_primary: bool) -> DisplayIn
     }
 }
 
-/// Publish what the compositor said. An EMPTY list means "no outputs known
-/// yet" and is stored as `None`, so startup does not serve zero monitors.
+/// Publishes compositor-reported Wayland outputs, storing an empty list as `None`.
+///
+/// Returns `true` when the published output list changed from the previously stored state.
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
-/// Returns `true` when this publish CHANGED what we know, so the caller can
-/// re-seed anything memoised from the old answer.
 pub fn publish_wayland_outputs(outputs: Vec<WaylandOutput>) -> bool {
     let summary = outputs
         .iter()

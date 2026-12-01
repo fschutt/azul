@@ -118,7 +118,7 @@ pub struct ScreenCaptureWidget {
     pub consumers: FrameConsumerVec,
     /// Optional hook receiving each consumer's cut (see `consumers`).
     pub on_consumer_frame: OptionOnConsumerFrame,
-    /// The apps whose windows are left out of the picture, by bundle id (at most eight, read when the capture starts); every window of such an app, the ones that open later too.
+    /// Bundle IDs of applications excluded from capture (at most 8, read when capture starts), hiding all current and future windows of those apps.
     pub excluded_apps: StringVec,
 }
 
@@ -143,8 +143,7 @@ impl ScreenCaptureWidget {
         }
     }
 
-    /// Leave the windows of the app with this bundle id (`com.apple.notificationcenterui`) out of the
-    /// picture. Read when the capture starts; at most eight apps (what is more is said in the log).
+    /// Excludes all windows of the application identified by `bundle_id` (for example, `"com.apple.notificationcenterui"`) when capture starts; at most 8 apps are applied.
     pub fn add_excluded_app(&mut self, bundle_id: AzString) {
         let mut all: Vec<AzString> = self.excluded_apps.as_ref().to_vec();
         all.push(bundle_id);

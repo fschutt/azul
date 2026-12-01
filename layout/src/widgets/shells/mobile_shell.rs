@@ -216,8 +216,7 @@ pub struct MobileShell {
     pub active_tab: usize,
     /// The safe-area inset above the app bar, in px.
     pub top_inset: f32,
-    /// The widget theme this shell is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Show the Back button even with one page (a page pushed from a
     /// desktop shell's list, say).

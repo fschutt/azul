@@ -948,17 +948,12 @@ pub enum CombinedCssPropertyType {
     /// `list-style` shorthand: sets `list-style-type` + `list-style-position`
     /// (`list-style-image` is not supported and ignored)
     ListStyle,
-    /// `font-variant` shorthand: sets `font-variant-numeric`, `font-variant-caps`,
-    /// `font-variant-ligatures`, `font-variant-east-asian` and `font-variant-position`;
-    /// the keywords of the other `font-variant-*` longhands (alternates, emoji), which
-    /// azul has not, set nothing
+    /// `font-variant` shorthand setting `font-variant-numeric`, `font-variant-caps`, `font-variant-ligatures`, `font-variant-east-asian`, and `font-variant-position` (unsupported sub-properties such as alternates and emoji have no effect).
     FontVariant,
     /// `font-synthesis` shorthand: sets `font-synthesis-weight`, `-style`,
     /// `-small-caps` and `-position`
     FontSynthesis,
-    /// `text-decoration` shorthand: sets `text-decoration-line` (the typed property
-    /// `CssPropertyType::TextDecoration`), `-style`, `-color` and `-thickness`; a longhand the
-    /// value does not name is reset to its initial value
+    /// `text-decoration` shorthand setting `text-decoration-line` (`CssPropertyType::TextDecoration`), `-style`, `-color`, and `-thickness`, resetting omitted longhands to their initial values.
     TextDecoration,
 }
 
@@ -1019,8 +1014,7 @@ pub enum CssProperty {
     CaretColor(CaretColorValue),
     /// CSS `caret-animation-duration` property.
     CaretAnimationDuration(CaretAnimationDurationValue),
-    /// `animation: all 2s [timing]` - diff-driven transitions; the old tree's
-    /// value governs (USER spec 2026-08-17).
+    /// CSS `animation` property (`all 2s [timing]`) driving diff-based transitions governed by the previous tree's value.
     Animation(StyleAnimationVecValue),
     /// `-azul-animation-in: <name> <duration> [timing]` - runs on mount.
     AnimationIn(StyleAnimationVecValue),

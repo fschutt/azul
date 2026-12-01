@@ -100,17 +100,9 @@ pub struct Segmented {
     pub segmented_state: SegmentedStateWrapper,
     /// The label of each segment, in order.
     pub labels: StringVec,
-    /// Style for the row container, or `None` for "no opinion" - in which case the
-    /// widget's default applies.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// CSS override for the row container (`None` uses the widget default; `Some` with an empty list clears all properties).
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the segments are built
-    /// from (and the colours a selection restyles them with), so switching it
-    /// rebuilds the control.
+    /// Widget theme selecting the segment and selection skin, or `None` to follow `AppConfig::with_theme` (changing it requires rebuilding the DOM).
     pub theme: OptionUiTheme,
 }
 
@@ -514,10 +506,7 @@ impl Segmented {
         self
     }
 
-    /// Renders the control. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands `build` its skin. Unpinned
-    /// (`theme: None`), the control follows the APP theme: built in the look
-    /// of the theme its DOM is built for.
+    /// Renders the segmented control through the theme modules, following the app theme when `theme` is `None`.
     ///
     /// # Returns
     ///

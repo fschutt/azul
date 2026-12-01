@@ -144,13 +144,11 @@ impl HotkeyModifiers {
     }
 }
 
-/// The OS-side handle of one grab: what a backend registers a combination
-/// under and reports its presses and answers with (Carbon's
-/// `EventHotKeyID.id`, the Win32 hotkey id, the portal shortcut's owner).
+/// Internal OS handle for a registered global hotkey grab (Carbon `EventHotKeyID.id`, Win32
+/// hotkey ID, or Wayland portal shortcut owner).
 ///
-/// Engine-internal: an app names a hotkey by its accelerator, never by this.
-/// Ids are never reused within a manager, so a press reported for a grab
-/// that was released meanwhile cannot be mistaken for a newer one.
+/// Applications identify hotkeys by accelerator rather than this handle; IDs are never reused
+/// within a manager so stale presses cannot match newly registered grabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GlobalHotkeyId {
@@ -175,10 +173,8 @@ pub enum GlobalHotkeyError {
     /// The accelerator is not a usable global hotkey; the string says why
     /// (no key, two keys, a bare letter that would swallow typing, ...).
     InvalidAccelerator(AzString),
-    /// THIS app already holds the same combination, under the carried id.
-    /// Not produced by the declarative manager (a second declaration of an
-    /// accelerator is resolved by the owner rule, never refused); kept so
-    /// the error type stays stable for the bindings.
+    /// This application already holds the requested key combination under the carried
+    /// `GlobalHotkeyId` (not returned by the declarative manager; kept for ABI error stability).
     AlreadyRegistered(GlobalHotkeyId),
     /// Another application - or the system itself - owns the combination.
     TakenByAnotherApp,
@@ -188,9 +184,8 @@ pub enum GlobalHotkeyError {
     /// The desktop asked the user and the user declined (the Wayland
     /// `GlobalShortcuts` portal's dialog was cancelled).
     Denied,
-    /// This platform has global hotkeys in principle but not in this session;
-    /// the string says why (e.g. no `GlobalShortcuts` portal on a Wayland
-    /// desktop, no X display).
+    /// Global hotkeys are unsupported in the current session; the string explains why (such as a
+    /// missing `GlobalShortcuts` portal on Wayland or no X display).
     Unavailable(AzString),
     /// No global-hotkey backend exists on this platform (iOS, Android, web).
     Unsupported,
@@ -235,11 +230,8 @@ impl GlobalHotkeyError {
     }
 }
 
-/// Where one accelerator stands.
-///
-/// Most platforms answer a grab on the spot (`Active` or `Failed`). The
-/// Wayland portal cannot: binding a shortcut may show the user a dialog, so
-/// the grab is `Pending` until the desktop answers.
+/// Registration status of a global hotkey accelerator (`Active` or `Failed` immediately on
+/// most platforms; `Pending` on Wayland while awaiting the portal confirmation dialog).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 // The C API's repr(C) status: boxing the error would change its ABI.
@@ -251,12 +243,8 @@ pub enum GlobalHotkeyStatus {
     Pending,
     /// Grabbed: pressing the combination runs its owner's callback.
     Active,
-    /// The platform refused, now or later. STICKY: the accelerator is not
-    /// asked for again - declared or not - until the app retries it
-    /// (`CallbackInfo::retry_global_hotkey`). Without that, an app whose
-    /// first choice is taken and that falls back to a second one would flip
-    /// between the two forever, and a declined Wayland dialog would come back
-    /// on every relayout.
+    /// Registration was refused by the platform; sticky until retried via
+    /// `CallbackInfo::retry_global_hotkey` so fallback logic or declined dialogs do not loop on relayout.
     Failed(GlobalHotkeyError),
 }
 
@@ -365,9 +353,8 @@ pub struct GlobalHotkeyInfo {
     pub hotkey: GlobalHotkey,
     /// Registration outcome indicating whether the OS granted or rejected the shortcut.
     pub status: GlobalHotkeyStatus,
-    /// The trigger as the DESKTOP reports it. On Wayland the user may have
-    /// picked another one in the portal's dialog; everywhere else it is the
-    /// combination's display string.
+    /// Shortcut trigger string reported by the desktop environment (reflects user overrides in
+    /// the Wayland portal dialog, or the combination display string elsewhere).
     pub trigger: AzString,
     /// Source declaring this hotkey (static config vs. derived callback).
     pub owner: GlobalHotkeyOwner,
@@ -557,18 +544,12 @@ pub fn take_recorded_global_hotkeys() -> RecordedGlobalHotkeys {
 // The AppConfig's derived set (apps with no window)
 // ---------------------------------------------------------------------------
 
-/// Derives the app-level global hotkeys from the app's state (the `RefAny` the
-/// `App` was created with).
+/// Callback deriving app-level global hotkeys from application state via
+/// `GlobalHotkeysCallbackInfo::add_global_hotkey`.
 ///
-/// It serves an app with no `layout()` - a tray-only or background utility - or
-/// hotkeys that belong to no window. Declares through
-/// `GlobalHotkeysCallbackInfo::add_global_hotkey`, exactly like `layout()`
-/// does through `LayoutCallbackInfo`.
-///
-/// Runs once when the app starts, again after any callback returns
-/// `Update::RefreshDom` / `RefreshDomAllWindows` (the only "the app state
-/// may have changed" signal there is), and when a status it read changes.
-/// Not on resize or theme changes: app-level hotkeys depend on no window.
+/// Runs at startup, after callbacks returning `Update::RefreshDom` or
+/// `Update::RefreshDomAllWindows`, and when a read hotkey status changes (does not re-run on
+/// window resize or theme changes).
 ///
 /// # Arguments
 ///
@@ -630,11 +611,8 @@ impl_option!(
     [Debug, Clone]
 );
 
-/// What the `AppConfig`'s hotkeys callback is handed: the same declaring
-/// vocabulary as `LayoutCallbackInfo`, without a window.
-///
-/// `Copy` and pointer-sized like the other callback infos: it points at a
-/// snapshot the engine owns for the duration of the call.
+/// Window-independent registration context passed to the `AppConfig` global hotkeys callback;
+/// `Copy` and pointer-sized, borrowing an engine-owned snapshot for the call duration.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct GlobalHotkeysCallbackInfo {

@@ -34,10 +34,8 @@ fn announce_zip_stub(what: &str) {
     });
 }
 
-/// A ZIP archive held in memory: build one entry at a time, then serialize.
-///
-/// Owns a boxed `ZipFile`. `run_destructor` follows the `App` / `Db` handle
-/// convention so codegen's `_delete` frees it exactly once.
+/// In-memory ZIP archive builder owning a boxed `ZipFile`, freed once via `run_destructor`
+/// using the standard handle convention.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Zip {

@@ -89,34 +89,17 @@ pub struct Slider {
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Wrapped slider range, current value, and change callback.
     pub slider_state: SliderStateWrapper,
-    /// Style for the slider track (the horizontal rail).
-    /// Style for the track, or `None` for "no opinion" - in which case the
-    /// widget's default applies.
+    /// Style for the horizontal slider track, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub track_style: OptionCssPropertyWithConditionsVec,
-    /// Style for the draggable thumb.
-    /// Style for the thumb, or `None` for "no opinion" - in which case the
-    /// geometry (including the `margin-left` that positions it) is derived from
-    /// the current value at render time.
+    /// Style for the draggable thumb, or `None` to derive default styling and value-based `margin-left` positioning at render time.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub thumb_style: OptionCssPropertyWithConditionsVec,
-    /// What this slider is CALLED, for assistive technology.
+    /// Accessible name announced for this slider by assistive technology.
     ///
-    /// The widget carries it rather than the caller patching the finished
-    /// `Dom`, so the slider knows at BUILD time whether it was named and can
-    /// say so if it was not. A `Dom`-level override cannot give that: by the
-    /// time it runs, the widget has already finished and a build-time warning
-    /// would have fired on every correctly-named slider.
-    ///
-    /// A slider has no text of its own - it is a track and a thumb - so
-    /// without this a screen reader announces "slider" and the position, and
-    /// never which slider.
+    /// Stored directly on the widget rather than patched onto the resulting `Dom` so build-time validation can check that a name was provided (a slider otherwise has no text content for screen readers to announce).
     pub accessibility_name: azul_css::OptionString,
 }
 
@@ -432,10 +415,7 @@ impl Slider {
         self
     }
 
-    /// Renders the slider. Unpinned (`theme: None`, the default), it follows
-    /// the APP theme: built in the structure of the theme its DOM is built
-    /// for, every node carrying flat's and flora's blocks
-    /// (`themes::theme_blocks::follow_app_theme`).
+    /// Renders the slider; when unpinned (`theme: None`, the default), follows the application theme via `themes::theme_blocks::follow_app_theme` with both `flat` and `flora` blocks.
     ///
     /// # Returns
     ///

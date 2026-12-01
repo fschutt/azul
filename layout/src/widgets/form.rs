@@ -133,9 +133,7 @@ impl_vec_debug!(FormEntry, FormEntryVec);
 impl_vec_mut!(FormEntry, FormEntryVec);
 impl_vec_partialeq!(FormEntry, FormEntryVec);
 
-/// A form's values: HTML's `FormData`, a MULTIMAP (one name may carry several
-/// values) in document order, plus the names of the controls whose values
-/// fail their constraints.
+/// Submitted form values in document order as a multimap (multiple values allowed per name), plus the names of controls failing validation.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct FormData {
@@ -268,8 +266,7 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct FormStateWrapper {
-    /// Each named control's value when the form was BUILT - what a reset
-    /// restores.
+    /// Initial named control values captured when the form was built and restored on reset.
     pub initial: FormData,
     /// Optional callback invoked when a submit button triggers form submission.
     pub on_submit: OptionFormOnSubmit,
@@ -297,11 +294,9 @@ pub struct Form {
     pub state: FormStateWrapper,
     /// Style for the form node, or `None` for the theme's.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// What this form is CALLED, for assistive technology.
+    /// Accessible name of this form for assistive technology.
     pub accessibility_name: OptionString,
-    /// The widget theme this form is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -1298,12 +1293,9 @@ pub extern "C" fn default_on_form_reset_event(_data: RefAny, mut info: CallbackI
 // <input type=hidden>
 // ---------------------------------------------------------------------------
 
-/// `<input type=hidden>`: renders nothing (`display: none`, no tab stop, out
-/// of the accessibility tree) and contributes `name=value` to the
-/// `FormData` of the `Form` it sits in. A reset leaves it alone.
+/// Non-visual `<input type=hidden>` control (`display: none`, non-focusable, excluded from accessibility) that contributes `name=value` to its enclosing `Form`'s `FormData` and is ignored by resets.
 ///
-/// Both themes render it identically - there is nothing to paint; the theme
-/// field exists so it builds like every other widget.
+/// Carries a `theme` field for API uniformity across widgets even though all themes omit visual output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct HiddenInput {

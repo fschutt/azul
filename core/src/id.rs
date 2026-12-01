@@ -52,7 +52,7 @@ pub mod node_id {
     /// # FFI Encoding (for `Option<NodeId>`)
     ///
     /// When storing `Option<NodeId>` in FFI structs (like `NodeHierarchyItem`),
-    /// we use a **1-based encoding** to represent None:
+    /// we use a **1-based encoding** to represent `None`:
     ///
     /// - `0` means `None` (no node)
     /// - `n > 0` means `Some(NodeId(n - 1))`

@@ -36,12 +36,9 @@ pub const PANEL_ID: &str = "shell-panel";
 /// The activity bar's width in px.
 pub const ACTIVITY_BAR_WIDTH: f32 = 48.0;
 
-/// S8: activity bar | side bar | editor, the panel under them, a status
-/// bar.
+/// Developer window shell preset (`S8`) arranging an activity bar, side bar, editor, optional bottom panel, and status bar.
 ///
-/// The preset holds its panes and slots; the chrome (title row, status bar, the F6 / splitter hooks, the
-/// theme) is the `OfficeShell`'s:
-/// `DeveloperShell::create(activity, side, editor).office_shell().with_status_bar(s)`.
+/// Holds the layout panes while `OfficeShell` provides window chrome (`DeveloperShell::create(activity, side, editor).office_shell().with_status_bar(s)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DeveloperShell {

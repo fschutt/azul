@@ -39,19 +39,12 @@ use crate::{
     window::IconKey,
 };
 
-/// RGBA8 image for a tray icon, at one specific size.
+/// Straight (non-premultiplied) RGBA8 tray icon bitmap (`width * height * 4` bytes, top row first) at a specific pixel size.
 ///
-/// Unlike `WindowIcon`, which is fixed at 16x16 / 32x32, a
-/// tray icon needs arbitrary sizes: Windows wants
-/// `GetSystemMetricsForDpi(SM_CXSMICON)` (16 / 20 / 24 / 32 px as the taskbar's
-/// DPI changes), macOS wants an 18x18 *point* template image (so 36x36 px on a
-/// 2x display), and SNI wants an array of whatever sizes we care to publish so
-/// the panel can pick.
-///
-/// `rgba` is straight, non-premultiplied RGBA8, `width * height * 4` bytes, top
-/// row first. Every backend converts from this one representation:
-/// Windows builds a BGRA `HBITMAP` + mask, macOS an `NSBitmapImageRep`, and
-/// Linux byte-swaps to the ARGB32-big-endian that `IconPixmap` requires.
+/// Unlike fixed-size `WindowIcon` (16x16 / 32x32), tray icons use arbitrary sizes across backends:
+/// - **Windows**: `GetSystemMetricsForDpi(SM_CXSMICON)` (16, 20, 24, or 32 px), converted to BGRA `HBITMAP` + mask.
+/// - **macOS**: 18x18 pt template image (36x36 px at 2x scale), converted to `NSBitmapImageRep`.
+/// - **Linux (SNI)**: Published as an array of sizes, byte-swapped to big-endian ARGB32 for `IconPixmap`.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TrayIconImage {
@@ -155,31 +148,13 @@ pub enum TrayIconSource {
     /// almost never what you want.
     #[default]
     None,
-    /// Explicit RGBA bitmaps, ideally at several sizes so each platform can
-    /// pick - see `TrayIconData::best_icon`.
+    /// Explicit RGBA bitmaps at one or more sizes for platform selection (see `TrayIconData::best_icon`).
     ///
-    /// Only needed for an icon that genuinely is not in a pack - typically one
-    /// generated at runtime, since the icon registry is frozen once the
-    /// provider is shared (`App::run` consumes the handle).
+    /// Intended for runtime-generated icons not present in the frozen icon registry after `App::run` consumes the provider handle.
     Rgba(TrayIconImageVec),
-    /// An **icon spec** - exactly the string an `<icon>` node takes: a bare
-    /// name (`"settings"`), a pack-qualified name (`"mypack:logo"`), or a
-    /// comma-separated fallback list (`"mypack:logo, settings"`).
+    /// Icon spec string matching `<icon>` DOM nodes: a bare name (`"settings"`), pack-qualified name (`"mypack:logo"`), or comma-separated fallbacks (`"mypack:logo, settings"`).
     ///
-    /// This is the preferred form, for two reasons.
-    ///
-    /// It resolves through the same registry and resolver `<icon>` DOM nodes
-    /// use, so anything registered there works with no tray-specific icon
-    /// path: Material Icons (the default pack), an image pack loaded from a
-    /// ZIP, or a custom resolver. Because resolution yields a `StyledDom`
-    /// which is then
-    /// rendered, an icon can be anything expressible as a DOM: a font glyph, a
-    /// bitmap, later an SVG or an emoji.
-    ///
-    /// And a spec can be rendered at any size on demand, which a fixed bitmap
-    /// cannot: a tray needs the same icon at several sizes and cannot know
-    /// them up front (Windows re-asks at every taskbar DPI: 16/20/24/32; macOS
-    /// wants 18pt, which is 36px on a 2x display; SNI publishes an array).
+    /// Preferred over `Rgba` because it resolves through the shared icon registry (`Material Icons`, ZIP packs, or custom resolvers) into a `StyledDom` and renders on demand at any taskbar DPI or display scale (16/20/24/32 px on Windows, 18 pt / 36 px at 2x on macOS, or multi-size SNI arrays on Linux).
     Named(AzString),
 }
 
@@ -213,16 +188,14 @@ impl TrayCategory {
     }
 }
 
-/// Attention state. Maps to SNI's `Status`.
+/// Tray icon attention state corresponding to SNI `Status`.
 ///
-/// On Windows and macOS only `Passive` is meaningful (it hides the icon);
-/// `Active` and `NeedsAttention` both simply show it, because neither platform
-/// has a "demanding attention" tray state.
+/// On Windows and macOS only `Passive` differs (hiding the icon); `Active` and `NeedsAttention` both show the icon normally.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum TrayStatus {
-    /// The host MAY hide the item.
+    /// The host may hide the tray item.
     Passive,
     /// Icon is visible in normal active state.
     #[default]
@@ -246,9 +219,7 @@ impl TrayStatus {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum TrayEventType {
-    /// Primary activation. **Do not document a precise gesture**: it is left
-    /// click or keyboard Enter on Windows, a click on macOS, and entirely
-    /// desktop-dependent on Linux (the SNI spec does not specify it).
+    /// Primary tray activation (left click or Enter on Windows, click on macOS, desktop-dependent on Linux under SNI; do not assume a fixed gesture).
     Activate,
     /// Middle click on Windows/Linux; not emitted on macOS.
     SecondaryActivate,
@@ -334,20 +305,13 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Everything a tray icon shows.
-///
-/// This is *state*: set it, mutate it, and the backend republishes. It is
-/// deliberately not a set of imperative calls, because the Linux backend has
-/// to be able to answer the panel's `GetLayout` at any moment.
+/// Declarative state describing a tray icon, republished by the backend when mutated (required so Linux SNI hosts can answer `GetLayout` on demand).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct TrayIconData {
-    /// Stable identifier for this app's tray item. Used as SNI's `Id`, and as
-    /// the seed for macOS's `NSStatusItem.autosaveName` (which is what makes
-    /// the item keep its position in the menu bar across launches).
+    /// Stable reverse-DNS identifier for the tray item (e.g. `"org.example.myapp"`), used as SNI `Id` and macOS `NSStatusItem.autosaveName` to preserve menu bar position across launches.
     ///
-    /// Must be stable across runs and must not be derived from a path or pid.
-    /// Reverse-DNS is the convention: `"org.example.myapp"`.
+    /// Must remain constant across runs; never derive it from filesystem paths or process IDs.
     pub id: AzString,
     /// Human-readable application name (SNI `Title`).
     pub title: AzString,
@@ -362,17 +326,13 @@ pub struct TrayIconData {
     pub category: TrayCategory,
     /// Visibility and attention state (`Active`, `Passive`, or `NeedsAttention`).
     pub status: TrayStatus,
-    /// The retained context menu. `None` means "no menu": on Windows and macOS
-    /// a context-menu request then just reports `TrayEventType::ContextMenu`,
-    /// and on Linux the `Menu` property is left unset and hosts fall back to
-    /// calling `ContextMenu()`.
+    /// Retained context menu, or `None` for no attached menu.
+    ///
+    /// When `None`, Windows and macOS emit `TrayEventType::ContextMenu`, while Linux leaves `Menu` unset so hosts invoke `ContextMenu()`.
     pub menu: OptionMenu,
-    /// Runs for every `TrayEvent` that no menu item's own callback handled:
-    /// a click on the icon (`TrayEventType::Activate`), a middle click, a
-    /// scroll, a context-menu request, a menu item without a callback. It
-    /// reads which one with `CallbackInfo::get_tray_event`, and runs against
-    /// the app's most recently focused window (else its oldest), like a tray
-    /// menu item's callback. `None`: those events are dropped.
+    /// Fallback callback for unhandled `TrayEvent`s (`Activate`, middle-click, scroll, `ContextMenu`, or menu items without their own callback), or `None` to drop them.
+    ///
+    /// Reads the event via `CallbackInfo::get_tray_event` and runs against the most recently focused window (falling back to the oldest window).
     pub callback: OptionCoreMenuCallback,
 }
 

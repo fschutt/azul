@@ -55,9 +55,7 @@ pub enum HttpError {
     ResponseTooLarge(HttpResponseTooLargeError),
     /// Other error
     Other(AzString),
-    /// The host name did not resolve: the lookup failed or gave up (DNS down, an unknown
-    /// name). The host may still answer at an address known another way
-    /// (`HttpClient::add_fallback_address`).
+    /// DNS hostname resolution failed or timed out; static address overrides can still be registered via `HttpClient::add_fallback_address`.
     DnsFailed(AzString),
 }
 
@@ -193,39 +191,29 @@ pub struct HttpRequestConfig {
     pub user_agent: AzString,
     /// Additional headers
     pub headers: HttpHeaderVec,
-    /// Connection pool to send the request through (default: none).
+    /// Optional connection pool (`HttpClient`) to execute this request through (default: `None`).
     ///
-    /// `None` opens a fresh connection for this request and closes it after.
-    /// `Some` reuses the client's idle connections, and TLS verification then
-    /// follows the client's `HttpClientConfig`, not the fields here.
+    /// - `None`: opens a one-off connection and closes it on completion.
+    /// - `Some`: reuses pooled idle connections and inherits TLS verification settings from `HttpClientConfig`.
     pub client: OptionHttpClient,
-    /// The certificate authorities this request trusts when it opens its own
-    /// connection (no `client`): the app's set (default, `AppConfig::trust_roots`),
-    /// the public roots, or the ones it pins for a far end it knows - minus any it
-    /// distrusts.
+    /// Certificate authorities trusted when opening an unpooled connection (`client` is `None`); defaults to `AppConfig::trust_roots` and supports public roots, pinned roots, and distrusted CAs.
     pub trust_roots: TrustRoots,
     /// Request timeout in seconds (default: 30)
     pub timeout_secs: u64,
-    /// Maximum response size in bytes (default: 100MB, 0 = unlimited). A body that arrives gzip or
-    /// brotli compressed counts by its DECODED size: one that expands past the limit is refused
-    /// (`ResponseTooLarge`) after at most limit + 1 bytes were decoded. With 0 a server decides how
-    /// far a small compressed body expands: leave a limit unless you stream.
+    /// Maximum decoded response body size in bytes (default: 100 MB, `0` = unlimited).
+    ///
+    /// - Measured after gzip/brotli decompression and rejects with `HttpError::ResponseTooLarge` once more than `limit + 1` bytes decode; keep a non-zero limit for untrusted servers unless streaming.
     pub max_response_size: u64,
-    /// Seconds the request body may take to send (0, the default: only the
-    /// overall timeout applies). An upload sets it from its size, so a big
-    /// body on a slow link gets the time it needs and a stalled one still ends.
+    /// Maximum seconds allowed to send the request body (`0` default relies solely on `timeout_secs`; uploads derive a size-based limit so large bodies on slow links do not time out prematurely).
     pub send_timeout_secs: u64,
     /// Seconds the response body may take to arrive (0, the default: only the
     /// overall timeout applies). A ranged download sets it from its range.
     pub recv_timeout_secs: u64,
-    /// Disable TLS certificate verification (default: false).
-    /// Warning: This makes HTTPS connections vulnerable to MITM attacks.
-    /// Use only for testing or when connecting to servers with self-signed
-    /// or cross-signed certificates not in the Mozilla root store.
+    /// Disables TLS certificate verification (default: `false`).
+    ///
+    /// - Warning: exposes HTTPS connections to MITM attacks; use only for testing or self-signed certificates absent from the Mozilla root store.
     pub disable_tls_cert_verification: bool,
-    /// Follow redirects (default: true, up to 10). `false` answers the
-    /// redirect itself - its 3xx status and `Location` header - so a feed
-    /// reader can tell a 301 (update the subscription) from a 302.
+    /// Whether to automatically follow HTTP redirects (default: `true`, up to 10 hops); `false` returns the raw `3xx` response and `Location` header directly.
     pub follow_redirects: bool,
 }
 
@@ -250,22 +238,15 @@ impl Default for HttpRequestConfig {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct HttpClientConfig {
-    /// The certificate authorities every request of this client trusts: the
-    /// app's set when the client is made (default, `AppConfig::trust_roots`), the
-    /// public roots, or the ones it pins for a far end it knows (its token server) -
-    /// minus any it distrusts. A set that does not parse fails every request.
+    /// Certificate authorities trusted by all pooled requests on this client (defaults to `AppConfig::trust_roots`, or public/pinned roots minus distrusted CAs; unparseable PEM entries fail all requests).
     pub trust_roots: TrustRoots,
     /// Idle connections kept open across all hosts (default: 32).
     pub max_idle_connections: u32,
     /// Idle connections kept open to any one host (default: 8).
     pub max_idle_connections_per_host: u32,
-    /// Seconds a host's DNS answer is reused (default: 0 = look it up for
-    /// every request, like a request without a client does).
+    /// Duration in seconds to cache DNS lookups per host (default: `0` resolves on every request).
     ///
-    /// Reusing a pooled connection does not skip the lookup: the address is
-    /// resolved before the pool is asked for a connection. With a cache the
-    /// lookup happens once per host per period. A host that moves to another
-    /// address is only reached again once its entry expires.
+    /// - Address resolution runs before checking the connection pool, so caching avoids repeated lookups while preventing failover to rotated IPs until the TTL expires.
     pub dns_cache_secs: u32,
     /// Disable TLS certificate verification for every request of this client
     /// (default: false). Same warning as on `HttpRequestConfig`.
@@ -1202,14 +1183,9 @@ pub struct HttpResponse {
     pub content_length: u64,
     /// Response headers
     pub headers: HttpHeaderVec,
-    /// The URL this response came from: the requested URL, or where its
-    /// redirects ended (a feed or a page that moved). Resolve relative links
-    /// in the body against this, not against the requested URL.
+    /// Final URL that served this response after any redirects; resolve relative links in the response body against this URL rather than the original request URL.
     pub final_url: AzString,
-    /// Every URL the request passed through, in order: the requested URL
-    /// first and `final_url` last - one entry when the server answered at
-    /// once. Which hop was a 301 the server says in the hop's own answer;
-    /// ask with `follow_redirects: false` to see one.
+    /// Ordered list of URLs traversed during the request, starting with the requested URL and ending with `final_url` (single entry if no redirects; set `follow_redirects: false` to inspect individual `3xx` hops).
     pub redirect_history: StringVec,
 }
 
@@ -1841,11 +1817,7 @@ impl<R: ureq::unversioned::resolver::Resolver> ureq::unversioned::resolver::Reso
     }
 }
 
-/// HTTP verb for `http_request_with_config`.
-///
-/// Rust-side only - this type deliberately has no C-ABI mirror in `api.json`;
-/// the C bindings keep the pre-existing `HttpRequestConfig::http_get` /
-/// `download_bytes` entry points.
+/// HTTP request verb for `http_request_with_config` (Rust-only enum; C bindings use `HttpRequestConfig::http_get` and `download_bytes`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum HttpMethod {

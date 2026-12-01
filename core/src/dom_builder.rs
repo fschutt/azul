@@ -1392,9 +1392,7 @@ impl DomBuilder {
             .push_node(FlatNode::new(FlatKind::Element(node_type)));
     }
 
-    /// Opens `node`, given whole (`Dom::create_from_data`): for what the builder's own
-    /// setters do not say (accessibility, a menu, SVG data, a virtual view with its
-    /// callback and version, a marker, a merge callback, ...).
+    /// Opens a child node from an explicit `NodeData` value (`Dom::create_from_data`), supporting fields not exposed on `DomBuilder` setters (accessibility, menus, SVG, virtual views, markers, merge callbacks).
     ///
     /// # Arguments
     ///

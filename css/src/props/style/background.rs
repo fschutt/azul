@@ -106,9 +106,7 @@ pub enum StyleBackgroundContent {
     Image(AzString),
     /// Solid color or `system:` color token fill.
     Color(ColorU),
-    /// A theme-aware system color (e.g. `background: system:accent`), kept unresolved
-    /// and resolved at render time. Mirrors the `ColorOrSystem::System` value that
-    /// gradient color stops already accept.
+    /// Theme-aware system color reference (e.g., `background: system:accent`) kept unresolved until render time, matching `ColorOrSystem::System` in gradient color stops.
     SystemColor(SystemColorRef),
 }
 
@@ -1029,13 +1027,9 @@ impl fmt::Display for RadialGradientSize {
     }
 }
 
-/// A color stop of a linear (or radial) gradient, at its position on the
-/// gradient line: `offset` of the line's length plus `offset_px` pixels.
+/// Resolved gradient color stop positioned along the gradient line at `offset` fraction of line length plus `offset_px` pixels.
 ///
-/// CSS Images 3 lets a stop sit at a percentage (`red 50%`) or a length
-/// (`red 3px`); a stop without a position that falls between one of each
-/// sits at a mix of both, which is why the position has two parts. The
-/// renderers place a stop with `LinearGradient::resolve_in_box`.
+/// Supports mixed percentage (`red 50%`) and pixel (`red 3px`) interpolation for unspecified intermediate stops; positioned during rendering via `LinearGradient::resolve_in_box`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NormalizedLinearColorStop {
@@ -1367,11 +1361,7 @@ impl PrintAsCssValue for BackgroundPositionVertical {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// The `background-size` property (CSS Backgrounds 3 s3.9).
-///
-/// `contain`, `cover`, a width and a height, or `auto` on one axis or both -
-/// where `auto` follows the image's own proportions from the other axis, or
-/// is its own size.
+/// CSS `background-size` property (CSS Backgrounds 3 s3.9): `contain`, `cover`, explicit width/height, or `auto` preserving intrinsic aspect ratio on one or both axes.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 #[derive(Default)]
@@ -1534,13 +1524,9 @@ impl PrintAsCssValue for StyleBackgroundRepeatVec {
     }
 }
 
-/// One layer's `background-clip` (CSS Backgrounds 3 s3.7): the box the layer is
-/// painted within.
+/// Per-layer `background-clip` box (`border-box` initial, `padding-box`, or `content-box`; CSS Backgrounds 3 s3.7).
 ///
-/// The border box (the initial value), the padding box or the content box. The
-/// property is a list, one box per layer (`StyleBackgroundClipVec`): a
-/// gradient on the border box under a face on the padding box shows only
-/// through a transparent border, which is how a metal edge is cut.
+/// Stored per layer in `StyleBackgroundClipVec` so layered backgrounds can clip differently (for example, clipping a fill to `padding-box` over a `border-box` gradient behind a transparent border).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -1622,10 +1608,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBackgroundClipVec {
     }
 }
 
-/// One layer's `background-origin`: the box its image is positioned and sized in.
-///
-/// CSS Backgrounds 3 s3.8; the padding box by default. A list, one
-/// box per layer (`StyleBackgroundOriginVec`), like `background-clip`.
+/// Per-layer `background-origin` positioning and sizing box (`padding-box` by default; CSS Backgrounds 3 s3.8), stored per layer in `StyleBackgroundOriginVec`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleBackgroundOrigin {

@@ -114,7 +114,7 @@ pub enum DynamicSelector {
     /// Language/Locale (for @lang("de-DE"))
     /// Matches BCP 47 language tags (e.g., "de", "de-DE", "en-US")
     Language(LanguageCondition) = 14,
-    /// Dark or light MODE (`@theme(dark)`, `prefers-color-scheme: dark`)
+    /// Dark or light appearance mode (`@theme(dark)`, `prefers-color-scheme: dark`).
     Mode(ModeCondition) = 15,
 }
 
@@ -798,9 +798,7 @@ fn parse_linux_version(s: &str) -> Option<OsVersion> {
 
 /// Linux desktop environment for `@os(linux:<de>)` CSS selectors.
 ///
-/// Note: `from_system_desktop_env` currently only maps Gnome, KDE, and Other.
-/// XFCE, Unity, Cinnamon, and MATE can be matched via CSS parsing (`@os(linux:xfce)`)
-/// but will not be auto-detected from the system - they map to `Other` at runtime.
+/// - `from_system_desktop_env` currently auto-detects `Gnome`, `KDE`, and `Other`. Xfce, Unity, Cinnamon, and MATE parse from CSS (`@os(linux:xfce)`) but map to `Other` at runtime.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum LinuxDesktopEnv {
@@ -851,20 +849,15 @@ pub enum MediaType {
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ThemeCondition {
-    /// An APP THEME by name (`@theme(flora)`): `flat`, `flora`, later
-    /// `native` and user themes (`AppConfig::with_theme`). Live iff the name
-    /// is in the context's `DynamicSelectorContext::theme_chain` by prefix
-    /// (and, for a compiled-in theme, is the chain's floor): `app_theme_rank`.
-    /// Never compared with the mode. Case-sensitive, like other CSS custom
-    /// idents; `light` / `dark` are reserved for the mode (`ModeCondition`).
+    /// Application theme selector by case-sensitive name (e.g. `@theme(flora)` for `"flat"`, `"flora"`, or user themes via `AppConfig::with_theme`).
+    ///
+    /// - Matches when present in `DynamicSelectorContext::theme_chain` by prefix (subject to `app_theme_rank` for built-in themes); `light` and `dark` are reserved for `ModeCondition`.
     Custom(AzString),
 }
 
-/// The dark / light MODE a rule applies in (`@theme(dark)`,
-/// `@media (prefers-color-scheme: dark)`).
+/// Dark or light mode condition matched against `DynamicSelectorContext::mode` (`@theme(dark)`, `@media (prefers-color-scheme: dark)`).
 ///
-/// Matched against `DynamicSelectorContext::mode`. A mode, not a theme: every
-/// app theme (`ThemeCondition`) comes in both modes.
+/// - Independent of app themes (`ThemeCondition`), each of which supports both modes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ModeCondition {
@@ -1512,8 +1505,7 @@ pub enum PseudoStateType {
     Dragging,
     /// A dragged element is over this drop target (:drag-over)
     DragOver,
-    /// The prompt of an empty editable (`::placeholder`) - a pseudo-ELEMENT
-    /// carried through the pseudo-state machinery. See `PseudoStateFlags`.
+    /// Placeholder text of an empty editable element (`::placeholder`), tracked as a pseudo-element through `PseudoStateFlags`.
     Placeholder,
     /// Element has focus that should be indicated (:focus-visible): keyboard
     /// or assistive focus, not a click. A focus ring belongs here.
@@ -2473,11 +2465,7 @@ fn parse_de_token(s: &str) -> LinuxDesktopEnv {
 // CssPropertyWithConditions - Replacement for NodeDataInlineCssProperty
 // ============================================================================
 
-/// A CSS property with optional conditions for when it should be applied.
-/// This replaces `NodeDataInlineCssProperty` with a more flexible system.
-///
-/// If `apply_if` is empty, the property always applies.
-/// If `apply_if` contains conditions, all conditions must be satisfied for the property to apply.
+/// CSS property paired with optional conditions (`apply_if`) that must all hold for the property to apply (always applies when `apply_if` is empty).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CssPropertyWithConditions {

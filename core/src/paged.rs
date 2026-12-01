@@ -72,11 +72,7 @@ impl FragmentationContext {
     }
 }
 
-/// Page margins in points.
-///
-/// Canonical paged-media margin type (formerly defined in the now-removed
-/// `crate::fragmentation` module). Re-exported from the crate root as
-/// `azul_layout::PageMargins`.
+/// Page margins in points, re-exported from the crate root as `azul_layout::PageMargins`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[repr(C)] // crosses the C API in `PageSetup` (9g-ii-f-i)
 pub struct PageMargins {

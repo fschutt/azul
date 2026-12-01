@@ -32,11 +32,7 @@ pub const CONTENT_ID: &str = "shell-content";
 /// The now-playing bar's DOM id (the shell's footer row).
 pub const NOW_PLAYING_ID: &str = "shell-status";
 
-/// S7: sidebar | content, the now-playing bar under both.
-///
-/// The preset holds its panes and slots; the chrome (title row, the F6 / splitter hooks, the
-/// theme) is the `OfficeShell`'s:
-/// `MediaShell::create(sidebar, content, now_playing).office_shell().with_title_row(t)`.
+/// Sidebar and content layout preset (`S7`) with a bottom now-playing bar, wrapped in `OfficeShell` for window chrome (`.office_shell().with_title_row(t)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct MediaShell {

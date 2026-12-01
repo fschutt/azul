@@ -251,7 +251,7 @@ pub enum StatusBarSyncKind {
     Syncing,
     /// The last sync failed; the label says what (a click opens the error).
     Error,
-    /// Working offline: nothing is synced.
+    /// Working offline without synchronization.
     Offline,
 }
 
@@ -356,10 +356,9 @@ static W13_SYNC_ERROR: ColorU = ColorU {
     a: 255,
 };
 
-/// Color palette from which a full `StatusBarStyle` is derived via
-/// `StatusBarStyle::from_theme`. All fields are plain colors, so themes
-/// are trivially constructible over FFI. Preset: `StatusBarTheme::office_2013`
-/// (the default).
+/// Color palette used by `StatusBarStyle::from_theme` to derive status bar styling (defaults to `StatusBarTheme::office_2013`).
+///
+/// All fields are plain colors for direct FFI construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StatusBarTheme {
@@ -962,148 +961,50 @@ fn theme_zoom_label(t: &StatusBarTheme) -> CssPropertyWithConditionsVec {
 
 // -- Style --
 
-/// All part styles of the status bar. Every part defaults to the the Office-2013-era look
-/// look; replace any field for finer control (the same override API as
-/// `super::ribbon::RibbonStyle`).
+/// Per-part CSS style overrides for `StatusBar`, defaulting to the Office-2013 look (same override pattern as `super::ribbon::RibbonStyle`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct StatusBarStyle {
     /// The palette this style bundle was derived from. Kept for consumers
     /// deriving matching custom parts.
     pub theme: StatusBarTheme,
-    /// The bar itself (horizontal row).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the outer horizontal bar (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub bar_style: OptionCssPropertyWithConditionsVec,
-    /// One left-hand segment (page count, word count, language, ...).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for each left-hand segment such as page count, word count, or language (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub segment_style: OptionCssPropertyWithConditionsVec,
-    /// Icon inside a segment.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Icon style inside a segment (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub segment_icon_style: OptionCssPropertyWithConditionsVec,
-    /// Text label inside a segment.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Text label style inside a segment (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub segment_label_style: OptionCssPropertyWithConditionsVec,
-    /// Flexible spacer between the left segments and the right clusters.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the flexible spacer between left segments and right clusters (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub filler_style: OptionCssPropertyWithConditionsVec,
-    /// The view-switcher cluster.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the view-switcher cluster (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub views_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into one view-switcher `Button`.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Container style injected into each view-switcher `Button` (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub view_button_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the active view-switcher button.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Extra style appended to the active view-switcher `Button` (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub view_button_active_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the view-switcher `Button`s.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the view-switcher `Button`s (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub view_icon_style: OptionCssPropertyWithConditionsVec,
-    /// The zoom cluster (- slider + label).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the zoom cluster (`-`, slider, `+`, and percentage label; `None` uses the theme default; `Some` with an empty list clears all properties).
     pub zoom_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the zoom -/+ `Button`s.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Container style injected into the zoom `-` and `+` `Button`s (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub zoom_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the zoom -/+ `Button`s.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the zoom `-` and `+` `Button`s (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub zoom_icon_style: OptionCssPropertyWithConditionsVec,
-    /// Positioning host around the rail, tick and embedded slider.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the positioning host around the rail, center tick, and embedded slider (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub zoom_track_host_style: OptionCssPropertyWithConditionsVec,
-    /// The 1px rail line.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the 1 px zoom rail line (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub zoom_rail_style: OptionCssPropertyWithConditionsVec,
-    /// The center (100%) tick on the rail.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the center (100%) tick mark on the rail (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub zoom_tick_style: OptionCssPropertyWithConditionsVec,
-    /// Track style injected into the embedded `Slider`.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Track style injected into the embedded `Slider` (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub slider_track_style: OptionCssPropertyWithConditionsVec,
-    /// Thumb style injected into the embedded `Slider` (without the
-    /// position; `dom()` appends the computed `margin-left`).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Thumb style injected into the embedded `Slider` before `dom()` appends `margin-left` (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub slider_thumb_style: OptionCssPropertyWithConditionsVec,
-    /// The "100%" zoom percent label.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the zoom percentage label such as `"100%"` (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub zoom_label_style: OptionCssPropertyWithConditionsVec,
-    /// The sync indicator's glyph in the ERROR state (its other states take
-    /// `segment_icon_style`; the indicator itself is a segment).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer, "no properties at all".
+    /// Glyph style for the sync indicator in the `StatusBarSyncKind::Error` state (`None` uses the theme default; `Some` with an empty list clears all properties).
     pub sync_icon_error_style: OptionCssPropertyWithConditionsVec,
 }
 
@@ -1374,11 +1275,9 @@ impl Default for StatusBarStyle {
 
 // -- Data model --
 
-/// One left-hand status segment ("PAGE 1 OF 1", "0 WORDS", the language, ...).
+/// One left-hand status segment (for example `"Page 1 of 1"`, `"0 words"`, or language).
 ///
-/// An empty `icon` means "no icon". With an `on_click` the segment renders
-/// as a flat hover-highlighted button (office-2013: the segments open panes /
-/// toggle counters); without one it is inert text.
+/// Leave `icon` empty for a text-only segment; segments with `on_click` render as flat hover-highlighted buttons, otherwise as static text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct StatusBarSegment {
@@ -1625,13 +1524,9 @@ impl_option!(
     [Debug, Clone]
 );
 
-/// The zoom cluster: - button, slider, + button and the percent label.
+/// Zoom control cluster containing `-` button, linear `Slider`, `+` button, and percentage label.
 ///
-/// The slider is the existing `Slider` widget with `value = percent` over
-/// the linear `[min, max]` window. The the Office-2013-era look default window is
-/// `[10, 190]` so the 100% default rests exactly on the center tick (the
-/// original office-suite slider maps 10-100-500 piecewise; a linear window keeps the
-/// widget dumb - the application decides what a slider value means).
+/// Maps `value = percent` linearly over `[min, max]` (defaulting to `[10, 190]` so `100%` sits on the center tick); applications can remap linear slider values externally if piecewise scaling is desired.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct StatusBarZoom {
@@ -1848,10 +1743,7 @@ pub struct StatusBar {
     /// Optional sync-status indicator, right of the filler and left of the
     /// view switcher (Outlook's "Connected" / "Send/Receive error").
     pub sync: OptionStatusBarSync,
-    /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). Flat is the Office look `style`
-    /// describes; flora lays flora's toolbar strip and paper keys on the same
-    /// metrics. A part the caller set in `style` wins in either theme.
+    /// Widget theme override, or `None` to follow `AppConfig::with_theme` (`UiTheme::Flat` uses the Office look in `style`; `UiTheme::Flora` applies Flora chrome on the same metrics; explicit `style` overrides win in either theme).
     pub theme: OptionUiTheme,
 }
 
@@ -2003,10 +1895,7 @@ impl StatusBar {
         true
     }
 
-    /// Renders the status bar in its theme: a pinned theme is that look; no
-    /// theme follows the app theme (both looks in one tree, each inside its
-    /// `@theme(<name>)` block, in the structure of the theme the DOM is built
-    /// for).
+    /// Renders the status bar into a DOM tree using its configured theme, or emitting both `@theme(...)` blocks when `theme` is `None`.
     ///
     /// # Returns
     ///

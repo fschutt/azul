@@ -42,13 +42,7 @@ impl_percentage_value!(StyleOpacity);
 
 // -- Zoom --
 
-/// Represents a `zoom` attribute (CSS Viewport 1, as Chrome implements it).
-///
-/// The factor the element's lengths - and, multiplied down the tree, the
-/// lengths of its whole subtree - are scaled by. `normal` (the initial value)
-/// is 1; a `<number>` or a `<percentage>`, never negative. Not inherited: the
-/// layout multiplies the zooms of a node and its ancestors (its EFFECTIVE
-/// zoom).
+/// Represents the non-inherited `zoom` CSS property (CSS Viewport 1), scaling element lengths and descendant subtrees cumulatively by a non-negative `<number>` or `<percentage>` (`normal` = `1.0`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleZoom {
@@ -1250,10 +1244,7 @@ impl AspectRatioValue {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// CSS aspect-ratio property: preferred aspect ratio for the box.
-/// CSS Box Sizing Level 4 Section 6 - values: `auto | <ratio>` (initial: `auto`)
-///
-/// Stored as width/height ratio. Auto means no preferred ratio.
+/// Represents the `aspect-ratio` CSS property (CSS Box Sizing 4, s6: `auto | <ratio>`, initial `auto`), storing a preferred width/height ratio or `auto` for unconstrained sizing.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 #[derive(Default)]

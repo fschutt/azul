@@ -78,9 +78,7 @@ pub struct ScrollPhysics {
     /// Only used when scroll-behavior: smooth
     pub smooth_scroll_duration_ms: u32,
 
-    /// Deceleration rate for momentum scrolling (0.0 = instant stop, 1.0 = never stops)
-    /// Typical values: 0.95 (fast deceleration) to 0.998 (slow, iOS-like)
-    /// Default: 0.95
+    /// Momentum scrolling deceleration factor (`0.0` = instant stop, `1.0` = never stops; typically `0.95` to `0.998`, default `0.95`).
     pub deceleration_rate: f32,
 
     /// Minimum velocity threshold to start momentum scrolling (pixels/second)
@@ -109,9 +107,7 @@ pub struct ScrollPhysics {
     /// Default: 400
     pub bounce_back_duration_ms: u32,
 
-    /// Timer tick interval in milliseconds for the scroll physics timer.
-    /// Should match the monitor refresh rate (e.g. 16ms for 60Hz, 8ms for 120Hz).
-    /// Default: 16 (60 Hz)
+    /// Scroll physics tick interval in milliseconds, typically matching monitor refresh rate (e.g. `16` for 60 Hz, `8` for 120 Hz; default `16`).
     pub timer_interval_ms: u32,
 
     /// Spring duration in milliseconds for target-seeking mouse-wheel scrolls.
@@ -220,19 +216,11 @@ impl_option!(
 // Scrollbar Visibility Mode (CSS: -azul-scrollbar-visibility)
 // ============================================================================
 
-/// Controls when the scrollbar is displayed.
+/// Controls scrollbar visibility per element via `-azul-scrollbar-visibility`.
 ///
-/// This is a per-element CSS property (`-azul-scrollbar-visibility`) that
-/// determines the scrollbar presentation style. It interacts with the
-/// OS-level `ScrollbarPreferences.visibility` (from System Preferences)
-/// when set to `Auto`.
-///
-/// - `Always`: Classic, always-visible scrollbar (Chrome/Windows/Linux default). Scrollbar reserves
-///  layout space.
-/// - `WhenScrolling`: Overlay scrollbar that fades in on scroll activity and fades out after a
-///  delay. Does not reserve layout space.
-/// - `Auto`: Use the OS preference. On macOS this typically means `WhenScrolling`, on Windows/Linux
-///  this typically means `Always`.
+/// - `Always`: Always visible and reserves layout space (typical Windows/Linux default).
+/// - `WhenScrolling`: Overlay scrollbar that fades in on scroll without reserving layout space.
+/// - `Auto`: Defers to `ScrollbarPreferences.visibility` (`WhenScrolling` on macOS, `Always` on Windows/Linux).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum ScrollbarVisibilityMode {
@@ -261,10 +249,7 @@ impl PrintAsCssValue for ScrollbarVisibilityMode {
 // Scrollbar Fade Delay (CSS: -azul-scrollbar-fade-delay)
 // ============================================================================
 
-/// Time in milliseconds before the overlay scrollbar starts fading out.
-///
-/// A value of 0 means the scrollbar never fades (always visible).
-/// Typical values: 500ms (macOS), 0ms (Windows).
+/// Delay in milliseconds before an overlay scrollbar starts fading out (`0` disables fading; typically `500ms` on macOS, `0ms` on Windows).
 ///
 /// CSS syntax: `-azul-scrollbar-fade-delay: 500ms;` or `-azul-scrollbar-fade-delay: 0;`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -296,10 +281,7 @@ impl PrintAsCssValue for ScrollbarFadeDelay {
 // Scrollbar Fade Duration (CSS: -azul-scrollbar-fade-duration)
 // ============================================================================
 
-/// Duration in milliseconds of the scrollbar fade-out animation.
-///
-/// A value of 0 means instant disappearance (no animation).
-/// Typical values: 200ms (macOS), 0ms (Windows).
+/// Duration in milliseconds of the overlay scrollbar fade-out animation (`0` disappears immediately; typically `200ms` on macOS, `0ms` on Windows).
 ///
 /// CSS syntax: `-azul-scrollbar-fade-duration: 200ms;` or `-azul-scrollbar-fade-duration: 0;`
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -331,14 +313,10 @@ impl PrintAsCssValue for ScrollbarFadeDuration {
 // Per-node Overflow Scrolling Mode (CSS: -azul-overflow-scrolling)
 // ============================================================================
 
-/// Controls per-node rubber-banding / momentum scrolling behavior.
+/// Controls per-node momentum scrolling and rubber-banding (analogous to `-webkit-overflow-scrolling` on iOS Safari).
 ///
-/// Analogous to `-webkit-overflow-scrolling` on iOS Safari.
-///
-/// - `Auto`: Use the global `ScrollPhysics` from `SystemStyle`. On platforms with
-///  `overscroll_elasticity == 0.0` (e.g. Windows), this means no rubber-banding.
-/// - `Touch`: Force momentum scrolling with rubber-banding on this node, regardless of the global
-///  `ScrollPhysics` setting. Uses iOS-like elasticity if the global elasticity is zero.
+/// - `Auto`: Uses the global `ScrollPhysics` from `SystemStyle` (no rubber-banding when `overscroll_elasticity == 0.0`).
+/// - `Touch`: Forces momentum scrolling with iOS-like rubber-banding regardless of global elasticity.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum OverflowScrolling {

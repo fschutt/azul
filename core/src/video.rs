@@ -45,9 +45,8 @@ impl Default for VideoSource {
 pub struct VideoConfig {
     /// Where to load the video from (URL / file path / in-memory bytes).
     pub source: VideoSource,
-    /// Seek / scrub position in seconds. Changing it across a relayout makes the
-    /// widget's merge callback tell the decode worker to seek (scrubbing
-    /// timeline) - the decoder survives relayout like the map's tile cache.
+    /// Seek position in seconds; changing this across relayouts tells the persistent decode
+    /// worker to scrub to the new timestamp.
     pub timestamp: f32,
     /// Start playing as soon as the first frame is decoded. `false` decodes
     /// the first frame and holds it as a poster: the video starts paused,
@@ -55,11 +54,8 @@ pub struct VideoConfig {
     pub autoplay: bool,
     /// Restart from the beginning when the stream ends.
     pub looping: bool,
-    /// Hold playback on the current frame. A change of this field across a
-    /// relayout pauses (`true`) or resumes (`false`) the running decoder, the
-    /// way a changed `timestamp` seeks it. A player with a play button starts
-    /// with `autoplay: false, paused: true` and clears `paused` on the first
-    /// press.
+    /// Holds playback on the current frame; toggling this field across relayouts pauses (`true`)
+    /// or resumes (`false`) the running decoder.
     pub paused: bool,
     /// Texture format the decoder delivers. `BGRA8` is the portable default;
     /// `Nv12` (a later `RawImageFormat` addition) is the zero-copy path.
@@ -95,8 +91,7 @@ impl VideoConfig {
 #[repr(C)]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum VideoPhase {
-    /// Downloading, demuxing, or decoding the first frame: nothing to show
-    /// yet.
+    /// Downloading, demuxing, or decoding the initial frame (no frame available yet).
     #[default]
     Loading,
     /// A frame is on screen and the clock is held: the poster before the
@@ -110,16 +105,11 @@ pub enum VideoPhase {
     Failed,
 }
 
-/// What a video's decoder reports: the phase, where the clock stands, how
-/// long the video is, and why it failed if it did.
+/// Decoder status snapshot reporting playback phase, clock position, duration, and any
+/// failure reason.
 ///
-/// The decode worker sends one whenever the phase changes, after a seek, and
-/// about four times a second while the video plays. `VideoWidget::with_on_status`
-/// hands each one to the app, which drives its play button, its time display
-/// and its error text from it.
-///
-/// Field order is by descending alignment (the string, the `f32`s, then the
-/// phase): the repo's alignment-order check is a hard error.
+/// Sent on phase transitions, after seeks, and roughly four times per second during playback
+/// to `VideoWidget::with_on_status`. Fields are ordered by descending alignment for C-ABI checks.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoStatus {
@@ -141,7 +131,7 @@ impl Default for VideoStatus {
 }
 
 impl VideoStatus {
-    /// Nothing decoded yet: the status a video starts in.
+    /// Creates an initial `VideoStatus` in the loading phase before any frame is decoded.
     ///
     /// # Returns
     ///
@@ -212,19 +202,14 @@ impl VideoStatus {
     }
 }
 
-/// One captured or decoded frame: tightly packed pixels in `format`.
+/// One captured or decoded video frame containing tightly packed pixels in `format`.
 ///
-/// The unit a capture/decode worker produces, the
-/// `set_on_frame` hook hands to user code (effects / save / send), and (P8)
-/// azul-meet sends over UDP. Defined here (like `AudioFrame`)
-/// so it crosses the FFI without `azul-layout` as a dependency.
-///
-/// `format` says what `bytes` holds: `RGBA8` or `BGRA8` (`width * height *
-/// 4` bytes), or one of the NV12 formats (the Y plane, then the Cb,Cr plane,
-/// see `azul_core::resources::Nv12Layout`). A capture delivers what its
-/// config's `output_format` asked for where the platform can (NV12 and BGRA8
-/// without a conversion on Apple), a decoder what `set_output_format` asked
-/// for; RGBA8 is the default.
+/// - Defined in `azul-core` (like `AudioFrame`) so `set_on_frame` and media transport can
+///   cross FFI without depending on `azul-layout`.
+/// - `bytes` holds `RGBA8` / `BGRA8` (`width * height * 4` bytes) or NV12 planes
+///   (`azul_core::resources::Nv12Layout`).
+/// - Defaults to `RGBA8`, or uses `output_format` / `set_output_format` when supported (such
+///   as native NV12 or BGRA8 on Apple platforms).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoFrame {
@@ -280,24 +265,15 @@ impl VideoFrame {
 // FFI Option wrapper for a frame-pull hook / accessor. `copy = false` (U8Vec).
 impl_option!(VideoFrame, OptionVideoFrame, copy = false, [Clone, Debug]);
 
-/// One CONSUMER of a capture source's frames: a requested output size.
+/// Output size specification for one consumer of a camera or screen-capture source.
 ///
-/// A camera or a screen share has many consumers of the same captured
-/// frame at once - the on-screen preview tile (sized by layout), a remote
-/// participant who asked for 500x200, a recorder at full size. The device
-/// captures once, at the smallest size that covers every consumer
-/// (`azul_layout::image_scale::covering_size`), and every consumer gets its
-/// own resample of that one frame (`azul_layout::image_scale::fan_out`): the
-/// camera never captures more than the largest consumer needs, and nothing
-/// is ever sent bigger than the consumer asked for. Registered on a capture
-/// widget with `CameraWidget::with_consumer` /
-/// `ScreenCaptureWidget::with_consumer`; each cut frame is handed to the
-/// widget's `on_consumer_frame` hook as a `ConsumerFrame`.
-///
-/// `id` is caller-chosen and handed back with every cut frame so one hook can
-/// serve many consumers ("client Bob" = 7, "the recorder" = 8). Id 0
-/// (`FrameConsumer::PREVIEW_ID`) is reserved for the widget's own on-screen
-/// tile, whose size follows layout.
+/// - Capture runs once at the smallest size covering all consumers
+///   (`azul_layout::image_scale::covering_size`) and resamples per consumer
+///   (`azul_layout::image_scale::fan_out`), never exceeding the consumer's requested size.
+/// - Registered via `CameraWidget::with_consumer` or `ScreenCaptureWidget::with_consumer`;
+///   resampled frames arrive in `on_consumer_frame` as `ConsumerFrame`.
+/// - Caller-assigned `id` identifies the consumer (`FrameConsumer::PREVIEW_ID`, `0`, is
+///   reserved for the widget's on-screen preview tile).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct FrameConsumer {
@@ -360,9 +336,8 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// A frame cut to one consumer's requested size: the `FrameConsumer` it
-/// was cut for (so one hook can route by `consumer.id`) and the resampled
-/// RGBA8 pixels (`consumer.width * consumer.height * 4`).
+/// Frame resampled to a `FrameConsumer`'s requested dimensions, carrying the target
+/// `FrameConsumer` (for routing by `consumer.id`) and RGBA8 pixels (`consumer.width * consumer.height * 4` bytes).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsumerFrame {
@@ -412,12 +387,8 @@ impl_vec_debug!(VideoFrame, VideoFrameVec);
 impl_vec_clone!(VideoFrame, VideoFrameVec, VideoFrameVecDestructor);
 impl_vec_partialeq!(VideoFrame, VideoFrameVec);
 
-/// One encoded access unit of a video stream (one picture's worth of NAL
-/// units), as a demuxer hands it out.
-///
-/// Annex-B bytes (start-code-prefixed NALs, the parameter sets in front of a
-/// keyframe so a decoder can start there), when it is SHOWN, and whether a
-/// decoder can start at it. `VideoDecoder::decode` takes `data` as it is.
+/// One encoded video access unit (Annex-B start-code-prefixed NAL units, with parameter sets
+/// preceding keyframes), its presentation timestamp, and keyframe flag, ready for `VideoDecoder::decode`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoChunk {

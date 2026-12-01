@@ -305,8 +305,7 @@ pub struct ThumbnailStrip {
     pub thumb_height: f32,
     /// A column or a grid.
     pub layout: ThumbnailStripLayout,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
 }
 

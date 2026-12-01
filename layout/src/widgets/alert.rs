@@ -257,17 +257,9 @@ pub struct Alert {
     pub kind: AlertKind,
     /// Whether to render the "x" close button (hides the alert on click).
     pub dismissible: bool,
-    /// The computed inline style for the container.
-    /// The container's CSS, or `None` for "no opinion" - in which case the
-    /// style is derived from `kind` at render time.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at
-    /// all and gets none.
+    /// CSS override for the container (`None` derives styling from `kind`; `Some` with an empty list clears all properties).
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -617,10 +609,7 @@ impl Alert {
         self
     }
 
-    /// Converts this alert into a DOM subtree with the `__azul-native-alert`
-    /// class. The look comes from the theme module (`themes::flat::alert` /
-    /// `themes::flora::alert`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Renders the alert into a DOM subtree with class `__azul-native-alert` using `themes::flat::alert` and `themes::flora::alert` (emitting both `@theme(...)` blocks when `theme` is `None`).
     ///
     /// # Returns
     ///

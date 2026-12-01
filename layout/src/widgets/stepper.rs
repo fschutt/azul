@@ -116,17 +116,9 @@ pub struct Stepper {
     pub stepper_state: StepperStateWrapper,
     /// The label of each step, in order. The step count is `labels.len()`.
     pub labels: StringVec,
-    /// Style for the row container, or `None` for "no opinion" - in which case the
-    /// widget's default applies.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// Custom CSS properties for the step row container (`None` uses the widget default; `Some` of an empty list clears default styling).
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the steps are built from
-    /// (and the colours a click restyles them with), so switching it rebuilds
-    /// the stepper.
+    /// Widget theme, or `None` to follow the application theme (`AppConfig::with_theme`); determines the step skin and click restyling colors, so switching theme rebuilds the stepper.
     pub theme: OptionUiTheme,
 }
 
@@ -615,14 +607,11 @@ impl Stepper {
         self
     }
 
-    /// Renders the stepper. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands `build` its skin. Unpinned
-    /// (`theme: None`), the stepper follows the APP theme: built in the look
-    /// of the theme its DOM is built for.
+    /// Renders the stepper into a `Dom` subtree using the configured theme module, or follows the application theme when `theme` is `None`.
     ///
     /// # Returns
     ///
-    /// Resulting `Dom` value from `Stepper::dom`.
+    /// Rendered `Dom` subtree for this `Stepper`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

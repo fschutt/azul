@@ -1758,10 +1758,7 @@ pub struct SvgFillStyle {
     /// Must be greater than or equal to 1.0.
     /// Default value: `StrokeOptions::DEFAULT_MITER_LIMIT`.
     pub miter_limit: f32,
-    /// Maximum allowed distance to the path when building an approximation.
-    ///
-    /// See [Flattening and tolerance](index.html#flattening-and-tolerance).
-    /// Default value: `StrokeOptions::DEFAULT_TOLERANCE`.
+    /// Maximum curve approximation error distance during path flattening (defaults to `StrokeOptions::DEFAULT_TOLERANCE`).
     pub tolerance: f32,
     /// Whether to use the "winding" or "even / odd" fill rule when tesselating the path
     pub fill_rule: SvgFillRule,
@@ -1818,18 +1815,11 @@ pub struct SvgStrokeStyle {
     /// Must be greater than or equal to 1.0.
     /// Default value: `StrokeOptions::DEFAULT_MITER_LIMIT`.
     pub miter_limit: f32,
-    /// Maximum allowed distance to the path when building an approximation.
-    ///
-    /// See [Flattening and tolerance](index.html#flattening-and-tolerance).
-    /// Default value: `StrokeOptions::DEFAULT_TOLERANCE`.
+    /// Maximum curve approximation error distance during path flattening (defaults to `StrokeOptions::DEFAULT_TOLERANCE`).
     pub tolerance: f32,
-    /// Apply line width
+    /// Whether to bake line width into generated stroke vertices (defaults to `true`; currently unused).
     ///
-    /// When set to false, the generated vertices will all be positioned in the centre
-    /// of the line. The width can be applied later on (eg in a vertex shader) by adding
-    /// the vertex normal multiplied by the line with to each vertex position.
-    ///
-    /// Default value: `true`. Note: currently unused!
+    /// When `false`, vertices lie on the centerline so width can be applied in a vertex shader using vertex normals.
     pub apply_line_width: bool,
     /// Whether the fill is intended to be anti-aliased (default: true)
     pub anti_alias: bool,
@@ -2039,8 +2029,7 @@ pub struct SvgParseOptions {
     /// A default font size. Will be used when no font-size attribute is set in the SVG. Default:
     /// 12
     pub font_size: f32,
-    /// Specifies the default shape rendering method. Will be used when an SVG element's
-    /// shape-rendering property is set to auto. Default: `GeometricPrecision`
+    /// Default SVG `shape-rendering` mode used when an element specifies `auto` (defaults to `GeometricPrecision`).
     pub shape_rendering: ShapeRendering,
     /// Specifies the default text rendering method. Will be used when an SVG element's
     /// text-rendering property is set to auto. Default: `OptimizeLegibility`

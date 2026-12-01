@@ -364,10 +364,7 @@ impl ColorPickerDialog {
 // the static `downcast(result)` accessor is the binding-portable way back
 // to the typed value.
 
-/// Result of `FileDialog::open_file` / `FileDialog::open_directory`.
-/// `path` is `None` if the user cancelled or the dialog failed: `error` says which (it is `None` after a
-/// pick and after a cancel, and names the reason after a failure: no dialog on this platform, the
-/// provider could not be read, no window to show it on).
+/// Result of `FileDialog::open_file` or `FileDialog::open_directory`, where `path` is `None` on cancellation or error and `error` describes failures (`None` on selection or cancellation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct FileOpenResult {

@@ -154,10 +154,7 @@ static FLAG_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SummaryListEventKind {
-    /// A row was clicked or reached with the keyboard: `index`, `id`, and
-    /// the modifiers held (`shift` extends the selection from the anchor,
-    /// `ctrl` toggles the row) - see
-    /// `select`.
+    /// Row clicked or selected via keyboard (`index`, `id`, and modifiers: `shift` extends from anchor, `ctrl` toggles); see `select`.
     Select,
     /// A row was double-clicked or Enter was pressed on it: open it.
     Open,
@@ -275,19 +272,14 @@ pub enum SummaryRowKind {
     Group,
 }
 
-/// What the mark at the end of a message row stands for: mail's follow-up
-/// flag, a note's pin, or nothing. A press on a mark reports
-/// `SummaryListEventKind::Flag` whatever it stands for; the mark names
-/// what the press does.
+/// Semantic role of the trailing mark on a message row (such as a mail follow-up flag, a note pin, or none); pressing any mark emits `SummaryListEventKind::Flag`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum SummaryListMark {
     /// The follow-up flag on every row ("Flag" / "Unflag"): a mail list.
     #[default]
     Flag,
-    /// The pin on the PINNED rows only ("Unpin"): a notes list, whose
-    /// notes are pinned by a command of the app. A row's `flagged` is its
-    /// pinned state.
+    /// Pin indicator shown only on pinned rows (for example, an `"Unpin"` action in a notes list), where the row's `flagged` field reflects its pinned state.
     Pin,
     /// No mark on any row.
     None,
@@ -465,8 +457,7 @@ impl_vec_mut!(SummaryRow, SummaryRowVec);
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct SummaryList {
-    /// The rows in view (the WINDOW), the first of them being row
-    /// `first_row` of the whole list.
+    /// Visible slice of rows currently in view, starting at `first_row` within the full list.
     pub rows: SummaryRowVec,
     /// The scope buttons over the rows ("All", "Unread"), or empty for
     /// none.
@@ -510,8 +501,7 @@ pub struct SummaryList {
     pub scope: usize,
     /// What the mark at a row's end stands for (the flag by default).
     pub mark: SummaryListMark,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Newest first ("Newest on top"); the toggle shows the other text
     /// when unset.

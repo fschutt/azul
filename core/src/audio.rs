@@ -43,11 +43,7 @@ impl AudioConfig {
     }
 }
 
-/// A chunk of audio - interleaved `f32` samples in `[-1.0, 1.0]`.
-///
-/// For stereo
-/// the layout is `L, R, L, R, ...`. This is the unit the mic backend delivers,
-/// playback consumes, and (P8) azul-meet sends over UDP.
+/// Interleaved `f32` PCM audio chunk in `[-1.0, 1.0]` (`L, R, L, R, ...` for stereo), shared across microphone capture, audio playback, and `azul-meet` UDP transport.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioFrame {
@@ -140,9 +136,7 @@ pub struct AudioPlayerState {
     pub position_s: f64,
     /// The length of the track heard now, in seconds (0 when unknown).
     pub duration_s: f64,
-    /// Decoded audio waiting ahead of the listener, in seconds. A track handed over with
-    /// `AudioPlayer::preload_file` is ready to start at once (`play`) when this is above zero:
-    /// the file is open, the output is open, and its first samples are decoded.
+    /// Decoded audio buffered ahead of playback in seconds; tracks preloaded with `AudioPlayer::preload_file` are ready to start immediately via `play` once above zero.
     pub buffered_s: f64,
     /// The id of the track heard now (what `load_*` / `queue_*` returned); 0 = none.
     pub track: u64,

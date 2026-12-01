@@ -880,21 +880,17 @@ impl From<ProvisionRunResult> for VideoProvisionOutcome {
     }
 }
 
-/// A single startup readiness check for hardware video decode - the function an
-/// app calls once at launch (before its main loop) to decide whether to warn the
-/// user and offer a fix, instead of discovering a missing codec mid-session.
+/// Read-only startup check for hardware video decode readiness.
 ///
-/// Pure inspection: `run` changes nothing. If it reports work to do,
-/// `remediate` applies it (driver install and/or kernel
-/// repair) through the consent + pkexec path.
+/// Run once at launch before the main event loop to detect missing codecs or drivers; if
+/// remediation is needed, `remediate` applies driver or kernel fixes via consent and `pkexec`.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct VideoStartupCheck {
     /// Hardware video decode is usable right now.
     pub hw_decode_ready: bool,
-    /// A fresh boot reaches a *usable desktop*: the default kernel can reach root
-    /// (no initramfs shell) and the display will light (no black-screen handoff on
-    /// proprietary NVIDIA + UEFI). The combined "safe to reboot" signal.
+    /// `true` when the default kernel can mount root (no initramfs shell) and the display
+    /// initializes reliably (no black-screen handoff on proprietary NVIDIA with UEFI), indicating a safe reboot.
     pub boot_safe: bool,
     /// An automatic remediation exists (driver install and/or kernel repair).
     pub can_remediate: bool,
@@ -1076,9 +1072,8 @@ impl VideoStartupCheck {
     }
 }
 
-/// Hardware **encode** capability + software fallback, so an app can warn the user
-/// when only software (x264) encoding is available on this machine. The encode-side
-/// mirror of `VideoStartupCheck`. Inspection only - changes nothing.
+/// Read-only hardware video encode capability check with software fallback detection (warns
+/// when only software x264 encoding is available).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct VideoEncodeCheck {
@@ -1098,7 +1093,8 @@ pub struct VideoEncodeCheck {
 }
 
 impl VideoEncodeCheck {
-    /// Probe hardware + software H.264 encode (call once at startup). Inspection only. Warns when only software (x264) encoding is available on this machine.
+    /// Probes hardware and software H.264 encode support at startup without modifying system
+    /// state, noting when only software (x264) encoding is available.
     ///
     /// # Returns
     ///

@@ -389,7 +389,7 @@ impl PaginationSnapshot {
         self.as_info().map_or(0.0, |i| i.total_content_height)
     }
 
-    /// Number of page BREAKS (= `page_count - 1` for non-degenerate docs).
+    /// Number of page breaks (`page_count - 1` for non-empty documents).
     ///
     /// # Returns
     ///

@@ -209,8 +209,7 @@ pub extern "C" fn default_icon_resolver(
 // on `None` only the variant for the mode is picked.
 // (scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md 8.1 / 8.2)
 
-/// The colour MODE (light or dark background) an icon's artwork was drawn
-/// for. A mode, not a theme: themes are `flat` / `flora` / user themes.
+/// Background color mode (light or dark) an icon's artwork was drawn for (distinct from app themes like `flat` or `flora`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum IconDesignedFor {
@@ -251,12 +250,9 @@ impl IconDesignedFor {
     }
 }
 
-/// Alternative artwork for other modes, each an icon SPEC (the same
-/// comma-separated fallback chain `Dom::create_icon` takes).
+/// Alternative icon specs for other color modes using the comma-separated fallback syntax of `Dom::create_icon`.
 ///
-/// The default resolver redirects to the variant for the current mode by
-/// resolving the `<icon>` to that spec, so a variant is any registered icon:
-/// another image, a font glyph, an SVG, a DOM.
+/// - The default resolver redirects to the variant for the active mode, supporting any registered image, font glyph, SVG, or DOM icon.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct IconVariants {
@@ -355,8 +351,7 @@ impl IconModeColors {
     }
 }
 
-/// HOW an icon's artwork may be recoloured - the capability half of
-/// "request x capability". The resolver never guesses it from the kind.
+/// How an icon's artwork may be recolored, never inferred automatically from the icon kind.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 // The C API's repr(C) recolor mode: boxing the palette would change its ABI.
@@ -365,9 +360,7 @@ pub enum IconRecolor {
     /// The artwork follows the cascaded `color` of the `<icon>` node, like a
     /// font glyph (the font default). A tint request becomes that colour.
     CurrentColor,
-    /// Monochrome ink on alpha: a tint (or, drawn for the other mode, the
-    /// text colour) is flooded through the artwork's own alpha
-    /// (`flood(c) composite(in)`). Without a request it is drawn as it is.
+    /// Monochrome ink on alpha: floods the requested tint (or text color for the opposite mode) through the artwork's alpha (`flood(c) composite(in)`), or draws unchanged without a tint.
     Mask,
     /// Multi-colour artwork whose listed paints are swapped when drawn
     /// (SVG). Tints are ignored.
@@ -380,12 +373,9 @@ pub enum IconRecolor {
     None,
 }
 
-/// Metadata of a registered icon: which mode its artwork was drawn for,
-/// its variants for other modes, and how it may be recoloured.
+/// Metadata for a registered icon (designed color mode, mode variants, and recoloring rule).
 ///
-/// Carried by the registered data itself (`ImageIconData::meta`,
-/// `FontIconData::meta`, `SvgIconData::meta` in `azul_layout::icon`), so a
-/// custom resolver reads it where it reads the artwork.
+/// - Stored alongside the artwork in `ImageIconData::meta`, `FontIconData::meta`, and `SvgIconData::meta` in `azul_layout::icon`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct IconMeta {
@@ -731,26 +721,13 @@ pub const ICON_PACK_UNRANKED: u32 = u32::MAX;
 
 // Icon Provider Handle
 
-/// Icon provider stored in `AppConfig`.
+/// C-ABI icon provider stored in `AppConfig` as a boxed `IconProviderInner`.
 ///
-/// This is a Box<IconProviderInner> for C FFI compatibility.
-/// When `App::run()` is called, it gets converted to Arc<Mutex<IconProviderInner>>
-/// and cloned to each window.
-///
-/// Icons are stored in a nested map: `pack_name` -> (`icon_name` -> `RefAny`)
-/// This allows:
-/// - Multiple packs with different sources (app-images, material-icons, etc.)
-/// - Easy unregistration of entire packs
-/// - First-match-wins lookup across all packs
+/// - Converted to `Arc<Mutex<IconProviderInner>>` and cloned to each window when `App::run()` starts.
+/// - Stores icons in a nested `pack_name -> (icon_name -> RefAny)` map supporting multiple packs, bulk pack unregistration, and first-match-wins lookup.
 #[repr(C)]
 pub struct IconProviderHandle {
-    /// Boxed inner data - Box<T> is repr(C) compatible (single pointer).
-    /// `ManuallyDrop` so the Box is freed only by our `Drop` (gated on
-    /// `run_destructor`), never by drop-glue. The codegen Az wrapper nests an
-    /// `AzIconProviderHandle` field (in `AzAppConfig`) whose own `Drop` re-runs
-    /// `_delete` -> `drop_in_place::<IconProviderHandle>` on the same bytes; with
-    /// a bare `Box` the glue freed it a second time -> double free. Same
-    /// convention as `GlContextPtr` / `CssPropertyCachePtr`.
+    /// Boxed inner provider wrapped in `ManuallyDrop` so deallocation is controlled solely by `Drop` (gated on `run_destructor`) across FFI wrappers.
     pub inner: ManuallyDrop<Box<IconProviderInner>>,
     /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,

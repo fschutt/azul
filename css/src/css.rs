@@ -28,18 +28,11 @@ use crate::{
 pub struct Css {
     /// All rule blocks, in source order. Sort by `(priority, specificity)` via `sort_by_specificity` to put them in cascade order.
     pub rules: CssRuleBlockVec,
-    /// Every `@keyframes` block in this stylesheet, in source order. Web
-    /// compatibility sugar: internally each named track compiles to an
-    /// animation-function invocation (`animation` / `-azul-animation-in` /
-    /// `-azul-animation-out` reference these by name).
+    /// All `@keyframes` blocks in this stylesheet in source order, referenced by name from `animation`, `-azul-animation-in`, and `-azul-animation-out`.
     pub keyframes: KeyframesVec,
 }
 
-/// One stop of a `@keyframes` block (`from` = 0, `to` = 1000, `12.5%` = 125).
-///
-/// Permille rather than an f32 percentage so the type stays `Eq`-capable -
-/// `Css` must remain `Eq`/`Ord` (`NodeData` carries it), and 0.1% resolution is
-/// beyond anything a keyframe needs.
+/// Single stop within a `@keyframes` block encoded in permille (`from` = 0, `to` = 1000, `12.5%` = 125) so `Css` can derive `Eq` and `Ord` with 0.1% precision.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
 #[repr(C)]
 pub struct KeyframeStop {
@@ -392,16 +385,9 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// A custom-property definition, `--name: value`.
+/// CSS custom property definition (`--name: value`) stored in stylesheet rules or inline node styles alongside rule conditions (`@theme`, `@media`, `@os`, pseudo-states).
 ///
-/// Stored on nodes like any declaration - in a stylesheet rule or in a
-/// node's own style - and carrying that rule's conditions (`@theme`,
-/// `@media`, `@os`, pseudo-states). The cascade gives every node the nearest
-/// live definition of each name (standard CSS inheritance) and resolves
-/// `var()` references against it under the window's context, so
-/// `@theme(dark) { :root { --bg: #272822 } }` next to a light definition
-/// follows the mode at runtime. The value is kept as written: it is only
-/// typed where a `var()` reads it, as the reading property's type.
+/// Inherits down the DOM tree during cascade and resolves `var()` references lazily at the reading property's expected type under the active window context (such as `@theme(dark)`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct CssCustomProperty {
@@ -681,10 +667,10 @@ impl CssDeclaration {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct DynamicCssProperty {
-    /// What is referenced. A `var()`: the variable names without `--`, comma-separated in the
-    /// order they are tried (`"a,b"` for `var(--a, var(--b, 1px))`). An `env()`: `"env:<name>"`;
-    /// a `system:` length `"env:system:<metric>"`; a `calc()` with `env()` calls inside
-    /// `"env:<the value as written>"`.
+    /// Identifier of the dynamic CSS reference:
+    /// - `var()`: Comma-separated variable names without `--` in fallback order (e.g., `"a,b"` for `var(--a, var(--b, 1px))`).
+    /// - `env()`: `"env:<name>"`, or `"env:system:<metric>"` for `system:` lengths.
+    /// - `calc()` with `env()`: `"env:<raw expression>"`.
     pub dynamic_id: AzString,
     /// Default values for this properties - one single value can control multiple properties!
     pub default_value: CssProperty,
@@ -1189,11 +1175,7 @@ pub mod rule_priority {
     pub const FORCE: u8 = 60;
 }
 
-/// One block of rules that applies a bunch of rules to a "path" in the style, i.e.
-/// `div#myid.myclass -> { ("justify-content", "center") }`
-///
-/// The `conditions` field contains @media/@lang/etc. conditions that must all be
-/// satisfied for this rule block to apply (from enclosing @-rule blocks).
+/// CSS rule block pairing a selector path (such as `div#myid.myclass`) with declarations and enclosing `@media`/`@lang`/theme `conditions` that must all hold for the block to match.
 #[derive(Debug, Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct CssRuleBlock {
@@ -1759,13 +1741,9 @@ pub enum NodeTypeTag {
     /// `Dom::create_page_break()`): an empty block with UA
     /// `break-before: page`. CSS tag: `pagebreak`.
     PageBreak,
-    /// A native web view (`<webview src=..>` / `Dom::create_webview`), a
-    /// replaced element. CSS tag: `webview`. APPENDED at the end for ABI
-    /// stability.
+    /// Native web view replaced element (`<webview src=..>` / `Dom::create_webview`), matched by CSS tag `webview`.
     WebView,
-    /// `::footnote-call` (CSS Generated Content for Paged Media, "The
-    /// footnote-call pseudo-element"): the mark left in the text where a
-    /// footnote was taken out of the flow.
+    /// CSS Generated Content for Paged Media `::footnote-call` pseudo-element marking the inline reference where a footnote was extracted from flow.
     FootnoteCall,
     /// `::footnote-marker` (same draft, "The footnote-marker
     /// pseudo-element"): the mark at the start of the footnote.
@@ -2294,17 +2272,16 @@ impl fmt::Display for NodeTypeTag {
     }
 }
 
-/// Represents a full CSS path (i.e. the "div#id.class" selector belonging to
-///  a CSS "content group" (the following key-value block)).
+/// Full CSS selector path (such as `div#id.class`) associated with a declaration block.
 ///
 /// ```no_run,ignore
-/// "#div > .my_class:focus" ==
-/// [
-///  CssPathSelector::Type(NodeTypeTag::Div),
-///  CssPathSelector::PseudoSelector(CssPathPseudoSelector::LimitChildren),
-///  CssPathSelector::Class("my_class"),
-///  CssPathSelector::PseudoSelector(CssPathPseudoSelector::Focus),
+/// "#div > .my_class:focus" == [
+///     CssPathSelector::Type(NodeTypeTag::Div),
+///     CssPathSelector::PseudoSelector(CssPathPseudoSelector::LimitChildren),
+///     CssPathSelector::Class("my_class"),
+///     CssPathSelector::PseudoSelector(CssPathPseudoSelector::Focus),
 /// ]
+/// ```
 #[derive(Clone, Hash, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(C)]
 pub struct CssPath {
@@ -2505,13 +2482,9 @@ impl fmt::Debug for CssPath {
     }
 }
 
-/// Inclusive range of flat `NodeId`s describing a node's subtree `[start, end]`
-/// (`end = start + estimated_total_children`, since the flat arena lays subtrees
-/// out contiguously).
+/// Inclusive range `[start, end]` of contiguous flat `NodeId` values covering a node's subtree (`end = start + estimated_total_children`).
 ///
-/// Carried by `CssPathSelector::Root` to scope inline css to
-/// a subtree, and is the unit of future parallel per-subtree cascading.
-/// `repr(C)` for FFI / api.json codegen.
+/// Used by `CssPathSelector::Root` to scope inline styles to a subtree and enable per-subtree cascading; `repr(C)` for FFI and `api.json` codegen.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct CssScopeRange {
@@ -2538,14 +2511,9 @@ pub enum CssPathSelector {
     /// Represents the `*` selector
     #[default]
     Global,
-    /// Scope marker carrying a node's **subtree range** `[start, end]` (inclusive
-    /// flat `NodeId`s; `end = start + estimated_total_children`). Matches a node
-    /// iff `start <= node <= end`. Synthesized at flatten time and `push_front`-ed
-    /// onto every inline (`with_css`/`set_css`) rule's path, so the rule compounds
-    /// with the `parse_inline` `*` wrapper (`[Root(s,e), Global, ...]`) and is scoped
-    /// to that node's subtree instead of leaking to the whole tree (#47). Because
-    /// the flat arena lays subtrees out contiguously, this range is also the unit
-    /// of future parallel per-subtree cascading.
+    /// Subtree scope marker carrying inclusive flat `NodeId` bounds `[start, end]` (`end = start + estimated_total_children`), matching nodes where `start <= node <= end`.
+    ///
+    /// Prepended during flattening onto inline (`with_css`/`set_css`) rule paths (`[Root(s, e), Global, ...]`) so inline rules remain scoped to the target node's subtree rather than leaking tree-wide.
     Root(CssScopeRange),
     /// `div`, `p`, etc.
     Type(NodeTypeTag),
@@ -2682,8 +2650,7 @@ pub enum CssPathPseudoSelector {
     Active,
     /// `:focus` - element has received focus
     Focus,
-    /// `:seat-focus` - a NON-primary pointer seat focuses the element
-    /// (9b-ii-a-i-d-iii-a); the primary's focus is `:focus`.
+    /// `:seat-focus` pseudo-selector matching an element focused by a non-primary pointer seat (while `:focus` tracks the primary seat).
     SeatFocus,
     /// `:lang(de)` - element matches language
     Lang(AzString),
@@ -2696,9 +2663,7 @@ pub enum CssPathPseudoSelector {
     /// `:root` - matches the document root element (equivalent to `html`,
     /// but with pseudo-class specificity). Structural (non-interactive).
     Root,
-    /// `::placeholder` - the prompt the ENGINE paints inside an empty
-    /// editable. A pseudo-ELEMENT: it styles painted glyphs, not a node, so
-    /// it never matches the element itself.
+    /// `::placeholder` pseudo-element styling the placeholder text rendered inside an empty editable field; targets the painted placeholder glyphs rather than the host node itself.
     Placeholder,
     /// `:focus-visible` - the element has focus and its focus should be
     /// seen: reached with the keyboard, not by a click. Focus rings go here.
@@ -2803,16 +2768,9 @@ impl Css {
         Self::default()
     }
 
-    /// Sort the rules by `(priority, specificity)` so they apply in cascade order.
-    /// Lower-priority rules sort first; ties break by selector specificity.
-    /// This preserves layer identity (UA / SYSTEM / AUTHOR / INLINE / RUNTIME)
-    /// without needing a separate `Stylesheet` boundary.
+    /// Stably sorts rule blocks by `(priority, specificity)` so lower-priority rules precede higher-priority ones and ties break by selector specificity while preserving source order.
     ///
-    /// Context-free: the THEME RANK of a rule depends on the window's theme
-    /// chain, so the cascade orders its matched rules by
-    /// `CssRuleBlock::cascade_key` on top of this order
-    /// (`sort_rules_in_cascade_order`). Stable, so rules equal in
-    /// `(priority, specificity)` keep their source order.
+    /// Preserves cascade layer ordering (user-agent, system, author, inline, runtime) without separate stylesheet boundaries; the window's theme chain rank is layered on top during cascade via `CssRuleBlock::cascade_key` (`sort_rules_in_cascade_order`).
     pub fn sort_by_specificity(&mut self) {
         self.rules
             .as_mut()

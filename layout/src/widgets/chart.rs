@@ -532,8 +532,7 @@ pub struct Chart {
     pub height: f32,
     /// What it draws.
     pub kind: ChartKind,
-    /// The widget theme this chart is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The accent the selection ring and the focus ring wear, or `None` for
     /// the theme's (`with_shell_accent`: the app's accent family).

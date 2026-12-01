@@ -572,15 +572,11 @@ pub struct Timeline {
     pub pixels_per_second: f32,
     /// Frames per second: the keys' frame step and the timecodes.
     pub fps: f32,
-    /// How wide the lanes are on screen, in px - the app's estimate (its
-    /// window's width will do): the widget renders the clips and ticks of
-    /// that much time from `view_start`, and a clip past it is cut off
-    /// where the lanes end anyway.
+    /// Estimated on-screen width of the timeline lanes in pixels (such as the window width), used to clip rendered clips and ticks starting from `view_start`.
     pub view_width: f32,
     /// The track headers' width in px (0: `DEFAULT_HEADER_WIDTH`).
     pub header_width: f32,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Dragged edges snap to the playhead and the other clips' edges.
     pub snapping: bool,
@@ -751,9 +747,7 @@ impl Timeline {
         s
     }
 
-    /// `seconds` as a timecode at `fps`: `HH:MM:SS:FF` (negative times read
-    /// as zero). The same text the corner and the lanes' value show, for
-    /// an app's monitors.
+    /// Formats `seconds` as an `HH:MM:SS:FF` timecode at `fps` (clamping negative times to zero), matching the display shown in the timeline corner and lane readouts.
     #[must_use]
     pub fn format_timecode(seconds: f64, fps: f32) -> AzString {
         AzString::from(timecode(seconds, fps))

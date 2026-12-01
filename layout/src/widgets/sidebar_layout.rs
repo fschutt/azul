@@ -41,9 +41,8 @@ use crate::widgets::tabs::phone_build;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum FormFactor {
-    /// What the window is: a phone on a touch platform in a window narrower than the tab
-    /// widget's phone width (`PHONE_MAX_WIDTH`, 600 px), a desktop anywhere else. Asked through
-    /// the recorded size queries, so a resize across the width builds the layout again.
+    /// Automatically selects `Phone` on touch platforms when the window is narrower than
+    /// `PHONE_MAX_WIDTH` (600 px), and `Desktop` otherwise; re-evaluated across resizes via size queries.
     #[default]
     Auto,
     /// A desktop whatever the platform and the window say: a left sidebar and a right Preview.
@@ -80,12 +79,11 @@ impl FormFactor {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SidebarState {
-    /// The whole sidebar: sections with titles, rows with their labels and counts, the status
-    /// pies as rows. On a phone it is the DRAWER.
+    /// Full sidebar showing section titles, row labels and counts, and status rows (rendered as
+    /// a drawer on phone form factors).
     Expanded,
-    /// The icon rail, the collapsed state every app starts in: 18 px wide, the navigation icons
-    /// at the top, the app's quick-access buttons at the bottom, each with its label as a
-    /// tooltip, then the status slot and, last, the toggle.
+    /// Default collapsed 18 px icon rail showing top navigation icons, bottom quick-access
+    /// buttons with tooltips, the status slot, and the toggle.
     #[default]
     Rail,
     /// A strip of 16 px at the window's edge with a grab handle in it. Supported by the code and
@@ -95,9 +93,8 @@ pub enum SidebarState {
 }
 
 impl SidebarState {
-    /// The state the toggle button leads to from this one: `Expanded` and `Rail` swap; with
-    /// `handle` the round is `Expanded`, `Rail`, `Handle`, `Expanded`; a `Handle` that is
-    /// clicked opens the rail first, as the 16 px strip is only a way back.
+    /// Returns the next `SidebarState` when toggling (alternates between `Expanded` and `Rail`,
+    /// or cycles `Expanded` -> `Rail` -> `Handle` -> `Expanded` when `handle` is `true`, opening `Handle` to `Rail` first).
     #[must_use]
     pub const fn toggled(self, handle: bool) -> Self {
         match (self, handle) {

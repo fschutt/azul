@@ -48,15 +48,15 @@ pub const PKCE_ENTROPY_LEN: usize = 48;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum AuthSessionStatus {
-    /// The browser came back to the redirect URI: `AuthSessionResult::redirect_url` is the
-    /// whole URL it was sent to (its query carries the `code` or the provider's `error`).
+    /// Browser navigated to the redirect URI; `AuthSessionResult::redirect_url` holds the full
+    /// callback URL containing the authorization `code` or `error`.
     Redirected,
     /// The user closed the sign-in window or sheet first.
     Cancelled,
     /// No redirect came within the request's time.
     TimedOut,
-    /// This platform has no sign-in session for this kind of redirect (a custom scheme on
-    /// Windows or Linux, a loopback one on a phone, a headless run without a fake).
+    /// Platform does not support this redirect mode (such as custom URI schemes on Windows/Linux,
+    /// loopback redirects on mobile, or headless runs without a mock).
     Unsupported,
     /// The session could not run or ended wrongly: no browser, the redirect's port taken, a
     /// redirect to another address, a state that is not the request's.
@@ -67,18 +67,18 @@ pub enum AuthSessionStatus {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AuthRequest {
-    /// The provider's authorization endpoint with every parameter of the request
-    /// (`AuthPkce::authorize_url`) except `redirect_uri`: the session adds the one it
-    /// listens on (a loopback redirect's port is only known once it listens).
+    /// Provider authorization endpoint URL with all parameters from `AuthPkce::authorize_url`
+    /// except `redirect_uri` (populated once the session binds a listener port).
     pub authorize_url: AzString,
-    /// Where the provider sends the browser back. A loopback address - `http://127.0.0.1/<path>`
-    /// (no port: a free one is picked), `http://127.0.0.1:<port>/<path>`, `localhost` or `[::1]`
-    /// instead of `127.0.0.1` - on macOS, Windows and Linux; a custom scheme -
-    /// `com.example.app:/oauth2redirect` - on macOS, iOS and Android.
+    /// Redirect URI where the provider returns the user agent.
+    ///
+    /// - Desktop (macOS, Windows, Linux): loopback URL (`http://127.0.0.1/<path>` for an
+    ///   ephemeral port, `http://127.0.0.1:<port>/<path>`, `localhost`, or `[::1]`).
+    /// - Apple and mobile (macOS, iOS, Android): custom URI scheme (such as
+    ///   `com.example.app:/oauth2redirect`).
     pub redirect_uri: AzString,
-    /// Ask the platform not to share cookies with the user's browser (macOS and iOS:
-    /// `prefersEphemeralWebBrowserSession`; Android: an ephemeral Custom Tab where the browser
-    /// has them). The system browser of a loopback sign-in is the user's own and ignores it.
+    /// Requests an ephemeral browser session without shared cookies (`prefersEphemeralWebBrowserSession`
+    /// on macOS/iOS; ephemeral Custom Tabs on Android; ignored by system loopback browsers).
     pub prefers_ephemeral: bool,
     /// Seconds to wait for the redirect; `0` waits `DEFAULT_TIMEOUT_SECS`.
     pub timeout_secs: u32,
@@ -158,8 +158,8 @@ impl AuthRequest {
 pub struct AuthSessionResult {
     /// Outcome of the web authentication session (`Redirected`, `Cancelled`, or `Failed`).
     pub status: AuthSessionStatus,
-    /// The URL the browser came back to (`Redirected`); empty otherwise. Read its code with
-    /// `AuthPkce::read_redirect`. It carries a one-time code: never log it.
+    /// Full callback URL received when status is `Redirected` (empty otherwise); parse via
+    /// `AuthPkce::read_redirect` and never log because it carries a one-time code.
     pub redirect_url: AzString,
     /// The redirect URI the request went out with, a loopback port filled in: the token
     /// request has to repeat it exactly.
@@ -223,8 +223,8 @@ impl AuthSessionResult {
     }
 }
 
-/// The PKCE pair and the `state` of one sign-in (RFC 7636, S256). Keep it until the redirect
-/// is read; send the verifier only to the token endpoint. `Debug` hides the verifier.
+/// PKCE code pair and `state` token for an OAuth sign-in flow (RFC 7636, S256); keep until
+/// redirect parsing completes and send the verifier only to the token endpoint (`Debug` redacts it).
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AuthPkce {

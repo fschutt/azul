@@ -239,8 +239,7 @@ pub struct ToDoBar {
     pub task_text: AzString,
     /// The tasks, in order.
     pub tasks: ToDoTaskVec,
-    /// What the bar is CALLED, for assistive technology; "To-Do bar" when
-    /// unset.
+    /// Accessible name for assistive technology (defaults to `"To-Do bar"` when unset).
     pub accessibility_name: OptionString,
     /// A day was picked.
     pub on_pick: OptionToDoBarOnEvent,
@@ -250,13 +249,12 @@ pub struct ToDoBar {
     pub on_appointment: OptionToDoBarOnEvent,
     /// The calendar: the month shown and the day picked.
     pub calendar: DatePickerState,
-    /// Today, ringed in the calendar; `None` rings nothing.
+    /// Date highlighted with a ring in the calendar, or `None` to leave no date highlighted.
     pub today: OptionDatePickerState,
     /// The weekday the calendar's rows start on (Sunday unless set; a
     /// calendar app passes its own, so the bar's weeks are its weeks).
     pub week_start: DatePickerWeekStart,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

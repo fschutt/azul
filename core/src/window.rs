@@ -100,10 +100,9 @@ pub struct RendererOptions {
     pub srgb: Srgb,
     /// Whether hardware GPU acceleration should be requested for this window.
     pub hw_accel: HwAcceleration,
-    /// The highest frame rate this window paces at, in Hz, or `None` for the
-    /// refresh rate of the monitor it is on. Every frame-paced driver (the
-    /// animation clock, the caret tween, the frame pump) runs at the lower
-    /// of the two - see `RendererOptions::frame_interval_nanos`.
+    /// Maximum frame rate this window paces at in Hz, or `None` to match the current monitor's refresh rate.
+    ///
+    /// Frame-paced drivers (animation clock, caret tween, frame pump) run at the lower of this cap and the monitor refresh rate; see `RendererOptions::frame_interval_nanos`.
     pub max_frame_rate: OptionU32,
 }
 
@@ -327,11 +326,9 @@ pub struct WindowsHandle {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct WebHandle {
-    /// An ID value inserted into the data attributes of the canvas element as 'raw-handle'
+    /// Unique canvas identifier inserted into the canvas element's `raw-handle` data attribute (exposed to JS as `rawHandle`).
     ///
-    /// When accessing from JS, the attribute will automatically be called rawHandle. Each canvas
-    /// created by the windowing system should be assigned their own unique ID.
-    /// 0 should be reserved for invalid / null IDs.
+    /// Each canvas created by the windowing system must have a distinct ID; `0` is reserved for invalid or null IDs.
     pub id: u32,
 }
 
@@ -424,11 +421,9 @@ pub enum MouseCursorType {
 /// Hardware-dependent keyboard scan code.
 pub type ScanCode = u32;
 
-/// Which lock keys are currently engaged.
+/// Toggle state of lock keys (such as Caps Lock, Num Lock, and Scroll Lock).
 ///
-/// Not modifiers: a modifier is held, a lock is toggled, and an app that wants
-/// to warn "Caps Lock is on" in a password field needs the toggle state, which
-/// no key event carries.
+/// Unlike modifier keys (which are held), lock keys remain engaged after release and are not carried by individual key events.
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct KeyLocks {
@@ -440,22 +435,12 @@ pub struct KeyLocks {
     pub scroll_lock: bool,
 }
 
-/// A key identified by its PHYSICAL POSITION, independent of layout.
+/// Key identified by its physical position on the keyboard, independent of layout.
 ///
-/// The companion to `VirtualKeyCode`, which is the LOGICAL key - what the
-/// user's layout says that position produces. Every modern stack splits these
-/// because they answer different questions: `KeyboardEvent.code` vs `.key` on
-/// the web, `PhysicalKey` vs `Key` in winit.
+/// Companion to `VirtualKeyCode`, which represents the logical key produced by the active layout (analogous to `KeyboardEvent.code` vs. `.key` on the web, or `PhysicalKey` vs. `Key` in winit).
 ///
-/// `ScanCode` already carried the physical key as a raw `u32`, but a raw
-/// scancode is platform-specific and unnameable - an app cannot write
-/// `if scancode == 17` and mean anything portable. This is the same
-/// information in a form that can be matched on.
-///
-/// Names follow the W3C UI Events `code` values, which name each position by
-/// what it produces on US ANSI. `KeyW` is "the key where W sits on a US
-/// board" - on AZERTY the user sees Z there, and a game binding "forward"
-/// wants that position regardless.
+/// - Provides portable, named variants instead of raw platform-specific `ScanCode` (`u32`) values.
+/// - Names follow W3C UI Events `code` values based on US ANSI layout positions (for example, `KeyW` refers to the top-left letter position even on AZERTY where it prints Z).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PhysicalKey {
@@ -736,49 +721,29 @@ pub enum PhysicalKey {
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct KeyboardState {
-    /// Currently pressed virtual keycode - **DO not USE THIS for text INPUT**.
+    /// Currently pressed virtual keycode; do not use this field for text input.
     ///
-    /// For text input, use the `text_input` parameter in callbacks.
-    /// For example entering ` ` will fire a `VirtualKeyCode::Grave`, then `VirtualKeyCode::A`,
-    /// so to correctly combine characters, the framework handles text composition internally.
+    /// Use the `text_input` parameter in callbacks for text input instead, because dead-key composition (such as `VirtualKeyCode::Grave` followed by `VirtualKeyCode::A`) is handled internally by the framework.
     pub current_virtual_keycode: OptionVirtualKeyCode,
-    /// Currently pressed virtual keycodes (READONLY) - it can happen that more than one key is
-    /// pressed
+    /// Read-only list of all currently pressed virtual keycodes (multiple keys may be held simultaneously).
     ///
-    /// This is essentially an "extension" of `current_scancodes` - `current_keys` stores the
-    /// characters, but what if the pressed key is not a character (such as `ArrowRight` or
-    /// `PgUp`)?
-    ///
-    /// Note that this can have an overlap, so pressing "a" on the keyboard will insert
-    /// both a `VirtualKeyCode::A` into `current_virtual_keycodes` and text input will be handled
-    /// by the framework automatically for contenteditable nodes.
+    /// Includes non-character keys such as `ArrowRight` and `PgUp`. Pressing a character key such as `"a"` inserts `VirtualKeyCode::A` here and also triggers text composition handling for `contenteditable` nodes.
     pub pressed_virtual_keycodes: VirtualKeyCodeVec,
-    /// Same as `current_virtual_keycodes`, but the scancode identifies the physical key pressed,
-    /// independent of the keyboard layout. The scancode does not change if the user adjusts the
-    /// host's keyboard map. Use when the physical location of the key is more important than
-    /// the key's host GUI semantics, such as for movement controls in a first-person game
-    /// (German keyboard: Z key, UK keyboard: Y key, etc.)
+    /// Currently pressed physical key scancodes, independent of the host keyboard layout.
+    ///
+    /// Scancodes remain fixed if the user remaps the keyboard layout, making them suitable for position-based bindings (for example, German `Z` vs. UK `Y` positions).
     pub pressed_scancodes: ScanCodeVec,
-    /// Which modifiers are held right now. (READONLY)
+    /// Read-only modifier keys currently held.
     ///
-    /// Derivable from `pressed_virtual_keycodes` by scanning for the six
-    /// modifier keycodes, which is what every caller was doing. Carrying it
-    /// directly makes the common check cheap and makes `ModifiersChanged`
-    /// possible to emit at all.
+    /// Avoids scanning `pressed_virtual_keycodes` in callers and enables emitting `ModifiersChanged` events directly.
     pub modifiers: crate::events::KeyModifiers,
-    /// Which lock keys are engaged. (READONLY)
+    /// Read-only state of engaged lock keys read from the OS.
     ///
-    /// not derivable from the pressed set: a lock is a toggle, so it stays on
-    /// after the key is released and no key event describes it. It has to be
-    /// read from the OS.
+    /// Lock keys are toggles that remain active after release, so they cannot be derived from pressed key events.
     pub locks: KeyLocks,
-    /// Whether the current key event is an auto-repeat rather than a fresh
-    /// press. (READONLY)
-    ///
-    /// A text field wants repeats; a jump button does not, and without this
-    /// the two are indistinguishable.
+    /// Read-only flag indicating whether the current key event is an OS auto-repeat rather than an initial key press.
     pub is_repeat: bool,
-    /// Physical position of the currently pressed key. (READONLY)
+    /// Read-only physical position of the currently pressed key.
     pub current_physical_key: OptionPhysicalKey,
 }
 
@@ -989,37 +954,28 @@ pub struct MouseState {
     // these out literally, so the u64 has to lead and the five bools have to
     // trail — the previous grouping cost ~8 bytes of padding per instance,
     // and this struct is copied every mouse move.
-    /// Which physical pointing device is driving, or `0` when the platform
-    /// does not say. (READONLY)
+    /// Read-only identifier of the physical pointing device driving the cursor, or `0` when the platform does not report one.
     pub pointer_device_id: u64,
-    /// Where is the mouse cursor currently? Set to `None` if the window is not focused.
-    /// (READWRITE)
+    /// Read-write cursor position within the window, or `None` when the window is unfocused.
     pub cursor_position: CursorPosition,
-    /// Current mouse cursor type, set to `None` if the cursor is hidden. (READWRITE)
+    /// Read-write mouse cursor icon type, or `None` when the cursor is hidden.
     pub mouse_cursor_type: OptionMouseCursorType,
-    /// What kind of device is currently driving the pointer. (READONLY)
+    /// Read-only kind of pointing device currently driving the cursor.
     ///
-    /// On `MouseState` rather than on the event because it is a property of
-    /// the DEVICE, not of one motion - an app can ask "is this a trackpad?"
-    /// from any callback, not only from inside a pointer handler.
+    /// Stored on `MouseState` rather than individual pointer events so any callback can query the active device (for example, checking whether a trackpad is in use).
     pub pointer_source: crate::events::PointerSource,
-    /// Is the mouse cursor locked to the current window (important for applications like games)?
-    /// (READWRITE)
+    /// Read-write flag controlling whether the mouse cursor is locked to the current window (used by applications such as games).
     pub is_cursor_locked: bool,
-    /// Is the left mouse button down? (READONLY)
+    /// Read-only flag indicating whether the left mouse button is currently held down.
     pub left_down: bool,
-    /// Is the right mouse button down? (READONLY)
+    /// Read-only flag indicating whether the right mouse button is currently held down.
     pub right_down: bool,
-    /// Is the middle mouse button down? (READONLY)
+    /// Read-only flag indicating whether the middle mouse button is currently held down.
     pub middle_down: bool,
-    /// Bitmask of the thumb buttons currently held. (READONLY)
+    /// Read-only bitmask of auxiliary mouse buttons currently held (`MouseButton::Other(n)`).
     ///
-    /// A bitmask rather than two bools because the set is open-ended: a mouse
-    /// can report buttons past forward, and the shells already carry them as
-    /// `MouseButton::Other(n)`. Bit 0 is back, bit 1 is forward - see
-    /// `MOUSE_OTHER_MASK_BACK` / `MOUSE_OTHER_MASK_FORWARD`; use
-    /// `MouseState::back_down` and `MouseState::forward_down` rather than
-    /// testing bits by hand.
+    /// - Bit 0 is back (`MOUSE_OTHER_MASK_BACK`) and bit 1 is forward (`MOUSE_OTHER_MASK_FORWARD`).
+    /// - Prefer `MouseState::back_down` and `MouseState::forward_down` over testing bits directly.
     pub other_down: u8,
 }
 
@@ -1079,23 +1035,12 @@ impl Default for MouseState {
 /// describes. Every platform has exactly this seat; most have only it.
 pub const PRIMARY_POINTER_SEAT: u64 = 0;
 
-/// One ADDITIONAL pointer seat (9b-ii): an independent cursor with its own
-/// position, buttons and hover, next to the primary one.
+/// State for an additional pointer seat (an independent cursor with its own position, buttons, and hover state alongside the primary cursor).
 ///
-/// A SEAT is not a DEVICE. `MouseState::pointer_device_id` names the physical
-/// hardware that last drove a cursor; a seat is the cursor itself. The
-/// distinction is the whole design: on Windows, macOS, Android and iOS the OS
-/// merges every mouse into one cursor, so two mice are two devices driving one
-/// seat - a click from the second mouse after a move from the first lands
-/// where the first left the cursor, because that is where the cursor is.
-/// Keying state by device would have split that one cursor into two entries
-/// with different positions, and dispatched the click somewhere the user
-/// could not see. Only X11 (MPX master pointers) and Wayland (one `wl_seat`
-/// per user) can present a second cursor, and only there does a second entry
-/// exist.
-///
-/// The primary seat is not in `pointer_seats`; it stays `mouse_state` so
-/// every existing reader of "the mouse" keeps meaning what it meant.
+/// A seat represents a logical cursor, whereas `MouseState::pointer_device_id` identifies the physical hardware driving it:
+/// - On Windows, macOS, Android, and iOS, the OS merges all pointing hardware into one cursor, so only `FullWindowState::mouse_state` exists.
+/// - Only X11 (MPX master pointers) and Wayland (`wl_seat` per user) expose additional cursors as `PointerSeat` entries.
+/// - The primary cursor stays in `FullWindowState::mouse_state` and is never listed in `pointer_seats`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct PointerSeat {
@@ -1125,17 +1070,11 @@ impl_vec_clone!(PointerSeat, PointerSeatVec, PointerSeatVecDestructor);
 impl_vec_partialeq!(PointerSeat, PointerSeatVec);
 impl_vec_mut!(PointerSeat, PointerSeatVec);
 
-/// One NON-primary keyboard seat's state (9b-ii-a-i): the per-seat twin of
-/// `PointerSeat`.
+/// State for a non-primary keyboard seat paired with a `PointerSeat`.
 ///
-/// X11 MPX pairs each master keyboard with a master
-/// pointer, and a Wayland `wl_seat` carries both; the seat id is the same
-/// number `PointerSeat::seat_id` uses for that pairing, so a keystroke and
-/// a click from the same person carry the same seat. The primary seat's
-/// keyboard is `FullWindowState::keyboard_state`, never listed here.
-///
-/// FOCUS is shared: azul has one focused node, so every seat's keys reach
-/// it (MPX's per-keyboard focus is not modelled - 9b-ii-a-i-d).
+/// - X11 MPX pairs each master keyboard with a master pointer, and Wayland `wl_seat` shares the same `seat_id` as `PointerSeat::seat_id`.
+/// - The primary seat's keyboard stays in `FullWindowState::keyboard_state` and is never listed here.
+/// - Input focus is shared per window across all seats rather than tracked per keyboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct KeyboardSeat {
@@ -1291,22 +1230,15 @@ impl CursorPosition {
     }
 }
 
-/// Toggles webrender debug flags (will make stuff appear on
-/// the screen that you might not want to - used for debugging purposes)
+/// Debugging overlay and WebRender debug flag toggles.
 ///
-/// Every field here maps onto a `webrender::DebugFlags` bit except
-/// `show_hit_test_areas`, which is azul's own overlay. Populate it from the
-/// environment with `DebugState::from_lookup` (the verbs: `DebugState::from_overlay_spec`) - see that function for
-/// the verb list and why the hit-test overlay is no longer `debug_assertions`-only.
+/// Every field maps to a `webrender::DebugFlags` bit except `show_hit_test_areas`, which enables Azul's hit-test overlay. Populate from environment settings via `DebugState::from_lookup` (see `DebugState::from_overlay_spec` for supported overlay verbs).
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct DebugState {
-    /// Paint a translucent red rectangle over every hit-test area.
+    /// Draws a translucent red overlay over every hit-test area emitted via `DisplayListItem::HitTestArea`.
     ///
-    /// azul's own overlay, not a webrender flag: the compositor draws it while
-    /// emitting `DisplayListItem::HitTestArea`, so it shows exactly the regions
-    /// the hit tester will actually consider - which is the question you have
-    /// when a click does nothing, or lands on the wrong node.
+    /// Useful for debugging clicks that have no effect or target the wrong node.
     pub show_hit_test_areas: bool,
     /// Displays WebRender's on-screen performance profiler overlay.
     pub profiler_dbg: bool,
@@ -1450,38 +1382,20 @@ pub struct TouchState {
     /// Currently active touch points (one entry per finger / stylus).
     /// Backends update this on touch start / move / end events.
     pub touch_points: TouchPointVec,
-    /// Intermediate samples the OS captured BETWEEN this frame and the last,
-    /// oldest first. APPENDED for ABI stability.
+    /// Intermediate touch samples captured by the OS between the previous frame and the current frame, ordered oldest first.
     ///
-    /// A digitizer samples far faster than the display refreshes - 120 Hz or
-    /// 240 Hz against 60 - and the OS delivers only the newest position per
-    /// frame, because that is what a button or a scroll view wants. A drawing
-    /// app wants all of them: a fast stroke rendered from one point per frame
-    /// is a polyline with visible corners, and the samples that would have
-    /// rounded it were captured and discarded.
-    ///
-    /// Empty when the platform does not report them, or when nothing moved
-    /// between frames. The current `touch_points` entry is not repeated here.
+    /// - High-rate digitizers (120 Hz or 240 Hz) produce multiple samples per display frame; drawing apps can use these points to smooth fast strokes.
+    /// - Empty when the platform does not report coalesced samples or when no movement occurred between frames; does not repeat the current `touch_points` entry.
     pub coalesced_points: TouchPointVec,
-    /// Where the OS predicts the touch is about to go, oldest first.
-    /// APPENDED for ABI stability.
+    /// OS-predicted future touch points along the current gesture trajectory, ordered oldest first.
     ///
-    /// These are EXTRAPOLATIONS, not measurements, and they are wrong as
-    /// often as the user changes direction. They exist to hide latency: a
-    /// stroke drawn through them appears to keep up with the finger, and the
-    /// app discards and redraws them next frame when the real samples arrive.
-    /// Never persist them - committing a predicted point to a document means
-    /// committing a guess.
+    /// These are extrapolations rather than measurements and must be discarded and redrawn on the next frame; never commit predicted points to persistent document state.
     pub predicted_points: TouchPointVec,
 }
 
-/// What is making a touch contact.
+/// Tool type making a touch contact, modeled after Android's `MotionEvent.TOOL_TYPE_*`.
 ///
-/// Mirrors Android's `MotionEvent.TOOL_TYPE_*`, which is the richest of the
-/// platform vocabularies; Windows and Wayland report a subset. `Palm` matters
-/// even though nothing can be done with it directly: a digitizer that can
-/// classify a palm is telling the app to IGNORE that contact, which is the
-/// whole of palm rejection.
+/// Windows and Wayland report a subset of these variants. A `Palm` classification signals an accidental palm contact that applications should ignore for palm rejection.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum TouchToolType {
@@ -1506,24 +1420,18 @@ pub enum TouchToolType {
 pub struct TouchPoint {
     /// Unique identifier for this touch point (persists across move events)
     pub id: u64,
-    /// Which SEAT's touchscreen this contact is on (9b-ii-a-i-c): a second
-    /// seat's fingers have their own id space (Wayland `wl_touch` ids are per
-    /// seat, X11 touch events carry their master pointer), so a contact is
-    /// identified by (`seat_id`, `id`). `PRIMARY_POINTER_SEAT` for the one
-    /// touchscreen every other platform has.
+    /// Identifier of the pointer seat whose touchscreen reported this contact (`PRIMARY_POINTER_SEAT` on single-seat platforms).
+    ///
+    /// Because Wayland `wl_touch` IDs are per-seat and X11 touch events carry a master pointer, contacts are uniquely keyed by `(seat_id, id)`.
     pub seat_id: u64,
     /// Current position of the touch point in logical coordinates
     pub position: LogicalPosition,
     /// Force/pressure of the touch (0.0 = no pressure, 1.0 = maximum pressure)
     /// Set to 0.5 if pressure is not available
     pub force: f32,
-    /// Major axis of the contact ellipse, in logical px. `0.0` = not reported.
+    /// Major axis of the touch contact ellipse in logical pixels, or `0.0` when not reported.
     ///
-    /// A contact is an area, not a point, and every platform says so: Wayland
-    /// `wl_touch.shape`, Windows `POINTER_TOUCH_INFO.rcContact`, Android
-    /// `AXIS_TOUCH_MAJOR`. Without it there is no palm rejection, no
-    /// brush-size-from-fingertip, and no way to size a hit target to a thumb
-    /// rather than to a mouse cursor.
+    /// Derived from platform contact geometry (`wl_touch.shape` on Wayland, `POINTER_TOUCH_INFO.rcContact` on Windows, `AXIS_TOUCH_MAJOR` on Android) for palm rejection, brush sizing, and touch hit-target scaling.
     pub major: f32,
     /// Minor axis of the contact ellipse, in logical px. `0.0` = not reported.
     pub minor: f32,
@@ -1571,16 +1479,10 @@ impl_vec_partialeq!(TouchPoint, TouchPointVec);
 /// Dark or light (see [`DarkLightMode`]); was `DarkLightMode`.
 pub use azul_css::system::{DarkLightMode, OptionDarkLightMode};
 
-/// Identifies a specific monitor/display
+/// Identifies a physical monitor or display across runtime lookups and persisted configurations.
 ///
-/// Contains both an index (for fast current-session lookup) and a stable hash
-/// (for persistence across app restarts and monitor reconfigurations).
-///
-/// - `index`: Runtime index (0-based), may change if monitors are added/removed
-/// - `hash`: Stable identifier based on monitor properties (name, size, position)
-///
-/// Applications can serialize `hash` to remember which monitor a window was on,
-/// then search for matching hash on next launch, falling back to index or PRIMARY.
+/// - `index`: 0-based runtime index that may change when monitors are added or removed.
+/// - `hash`: Stable identifier derived from monitor properties (name, size, position) for matching displays across restarts, falling back to `index` or the primary monitor if unmatched.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
 #[repr(C)]
 pub struct MonitorId {
@@ -1680,9 +1582,9 @@ pub struct Monitor {
     pub video_modes: VideoModeVec,
     /// Whether this is the primary/main monitor
     pub is_primary_monitor: bool,
-    /// The system's own number for the display: the `CGDirectDisplayID` on macOS (what
-    /// `ScreenCaptureSource::DisplayId` takes, so that an app can name this monitor to a screen capture);
-    /// 0 where the system has no such number (or an app has no way to read it yet).
+    /// Platform-native numeric identifier for this display, or `0` when unavailable.
+    ///
+    /// On macOS this holds the `CGDirectDisplayID`, which can be passed directly to `ScreenCaptureSource::DisplayId`.
     pub native_id: u32,
 }
 
@@ -1785,13 +1687,9 @@ pub enum WindowPosition {
     /// Absolute position on the virtual screen (physical px). The default for
     /// top-level windows.
     Initialized(PhysicalPositionI32),
-    /// Offset (physical px) from the PARENT window's top-left corner. Used by
-    /// child windows (menus, dropdowns, popups) together with
-    /// `WindowCreateOptions.parent_window_id`: the backend resolves the final
-    /// screen position as `parent_top_left + offset`. This is robust where
-    /// absolute screen coordinates aren't available - notably Wayland, whose
-    /// `xdg_popup` / subsurface protocol positions relative to the parent. Falls
-    /// back to absolute (`offset` from origin) if there is no parent.
+    /// Offset in physical pixels from the parent window's top-left corner, used for child windows (menus, dropdowns, popups) with `WindowCreateOptions.parent_window_id`.
+    ///
+    /// The backend resolves screen coordinates as `parent_top_left + offset` (essential on Wayland `xdg_popup`/subsurfaces where global coordinates are unavailable), falling back to an absolute offset from the origin if no parent exists.
     RelativeToParentWindow(PhysicalPositionI32),
 }
 #[allow(variant_size_differences)]
@@ -1821,11 +1719,9 @@ pub struct WindowFlags {
     pub background_material: WindowBackgroundMaterial,
     /// Window type classification (Normal, Menu, Tooltip, Dialog)
     pub window_type: WindowType,
-    /// A close was requested (the window manager's close button, Alt+F4,
-    /// `CallbackInfo::close_window`, the CSD titlebar's close button). The
-    /// backend runs the close protocol: `WindowEventFilter::CloseRequested`
-    /// callbacks run, and one that calls `CallbackInfo::prevent_window_close`
-    /// keeps the window open. Never clear it by hand.
+    /// Indicates that a window close was requested (window manager button, Alt+F4, CSD close button, or `CallbackInfo::close_window`); do not clear manually.
+    ///
+    /// The backend runs `WindowEventFilter::CloseRequested` callbacks, allowing any callback calling `CallbackInfo::prevent_window_close` to keep the window open.
     pub close_requested: bool,
     /// Is the window currently visible?
     pub is_visible: bool,
@@ -1837,7 +1733,7 @@ pub struct WindowFlags {
     pub has_focus: bool,
     /// Is smooth scrolling enabled for this window?
     pub smooth_scroll_enabled: bool,
-    /// Is automatic TAB switching supported?
+    /// Whether automatic Tab-key focus switching is enabled.
     pub autotab_enabled: bool,
     /// Enable client-side decorations (custom titlebar with CSD)
     /// Only effective when decorations == `WindowDecorations::None`
@@ -1848,58 +1744,40 @@ pub struct WindowFlags {
     /// Use native context menus instead of Azul window-based context menus
     /// Default: true on Windows/macOS, false on Linux
     pub use_native_context_menus: bool,
-    /// Keep window above all others (even from other applications)
-    /// Platform-specific: Uses `SetWindowPos(HWND_TOPMOST)` on Windows, [`NSWindow` setLevel:] on
-    /// macOS, _`NET_WM_STATE_ABOVE` on X11, `zwlr_layer_shell` on Wayland
+    /// Keeps the window above all other windows across applications.
+    ///
+    /// - Windows: `SetWindowPos(HWND_TOPMOST)`
+    /// - macOS: `[NSWindow setLevel:]`
+    /// - X11: `_NET_WM_STATE_ABOVE`
+    /// - Wayland: `zwlr_layer_shell`
     pub is_top_level: bool,
     /// Prevent system from sleeping while window is open
     /// Platform-specific: Uses `SetThreadExecutionState` on Windows, `IOPMAssertionCreateWithName`
     /// on macOS, org.freedesktop.ScreenSaver.Inhibit on Linux
     pub prevent_system_sleep: bool,
-    /// Desired fullscreen-transition style.
+    /// Desired fullscreen transition behavior for the next transition (actual current state remains in `WindowFlags::frame`).
     ///
-    /// On macOS this controls whether entering/leaving fullscreen plays the
-    /// system animation (`Slow*`) or transitions immediately (`Fast*`). On
-    /// other platforms `Slow*` and `Fast*` behave identically.
-    ///
-    /// The actual current frame state still lives in `WindowFlags::frame`; this
-    /// field only describes how the next transition should be performed.
+    /// On macOS, controls whether entering or leaving fullscreen uses the animated system transition (`Slow*`) or changes immediately (`Fast*`); both behave identically on other platforms.
     pub fullscreen_mode: FullScreenMode,
-    /// Draw UNDER the notch, the home indicator and the status bar (10c-v).
+    /// Whether content draws under hardware cutouts, rounded corners, and system bars.
     ///
-    /// `false` (the default, and the browser's `viewport-fit=auto`): the
-    /// engine insets the root layout by the platform's safe-area insets, so
-    /// nothing lands under a bar and the window's clear colour shows there.
-    /// `true` (`viewport-fit=cover`): the root fills the whole surface and the
-    /// app places its own content with `get_safe_area_insets()` - what a
-    /// full-screen video, a map or a photo viewer wants. The on-screen
-    /// keyboard is never part of this: it is a transient occlusion the app
-    /// reads from `get_safe_area_insets().keyboard`.
+    /// - `false` (default, like `viewport-fit=auto`): Insets the root layout by the platform safe area so content stays clear of notches and bars, showing the window clear color in the margins.
+    /// - `true` (like `viewport-fit=cover`): Fills the entire surface and leaves safe-area placement to the app via `get_safe_area_insets()`.
+    /// - The on-screen keyboard is excluded from this setting and is always reported separately in `get_safe_area_insets().keyboard`.
     pub extend_into_safe_area: bool,
-    /// Keep this window out of screen captures and recordings: what another program (a screen recorder, a
-    /// screen share, the system's own screenshot) can read of the window, which is nothing, so that the
-    /// desktop it records shows what lies behind the window instead. A window that records the screen (a
-    /// preview of the camera, a recording indicator) wants it, or the recording would show itself.
+    /// Excludes this window's contents from screen captures, recordings, and screen sharing so underlying desktop content shows instead (default: `false`).
     ///
-    /// Platform-specific: macOS sets the window's sharing type to none (`NSWindowSharingNone`; the system
-    /// documents that such a window also takes no part in some services that read windows), Windows 10
-    /// version 2004 and later sets `WDA_EXCLUDEFROMCAPTURE` (an older Windows may refuse it), X11 and
-    /// Wayland give a program no way to do it and the flag has no effect there.
-    /// Default: `false`, and a window that does not ask is left as the system made it.
+    /// - macOS: Sets `NSWindowSharingNone` (also excludes the window from certain system window-reading services).
+    /// - Windows 10 (version 2004+): Sets `WDA_EXCLUDEFROMCAPTURE`; earlier Windows versions may ignore or reject it.
+    /// - X11 / Wayland: No effect, as the protocols provide no mechanism to hide a window from capture.
     pub exclude_from_capture: bool,
-    /// The content of the window's tabs is folded away: the tab strip's one chevron (`TabHeader::with_content_toggle`,
-    /// `Ribbon::with_content_toggle`) flips it, and every `TabContent` and every ribbon band built for the window
-    /// shows nothing while it is set (the list under the strip gets the room). Per window, and the app may start
-    /// the window with it set (`WindowCreateOptions`) or read it back from the window's state. Default: `false`.
+    /// Whether the content of this window's tabs and ribbon bands is collapsed (default: `false`).
+    ///
+    /// Toggled per window by the tab-strip chevron (`TabHeader::with_content_toggle`, `Ribbon::with_content_toggle`), hiding `TabContent` and ribbon bands so space goes to content below. Can also be configured at startup via `WindowCreateOptions`.
     pub tab_content_hidden: bool,
-    /// What the app asks of the system bars (status bar, navigation bar) and of the cutout area: hide
-    /// them, light or dark icons, draw into the area of the camera cutout. APPENDED for ABI stability.
-    /// A shell without such bars (a desktop) ignores it. Default: everything as the system has it.
+    /// Requested appearance and cutout behavior for mobile system bars (status bar and navigation bar); ignored on desktop shells. Defaults to system defaults.
     pub system_bars: crate::display_features::SystemBarsOptions,
-    /// The test hook of `display_features`: make this window behave as if it sat on the display of
-    /// a Pixel 8 or an iPhone (insets, cutouts, bars, corners, sensor), on any platform, so host
-    /// tests and screenshots of a desktop window show what a phone shows. `Off` (the default) leaves
-    /// what the shell reports. APPENDED for ABI stability.
+    /// Overrides display geometry (insets, cutouts, bars, rounded corners, sensors) to simulate a mobile device such as a Pixel 8 or iPhone on desktop hosts for testing and screenshots. Defaults to `Off`.
     pub display_preset: crate::display_features::DisplayPreset,
 }
 
@@ -1949,13 +1827,9 @@ pub enum WindowDecorations {
     /// No title text but controls visible (extended frame).
     /// The application must draw its own title text.
     NoTitle,
-    /// Like `NoTitle`, but the framework auto-injects a `Titlebar`
-    /// at the top of the user's DOM after calling the layout callback.
+    /// Like `NoTitle`, but automatically injects a `Titlebar` node at the top of the DOM after the layout callback runs.
     ///
-    /// The injected titlebar reads `TitlebarMetrics` from `SystemStyle` for
-    /// correct padding around the OS-drawn window control buttons, uses the
-    /// system title font, and carries the `__azul-native-titlebar` class for
-    /// automatic window-drag activation.
+    /// The injected titlebar reads `TitlebarMetrics` from `SystemStyle` to pad around native window controls, uses the system title font, and adds the `__azul-native-titlebar` class for automatic window dragging.
     NoTitleAutoInject,
     /// No controls visible but title bar area present
     NoControls,
@@ -1963,18 +1837,12 @@ pub enum WindowDecorations {
     None,
 }
 
-/// Compositor blur/transparency effects for window background.
+/// Compositor blur and per-pixel transparency mode for the window background.
 ///
-/// Anything but `Opaque` gives the window PER-PIXEL alpha on the CPU path:
-/// the frame is cleared to transparent and whatever the content leaves at
-/// alpha 0 shows the desktop through (a `border-radius` on the body makes
-/// real rounded corners; a clip mask on the body makes any shape). The
-/// window's INPUT shape follows that alpha as well - clicks on fully
-/// transparent pixels fall through to whatever is behind, on every backend
-/// (macOS does this by itself for a non-opaque window; X11 gets an `XShape`,
-/// Wayland an input region, Windows a window region). This is partial
-/// (per-pixel) transparency, not whole-window opacity; X11 without an ARGB
-/// visual falls back to `_NET_WM_WINDOW_OPACITY`, which is whole-window.
+/// Any variant other than `Opaque` enables per-pixel alpha on the CPU path (allowing rounded `border-radius` corners or clip masks to reveal the desktop) and restricts the window's input hit-test shape to non-transparent pixels:
+/// - macOS: Handled natively for non-opaque windows.
+/// - X11: Uses `XShape` for input shaping; without an ARGB visual, falls back to whole-window opacity (`_NET_WM_WINDOW_OPACITY`).
+/// - Wayland / Windows: Updates the platform input or window region to match alpha.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash, Default)]
 #[repr(C)]
 pub enum WindowBackgroundMaterial {
@@ -2114,15 +1982,15 @@ unsafe impl Send for PlatformSpecificOptions {}
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct WindowsWindowOptions {
-    /// STARTUP only: Whether the window should allow drag + drop operations (default: true)
+    /// Startup-only: whether the window accepts drag-and-drop operations (default: `true`).
     pub allow_drag_and_drop: bool,
-    /// STARTUP only: Sets `WS_EX_NOREDIRECTIONBITMAP`
+    /// Startup-only: sets the `WS_EX_NOREDIRECTIONBITMAP` extended window style.
     pub no_redirection_bitmap: bool,
-    /// STARTUP only: Window icon (decoded bytes), appears at the top right corner of the window
+    /// Startup-only: decoded window icon bytes displayed in the window titlebar.
     pub window_icon: OptionWindowIcon,
-    /// READWRITE: Taskbar icon (decoded bytes), usually 256x256x4 bytes large (`ICON_BIG`).
+    /// Read-write decoded taskbar icon bytes (`ICON_BIG`, typically 256x256x4 RGBA).
     ///
-    /// Can be changed in callbacks / at runtime.
+    /// Can be updated dynamically from callbacks at runtime.
     pub taskbar_icon: OptionTaskBarIcon,
     // NOTE: the old Windows-specific `parent_window: OptionHwndHandle` field was
     // removed in favor of the cross-platform `WindowCreateOptions.parent_window_id`
@@ -2147,9 +2015,7 @@ impl Default for WindowsWindowOptions {
 #[repr(C)]
 #[derive(Default)]
 pub enum XWindowType {
-    /// A desktop feature. This can include a single window containing desktop icons with the same
-    /// dimensions as the screen, allowing the desktop environment to have full control of the
-    /// desktop, without the need for proxying root window clicks.
+    /// Desktop backdrop window (`_NET_WM_WINDOW_TYPE_DESKTOP`), such as a screen-sized window hosting desktop icons managed directly by the desktop environment.
     Desktop,
     /// A dock or panel feature. Typically a Window Manager would keep such windows on top of all
     /// other windows.
@@ -2170,8 +2036,7 @@ pub enum XWindowType {
     /// A popup menu that usually appears when the user right clicks on an object.
     /// This property is typically used on override-redirect windows.
     PopupMenu,
-    /// A tooltip window. Usually used to show additional information when hovering over an object
-    /// with the cursor. This property is typically used on override-redirect windows.
+    /// Tooltip window (`_NET_WM_WINDOW_TYPE_TOOLTIP`) displaying hover information, typically used with override-redirect windows.
     Tooltip,
     /// The window is a notification.
     /// This property is typically used on override-redirect windows.
@@ -2235,18 +2100,13 @@ pub struct LinuxWindowOptions {
     pub wayland_theme: OptionWaylandTheme,
     /// Optional window icon bitmap set on X11 `_NET_WM_ICON` and taskbar entries.
     pub window_icon: OptionWindowIcon,
-    /// Build window with `_GTK_THEME_VARIANT` hint set to the specified value. Currently only
-    /// relevant on X11. Can only be set at window creation, can't be changed in callbacks.
+    /// Startup-only X11 `_GTK_THEME_VARIANT` window property hint; cannot be changed after window creation.
     pub x11_gtk_theme_variant: OptionString,
-    /// Build window with a given application ID. It should match the `.desktop` file distributed
-    /// with your program. Only relevant on Wayland.
-    /// Can only be set at window creation, can't be changed in callbacks.
+    /// Startup-only Wayland application ID matching the distributed `.desktop` file; cannot be changed after window creation.
     ///
-    /// For details about application ID conventions, see the
-    /// [Desktop Entry Spec](https://specifications.freedesktop.org/desktop-entry-spec/desktop-entry-spec-latest.html#desktop-file-id)
+    /// See the [Desktop Entry Spec](https://specifications.freedesktop.org/desktop-entry-spec/desktop-entry-spec-latest.html#desktop-file-id) for ID conventions.
     pub wayland_app_id: OptionString,
-    /// Build window with `WM_CLASS` hint; defaults to the name of the binary. Only relevant on
-    /// X11. Can only be set at window creation, can't be changed in callbacks.
+    /// Startup-only X11 `WM_CLASS` property values (defaults to the binary name); cannot be changed after window creation.
     pub x11_wm_classes: StringPairVec,
     /// Build window with `_NET_WM_WINDOW_TYPE` hint; defaults to `Normal`. Only relevant on X11.
     /// Can only be set at window creation, can't be changed in callbacks.
@@ -2393,17 +2253,11 @@ impl_option!(
 #[derive(Debug, Default, Copy, Clone, PartialEq, PartialOrd, Eq)]
 #[repr(C)]
 pub struct MacWindowOptions {
-    /// Where the window's close / minimize / zoom buttons (the "traffic
-    /// lights") sit: the close button's top-left corner, in points from the
-    /// window's top-left corner, the other two following at `AppKit`'s own
-    /// spacing (Electron's `trafficLightPosition`). `None` leaves them where
-    /// `AppKit` puts them.
+    /// Top-left position in points of the macOS close/minimize/zoom traffic light buttons relative to the window's top-left corner, or `None` for the default `AppKit` placement.
     ///
-    /// For a window whose content runs under its titlebar
-    /// (`WindowDecorations::NoTitle`) and whose own title row is taller than
-    /// `AppKit`'s 28pt bar - a tab strip in the titlebar centres them on its
-    /// tabs with `TabsInTitlebar::traffic_light_position`. Kept through
-    /// resizes and full screen; ignored on every other platform.
+    /// - Positions the close button at the given offset while spacing the other two buttons using `AppKit`'s standard spacing (analogous to Electron's `trafficLightPosition`).
+    /// - Useful with `WindowDecorations::NoTitle` when custom titlebar content (such as `TabsInTitlebar::traffic_light_position`) is taller than the standard 28pt `AppKit` titlebar.
+    /// - Preserved across resizes and fullscreen transitions; ignored on non-macOS platforms.
     pub traffic_light_position: OptionLogicalPosition,
 }
 
@@ -3372,32 +3226,19 @@ impl Hash for TaskBarIcon {
     }
 }
 
-/// A built-in system dialog the engine presents on the app's behalf.
+/// Built-in system dialog types invoked via `CallbackInfo::invoke_system_dialog`.
 ///
-/// Invoked via `CallbackInfo::invoke_system_dialog`. These dialogs are
-/// rendered by azul itself in a new window that is always CPU-rendered - a
-/// dialog reporting a problem (possibly a GPU problem) must not depend on
-/// the GPU working.
+/// Always rendered by Azul in a separate CPU-rendered window so diagnostics and consent dialogs remain usable even if GPU rendering fails.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum SysDialogType {
-    /// "Report a problem": a message box (user text + optional screenshot of
-    /// the current window + optional system information) mailed to
-    /// `AppConfig.report_problem`, or saved to disk when no address is set.
+    /// "Report a problem" dialog collecting a user message plus optional screenshot and system info, sent to `AppConfig.report_problem` or saved to disk if unset.
     ReportProblem,
-    /// "Check for updates": runs the update check on a background thread,
-    /// shows the release's Markdown changelog, and - only where the install
-    /// permits self-update and the user consents - downloads and applies it.
-    /// Package-managed installs get a "update via your package manager" note.
+    /// "Check for updates" dialog that checks for releases in the background, displays the Markdown changelog, and applies self-updates when permitted and confirmed (or advises package-manager updates otherwise).
     UpdateVersion,
-    /// "Data collection": the telemetry consent dialog. Lists every
-    /// instrument the app can record with per-metric checkmarks, the four
-    /// signal switches (crashes / logs / metrics / app state on crash), and
-    /// "remember for all azul apps" (writes the machine-wide shared config).
+    /// "Data collection" consent dialog listing recordable instruments, signal toggles (crashes, logs, metrics, crash app state), and a machine-wide preference option across Azul apps.
     TelemetryConsent,
-    /// "Graphics check": shows what the engine's GPU probe found (vendor /
-    /// renderer / verdict) and, when GPU rendering is unusable, per-platform
-    /// driver guidance - for apps that NEED working video acceleration.
+    /// "Graphics check" dialog showing the GPU probe result (vendor, renderer, verdict) and platform driver guidance when hardware acceleration is unusable.
     GpuCheck,
 }
 

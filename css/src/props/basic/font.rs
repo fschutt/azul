@@ -44,15 +44,10 @@ use crate::{
 
 // --- Font Weight ---
 
-/// Represents the `font-weight` property (CSS Fonts 4 section 2.2): a number
-/// from 1 to 1000, or `lighter` / `bolder`, which are relative to the parent's
-/// weight.
+/// Represents the `font-weight` CSS property (CSS Fonts 4, s2.2): an absolute `FloatValue` in `1..=1000` or relative `lighter` / `bolder`.
 ///
-/// `normal` is 400 and `bold` is 700 (`NORMAL`, `BOLD`); the
-/// hundreds are constants too (`W100` to `W900`). The number
-/// is a `FloatValue`, so `350` and `650.5` are weights like any other: a
-/// variable font draws them exactly, a static family picks the face nearest
-/// to them.
+/// - `NORMAL` (`400`), `BOLD` (`700`), and `W100`..`W900` are provided as constants.
+/// - Fractional weights (such as `650.5`) are preserved for variable fonts and matched to the nearest static face.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum StyleFontWeight {
@@ -217,12 +212,9 @@ impl FormatAsRustCode for StyleFontWeight {
 
 // --- Font Style ---
 
-/// Represents the `font-style` property: `normal`, `italic`, or `oblique` with
-/// an optional angle (CSS Fonts 4 section 2.3).
+/// Represents the `font-style` CSS property (CSS Fonts 4, s2.3): `normal`, `italic`, or `oblique` with an optional slant angle.
 ///
-/// The angle is the slant in degrees, from -90 to 90, a positive angle leaning
-/// to the right (the `slnt` axis of a variable font runs the other way). A bare
-/// `oblique` is `oblique 14deg` (`OBLIQUE`).
+/// Slant angles range from `-90` to `90` degrees (positive leans right, opposite the OpenType `slnt` axis); bare `oblique` defaults to `14deg` (`OBLIQUE`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 pub enum StyleFontStyle {
@@ -282,19 +274,14 @@ impl FormatAsRustCode for StyleFontStyle {
 
 // --- Font Variant Numeric ---
 
-/// The `font-variant-numeric` property (CSS Fonts 4 s6.7): which numeric
-/// glyph forms the text asks the font for, as OpenType features. One choice
-/// per group, any combination of groups:
+/// Represents the inherited `font-variant-numeric` CSS property (CSS Fonts 4, s6.7) mapping numeric styles to OpenType features.
 ///
-/// - figures: `lining-nums` (`lnum`) or `oldstyle-nums` (`onum`);
-/// - spacing: `proportional-nums` (`pnum`) or `tabular-nums` (`tnum`: every
-///  digit one advance, so a column of times or prices lines up);
-/// - fractions: `diagonal-fractions` (`frac`) or `stacked-fractions` (`afrc`);
-/// - `ordinal` (`ordn`) and `slashed-zero` (`zero`).
+/// - Figures: `lining-nums` (`lnum`) or `oldstyle-nums` (`onum`)
+/// - Spacing: `proportional-nums` (`pnum`) or `tabular-nums` (`tnum`)
+/// - Fractions: `diagonal-fractions` (`frac`) or `stacked-fractions` (`afrc`)
+/// - Flags: `ordinal` (`ordn`) and `slashed-zero` (`zero`)
 ///
-/// `normal`, the initial value (every field `false`), asks for none of them.
-/// Inherited. A font without a feature shapes the text as if it had not been
-/// asked.
+/// The initial value `normal` enables none of these features; fonts lacking a requested feature ignore it.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 #[allow(clippy::struct_excessive_bools)] // one flag per CSS keyword, as the grammar has them
@@ -460,17 +447,9 @@ pub fn parse_style_font_variant_numeric(
 
 // --- Font Variant Caps ---
 
-/// The `font-variant-caps` property (CSS Fonts 4 s6.6): which capital forms
-/// the text asks the font for.
+/// Represents the inherited `font-variant-caps` CSS property (CSS Fonts 4, s6.6): `small-caps` (`smcp`), `all-small-caps` (`smcp` + `c2sc`), `petite-caps` / `all-petite-caps` (`pcap`, `c2pc`), `unicase` (`unic`), and `titling-caps` (`titl`).
 ///
-/// `small-caps` (`smcp`: lowercase letters as
-/// small capitals), `all-small-caps` (`smcp` and `c2sc`: every letter),
-/// `petite-caps` / `all-petite-caps` (`pcap`, `c2pc`), `unicase` (`unic`)
-/// and `titling-caps` (`titl`). Inherited.
-///
-/// A font without small capitals gets them synthesized, as Chrome does: the
-/// letter's capital at 0.7 of the font size (petite capitals fall back to
-/// small capitals first, as the spec says).
+/// Fonts lacking small capitals synthesize them from uppercase glyphs scaled by `0.7` (with petite capitals falling back to small capitals first).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontVariantCaps {
@@ -552,16 +531,9 @@ pub fn parse_style_font_variant_caps(
 
 // --- Font Feature Settings ---
 
-/// The `font-feature-settings` property (CSS Fonts 4 s6.12): OpenType
-/// features turned on, off or to an alternate by their tag.
+/// Represents the inherited `font-feature-settings` CSS property (CSS Fonts 4, s6.12) enabling, disabling, or indexing OpenType feature tags above `font-variant-*`.
 ///
-/// On top of what the shaper and the `font-variant-*` properties ask for -
-/// `"tnum"`, `"liga" 0`, `"salt" 2`. Inherited.
-///
-/// Held as its canonical CSS text (`normal`, or the tags in double quotes,
-/// each followed by its value unless that is 1, separated by `, `): one
-/// string keeps the value a single C struct. `features` reads the
-/// tags back; a tag given twice keeps only its last value.
+/// Stored as canonical CSS text (`normal` or comma-separated quoted tags such as `"tnum", "liga" 0, "salt" 2`) for FFI compatibility; `features()` parses back the last value given for each tag.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleFontFeatureSettings {
@@ -772,12 +744,7 @@ pub struct FontRef {
     pub parsed: *const c_void,
     /// Reference counter for memory management
     pub copies: *const AtomicUsize,
-    /// Process-unique, monotonically-assigned identity of this parsed font.
-    /// Shared by shallow clones (same font), fresh for each `new`. Used for
-    /// `Eq`/`Ord`/`Hash` instead of the `parsed` pointer so that freeing a
-    /// font and reusing its heap address can't forge identity - the same
-    /// aliasing fix applied to `ImageRef`. (Content-level dedup still uses the
-    /// separate content hash via `font_ref_get_hash`.)
+    /// Process-unique monotonic ID for this parsed font instance, shared across shallow clones and used for `Eq`/`Ord`/`Hash` instead of heap pointer addresses (content deduplication uses `font_ref_get_hash`).
     pub id: u64,
     /// Whether to run the destructor on drop
     pub run_destructor: bool,
@@ -909,8 +876,7 @@ impl Drop for FontRef {
 ///
 /// Can be:
 /// - `System(AzString)`: A named font family (e.g., "Arial", "Times New Roman")
-/// - `SystemType(SystemFontType)`: A semantic system font type (e.g., `system:ui`,
-///  `system:monospace`)
+/// - `SystemType(SystemFontType)`: A semantic system font type (e.g., `system:ui`, `system:monospace`)
 /// - `File(AzString)`: A font loaded from a file URL
 /// - `Ref(FontRef)`: A reference to a pre-loaded font
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

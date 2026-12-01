@@ -198,14 +198,10 @@ impl Timer {
         }
     }
 
-    /// How often, in REAL milliseconds, the platform layer should wake to service
-    /// this timer.
+    /// Returns the platform wake interval in real milliseconds required to service this timer.
     ///
-    /// A `Duration::Tick` interval is a FRAME count, so it is converted at the
-    /// nominal frame rate rather than passed through. Passing it through treated
-    /// one tick as one millisecond, so a `5t` interval asked the OS to wake ~16x
-    /// more often than the timer could possibly fire - a measurable idle burn for
-    /// a timer that flips at most every 5 frames.
+    /// Converts `Duration::Tick` frame-count intervals using the nominal frame rate rather than
+    /// treating ticks as 1 ms, avoiding excess idle wakeups.
     ///
     /// # Returns
     ///
@@ -300,11 +296,11 @@ impl Timer {
         self
     }
 
-    /// Invoke the timer callback and update internal state.
+    /// Invokes the timer callback if its delay or interval has elapsed and updates internal timer
+    /// state.
     ///
-    /// Returns a `TimerCallbackReturn` with `DoNothing` + `Continue` if the timer
-    /// is not ready to run yet (delay not elapsed for first run, or interval not
-    /// elapsed for subsequent runs). Forces `Terminate` when the timeout expires.
+    /// Returns `DoNothing` + `Continue` when not yet ready, and forces `Terminate` if the timeout
+    /// has expired.
     ///
     /// # Arguments
     ///
@@ -434,10 +430,8 @@ impl Default for Timer {
     }
 }
 
-/// Information passed to timer callbacks.
-///
-/// This wraps `CallbackInfo` and adds timer-specific fields like `call_count` and `frame_start`.
-/// `CallbackInfo` methods are available via explicit delegation methods below.
+/// Context passed to timer callbacks, wrapping `CallbackInfo` with timer-specific state
+/// (`call_count`, `frame_start`) and delegated `CallbackInfo` methods.
 #[derive(Debug, Clone)]
 #[repr(C)]
 #[allow(clippy::pub_underscore_fields)] // _abi_ref/_abi_mut: intentional FFI/api.json ABI-stability

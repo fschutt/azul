@@ -184,7 +184,7 @@ pub enum WizardLayoutSize {
     /// The host's size (a window the app sized, a backstage page).
     #[default]
     Fill,
-    /// 500 x 380: the NSIS / Inno Setup installer.
+    /// Compact 500 x 380 installer layout.
     Compact,
     /// 640 x 480: the classic wizard.
     Classic,
@@ -252,8 +252,7 @@ pub struct WizardLayout {
     /// Why Next is held ("Accept the license agreement to continue."), or
     /// empty: a reason holds Next and the button row shows it.
     pub blocked_reason: AzString,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// How the page is framed: rail, banner or side panel.
     pub style: WizardLayoutStyle,

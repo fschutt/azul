@@ -80,11 +80,9 @@ pub static ALL_SYSTEM_SOUNDS: [SystemSound; SYSTEM_SOUND_COUNT] = [
     SystemSound::ScreenCapture,
 ];
 
-/// A system sound, named by what it MEANS and not by the file or the id that plays it.
+/// Semantic system sound identifier independent of platform filenames or IDs.
 ///
-/// The set is the union of what the platforms' own toolkits have a sound for. A platform that has
-/// none for a meaning walks `SystemSound::fallback` and, when nothing on the way has a route,
-/// plays nothing and says so (`Silence::NoSystemRoute`).
+/// - Platforms without a direct mapping walk `SystemSound::fallback`; if no fallback has a route, playback stays silent and returns `Silence::NoSystemRoute`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum SystemSound {
@@ -122,7 +120,7 @@ pub enum SystemSound {
     Notification,
     /// A task finished successfully.
     Success,
-    /// Something the user should know, which asks nothing of them.
+    /// Informational alert requiring no user action.
     Info,
     /// The app asks the user a question.
     Question,

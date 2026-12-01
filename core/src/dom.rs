@@ -612,47 +612,32 @@ pub enum NodeType {
     Placeholder,
 
     // Special content types
-    /// Text content, `::text`.
-    /// Uses `BoxOrStatic` to keep `NodeType` small (~16B vs ~72B with inline `AzString`)
-    /// and to allow static text references in the future.
+    /// Text content (`::text`), stored in `BoxOrStatic` to keep `NodeType` compact (~16 B vs ~72 B inline).
     Text(BoxOrStatic<AzString>),
     /// Image element, `::image`.
     /// Uses `BoxOrStatic` to keep `NodeType` small.
     Image(BoxOrStatic<ImageRef>),
     /// `VirtualView` (embedded content) - payload stored in `NodeDataExt.virtual_view`
     VirtualView,
-    /// `<transient-window>` - a popup that is a real OS window drawn from this
-    /// node's subtree. Contributes nothing to layout while closed; when `open`
-    /// the engine materialises the children as a window anchored to the PARENT.
-    /// See `crate::transient`.
+    /// `<transient-window>` popup drawn as a native OS window from this node's subtree (see `crate::transient`).
+    ///
+    /// Zero-size in layout while closed; when `open`, materializes its children in a window anchored to the parent.
     TransientWindow(crate::transient::TransientWindowConfig),
-    /// Icon element - resolved to actual content by `IconProvider`.
-    /// The string is the icon name (e.g., "home", "settings", "search").
-    /// Uses `BoxOrStatic` to keep `NodeType` small.
+    /// Icon element resolved by `IconProvider` from its icon name (e.g., `"home"`, `"settings"`, `"search"`), stored in `BoxOrStatic` to keep `NodeType` compact.
     Icon(BoxOrStatic<AzString>),
-    /// Invisible probe node that signals "this subtree needs the user's
-    /// GPS / network location". Zero-size in layout, skipped in the
-    /// display list. The `GeolocationManager` walks the styled DOM for
-    /// these at end-of-layout and starts / stops the matching native
-    /// subscription.
+    /// Invisible zero-size probe node indicating that its subtree needs the user's GPS or network location.
+    ///
+    /// Skipped in display lists; `GeolocationManager` walks the styled DOM after layout to start or stop the matching native subscription.
     GeolocationProbe(crate::geolocation::GeolocationProbeConfig),
-    /// the canonical page-break element: an empty block the UA styles with
-    /// `break-before: page`. The pagination estimator and a screen DOM
-    /// treat it identically; sibling margins collapse through it, so
-    /// materializing an estimated break does not move content. XML tag:
-    /// `<pagebreak/>`; constructor: `Dom::create_page_break`.
+    /// Canonical page-break element (`<pagebreak/>`, constructed via `Dom::create_page_break`), styled with `break-before: page`.
+    ///
+    /// Treated identically by pagination estimation and screen layout; sibling margins collapse through it so materialized breaks do not shift content.
     PageBreak,
-    /// `<webview src=..>` - a native web view embedded as a replaced
-    /// element (300x150 unless sized), the page in the node's `src`
-    /// attribute. It reports its navigations, loads and title to the app as
-    /// `ComponentEventFilter::WebView*` events; there is no script bridge.
-    /// The config rides inline like `TransientWindow`'s. See
-    /// `crate::webview`; constructor: `Dom::create_webview`.
+    /// `<webview src=..>` native web view embedded as a replaced element (300x150 by default) loading the `src` attribute (see `crate::webview` and `Dom::create_webview`).
+    ///
+    /// Emits `ComponentEventFilter::WebView*` navigation, load, and title events without a script bridge.
     WebView(crate::webview::WebViewConfig),
-    /// `::footnote-call`: the mark left in the text where a footnote
-    /// (`float: footnote`) was taken out of the flow. Generated content,
-    /// made as the SIBLING before its footnote element
-    /// (`crate::generated_content`). APPENDED at the end for ABI stability.
+    /// `::footnote-call` generated-content marker left inline where a `float: footnote` element was extracted, inserted as the sibling before the footnote (`crate::generated_content`).
     FootnoteCall,
     /// `::footnote-marker`: the mark at the start of a footnote, its first
     /// child.
@@ -1452,11 +1437,7 @@ pub struct AttributeNameValue {
     pub value: AzString,
 }
 
-/// Strongly-typed HTML attribute with type-safe values.
-///
-/// This enum provides a type-safe way to represent HTML attributes, ensuring that
-/// values are validated at compile-time and properly converted to their string
-/// representations at runtime.
+/// Strongly-typed HTML attribute with compile-time value validation and string conversion.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum AttributeType {
@@ -1537,14 +1518,9 @@ pub enum AttributeType {
     TabIndex(i32),
     /// Element can receive focus (`tabindex="0"` equivalent)
     Focusable,
-    /// Take focus when this element mounts (`autofocus`): when the window
-    /// first shows it, and when a rebuilt DOM adds it later (a dialog or an
-    /// overview that opens takes the keyboard).
+    /// Requests keyboard focus when the element mounts (`autofocus`), both on initial window display and in rebuilt DOM subtrees such as dialogs.
     ///
-    /// HTML semantics: the first autofocus element in the document wins, and
-    /// it is focused without showing a focus ring - the ring is for keyboard
-    /// navigation (`:focus-visible`), and a form that opens with its first
-    /// field ringed looks like the user pressed Tab when they did not.
+    /// Follows HTML semantics: the first autofocus element in document order wins and is focused without triggering the `:focus-visible` keyboard ring.
     Autofocus,
 
     /// Language code (`lang="..."`)
@@ -1846,22 +1822,16 @@ pub struct NodeData {
     ///
     /// `On::Click` -> `Callback(my_button_click_handler)`
     pub callbacks: CoreCallbackDataVec,
-    /// Inline style: a `Css` value that applies only to this node (implicit `:scope`).
-    /// Each rule carries conditions (@media/@os/:hover/...) and declarations; rules
-    /// produced by parsing inline strings are tagged `rule_priority::INLINE`, while
-    /// widget defaults pushed via `with_css_props` keep the same INLINE priority so
-    /// they override author CSS - preserving the cascade priority that the previous
-    /// per-property `css_props` field had.
+    /// Inline `Css` rules scoped implicitly to this node (`:scope`), supporting conditional rules (`@media`, `@os`, `:hover`).
+    ///
+    /// Rules parsed from inline strings and widget defaults added via `with_css_props` carry `rule_priority::INLINE` so they override author CSS.
     pub style: azul_css::css::Css,
     /// Packed flags: `tab_index` + contenteditable + `is_anonymous`.
     pub flags: NodeFlags,
     /// Optional extra accessibility information about this DOM node (MSAA, AT-SPI, UA).
     /// 8 bytes (Option<Box<T>> is pointer-sized).
     pub accessibility: Option<Box<AccessibilityInfo>>,
-    /// Stores "extra", not commonly used data of the node: clip-mask, menus, etc.
-    ///
-    /// SHOULD not EXPOSED IN the API - necessary to retroactively add functionality
-    /// to the node without breaking the ABI.
+    /// Internal overflow storage for less common node data (clip masks, menus, virtual views); not exposed in the public API.
     extra: Option<Box<NodeDataExt>>,
     /// Fluent arguments for localizable text nodes.
     pub fluent_args: Option<Box<FluentArgKVVec>>,
@@ -2616,27 +2586,23 @@ impl Hash for NodeDataExt {
     }
 }
 
-/// A callback function used to merge the state of an old dataset into a new one.
+/// Callback invoked to transfer heavy state (such as video decoders or WebGL contexts) from an old dataset into a new one across DOM rebuilds.
 ///
-/// This enables components with heavy internal state (video players, WebGL contexts)
-/// to preserve their resources across frames, while the DOM tree is recreated.
-///
-/// The callback receives both the old and new datasets as `RefAny` (cheap shallow clones)
-/// and returns the dataset that should be used for the new node.
+/// Receives both old and new datasets as shallow-cloned `RefAny` values and returns the merged `RefAny` for the new node.
 ///
 /// # Example
 ///
 /// ```rust,ignore
 /// fn merge_video_state(new_data: RefAny, old_data: RefAny) -> RefAny {
-///  // Transfer heavy resources from old to new
-///  if let (Some(mut new), Some(old)) = (
-///  new_data.downcast_mut::<VideoState>(),
-///  old_data.downcast_ref::<VideoState>()
-///  ) {
-///  new.decoder = old.decoder.take();
-///  new.gl_texture = old.gl_texture.take();
-///  }
-///  new_data // Return the merged state
+///     // Transfer heavy resources from old to new
+///     if let (Some(mut new), Some(old)) = (
+///         new_data.downcast_mut::<VideoState>(),
+///         old_data.downcast_ref::<VideoState>(),
+///     ) {
+///         new.decoder = old.decoder.take();
+///         new.gl_texture = old.gl_texture.take();
+///     }
+///     new_data // Return the merged state
 /// }
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -2808,17 +2774,12 @@ impl TabIndex {
     }
 }
 
-/// Packed representation of tab index + contenteditable flag.
+/// Packed 32-bit node flags for contenteditable state, anonymous layout boxes, and tab index.
 ///
-/// Bit layout (32 bits):
-///  [31] contenteditable flag (1 = true)
-///  [30:29] `tab_index` variant:
-///  00 = None (no tab index set)
-///  01 = Auto
-///  10 = `OverrideInParent` (value in bits [28:0])
-///  11 = `NoKeyboardFocus`
-///  [28] `is_anonymous` (1 = anonymous box for table layout)
-///  [27:0] `OverrideInParent` value (max ~268 million)
+/// - Bit `31`: `contenteditable` flag (`1` = true).
+/// - Bits `30:29`: `tab_index` variant (`00` = `None`, `01` = `Auto`, `10` = `OverrideInParent`, `11` = `NoKeyboardFocus`).
+/// - Bit `28`: `is_anonymous` flag (`1` = anonymous table layout box).
+/// - Bits `27:0`: `OverrideInParent` value (max `268_435_455`).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct NodeFlags {
@@ -3794,11 +3755,9 @@ impl NodeData {
             .map_or(&[], |e| e.animation_callbacks.as_slice())
     }
 
-    /// Attach a presence-animation function under `name`, resolvable from
-    /// this node's `-azul-animation-in` / `-azul-animation-out` after
-    /// stylesheet `@keyframes`. `callback` is the TYPE-ERASED
-    /// `azul_layout::callbacks::ZombieAnimFnType` fn pointer cast to
-    /// `usize` (the type-erased `ZombieAnimCallback.cb`).
+    /// Attaches a presence-animation callback under `name`, resolvable from `-azul-animation-in` / `-azul-animation-out` after stylesheet `@keyframes`.
+    ///
+    /// `callback` wraps the type-erased `azul_layout::callbacks::ZombieAnimFnType` function pointer as `usize` (`ZombieAnimCallback.cb`).
     ///
     /// # Arguments
     ///
@@ -3958,9 +3917,7 @@ impl NodeData {
             }
         }
     }
-    /// Sets the IDs and classes by converting `IdOrClassVec` entries into
-    /// `AttributeType::Id`/`AttributeType::Class` and merging them into `self.attributes`.
-    /// Any existing Id/Class attributes are removed first.
+    /// Replaces any existing `Id` and `Class` attributes on `self.attributes` with entries from `ids_and_classes`.
     ///
     /// # Arguments
     ///
@@ -4362,10 +4319,7 @@ impl NodeData {
         self.set_attributes(v.into());
     }
 
-    /// Add a CSS property with optional conditions (hover, focus, active, etc.).
-    ///
-    /// Wraps the property in a single-declaration rule at `rule_priority::INLINE`
-    /// and appends it to this node's inline style.
+    /// Appends a conditional CSS property (`:hover`, `:focus`, `:active`, etc.) as a single-declaration `rule_priority::INLINE` rule in this node's inline style.
     ///
     /// # Arguments
     ///
@@ -5119,11 +5073,9 @@ impl DomNodeId {
     };
 }
 
-/// The document model, similar to HTML. This is a create-only structure, you don't actually read
-/// anything back from it. It's designed for ease of construction.
+/// Write-only tree-based document object model used to construct UI hierarchies before arena conversion.
 ///
-/// This is the "slow" tree-based DOM. For bulk construction (XML parsing),
-/// use `FastDom` which builds flat arenas directly and skips the tree->arena conversion.
+/// For bulk construction (such as XML parsing), prefer `FastDom`, which builds flat arenas directly without tree-to-arena conversion.
 #[repr(C)]
 #[derive(PartialEq, Clone)]
 pub struct Dom {
@@ -7553,10 +7505,9 @@ impl Dom {
         Self::create_menuitem_no_a11y().with_accessibility_info(aria.to_full_info())
     }
 
-    /// Creates a menu item element with text but without accessibility information.
+    /// Creates a menu item element with visible text and no separate accessibility label.
     ///
-    /// Prefer `Dom::create_menuitem_with_text` so that screen readers get a
-    /// distinct accessible name in addition to the visible text.
+    /// Prefer `Dom::create_menuitem_with_text` when screen readers need a distinct accessible name.
     ///
     /// # Arguments
     ///
@@ -8578,11 +8529,9 @@ impl Dom {
         self.estimated_total_children.saturating_add(1)
     }
 
-    /// Push a parsed `Css` onto this Dom subtree's `.css` list (the
-    /// `@scope`-like mechanism that `with_css(&str)` also feeds - a string
-    /// parses to a `Css` and lands here). The cascade selector-matches every
-    /// entry against the subtree; later pushes win at equal specificity.
-    /// This is the low-level Css-struct entry point; prefer `with_css(&str)`.
+    /// Appends a parsed `Css` stylesheet to this DOM subtree's scoped `.css` list (also used internally by `with_css(&str)`).
+    ///
+    /// Selectors match only within this subtree, with later entries winning at equal specificity; prefer `with_css(&str)` for string stylesheets.
     ///
     /// # Arguments
     ///

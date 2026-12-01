@@ -531,8 +531,7 @@ pub struct Toolbar {
     /// The width the bar may take, px: the items that do not fit go into
     /// the "more" menu. 0 = no limit.
     pub available_width: f32,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The items' widths as the bar last measured them (a `Resize` event's
     /// `widths`), whole px by item index; 0 or missing: the estimate.

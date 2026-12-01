@@ -196,10 +196,9 @@ const BACK_D: isize = 38;
 
 // -- Theme --
 
-/// Color palette from which a full `BackstageStyle` is derived via
-/// `BackstageStyle::from_theme`. All fields are plain colors, so themes
-/// are trivially constructible over FFI. Preset:
-/// `BackstageTheme::office_2013` (the default).
+/// Color palette used by `BackstageStyle::from_theme` to derive backstage styles.
+///
+/// All fields are plain colors for FFI constructibility; defaults to `BackstageTheme::office_2013`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct BackstageTheme {
@@ -597,77 +596,30 @@ fn theme_content(t: &BackstageTheme) -> CssPropertyWithConditionsVec {
 
 // -- Style --
 
-/// All part styles of the backstage. Every part defaults to the the Office-2013-era look
-/// look; replace any field for finer control (the same override API as
-/// `super::ribbon::RibbonStyle`).
+/// Visual style overrides for every DOM part of the backstage, defaulting to the Office-2013 look (same override API as `super::ribbon::RibbonStyle`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct BackstageStyle {
     /// The palette this style bundle was derived from. Kept for consumers
     /// deriving matching custom parts.
     pub theme: BackstageTheme,
-    /// Root container (horizontal: nav column beside the right side).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Root container style (horizontal: nav column beside the right side). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub root_style: OptionCssPropertyWithConditionsVec,
-    /// The nav column.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the nav column. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub nav_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the back `Button` (the ring).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Container style injected into the back `Button` (the ring). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub back_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the back `Button` (the arrow).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Icon style injected into the back `Button` (the arrow). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub back_icon_style: OptionCssPropertyWithConditionsVec,
-    /// One nav item.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for one nav item. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub nav_item_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the active nav item.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style properties appended to the active nav item. Defaults to `None` (derived from `theme` at render time); `Some(empty)` appends no properties.
     pub nav_item_active_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to a `gap_before` nav item.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style properties appended to a `gap_before` nav item. Defaults to `None` (derived from `theme` at render time); `Some(empty)` appends no properties.
     pub nav_item_gap_style: OptionCssPropertyWithConditionsVec,
-    /// The right side (title strip over content).
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the right side (title strip over content). Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub right_style: OptionCssPropertyWithConditionsVec,
-    /// The content host for the active pane.
-    ///
-    /// `None` means "no opinion": the part is derived from `theme` at
-    /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer - "no properties at all" - which the pre-filled field could
-    /// not express.
+    /// Style for the content host of the active pane. Defaults to `None` (derived from `theme` at render time); `Some(empty)` clears all properties.
     pub content_style: OptionCssPropertyWithConditionsVec,
 }
 
@@ -828,14 +780,11 @@ impl Default for BackstageStyle {
 
 // -- Behavior --
 
-/// The interactions the backstage performs by ITSELF. Each is the classic
-/// default and each can be turned off.
+/// Built-in backstage interactions enabled by default, each individually toggleable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct BackstageBehavior {
-    /// Pressing Escape invokes the back callback (office-2013: Esc leaves the
-    /// backstage). Attached as a window-level key handler on the root, so
-    /// it fires regardless of focus. Requires `Backstage::on_back`.
+    /// When `true`, pressing Escape anywhere in the window invokes `Backstage::on_back` via a root-level key handler.
     pub close_on_escape: bool,
 }
 
@@ -947,11 +896,7 @@ pub struct Backstage {
     pub behavior: BackstageBehavior,
     /// All part styles (defaults to the the Office-2013-era look look).
     pub style: BackstageStyle,
-    /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). Flat is the Office look `style`
-    /// describes; flora lays the flyout drawer of flora.css - a leaf of
-    /// paper, inset keys, the selected item a sunken stone - on the same
-    /// column. A part the caller set in `style` wins in either theme.
+    /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`); `Flat` uses `style`, `Flora` applies the flyout drawer look, and fields set in `style` override either theme.
     pub theme: OptionUiTheme,
 }
 
@@ -1165,11 +1110,7 @@ impl Backstage {
         self
     }
 
-    /// Renders the backstage in its theme: a pinned theme is that look; no
-    /// theme follows the app theme (every part carries both looks, each
-    /// inside its `@theme(<name>)` block, in the structure of the theme the
-    /// DOM is built for). The tree is built once either way, so the caller's
-    /// title strip and pane content are never cloned.
+    /// Renders the backstage DOM once without cloning title-strip or pane content, using the pinned theme or both `@theme(<name>)` rule sets when `theme` is `None`.
     ///
     /// # Returns
     ///

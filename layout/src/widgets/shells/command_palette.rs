@@ -270,8 +270,8 @@ pub struct ShellCommandPalette {
     pub on_run: OptionShellCommandPaletteOnRun,
     /// Escape or the backdrop: the app closes the palette.
     pub on_close: OptionButtonOnClick,
-    /// The widget theme this palette is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme this palette is pinned to (`with_theme`), or `None` to follow the
+    /// application theme.
     pub theme: OptionUiTheme,
     /// Whether the palette is shown.
     pub is_open: bool,

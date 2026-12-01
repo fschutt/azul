@@ -559,23 +559,11 @@ pub fn compute_node_changes(
     changes
 }
 
-/// What makes a node of a rebuilt DOM another node than the one at its place
-/// before.
+/// Configures how DOM reconciliation matches nodes across frame rebuilds (`AppConfig::node_identity`).
 ///
-/// A node that is the same node keeps its dataset, focus, scroll, hover and
-/// text-edit state; a node that is not unmounts and the new one mounts
-/// (`BeforeUnmount` / `AfterMount`).
-///
-/// An explicit key (`with_key`) always decides, and a node of another type
-/// is always another node: a text's caret or an image's frame means
-/// nothing on a node of another kind. A keyless node is otherwise known by
-/// its place among its siblings and its parent's identity, and this says
-/// what else counts.
-///
-/// The default is React's rules: the place is the index among all
-/// siblings, and neither the classes nor the CSS id change a node's
-/// identity. Set it once in `AppConfig::node_identity`; every window and
-/// every view of the app reconciles by it.
+/// - Matched nodes preserve dataset, focus, scroll, hover, and text-edit state; unmatched nodes unmount and remount (`BeforeUnmount` / `AfterMount`).
+/// - Explicit keys (`with_key`) and node type changes always take precedence over keyless positional matching.
+/// - Defaults to React-style rules: index across all siblings, ignoring class and CSS id changes.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct NodeIdentityConfig {
@@ -585,10 +573,7 @@ pub struct NodeIdentityConfig {
     /// class such as `active` resets its state. Default: `false`, as in
     /// React, where a changed `className` keeps the element.
     pub class_change_remounts: bool,
-    /// Whether the CSS id acts as a key: a node with an id is the node with
-    /// the same id wherever it stands, and a changed id makes a new node.
-    /// Default: `false`, as in React, where `id` is an attribute like any
-    /// other.
+    /// When `true`, the CSS `id` acts as a stable reconciliation key across sibling reorderings and triggers a remount if changed (default: `false`).
     pub id_is_key: bool,
 }
 
@@ -602,8 +587,7 @@ pub enum SiblingsCounted {
     /// that stood at its new place before, if that one had the same type.
     #[default]
     All,
-    /// Only the siblings of the node's own type, as CSS `:nth-of-type`: a
-    /// node of another type inserted in front moves nothing.
+    /// Counts only siblings of the same node type (matching CSS `:nth-of-type`), so inserting a sibling of a different type does not shift identity.
     SameType,
 }
 

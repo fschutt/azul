@@ -111,17 +111,13 @@ azul_core::impl_managed_callback! {
 pub struct Pagination {
     /// Wrapped current page, total page count, and page-change callback.
     pub pagination_state: PaginationStateWrapper,
-    /// Style for the row container, or `None` for "no opinion" - in which case
-    /// the widget's default applies.
+    /// Inline CSS overrides for the row container.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` uses the widget's default style, whereas `Some(empty)` explicitly clears all
+    /// default properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the buttons are built
-    /// from (and the colours a click restyles them with), so switching it
-    /// rebuilds the bar.
+    /// Widget theme, or `None` to follow the application theme (`AppConfig::with_theme`);
+    /// switching the theme rebuilds the bar with the new button skins and state colors.
     pub theme: OptionUiTheme,
 }
 
@@ -583,10 +579,7 @@ impl Pagination {
         self
     }
 
-    /// Renders the bar. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands `build` its skin. Unpinned
-    /// (`theme: None`), the bar follows the APP theme: built in the look
-    /// of the theme its DOM is built for.
+    /// Renders the pagination bar using the resolved widget or application theme.
     ///
     /// # Returns
     ///

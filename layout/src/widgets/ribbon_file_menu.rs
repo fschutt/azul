@@ -139,8 +139,7 @@ pub struct RibbonFileMenuCommand {
     /// A sub-command's line under its label ("Open a new window of the same
     /// folder"); a top command shows none.
     pub description: AzString,
-    /// Why the command cannot run now; empty = it can. A disabled command
-    /// is dimmed, runs nothing, keeps its keyboard stop and shows the reason.
+    /// Human-readable reason why the command is disabled (empty = enabled); disabled commands render dimmed, ignore activation, remain keyboard-focusable, and display this reason.
     pub disabled_reason: AzString,
     /// The sub-commands: with any, the command shows a and pointing at it
     /// (or clicking it) shows them in the side column. A sub-command's own
@@ -288,8 +287,7 @@ pub struct RibbonFileMenu {
     pub places: RibbonFileMenuPlaceVec,
     /// Hears every pick.
     pub on_event: OptionRibbonFileMenuOnEvent,
-    /// The widget theme this menu is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 

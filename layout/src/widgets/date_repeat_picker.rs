@@ -183,8 +183,8 @@ pub struct DateRepeatRule {
     /// The weekdays of a weekly rule: bit 0 Monday .. bit 6 Sunday. 0
     /// means the start's weekday.
     pub weekdays: u8,
-    /// The next occurrence counts from the day the to-do was completed, not
-    /// from its due date (RRULE has no word for it: the app keeps it).
+    /// When `true`, schedules the next occurrence relative to the completion date rather than
+    /// the due date (not part of iCalendar `RRULE`; maintained by the application).
     pub from_completion: bool,
 }
 
@@ -580,11 +580,10 @@ pub struct DateRepeatPickerStateWrapper {
 pub struct DateRepeatPicker {
     /// Wrapped recurrence rule state and change callback.
     pub state: DateRepeatPickerStateWrapper,
-    /// What the editor is CALLED, for assistive technology ("Repeat" when
-    /// unset).
+    /// Accessible name for assistive technology (defaults to `"Repeat"` when unset).
     pub accessibility_name: OptionString,
-    /// The widget theme this editor and its parts are PINNED to
-    /// (`with_theme`), or `None` to follow the app theme.
+    /// Widget theme this editor and its sub-controls are pinned to (`with_theme`), or `None` to
+    /// follow the application theme.
     pub theme: OptionUiTheme,
     /// The weekday the weekday toggles and the end date's calendar start on.
     pub week_start: DatePickerWeekStart,
@@ -593,8 +592,8 @@ pub struct DateRepeatPicker {
     /// Show the "Ends" row (never / after N times / on a date). A repeat that cannot end (a
     /// to-do's) leaves it out.
     pub end_option: bool,
-    /// Offer a monthly rule on the start's nth weekday ("On the second Wednesday"); without
-    /// it a monthly rule repeats on the start's day, and the form says so.
+    /// Offers a monthly recurrence option based on the start date's nth weekday (such as `"On the
+    /// second Wednesday"`); when `false`, monthly rules repeat by day of month.
     pub month_weekday_option: bool,
 }
 

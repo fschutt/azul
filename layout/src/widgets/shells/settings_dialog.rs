@@ -566,7 +566,7 @@ pub struct ShellSettingsDialog {
     pub restart_label: AzString,
     /// The notice once such a setting took effect.
     pub restart_notice: AzString,
-    /// The line a search that finds nothing shows.
+    /// Message displayed when a search yields no matching settings.
     pub empty_label: AzString,
     /// The search field's placeholder ("Search settings").
     pub search_placeholder: AzString,
@@ -582,7 +582,7 @@ pub struct ShellSettingsDialog {
     pub shortcut_prompt: AzString,
     /// What assistive technology calls the dot of a changed setting ("Modified").
     pub modified_label: AzString,
-    /// Why Apply waits while nothing changed ("There are no changes to apply.").
+    /// Reason shown while Apply is disabled because no settings have changed (e.g., `"There are no changes to apply."`).
     pub apply_held_reason: AzString,
     /// Hears every request.
     pub on_event: OptionShellSettingsDialogOnEvent,
@@ -590,8 +590,7 @@ pub struct ShellSettingsDialog {
     pub active_category: usize,
     /// The setting whose shortcut listens, or `NOT_RECORDING`.
     pub recording: usize,
-    /// The widget theme this dialog is PINNED to, or `None` to follow the
-    /// app theme.
+    /// Widget theme override, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// When a change takes effect.
     pub apply_mode: ShellSettingsApplyMode,

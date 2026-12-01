@@ -291,13 +291,9 @@ pub fn parse_style_scrollbar_gutter(
 // -- StyleTextOverflow --
 // +spec:overflow:647a7b - text-overflow property defined in CSS Overflow 3
 
-/// Represents the `text-overflow` CSS property.
+/// CSS `text-overflow` property specifying how clipped inline overflow is indicated at the end of a line box (`clip`, `ellipsis`, etc.).
 ///
-/// Determines how inline content that is clipped (because the block container
-/// has `overflow` other than `visible`) is signaled to the user at the end of
-/// the line box.
-///
-/// CSS Overflow Module Level 3 Section 5: <https://www.w3.org/TR/css-overflow-3/#text-overflow>
+/// - Applies when the block container has `overflow` other than `visible`; follows CSS Overflow Module Level 3 Section 5 (<https://www.w3.org/TR/css-overflow-3/#text-overflow>).
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleTextOverflow {
@@ -381,10 +377,7 @@ pub fn parse_style_text_overflow(
 // -- VisualBox --
 
 // +spec:overflow:f6955f - box edge origin for overflow-clip-margin
-/// Represents the `<visual-box>` value used as the overflow clip edge origin.
-///
-/// Specifies which box edge to use as the starting point for the clip region.
-/// Defaults to `padding-box` per CSS Overflow Module Level 3.
+/// CSS `<visual-box>` edge reference (`padding-box` by default per CSS Overflow Module Level 3) used as the origin for overflow clipping.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum VisualBox {
@@ -409,11 +402,9 @@ impl PrintAsCssValue for VisualBox {
 
 // -- StyleOverflowClipMargin --
 
-/// Represents the `overflow-clip-margin` CSS property.
+/// CSS `overflow-clip-margin` property specifying how far past the clip edge content may paint before clipping under `overflow: clip`.
 ///
-/// Determines how far outside the element's box the content may paint
-/// before being clipped when `overflow: clip` is used.
-/// Syntax: `<visual-box> || <length [0, ]>`
+/// - Syntax: `<visual-box> || <length [0, infinity]>`.
 // +spec:overflow:455786 - overflow-clip-margin has no effect on hidden/scroll, only on clip
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -524,15 +515,9 @@ pub fn parse_style_overflow_clip_margin(
 
 // -- StyleClipRect --
 
-/// Represents the deprecated CSS `clip` property value `rect(top, right, bottom, left)`.
+/// Deprecated CSS `clip: rect(top, right, bottom, left)` value (negative lengths allowed).
 ///
-/// Each edge can be a length or `auto`. When `auto`, the edge matches the
-/// element's generated border box edge:
-/// - `auto` for top/left = 0
-/// - `auto` for bottom = used height + vertical padding + vertical border
-/// - `auto` for right = used width + horizontal padding + horizontal border
-///
-/// Negative lengths are permitted.
+/// - `auto` edges resolve to the element's border box edges: `0` for `top`/`left`, `used_height + vertical_padding + vertical_border` for `bottom`, and `used_width + horizontal_padding + horizontal_border` for `right`.
 // +spec:overflow:297dc3 - clip rect() auto values resolve to border box edges
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]

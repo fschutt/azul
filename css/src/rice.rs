@@ -106,10 +106,8 @@ pub enum RicePriority {
     /// The file is inert. In a per-app file: the global files of its theme
     /// are off for this app too.
     Off,
-    /// Custom properties only (`--name: value`), at the widgets slot. A
-    /// header-less file of only custom properties is a palette by
-    /// inspection; a declared palette that sets anything else is demoted to
-    /// `Base`.
+    /// Custom-property-only stylesheet (`--name: value`) at the widgets slot; headerless
+    /// custom-property files default to `Palette`, while declared palettes setting other properties demote to `Base`.
     Palette,
     /// The default: fills what nobody declared, cannot break the app
     /// (`rule_priority::SYSTEM`).

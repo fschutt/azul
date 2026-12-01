@@ -56,7 +56,7 @@ pub const POLL: Duration = Duration::from_secs(20);
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ThermalState {
-    /// Normal: nothing to hold back.
+    /// Normal thermal state with no throttling required.
     Nominal,
     /// Slightly warm: the system may start its fans or slow down a little.
     Fair,

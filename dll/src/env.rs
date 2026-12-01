@@ -77,12 +77,9 @@ impl EnvSource for ProcessEnv {
     }
 }
 
-/// `AppConfig::create` of the C API and of the `azul` crate (api.json names this function).
+/// Creates an `AppConfig` for the `azul` crate and C API, initializing `text_antialiasing` from `AZ_TEXT_AA` and `AZ_LCD_*` via [`ProcessEnv::new`].
 ///
-/// The config of `azul_core::resources::AppConfig::create`, which reads no environment, with the
-/// default text anti-aliasing replaced by what `AZ_TEXT_AA` and the `AZ_LCD_*` variables of the
-/// process environment ask for. An app that sets it afterwards decides for itself. It runs
-/// before `App::create`, so it makes a reader of its own ([`ProcessEnv::new`]).
+/// - Unlike `azul_core::resources::AppConfig::create` (which reads no environment variables), reads process environment variables once before `App::create`; caller overrides applied afterward take precedence.
 #[must_use]
 pub fn app_config_create() -> azul_core::resources::AppConfig {
     let mut config = azul_core::resources::AppConfig::create();

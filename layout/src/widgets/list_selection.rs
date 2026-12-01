@@ -107,7 +107,7 @@ fn ascending(mut keys: Vec<u64>) -> U64Vec {
 }
 
 impl ListSelection {
-    /// Nothing selected, no anchor, no focus.
+    /// Creates an empty `ListSelection` with no selected keys, no anchor, and no focus.
     ///
     /// # Returns
     ///
@@ -147,7 +147,7 @@ impl ListSelection {
         self.keys.len()
     }
 
-    /// Whether nothing is selected.
+    /// Returns `true` if no items are currently selected.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.keys.is_empty()
@@ -186,8 +186,7 @@ impl ListSelection {
         self.focus = OptionU64::Some(key);
     }
 
-    /// Shift+click on row `key` of a positional list: the rows from the
-    /// anchor to it, nothing else; the anchor stays (no anchor: `key`).
+    /// Handles Shift+click on positional row `key`, replacing the selection with the range from `anchor` to `key` (or `key` alone if unset) while keeping `anchor` unchanged.
     pub fn extend(&mut self, key: u64) {
         self.extend_over(Order::Positions(u64::MAX), key);
     }
@@ -229,12 +228,12 @@ impl ListSelection {
         self
     }
 
-    /// Select all: rows `0..count`. With nothing focused, the first is.
+    /// Selects all positional rows in `0..count`, focusing index `0` when no item is focused.
     pub fn select_all(&mut self, count: u64) {
         self.select_all_over(Order::Positions(count));
     }
 
-    /// Select all: every key of `order`. With nothing focused, the first is.
+    /// Selects every key in `order`, focusing the first key when no item is focused.
     pub fn select_all_in(&mut self, order: U64Vec) {
         self.select_all_over(Order::Keys(order.as_slice()));
     }

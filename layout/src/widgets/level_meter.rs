@@ -280,8 +280,7 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// When a meter's move is worth showing: at most every `interval_ms`, and by `min_step` percent
-/// or more (each move repaints the meter; fifty a second, one per audio chunk, is waste).
+/// Repaint throttling thresholds for a level meter: updates at most once per `interval_ms` and only when the level changes by at least `min_step` percent.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LevelMeterThrottle {

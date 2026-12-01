@@ -105,15 +105,13 @@ pub const STATUS_ID: &str = "shell-status";
 /// The class of the box that stacks the body over the bottom pane.
 pub const STACK_CLASS: &str = "__azul-native-office-shell-stack";
 
-/// Callback invoked when F6 (or Shift+F6) moved the focus to a pane: the
-/// index of the pane in the cycle (the row's visible panes in order, then
-/// the right bar, then the bottom pane).
+/// Callback invoked when F6 or Shift+F6 cycles focus to a pane in layout order (row panes, right bar, then bottom pane).
 ///
 /// # Arguments
 ///
 /// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
 /// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
-/// * Zero-based index of the pane in layout/focus order (for example `0`).
+/// * Zero-based index of the newly focused pane in cycle order (for example `0`).
 ///
 /// # Returns
 ///
@@ -140,16 +138,13 @@ azul_core::impl_managed_callback! {
     extra_args:     [ pane_index: usize ],
 }
 
-/// Callback invoked while a splitter is dragged (or moved by its arrow
-/// keys): the index of the pane left of (or above) the splitter and the new
-/// share that pane takes - what the app stores and hands back through
-/// `ShellPane::with_ratio` when it rebuilds.
+/// Callback invoked while dragging a splitter or adjusting it with arrow keys, reporting the leading pane index and updated split ratio to pass back via `ShellPane::with_ratio`.
 ///
 /// # Arguments
 ///
 /// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
 /// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
-/// * Zero-based index of the pane in layout/focus order (for example `0`).
+/// * Zero-based index of the pane immediately before or above the splitter (for example `0`).
 /// * New pane split ratio in `0.0..=1.0` (for example `0.25` for 25% width or height).
 ///
 /// # Returns
@@ -217,17 +212,11 @@ pub struct ShellPane {
     pub id: AzString,
     /// The pane's accessible name ("Navigation", "Message list").
     pub label: AzString,
-    /// The pane's share of the splitter it is the first pane of (the space
-    /// between it and everything right of it in the row); `0.0` = an even
-    /// share. Ignored for the last pane of the row and for a rail.
+    /// Split share in `0.0..=1.0` between this pane and the remainder of the row (`0.0` divides space evenly; ignored for the last pane in a row and for fixed-width rails).
     pub ratio: f32,
-    /// A fixed width in px makes the pane a RAIL that stands outside the
-    /// splits (a tool palette, an activity bar); `0.0` = a flexible pane.
+    /// Fixed width in px turning the pane into a non-splitting rail (such as a tool palette or activity bar), or `0.0` for a flexible split pane.
     pub width: f32,
-    /// A size in px the pane keeps while the window resizes, still on its
-    /// splitter (dragging the divider changes it): the navigation pane of a
-    /// file browser. `0.0` = it shares by `ratio`. Read for the first pane of
-    /// a splitter and for the last pane of the row.
+    /// Fixed splitter size in px preserved across window resizes and adjusted by dragging the divider (`0.0` splits by `ratio`; read for the first pane of a splitter and the last pane of a row).
     pub size: f32,
     /// The element the pane is built as.
     pub kind: ShellPaneKind,
@@ -368,18 +357,15 @@ impl ShellPane {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct OfficeShell {
-    /// The app-drawn title row (a `Titlebar`), or nothing under native
-    /// decorations.
+    /// Optional custom `Titlebar` row, or `None` when using native window decorations.
     pub title_row: OptionDom,
     /// The ribbon (or a toolbar). Hidden while the backstage is open.
     pub ribbon: OptionDom,
-    /// The backstage: when set, it takes the whole window under the title
-    /// row, in place of the ribbon and the panes (Office's FILE view).
+    /// Optional full-window backstage view (`File` menu overlay) displayed below the title row in place of the ribbon and panes.
     pub backstage: OptionDom,
     /// The row's panes, left to right.
     pub panes: ShellPaneVec,
-    /// A pane under the row (a details pane, a terminal, a node graph),
-    /// on a vertical splitter; its `ratio` is ITS share of the height.
+    /// Optional bottom pane (details, terminal, node graph) separated by a vertical splitter; its `ratio` specifies its share of the total height.
     pub bottom: OptionShellPane,
     /// The right bar (Outlook's To-Do bar): keeps its width, outside the
     /// splits.
@@ -392,8 +378,7 @@ pub struct OfficeShell {
     pub on_pane_resize: OptionShellOnPaneResize,
     /// The right bar's accessible name.
     pub right_bar_label: AzString,
-    /// The widget theme this shell is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 

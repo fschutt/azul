@@ -214,7 +214,7 @@ pub enum SpeechStatus {
 pub enum HeardStatus {
     /// Something was understood: the text.
     Heard,
-    /// The time was up and nothing was said.
+    /// Listening timed out with no speech detected.
     NothingHeard,
     /// The user refused the microphone or speech recognition.
     Denied,
@@ -253,13 +253,12 @@ impl From<Kind> for SpeechRecognizer {
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum SpeechPreference {
-    /// By the language and the vocabulary, as measured on 24 clips of real read speech and on
-    /// 12 sentences of TTS voices: English goes to the built-in model (5.8 % word errors against
-    /// 10.0 % for the system's), German and every other language to the system's recognizer
-    /// (German 7.8 % against 12.6 %), and so does any call while the vocabulary holds an
-    /// identifier (`CssError`, `snake_case`): the system's recognizer writes it as spelt (3 of 3
-    /// voices), the built-in model does not (0 of 3). The built-in model is never first when it
-    /// is not set up. `SpeechSession::recognizers` says which order the last call had and why.
+    /// Selects the primary recognizer automatically by language and active vocabulary.
+    ///
+    /// - English routes to the built-in model first (5.8% WER vs. 10.0% system on 24 read-speech clips).
+    /// - German and all other languages route to the system recognizer first (German: 7.8% WER vs. 12.6% built-in).
+    /// - When the vocabulary contains code identifiers (such as `CssError` or `snake_case`), the system recognizer runs first because it preserves spelling (3 of 3 TTS voices vs. 0 of 3 for built-in).
+    /// - The built-in model is never tried first if unconfigured; check `SpeechSession::recognizers` for the chosen order and reason.
     Automatic,
     /// The system's recognizer first; the built-in model when it refuses.
     NativeFirst,
@@ -287,13 +286,11 @@ impl From<SpeechPreference> for Preference {
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum SpeechState {
-    /// Nothing is initialised and the microphone is closed.
+    /// No recognizer is initialized and the microphone is closed.
     Cold,
-    /// A recognizer is initialised (the model is loaded, the system's recognizer was used) and the
-    /// microphone is closed: a call opens it (about 270 ms on a Mac).
+    /// A recognizer is initialized (model loaded or system recognizer prepared) with the microphone closed; starting a listen call opens the microphone (~270 ms on macOS).
     Warm,
-    /// The microphone is open and fills a buffer of the last 2 s (nothing is recorded or saved:
-    /// the buffer is memory that is overwritten): a call starts at once and hears what came in.
+    /// The microphone is open and continuously overwrites an in-memory 2 s ring buffer (unrecorded and unsaved), allowing the next listen call to start immediately with pre-roll audio.
     Armed,
     /// A call or a stream is listening.
     Listening,
@@ -308,8 +305,7 @@ pub enum SpeechStandby {
     Off,
     /// Kept `mic_keep_ms` after a call or an `arm` (the default).
     OnDemand,
-    /// Opened by `arm` and kept until `disarm`, but given up when `armed_idle_ms` pass without an
-    /// `arm` or a call (so a forgotten `disarm` cannot leave it on); after a call it is still armed.
+    /// Opened by `arm` and kept open across calls until `disarm`, or released automatically after `armed_idle_ms` without an `arm` or listen call.
     WhileArmed,
     /// Opened by the first `arm` or call and kept until `disarm`, `reset` or the end of the
     /// session, whatever happens in between: an explicit opt-in.
@@ -322,16 +318,15 @@ impl Default for SpeechStandby {
     }
 }
 
-/// Whether the built-in recognizer's model is fetched when it is missing. The model is not bundled: it is
-/// a file of 16.9 MB that the program downloads once, into the user's cache folder, with its size and its
-/// SHA-256 checked (see `SpeechSession::model_state`).
+/// Download policy for the built-in recognizer's unbundled model when absent on disk.
+///
+/// - Downloads the 16.9 MB model file once into the user cache folder and verifies its size and SHA-256 checksum (see `SpeechSession::model_state`).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum SpeechModelDownload {
-    /// Nothing is fetched, even when the app allows it: a model that is not there stays missing.
+    /// Never downloads the model, even if allowed by the application; an absent model stays missing.
     Never,
-    /// Nothing is fetched until the app has asked its user and calls
-    /// `SpeechSession::allow_model_download` (the default).
+    /// Waits for explicit user consent via `SpeechSession::allow_model_download` before downloading (default).
     Ask,
     /// The model is fetched the first time the recognizer needs it, without asking.
     Automatic,
@@ -357,19 +352,18 @@ impl From<SpeechModelDownload> for DownloadPolicy {
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum SpeechModelPhase {
-    /// The file is there and complete: nothing to do.
+    /// The model file is present on disk and verified complete.
     Present,
     /// It is being fetched: `bytes_done` of `bytes_total`.
     Downloading,
     /// It is not there, the policy is `Ask` and nobody has allowed it: ask the user, then call
     /// `allow_model_download`.
     NeedsConsent,
-    /// It is not there and nothing will fetch it (the policy is `Never`, or `Automatic` before the first
-    /// need).
+    /// The model file is absent and no download is scheduled (`Never` policy, or `Automatic` prior to first use).
     Missing,
     /// The last attempt failed: `message` says how; `allow_model_download` tries again.
     Failed,
-    /// It is not there and the program is offline: nothing is fetched.
+    /// The model file is absent and no download is attempted because offline mode is enabled.
     Offline,
     /// There is no folder to keep it in: name one with `set_model_folder`.
     NoFolder,
@@ -426,21 +420,19 @@ impl From<ModelState> for SpeechModelState {
 pub struct SpeechWord {
     /// The word as the recognizer wrote it (punctuation attached, as the engine gives it).
     pub text: AzString,
-    /// Milliseconds from `SpeechHeard::started_unix_ms` to the start of the word: never
-    /// negative. `started_unix_ms` is the moment the audio of the utterance began, which for the
-    /// first utterance of a stream on an armed microphone can be before the stream was started (the
-    /// pre-roll); the moment the word was said is `started_unix_ms + start_ms`. The first word of a
-    /// built-in utterance typically starts 300 ms in (the end-pointer keeps 300 ms of room before
-    /// the voice).
+    /// Non-negative offset in milliseconds from `SpeechHeard::started_unix_ms` to the start of the word.
+    ///
+    /// - Compute the absolute word timestamp as `started_unix_ms + start_ms`.
+    /// - For the first utterance on an armed stream, `started_unix_ms` includes pre-roll audio captured before `start_stream`.
+    /// - The first word from the built-in recognizer typically starts around 300 ms due to end-pointer pre-speech padding.
     pub start_ms: u32,
     /// And to its end.
     pub end_ms: u32,
     /// How sure the recognizer is of this word, 0 to 1.
     pub probability: f32,
-    /// The word is one of the vocabulary the built-in recognizer was told to favour
-    /// (`SpeechSession::set_vocabulary`). Favouring pulls the probability of a RIGHT word down
-    /// (a correct "enum" came out at 0.32), so do not read the probability of a biased word as
-    /// doubt.
+    /// Whether this word came from the biasing vocabulary passed to `SpeechSession::set_vocabulary`.
+    ///
+    /// - Vocabulary biasing lowers reported `probability` scores even for correct matches (for example, `"enum"` scored 0.32), so do not treat low probability on a biased word as uncertainty.
     pub biased: bool,
 }
 
@@ -475,16 +467,14 @@ impl From<&Word> for SpeechWord {
 pub struct SpeechHeard {
     /// What was understood (empty unless `Heard`).
     pub text: AzString,
-    /// Why nothing was heard, readable enough to show (empty for `Heard`, unless a recognizer
-    /// before the one that answered refused: then it says so, once).
+    /// Human-readable explanation when no speech was recognized (empty on `Heard`, unless an earlier recognizer in the chain refused before fallback succeeded).
     pub message: AzString,
     /// The language that was recognised, a BCP 47 tag or the model's two letters (empty where
     /// the recognizer does not say).
     pub language: AzString,
     /// The words with their times, where the recognizer says them (empty where it does not).
     pub words: SpeechWordVec,
-    /// When the audio began, milliseconds since the Unix epoch: with a word's time it gives the
-    /// moment the word was said (0 where nothing was recorded).
+    /// Unix epoch timestamp in milliseconds when utterance audio began (`0` when no audio was recorded); add `SpeechWord::start_ms` for absolute word timing.
     pub started_unix_ms: u64,
     /// How sure the recognizer is, 0 to 1 (0 where it does not say).
     pub confidence: f32,
@@ -759,27 +749,22 @@ impl_vec_partialeq!(SpeechEvent, SpeechEventVec);
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct SpeechStreamOptions {
-    /// Report what an utterance has come to while it goes on (the built-in recognizer decodes
-    /// the growing utterance about every 500 ms; the system's gives its own).
+    /// Whether to emit `Partial` events while an utterance is in progress (the built-in recognizer decodes roughly every 500 ms; the system recognizer uses its native cadence).
     pub partials: bool,
-    /// How long a pause ends an utterance, ms (kept to 200 .. 3000; 0: 600, the shortest that cost
-    /// English nothing in the measurement on 24 read clips: English word error rate 5.8 % at 600,
-    /// 800 and 1000 ms, 6.7 % at 500, 8.3 % at 400 and 300; German read paragraphs 17.2 % at 600,
-    /// 15.5 % at 800, 13.3 % at 1000 ms, so an app that dictates long German prose asks for 800 to
-    /// 1000). The system's recognizer ends an utterance when its text has not changed that long
-    /// (and then takes about 0.7 s to give the final: end of speech to final 1.3 s at 500 and
-    /// 700 ms, 2.1 s at the 1500 ms a call uses).
+    /// Silence duration in milliseconds before ending an utterance (clamped to `200..=3000`; `0` uses the 600 ms default).
+    ///
+    /// - English WER on 24 read clips: 5.8% at 600, 800, and 1000 ms; 6.7% at 500 ms; 8.3% at 300-400 ms.
+    /// - German read paragraphs WER: 17.2% at 600 ms, 15.5% at 800 ms, and 13.3% at 1000 ms (prefer 800-1000 ms for long German prose).
+    /// - The system recognizer finalizes once transcript text stops changing for this duration, adding ~0.7 s (end-of-speech to final: 1.3 s at 500-700 ms, 2.1 s at 1500 ms).
     pub endpoint_ms: u32,
     /// How long the stream runs at most, ms (0: until it is stopped; at most one hour).
     pub max_ms: u32,
     /// How many utterances end the stream (0: until it is stopped or its time is up).
     pub max_utterances: u32,
-    /// How much of what an open (armed) microphone heard before the stream began is handed to it,
-    /// ms (1000 by default, at most the 2000 the microphone keeps, 0: none). A second covers the
-    /// words said just before the app started the stream (a pen that rests for 1.2 s before the
-    /// dictation begins) and keeps most of the talk of the room out of it: an armed microphone hears
-    /// the room, so start streams only when the user means it and end them with `stop` (the last
-    /// words come as the last final), not with `cancel` (which drops them).
+    /// Milliseconds of pre-roll audio from an armed microphone prepended to the stream (default: 1000 ms, max: 2000 ms, `0` disables pre-roll).
+    ///
+    /// - Captures speech spoken right before `start_stream` while excluding excessive background room audio.
+    /// - End streams with `SpeechStream::stop` to flush trailing speech as a `Final` event; `SpeechStream::cancel` discards buffered audio.
     pub pre_roll_ms: u32,
 }
 
@@ -820,11 +805,10 @@ pub struct SpeechLimits {
     pub max_keywords: u32,
     /// The largest model file taken, megabytes (128).
     pub max_model_mb: u32,
-    /// How long the microphone stays open after a call, ms (5000, at most 60000; 0 closes it at the
-    /// end of every call): the next call then starts at once, without the 430 ms a Mac takes to open
-    /// one, and what was said in between is not lost (the last 2 s are kept for it). The system
-    /// shows its microphone indicator for as long. A cancel, a `reset` and the end of the session
-    /// close it at once.
+    /// Duration in milliseconds to keep the microphone open after a call ends (default: 5000, max: 60000, `0` closes immediately).
+    ///
+    /// - Eliminates ~430 ms microphone reopen latency on macOS and preserves up to 2 s of pre-roll audio while keeping the OS microphone indicator active.
+    /// - Calling `cancel`, `reset`, or dropping the last session handle closes the microphone immediately.
     pub mic_keep_ms: u32,
     /// How long an armed microphone waits without an `arm` or a call before the session gives it up,
     /// ms (60000, at most 600000): the safety of `SpeechStandby::WhileArmed`.
@@ -888,15 +872,14 @@ struct SessionInner {
     registered: AtomicBool,
 }
 
-/// A session of speech recognition: the chain of recognizers and what it learned (which one
-/// refused, which answered). Made once by the app and shared: a clone is another handle on the
-/// same session, so a worker thread can listen while the window asks `cancel` or `recognizers`.
+/// Shared, reference-counted speech recognition session managing the recognizer fallback chain and state.
+///
+/// - Cloning a `SpeechSession` creates another handle to the same underlying session, letting a worker thread listen while the UI thread calls `cancel` or `recognizers`.
 ///
 /// ```text
 /// let session = SpeechSession::new();
-/// session.set_builtin_files(engine_path, model_path); // the fallback, once, at the start
-/// let heard = session.listen_blocking(language, 5000); // on a worker thread
-/// // heard.recognizer says who answered, heard.words when each word was said
+/// session.set_builtin_files(engine_path, model_path);
+/// let heard = session.listen_blocking(language, 5000);
 /// ```
 #[repr(C)]
 pub struct SpeechSession {
@@ -969,9 +952,10 @@ impl Drop for SpeechSession {
 }
 
 impl SpeechSession {
-    /// A session whose chain is the platform's recognizer, then the built-in one (not set up
-    /// until `set_builtin_files` or `set_builtin_bytes`, unless its files are next to the
-    /// executable). In a headless or E2E test run it is the chain `AZ_SPEECH_SCRIPT` scripts.
+    /// Creates a speech session ordered with the platform recognizer and the built-in recognizer fallback.
+    ///
+    /// - The built-in recognizer stays unconfigured until `set_builtin_files` or `set_builtin_bytes` is called, unless its files sit beside the executable.
+    /// - In headless or E2E test runs, uses the scripted chain configured by `AZ_SPEECH_SCRIPT`.
     ///
     /// # Returns
     ///
@@ -1076,22 +1060,20 @@ impl SpeechSession {
         unsafe { self.ptr.cast::<SessionInner>().as_ref() }
     }
 
-    /// Registers the built-in recognizer from files: `engine_path` is the engine's shared library
-    /// (`libcactus.dylib`, `libcactus.so`, `libcactus.dll`), `model_path` the model
-    /// (`whistle.cact`); an empty path is looked for next to the executable, in a `speech` folder
-    /// there and in a bundle's `Resources`, and the engine may also be linked into the program.
-    /// Loads the engine and the model at once (a few tens of milliseconds) and answers what came
-    /// of it; `recognizers` says why when it is not `Ready`. Call it at the start, not during a
-    /// listen call (it waits for one to end).
+    /// Registers and loads the built-in recognizer engine and model from disk paths.
+    ///
+    /// - Empty paths search next to the executable, its `speech` folder, and bundle `Resources` (or use a statically linked engine).
+    /// - Loading takes a few tens of milliseconds; call at startup rather than during an active listen call, as it waits for ongoing recognition to finish.
+    /// - Check `SpeechSession::recognizers` for diagnostic details if the returned status is not `Ready`.
     ///
     /// # Arguments
     ///
-    /// * `engine_path` - Engine path string (for example `"assets/icon.png"`).
-    /// * `model_path` - Model path string (for example `"assets/icon.png"`).
+    /// * `engine_path` - Path to the engine shared library (`libcactus.dylib`, `libcactus.so`, or `libcactus.dll`), or empty for auto-discovery.
+    /// * `model_path` - Path to the model file (for example `"whistle.cact"`), or empty for auto-discovery.
     ///
     /// # Returns
     ///
-    /// Resulting `BuiltinSpeechStatus` value from `SpeechSession::set_builtin_files`.
+    /// Resulting `BuiltinSpeechStatus` indicating readiness or why loading failed.
     pub fn set_builtin_files(&self, engine_path: AzString, model_path: AzString) -> BuiltinSpeechStatus {
         self.register(engine_path.as_str(), BuiltinSource::File(model_path.as_str().to_string()))
     }
@@ -1161,25 +1143,19 @@ impl SpeechSession {
         status.into()
     }
 
-    /// The words the recognizers should favour (names, jargon, identifiers of the app): at most
-    /// `max_keywords` of 64 characters each (the system's recognizer takes 100, Apple's guidance).
-    /// Answers what was cut, empty when nothing was. Pass the identifiers as they are written:
-    /// the session shapes them for each recognizer. The system's recognizer gets the entries as
-    /// given (`CssError` is then written as spelt: 15 of 33 identifiers in the experiment, 0
-    /// without), the built-in model gets them with the spoken parts of every identifier
-    /// (`css error`, `unwrap or else`; it cannot write a compound but writes the parts right: its
-    /// "something else" fell from 18 to 11 of 33), and the spoken parts count against the limit. A
-    /// word of an answer that is one of the vocabulary's has `biased` set (favouring pulls the
-    /// probability of a right word down: do not read it as doubt). Ordinary speech gained no
-    /// code word in 36 runs of the experiment. The numbers are in `vocabulary`'s module docs.
+    /// Sets domain vocabulary terms (names, jargon, identifiers) for recognizers to favor.
+    ///
+    /// - Limits: up to `SpeechLimits::max_keywords` terms of 64 characters each for the built-in model, and up to 100 for the system recognizer.
+    /// - Pass identifiers as written: the system recognizer receives them verbatim (15 of 33 identifiers spelled accurately vs. 0 without), while the built-in model receives split spoken parts (such as `"css error"`, reducing misrecognitions from 18 to 11 of 33), which count against `max_keywords`.
+    /// - Zero spurious code words appeared across 36 ordinary-speech test runs; matched vocabulary words have `SpeechWord::biased` set.
     ///
     /// # Arguments
     ///
-    /// * `words` - Words parameter (`StringVec`, passed as `StringVec`).
+    /// * `words` - List of domain terms or code identifiers to favor.
     ///
     /// # Returns
     ///
-    /// Computed `String` result (for example `"Hello"`).
+    /// Summary of truncated entries if limits were exceeded, or an empty string when all entries fit.
     pub fn set_vocabulary(&self, words: StringVec) -> AzString {
         let Some(inner) = self.inner() else {
             return AzString::from(String::new());
@@ -1196,22 +1172,20 @@ impl SpeechSession {
         AzString::from(note.unwrap_or_default())
     }
 
-    /// Listens as a stream: utterance after utterance on one microphone, with what each has
-    /// come to as it goes, until `SpeechStream::stop`, `SpeechStream::cancel`, the options'
-    /// time or utterance count. Returns at once; the stream listens on a thread of its own, through
-    /// the same chain as `listen_blocking` (the same order, the same hand-over to the next
-    /// recognizer on a refusal before the first event). What was said before the call and is
-    /// still in the microphone's buffer (an armed session keeps the last 2 s) is part of the first
-    /// utterance. A call or another stream that runs waits for this one to end.
+    /// Starts continuous speech recognition on a background thread and returns a stream handle immediately.
+    ///
+    /// - Emits events across successive utterances until `SpeechStream::stop`, `SpeechStream::cancel`, or `max_ms` / `max_utterances` limits are reached.
+    /// - Follows the same recognizer order and fallback rules as `listen_blocking`, prepending up to 2 s of pre-roll audio when armed.
+    /// - Subsequent listen calls or streams wait until this stream finishes.
     ///
     /// # Arguments
     ///
-    /// * `language` - Language string (for example `"Hello"`).
-    /// * `options` - Options parameter (`SpeechStreamOptions`, passed as `SpeechStreamOptions`).
+    /// * `language` - BCP 47 language tag (for example `"en-US"` or `"de"`), or an empty string for the system default.
+    /// * `options` - Stream options controlling partial results, endpointing, limits, and pre-roll.
     ///
     /// # Returns
     ///
-    /// Resulting `SpeechStream` value from `SpeechSession::start_stream`.
+    /// A `SpeechStream` handle for polling or waiting on recognition events.
     #[must_use]
     pub fn start_stream(&self, language: AzString, options: SpeechStreamOptions) -> SpeechStream {
         let shared = Arc::new(StreamShared::new());
@@ -1261,20 +1235,14 @@ impl SpeechSession {
         }
     }
 
-    /// Opens the microphone now and keeps it open (see `SpeechStandby`), so that the next call
-    /// starts at once and hears what came in meanwhile (the last 2 s): arm when the user is about
-    /// to speak (the pen comes in range, the button is hovered), not when they have begun. Opening
-    /// costs about 270 ms once. Answers why it could not, empty when the session is armed (the
-    /// permission rules of the microphone apply: a refusal is a sentence the user can act on).
-    /// Arming an armed session starts the waiting time again. It takes no language and needs none:
-    /// the microphone does not depend on one, the built-in model takes the language per call, and
-    /// the system's recognizer is made for the language of each call (14-49 ms with an armed
-    /// microphone). Safe to call while a call or a stream listens (they hand the microphone back
-    /// armed) and at any time again; `disarm` is as safe.
+    /// Opens the microphone ahead of time and keeps it armed in a 2 s ring buffer (see `SpeechStandby`).
+    ///
+    /// - Call before speech begins (~270 ms one-time open cost) so subsequent calls start immediately (14-49 ms recognizer setup on an armed microphone).
+    /// - Re-arming resets the standby timer; safe to call at any time, including during active calls or streams.
     ///
     /// # Returns
     ///
-    /// Computed `String` result (for example `"Hello"`).
+    /// Empty string on success, or an actionable user-facing error message if microphone access was denied or unavailable.
     pub fn arm(&self) -> AzString {
         let Some(inner) = self.inner() else {
             return AzString::from("this speech session is closed".to_string());
@@ -1306,26 +1274,25 @@ impl SpeechSession {
         inner.apply_standby();
     }
 
-    /// Whether the built-in recognizer's model is fetched when it is missing: `SpeechModelDownload::Ask`
-    /// by default (the environment's `AZ_SPEECH_MODEL_DOWNLOAD`, `never`, `ask` or `automatic`, sets the
-    /// default of the session; this call wins over it). Set it at the start; after changing it later, call
-    /// `SpeechSession::reset` so that a recognizer that was refused for the missing model is asked again.
+    /// Sets the download policy when the built-in recognizer model is missing (`SpeechModelDownload::Ask` by default).
+    ///
+    /// - Overrides the `AZ_SPEECH_MODEL_DOWNLOAD` environment default (`never`, `ask`, or `automatic`).
+    /// - Call `SpeechSession::reset` if changing this after a recognizer has refused due to a missing model.
     ///
     /// # Arguments
     ///
-    /// * `policy` - Policy parameter (`SpeechModelDownload`, passed as `SpeechModelDownload`).
+    /// * `policy` - The `SpeechModelDownload` policy to apply.
     pub fn set_model_download(&self, policy: SpeechModelDownload) {
         if let Some(inner) = self.inner() {
             inner.model.set_policy(policy.into());
         }
     }
 
-    /// An offline program fetches nothing, whatever the policy and whoever allowed it (the environment's
-    /// `AZ_SPEECH_OFFLINE` sets the default of the session).
+    /// Enables or disables offline mode, preventing all model downloads regardless of policy (defaults from `AZ_SPEECH_OFFLINE`).
     ///
     /// # Arguments
     ///
-    /// * `offline` - Boolean flag controlling `offline` (`true` or `false`).
+    /// * `offline` - Set to `true` to forbid network downloads, or `false` to allow them per policy.
     pub fn set_offline(&self, offline: bool) {
         if let Some(inner) = self.inner() {
             inner.model.set_offline(offline);
@@ -1345,13 +1312,13 @@ impl SpeechSession {
         }
     }
 
-    /// Where the built-in recognizer's model is, without waiting for anything: the phase, how far a
-    /// download is, and a sentence to show (for `SpeechModelPhase::NeedsConsent` the question for the
-    /// user: what is fetched, how large it is, from where, under which licence).
+    /// Returns a non-blocking snapshot of the built-in model's download and readiness state.
+    ///
+    /// - Includes current phase, byte progress, and a user-facing status message (describing size, source URL, and license when `phase` is `SpeechModelPhase::NeedsConsent`).
     ///
     /// # Returns
     ///
-    /// Resulting `SpeechModelState` value from `SpeechSession::model_state`.
+    /// Current `SpeechModelState` snapshot.
     pub fn model_state(&self) -> SpeechModelState {
         self.inner().map_or_else(
             || ModelState {
@@ -1367,14 +1334,14 @@ impl SpeechSession {
         )
     }
 
-    /// The user said yes (or the app decided so): fetches the model now, on a thread of its own, unless it is
-    /// there, the program is offline, the policy is `Never` or there is no folder. When it is in place the
-    /// session takes the built-in recognizer up again by itself. Allowing again after a failure tries again.
-    /// Answers the state; poll `SpeechSession::model_state` for the progress.
+    /// Grants download consent and starts fetching the built-in model on a background thread.
+    ///
+    /// - No-op if the model is already present, offline mode is active, policy is `Never`, or no model folder is configured; calling after a failure retries the download.
+    /// - Once downloaded, the session automatically re-enables the built-in recognizer; poll `SpeechSession::model_state` for progress.
     ///
     /// # Returns
     ///
-    /// Resulting `SpeechModelState` value from `SpeechSession::allow_model_download`.
+    /// Updated `SpeechModelState` after initiating or skipping the download.
     pub fn allow_model_download(&self) -> SpeechModelState {
         self.inner().map_or_else(|| self.model_state(), |inner| inner.model.allow().into())
     }
@@ -1387,16 +1354,14 @@ impl SpeechSession {
         }
     }
 
-    /// Whether sound is reaching the recognizer in the call that runs: false until the
-    /// microphone delivers its first sound (it takes a moment to start: about 270 ms on a Mac),
-    /// true from then until the call ends. A window shows "speak now" from the moment it turns
-    /// true: what is said before is lost. Poll it from another thread while `listen_blocking`
-    /// runs on a worker thread. A recognizer that cannot tell (Windows, Android) makes it true
-    /// when it begins to listen.
+    /// Reports whether microphone audio is actively reaching the recognizer during an active listen call.
+    ///
+    /// - Remains `false` until the first audio buffer arrives (~270 ms startup on macOS) and stays `true` until the call ends; poll from the UI thread to show a speak-now prompt.
+    /// - On platforms without audio-start callbacks (Windows, Android), turns `true` as soon as listening starts.
     ///
     /// # Returns
     ///
-    /// `true` if `audio_flowing` succeeded or matched, or `false` otherwise.
+    /// `true` once audio is flowing to the recognizer, or `false` before audio starts or when idle.
     #[must_use]
     pub fn audio_flowing(&self) -> bool {
         self.inner().is_some_and(|inner| inner.flowing.load(Ordering::SeqCst))
@@ -1433,18 +1398,18 @@ impl SpeechSession {
         });
     }
 
-    /// Listens for up to `timeout_ms` in `language` (a BCP 47 tag such as `de-DE`, or just `de`;
-    /// empty for the system's) and answers what was said, with which recognizer said it. Blocks:
-    /// call it from a worker thread. The first call may show the system's permission prompt.
+    /// Blocks the calling thread and listens for up to `timeout_ms`, returning the recognized speech and answering recognizer.
+    ///
+    /// - Invoke from a background worker thread; the first call may trigger the OS microphone and speech permission prompt.
     ///
     /// # Arguments
     ///
-    /// * `language` - Language string (for example `"Hello"`).
-    /// * `timeout_ms` - Timeout ms value as `u32` (for example `0` or `1`).
+    /// * `language` - BCP 47 language tag (for example `"de-DE"` or `"de"`), or an empty string for the system default.
+    /// * `timeout_ms` - Maximum duration to listen in milliseconds (clamped to `SpeechLimits`).
     ///
     /// # Returns
     ///
-    /// Resulting `SpeechHeard` value from `SpeechSession::listen_blocking`.
+    /// `SpeechHeard` containing the recognition status, transcript, word timings, and answering recognizer.
     #[must_use]
     pub fn listen_blocking(&self, language: AzString, timeout_ms: u32) -> SpeechHeard {
         let Some(inner) = self.inner() else {
@@ -1468,8 +1433,7 @@ impl SpeechSession {
         answer_to_heard(heard.answer, heard.by)
     }
 
-    /// Ends the listen call that is running: it answers what was said until now. Does nothing
-    /// when none is running.
+    /// Cancels the active listen call so it returns speech captured so far (no-op when idle).
     pub fn cancel(&self) {
         if let Some(inner) = self.inner() {
             inner.cancel.store(true, Ordering::SeqCst);
@@ -1482,18 +1446,14 @@ impl SpeechSession {
         }
     }
 
-    /// The chain, in the order it is tried, one line each, for a status line:
-    /// `native | <name> | ready` or `built-in | <name> | unavailable: <why>`. A recognizer that
-    /// refused (in this session or by what it says about itself) shows its outcome, `denied`,
-    /// `unavailable` or `failed`, and the reason. When two recognizers can listen the first line
-    /// ends with `; tried first: <why>`: which one goes first for the language of the last call
-    /// and why (English: the built-in model made fewer errors; German and other languages: the
-    /// system's recognizer did; an identifier in the vocabulary: the system's recognizer writes it as
-    /// spelt; as the app asked, see `SpeechSession::set_preference`).
+    /// Returns diagnostic status lines for each recognizer in the current fallback order.
+    ///
+    /// - Formats each entry as `native | <name> | <status>` or `built-in | <name> | <status>` (with refusal reasons such as `denied`, `unavailable`, or `failed`).
+    /// - When multiple recognizers are ready, appends `; tried first: <why>` to the primary entry explaining the selection (language accuracy, identifier vocabulary, or `SpeechSession::set_preference`).
     ///
     /// # Returns
     ///
-    /// Resulting `StringVec` value from `SpeechSession::recognizers`.
+    /// `StringVec` containing one formatted status line per recognizer in trial order.
     #[must_use]
     pub fn recognizers(&self) -> StringVec {
         let lines = self
@@ -1572,15 +1532,15 @@ fn public_event(event: Event) -> SpeechEvent {
     }
 }
 
-/// A listen that goes on: utterance after utterance, with what each has come to as it goes
-/// (`SpeechSession::start_stream`). The events are collected with `wait_events` (blocks until
-/// there is one) or `poll_events` (never blocks).
+/// Handle to an active multi-utterance speech recognition stream started by `SpeechSession::start_stream`.
+///
+/// - Collect incremental results via `wait_events` (blocking) or `poll_events` (non-blocking).
 ///
 /// ```text
 /// let stream = session.start_stream(language, SpeechStreamOptions { partials: true, ..Default::default() });
 /// loop {
-///  for event in stream.wait_events(100).as_slice() { /* Ready, Partial, Final, Quiet, Ended */ }
-///  if !stream.is_running() { break }
+///     for event in stream.wait_events(100).as_slice() { /* Ready, Partial, Final, Quiet, Ended */ }
+///     if !stream.is_running() { break }
 /// }
 /// ```
 #[repr(C)]
@@ -1684,18 +1644,17 @@ impl SpeechStream {
         SpeechEventVec::from_vec(queue.drain(..).collect())
     }
 
-    /// The events that came since the last call, waiting up to `timeout_ms` for the first one:
-    /// returns as soon as there is one (a worker thread that waits here neither spins nor adds a
-    /// polling period to the latency), at once when the stream is over, empty when the time ran
-    /// out first.
+    /// Drains queued stream events, blocking on a condition variable up to `timeout_ms` if the queue is empty.
+    ///
+    /// - Returns immediately when an event arrives or the stream ends, or returns an empty vector on timeout without busy-waiting.
     ///
     /// # Arguments
     ///
-    /// * `timeout_ms` - Timeout ms value as `u32` (for example `0` or `1`).
+    /// * `timeout_ms` - Maximum wait duration in milliseconds before returning if no events arrive.
     ///
     /// # Returns
     ///
-    /// Resulting `SpeechEventVec` value from `SpeechStream::wait_events`.
+    /// `SpeechEventVec` of accumulated `SpeechEvent` values in arrival order.
     #[must_use]
     pub fn wait_events(&self, timeout_ms: u32) -> SpeechEventVec {
         let Some(shared) = self.shared() else {

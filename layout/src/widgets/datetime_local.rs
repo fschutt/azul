@@ -144,14 +144,11 @@ pub struct DateTimeLocalPicker {
     pub state: DateTimeLocalPickerStateWrapper,
     /// Style for the row, or `None` for the theme's.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
+    /// Accessible label announced by assistive technology.
     pub accessibility_name: OptionString,
     /// The HTML `name` the value is submitted under in a form.
     pub name: OptionString,
-    /// The widget theme this row and its parts are PINNED to
-    /// (`with_theme`), or `None` to follow the app theme
-    /// (`AppConfig::with_theme`, `CallbackInfo::set_theme`; flat unless the
-    /// app chose another).
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

@@ -172,16 +172,11 @@ impl PrintAsCssValue for StyleWordSpacing {
 
 // -- StyleLineHeight --
 
-/// Represents a `line-height` attribute (CSS 2.2 s10.8.1, CSS Inline 3 s4.2).
+/// Represents a `line-height` CSS property (CSS 2.2 s10.8.1, CSS Inline 3 s4.2).
 ///
-/// The unit survives the parse because it decides what the descendants
-/// inherit: a `<number>` is inherited as the number (every descendant
-/// multiplies its own font size), while a `<length>` or a `<percentage>`
-/// computes to an absolute length - `em` and `%` against the element's own
-/// font size, see `StyleLineHeight::computed` - and that length is what is
-/// inherited. `rem` and the viewport units resolve against the root font
-/// size and the viewport, where layout knows them
-/// (`StyleLineHeight::resolve_px`).
+/// - `<number>` values are inherited as unitless factors and multiplied by each descendant's font size (`StyleLineHeight::computed`).
+/// - `<length>` and `<percentage>` values compute to an absolute length before inheritance (`em` and `%` resolve against the element's font size).
+/// - `rem` and viewport units resolve during layout against the root font size and viewport (`StyleLineHeight::resolve_px`).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 pub enum StyleLineHeight {
@@ -422,9 +417,7 @@ pub enum StyleLineBreak {
     Normal,
     /// Breaks text using the most stringent set of line-breaking rules.
     Strict,
-    /// There is a soft wrap opportunity around every typographic character unit,
-    /// including around any punctuation character or preserved white spaces,
-    /// or in the middle of words, disregarding any prohibition against line breaks.
+    /// Permits a soft wrap opportunity around every typographic character unit, including punctuation, preserved whitespace, and mid-word positions.
     Anywhere,
 }
 impl_option!(
@@ -662,8 +655,7 @@ impl PrintAsCssValue for StyleUserSelect {
 
 // -- StyleTextDecoration --
 
-/// `text-decoration-line` (the lines of the shorthand `text-decoration`): which lines are drawn,
-/// none or any of underline, overline and line-through (CSS Text Decoration 3, 2.1).
+/// Represents the `text-decoration-line` CSS property (CSS Text Decoration 3, s2.1), selecting none or any combination of underline, overline, and line-through.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -740,8 +732,7 @@ impl PrintAsCssValue for StyleTextDecoration {
 
 // -- StyleTextDecorationStyle --
 
-/// `text-decoration-style` (CSS Text Decoration 3, 2.3): how the lines `text-decoration` draws
-/// are drawn: solid, as two lines, dotted, dashed or as a wave. Not inherited.
+/// Represents the `text-decoration-style` CSS property (CSS Text Decoration 3, s2.3): solid, double, dotted, dashed, or wavy (not inherited).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextDecorationStyle {
@@ -771,11 +762,7 @@ impl PrintAsCssValue for StyleTextDecorationStyle {
 
 // -- StyleTextDecorationColor --
 
-/// `text-decoration-color` (CSS Text Decoration 3): the colour of the lines `text-decoration`
-/// draws. Not inherited.
-///
-/// The initial value, `currentcolor`, paints a line in the `color` of the box that sets it - not in
-/// the colour of the text it crosses, which a box inside may have changed.
+/// Represents the `text-decoration-color` CSS property (CSS Text Decoration 3), defaulting to `currentcolor` (the decorating box's `color`, not inherited).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 pub enum StyleTextDecorationColor {
@@ -810,11 +797,7 @@ impl FormatAsRustCode for StyleTextDecorationColor {
 
 // -- StyleTextDecorationThickness --
 
-/// `text-decoration-thickness` (CSS Text Decoration 4): how thick the lines `text-decoration`
-/// draws are. Not inherited.
-///
-/// A length is the thickness itself; an `em` and a percentage (of one em) are parts of the font
-/// size of the box that sets the line, whatever the font size of the text under it.
+/// Represents the `text-decoration-thickness` CSS property (CSS Text Decoration 4, not inherited), where `em` and `%` resolve against the decorating box's font size.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 #[allow(variant_size_differences)]
@@ -855,12 +838,9 @@ impl FormatAsRustCode for StyleTextDecorationThickness {
 
 // -- StyleTextUnderlineOffset --
 
-/// `text-underline-offset` (CSS Text Decoration 4): how far an underline is moved from its initial
-/// place. Inherited.
+/// Represents the `text-underline-offset` CSS property (CSS Text Decoration 4, inherited), shifting underlines downward for positive lengths or upward for negative lengths.
 ///
-/// A length moves the line down, a negative one up; an `em` and a percentage (of one em) are parts
-/// of the font size of the box that sets the line, whatever the font size of the text under it.
-/// The offset moves no overline and no line-through.
+/// `em` and `%` resolve against the decorating box's font size; does not affect overlines or line-throughs.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C, u8)]
 #[allow(variant_size_differences)]
@@ -897,13 +877,10 @@ impl FormatAsRustCode for StyleTextUnderlineOffset {
 
 // -- StyleTextUnderlinePosition --
 
-/// `text-underline-position` (CSS Text Decoration 4): on which side of the text an underline is
-/// drawn. Inherited.
+/// Represents the `text-underline-position` CSS property (CSS Text Decoration 4, inherited) with grammar `[auto | from-font | under]` and `[left | right]` in either order.
 ///
-/// `auto` and `from-font` put it at the place of the font (`from-font` asks the face for that
-/// place); `under` puts it below the descenders, where the em box ends. `left` and `right` choose
-/// the side of the text an underline is drawn on in vertical text; a horizontal line has none.
-/// The keywords of the two groups, `[from-font | under]` and `[left | right]`, come in either order.
+/// - `auto` / `from-font`: places the underline at the font metric position; `under` places it below descenders at the em-box edge.
+/// - `left` / `right`: selects the side for vertical text (no effect on horizontal lines).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextUnderlinePosition {
@@ -3790,7 +3767,7 @@ pub fn parse_style_text_box_trim(
 
 // -- StyleTextBoxEdge --
 
-/// The OVER edge metric of `text-box-edge` (first value).
+/// Over-edge metric for `text-box-edge` (first value).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TextBoxEdgeOver {
@@ -3812,7 +3789,7 @@ pub enum TextBoxEdgeOver {
     IdeographicInk,
 }
 
-/// The UNDER edge metric of `text-box-edge` (second value).
+/// Under-edge metric for `text-box-edge` (second value).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TextBoxEdgeUnder {
@@ -3829,18 +3806,12 @@ pub enum TextBoxEdgeUnder {
     IdeographicInk,
 }
 
-/// Represents the `text-box-edge` CSS property.
-///
-/// Specifies the metrics used for determining the over/under edges of text
-/// for the purposes of `text-box-trim`.
+/// Represents the `text-box-edge` CSS property for `text-box-trim` over/under metrics.
 // +spec:writing-modes:daad86 - first value = over edge, second = under edge; single value applies
 // to both (else "text" assumed for missing)
 ///
-/// Grammar: `auto | [ text | cap | ex | ideographic | ideographic-ink ]
-/// [ text | alphabetic | ideographic | ideographic-ink ]?`. With one value,
-/// both edges take that keyword when it exists on both axes (`text`,
-/// `ideographic`, `ideographic-ink`); otherwise (`cap`, `ex`) the under edge
-/// is assumed `text`.
+/// - Grammar: `auto | [ text | cap | ex | ideographic | ideographic-ink ] [ text | alphabetic | ideographic | ideographic-ink ]?`.
+/// - With one keyword, both edges share it if valid on both axes (`text`, `ideographic`, `ideographic-ink`); otherwise (`cap`, `ex`) the under edge defaults to `text`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct StyleTextBoxEdge {
@@ -4258,10 +4229,7 @@ pub fn parse_style_alignment_baseline(
 
 // +spec:inline-block:939f05 - baseline-source longhand: auto | first | last (auto = last baseline
 // for inline-block / IFC roots, first baseline otherwise)
-/// Represents the `baseline-source` CSS property.
-///
-/// Selects which of the box's baselines is used as its baseline in the parent's
-/// baseline alignment (CSS Inline Layout Module Level 3 Section 5.2).
+/// Represents the `baseline-source` CSS property (CSS Inline Layout 3, s5.2), selecting which box baseline aligns with the parent.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -4359,11 +4327,7 @@ pub fn parse_style_baseline_source(
 // +spec:line-height:cc03df - line-fit-edge selects the over/under metrics that size a line box;
 // initial `leading` uses the line-height leading model +spec:box-model:0e75c1 - with
 // line-fit-edge:leading (initial), margin/border/padding do not contribute to inline layout bounds
-/// Represents the `line-fit-edge` CSS property.
-///
-/// Selects which font metrics determine the over/under edges used when fitting an
-/// inline box into its line box (CSS Inline Layout Module Level 3 Section 5). `Auto` on
-/// `text-box-edge` defers to this value.
+/// Represents the `line-fit-edge` CSS property (CSS Inline Layout 3, s5), selecting the font metrics used for inline box over/under edges when `text-box-edge` is `auto`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]

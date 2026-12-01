@@ -200,9 +200,7 @@ pub struct Card {
     pub flex_grow: f32,
     /// Optional: Function to call when the card is clicked
     pub on_click: OptionCardOnClick,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -340,14 +338,11 @@ impl Card {
         self
     }
 
-    /// Converts this card into its DOM: one box around the content, classed
-    /// `__azul-native-card`. The look comes from the theme module
-    /// (`themes::flat::card` / `themes::flora::card`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Renders this card as a container with class `__azul-native-card` wrapping `content`, using `themes::flat::card` and/or `themes::flora::card` (`@theme(<name>)` blocks when `theme` is `None`).
     ///
     /// # Returns
     ///
-    /// Resulting `Dom` value from `Card::dom`.
+    /// Rendered `Dom` subtree for this `Card`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

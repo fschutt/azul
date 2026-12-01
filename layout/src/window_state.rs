@@ -33,20 +33,11 @@ pub struct WindowCreateOptions {
     pub window_state: FullWindowState,
     /// Optional callback invoked after the window is created
     pub create_callback: OptionCallback,
-    /// Parent window's platform id (the window-registry key: X Window id on X11,
-    /// `wl_surface` ptr on Wayland, HWND on Windows, `NSWindow` ptr on macOS), or 0
-    /// for a top-level window with no parent. Child windows (menus, dropdowns,
-    /// dialogs) set this so the backend can position them relative to the parent
-    /// and, on X11, reuse the parent's display connection for the single shared
-    /// event pump. 0 = no parent.
+    /// Parent window platform ID (`X` Window ID on X11, `wl_surface` pointer on Wayland, `HWND` on Windows, `NSWindow` pointer on macOS), or `0` for an unparented top-level window (child windows use this for positioning and X11 shared connection reuse).
     pub parent_window_id: u64,
     /// Optional renderer configuration (e.g., `VSync`, SRGB)
     pub renderer: azul_core::window::OptionRendererOptions,
-    /// The window's initial theme, when the app wants to choose it: `Some`
-    /// seeds `FullWindowState::theme` at creation (over the OS probe; under
-    /// an `AZ_THEME` pin), `None` follows the system. See
-    /// `CommonWindowState::initial_window_theme`. The OS theme watchers keep
-    /// following the system afterwards either way.
+    /// Optional initial dark/light theme override (`Some` overrides the initial OS probe unless pinned by `AZ_THEME`, `None` follows the system; OS theme watchers continue updating afterward).
     pub mode: azul_core::window::OptionDarkLightMode,
     /// Explicitly defined background color for light theme. If set, overrides the system light
     /// window background.
@@ -58,10 +49,7 @@ pub struct WindowCreateOptions {
     pub size_to_content: bool,
     /// If true, enables hot-reloading of CSS and resources
     pub hot_reload: bool,
-    /// An owned top-level window: it stays above the window that opened it (its
-    /// callback's window, filled in as `parent_window_id` when that is 0),
-    /// minimises and comes back with it, and is asked to close when it closes. For
-    /// an Options window, an editor, a presenter's console.
+    /// When `true`, creates an owned top-level window (such as an Options or palette window) that stays above its parent (`parent_window_id`), minimizes/restores with it, and is requested to close when the parent closes.
     pub owned: bool,
 }
 
@@ -161,25 +149,14 @@ pub struct FullWindowState {
     pub background_color: OptionColorU,
     /// Whether this window currently has input focus
     pub window_focused: bool,
-    /// Active route match (pattern + extracted parameters).
-    /// Set by `CallbackInfo::switch_route()` or by the web server on URL match.
-    /// Layout callbacks read this via `LayoutCallbackInfo::get_route_param()`.
+    /// Active route match (pattern and extracted parameters) set by `CallbackInfo::switch_route()` or server URL matching and read via `LayoutCallbackInfo::get_route_param()`.
     pub active_route: azul_core::resources::OptionRouteMatch,
-    /// Every pointer seat OTHER than the primary (9b-ii), sorted by `seat_id`.
-    /// APPENDED for ABI stability.
+    /// Non-primary pointer seats sorted by `seat_id` (empty on single-cursor platforms such as Windows, macOS, Android, and iOS).
     ///
-    /// `mouse_state` above is the primary seat, and is deliberately not
-    /// duplicated in here: two copies of one cursor are a desync waiting to
-    /// happen, and every existing reader of "the mouse" keeps reading the
-    /// primary. Empty on any platform that presents one cursor - Windows,
-    /// macOS, Android, iOS - which is why nothing there changes. See
-    /// `window::PointerSeat` for why the key is a SEAT and not a
-    /// device. Read and write through `pointer_seat` /
-    /// `pointer_seat_mut`, which fold the primary in.
+    /// - `mouse_state` holds the primary seat and is not duplicated here.
+    /// - Read and write through `pointer_seat` and `pointer_seat_mut`, which include the primary seat; see `window::PointerSeat` for seat keying.
     pub pointer_seats: azul_core::window::PointerSeatVec,
-    /// The NON-primary seats' keyboards (9b-ii-a-i), the per-seat twin of
-    /// `pointer_seats`; `keyboard_state` is the primary seat's and is never
-    /// duplicated here. Read through `keyboard_seat`.
+    /// Non-primary keyboard seats paired with `pointer_seats`; `keyboard_state` holds the primary seat and is accessed uniformly via `keyboard_seat`.
     pub keyboard_seats: azul_core::window::KeyboardSeatVec,
 }
 

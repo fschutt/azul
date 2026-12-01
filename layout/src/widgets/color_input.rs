@@ -45,21 +45,13 @@ use crate::callbacks::{Callback, CallbackInfo};
 pub struct ColorInput {
     /// Wrapped color value, dialog title, and value-change callback.
     pub color_input_state: ColorInputStateWrapper,
-    /// The swatch's CSS, or `None` for "no opinion" - in which case the widget's
-    /// default applies.
+    /// CSS properties for the color swatch.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// - `None` applies the widget's default style; `Some(empty)` applies no CSS properties.
     pub style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible name forwarded to the widget's accessibility node at build time.
     pub accessibility_name: OptionString,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

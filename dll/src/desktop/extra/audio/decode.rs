@@ -584,10 +584,9 @@ struct DecoderInner {
     source: FileSource,
 }
 
-/// An audio file being decoded. Open one with `AudioFileDecoder::open` (a path) or
-/// `AudioFileDecoder::create` (the file's bytes); read `info`, take
-/// `next_frame`s until `None`, `seek` anywhere. Decode on a
-/// `Thread`: a whole song takes tens of milliseconds, a long one more.
+/// Streaming audio file decoder opened via `AudioFileDecoder::open` (file path) or `AudioFileDecoder::create` (bytes).
+///
+/// Read stream metadata from `info`, pull decoded frames with `next_frame` until `None`, and call `seek` to jump; decode on a `Thread` because full files take tens of milliseconds or more.
 #[repr(C)]
 pub struct AudioFileDecoder {
     /// Opaque pointer to the engine-side state (null when closed).

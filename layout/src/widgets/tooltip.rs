@@ -146,12 +146,7 @@ pub struct Tooltip {
     pub anchor: Dom,
     /// The text shown in the tip popup.
     pub text: AzString,
-    /// Style for the positioning wrapper, or `None` for "no opinion" - in which
-    /// case the widget's default applies.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// Style overrides for the positioning wrapper; `None` (default) uses the widget default, while `Some(empty)` sets an empty property list.
     pub wrapper_style: OptionCssPropertyWithConditionsVec,
     /// Style of the tip popup.
     pub tip_style: OptionCssPropertyWithConditionsVec,
@@ -293,10 +288,7 @@ impl Tooltip {
         s
     }
 
-    /// Renders the tooltip. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands `build` its skin. Unpinned
-    /// (`theme: None`), the tooltip follows the APP theme: built in the look
-    /// of the theme its DOM is built for.
+    /// Renders the tooltip DOM using the pinned theme or following the application theme when `theme` is `None`.
     ///
     /// # Returns
     ///

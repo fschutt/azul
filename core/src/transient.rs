@@ -31,13 +31,9 @@ use alloc::vec::Vec;
 
 use crate::geom::{LogicalSize, OptionLogicalSize};
 
-/// Which edge of the anchor node a transient window opens from.
+/// Anchor edge of the anchor node from which a transient window opens.
 ///
-/// Expressed as an EDGE, never as coordinates. Wayland clients cannot address
-/// screen positions - the compositor hides them - so the only placement that
-/// works everywhere is "this edge of that rect, with this gravity", which
-/// `xdg_positioner` takes natively and the other backends can compute from.
-/// A design that stored `(x, y)` would work on X11 and be wrong on Wayland.
+/// - Expressed by edge and gravity rather than screen coordinates so Wayland `xdg_positioner` and all other backends compute consistent placement.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum TransientAnchor {
@@ -54,19 +50,11 @@ pub enum TransientAnchor {
     /// At the pointer position rather than the anchor rect - what a context
     /// menu does.
     Cursor,
-    /// Covering the parent window's whole viewport, whatever the anchor
-    /// node's own rect: the window's origin is the parent's (0,0) and its
-    /// content is laid out at the viewport's size, following the parent as
-    /// it is resized. The TOP LAYER of a modal dialog - its `::backdrop`
-    /// fills the window and the dialog sits centred on it, so nothing in
-    /// the parent can be reached by the pointer while it is open.
+    /// Covers the parent window's entire viewport at `(0, 0)` and resizes with it, serving as the top layer for modal dialogs whose `::backdrop` blocks parent pointer input.
     Viewport,
-    /// Centred over the parent window, in a window of its own with the
-    /// system's title bar and close box, sized to its content: how every
-    /// desktop shows a modal dialog. The window stays above its parent (a
-    /// child window, an owned window, `WM_TRANSIENT_FOR`) but not above other
-    /// programs, the user moves it by its title bar, and the parent takes no
-    /// press while it is open.
+    /// Centered over the parent window in a separate system-decorated modal window sized to its content.
+    ///
+    /// - Remains above its parent (`WM_TRANSIENT_FOR` / owned window) without covering unrelated apps, moves via its title bar, and blocks parent input while open.
     Dialog,
 }
 
@@ -81,24 +69,15 @@ pub enum TransientDismiss {
     /// Only Escape closes it. For a popup the user interacts with by clicking
     /// around it - a floating toolbar.
     Escape,
-    /// Nothing closes it but the app. For palettes that stay up.
+    /// Dismissed only explicitly by the application (for persistent palettes).
     None,
-    /// A press outside the window (or the window losing focus) closes it,
-    /// but Escape is left to the CONTENT. For a dialog: it answers Escape
-    /// itself, with a cancelable `cancel` step first (HTML `<dialog
-    /// closedby="any">`), which an engine-side Escape - decided before any
-    /// callback runs - would skip.
+    /// Dismisses on an outside pointer press or focus loss while leaving Escape to the transient content (e.g. dialogs implementing a cancelable `cancel` event like HTML `<dialog closedby="any">`).
     OutsideOnly,
 }
 
-/// Whether - and how - the user may drag a transient window away from its
-/// anchor.
+/// Whether and how the user may drag a transient window away from its anchor into a free toplevel sharing the same DOM subtree.
 ///
-/// A torn-off window is a free toplevel that is STILL the same DOM subtree:
-/// Photoshop palettes, GIMP tear-off menus, Firefox tear-off tabs. The drag
-/// starts on any node inside the window that declares `-azul-app-region:
-/// drag` (the window's own title strip); the engine moves the window with the
-/// pointer and decides on release.
+/// - Dragging starts on any descendant declaring `-azul-app-region: drag` and tracks pointer movement until release.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum TransientTearoff {
@@ -108,10 +87,9 @@ pub enum TransientTearoff {
     /// Dropping it anywhere off its anchor makes it a free toplevel; dragging
     /// the toplevel back over the anchor docks it again.
     Free,
-    /// Like `Free`, and dropping it onto a DROP ZONE re-anchors the window
-    /// there instead. Zones are the nodes matching the selector carried in
-    /// the node's `tearoff-zone` attribute (`tearoff="zone:.sidebar"` in
-    /// XML sets both); they are hit-tested in the PARENT's layout.
+    /// Like `Free`, except dropping onto a matching drop zone re-anchors the window there.
+    ///
+    /// - Drop zones match the selector in the node's `tearoff-zone` attribute (e.g. `tearoff="zone:.sidebar"` in XML) and are hit-tested in the parent's layout.
     Zone,
 }
 
@@ -139,12 +117,9 @@ pub enum TransientDock {
     /// zone it was dropped on). The default: menus, pickers, tooltips.
     #[default]
     Popup,
-    /// Laid out INLINE as ordinary content of its parent - or of the drop
-    /// zone it was dropped on, where it then scrolls, clips and reflows
-    /// with that zone's layout. The Visual-Studio tool-window model: drag
-    /// the grip out to float it (`tearoff`), drop it on another zone to move
-    /// it there, and the app's DOM never changes - the engine re-parents
-    /// the subtree in the layout tree.
+    /// Renders inline as normal content inside its parent or target drop zone, scrolling, clipping, and reflowing with that container.
+    ///
+    /// - Supports tool-window docking: dragging a grip floats the window (`tearoff`), and dropping onto another zone re-parents the subtree in the layout tree without altering the app DOM.
     Inline,
 }
 
@@ -160,52 +135,35 @@ impl TransientDock {
     }
 }
 
-/// The inline configuration of a `NodeType::TransientWindow`.
-///
-/// `Copy` and small on purpose: it rides inside `NodeType` the way
-/// `GeolocationProbeConfig` does, so opening a popup needs no allocation and
-/// `NodeType` (48 bytes, set by its largest payload) does not grow.
+/// Inline `Copy` configuration embedded in `NodeType::TransientWindow`, sized to avoid inflating `NodeType` (48 bytes) or allocating when opening popups.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct TransientWindowConfig {
-    /// Explicit size, or `None` to size the window to its content - the
-    /// common case, and the reason a colour picker never has to guess how tall
-    /// its own panel is.
+    /// Explicit window size, or `None` to size automatically to content.
     ///
-    /// `OptionLogicalSize`, the `#[repr(C, u8)]` option, not `Option<_>`: this
-    /// struct rides inside `NodeType`, which rides inside every `Dom` the C ABI
-    /// passes by value, and a Rust `Option` has no stable layout - clippy's
-    /// `improper_ctypes_definitions` flagged every `extern "C" fn -> Dom` in
-    /// the tree the moment a plain `Option` went in here.
+    /// - Uses `#[repr(C, u8)]` `OptionLogicalSize` rather than Rust `Option` because this struct is embedded in `NodeType` and `Dom` across the C ABI.
     pub size: OptionLogicalSize,
     /// Which edge of the anchor (the node's parent) it opens from.
     pub anchor: TransientAnchor,
     /// What closes it.
     pub dismiss: TransientDismiss,
-    /// Whether the user may drag the window OUT of its anchor into a free
-    /// toplevel that is still the same DOM subtree (see `TransientTearoff`).
+    /// Controls whether the user may drag the window out of its anchor into a free toplevel sharing the same DOM subtree (see `TransientTearoff`).
     pub tearoff: TransientTearoff,
     /// Popup at an anchor edge (the default), or inline content of its
     /// parent / drop zone that can be torn off and dropped elsewhere
     /// (`dock="inline"`, see `TransientDock`).
     pub dock: TransientDock,
-    /// The popup window's background material (`material="transparent"`):
-    /// `Transparent` gives the window per-pixel alpha, and its shape follows
-    /// what the content paints - rounded corners are real corners, a
-    /// pointer arrow is part of the window, a click beside it falls through.
-    /// A clip mask on the node (`set_clip_mask`, the same mask any DOM node
-    /// can carry) implies `Transparent`: the mask is the window's shape.
+    /// Popup window background material (`material="transparent"`).
+    ///
+    /// - `Transparent` enables per-pixel alpha so painted content (rounded corners, pointer arrows) defines the clickable window shape.
+    /// - Applying a clip mask (`set_clip_mask`) on the node implies `Transparent` and shapes the window to the mask.
     pub material: crate::window::WindowBackgroundMaterial,
     /// The only thing an application toggles. `true` materialises the subtree
     /// as a window; `false` tears it down and drops it from layout entirely.
     pub open: bool,
-    /// The app's word on whether the window is currently torn off. Like
-    /// `open`, this is a REQUEST the engine follows on every change: flipping
-    /// it `true` tears the window off at its anchor position, flipping it
-    /// `false` docks it. In between, the user's own drags win - a palette the
-    /// user parked by the document does not snap back on the next layout
-    /// just because the app still says `torn="false"`. The app learns about
-    /// user tear-offs through `ComponentEventFilter::TornOff` / `Docked`.
+    /// Application-requested tear-off state (`true` tears off at the anchor position, `false` docks).
+    ///
+    /// - Applied when the value changes so intermediate user drags persist across layouts; user tear-offs and docks emit `ComponentEventFilter::TornOff` / `Docked`.
     pub torn: bool,
 }
 

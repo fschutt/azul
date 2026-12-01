@@ -41,15 +41,7 @@ use crate::{
     },
 };
 
-/// User hook fired once per captured/decoded frame - the backreference
-/// dependency-injection pattern (see `architecture.md`).
-///
-/// A capture widget's
-/// private writeback invokes it with each `VideoFrame`, so application code
-/// can apply effects, save the frame into its own data model, or send it over
-/// the network (azul-meet). Returns `Update` like any callback. Wired via
-/// `CameraWidget::with_on_frame` / `ScreenCaptureWidget::with_on_frame` /
-/// `VideoWidget::with_on_frame`.
+/// Callback signature invoked once per captured or decoded `VideoFrame` (wired via `with_on_frame` on `CameraWidget`, `ScreenCaptureWidget`, and `VideoWidget`).
 ///
 /// # Arguments
 ///
@@ -83,12 +75,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ frame: VideoFrame ],
 }
 
-/// User hook fired once per consumer per captured frame with that consumer's
-/// cut (`ConsumerFrame`: the `FrameConsumer` it was cut for + the frame
-/// at its size). Register consumers with `CameraWidget::with_consumer` /
-/// `ScreenCaptureWidget::with_consumer`; route on `frame.consumer.id`
-/// ("client Bob" gets his 500x200, the recorder its 1280x720, from one
-/// capture). Returns `Update` like any callback.
+/// Callback signature invoked once per registered `FrameConsumer` per captured frame (`ConsumerFrame`, wired via `with_consumer` and routed by `frame.consumer.id`).
 ///
 /// # Arguments
 ///

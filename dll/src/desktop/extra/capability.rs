@@ -18,9 +18,7 @@
 
 use azul_css::AzString;
 
-/// Result of a capability probe: whether the feature is usable on this
-/// target/device, the backend that serves it, and a human-readable reason when
-/// it is not (or a note about when device presence is confirmed).
+/// Result of a platform capability probe reporting availability, backing backend, and a human-readable reason when unavailable (or a note when device presence is confirmed).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlatformCapability {

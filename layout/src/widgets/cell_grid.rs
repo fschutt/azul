@@ -245,22 +245,20 @@ pub enum CellGridEditMode {
     /// Not editing: the keys move the cell cursor.
     #[default]
     None,
-    /// Typing REPLACED the cell (Excel's "Enter" mode): an arrow key
-    /// commits the edit and moves.
+    /// Typing replaces the cell content (Excel "Enter" mode); arrow keys commit the edit and move selection.
     Enter,
     /// F2 or a double-click opened the cell's content (Excel's "Edit"
     /// mode): Left / Right / Home / End move the caret.
     Edit,
 }
 
-/// The state of a grid the APP keeps: the selection, the scroll position,
-/// the edit and a drag in progress. Every `CellGridEvent` carries the next
-/// one; store it and rebuild.
+/// Application-owned grid state tracking selection, scroll position, active edit, and drag state.
+///
+/// Store the updated `CellGridView` delivered on every `CellGridEvent` and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellGridView {
-    /// The selected ranges, the CURRENT one (the one holding `active`)
-    /// last. Ctrl + click adds a range.
+    /// Selected cell ranges with the current range (containing `active`) last; `Ctrl+click` adds a range.
     pub ranges: CellGridRangeVec,
     /// The edit's text (while `edit_mode` is not `None`).
     pub edit_text: AzString,
@@ -268,8 +266,7 @@ pub struct CellGridView {
     pub active: CellGridCellRef,
     /// The corner a Shift-extension grows the current range from.
     pub anchor: CellGridCellRef,
-    /// The first SCROLLED row shown below the frozen rows (never a frozen
-    /// row: it is at least `frozen_rows`).
+    /// First scrolled row index rendered below frozen rows (always `>= frozen_rows`).
     pub top_row: u32,
     /// The first scrolled column shown right of the frozen columns.
     pub left_column: u32,
@@ -282,8 +279,7 @@ pub struct CellGridView {
 }
 
 impl CellGridView {
-    /// A view with the cursor on A1, scrolled to the top-left, nothing
-    /// edited.
+    /// Creates a `CellGridView` with the cursor on `A1`, scrolled to the top-left, and no active edit.
     ///
     /// # Returns
     ///
@@ -351,13 +347,11 @@ impl Default for CellGridView {
     }
 }
 
-/// What a cell holds - decides the "general" alignment (numbers right,
-/// text left, booleans and errors centred) and what a data-edge jump
-/// (Ctrl + arrow) stops at.
+/// Value kind of a cell, governing `General` alignment (numbers right, text left, booleans and errors centered) and `Ctrl+arrow` data-edge jumps.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum CellGridCellKind {
-    /// Nothing.
+    /// Empty cell with no value.
     #[default]
     Empty,
     /// Text.
@@ -366,7 +360,7 @@ pub enum CellGridCellKind {
     Number,
     /// true / false.
     Boolean,
-    /// An error value (#DIV/0!, #NAME? ...).
+    /// An error value (such as `#DIV/0!` or `#NAME?`).
     Error,
 }
 
@@ -399,8 +393,7 @@ pub enum CellGridVerticalAlign {
     Top,
 }
 
-/// How one cell looks - what the STYLE callback answers. The default is a
-/// plain cell in the grid's own ink on the grid's paper.
+/// Visual style for a single cell returned by `CellGridStyleSource` (defaults to the grid's ink and background).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct CellGridCellStyle {
@@ -410,9 +403,7 @@ pub struct CellGridCellStyle {
     pub align: CellGridHorizontalAlign,
     /// The vertical alignment.
     pub vertical_align: CellGridVerticalAlign,
-    /// The background; `None` = the grid's paper (and the text follows the
-    /// mode). With a fill and no `ink`, the text is black or white,
-    /// whichever reads on the fill.
+    /// Cell background color; `None` uses the grid background, and setting `fill` without `ink` automatically picks black or white text for contrast.
     pub fill: OptionColorU,
     /// The text colour; `None` = automatic.
     pub ink: OptionColorU,
@@ -454,8 +445,7 @@ impl azul_core::host_invoker::HostOut for CellGridCellStyle {
     }
 }
 
-/// One cell's content - what the DATA callback answers: the text the cell
-/// shows (formatted already: "1,250.00", "12 %", "#DIV/0!") and its kind.
+/// Formatted cell text (e.g. `"1,250.00"`, `"12 %"`, `"#DIV/0!"`) and value kind returned by `CellGridDataSource`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CellGridCell {
@@ -619,7 +609,7 @@ pub struct CellGridEvent {
 }
 
 impl CellGridEvent {
-    /// A `kind` event leaving `view`, nothing else set.
+    /// Creates a `CellGridEvent` of `kind` with `view` and default empty payload fields.
     #[must_use]
     pub fn create(kind: CellGridEventKind, view: CellGridView) -> Self {
         Self {
@@ -797,8 +787,7 @@ pub struct CellGrid {
     pub frozen_rows: u32,
     /// The columns frozen at the left.
     pub frozen_columns: u32,
-    /// The widget theme this grid is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Show the column letters and the row numbers.
     pub show_headers: bool,

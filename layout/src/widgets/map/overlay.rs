@@ -76,13 +76,11 @@ pub enum MapLineDash {
     Dotted,
 }
 
-/// A line on the ground: a route, a track, a border. Its points are joined in
-/// order with round joins and caps, `width` px wide on the screen at every
-/// zoom; a `casing_width` wider than `width` draws an outline under it.
+/// Polyline overlay drawn on the map with round joins and caps at constant screen pixel `width` (plus an optional wider `casing_width` outline beneath).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapPolyline {
-    /// The points, in drawing order. Fewer than two draw nothing.
+    /// Ordered vertices along the line; fewer than two points render no geometry.
     pub points: MapLatLonVec,
     /// The line's colour.
     pub color: ColorU,
@@ -155,7 +153,7 @@ impl MapPolyline {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapPolygon {
-    /// The outline. Fewer than three points draw nothing.
+    /// Ordered outline vertices; fewer than three points render no geometry.
     pub points: MapLatLonVec,
     /// The inside's colour; transparent for none.
     pub fill: ColorU,
@@ -206,10 +204,7 @@ impl MapPolygon {
     }
 }
 
-/// Something standing on a place: a pin, a dot, a photo. Its `icon` is any
-/// DOM; the icon's point `(anchor_x, anchor_y)` (px from its top-left)
-/// stands on `position` and the icon stays upright when the map turns or
-/// tilts. An open `popup` shows centred above the icon.
+/// Map marker rendering an upright `icon` DOM anchored at `(anchor_x, anchor_y)` px from its top-left onto `position`, with an optional `popup` centered above it.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapMarker {
@@ -224,7 +219,7 @@ pub struct MapMarker {
     pub anchor_x: f32,
     /// The icon's point on the place, px from the icon's top edge.
     pub anchor_y: f32,
-    /// What a screen reader calls it; empty for nothing.
+    /// Accessible label announced by screen readers; empty omits the label.
     pub name: AzString,
     /// A card shown above the icon while `popup_open`.
     pub popup: OptionDom,

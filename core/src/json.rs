@@ -29,13 +29,9 @@ pub struct Json {
     pub internal: JsonInternal,
 }
 
-/// Internal storage for JSON values.
+/// Flat C-FFI storage for `Json` values where only the fields matching `JsonType` are active.
 ///
-/// This is a C-FFI-compatible tagged-union-via-struct: all fields always exist,
-/// but only the field(s) corresponding to `JsonType` in the parent `Json` are
-/// meaningful. For compound types (`Array`, `Object`) the serialized JSON is
-/// stored in `string_value` and re-parsed on each access - this trades repeated
-/// parsing cost for a flat, FFI-safe layout with no interior pointers.
+/// Compound types (`Array`, `Object`) store serialized JSON text in `string_value` and re-parse on access to keep an FFI-safe layout without interior pointers.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct JsonInternal {
@@ -789,8 +785,7 @@ impl Json {
         }
     }
 
-    /// Get all keys of an object, in the order of the document (a key given twice keeps its first
-    /// place). Earlier versions returned them sorted alphabetically.
+    /// Returns all keys of a JSON object in document order, preserving the first position of any duplicate key.
     ///
     /// # Returns
     ///

@@ -23,13 +23,10 @@ use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 /// at the target rate and `60t` is exactly one second.
 pub const TICKS_PER_SECOND: u64 = 60;
 
-/// The unit a `CssDuration`'s magnitude is expressed in.
+/// Unit for a `CssDuration` magnitude.
 ///
-/// `Milliseconds` is the CSS `ms` / `s` family (wall time). `Ticks` is the CSS
-/// `t` unit: engine frames, which advance because the engine rendered, not
-/// because a clock ticked. `t` was chosen over `fr` because `fr` is already
-/// taken by CSS grid (`grid-template-columns: 1fr`) and would collide in
-/// dimension parsing.
+/// - `Milliseconds`: CSS wall-clock `ms` / `s` units.
+/// - `Ticks`: CSS `t` unit counting rendered engine frames (`t` avoids collision with CSS grid `fr`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum CssDurationUnit {

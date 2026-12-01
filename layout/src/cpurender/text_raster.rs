@@ -66,11 +66,7 @@ pub enum TextRasterDirection {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextRasterStyle {
-    /// A family name, or a CSS list of them: `sans-serif`, `serif`,
-    /// `monospace` or an installed family. The text is set in the face its
-    /// first letter is drawn in, as the DOM's text resolves the family: a
-    /// family that is not there, or has not the letter, falls back to one
-    /// that has it.
+    /// Font family name or CSS fallback list (`sans-serif`, `serif`, `monospace`, or installed family), resolved like DOM text from the first character's glyph coverage.
     pub font_family: AzString,
     /// The em size in image pixels.
     pub size_px: f32,
@@ -83,10 +79,9 @@ pub struct TextRasterStyle {
     pub bold: bool,
     /// The italic face of the family (the regular one where it has none).
     pub italic: bool,
-    /// The width the lines wrap in, in image pixels: they break at spaces
-    /// (a word wider than it between its letters), and the image is this
-    /// wide. 0 (or not a finite positive number): no wrapping, the image is
-    /// as wide as the widest line.
+    /// Maximum line width in image pixels for word wrapping (`0` or non-positive/non-finite disables wrapping and sizes the image to the widest line).
+    ///
+    /// - Breaks at spaces, splitting words wider than `max_width` mid-word.
     pub max_width: f32,
     /// Where each line sits in the box (or in the widest line).
     pub align: TextRasterAlign,
@@ -1095,7 +1090,7 @@ pub fn text_image(text: AzString, style: TextRasterStyle) -> OptionRawImage {
     }
 }
 
-/// [`draw_text_with`] with the system fonts (`RawImage::draw_text`).
+/// Draws `text` in `style` onto `image` at top-left coordinates `(x, y)` using system fonts; returns `false` if no glyphs could be rendered.
 pub fn draw_text(
     image: &mut RawImage,
     text: AzString,

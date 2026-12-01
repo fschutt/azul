@@ -62,9 +62,9 @@ use crate::{
 
 /// Selects which image layer of an element a node-image update applies to.
 ///
-/// Used by `CallbackInfo::change_node_image` to distinguish between replacing an
-/// element's CSS `background` image and replacing its main content image (e.g. an
-/// animated GL texture re-rendered on resize).
+/// - Used by `CallbackInfo::change_node_image` to distinguish between replacing an
+///   element's CSS `background` image and replacing its main content image (e.g. an
+///   animated GL texture re-rendered on resize).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub enum UpdateImageType {
@@ -96,9 +96,9 @@ impl DpiScaleFactor {
 #[repr(C)]
 #[derive(Default)]
 pub enum AppTerminationBehavior {
-    /// Return control to `main()` when all windows are closed (if platform supports it).
-    /// On macOS, this exits the `NSApplication` run loop and returns to `main()`.
-    /// This is useful if you want to clean up resources or restart the event loop.
+    /// Returns control to `main()` when all windows are closed, where supported.
+    ///
+    /// - On macOS, exits the `NSApplication` run loop and returns to `main()` so resources can be cleaned up or the event loop restarted.
     ReturnToMain,
     /// Keep the application running even when all windows are closed.
     /// This is the standard macOS behavior (app stays in dock until explicitly quit).
@@ -109,11 +109,9 @@ pub enum AppTerminationBehavior {
     EndProcess,
 }
 
-/// An email address, e.g. a support mailbox problem reports go to.
+/// Thin email address wrapper (e.g. for a support mailbox) without RFC 5322 validation.
 ///
-/// Deliberately a thin wrapper (no RFC 5322 validation): the address is
-/// app-configured, not user input, and the SMTP layer reports a bad one
-/// loudly at send time.
+/// - Intended for app-configured addresses rather than user input; invalid addresses are reported by the SMTP layer at send time.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct EmailAddress {
@@ -144,17 +142,15 @@ impl EmailAddress {
     }
 }
 
-/// Requested update behaviour.
+/// Requested application update behavior.
 ///
-/// The EFFECTIVE behaviour is this clamped by what the installation permits:
-/// a package-managed binary (dpkg-owned, `/usr`, snap, flatpak,
-/// `WindowsApps`) never self-updates - `SelfUpdate` degrades to
-/// `NotifyOnly` there ("update via your package manager").
+/// - Effective behavior is clamped by the installation type: package-managed binaries (dpkg-owned, `/usr`, snap, flatpak, `WindowsApps`) never self-update and degrade `SelfUpdate` to `NotifyOnly`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum UpdateMode {
-    /// Check, notify, and - after the user consents - download and swap the
-    /// binary. Staging may happen in the background; INSTALLING never does.
+    /// Checks, notifies, and - after user consent - downloads and swaps the binary.
+    ///
+    /// - Staging may run in the background; installing never does.
     SelfUpdate,
     /// Check and notify only ("new version available"); installing is the
     /// user's / packager's job. The mode packagers should ship.
@@ -164,35 +160,33 @@ pub enum UpdateMode {
     Disabled,
 }
 
-/// Update configuration, part of `AppConfig`. With `manifest_url` unset
-/// every check reports an error naming this field - nothing phones home
-/// unless the app points it somewhere.
+/// Update configuration stored in `AppConfig`.
+///
+/// - When `manifest_url` is unset, no network requests are made and every update check reports an error naming `manifest_url`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct UpdateSettings {
     /// URL of the update manifest (JSON: `{"latest": {"version", "download_url",
     /// "changelog_md", "digest"}}`). None = update checks disabled.
     pub manifest_url: azul_css::OptionString,
-    /// The RUNNING version, compared against the manifest's `latest.version`
-    /// (dotted-numeric compare). Apps typically pass `env!("CARGO_PKG_VERSION")`.
+    /// Running application version compared against the manifest's `latest.version` using dotted-numeric comparison.
+    ///
+    /// - Applications typically pass `env!("CARGO_PKG_VERSION")`.
     pub current_version: AzString,
     /// Directory-safe application name; keys the updater's state directory
     /// (`{data_dir}/{app_name}/update-state.json`) and the staging area.
     pub app_name: AzString,
-    /// RESERVED: the build's date, compiled in by the APP (e.g. a build
-    /// script stamping `env!("BUILD_DATE")`). The engine only carries it -
-    /// into telemetry resources, crash dumps and update checks.
+    /// Optional application build date (e.g. from `env!("BUILD_DATE")`), reserved for application stamping.
+    ///
+    /// - Carried by the engine into telemetry resources, crash dumps, and update checks.
     pub build_date: AzString,
-    /// RESERVED: the build's VCS tag (or commit), compiled in by the APP.
-    /// Same carriage as `build_date`.
+    /// Optional application version-control tag or commit, carried like `build_date`.
     pub build_tag: AzString,
     /// Release channel followed by this build (`stable` by default when empty, `beta`, `nightly`, etc.).
     pub channel: AzString,
     /// Compiled-in Base64 minisign root public key(s) (comma-separated for key rotation) used to verify update manifests.
     pub root_public_key: AzString,
-    /// Requested behaviour; clamped by the detected install kind at runtime. Declared after the
-    /// 8-byte-aligned fields and before the `bool` (by decreasing alignment, as the FFI check of
-    /// azul-doc wants), so the fields have no padding between them.
+    /// Requested update behavior, clamped at runtime by the detected installation kind.
     pub mode: UpdateMode,
     /// Allows digest-pinned unsigned updates when `root_public_key` is empty (defaults to `false`).
     pub allow_unsigned: bool,
@@ -256,14 +250,10 @@ impl_vec_ord!(NamedFont, NamedFontVec);
 impl_vec_hash!(NamedFont, NamedFontVec);
 impl_vec_clone!(NamedFont, NamedFontVec, NamedFontVecDestructor);
 
-/// Descriptor for a font that the layout engine currently has loaded in its
-/// font cache.
+/// Descriptor for a font currently loaded in the layout engine's font cache.
 ///
-/// Returned by `CallbackInfo::get_loaded_fonts()`. The `font_hash` field is
-/// the same `u64` carried by `DisplayListItem::Text` glyph runs, so a callback
-/// can correlate a loaded font with the text runs that use it and then fetch
-/// the raw bytes via `CallbackInfo::get_loaded_font_bytes(font_hash)` (e.g. to
-/// embed every font the layout actually used into a generated PDF).
+/// - Returned by `CallbackInfo::get_loaded_fonts()`.
+/// - `font_hash` matches the `u64` on `DisplayListItem::Text` glyph runs so raw bytes can be fetched via `CallbackInfo::get_loaded_font_bytes(font_hash)` (e.g. for PDF embedding).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LoadedFont {
@@ -276,10 +266,9 @@ pub struct LoadedFont {
     pub family_name: AzString,
     /// Total number of glyphs in the font (from the `maxp` table).
     pub num_glyphs: u32,
-    /// `true` if the source font bytes are retained and can be retrieved with
-    /// `CallbackInfo::get_loaded_font_bytes(font_hash)`. Fonts loaded on the
-    /// production (lazy mmap) path retain their bytes; some test-only fonts do
-    /// not.
+    /// Whether the source font bytes are retained and retrievable via `CallbackInfo::get_loaded_font_bytes(font_hash)`.
+    ///
+    /// - `true` for fonts loaded via the lazy mmap path; may be `false` for test-only fonts.
     pub has_bytes: bool,
 }
 
@@ -342,11 +331,10 @@ pub enum FontLoadingConfig {
     BundledFontsOnly,
 }
 
-/// Mock environment for CSS evaluation.
+/// Mock environment for CSS evaluation that overrides auto-detected system properties.
 ///
-/// Allows overriding auto-detected system properties for testing and development.
-/// Any field set to `None` will use the auto-detected value.
-/// Any field set to `Some(...)` will override the auto-detected value.
+/// - Any field set to `None` uses the auto-detected system value.
+/// - Any field set to `Some(...)` overrides the auto-detected value.
 ///
 /// # Example
 /// ```rust
@@ -651,24 +639,18 @@ pub fn match_route(pattern: &str, path: &str) -> Option<RouteMatch> {
     })
 }
 
-/// The zombie-specific half of what a native animation function receives.
+/// Animation-specific context passed to a native zombie animation callback alongside `TimerCallbackInfo`.
 ///
-/// The other half is a full `TimerCallbackInfo`,
-/// so a callback can also reach the live dom, queue changes, read momentum,
-/// measure any node... full customizability, not a keyhole.
-///
-/// The pointers here are borrowed for the duration of the call - a function
-/// may walk the retained tree (e.g. measure its own component's text
-/// mid-exit) but must not store them: for an exit the tree is the retained
-/// zombie frame, freed when the animation completes.
+/// - Callbacks can inspect the live DOM, queue changes, read momentum, and measure nodes via `TimerCallbackInfo`.
+/// - Borrowed pointers are valid only for the duration of the call and must not be stored; for exits, the tree is the retained zombie frame freed on completion.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ZombieAnimInfo {
-    /// The `StyledDom` the ANIMATED node lives in - the retained tree for
-    /// exits, the live tree for enters. Never null during a call. (The live
-    /// dom is separately reachable through the `TimerCallbackInfo`.)
+    /// `StyledDom` containing the animated node (retained tree for exits, live tree for enters).
+    ///
+    /// - Never null during a call; the live DOM remains reachable through `TimerCallbackInfo`.
     pub styled_dom: *const crate::styled_dom::StyledDom,
-    /// The animated node's index in THAT tree.
+    /// Index of the animated node within `styled_dom`.
     pub node_id: u64,
     /// The node's rect in logical px: the retained rect for exits, the
     /// solved rect for enters.
@@ -677,19 +659,17 @@ pub struct ZombieAnimInfo {
     pub viewport: LogicalRect,
     /// Display scale factor (`physical_px / logical_px`) of the target window.
     pub dpi_factor: f32,
-    /// raw LINEAR progress 0..=1. The engine does not pre-apply easing for
-    /// native functions: the DECLARED timing arrives in `timing` below, and
-    /// the callback owns the math - apply it via `AnimationTiming::evaluate`
-    /// or substitute its own curve entirely.
+    /// Raw linear animation progress in `0.0..=1.0`.
+    ///
+    /// - Easing is not pre-applied for native callbacks; apply the declared curve in `timing` via `AnimationTiming::evaluate` or compute a custom curve.
     pub t: f32,
     /// The timing the CSS requested (`ease`, `spring`, a
     /// `cubic-bezier(...)` point list, ...).
     pub timing: azul_css::props::basic::animation::AnimationTiming,
-    /// The animation's velocity ENTERING this frame, logical px/s - the
-    /// derivative of the previous two samples (one-frame lag; zero on the
-    /// first frame and for enter/live tracks today). The read half of the
-    /// momentum API for native functions: reversing with continuity means
-    /// producing frames that start at this speed.
+    /// Horizontal animation velocity entering this frame, in logical px/s.
+    ///
+    /// - Computed as the derivative of the previous two samples (one-frame lag; currently `0.0` on the first frame and for enter/live tracks).
+    /// - Provides the initial velocity needed to reverse with continuous momentum.
     pub velocity_x: f32,
     /// Vertical pointer or scroll velocity in logical pixels per second at dismissal time.
     pub velocity_y: f32,
@@ -705,9 +685,9 @@ pub struct ZombieFrame {
     pub translate_y: f32,
     /// 0.0 skips the node entirely this frame.
     pub opacity: f32,
-    /// Absolute painted width in logical px (left-anchored narrowing for
-    /// exits; the live layout already owns the vacated space). `None` keeps
-    /// the full width. Ignored for enters (live width is layout's job).
+    /// Absolute painted width in logical px for left-anchored narrowing during exit animations.
+    ///
+    /// - `None` keeps the full width; ignored for enter animations where live layout owns the width.
     pub width: azul_css::OptionF32,
     /// Clip the exit to its frozen rect so the motion cannot paint over
     /// neighbouring components. Ignored for enters.
@@ -799,14 +779,14 @@ pub struct SystemAnimations {
     // then the 4-aligned option/durations, bool last) — the autofix padding
     // lint enforces this, and the api.json struct_fields order must match
     // (the field-order lint enforces THAT).
-    /// The caret tween MATH: called every animation frame with the past /
-    /// current caret rectangles and linear progress `t`; returns the
-    /// rectangle to render. Default: ease-out cubic lerp.
+    /// Callback computing the interpolated caret rectangle each frame from past/current rectangles and linear progress `t`.
+    ///
+    /// - Default: ease-out cubic lerp.
     pub caret_tween: crate::callbacks::CaretTweenCallback,
-    /// The selection tween MATH: called every animation frame with the
-    /// past / current selection band rectangles and linear progress `t`;
-    /// returns the rectangles to render (must match the current count).
-    /// Default: ease-out cubic lerp, rectangles paired by index.
+    /// Callback computing interpolated selection band rectangles each frame from past/current rectangles and linear progress `t`.
+    ///
+    /// - Returned rectangle count must match the current count.
+    /// - Default: ease-out cubic lerp paired by index.
     pub selection_tween: crate::callbacks::SelectionTweenCallback,
     /// User data passed to `caret_tween` on every invocation.
     pub caret_tween_data: RefAny,
@@ -816,9 +796,9 @@ pub struct SystemAnimations {
     /// Overrides `SystemStyle.scroll_physics` (momentum, overscroll /
     /// rubber-band, wheel-vs-trackpad curves). `None` = platform default.
     pub scroll_physics: OptionScrollPhysics,
-    /// Duration of the caret-move tween in ms. `0` disables the tween.
-    /// While the tween runs, caret blinking is suppressed (caret stays
-    /// solid while it moves).
+    /// Duration of the caret-move tween in milliseconds (`0` disables the tween).
+    ///
+    /// - Caret blinking is suppressed while the tween is running.
     pub caret_tween_duration_ms: u32,
     /// Duration of the selection tween in ms. `0` disables the tween.
     pub selection_tween_duration_ms: u32,
@@ -878,8 +858,7 @@ impl Default for SystemAnimations {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct LocalizationConfig {
-    /// A list of known languages and their properties (such as whether they are RTL).
-    /// Used to validate translations and provide a fallback list of languages.
+    /// Known languages and their properties (such as RTL direction), used to validate translations and form a fallback list.
     pub known_languages: azul_css::system::SystemLanguageVec,
 }
 
@@ -929,65 +908,46 @@ pub struct AppConfig {
     /// Register icons here before calling `App::run()`.
     /// Each window will clone this provider (cheap, Arc-based).
     pub icon_provider: crate::icon::IconProviderHandle,
-    /// Font faces the application ships (`add_font`): every window's font
-    /// manager registers them (`App::create` hands them to the layout
-    /// engine), each covering exactly its cmap and standing at its family's
-    /// place in a stack; the web backend serves them as `@font-face`.
+    /// Application-bundled font faces registered via `add_font`.
+    ///
+    /// - Registered with every window's font manager in `App::create` for font stack resolution by cmap coverage.
+    /// - Served as `@font-face` rules on the web backend.
     pub bundled_fonts: NamedFontVec,
     /// Configuration for how system fonts should be loaded.
     /// Default: `LoadAllSystemFonts` (scan all system fonts at startup)
     pub font_loading: FontLoadingConfig,
-    /// Optional mock environment for CSS evaluation.
+    /// Optional mock environment overriding auto-detected system properties (OS, theme, etc.) for CSS `@`-rules and dynamic selectors.
     ///
-    /// When set, this overrides the auto-detected system properties (OS, theme, etc.)
-    /// for CSS @-rules and dynamic selectors. This is useful for:
-    /// - Testing OS-specific styles on a different platform
-    /// - Screenshot testing with consistent environment
-    /// - Previewing how the app looks on different systems
-    ///
-    /// Default: None (use auto-detected system properties)
+    /// - Useful for testing platform-specific styles, deterministic screenshots, and cross-system previews.
+    /// - Default: `None` (uses auto-detected system properties).
     pub mock_css_environment: OptionCssMockEnvironment,
-    /// System style detected at startup (theme, colors, fonts, etc.)
+    /// System style (theme, colors, fonts, etc.) detected once at `AppConfig::create()` and passed to all windows.
     ///
-    /// This is detected once at `AppConfig::create()` and passed to all windows.
-    /// You can override this after creation to use a custom system style,
-    /// for example to test how your app looks on a different platform.
+    /// - Can be overridden after creation to simulate another platform's appearance.
     pub system_style: SystemStyle,
-    /// Component libraries registered at startup.
+    /// Component libraries registered at startup, including the 52 built-in HTML elements registered by `AppConfig::create()`.
     ///
-    /// Use `add_component()` to register individual components, or
-    /// `add_component_library()` to register entire libraries.
-    /// User-registered (and built-in) component libraries.
-    ///
-    /// The 52 built-in HTML elements are automatically registered by
-    /// `AppConfig::create()` via `register_builtin_components`.
-    /// Additional libraries can be added with `add_component_library`.
+    /// - Register individual components with `add_component()` or full libraries with `add_component_library()`.
     pub component_libraries: ComponentLibraryVec,
     /// Registered routes mapping URL patterns to layout callbacks.
     ///
-    /// Cross-platform: on desktop, the active route determines which layout
-    /// callback runs. On web, routes map to HTTP endpoints and browser URLs.
-    ///
-    /// The first route (or `"/"`) is the default. Use `add_route()` to register.
+    /// - On desktop, the active route selects which layout callback runs; on web, routes map to HTTP endpoints and browser URLs.
+    /// - The first route (or `"/"`) is the default; register routes with `add_route()`.
     pub routes: RouteVec,
     /// System-animation configuration (scroll physics override, caret /
     /// selection tween hooks). See `SystemAnimations`.
     pub system_animations: SystemAnimations,
-    /// Handler for E2E ops the engine does not implement, letting a scenario
-    /// drive application-level actions ("now load the document") that the
-    /// engine cannot express on the app's behalf.
+    /// Handler for custom E2E scenario operations not implemented by the engine.
     ///
-    /// The default recognises nothing, so a scenario naming a custom op fails
-    /// unless the app installed a handler.
+    /// - By default no custom operations are recognized, so a scenario invoking a custom op fails unless a handler is installed.
     pub custom_e2e_op: crate::events::CustomE2eOpCallback,
-    /// The app's own E2E commands, by name (`add_e2e_command`). A scenario
-    /// op no engine op takes is looked up here first, then handed to
-    /// `custom_e2e_op`. Every window of the app takes a copy at its creation.
+    /// Application-defined E2E commands keyed by name (`add_e2e_command`), copied to each window at creation.
+    ///
+    /// - Checked before `custom_e2e_op` when an operation is not handled by the engine.
     pub e2e_commands: crate::events::E2eCommandVec,
-    /// Update configuration: manifest URL, requested mode, the running
-    /// version. Drives `CallbackInfo::check_for_updates` and the
-    /// `SysDialogType::UpdateVersion` dialog. Default: no manifest (checks
-    /// disabled), `NotifyOnly`.
+    /// Update configuration (manifest URL, requested mode, running version) driving `CallbackInfo::check_for_updates` and `SysDialogType::UpdateVersion`.
+    ///
+    /// - Default: `manifest_url` unset (update checks disabled), mode `NotifyOnly`.
     pub updates: UpdateSettings,
     /// URL of the app's changelog in Markdown. The `UpdateVersion` dialog
     /// shows it before installing when a release carries no changelog link
@@ -999,135 +959,77 @@ pub struct AppConfig {
     pub report_problem: OptionEmailAddress,
     /// Configuration for localization, tracking known languages.
     pub localization: LocalizationConfig,
-    /// The app's Fluent translations: one `(locale, .ftl source)` pair per
-    /// entry, e.g. `("de", <the text of the app's de.ftl>)`. Every window
-    /// translates the `AzString::tr` keys of its DOM with them. Default: none
-    /// (keys render as written).
+    /// Application Fluent translations as `(locale, .ftl source)` pairs applied to `AzString::tr` DOM keys in every window.
+    ///
+    /// - Default: empty (keys render as written).
     pub fluent_locales: StringPairVec,
-    /// The APP-LEVEL notification handler: receives every notification event
-    /// that no notification callback owns - a tap on a notification posted by
-    /// an earlier run of the app (the cold launch that is the normal case on
-    /// iOS and Android, a relaunch from macOS's Notification Center), and the
-    /// events of a notification posted without `Notification::with_callback`.
-    /// Inside it `CallbackInfo::get_notification_event` says what happened,
-    /// and the event's `payload` which notification it was.
+    /// Application-level notification handler for events not owned by a per-notification callback.
     ///
-    /// Default: `None` - such events are dropped, as before.
+    /// - Receives taps on notifications from prior app runs (cold launches on iOS/Android or macOS Notification Center relaunches) and notifications posted without `Notification::with_callback`.
+    /// - Inspect event details via `CallbackInfo::get_notification_event` and its `payload`.
+    /// - Default: `None` (unhandled notification events are dropped).
     pub notification_handler: crate::notification::OptionNotificationCallback,
-    /// App-level global hotkeys held whatever the state - a tray utility's
-    /// summon key. Grabbed when `run()` starts, owned by no window: a press
-    /// runs against the most recently focused window (the tray-only stub in
-    /// a windowless app). A window's `layout()` declaring the same
-    /// accelerator takes precedence. See `add_global_hotkey`.
+    /// Application-level global hotkeys registered when `run()` starts (e.g. a tray utility's summon shortcut).
+    ///
+    /// - Dispatched against the most recently focused window (or the tray stub in windowless apps); per-window `layout()` hotkeys with the same accelerator take precedence. See `add_global_hotkey`.
     pub global_hotkeys: crate::global_hotkey::GlobalHotkeyCallbackDataVec,
-    /// App-level global hotkeys DERIVED from the app's state, for an app
-    /// with no `layout()` (tray-only, background) or hotkeys that belong to
-    /// no window. Declared on top of `global_hotkeys`; see
-    /// `GlobalHotkeysCallbackType` for when it runs.
+    /// Dynamic callback returning application-level global hotkeys derived from state, layered on top of `global_hotkeys`.
+    ///
+    /// - Intended for tray-only/background apps without `layout()` or window-independent shortcuts; see `GlobalHotkeysCallbackType` for when it runs.
     pub global_hotkeys_callback: crate::global_hotkey::OptionGlobalHotkeysCallback,
-    /// The app THEME the app starts in: `"flat"` (the default,
-    /// `azul_css::dynamic_selector::DEFAULT_APP_THEME`), `"flora"`, later
-    /// `"native"` and user themes. `@theme(<name>)` blocks - every widget
-    /// carries one per theme it knows - apply only while their name is the
-    /// app's theme; `@theme(light)` / `@theme(dark)` stay the light / dark
-    /// mode (`mode`), which this does not touch.
+    /// Starting widget theme name for the application (default: `"flat"` via `DEFAULT_APP_THEME`, e.g. `"flora"`).
     ///
-    /// Switch it at runtime with `CallbackInfo::set_theme`: every window's
-    /// DOM is RECREATED (`layout()` runs again, `RelayoutReason::ThemeChange`),
-    /// because a theme may change a widget's structure - unlike the mode,
-    /// which only repaints. `CallbackInfo::get_theme` and
-    /// `LayoutCallbackInfo::get_theme` read it back.
-    ///
-    /// 8-aligned (a string), so it sits with the other 8-aligned fields.
+    /// - Selects matching `@theme(<name>)` blocks without affecting light/dark `mode` (`@theme(light)` / `@theme(dark)`).
+    /// - Changing at runtime via `CallbackInfo::set_theme` recreates every window's DOM (`RelayoutReason::ThemeChange`) because a theme may change widget structure.
+    /// - Read back with `CallbackInfo::get_theme` or `LayoutCallbackInfo::get_theme`.
     pub theme: AzString,
-    /// Reverse-DNS id of the app (`org.example.Editor`): the Windows toast
-    /// AUMID (and the COM activator derived from it), the freedesktop
-    /// `desktop-entry` hint, and the default Wayland `app_id` / X11
-    /// `WM_CLASS`. macOS, iOS and Android keep the id their bundle / package
-    /// declares, and a Flatpak its `FLATPAK_ID`; a different `app_id` there
-    /// is logged as a warning. Set the same string as the bundle's
-    /// `[package.metadata.bundle] identifier`, which the build tools
-    /// (`azul-doc bundle macos`, `azul-doc mobile build`) default to.
+    /// Reverse-DNS application identifier (e.g. `"org.example.Editor"`), read once when `App` is created.
     ///
-    /// Empty (the default): not declared - the id is the platform's
-    /// declaration, else `com.azul.<executable name>`. Read once, when the
-    /// `App` is created.
-    ///
-    /// 8-aligned (a string), so it sits with the other 8-aligned fields.
+    /// - Used as the Windows toast AUMID/COM activator base, freedesktop `desktop-entry` hint, and default Wayland `app_id` / X11 `WM_CLASS`.
+    /// - macOS, iOS, Android, and Flatpak (`FLATPAK_ID`) keep their bundle/package-declared IDs and log a warning on mismatch; match `[package.metadata.bundle] identifier`.
+    /// - Default: empty (uses the platform-declared ID, or `com.azul.<executable>`).
     pub app_id: AzString,
-    /// The typeface the app sets its theme in, a CSS `font-family` list
-    /// (`"Calmet UI", "EB Garamond"`): the theme's widgets set their words
-    /// and capitals in it, the theme's own faces after it for the characters
-    /// it lacks. Empty (the default): the theme's own face (EB Garamond for
-    /// flora). Register a face the app ships with `add_font`.
+    /// CSS `font-family` list for theme text (e.g. `"Calmet UI", "EB Garamond"`), checked before the theme's own fallback faces.
     ///
-    /// 8-aligned (a string), so it sits with the other 8-aligned fields.
+    /// - Default: empty (uses the theme's default face, such as EB Garamond for flora).
+    /// - Register bundled fonts with `add_font`.
     pub theme_font: AzString,
-    /// The certificate authorities every TLS connection of the app trusts that does not name
-    /// its own (`TrustRoots::app_default`, the default of every HTTP, database and iroh
-    /// config): the public roots (the default), a pinned set, and the roots it distrusts.
-    /// `App::create` makes it the app's set; a connection's own config still overrides it.
+    /// Default TLS certificate authorities (`TrustRoots::app_default`) used by HTTP, database, and iroh configs that do not specify their own.
     ///
-    /// 8-aligned (two vecs), so it sits with the other 8-aligned fields.
+    /// - Configures public roots (default), pinned certificates, and distrusted roots; per-connection configs still override it.
     pub trust_roots: crate::tls::TrustRoots,
-    /// The app's MODE: `None` (the default, "system") follows the desktop's
-    /// light / dark setting, and every change of it; `Some(mode)` pins every
-    /// window of the app to light or dark, whatever the desktop says. Not
-    /// the app theme (`theme`).
+    /// Application-wide light/dark appearance mode (distinct from `theme`).
     ///
-    /// Switch it at runtime with `CallbackInfo::set_mode` (every window, and
-    /// every window opened later); `CallbackInfo::get_mode` reads the choice
-    /// back, `get_resolved_mode` the light / dark it gives. A switch is a
-    /// restyle - colours only, the DOM is kept - unless a `layout()` read the
-    /// mode (`LayoutCallbackInfo::get_mode`), which then runs again
-    /// (`RelayoutReason::ModeChange`). The `AZ_THEME=light|dark` environment
-    /// pin (screenshots, CI) outranks this; this outranks a window's own
-    /// `WindowCreateOptions::theme`.
-    ///
-    /// 8 bytes, 4-aligned: it sits with the 4-byte enums below (a 4-byte
-    /// `repr(C)` enum here would leave 4 bytes of tail padding).
+    /// - `None` (default) follows the desktop light/dark setting dynamically; `Some(mode)` pins all windows to light or dark.
+    /// - Switch at runtime via `CallbackInfo::set_mode` and inspect via `CallbackInfo::get_mode` or `get_resolved_mode`.
+    /// - Switching restyles colors without rebuilding the DOM unless a `layout()` callback read `LayoutCallbackInfo::get_mode` (`RelayoutReason::ModeChange`).
+    /// - Precedence: `AZ_THEME=light|dark` environment variable > `AppConfig::mode` > `WindowCreateOptions::theme`.
     pub mode: crate::window::OptionDarkLightMode,
-    /// The app's one light (`crate::light`): where the light every window's
-    /// materials, bevels, cursor sheen and light-following shadows come from.
-    /// Default: the sun at the top right, low (azimuth 45, elevation 36).
-    /// Published when the app starts; `CallbackInfo::set_app_light` moves it
-    /// for every window.
+    /// Global directional light (`crate::light::Light`) driving window materials, bevels, cursor sheen, and light-following shadows.
     ///
-    /// 16 bytes, 4-aligned: it sits with the 4-byte enums.
+    /// - Default: azimuth 45 deg, elevation 36 deg (top right).
+    /// - Update across all windows at runtime with `CallbackInfo::set_app_light`.
     pub light: crate::light::Light,
-    /// What makes a node of a rebuilt DOM another node, which unmounts and
-    /// drops its state, focus and scroll. Default: React's rules - the same
-    /// type at the same place among its siblings, or the same explicit key,
-    /// is the same node, whatever its classes and its CSS id say. Every
-    /// window takes it when it is created.
+    /// Identity matching configuration (`NodeIdentityConfig`) used across DOM rebuilds to decide when nodes unmount and drop state, focus, and scroll.
     ///
-    /// 8 bytes, 4-aligned: it sits with the 4-byte enums.
+    /// - Default: React-style matching by node type and sibling position or explicit key, regardless of classes or CSS id; copied to each window on creation.
     pub node_identity: crate::diff::NodeIdentityConfig,
     /// If enabled, logs error and info messages.
     ///
     /// Default is `LevelFilter::Error` to log all errors by default
     pub log_level: AppLogLevel,
-    /// NATURAL SCROLLING (9b-ii-b-i-a; USER RULING 2026-09-04: a field here,
-    /// default off, the app enables it or loads the system's setting).
+    /// Scroll delta direction handling for wheels and trackpads (default: `NaturalScroll::Disabled`).
     ///
-    /// The engine's own scroll sign: `Disabled` never flips a delta, `Enabled`
-    /// flips every wheel / trackpad delta (in-app natural scrolling regardless
-    /// of the OS), `System` reads the platform's preference at startup and
-    /// keeps it readable (`CallbackInfo::get_natural_scroll`) - without a
-    /// second flip, because every desktop platform already applies the user's
-    /// preference to the deltas it hands over (macOS, the Windows precision
-    /// touchpad, libinput on Wayland and X11); flipping again would undo it.
-    /// Where the platform reports nothing the answer is unknown and `System`
-    /// behaves as `Disabled`.
+    /// - `Disabled`: leaves incoming deltas unchanged.
+    /// - `Enabled`: flips every wheel and trackpad delta in-engine regardless of OS settings.
+    /// - `System`: reads the platform preference at startup for `CallbackInfo::get_natural_scroll` without double-flipping deltas already inverted by macOS, Windows precision touchpads, or Wayland/X11 libinput (falls back to `Disabled` if unreported).
     pub natural_scroll: NaturalScroll,
     /// Determines what happens when all windows are closed.
     /// Default: `EndProcess` (terminate when last window closes).
     pub termination_behavior: AppTerminationBehavior,
-    /// How the text of every window of the app is anti-aliased by the CPU
-    /// renderer. The `AppConfig::create` of the C API and of the `azul` crate (the dll's) fills it
-    /// from the environment (`TextAntialiasing::from_lookup`: `AZ_TEXT_AA` and the `AZ_LCD_*`
-    /// variables), which is the one time those are read; `azul_core`'s own `create` leaves the
-    /// default, and an app that sets it decides for itself.
+    /// CPU renderer text anti-aliasing configuration applied to all windows.
+    ///
+    /// - The C API and `azul` crate's `AppConfig::create` populate this from `AZ_TEXT_AA` and `AZ_LCD_*` via `TextAntialiasing::from_lookup`; `azul_core`'s `create` leaves the default.
     pub text_antialiasing: TextAntialiasing,
     /// Configuration for the debug server and remote control capabilities.
     pub remote_control: RemoteControlConfig,
@@ -1137,51 +1039,18 @@ pub struct AppConfig {
     /// If this is set to `true` (the default), a backtrace + error information
     /// gets logged to stdout and the logging file (only if logging is enabled).
     pub enable_logging_on_panic: bool,
-    /// Whether Ctrl+wheel is synthesized into a pinch gesture. Default `true`.
+    /// Whether Ctrl+wheel events are synthesized into pinch gestures (default: `true`).
     ///
-    /// A Windows PRECISION TOUCHPAD does not deliver pinch through
-    /// `WM_GESTURE` - that message is the touchSCREEN path. A touchpad reports
-    /// pinch as Ctrl+`WM_MOUSEWHEEL`, which is the same thing every browser
-    /// zooms on, so synthesizing a pinch from it is what makes pinch-to-zoom
-    /// work on the overwhelming majority of Windows laptops.
-    ///
-    /// The cost of that is a real MOUSE with a real Ctrl key produces the same
-    /// message, and cannot be told apart from a touchpad at this layer - so an
-    /// app where Ctrl+wheel means something else (a CAD zoom step, a font-size
-    /// nudge) receives a pinch it did not want. Setting this to `false` turns
-    /// the synthesis off and leaves Ctrl+wheel as a plain wheel event with the
-    /// Ctrl modifier set, which such an app can read directly.
-    ///
-    /// Windows and macOS. On a Mac a trackpad pinches by itself
-    /// (`magnifyWithEvent:`), but a mouse has no other zoom gesture, and
-    /// Ctrl + scroll is what browsers zoom on there too: a wheel notch is a
-    /// pinch of its own, a trackpad's Ctrl + two-finger scroll one pinch from
-    /// the fingers down to their lift. Wayland reports real pinch gestures,
-    /// so nothing is inferred there.
+    /// - On Windows, precision touchpads report pinch as Ctrl+`WM_MOUSEWHEEL` (unlike touchscreens using `WM_GESTURE`); because a physical Ctrl+mouse wheel produces the same message, set to `false` if Ctrl+wheel must stay a plain wheel event.
+    /// - On macOS, trackpads send native `magnifyWithEvent:`, while Ctrl+scroll synthesizes pinch gestures (one pinch per mouse wheel notch, or one continuous pinch for trackpad Ctrl+two-finger scroll).
+    /// - On Wayland, native pinch gestures are reported directly with no synthesis needed.
     pub synthesize_pinch_from_ctrl_wheel: bool,
-    /// Whether the app publishes itself to the OS as a media player.
-    /// Default `false`.
+    /// Whether the application registers itself with the OS as a media player (default: `false`).
     ///
-    /// On Linux the desktop environment usually GRABS the media keys, so
-    /// `XF86AudioPlay` and friends never reach the application as keysyms at
-    /// all (the 9h-i table only sees them when nothing grabbed them). The
-    /// transport in that case is MPRIS over D-Bus: the desktop calls
-    /// `Play`/`Pause`/`Next` on whatever players are registered, and azul
-    /// turns those calls back into ordinary `VirtualKeyCode` presses.
-    ///
-    /// OFF by default because registering has a VISIBLE side effect: the app
-    /// appears in the desktop's media controls (GNOME's system menu, KDE's
-    /// media applet) as a player. That is correct for a music app and wrong
-    /// for a text editor, and no engine-side signal distinguishes them - so
-    /// the app says which it is.
-    ///
-    /// macOS is the same bargain under a different name: `MPRemoteCommandCenter`
-    /// delivers the media keys, but only to the app the system considers "now
-    /// playing", so registering puts the app in Control Center and the Now
-    /// Playing widget.
-    ///
-    /// Ignored on Windows, which delivers media keys as `WM_APPCOMMAND` to the
-    /// focused window and publishes nothing.
+    /// - Off by default because registration exposes the app in desktop media UIs (GNOME system menu, KDE media applet, macOS Control Center / Now Playing).
+    /// - On Linux, translates MPRIS over D-Bus `Play`/`Pause`/`Next` calls into `VirtualKeyCode` presses when the desktop grabs media keys instead of forwarding `XF86AudioPlay` keysyms.
+    /// - On macOS, registers `MPRemoteCommandCenter` to receive media keys as the "now playing" player.
+    /// - Ignored on Windows, which delivers media keys directly to the focused window as `WM_APPCOMMAND` without registration.
     pub expose_system_media_controls: bool,
 }
 
@@ -1764,13 +1633,9 @@ pub enum TextAntialiasMode {
     Aliased,
 }
 
-/// How the CPU renderer anti-aliases text: `AppConfig::text_antialiasing`.
+/// CPU renderer text anti-aliasing configuration used by `AppConfig::text_antialiasing`.
 ///
-/// These used to be environment variables that the rasteriser looked up when
-/// it first drew text. They are read in one place now, `from_lookup`, by
-/// the dll when it creates an app (`AzAppConfig_create`) from the environment it read at
-/// the start, and passed down from the config to each window.
-/// `AppConfig::create` itself reads no environment: it takes `default`.
+/// - Populated from the environment via `from_lookup` when the DLL creates an app (`AzAppConfig_create`) and passed to each window; `AppConfig::create` in `azul_core` uses `default` without reading environment variables.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct TextAntialiasing {
@@ -1821,8 +1686,7 @@ impl TextAntialiasing {
     }
 }
 
-/// How the engine treats scroll direction (9b-ii-b-i-a) - see
-/// `AppConfig::natural_scroll`.
+/// Scroll direction mode controlling how wheel and trackpad deltas are signed; see `AppConfig::natural_scroll`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum NaturalScroll {
@@ -1865,16 +1729,13 @@ pub struct ImageDescriptor {
     pub width: usize,
     /// Image height in physical pixels.
     pub height: usize,
-    /// The number of bytes from the start of one row to the next. If non-None,
-    /// `compute_stride` will return this value, otherwise it returns
-    /// `width * bpp`. Different source of images have different alignment
-    /// constraints for rows, so the stride isn't always equal to width * bpp.
+    /// Byte stride between consecutive image rows.
+    ///
+    /// - When `Some`, `compute_stride` returns this value instead of `width * bpp` to match source row alignment constraints.
     pub stride: OptionI32,
-    /// Offset in bytes of the first pixel of this image in its backing buffer.
-    /// This is used for tiling, wherein `WebRender` extracts chunks of input images
-    /// in order to cache, manipulate, and render them individually. This offset
-    /// tells the texture upload machinery where to find the bytes to upload for
-    /// this tile. Non-tiled images generally set this to zero.
+    /// Byte offset of the first pixel in the backing buffer.
+    ///
+    /// - Used by `WebRender` when extracting sub-image tiles for caching and upload; non-tiled images typically set this to `0`.
     pub offset: i32,
     /// Various bool flags related to this descriptor.
     pub flags: ImageDescriptorFlags,
@@ -1887,11 +1748,9 @@ pub struct ImageDescriptorFlags {
     /// Whether this image is opaque, or has an alpha channel. Avoiding blending
     /// for opaque surfaces is an important optimization.
     pub is_opaque: bool,
-    /// Whether to allow the driver to automatically generate mipmaps. If images
-    /// are already downscaled appropriately, mipmap generation can be wasted
-    /// work, and cause performance problems on some cards/drivers.
+    /// Whether the GPU driver may automatically generate mipmaps for this image.
     ///
-    /// See <https://github.com/servo/webrender/pull/2555>/
+    /// - Disabling avoids wasted work and driver issues when images are already downscaled (see <https://github.com/servo/webrender/pull/2555>).
     pub allow_mipmaps: bool,
 }
 
@@ -1938,12 +1797,11 @@ pub enum RawImageFormat {
     RGBF32,
     /// Four 32-bit float HDR channels (`R`, `G`, `B`, `A`; `16` bytes per pixel).
     RGBAF32,
-    /// NV12 (4:2:0 YCbCr in two planes): a full-size 8-bit Y (luma) plane,
-    /// then a plane of interleaved Cb,Cr byte pairs, one pair per 2x2 block
-    /// (`ceil(w / 2) x ceil(h / 2)` pairs). Rec.601 matrix, video range
-    /// (Y 16..235, Cb/Cr 16..240). The format cameras and hardware video
-    /// decoders produce: the GPU converts it in its shader, the CPU
-    /// rasterizer converts only the rows it paints.
+    /// NV12 (4:2:0 YCbCr) two-plane format using the Rec.601 matrix and video range (Y `16..235`, Cb/Cr `16..240`).
+    ///
+    /// - Plane 0: full-resolution 8-bit luma (Y) plane.
+    /// - Plane 1: interleaved Cb/Cr byte pairs, one pair per 2x2 block (`ceil(w / 2) x ceil(h / 2)` pairs).
+    /// - Converted in-shader on GPU or row-by-row on demand in the CPU rasterizer.
     NV12Rec601Video,
     /// NV12 with the Rec.601 matrix and the full 0..255 range.
     NV12Rec601Full,
@@ -2394,13 +2252,10 @@ pub struct ImageRef {
     pub data: *const DecodedImage,
     /// How many copies does this image have (if 0, the font data will be deleted on drop)
     pub copies: *const AtomicUsize,
-    /// Process-unique, monotonically-assigned identity of the *decoded image*
-    /// (see `ImageRefHash`). Shared by shallow clones (they are the same
-    /// image), fresh for `ImageRef::deep_copy` and every `new_*` (a
-    /// different image). Unlike the old `data`-pointer identity this is drawn
-    /// from a never-reused counter, so freeing an image and reusing its heap
-    /// address can never make a *new* image collide with a stale key - the
-    /// prerequisite for image GC (see resources.rs `image_ref_get_hash`).
+    /// Process-unique, monotonically assigned identifier of the decoded image (see `ImageRefHash`).
+    ///
+    /// - Shared across shallow clones of the same image; freshly allocated by `ImageRef::deep_copy` and every `new_*` constructor.
+    /// - Drawn from a never-reused counter so freed image heap addresses cannot collide with new images during GC (see `image_ref_get_hash`).
     pub id: u64,
     /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
@@ -3483,11 +3338,7 @@ pub struct RawImage {
     pub tag: U8Vec,
 }
 
-/// A soft round brush for the painting API.
-///
-/// The same parameters drive the CPU
-/// rasterizer (`RawImage::paint_dot`) and the GPU brush shader, so a stroke
-/// looks identical whether it lands on a `RawImage` or a `Texture`.
+/// Soft round brush parameters shared by the CPU rasterizer (`RawImage::paint_dot`) and the GPU brush shader so strokes look identical across `RawImage` and `Texture`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Brush {

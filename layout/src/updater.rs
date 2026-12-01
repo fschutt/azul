@@ -69,20 +69,17 @@ pub enum InstallKind {
     /// The binary path is not writable by this user and not recognizably
     /// package-managed (system-wide manual install).
     ReadOnly,
-    /// An app store delivers this program's updates: the App Store on iOS, Google Play on
-    /// Android, or any build made with the `store_app` feature (the Mac App Store, the Microsoft
-    /// Store). Always so on iOS and Android, whatever the path of the binary. A store forbids an
-    /// app to download code of its own (App Store Review Guideline 2.5.2, Google Play's Device and
-    /// Network Abuse policy), so such a build has no code that fetches or installs a program: a
-    /// check can say that a newer version exists, and the store brings it.
+    /// Updates are managed by an app store (iOS App Store, Google Play, or builds with the
+    /// `store_app` feature).
+    ///
+    /// Self-update download and installation are disabled to comply with store guidelines; update
+    /// checks can still report available versions.
     AppStore,
 }
 
 impl InstallKind {
-    /// Detects the install kind of the current executable.
-    ///
-    /// A context-free function of the C API: it asks the process environment (`SNAP`) itself.
-    /// Code that has the app's settings asks `InstallKind::detect_in`.
+    /// Detects the install kind of the current executable from the process environment (such as
+    /// `SNAP`); use `InstallKind::detect_in` when app settings are available.
     ///
     /// # Returns
     ///
@@ -278,33 +275,27 @@ pub struct UpdateOptions {
 pub struct ReleaseInfo {
     /// Version string, compared with `compare_versions`.
     pub version: AzString,
-    /// Where the artifact for THIS platform lives.
+    /// Download URL of the release artifact for the current platform.
     pub download_url: AzString,
     /// The release's changelog (Markdown), for the `UpdateVersion` dialog.
     pub changelog_md_url: AzString,
-    /// The changelog Markdown ITSELF, when the source carried it inline (a
-    /// GitHub release body does). Preferred over fetching
-    /// `changelog_md_url`, which saves a request and works offline-ish.
+    /// Inline Markdown changelog (such as a GitHub release body), preferred over fetching
+    /// `changelog_md_url` to save a network request.
     pub changelog_md_inline: AzString,
     /// Hex digest of the artifact (verified when non-empty).
     pub digest: AzString,
-    /// Minisign signature of the ARTIFACT by the release-signing key (the
-    /// full `.minisig` text). Required whenever the app pins a
-    /// `root_public_key`; the signing key itself comes only from the
-    /// root-signed statement below - a manifest cannot name its own key.
+    /// Full `.minisig` signature text for the artifact, signed by the delegated release-signing
+    /// key from `signing_key_statement` (required when `root_public_key` is pinned).
     pub signature: AzString,
-    /// The signing-key statement: `azul-signing-key-v1|pubkey=<b64>|`
-    /// `expires=<unix>|generation=<n>`. Delegates from the compiled-in root
-    /// key to the day-to-day signing key so the latter can rotate (bump
-    /// `generation`) or expire without shipping a new binary.
+    /// Delegated signing-key statement
+    /// (`azul-signing-key-v1|pubkey=<b64>|expires=<unix>|generation=<n>`) linking the compiled-in
+    /// root key to a rotatable, expiring signing key.
     pub signing_key_statement: AzString,
     /// Minisign signature of the delegated signing-key statement by the root key (`.minisig` text).
     pub signing_key_statement_sig: AzString,
-    /// The signed release statement: `azul-release-v1|app=<id>|version=<semver>|`
-    /// `platform=<os-arch>|sha256=<hex>|released=<unix>|min_generation=<n>`. It binds the
-    /// artifact's hash to the app, the version and the platform it is for: the manifest's own
-    /// `version`, `download_url` and rollout are unsigned, and without this a genuine old
-    /// release could be served under a new version label (REVIEW Y3).
+    /// Signed release statement
+    /// (`azul-release-v1|app=<id>|version=<semver>|platform=<os-arch>|sha256=<hex>|released=<unix>|min_generation=<n>`)
+    /// binding the artifact hash to the app, version, and platform.
     pub release_statement: AzString,
     /// Minisign signature of the release statement signed by the named signing key (`.minisig` text).
     pub release_statement_sig: AzString,
@@ -3355,10 +3346,8 @@ pub fn verify_staged_program_update_with(
     })
 }
 
-/// A file that passed its checks, as the C API hands it over: where it is, the hash of the bytes
-/// that passed (64 hex digits) and the version the release said. The caller installs from the
-/// path and compares what it copies with the hash (`VerifiedArtifact`'s counterpart across the
-/// C boundary).
+/// Verified update artifact ready for installation across the C API: file path, 64-hex-digit
+/// SHA-256 digest, and version string (the C-ABI counterpart of `VerifiedArtifact`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct StagedUpdate {
@@ -3420,12 +3409,10 @@ pub fn within_maintenance_window(rule: &str, now_unix: u64) -> bool {
     }
 }
 
-/// Draws a rollout cohort (0-99) the way `UpdateState::rollout_bucket`
-/// does, `AZ_UPDATE_BUCKET` included. The caller keeps it: a cohort is
-/// drawn once per machine and never again.
+/// Draws a rollout cohort bucket (`0..=99`) matching `UpdateState::rollout_bucket`, reading
+/// `AZ_UPDATE_BUCKET` from the process environment.
 ///
-/// A context-free function of the C API: it asks the process environment (`AZ_UPDATE_BUCKET`)
-/// itself.
+/// Callers should persist the returned cohort once per machine.
 #[must_use]
 pub fn draw_rollout_bucket() -> u8 {
     UpdateState {
@@ -3460,9 +3447,9 @@ use crate::thread::{
 pub struct UpdateCheckInfo {
     /// What the check concluded.
     pub result: UpdateCheckResult,
-    /// The requested mode CLAMPED by the detected install kind - when this
-    /// says `UpdateMode::NotifyOnly` the app must not offer an "install"
-    /// button, only "a new version is available" (+ the package-manager hint).
+    /// Requested update mode clamped by the detected `InstallKind`; when
+    /// `UpdateMode::NotifyOnly`, UI must show a notice and package-manager hint instead of an
+    /// install button.
     pub effective_mode: UpdateMode,
     /// What kind of installation the running binary is.
     pub install: InstallKind,

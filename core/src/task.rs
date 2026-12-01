@@ -53,7 +53,7 @@ use crate::{
 pub enum TerminateTimer {
     /// Remove the timer from the list of active timers
     Terminate,
-    /// Do nothing and let the timers continue to run
+    /// Keep the timer running without terminating it.
     Continue,
 }
 
@@ -542,24 +542,10 @@ impl Instant {
         ratio.clamp(0.0, 1.0)
     }
 
-    /// Adds a duration to the instant.
+    /// Adds an optional duration to this instant (returning `self` unchanged when `None`), converting between `Tick` and `System` units when they differ.
     ///
-    /// The duration's unit need not match the instant's: a `Tick` duration added
-    /// to a `System` instant is converted at `TICKS_PER_SECOND`, and a `System`
-    /// duration added to a `Tick` instant is converted to whole ticks.
-    ///
-    /// # Why the mismatch is converted rather than dropped
-    ///
-    /// This used to return `self` unchanged for a unit mismatch, which turned a
-    /// `Duration::Tick` interval on a wall-clock timer into a schedule point of
-    /// `last_run + 0` - `Timer::instant_of_next_run` is literally
-    /// `last_run + delay + interval`, so the timer reported itself permanently
-    /// overdue and `LayoutWindow::time_until_next_timer_ms` answered `Some(0)`
-    /// for it, i.e. "block for zero milliseconds" to any loop that consults it.
-    ///
-    /// `System + System` still overflow-panics on an absurd duration (that is
-    /// `StdInstant`'s own behaviour, characterised in the tests); the tick arms
-    /// saturate.
+    /// - Adding a `Tick` duration to a `System` instant converts via `TICKS_PER_SECOND`; adding a `System` duration to a `Tick` instant converts to whole ticks.
+    /// - `System + System` overflow-panics (matching `StdInstant`), whereas `Tick` arms saturate.
     ///
     /// # Arguments
     ///
@@ -620,11 +606,7 @@ impl Instant {
         }
     }
 
-    /// Calculates the duration since an earlier point in time.
-    ///
-    /// Saturates to a zero duration in the degenerate cases (earlier is actually
-    /// *later* than `self`, or the two instants are of mismatched kinds) instead
-    /// of panicking - this runs on the hot event-loop path and must not crash.
+    /// Calculates the elapsed duration since `earlier`, saturating to zero if `earlier` is later than `self` or if the two instants use mismatched clock kinds (never panics).
     ///
     /// # Arguments
     ///
@@ -688,13 +670,7 @@ impl SystemTick {
 /// Allows crossing FFI boundaries while maintaining proper memory management.
 #[repr(C)]
 pub struct InstantPtr {
-    /// `ManuallyDrop` so the owned `Box` is freed ONLY when `run_destructor` is
-    /// still set (see `Drop`). The codegen FFI wrappers (`AzTimerCallbackInfo`
-    /// etc.) embed this by value AND have their own `Drop` that `drop_in_place`s
-    /// the real type first; Rust's drop glue would then drop this `ptr` field a
-    /// SECOND time on the same bytes. Gating the `Box` free on `run_destructor`
-    /// (cleared by the first drop) makes that second drop a safe no-op. Layout is
-    /// unchanged: `ManuallyDrop<Box<T>>` is one pointer, like the old `Box<T>`.
+    /// `ManuallyDrop` pointer freed only when `run_destructor` is set so FFI wrappers (`AzTimerCallbackInfo`, etc.) that invoke `drop_in_place` first do not double-free on field drop.
     #[cfg(feature = "std")]
     pub ptr: ManuallyDrop<Box<StdInstant>>,
     #[cfg(not(feature = "std"))]
@@ -1022,13 +998,9 @@ impl Duration {
         }
     }
 
-    /// Divides this duration by another, returning the ratio as f32.
+    /// Divides this duration by `other` and returns the ratio as `f32`.
     ///
-    /// Same-unit division goes through the unit's own `div` so its exact
-    /// floating-point result is unchanged. Cross-unit division falls back to the
-    /// canonical nanosecond scale rather than returning `0.0` - a `0.0` ratio
-    /// here means "animation is at 0% progress", which is a frozen animation, not
-    /// an error anyone would notice.
+    /// Same-unit divisions delegate to the unit's `div`; cross-unit divisions convert both durations to nanoseconds.
     ///
     /// # Arguments
     ///
@@ -1070,28 +1042,9 @@ impl Duration {
         }
     }
 
-    /// Returns true if self > other.
+    /// Returns `true` if `self > other`, comparing durations on the canonical `u128` nanosecond scale (`as_nanos`).
     ///
-    /// Compares on the canonical nanosecond scale (`as_nanos`), so a
-    /// `Tick` span and a `System` span compare TRUTHFULLY against each other.
-    ///
-    /// # Why this is not "mismatched kinds saturate to false"
-    ///
-    /// It used to be. That made a unit mismatch invisible and permanent instead
-    /// of loud: the engine's interval constants are `Duration::System` (the
-    /// cursor blink, the scrollbar fade, the tooltip delay), so the moment a
-    /// clock produced `Tick` elapsed values every one of those comparisons
-    /// answered "not yet" - forever. Nothing panicked, nothing logged, the UI
-    /// simply stopped animating. That is precisely the failure a clockless unit
-    /// is supposed to make *catchable*, so the comparison has to be total.
-    ///
-    /// Three behaviours changed, all in the safe direction:
-    ///
-    /// 1. Cross-unit comparisons now answer, instead of always `false`.
-    /// 2. On `no_std` the `System`/`System` arm used to be hardcoded `false` (there was no
-    ///  `StdDuration` to defer to); it now compares properly.
-    /// 3. A denormalised `SystemTimeDiff` whose `secs + nanos/1e9` overflows `u64` used to panic
-    ///  inside `StdDuration::new`; `u128` nanoseconds cannot overflow.
+    /// Works uniformly across `Tick` and `System` variants and on `no_std` builds without `u64` overflow.
     ///
     /// # Arguments
     ///
@@ -1295,10 +1248,7 @@ impl SystemTimeDiff {
         }
     }
 
-    /// Returns the total duration in milliseconds.
-    ///
-    /// Saturates at `u64::MAX` instead of overflow-panicking for enormous
-    /// `secs` values (`secs * 1000` overflows around ~1.8e16 seconds).
+    /// Returns the total duration in milliseconds, saturating at `u64::MAX` for large `secs` values (around ~1.8e16 seconds) instead of panicking.
     ///
     /// # Returns
     ///

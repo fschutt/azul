@@ -18,12 +18,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use crate::dom::DomNodeId;
 
-/// Why a control failed validation.
-///
-/// Mirrors the flags HTML's `ValidityState` exposes, minus the ones no
-/// attribute azul understands can produce. New reasons are APPENDED - the
-/// discriminant is a bit position in `ValidityState`, so renumbering would
-/// silently change what a stored state means.
+/// HTML-style validation failure reasons exposed by `ValidityState`; discriminants are bit positions, so new variants must only be appended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum ValidityReason {
@@ -37,8 +32,7 @@ pub enum ValidityReason {
     RangeUnderflow = 3,
     /// Above `max`.
     RangeOverflow = 4,
-    /// Does not match `pattern` (11b-i-b). The whole value must match, and an
-    /// empty value is exempt - both exactly as HTML's `patternMismatch`.
+    /// Entire value failed to match `pattern` (empty values are exempt, matching HTML `patternMismatch`).
     PatternMismatch = 5,
     /// The value is not the syntax its `type` requires: a malformed e-mail
     /// address for `type=email`, a relative URL for `type=url`. An empty value
@@ -54,15 +48,7 @@ impl ValidityReason {
     }
 }
 
-/// Every constraint one control failed, at once.
-///
-/// A SET and not a single reason, because HTML's `ValidityState` is a set:
-/// one field can be both too short and out of range, and reporting only the
-/// first would make the second appear only after the first was fixed.
-///
-/// A bitset rather than a struct of bools so that appending a reason - the
-/// `PatternMismatch` 11b-i-b added - stays a pure enum append with no
-/// change to this type's layout. The same trade `GamepadState::buttons` makes.
+/// Bitset of all validation constraints (`ValidityReason`) currently failing on a control, allowing multiple simultaneous errors to be reported together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct ValidityState {

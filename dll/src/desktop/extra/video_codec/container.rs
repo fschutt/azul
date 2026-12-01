@@ -272,14 +272,10 @@ fn timing_of(chunks: &[VideoChunk], fallback_fps: f32) -> (f32, f64) {
     (fps, duration_ms)
 }
 
-/// An MP4 file's H.264 track as Annex-B access units, by index.
+/// C-ABI demuxer exposing an MP4 file's H.264 track as indexed Annex-B access units.
 ///
-/// `create` parses the whole file at once (the bytes stay in memory); the
-/// handle then answers the stream's size, rate and length, hands out any
-/// access unit (`chunk`, decode order) and plans a seek:
-/// `frame_at` is the unit shown at a time,
-/// `keyframe_before` the keyframe a decoder starts
-/// at to reach it. A C-ABI handle like `VideoDecoder`.
+/// `create` parses the in-memory MP4 bytes upfront; queries stream dimensions, frame rate,
+/// and duration, extracts packets (`chunk`) in decode order, and maps timestamps via `frame_at` and `keyframe_before`.
 #[repr(C)]
 pub struct Mp4Demuxer {
     /// Opaque pointer to the underlying `Mp4Demuxer` state.
@@ -410,9 +406,8 @@ impl Mp4Demuxer {
             .into()
     }
 
-    /// The index of the access unit shown at `time_ms`: the latest one
-    /// whose presentation time has come (the first one before the start,
-    /// the last one past the end).
+    /// Returns the index of the access unit displayed at `time_ms` (clamped to the first unit
+    /// before start and the last unit past the end).
     ///
     /// # Arguments
     ///
@@ -624,13 +619,10 @@ fn start_writer(
     Ok(writer)
 }
 
-/// Writes an encoder's H.264 access units into an MP4 file, in memory.
+/// C-ABI in-memory MP4 muxer assembling H.264 Annex-B access units into an MP4 buffer.
 ///
-/// Feed it what `VideoEncoder::recv_packet` hands out, one access unit per
-/// `write_annexb`, in order, at a constant `fps`; the
-/// first one must be a keyframe with its parameter sets (an encoder's first
-/// packet is). `finish` hands the file's bytes back. A C-ABI
-/// handle like `VideoEncoder`.
+/// Accepts sequential packets from `VideoEncoder::recv_packet` via `write_annexb` at a fixed
+/// `fps` (starting with a keyframe carrying parameter sets) and returns the file bytes via `finish`.
 #[repr(C)]
 pub struct Mp4Muxer {
     /// Opaque pointer to the underlying `Mp4Muxer` state.

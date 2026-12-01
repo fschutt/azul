@@ -317,17 +317,14 @@ pub struct ShellNavigationPane {
     pub label: AzString,
     /// The active module.
     pub active_module: usize,
-    /// The widget theme this pane is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Collapsed to the strip of module icons.
     pub collapsed: bool,
-    /// Outlook 2010's pane: every group is its tree - no group header over
-    /// it, the tree's root row (the account's address, with its disclosure
-    /// triangle) heads it, and the trees follow one another down the pane.
-    /// A root's triangle is the tree's own toggle (`NodeToggled`, index 0);
-    /// there is no `GroupToggled`. `false` (the default): each group under
-    /// its header, as a file manager's groups.
+    /// Tree-only display mode (`false` by default).
+    ///
+    /// - `false`: renders each group under its group header (file-manager style).
+    /// - `true`: omits group headers and stacks trees consecutively with each tree's root row and disclosure triangle at the top (`NodeToggled` at index `0`, no `GroupToggled`).
     pub trees_only: bool,
 }
 

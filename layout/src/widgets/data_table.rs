@@ -111,9 +111,7 @@ pub enum DataTableSortKind {
     /// A number: sorted by `DataTableCell::value`; the filter takes `5`
     /// (what shows as 5), `>5`, `>=5`, `<5`, `<=5` and `5..10`.
     Number,
-    /// A date: `DataTableCell::value` is the day since 1970-01-01 (a
-    /// fraction is the time of day); the filter takes `YYYY`, `YYYY-MM`,
-    /// `YYYY-MM-DD`, comparisons and ranges of them.
+    /// Date column: `DataTableCell::value` stores days since 1970-01-01 (fractional part for time of day); filters accept `YYYY`, `YYYY-MM`, `YYYY-MM-DD`, comparisons, and ranges.
     Date,
 }
 
@@ -231,7 +229,7 @@ impl_vec_debug!(DataTableColumn, DataTableColumnVec);
 impl_vec_mut!(DataTableColumn, DataTableColumnVec);
 impl_vec_partialeq!(DataTableColumn, DataTableColumnVec);
 
-/// A cell: the APP'S row index (not where the row is shown) and the column.
+/// Cell coordinates referencing the application's underlying row index (not visual display order) and column index.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct DataTableCellRef {
@@ -264,10 +262,7 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// One cell's content - what the DATA callback answers: the text shown
-/// (formatted already: "1,250.00", "2024-03-05") and, for a Number or a
-/// Date column, the number it sorts and range-filters by (NaN = blank;
-/// blanks sort last either way).
+/// Formatted cell content returned by the data callback, carrying display text (for example `"1,250.00"`, `"2024-03-05"`) and numeric sort/filter value for `Number`/`Date` columns (`NaN` = blank, sorted last).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DataTableCell {
@@ -522,7 +517,7 @@ pub struct DataTableDrag {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum DataTableEditTarget {
-    /// Nothing: the keys move the cursor.
+    /// No active cell editor; keyboard navigation moves the focus cursor.
     #[default]
     None,
     /// The cell `edit_row` x `edit_column`.
@@ -531,8 +526,7 @@ pub enum DataTableEditTarget {
     Filter,
 }
 
-/// The state of a table the APP keeps. Every `DataTableEvent` carries the
-/// next one; store it and rebuild.
+/// Application-managed view state of a `DataTable`; store the updated `DataTableView` carried by each `DataTableEvent` and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataTableView {
@@ -550,7 +544,7 @@ pub struct DataTableView {
     pub widths: CellGridSizeVec,
     /// The edit's text (a cell's or a filter's).
     pub edit_text: AzString,
-    /// The first row shown: a POSITION among the rows shown, not an app row.
+    /// Index of the first visible row in display/filtered order (not the underlying application row index).
     pub top: u32,
     /// The first scrolled column right of the frozen ones.
     pub left_column: u32,
@@ -576,8 +570,7 @@ pub struct DataTableView {
 }
 
 impl DataTableView {
-    /// No sort, no filter (every row in the app's order), nothing
-    /// selected, scrolled to the top-left, nothing edited.
+    /// Creates a default `DataTableView` with no sort, no filters, empty selection, no active edit, and top-left scroll offset.
     ///
     /// # Returns
     ///
@@ -869,7 +862,7 @@ impl DataTableFilter {
         filter
     }
 
-    /// Whether nothing was typed.
+    /// Returns `true` if no filter query text has been entered.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.text.as_str().trim().is_empty()
@@ -1341,9 +1334,7 @@ pub enum DataTableEventKind {
     Select,
     /// The table scrolled (`top` / `left_column` moved): store the view.
     Scroll,
-    /// The sort changed (`index` = the clicked column): store the view; the
-    /// rows' new order follows with `OrderReady` (at once for a small table:
-    /// then this view has it already).
+    /// Sort column changed (`index` = clicked column); store the updated view while row reordering completes immediately (small tables) or via `OrderReady`.
     Sort,
     /// A filter changed (`index` = its column): as `Sort`.
     Filter,
@@ -1373,14 +1364,9 @@ pub enum DataTableEventKind {
     /// A drag started, moved or ended without anything else to do: store
     /// the view (its `drag`).
     Drag,
-    /// A right click on `cell` (its row joins the selection first), or the
-    /// Menu key / Shift+F10 on the cursor's cell, at (`x`, `y`) px in the
-    /// table: show a context menu. `cell.row` is `u32::MAX` on empty space
-    /// (the selection cleared).
+    /// Context menu requested at `(x, y)` px in the table via right-click on `cell` (selecting its row) or Menu/Shift+F10 on the cursor (`cell.row == u32::MAX` clears selection on empty space).
     ContextMenu,
-    /// A drag of the selected rows (`cell.row` under the pointer) left the
-    /// table: the rows are on the drag already (`DATA_TABLE_DRAG_MIME`,
-    /// `text` "3,4,7"); add the app's payload (`CallbackInfo::set_drag_data`).
+    /// Row drag initiated with `cell.row` under the pointer; `DATA_TABLE_DRAG_MIME` and CSV row indices (for example `"3,4,7"`) are populated automatically, and callers may attach extra payloads via `CallbackInfo::set_drag_data`.
     DragStart,
 }
 
@@ -1413,12 +1399,12 @@ pub struct DataTableEvent {
 }
 
 impl DataTableEvent {
-    /// A `kind` event leaving `view`, nothing else set.
+    /// Creates a `DataTableEvent` of `kind` carrying `view` with all other fields defaulted.
     ///
     /// # Arguments
     ///
-    /// * `kind` - Kind parameter (`DataTableEventKind`, passed as `DataTableEventKind`).
-    /// * `view` - View parameter (`DataTableView`, passed as `DataTableView`).
+    /// * `kind` - Event discriminant specifying what occurred.
+    /// * `view` - Updated `DataTableView` produced by the table interaction.
     ///
     /// # Returns
     ///
@@ -1717,18 +1703,14 @@ pub struct DataTable {
     pub row_count: u32,
     /// The columns frozen at the left (always shown, never scrolled).
     pub frozen_columns: u32,
-    /// The widget theme this table is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Show the filter row under the header (default on).
     pub show_filter_row: bool,
     /// A table that is looked at, not edited: no edits (sorting, filtering,
     /// selecting, resizing and copying still work).
     pub read_only: bool,
-    /// The rows drag out of the table (a file list): a press on a selected
-    /// row keeps the selection until the release, and a drag from a row
-    /// carries the selected rows out (`DragStart`) instead of extending the
-    /// selection.
+    /// Enables dragging selected rows out of the table (`DragStart`): pressing a selected row preserves the selection until release, and dragging starts a row drag instead of extending selection.
     pub rows_draggable: bool,
 }
 

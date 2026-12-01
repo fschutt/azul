@@ -1984,12 +1984,9 @@ impl_vec_clone!(
     ComponentDataFieldVecDestructor
 );
 
-/// A named data model (struct definition) for code generation.
+/// Named data model (struct definition) used for component code generation and stored in `ComponentLibrary::data_models`.
 ///
-/// Stored in `ComponentLibrary::data_models`. Components reference these
-/// by name in `ComponentDataField::field_type`, enabling nested/structured
-/// data models. For example, a `UserCard` component might have a field
-/// `user: UserProfile` where `UserProfile` is a `ComponentDataModel`.
+/// Referenced by name in `ComponentDataField::field_type` to support nested structured models (for example, a `UserCard` having `user: UserProfile`).
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ComponentDataModel {
@@ -2426,24 +2423,15 @@ impl ComponentSource {
     }
 }
 
-/// How generated code builds an instance of a component: the language-NEUTRAL
-/// half of a `ComponentDef`.
+/// Language-neutral code-generation strategy describing how a `ComponentDef` is instantiated.
 ///
-/// The code generator (`azul_core::codegen`, the `codegen` feature) turns it
-/// into the IR every binding language's printer prints. It replaced the
-/// per-language string hook `compile_fn`.
-///
-/// Variant 0 is `ComponentCodegen::RenderFunction`, so a zero-initialised C
-/// struct is a component that code calls through its render function.
+/// Translated by `azul_core::codegen` (under the `codegen` feature) into the target IR for each binding language. Variant 0 is `RenderFunction`, so zero-initialized C structs default to calling the component's render function.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 // The C API's repr(C) enum: boxing the `Call` payload would change its ABI.
 #[allow(clippy::large_enum_variant, variant_size_differences)]
 pub enum ComponentCodegen {
-    /// A call of the component's own render function,
-    /// `render_<name>(<value fields>)`: the code export defines it once,
-    /// from the component's template (a component made in `AzBuilder`) or
-    /// else from what it renders. User-defined and registered components.
+    /// Emits a call to the component's generated `render_<name>(<value fields>)` function, defined from its `AzBuilder` template or rendered DOM for user-defined and registered components.
     RenderFunction,
     /// An HTML element of the builtin library: the most specific
     /// `Dom::create_<tag>(..)` its attributes and text pick.
@@ -2474,11 +2462,9 @@ impl ComponentCodegen {
     }
 }
 
-/// A widget's constructor in api.json vocabulary, for
-/// `ComponentCodegen::Call`.
+/// Widget constructor call descriptor in `api.json` vocabulary for `ComponentCodegen::Call`.
 ///
-/// `Button::create(label).dom()` is
-/// `{ class: "Button", constructor: "create", args: ["label"], setters: [], finish: "dom" }`.
+/// For example, `Button::create(label).dom()` maps to `{ class: "Button", constructor: "create", args: ["label"], setters: [], finish: "dom" }`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ComponentCallCodegen {
@@ -2535,12 +2521,9 @@ impl_result!(
     [Debug, Clone, PartialEq]
 );
 
-/// Render function type: takes component definition + data model (with current values
-/// in `default_value` fields) + component map for recursive sub-component instantiation,
-/// returns `StyledDom`.
+/// Component render callback converting a component definition, data model, and component registry into a `StyledDom`.
 ///
-/// The `data` parameter is typically `def.data_model` cloned and with caller-provided
-/// values substituted into the `default_value` fields.
+/// Callers typically clone `def.data_model` and substitute runtime values into each field's `default_value` before invoking this function.
 ///
 /// # Arguments
 ///
@@ -2582,13 +2565,10 @@ impl_callback!(RegisterComponentFn, RegisterComponentFnType);
 /// Constructed `ComponentLibrary` bundle registering all components and assets for `AppConfig::add_component_library`.
 pub type RegisterComponentLibraryFnType = extern "C" fn() -> ComponentLibrary;
 
-/// Callback struct for registering entire component libraries at startup.
+/// Callback struct for registering a component library at startup.
 ///
-/// In C: pass a bare `extern "C" fn() -> ComponentLibrary` function pointer -
-/// it converts automatically via `From<RegisterComponentLibraryFnType>`.
-///
-/// In Python: construct this struct with `cb` set to a trampoline and
-/// `ctx` set to `Some(RefAny(...))` wrapping the Python callable.
+/// - C: Pass a bare `extern "C" fn() -> ComponentLibrary` function pointer (automatically converted via `From<RegisterComponentLibraryFnType>`).
+/// - Python: Set `cb` to a trampoline and `ctx` to `Some(RefAny(...))` wrapping the Python callable.
 #[repr(C)]
 pub struct RegisterComponentLibraryFn {
     /// C function pointer called once at registration to construct a `ComponentLibrary`.
@@ -2648,11 +2628,9 @@ pub struct ComponentDef {
     pub css: AzString,
     /// Where this component was defined (determines exportability)
     pub source: ComponentSource,
-    /// Unified data model: all value fields, callback slots, and child slots
-    /// in a single named struct. Code gen uses `data_model.name` as the
-    /// input struct type name (e.g. "`ButtonData`").
-    /// The `default_value` on each field doubles as the "current value" for
-    /// preview rendering - callers override defaults before calling `render_fn`.
+    /// Unified data model combining all value fields, callback slots, and child slots into one struct named by `data_model.name` (for example, `ButtonData`).
+    ///
+    /// Each field's `default_value` also serves as the current value for preview rendering when callers override defaults before invoking `render_fn`.
     pub data_model: ComponentDataModel,
     /// Render to live DOM
     pub render_fn: ComponentRenderFn,
@@ -2701,8 +2679,7 @@ pub struct ComponentLibrary {
     pub components: ComponentDefVec,
     /// Whether this library can be exported (false for builtin/compiled)
     pub exportable: bool,
-    /// Whether this library can be modified by the user (add/remove/edit components).
-    /// False for builtin and compiled libraries. True for user-created libraries.
+    /// Whether users can add, edit, or remove components in this library (`false` for built-in and compiled libraries, `true` for user-created libraries).
     pub modifiable: bool,
     /// Named data model types defined by this library.
     /// Components reference these by name in their `field_type`.
@@ -5523,10 +5500,7 @@ pub enum DomXmlParseError {
     NoBodyInHtml,
     /// The DOM can only have one <body> node, not multiple.
     MultipleBodyNodes,
-    /// Note: Sadly, the error type can only be a string because xmlparser
-    /// returns all errors as strings. There is an open PR to fix
-    /// this deficiency, but since the XML parsing is only needed for
-    /// hot-reloading and compiling, it doesn't matter that much.
+    /// XML syntax or parsing error (`XmlError`).
     Xml(XmlError),
     /// Invalid hierarchy close tags, i.e `<app></p></app>`
     MalformedHierarchy(MalformedHierarchyError),

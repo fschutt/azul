@@ -55,8 +55,7 @@ pub struct ShellEmptyState {
     pub action_label: AzString,
     /// The action button's click.
     pub on_action: OptionButtonOnClick,
-    /// The widget theme this block is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
 }
 

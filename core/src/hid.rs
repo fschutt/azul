@@ -24,13 +24,9 @@ use azul_css::{
     AzString,
 };
 
-/// Identity of one HID device.
+/// Identity descriptor for a connected HID device using USB/HID descriptor identifiers.
 ///
-/// The four numbers are the HID descriptor's own vocabulary, not azul's:
-/// `usage_page` + `usage` say what KIND of device it claims to be (page 0x01
-/// usage 0x04 is a joystick, 0x05 a gamepad, 0x08 a multi-axis controller),
-/// while vendor and product identify the model. An app matches on whichever
-/// pair it needs - usage for "any joystick", vid/pid for "this exact wheel".
+/// - `usage_page` and `usage` classify the device role (for example page `0x01`: usage `0x04` = joystick, `0x05` = gamepad, `0x08` = multi-axis controller), while `vendor_id` and `product_id` identify the specific hardware model.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct HidDevice {
@@ -44,18 +40,12 @@ pub struct HidDevice {
     pub usage: u16,
     /// Human-readable product string, empty when the device reports none.
     pub name: AzString,
-    /// The device's SERIAL NUMBER as it reports it (USB `iSerial`; a
-    /// `DualSense` reports its Bluetooth address), empty when it reports none
-    /// or the platform does not expose it (Windows, see the backend).
+    /// Device-reported serial string (USB `iSerial`, or Bluetooth address for DualSense), or empty if absent or unexposed by the OS (such as on Windows).
     pub serial: AzString,
-    /// PER-INSTANCE identity (8f-i-a-i, user ruling: two identical pads must
-    /// stay distinct for multiplayer). Stable for the device's connected
-    /// lifetime and never `0` for a real device. Derived from vendor,
-    /// product and serial when a serial is reported - so it survives a
-    /// reconnect - and from the platform's own handle for the device
-    /// otherwise, which is unique among the devices present but may change
-    /// when the device is re-plugged. Reports carry it, so an app keyed on
-    /// this field reads each pad's stream apart from its twin's.
+    /// Non-zero per-instance identifier distinguishing identical controllers connected simultaneously.
+    ///
+    /// - Remains stable for the device's connected lifetime and is carried by every `HidReport`.
+    /// - Derived from `vendor_id`, `product_id`, and `serial` when a serial is available (surviving reconnects), or from the OS device handle otherwise (unique while connected, may change on replug).
     pub instance: u64,
 }
 
@@ -104,11 +94,7 @@ impl HidDevice {
     }
 }
 
-/// One input report from a HID device.
-///
-/// Bytes exactly as the device sent them. Decoding is the app's job: the
-/// report descriptor that explains the layout is device-specific, and a
-/// framework guessing at it would be wrong more often than useful.
+/// Raw input report payload from a HID device; bytes are passed verbatim because report layout depends on the device-specific HID descriptor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct HidReport {

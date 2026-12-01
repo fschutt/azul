@@ -124,22 +124,13 @@ azul_core::impl_managed_callback! {
 pub struct TimePicker {
     /// Wrapped selected hour/minute/second and change callback.
     pub state: TimePickerStateWrapper,
-    /// Style for the row container.
-    /// Style for the container, or `None` for "no opinion" - in which case the
-    /// widget's default applies.
+    /// CSS properties for the row container.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// - `None` applies the widget's default style; `Some(empty)` applies no CSS properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible name forwarded to the widget's accessibility node at build time.
     pub accessibility_name: OptionString,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the frame, spinners and
-    /// toggle are built from, so switching it rebuilds the picker.
+    /// Explicit widget theme, or `None` to follow the app theme (`AppConfig::with_theme`); changing themes rebuilds the picker's frame, spinners, and toggle.
     pub theme: OptionUiTheme,
 }
 
@@ -488,10 +479,8 @@ pub(crate) fn skin_of(theme: OptionUiTheme) -> TimePickerSkin {
 }
 
 impl TimePicker {
-    /// Creates a new 24-hour `TimePicker` with the given initial hour (`0..=23`)
-    /// and minute (`0..=59`), both clamped into range.
+    /// Sets the accessibility label for assistive technology.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bounded layout/render numeric cast
-    /// Name this control for assistive technology.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(mut self, name: S) -> Self {
         self.accessibility_name = Some(name.into()).into();
@@ -627,10 +616,7 @@ impl TimePicker {
         s
     }
 
-    /// Renders the picker. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands `build` its skin. Unpinned
-    /// (`theme: None`), the picker follows the APP theme: built in the look
-    /// of the theme its DOM is built for.
+    /// Renders the time picker DOM through the active theme module (`theme` when set, otherwise the app theme).
     ///
     /// # Returns
     ///

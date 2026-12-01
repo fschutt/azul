@@ -48,13 +48,11 @@ pub const ADDRESS_BAR_CLASS: &str = "__azul-native-browser-shell-address-bar";
 /// The class of the column that stacks the ribbon over the address bar.
 pub const RIBBON_ROW_CLASS: &str = "__azul-native-browser-shell-ribbon-row";
 
-/// S5: address bar + tree + content, an optional preview pane and details
-/// pane.
+/// Browser-style window shell with an address bar, navigation tree, content view, and
+/// optional preview and details panes.
 ///
-/// The preset holds the panes and the ribbon (which it stacks over the
-/// address bar); the rest of the chrome (title row, backstage, status bar,
-/// the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
-/// `BrowserShell::create(bar, tree, content).office_shell().with_status_bar(s)`.
+/// Stacks an optional ribbon above the address bar; wrap with `OfficeShell` via
+/// `.office_shell()` to add title row, backstage, status bar, and theme chrome.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct BrowserShell {
@@ -88,7 +86,7 @@ pub struct BrowserShell {
 }
 
 impl BrowserShell {
-    /// A shell of the address bar, the tree and the content, nothing else.
+    /// Creates a minimal shell from `address_bar`, `tree`, and `content` with all optional panes unset.
     #[must_use]
     pub const fn create(address_bar: Dom, tree: Dom, content: Dom) -> Self {
         Self {

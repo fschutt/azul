@@ -204,7 +204,7 @@ pub struct LocationBar {
     pub placeholder: AzString,
     /// What stands between two folders ("/").
     pub separator: AzString,
-    /// The widget theme this block is PINNED to, or `None` to follow the app theme.
+    /// Explicit widget theme for this block, or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Desktop or phone: `Auto` asks the window.
     pub form: FormFactor,
@@ -212,9 +212,7 @@ pub struct LocationBar {
     pub editable: bool,
     /// Whether the name is a text field now (the app sets it when the pen was clicked).
     pub editing: bool,
-    /// Whether a "..." button stands beside the pen: File's old items (new window, preferences,
-    /// switch workspace, export, exit) are behind it, the app shows them on a click
-    /// (`LocationEventKind::MoreClicked`).
+    /// Whether to display a `"..."` overflow button beside the edit icon, emitting `LocationEventKind::MoreClicked` for secondary actions (e.g. new window, preferences, switch workspace, export, exit).
     pub more: bool,
 }
 

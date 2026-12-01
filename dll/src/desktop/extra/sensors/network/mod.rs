@@ -54,7 +54,7 @@ pub use crate::desktop::extra::extra_settings::NETWORK_STATE_FILE_VAR;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NetworkKind {
-    /// The platform does not say, or nothing is connected.
+    /// Connection type is unreported by the platform or no network is connected.
     Unknown,
     /// Ethernet.
     Wired,
@@ -62,7 +62,7 @@ pub enum NetworkKind {
     WiFi,
     /// A mobile network.
     Cellular,
-    /// Anything else: a VPN, Bluetooth tethering, loopback.
+    /// Other network transport such as a VPN, Bluetooth tethering, or loopback.
     Other,
 }
 
@@ -80,13 +80,9 @@ pub struct NetworkState {
     /// The user asked to save data on it: Low Data Mode, Data Saver, a plan near or over its
     /// data limit, roaming.
     pub constrained: bool,
-    /// An ESTIMATE that the connection is a phone's hotspot (or a tethered phone's data plan):
-    /// a Wi-Fi the system itself marks as costly (each platform's rule is in the module
-    /// documentation). Only the system's own flags and the kind are read - never a
-    /// network's name, an access point, a carrier or an address - so it can be wrong both ways:
-    /// a hotspot the system does not recognise is a free Wi-Fi, and a Wi-Fi the user's
-    /// router marks metered is a hotspot. Last in the struct: the FFI layout of the fields
-    /// before it is unchanged.
+    /// Estimated flag indicating a phone hotspot or tethered mobile data connection.
+    ///
+    /// - Derived solely from `kind` and OS metered/costly flags (never inspects SSID, carrier, or IP address), so unflagged hotspots appear unmetered and manually metered Wi-Fi networks report `true`.
     pub hotspot: bool,
 }
 

@@ -238,6 +238,30 @@
 #api .doc-block > p.doc {
     margin: 0;
 }
+#api .doc-block ul.doc-list,
+#api .doc-block ol.doc-list {
+    font-family: var(--font-serif);
+    font-size: 15px;
+    font-weight: 400;
+    line-height: 1.55;
+    color: var(--color-text);
+    max-width: 70ch;
+    margin: 6px 0 2px;
+    padding-left: 20px;
+}
+#api .doc-block ul.doc-list {
+    list-style: disc;
+}
+#api .doc-block ol.doc-list {
+    list-style: decimal;
+}
+#api .doc-block ul.doc-list li,
+#api .doc-block ol.doc-list li {
+    font-family: var(--font-serif);
+    font-size: 15px;
+    line-height: 1.55;
+    margin: 2px 0;
+}
 #api .doc-block > .doc-more {
     margin-top: 6px;
 }
@@ -246,6 +270,10 @@
     color: var(--color-text-light);
 }
 #api .doc-more > p.doc {
+    margin: 8px 0 0;
+}
+#api .doc-more > ul.doc-list,
+#api .doc-more > ol.doc-list {
     margin: 8px 0 0;
 }
 /* A `# Heading` line inside a doc comment: a small heading, not prose. */

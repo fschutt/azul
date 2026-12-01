@@ -38,16 +38,11 @@ pub enum DividerOrientation {
 pub struct Divider {
     /// Axis orientation (`Horizontal` or `Vertical`) of the separator rule.
     pub orientation: DividerOrientation,
-    /// The rule's CSS, or `None` for "no opinion" - in which case the style is
-    /// derived from `orientation` at render time.
+    /// CSS for the divider rule, or `None` to derive the default style from `orientation` at render time.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub divider_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this divider is PINNED to, or `None` to follow the
-    /// app theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; flat
-    /// unless the app chose another).
+    /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; defaults to `flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -156,11 +151,7 @@ impl Divider {
         })
     }
 
-    /// Sets the orientation.
-    ///
-    /// Does not touch `divider_style`: the axis-dependent geometry is resolved
-    /// from `orientation` when the DOM is built. Writing it here would also
-    /// overwrite a caller's explicit style, which it used to do.
+    /// Sets the divider orientation without modifying `divider_style`, as axis-dependent geometry is resolved from `orientation` when building the DOM.
     #[inline]
     pub const fn set_orientation(&mut self, orientation: DividerOrientation) {
         self.orientation = orientation;
@@ -197,10 +188,7 @@ impl Divider {
         self
     }
 
-    /// Converts this divider into a DOM node with the `__azul-native-divider`
-    /// class. The look comes from the theme module (`themes::flat::divider` /
-    /// `themes::flora::divider`): the pinned theme's, or - with no theme -
-    /// both, each in its `@theme(<name>)` block, so the app theme picks.
+    /// Converts this divider into a DOM node with class `__azul-native-divider`, resolving styling from `themes::flat::divider` and `themes::flora::divider` (either the pinned theme or `@theme(...)` blocks following the app theme).
     ///
     /// # Returns
     ///

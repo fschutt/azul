@@ -17,14 +17,11 @@ use azul_css::{impl_option, U8Vec};
 
 use super::{demux::demux_mp4_h264, VideoDecoder};
 
-/// A decoded clip: stream geometry plus whatever frames the backend produced.
-///
-/// `#[repr(C)]` + a `VideoFrameVec` (not `Vec`) so it crosses the C ABI: the
-/// FFI surface (`decode_mp4_h264`) returns this as `OptionDecodedVideo`.
+/// C-ABI (`#[repr(C)]`) decoded clip holding stream geometry and a `VideoFrameVec`, returned as `OptionDecodedVideo` by `decode_mp4_h264`.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DecodedVideo {
-    /// Coded width in pixels (from the H.264 SPS / avcC).
+    /// Coded frame width in pixels from the H.264 SPS / `avcC`.
     pub width: u32,
     /// Coded height in pixels.
     pub height: u32,

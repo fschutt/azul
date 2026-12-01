@@ -153,12 +153,9 @@ impl Url {
         self.scheme.as_str() == "http"
     }
 
-    /// Opens this URL in the system's default browser. `true` once the
-    /// opener started (`false` where the platform has none). In a TEST build
-    /// (the cargo feature `test-hooks`) a headless or scripted run
-    /// (`AZ_BACKEND=headless`, `AZ_E2E_TEST`) starts nothing and answers
-    /// `true`; a shipped build always starts the opener, whatever its
-    /// environment says (`run_mode`).
+    /// Opens this URL in the system's default browser, returning `true` if the opener launched (`false` when unavailable).
+    ///
+    /// - In `test-hooks` builds running headless or scripted (`AZ_BACKEND=headless`, `AZ_E2E_TEST`), skips launching a browser and returns `true`; release builds always invoke the system opener regardless of environment.
     ///
     /// # Returns
     ///

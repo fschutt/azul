@@ -33,12 +33,9 @@ pub const DOCUMENT_ID: &str = "shell-document";
 /// The side pane's DOM id.
 pub const SIDE_ID: &str = "shell-side";
 
-/// S1: the document window - title row, ribbon (or backstage), an optional
-/// navigation pane, the document, an optional side pane, a status bar.
+/// Document window shell preset (`S1`) arranging a title row, ribbon or backstage, optional navigation pane, document surface, optional side pane, and status bar.
 ///
-/// The preset holds the panes; the chrome (title row, ribbon, backstage,
-/// status bar, the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
-/// `DocumentShell::create(doc).office_shell().with_ribbon(ribbon)`.
+/// Holds the layout panes while `OfficeShell` provides window chrome (`DocumentShell::create(doc).office_shell().with_ribbon(ribbon)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DocumentShell {
@@ -56,7 +53,7 @@ pub struct DocumentShell {
 }
 
 impl DocumentShell {
-    /// A shell around `document`, nothing else.
+    /// Creates a `DocumentShell` around `document` with optional panes unset.
     #[must_use]
     pub const fn create(document: Dom) -> Self {
         Self {

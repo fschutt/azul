@@ -89,10 +89,9 @@ pub const RICH_TEXT_HOST_CLASS: &str = "__azul-native-rich-text-editor-host";
 
 // ==== The state the app keeps ====
 
-/// The typing style: the formats and the font text typed at a caret takes
-/// after a format toggle or a font choice at that caret (Ctrl/Cmd+B, a font
-/// size picked with nothing selected). Kept while text is inserted where the
-/// last insertion ended, dropped by anything else.
+/// Pending character formats and font applied to text inserted at a collapsed caret (e.g. after toggling bold or picking a font size with an empty selection).
+///
+/// - Retained while typing continues at the last insertion end and cleared by any other action.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RichTypingStyle {
@@ -170,8 +169,7 @@ pub enum RichTextCommand {
     InsertImage(RichImage),
     /// Inserts a table of dimensions `rows x columns` at the caret position.
     InsertTable(RichTableSize),
-    /// The selection becomes a link to this address; with nothing
-    /// selected, the address is inserted at the caret as a link.
+    /// Turns the current selection into a link to this URL, or inserts the URL at the caret as a link when the selection is empty.
     SetLink(AzString),
     /// The selection (or the link under the caret) is a link no more.
     RemoveLink,
@@ -239,9 +237,9 @@ impl_vec_partialeq!(RichTextSpan, RichTextSpanVec);
 impl_vec_eq!(RichTextSpan, RichTextSpanVec);
 impl_vec_mut!(RichTextSpan, RichTextSpanVec);
 
-/// Where a page of a paginated document starts: a block, and the byte of
-/// its text the page starts at (0: the whole block). A page that starts
-/// inside a block shows its tail; the page before ends with its head.
+/// Start location of a paginated document page: a block index and starting byte offset (`0` for the start of the block).
+///
+/// - When starting mid-block, this page displays the tail while the preceding page ends with the head.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
 pub struct RichPageStart {
@@ -502,8 +500,7 @@ pub struct RichTextEditor {
     /// A line's height as a factor of the font size (a slide's 1.15);
     /// 0 is the editor's own 1.5.
     pub line_height: f32,
-    /// The widget theme the frame and toolbar are PINNED to, or `None` to
-    /// follow the app theme.
+    /// Explicit widget theme for the editor frame and toolbar, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Toolbar layout configuration (hidden, inline, or floating controls).
     pub toolbar: RichTextToolbar,
@@ -511,9 +508,7 @@ pub struct RichTextEditor {
     pub markdown_shortcuts: bool,
     /// A read-only view (a version, a print): no editing, no callbacks.
     pub read_only: bool,
-    /// The point size the body text stands for (a word processor's 11), so
-    /// a run's own size in points draws in proportion to `font_size` and
-    /// follows a zoom. 0 takes `font_size` at 96 dpi (`font_size * 0.75`).
+    /// Reference body font size in points (e.g. `11.0`) so run sizes scale proportionally to `font_size` and zoom; `0.0` derives it from `font_size` at 96 DPI (`font_size * 0.75`).
     pub body_points: f32,
 }
 
@@ -1887,9 +1882,9 @@ impl RichTextEditorState {
         Update::RefreshDom
     }
 
-    /// Runs `command` (a ribbon's or a toolbar's) on the document, after
-    /// folding in what was typed; returns `RefreshDom` when the document
-    /// changed (the app rebuilds the editor from this state).
+    /// Applies a ribbon or toolbar `command` to the document after flushing pending typed text.
+    ///
+    /// - Returns `Update::RefreshDom` when the document changes so the editor rebuilds from this state.
     ///
     /// # Arguments
     ///

@@ -93,16 +93,9 @@ pub struct MapTileLayer {
     /// Attribution string the user must display (`ODbL` "(C) OpenStreetMap
     /// contributors" or similar). Most providers require it.
     pub attribution: AzString,
-    /// MapCSS-style stylesheet driving per-layer fill / stroke /
-    /// stroke-width. Empty = use the built-in default palette. Each
-    /// rule is `selector { fill: ...; stroke: ...; stroke-width: ...; }`
-    /// where the selector's trailing token is matched against the MVT
-    /// layer name (e.g. `water { fill: #9ecae1; }`, `.buildings { ... }`).
-    /// Parsed by `azul_dll::desktop::extra::map`'s tile decoder.
+    /// Optional MapCSS stylesheet (`selector { fill: ...; stroke: ...; stroke-width: ...; }`) matched by trailing selector token against MVT layer names; empty uses the built-in default palette.
     pub style_css: AzString,
-    /// The look: a built-in preset, `System` (follows the window's light /
-    /// dark theme), or `Custom` (your `style_css`). A non-empty `style_css`
-    /// always wins over a preset. See `MapTheme`.
+    /// Map palette preset (`System`, `Custom`, or a named `MapTheme`); non-empty `style_css` overrides any preset.
     pub theme: MapTheme,
     /// Minimum integer zoom this layer supports.
     pub min_zoom: u8,
@@ -110,18 +103,10 @@ pub struct MapTileLayer {
     pub max_zoom: u8,
 }
 
-/// A map THEME: which map the user is looking at - the cartography. Presets
-/// are vendored `MapCSS` palettes (`widgets::map_themes`, see its header for
-/// provenance and licences - the `OpenFreeMap` designs are CC by 4.0, credit
-/// is shown through `MapTheme::credit` / the layer's attribution); `Custom`
-/// uses `MapTileLayer::style_css` (the built-in palette when that is empty).
+/// Cartography theme preset for a `MapTileLayer` (`widgets::map_themes`).
 ///
-/// Every theme has a LIGHT and a DARK rendering, and which one shows is not
-/// the theme's decision but the cascade's - the same
-/// `@media (prefers-color-scheme: dark)` answer every other node follows. So
-/// `Apple` is one theme, not a light and a dark one: a window that turns dark
-/// re-decodes the visible tiles with the dark palette on its own. The two
-/// halves are `MapTheme::stylesheet` under a light and a dark window theme.
+/// - `OpenFreeMap` presets are CC by 4.0 (attributed via `MapTheme::credit`); `Custom` reads `MapTileLayer::style_css`.
+/// - Each preset has light and dark variants selected automatically by `@media (prefers-color-scheme: dark)` via `MapTheme::stylesheet`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MapTheme {
@@ -129,8 +114,7 @@ pub enum MapTheme {
     /// Google-like on Android, Positron elsewhere.
     #[default]
     System,
-    /// CARTO Positron via `OpenFreeMap` (desaturated); CARTO Dark Matter in
-    /// dark mode.
+    /// Desaturated Carto Positron style via `OpenFreeMap` (Dark Matter in dark mode).
     Positron,
     /// OSM Bright via `OpenFreeMap` (colourful); Dark Matter in dark mode.
     Bright,
@@ -401,13 +385,9 @@ impl Default for MapTileLayer {
     }
 }
 
-/// Centre + zoom + camera state. The Leaflet shape
-/// (`map.setView([lat, lon], zoom)`) plus the `MapLibre` camera: `bearing_deg`
-/// rotates the map (clockwise, degrees), `pitch_deg` tilts it away from the
-/// viewer (0 = straight down, up to `MAX_PITCH_DEG`). Both render as a
-/// CSS `perspective() rotateX() rotate()` transform on the tile canvas -
-/// `MapWidget::with_pitch` / `with_bearing`, right-drag, or a rotate
-/// gesture drive them. Panning and tapping work in the un-tilted plane.
+/// Map viewport center, zoom level, and camera orientation (`bearing_deg` clockwise in degrees, `pitch_deg` from `0` straight down up to `MAX_PITCH_DEG`).
+///
+/// Bearing and pitch render via CSS `perspective() rotateX() rotate()`, while panning and tapping operate in the untilted plane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct MapViewport {
@@ -471,9 +451,7 @@ pub struct MapWidget {
     /// Optional hook fired when the user taps the map, with the tapped
     /// lat/lon. FFI-exposed; re-set on each fresh build.
     pub on_pin_tap: OptionMapPinTap,
-    /// Optional hook fired when the map is mounted, returning the `MapSetup`
-    /// its tile fetches run on (a shared connection pool, a thread pool, an
-    /// in-flight limit). FFI-exposed; re-set on each fresh build.
+    /// Optional mount hook returning a `MapSetup` (shared connection/thread pools and in-flight request limits); re-applied on each fresh build.
     pub on_mount: OptionMapMount,
     /// The lines, areas and markers drawn on the map, in order (see
     /// `MapOverlay`). The map's own view draws them, so a pan or a zoom
@@ -1907,10 +1885,7 @@ use crate::{
 
 // --- User hook: on_viewport_changed (backreference DI, FFI-exposed) ---
 
-/// User hook fired when the user pans or zooms the map.
-///
-/// Lets app code observe or persist the widget-driven `MapViewport` (which
-/// otherwise lives only in the opaque `MapTileCache`).
+/// Callback invoked when the user pans or zooms the map, allowing app code to observe or persist `MapViewport`.
 ///
 /// # Arguments
 ///
@@ -1965,12 +1940,7 @@ fn invoke_viewport_changed(
 
 // --- User hook: on_pin_tap (backreference DI, FFI-exposed) ---
 
-/// User hook fired when the user taps the map (a press + release at ~the same
-/// point, no pan/pinch).
-///
-/// Receives the tapped `MapLatLon` (projected via
-/// `MapWidget::latlon_at_px`) so apps can drop a pin without wiring their own
-/// tap handling + projection.
+/// Callback invoked when the user taps the map without panning or pinching, receiving the tapped `MapLatLon` projected via `MapWidget::latlon_at_px`.
 ///
 /// # Arguments
 ///
@@ -2126,17 +2096,11 @@ pub struct MapSetup {
     /// The most bytes that folder holds before the least recently used tiles
     /// go; 0 = `disk_cache::DEFAULT_DISK_CACHE_BYTES`.
     pub disk_cache_max_bytes: u64,
-    /// Tiles the app ships, as the tile server serves them (the world at
-    /// zoom 0 and 1, say): the map holds them from mount on as tiles it
-    /// already has, never downloads them, and keeps them drawn as the ground
-    /// of last resort under every tile that has not arrived
-    /// (`MapTileCache::install_seed_tiles`).
+    /// Pre-bundled tiles (such as zoom levels 0 and 1) installed at mount via `MapTileCache::install_seed_tiles` without network fetches and kept as fallback under uncached tiles.
     pub seed_tiles: MapSeedTileVec,
 }
 
-/// A tile an app ships with its map: which one, and its bytes as the
-/// layer's tile server serves them (an MVT tile for a vector layer). See
-/// `MapSetup::seed_tiles`.
+/// Pre-bundled tile coordinate and raw tile payload (such as MVT bytes) for `MapSetup::seed_tiles`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct MapSeedTile {
@@ -2179,7 +2143,7 @@ impl Default for MapSetup {
 }
 
 impl MapSetup {
-    /// A setup that shares nothing and limits nothing
+    /// Creates a standalone `MapSetup` with unshared pools and no concurrency limits.
     ///
     /// # Returns
     ///

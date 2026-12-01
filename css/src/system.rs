@@ -68,9 +68,7 @@ pub enum RicingMode {
     /// (`KDE > GNOME > riced > defaults` on Linux).
     #[default]
     Default,
-    /// `AZ_RICING=force` (or `prefer` / `aggressive` / `1`). Reorder
-    /// the Linux detection chain so riced-desktop sources win over
-    /// GNOME/KDE. The rice still loads.
+    /// Enabled by `AZ_RICING=force` (or `prefer`, `aggressive`, `1`); prioritizes custom desktop rice sources ahead of GNOME/KDE in the Linux detection chain.
     Force,
     /// `AZ_RICING=watch` (or `live` / `reload`). As `Default`, and a
     /// change to a rice file rebuilds every window with the new rice.
@@ -243,11 +241,9 @@ pub enum DesktopEnvironment {
     Other(AzString),
 }
 
-/// Dark or light: the MODE a window or the whole desktop is drawn in.
+/// Light or dark appearance mode for a window or desktop (`AppConfig::set_mode` pins it, `get_mode` reads it).
 ///
-/// `AppConfig::set_mode` pins it, `get_mode` reads it. A mode, not a theme: the
-/// THEME is the app's look (`flat`, `flora`, ...), and every theme comes in
-/// both modes.
+/// Distinct from the UI theme (`flat`, `flora`, etc.), which supports both light and dark modes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum DarkLightMode {
@@ -433,18 +429,13 @@ pub struct SystemStyle {
     /// System language/locale in BCP 47 format (e.g., "en-US", "de-DE")
     /// Detected from OS settings at startup
     pub language: SystemLanguage,
-    /// Kept for ABI stability; discovery no longer fills it and nothing
-    /// reads it. The end user's stylesheets - the theme directories
-    /// `~/.azul/css/<theme>/` and the legacy per-app file
-    /// `~/.config/azul/styles/<app_name>.css` - are loaded by the rice
-    /// loader (`azul_css::rice`) and applied to every window's DOM; see
-    /// `SystemStyle::get_rice_status` for what it loaded.
+    /// Reserved for ABI compatibility; unused by style discovery and evaluation.
+    ///
+    /// User stylesheets under `~/.azul/css/<theme>/` and legacy `~/.config/azul/styles/<app_name>.css` are loaded by `azul_css::rice` and inspected via `SystemStyle::get_rice_status`.
     pub app_specific_stylesheet: Option<Box<Css>>,
     /// Scrollbar style information (boxed to ensure stable FFI size)
     pub scrollbar: Option<Box<ComputedScrollbarStyle>>,
-    /// Global scroll physics configuration (momentum, friction, rubber-banding).
-    /// Platform-specific defaults are applied during system style discovery.
-    /// Applications can override this to change the "feel" of scrolling globally.
+    /// Global scroll physics settings (momentum, friction, rubber-banding), populated with platform defaults during system style discovery and overridable per application.
     pub scroll_physics: ScrollPhysics,
     /// The desktop's dark / light mode
     pub mode: DarkLightMode,
@@ -457,13 +448,9 @@ pub struct SystemStyle {
     /// Detailed accessibility settings (superset of `prefers_reduced_motion` /
     /// `prefers_high_contrast`)
     pub accessibility: AccessibilitySettings,
-    /// Which hand the user operates the device with. Touch UIs put their
-    /// primary controls on that side so the thumb reaches them.
+    /// Preferred operating hand used by touch UIs to position thumb-reachable primary controls.
     ///
-    /// This is INDEPENDENT of text direction: an Arabic left-hander reads
-    /// right-to-left but still reaches with the left hand, and a
-    /// left-handed English user reads left-to-right. Deriving one from the
-    /// other is a bug, so they are separate settings.
+    /// Kept separate from text direction because handedness and reading direction (for example, left-handed RTL vs. LTR users) vary independently.
     pub handedness: Handedness,
     /// Input interaction timing / distance thresholds from the OS
     pub input: InputMetrics,
@@ -481,17 +468,9 @@ pub struct SystemStyle {
     pub icon_style: IconStyleOptions,
     /// Audio feedback preferences (event sounds, input sounds)
     pub audio: AudioMetrics,
-    /// FFI double-drop guard. `SystemStyle` owns two heap pointers
-    /// (`app_specific_stylesheet`, `scrollbar`). The codegen Az wrapper
-    /// (`AzSystemStyle`) gets an `impl Drop` -> `AzSystemStyle_delete` ->
-    /// `drop_in_place::<SystemStyle>`, and is nested by value as
-    /// `AzAppConfig.system_style`. Dropping an `AzAppConfig` by value
-    /// therefore drops the real `SystemStyle` once (freeing both Boxes) and
-    /// then re-runs `_delete` on the same bytes via drop-glue -> double free.
-    /// Same class as `GlContextPtr` / `IconProviderHandle` (see core/src/icon.rs).
-    /// The first `Drop` disarms this flag; the second sees it cleared and
-    /// neutralizes itself (takes + forgets the already-freed Boxes) so the
-    /// redundant drop-glue is a no-op. Defaults to `true` (own + free once).
+    /// FFI double-drop guard protecting `SystemStyle`'s boxed heap pointers (`app_specific_stylesheet` and `scrollbar`); defaults to `true`.
+    ///
+    /// Because `AzAppConfig.system_style` embeds `SystemStyle` by value while `AzSystemStyle` also defines `Drop` (`AzSystemStyle_delete`), dropping `AzAppConfig` runs drop glue twice on the same bytes. The first `Drop` clears this flag; the second observes it cleared and forgets the boxed fields as a no-op.
     pub run_destructor: bool,
 }
 
@@ -563,16 +542,12 @@ pub struct IconStyleOptions {
     pub inherit_text_color: bool,
 }
 
-/// System font types that can be resolved at runtime based on OS settings.
+/// Semantic system font roles resolved at runtime from OS font preferences and combinable with bold or italic variants.
 ///
-/// This enum allows specifying semantic font roles that get resolved to
-/// actual font families based on the current platform and user preferences.
 /// For example, `Monospace` resolves to:
 /// - macOS: SF Mono or Menlo
 /// - Windows: Cascadia Mono or Consolas
 /// - Linux: Ubuntu Mono or `DejaVu` Sans Mono
-///
-/// Font variants (bold, italic) can be combined with the base type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SystemFontType {
@@ -669,13 +644,11 @@ impl SystemFontType {
     }
 }
 
-/// Accessibility settings detected from the operating system.
+/// Operating system accessibility preferences allowing applications to adapt their UI.
 ///
-/// These settings allow apps to adapt their UI for users with accessibility needs.
-/// Detection methods:
-/// - macOS: `UIAccessibility` APIs (isBoldTextEnabled, isReduceMotionEnabled, etc.)
+/// - macOS: `UIAccessibility` APIs (`isBoldTextEnabled`, `isReduceMotionEnabled`, etc.)
 /// - Windows: `SystemParametersInfo` (`SPI_GETHIGHCONTRAST`, `SPI_GETCLIENTAREAANIMATION`)
-/// - Linux: gsettings (org.gnome.desktop.interface, org.gnome.desktop.a11y)
+/// - Linux: `gsettings` (`org.gnome.desktop.interface`, `org.gnome.desktop.a11y`)
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct AccessibilitySettings {
@@ -713,18 +686,12 @@ pub struct AccessibilitySettings {
     pub differentiate_without_color: bool,
 }
 
-/// Common system colors used for UI elements.
+/// Semantic system colors queried from the OS that automatically adapt to light/dark mode and accent settings.
 ///
-/// These colors are queried from the operating system and automatically adapt
-/// to the current theme (light/dark mode) and accent color settings.
-///
-/// On macOS, these correspond to `NSColor` semantic colors.
-/// On Windows, these come from `UISettings`.
-/// On Linux/GTK, these come from the GTK theme.
-///
-/// Stylesheets reach every slot as a `system:` colour keyword (the slot name
-/// in kebab-case, see `SystemColorRef`), resolved against the palette of the
-/// theme the cascade evaluates (`SystemStyle::colors_for_theme`).
+/// - macOS: `NSColor` semantic colors
+/// - Windows: `UISettings` palette colors
+/// - Linux/GTK: active GTK theme colors
+/// - Stylesheets reference slots using `system:<slot-name>` (kebab-case `SystemColorRef`), resolved against `SystemStyle::colors_for_theme`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct SystemColors {
@@ -787,10 +754,7 @@ pub struct SystemColors {
     pub sidebar_selection: OptionColorU,
 
     // === Editable controls (APPENDED 2026-09-26 for ABI stability) ===
-    /// Background of editable controls and content lists - a text field, a
-    /// list or table view (`NSColor.controlBackgroundColor` on macOS,
-    /// `COLOR_WINDOW` on Windows, `Colors:View` `BackgroundNormal` on KDE).
-    /// Distinct from `background` on the platforms that tell the two apart.
+    /// Background color for editable controls and content lists (text fields, list views, tables), distinct from `background` where platforms separate them (`NSColor.controlBackgroundColor` on macOS, `COLOR_WINDOW` on Windows, `Colors:View` `BackgroundNormal` on KDE).
     pub control_background: OptionColorU,
     /// The prompt shown in an empty field (`NSColor.placeholderTextColor`)
     pub placeholder_text: OptionColorU,
@@ -798,10 +762,9 @@ pub struct SystemColors {
     /// as opposed to `selection_background`, the selected-content (row,
     /// item) colour.
     pub text_selection_background: OptionColorU,
-    /// The ink of a monochrome (symbolic) icon - a toolbar's, a list's, a
-    /// sidebar's glyph. No desktop reports one: an empty slot resolves to
-    /// `secondary_text` (`SystemColorRef::Icon`); an app theme with its own
-    /// icon ink fills it (flora's `--fl-icon`).
+    /// Color for monochrome symbolic icons in toolbars, lists, and sidebars (`SystemColorRef::Icon`).
+    ///
+    /// Defaults to `secondary_text` on desktops that do not report a dedicated icon color, or uses the app theme's slot (such as `--fl-icon` in flora).
     pub icon: OptionColorU,
     /// An error, a destructive command, a failed job (`system:danger`): ink on
     /// the window and a fill. Empty on most desktops; the keyword then answers
@@ -909,11 +872,7 @@ impl Default for TitlebarButtons {
     }
 }
 
-/// Safe area insets for devices with notches, rounded corners, or sensor housings.
-///
-/// On devices like iPhones with notches or Dynamic Island, the safe area
-/// indicates regions where content should not be placed to avoid being
-/// obscured by hardware features.
+/// Safe area insets defining display regions obscured by hardware features such as notches, rounded corners, or sensor housings (e.g., iPhone Dynamic Island).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct SafeAreaInsets {
@@ -925,19 +884,11 @@ pub struct SafeAreaInsets {
     pub left: OptionPixelValue,
     /// Inset from the right edge (rounded corners)
     pub right: OptionPixelValue,
-    /// How much of the window the on-screen keyboard currently covers, from
-    /// the bottom edge. APPENDED for ABI stability.
+    /// Bottom-edge height currently occluded by the on-screen keyboard, or `None` on desktop and when no keyboard is shown.
     ///
-    /// Deliberately not folded into `bottom`. The two have different
-    /// lifetimes and different meanings: `bottom` is the home indicator and is
-    /// fixed for the life of the window, while this appears and disappears and
-    /// is animated by the OS. An app that adds them together gets the right
-    /// answer; one that needs to know why its content shrank cannot recover
-    /// that from a single number.
-    ///
-    /// `None` on desktop and whenever no keyboard is up. Android reports it as
-    /// `WindowInsets.Type.ime()`, iOS as the intersection of
-    /// `UIKeyboardFrameEndUserInfoKey` with the view.
+    /// Kept separate from `bottom` (the static home-indicator inset) because the keyboard animates dynamically; applications can sum both when computing total bottom occlusion:
+    /// - Android: `WindowInsets.Type.ime()`
+    /// - iOS: intersection of `UIKeyboardFrameEndUserInfoKey` with the view
     pub keyboard: OptionPixelValue,
 }
 
@@ -966,14 +917,9 @@ pub struct TitlebarMetrics {
     pub title_font_size: OptionF32,
     /// Title text font weight (400 = normal, 600 = semibold, 700 = bold)
     pub title_font_weight: OptionU16,
-    /// The titlebar's own background while the window HAS focus.
+    /// Titlebar background color while the window is focused.
     ///
-    /// A titlebar is not painted in the window background: every desktop gives
-    /// it its own pair of colours and dims them when focus leaves (KDE keeps
-    /// them in `Colors:Header` and `[Colors:Header][Inactive]`). Without these
-    /// a client-side decoration can match the platform's geometry and still
-    /// read as foreign, because the one surface the user compares against the
-    /// neighbouring native windows is the wrong colour.
+    /// Native desktops paint titlebars in dedicated header colors (such as KDE `Colors:Header` and `[Colors:Header][Inactive]`) rather than the window background so client-side decorations match adjacent native windows.
     pub background_active: OptionColorU,
     /// The titlebar's background while the window does not have focus.
     pub background_inactive: OptionColorU,
@@ -983,17 +929,11 @@ pub struct TitlebarMetrics {
     pub text_inactive: OptionColorU,
     /// Background a window-control button takes on hover.
     pub button_hover_background: OptionColorU,
-    /// Background the CLOSE button takes on hover - its own colour on every
-    /// platform (Breeze and Windows both go red), which is why it is not
-    /// folded into `button_hover_background`.
+    /// Hover background color specific to the window close button (typically red on Breeze and Windows), stored separately from `button_hover_background`.
     pub close_button_hover_background: OptionColorU,
-    /// The line under the bar, between it and the content, while the window
-    /// HAS focus. `None` = no line.
+    /// Divider line color between the titlebar and window content while focused, or `None` for no divider.
     ///
-    /// macOS draws one under every standard titlebar: one device pixel
-    /// (0.5pt) of #D0D0D0 in light mode and #000000 in dark mode (measured
-    /// through `AppKit` on macOS 15.5), which is why the macOS presets carry it
-    /// per theme.
+    /// On macOS, `AppKit` draws a 1 device pixel (0.5pt) separator below standard titlebars (`#D0D0D0` in light mode, `#000000` in dark mode).
     pub separator_color: OptionColorU,
     /// The line's colour while the window does not have focus. `None` = the
     /// focused colour.
@@ -1420,15 +1360,11 @@ impl SystemStyle {
 
 // ── Input interaction metrics ────────────────────────────────────────────
 
-/// Input interaction timing and distance thresholds from the OS.
-///
-/// These values are queried from the operating system to match the user's
-/// configured double-click speed, drag sensitivity, caret blink rate, etc.
+/// Input interaction timing and distance thresholds queried from the OS (double-click interval, drag sensitivity, caret blink rate, scroll wheel lines).
 ///
 /// # Platform APIs
 /// - **macOS:** `NSEvent.doubleClickInterval`
-/// - **Windows:** `GetDoubleClickTime()`, `GetSystemMetrics(SM_CXDOUBLECLK)`,
-///  `GetCaretBlinkTime()`, `SystemParametersInfo(SPI_GETWHEELSCROLLLINES)`
+/// - **Windows:** `GetDoubleClickTime()`, `GetSystemMetrics(SM_CXDOUBLECLK)`, `GetCaretBlinkTime()`, `SystemParametersInfo(SPI_GETWHEELSCROLLLINES)`
 /// - **Linux:** XDG Desktop Portal / gsettings
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -1556,10 +1492,7 @@ pub enum ScrollbarTrackClick {
     PageUpDown,
 }
 
-/// OS-level scrollbar behaviour preferences.
-///
-/// These are separate from the CSS scrollbar *appearance* (`ComputedScrollbarStyle`).
-/// They control *when* scrollbars appear and *how* clicking the track behaves.
+/// OS-level scrollbar behavior preferences controlling visibility timing and track-click actions, separate from CSS visual styling (`ComputedScrollbarStyle`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct ScrollbarPreferences {
@@ -1618,10 +1551,7 @@ pub enum ToolbarStyle {
     TextBelowIcon,
 }
 
-/// Visual hints from the OS about how icons and decorations should be shown.
-///
-/// These preferences differ heavily between Linux desktops (KDE vs GNOME)
-/// and are less configurable on macOS / Windows where HIG rules apply.
+/// OS visual hints for icon and decoration visibility, varying mainly across Linux desktops (KDE vs. GNOME) where HIG conventions are less uniform than on macOS or Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct VisualHints {
@@ -1666,10 +1596,7 @@ pub enum FocusBehavior {
     KeyboardOnly,
 }
 
-/// Animation-related preferences from the OS.
-///
-/// These control whether UI animations (transitions, fades, slides) should
-/// play and at what speed.
+/// OS animation preferences controlling whether UI transitions, fades, and slides play and at what speed.
 ///
 /// # Platform APIs
 /// - **Windows:** `SystemParametersInfo(SPI_GETCLIENTAREAANIMATION)`, `SPI_GETKEYBOARDCUES`
@@ -1699,21 +1626,13 @@ impl Default for AnimationMetrics {
 
 // ── Audio metrics ────────────────────────────────────────────────────────
 
-/// Audio-feedback preferences from the OS.
-///
-/// Controls whether the app should make sounds on events (error pings,
-/// notifications) or on input (clicks, key presses). `azul_core::sound::route` reads it to
-/// decide whether a `SystemSound` plays.
+/// OS audio-feedback preferences controlling whether system event sounds (notifications, error alerts) and input-feedback sounds (clicks, key presses) play, read by `azul_core::sound::route` for `SystemSound`.
 ///
 /// # Platform APIs
-/// - **Android:** `input_feedback_sounds_enabled` is `Settings.System.SOUND_EFFECTS_ENABLED` ("Touch
-///  sounds"), read at the start and at every resume; events follow the ringer mode and Do Not
-///  Disturb, which the system applies itself.
-/// - **Windows:** `SystemParametersInfo(SPI_GETBEEP)` (the warning beeper, not the sound scheme)
-/// - **Linux:** `org.gnome.desktop.sound event-sounds`, `org.gnome.desktop.sound
-///  input-feedback-sounds`
-/// - **macOS, iOS:** not read (the defaults stand): macOS applies "Play user interface sound
-///  effects" inside System Sound Services, and iOS answers with haptics.
+/// - **Android:** `input_feedback_sounds_enabled` reads `Settings.System.SOUND_EFFECTS_ENABLED` at startup and resume; events respect ringer mode and Do Not Disturb automatically.
+/// - **Windows:** `SystemParametersInfo(SPI_GETBEEP)` (system warning beep).
+/// - **Linux:** `org.gnome.desktop.sound event-sounds` and `input-feedback-sounds`.
+/// - **macOS, iOS:** Not queried (defaults remain); macOS System Sound Services applies user settings internally and iOS uses haptics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct AudioMetrics {
@@ -4887,11 +4806,7 @@ mod autotest_generated {
     }
 }
 
-/// Which hand operates the device (see `SystemStyle::handedness`).
-///
-/// INDEPENDENT of text direction: an Arabic left-hander reads right-to-left
-/// but still reaches with the left hand, and a left-handed English user
-/// reads left-to-right. Deriving one from the other is a bug.
+/// Preferred operating hand for touch layouts (see `SystemStyle::handedness`), tracked independently from text direction (LTR/RTL).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum Handedness {

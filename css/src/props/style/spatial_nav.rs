@@ -20,21 +20,15 @@ use alloc::string::String;
 
 use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 
-/// `spatial-navigation-action` - what an arrow key does on a scroll container.
+/// CSS `spatial-navigation-action` property controlling how arrow keys behave on a scroll container.
 ///
 /// ```css
 /// .map { spatial-navigation-action: scroll; } /* arrows always pan */
 /// .menu { spatial-navigation-action: focus; } /* arrows never scroll */
 /// ```
 ///
-/// The default is `Auto`, which is the ordered fallback 9a-i-a
-/// implements: move focus if there is somewhere to move it, otherwise scroll.
-///
-/// not INHERITED. The property answers "what does an arrow do when THIS
-/// element is the scroll container", and a container that pans is routinely
-/// full of ordinary focusable controls that must keep behaving normally -
-/// inheriting `scroll` into them would make every button inside a map
-/// unreachable by keyboard.
+/// - Defaults to `Auto` (moves focus if a target exists in that direction, otherwise scrolls).
+/// - Not inherited: applies only to the scroll container itself so nested focusable controls behave normally.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleSpatialNavigationAction {
@@ -45,9 +39,7 @@ pub enum StyleSpatialNavigationAction {
     /// scroll - the search continues outward instead, so an arrow at the edge
     /// of a menu escapes it rather than nudging it.
     Focus,
-    /// Always scroll, changing nothing about focus, even when focusable
-    /// children are sitting right there. What a map, a canvas or a code
-    /// editor wants.
+    /// Always scrolls without moving focus, even when focusable children are present (suited for maps, canvases, or code editors).
     Scroll,
 }
 
@@ -61,23 +53,15 @@ impl PrintAsCssValue for StyleSpatialNavigationAction {
     }
 }
 
-/// `spatial-navigation-contain` - whether this element is a spatial
-/// navigation container.
+/// CSS `spatial-navigation-contain` property marking an element as a spatial navigation container.
 ///
 /// ```css
 /// .sidebar { spatial-navigation-contain: contain; }
 /// ```
 ///
-/// Under `auto`, only scroll containers (and the viewport) are containers,
-/// which is the spec's default. `contain` adds one for an element that does
-/// not scroll - a toolbar, a dialog, a sidebar - so that arrow keys resolve
-/// among its descendants first and only leave it when nothing inside answers.
-///
-/// not INHERITED, and for a sharper reason than the action property: it marks
-/// one element as a boundary. Inheriting it would make every descendant a
-/// boundary too, which is the same as having none - each nested container
-/// would trap navigation one level deeper until an arrow could not move at
-/// all.
+/// - Under `auto` (default), only scroll containers and the viewport act as spatial navigation boundaries.
+/// - Under `contain`, arrow navigation prioritizes descendants of this element (such as a toolbar, dialog, or sidebar) and only exits when no descendant matches.
+/// - Not inherited: inheriting would make every nested descendant its own trapping boundary.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleSpatialNavigationContain {
@@ -97,34 +81,21 @@ impl PrintAsCssValue for StyleSpatialNavigationContain {
     }
 }
 
-/// `spatial-navigation-function` - how a spatial navigation container picks
-/// the next focus among the candidates in the pressed direction (css-nav-1
-/// Section 9.3).
+/// CSS `spatial-navigation-function` property selecting how a container scores focus candidates in a direction (CSS Spatial Navigation Level 1 Section 9.3).
 ///
 /// ```css
 /// .tv-guide { spatial-navigation-contain: contain; spatial-navigation-function: grid; }
 /// ```
 ///
-/// Read off the CONTAINER being searched, not off the focused element: the
-/// property "applies to spatial navigation containers".
-///
-/// not INHERITED, per the spec. A nested container that wants `grid` says so
-/// itself; a grid of cards holding a free-form toolbar must not force its rule
-/// onto the toolbar.
+/// - Evaluated on the spatial navigation container rather than the currently focused element.
+/// - Not inherited: nested containers declare their own selection function independently.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleSpatialNavigationFunction {
-    /// The spec's distance function: euclidean distance between the two
-    /// closest points, plus a heavy penalty for drift across the axis, minus a
-    /// bonus for overlap along it. Picks the "nearest" candidate the way a
-    /// person reads a free-form layout.
+    /// Standard distance metric combining Euclidean gap between closest edges, a heavy cross-axis drift penalty, and an axis-overlap bonus for free-form layouts.
     #[default]
     Normal,
-    /// Prefer the candidate that is ALIGNED with the focus (its projection on
-    /// the cross axis overlaps the focus's), nearest along the axis first; only
-    /// when nothing is aligned, the nearest along the axis. What a grid of
-    /// tiles wants: Down goes to the tile below, never to a nearer one that sits
-    /// half a column to the side.
+    /// Grid-aligned selection favoring candidates whose cross-axis projection overlaps the current focus (nearest along the axis first), falling back to overall nearest along the axis when no candidate is aligned.
     Grid,
 }
 

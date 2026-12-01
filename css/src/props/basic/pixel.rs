@@ -1068,10 +1068,7 @@ pub fn parse_pixel_value_with_auto(
 // System Metric References (system:button-padding, system:button-radius, etc.)
 // ============================================================================
 
-/// Reference to a specific system metric value.
-/// These are resolved at runtime based on the user's system preferences.
-///
-/// CSS syntax: `system:button-padding`, `system:button-radius`, `system:titlebar-height`, etc.
+/// Runtime-resolved reference to a system metric (such as `system:button-padding`, `system:button-radius`, or `system:titlebar-height`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]

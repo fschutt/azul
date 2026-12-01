@@ -12,14 +12,10 @@ use alloc::{
 
 use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 
-/// CSS `content` property value, stored as a raw string.
+/// CSS `content` property value stored as a raw string.
 ///
-/// Intentionally simplified: stores the unparsed CSS value rather than
-/// a structured `ContentPart` enum. Complex values like `counter(section) ". "`
-/// are preserved verbatim but not individually evaluated.
-///
-/// **Note:** Currently parsed and stored but not yet consumed by the layout
-/// engine (e.g., for `::before`/`::after` pseudo-element generated content).
+/// Preserves unparsed CSS values such as `counter(section) ". "` verbatim without evaluating
+/// structured parts; currently parsed and stored but not yet rendered for `::before`/`::after`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct Content {
@@ -103,9 +99,8 @@ static LIST_ITEM_AT_ZERO: &[CounterEntry] =
 static LIST_ITEM_BY_ONE: &[CounterEntry] =
     &[CounterEntry::new(AzString::from_const_str("list-item"), 1)];
 
-/// CSS `counter-reset` (CSS Lists 3 s4.2): the counters an element makes,
-/// each with its start value. Empty is `none`. A counter named twice takes
-/// its last value.
+/// CSS `counter-reset` (CSS Lists 3 section 4.2): counters initialized by an element with
+/// start values (empty represents `none`; duplicate names take the last value).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CounterReset {
@@ -113,9 +108,8 @@ pub struct CounterReset {
     pub counters: CounterEntryVec,
 }
 
-/// CSS `counter-increment` (CSS Lists 3 s4.3): the counters an element
-/// steps, each by its value. Empty is `none`. A counter named twice steps
-/// once per name.
+/// CSS `counter-increment` (CSS Lists 3 section 4.3): counters incremented by an element with
+/// step deltas (empty represents `none`; duplicate names step once per occurrence).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CounterIncrement {
@@ -123,9 +117,8 @@ pub struct CounterIncrement {
     pub counters: CounterEntryVec,
 }
 
-/// CSS `counter-set` (CSS Lists 3 s4.3): the counters an element gives a
-/// value, after its resets and increments, without making new ones. Empty is
-/// `none`. A counter named twice takes its last value.
+/// CSS `counter-set` (CSS Lists 3 section 4.3): counters assigned a value after resets and
+/// increments without creating new counters (empty represents `none`; duplicate names take the last value).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CounterSet {
@@ -198,12 +191,10 @@ impl_counter_list!(CounterReset, LIST_ITEM_AT_ZERO);
 impl_counter_list!(CounterIncrement, LIST_ITEM_BY_ONE);
 impl_counter_list!(CounterSet, LIST_ITEM_AT_ZERO);
 
-/// CSS `quotes`: the marks `open-quote` and `close-quote` write.
+/// CSS `quotes` property (CSS Generated Content 3 section 3.1) stored as raw CSS text.
 ///
-/// CSS Generated Content 3 s3.1; stored as its CSS text. `auto` (the initial value)
-/// takes the marks of the element's language, `none` writes none, and a list
-/// of strings gives one opening and closing pair per nesting level, the last
-/// pair standing for the deeper ones.
+/// `auto` (initial) uses language-appropriate marks, `none` outputs no quote marks, and string
+/// pairs define opening/closing marks per nesting depth (repeating the last pair deeper).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleQuotes {

@@ -1298,13 +1298,7 @@ pub struct IcuLocalizerInner {
     data_blob: Mutex<Option<Vec<u8>>>,
 }
 
-/// A thread-safe cache of ICU localizers for multiple locales.
-///
-/// This is passed to callbacks via `CallbackInfo` and `LayoutCallbackInfo`.
-/// It uses manual reference counting (raw pointer + `AtomicUsize`) for FFI safety.
-///
-/// Each locale's `IcuLocalizer` is lazily created and cached on first use.
-/// All methods take a `locale: &str` parameter to specify which locale to use.
+/// Thread-safe, manually reference-counted (`AtomicUsize`) FFI cache of per-locale `IcuLocalizer` instances exposed via `CallbackInfo` and `LayoutCallbackInfo`, lazily initialized on first use per locale.
 #[repr(C)]
 pub struct IcuLocalizerHandle {
     /// Opaque shared pointer to the underlying ICU localizer cache.

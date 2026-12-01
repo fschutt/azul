@@ -237,8 +237,7 @@ pub struct ShellSettingsLayout {
     pub footer: OptionDom,
     /// The active category.
     pub active_category: usize,
-    /// The widget theme this layout is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 

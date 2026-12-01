@@ -94,11 +94,7 @@ pub fn dom_to_pdf(dom: Dom, page_width_px: f32, page_height_px: f32) -> U8Vec {
     }
 }
 
-/// JSON-based PDF read/write handle - the public, ABI-stable surface for
-/// AzulDoc. `write_json`/`read_json` exchange printpdf's `PdfDocument` model
-/// as an `json::Json` (the same schema printpdf's wasm api
-/// uses), so the document model can evolve without breaking the C ABI.
-/// Carries no state; construct with `Pdf::new` and call the methods.
+/// Stateless, ABI-stable handle for JSON-based PDF reading and writing (`Pdf::new`), exchanging printpdf's `PdfDocument` schema via `json::Json`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pdf {
@@ -363,7 +359,7 @@ impl Pdf {
     }
 
     /// Renders `page_count` pages starting at `first_page` from `styled_dom` stacked vertically into a single `RawImage` at `dpi_factor` over `background`.
-    /// Pages past the end of the document are omitted; returns `None` if nothing could be rendered.
+    /// Pages past the end of the document are omitted; returns `None` if no pages can be rendered.
     ///
     /// # Arguments
     ///

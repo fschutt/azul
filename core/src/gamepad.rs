@@ -14,9 +14,8 @@
 //! so the face buttons are Xbox-style: South = A, East = B, West = X,
 //! North = Y.
 
-/// A connected gamepad's id - stable for the lifetime of the connection,
-/// assigned by the backend on connect. (gilrs `GamepadId` / the platform
-/// device id, normalised to a `u32`.)
+/// Stable identifier assigned by the backend on connect for the lifetime of a gamepad
+/// connection (normalized to `u32`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GamepadId {
@@ -24,12 +23,10 @@ pub struct GamepadId {
     pub id: u32,
 }
 
-/// A standard-layout gamepad button. Face buttons are Xbox-style by
-/// position (South = A / Cross, East = B / Circle, West = X / Square,
-/// North = Y / Triangle), so layouts stay consistent across vendors.
+/// Standard-layout gamepad button using positional Xbox naming for face buttons (`South` =
+/// A/Cross, `East` = B/Circle, `West` = X/Square, `North` = Y/Triangle).
 ///
-/// The discriminant order is also the bit position in
-/// `GamepadState::buttons` - don't reorder without bumping the ABI.
+/// Discriminant values double as bit positions in `GamepadState::buttons`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GamepadButton {
@@ -107,9 +104,8 @@ pub enum GamepadAxis {
     RightZ,
 }
 
-/// Snapshot of one gamepad's state. Buttons are a bitset (bit `n` = the
-/// `GamepadButton` with discriminant `n`); axes are explicit fields. All
-/// POD / `Copy`, so it crosses the FFI by value.
+/// Plain-old-data (`Copy`) snapshot of a gamepad's state, with buttons stored as a bitset
+/// (bit `n` corresponds to `GamepadButton` discriminant `n`) and explicit axis fields.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GamepadState {
@@ -134,40 +130,25 @@ pub struct GamepadState {
     pub left_z: f32,
     /// Right trigger pressure in `[0, 1]`.
     pub right_z: f32,
-    /// Battery charge in `[0, 1]`, or `-1.0` when the pad does not report it.
-    ///
-    /// A sentinel rather than an `Option` because this struct is `#[repr(C)]`
-    /// and crosses the C ABI, where a niche-optimised Option would not be
-    /// stable. Wired pads report `-1.0`.
+    /// Battery charge level in `[0.0, 1.0]`, or `-1.0` sentinel if unreported (such as on wired
+    /// controllers) for `#[repr(C)]` ABI stability.
     pub battery: f32,
-    /// Where a finger is on the pad's touch surface, if it has one and a
-    /// finger is down (`DualShock` 4, `DualSense`, Steam Deck).
+    /// Normalized `[0.0, 1.0]` contact coordinate on a controller touchpad (`DualShock` 4,
+    /// `DualSense`, Steam Deck) when `touchpad_active` is `true` (`active` is `false` when untouched).
     ///
-    /// `x`/`y` normalized `[0, 1]` across the surface; `active` false when
-    /// nothing is touching. Not a `TouchPoint`: the pad surface is not the
-    /// screen, so its coordinates are not window coordinates and must not be
-    /// mistaken for them.
-    ///
-    /// ORIGIN is BOTTOM-LEFT: `y` grows upward, like the thumbstick axes
-    /// beside it and unlike a window's y-down coordinates. Stated because the
-    /// underlying hardware disagrees with itself - a `DualShock`'s raw HID
-    /// report counts y downward while the Game Controller framework normalizes
-    /// it upward - so a producer needs to be told which one this field is.
+    /// - Uses touchpad-local coordinates rather than window coordinates (not a `TouchPoint`).
+    /// - Origin is bottom-left with `y` increasing upward (matching thumbstick axes regardless of
+    ///   raw HID orientation).
     pub touchpad_x: f32,
     /// See `GamepadState::touchpad_x`.
     pub touchpad_y: f32,
-    /// The SECOND finger on the touch surface (`DualShock` 4 and `DualSense`
-    /// track two), same coordinates as `GamepadState::touchpad_x`. Valid
-    /// only while `touchpad2_active`; a pinch on the pad reads both slots.
+    /// Second finger coordinate on two-touchpad controllers (`DualShock` 4, `DualSense`), using
+    /// the same bottom-left `[0.0, 1.0]` coordinate space as `touchpad_x` when `touchpad2_active` is `true`.
     pub touchpad2_x: f32,
     /// See `GamepadState::touchpad2_x`.
     pub touchpad2_y: f32,
-    /// Angular velocity from the pad's own gyroscope, in **rad/s**.
-    ///
-    /// Present on `DualShock` 4, `DualSense`, Switch Pro and Steam Deck. This is
-    /// the CONTROLLER's motion, not the device's - a phone's `SensorKind`
-    /// readings describe the phone, these describe the thing in your hands,
-    /// and a game that aims with gyro needs the latter.
+    /// Angular velocity from the controller's built-in gyroscope in rad/s (`DualShock` 4,
+    /// `DualSense`, Switch Pro, Steam Deck), distinct from host device `SensorKind` readings.
     pub gyro_x: f32,
     /// See `GamepadState::gyro_x`.
     pub gyro_y: f32,

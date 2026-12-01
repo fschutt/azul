@@ -54,9 +54,7 @@ pub enum FileErrorKind {
     IsFile,
     /// Other error
     Other,
-    /// The operation needs a user gesture and was requested outside one
-    /// (browser pickers and permission prompts only open from a transient
-    /// activation; a request issued from a timer gets this kind).
+    /// The operation requires a transient user gesture activation (for example, browser file pickers and permission prompts rejected when triggered from a timer).
     NeedsUserGesture,
     /// No implementation exists on this engine / target (distinct from `PermissionDenied`, which is a decision).
     Unsupported,
@@ -676,9 +674,7 @@ pub fn temp_dir() -> AzString {
 // OOP-style Path wrapper
 // ============================================================================
 
-/// FFI-safe path type with OOP-style methods
-///
-/// This wraps a string path and provides method-based access to file operations.
+/// FFI-safe wrapper around a string path providing method-based filesystem operations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct FilePath {
@@ -879,7 +875,6 @@ impl FilePath {
         Self { inner: temp_dir() }
     }
 
-    /// Returns the current working directory
     #[cfg(feature = "std")]
     /// Returns the current working directory
     /// # Errors
@@ -1259,7 +1254,6 @@ impl FilePath {
         Path::new(self.inner.as_str()).is_absolute()
     }
 
-    /// Creates this directory and all parent directories
     #[cfg(feature = "std")]
     /// Creates this directory and all parent directories
     /// # Errors
@@ -1274,7 +1268,6 @@ impl FilePath {
         dir_create_all(self.inner.as_str())
     }
 
-    /// Creates this directory (parent must exist)
     #[cfg(feature = "std")]
     /// Creates this directory (parent must exist)
     /// # Errors
@@ -1289,7 +1282,6 @@ impl FilePath {
         dir_create(self.inner.as_str())
     }
 
-    /// Removes this file
     #[cfg(feature = "std")]
     /// Removes this file
     /// # Errors
@@ -1304,7 +1296,6 @@ impl FilePath {
         file_delete(self.inner.as_str())
     }
 
-    /// Removes this directory (must be empty)
     #[cfg(feature = "std")]
     /// Removes this directory (must be empty)
     /// # Errors
@@ -1319,7 +1310,6 @@ impl FilePath {
         dir_delete(self.inner.as_str())
     }
 
-    /// Removes this directory and all contents
     #[cfg(feature = "std")]
     /// Removes this directory and all contents
     /// # Errors
@@ -1415,7 +1405,6 @@ impl FilePath {
         file_read_string(self.inner.as_str())
     }
 
-    /// Writes bytes to the file at this path
     #[cfg(feature = "std")]
     /// Writes bytes to the file at this path
     /// # Errors
@@ -1434,7 +1423,6 @@ impl FilePath {
         file_write(self.inner.as_str(), data.as_ref())
     }
 
-    /// Writes a string to the file at this path
     #[cfg(feature = "std")]
     /// Writes a string to the file at this path
     /// # Errors
@@ -1453,7 +1441,6 @@ impl FilePath {
         file_write_string(self.inner.as_str(), data.as_str())
     }
 
-    /// Copies a file from this path to another path
     #[cfg(feature = "std")]
     /// Copies a file from this path to another path
     /// # Errors
@@ -1472,7 +1459,6 @@ impl FilePath {
         file_copy(self.inner.as_str(), dest.inner.as_str())
     }
 
-    /// Renames/moves a file from this path to another path
     #[cfg(feature = "std")]
     /// Renames/moves a file from this path to another path
     /// # Errors
@@ -1540,7 +1526,6 @@ impl FilePath {
         dir_list(self.inner.as_str())
     }
 
-    /// Returns metadata about the file/directory
     #[cfg(feature = "std")]
     /// Returns metadata about the file/directory
     /// # Errors
@@ -1555,13 +1540,12 @@ impl FilePath {
         file_metadata(self.inner.as_str())
     }
 
-    /// Makes the path canonical (absolute, with no `.` or `..` components)
     #[cfg(feature = "std")]
-    /// Makes the path canonical (absolute, with no `.` or `..` components)
+    /// Makes the path canonical (absolute, with no `.` or `..` components).
+    ///
     /// # Errors
     ///
-    /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission
-    /// denied, or an I/O error).
+    /// Returns a `FileError` if the filesystem operation fails (e.g. path not found, permission denied, or an I/O error).
     ///
     /// # Returns
     ///

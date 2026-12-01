@@ -202,32 +202,16 @@ azul_core::impl_managed_callback! {
 pub struct DatePicker {
     /// Wrapped selected calendar date and change callback.
     pub state: DatePickerStateWrapper,
-    /// Style for the outer container.
-    /// Style for the container, or `None` for "no opinion" - in which case the
-    /// widget's default applies.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// CSS override for the outer container (`None` uses the widget default; `Some` with an empty list clears all properties).
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible name forwarded to the widget's accessibility node for assistive technology.
     pub accessibility_name: OptionString,
     /// The HTML `name` the value is submitted under in a
     /// `Form`; `None` keeps it out of the form data.
     pub name: OptionString,
-    /// Today's date, marked in the grid with a ring when its month is the
-    /// one displayed (a to-do bar's mini calendar, a booking calendar); `None`
-    /// marks nothing. The picker cannot ask the clock itself: the app knows
-    /// the time zone.
+    /// Optional date highlighted with a today ring when its month is displayed, or `None` to highlight no day (supplied by the app since it owns the time zone).
     pub today: OptionDatePickerState,
-    /// The first day of a range the grid lights - the days an app shows (a
-    /// calendar's week, work week or month) - with `range_end` its
-    /// last: each day of it the displayed month has wears a wash under its
-    /// face's ring (and the in-range class, so a repaint keeps it). `None`
-    /// lights nothing.
+    /// Start of a highlighted date range (paired with `range_end`), or `None` to highlight no range; visible days in the range receive a background wash and the in-range class.
     pub range_start: OptionDatePickerState,
     /// The last day of the lit range (see `range_start`).
     pub range_end: OptionDatePickerState,
@@ -236,15 +220,9 @@ pub struct DatePicker {
     /// The weekday the date grid's rows start on (Sunday by default); the
     /// week picker's grid is always Monday-first (ISO 8601).
     pub week_start: DatePickerWeekStart,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
-    /// Show the calendar itself, always open, instead of a field with a
-    /// popup: the mini calendar of a to-do bar. The calendar is then the
-    /// widget's root (a group named by its accessibility name), a pick
-    /// repaints it and reports through `on_change` and there is no field to
-    /// fill and nothing to close.
+    /// Renders the calendar inline as the widget's always-open root group (with no input field or popup) and reports selections via `on_change`.
     pub inline: bool,
 }
 
@@ -355,11 +333,7 @@ impl DatePickerLook {
     }
 }
 
-/// What a `DatePicker` picks - one calendar, the three HTML date inputs.
-///
-/// The state is the same `(year, month, day)` in every mode, so every mode
-/// shares the calendar math and the popup: `Month` ignores the day (it is kept
-/// at 1), `Week` holds the MONDAY of the picked ISO week.
+/// Selection granularity for `DatePicker` (day, month, or ISO week), sharing `(year, month, day)` state (`Month` keeps day at `1`; `Week` stores the Monday of the picked ISO week).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum DatePickerMode {
@@ -1336,10 +1310,7 @@ impl DatePicker {
         s
     }
 
-    /// Converts this picker into its DOM: the field, with the calendar as its
-    /// (closed) popup. The look comes from the theme module
-    /// (`themes::flat::date_picker` / `themes::flora::date_picker`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Renders the date picker as a field with its closed calendar popup using `themes::flat::date_picker` and `themes::flora::date_picker` (emitting both `@theme(...)` blocks when `theme` is `None`).
     ///
     /// # Returns
     ///
@@ -1550,10 +1521,7 @@ pub(crate) fn build(picker: DatePicker, look: &DatePickerLook) -> Dom {
     }
 }
 
-/// Which weekday a calendar row starts on. The date grid starts on the
-/// picker's `DatePicker::week_start` (Sunday unless the app says Monday -
-/// a calendar whose weeks run Monday to Sunday); the ISO week grid is always
-/// Monday-first, so one row is one week.
+/// First weekday of each date-grid row (Sunday by default, or Monday; ISO week-picker grids are always Monday-first).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum DatePickerWeekStart {

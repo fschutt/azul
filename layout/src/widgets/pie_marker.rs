@@ -81,10 +81,7 @@ pub struct PieMarker {
     pub label: AzString,
     /// What a click on the marker runs (the app opens its popover there).
     pub on_click: OptionButtonOnClick,
-    /// The disc's size in px (`PIE_SIZE`, 11, when it is not set; held to
-    /// `PIE_SIZE_MIN` .. `PIE_SIZE_MAX`). The hit area grows with it: 4 px wider
-    /// and 14 px taller than the disc, 15 x 25 for the default. APPENDED for ABI
-    /// stability.
+    /// Disc diameter in pixels (`PIE_SIZE`, `11` by default, clamped to `PIE_SIZE_MIN..=PIE_SIZE_MAX`), with hit area extending 4 px wider and 14 px taller (15x25 at default size).
     pub size: f32,
 }
 
@@ -203,8 +200,7 @@ impl PieTone {
 }
 
 impl PieMarker {
-    /// A pie `fraction` full (0 to 1) in `tone`, unnamed, doing nothing on a
-    /// click.
+    /// Creates an unnamed `PieMarker` filled to `fraction` (`0.0..=1.0`) in `tone` with no click handler.
     ///
     /// # Arguments
     ///

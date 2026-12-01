@@ -1336,10 +1336,11 @@ impl Callback {
     }
 }
 
-/// An app's E2E command (`AppConfig::add_e2e_command`): the app's data, a
-/// `CallbackInfo` of the window the scenario drives, the op name and its
-/// arguments as a JSON object. The answer is a JSON object with a `success`
-/// boolean (see `azul_core::events::E2eCommand`).
+/// Callback signature for custom E2E commands registered via `AppConfig::add_e2e_command`.
+///
+/// Receives caller state, the driven window's `CallbackInfo`, the operation name, and JSON
+/// arguments, returning a `CustomE2eOpResult` JSON payload with a `success` boolean
+/// (see `azul_core::events::E2eCommand`).
 ///
 /// # Arguments
 ///
@@ -1393,10 +1394,10 @@ impl From<E2eCommandCallbackType> for E2eCommandCallback {
 }
 
 impl E2eCommandCallback {
-    /// A command callback from a bare function pointer (no host callable),
-    /// or the callback itself. Like `Callback::create` it takes both, since
-    /// the generated C API hands `AppConfig::add_e2e_command` the callback
-    /// already paired with its host callable.
+    /// Creates an `E2eCommandCallback` from a function pointer or an existing wrapper.
+    ///
+    /// Accepts either a bare `E2eCommandCallbackType` function pointer (with no host callable)
+    /// or an `E2eCommandCallback` already paired with its host callable from FFI bindings.
     ///
     /// # Arguments
     ///
@@ -1569,28 +1570,16 @@ pub struct CallbackInfoRefData<'a> {
     pub ctx: core::cell::RefCell<OptionRefAny>,
 }
 
-/// `CallbackInfo` is a lightweight wrapper around pointers to stack-local data.
+/// Transaction-based window and DOM context passed to callbacks.
 ///
-/// It can be safely copied because it only contains pointers - the underlying
-/// data lives on the stack and outlives the callback invocation.
-/// This allows callbacks to "consume" `CallbackInfo` by value while the caller
-/// retains access to the same underlying data.
-///
-/// Information about the callback that is passed to the callback whenever a callback is invoked
+/// `CallbackInfo` wraps pointers to stack-local state that outlives the callback invocation,
+/// so copying or passing it by value preserves access to the same underlying data.
 ///
 /// # Architecture
 ///
-/// `CallbackInfo` uses a transaction-based system:
-/// - **Read-only pointers**: Access to layout data, window state, managers for queries
-/// - **Change vector**: All modifications are recorded as `CallbackChange` items
-/// - **Processing**: Changes are applied atomically after callback returns
-///
-/// This design provides clear separation between queries and modifications, makes debugging
-/// easier, and allows for future extensibility.
-///
-/// The `changes` field uses a pointer to Arc<Mutex<...>> so that cloned `CallbackInfo` instances
-/// (e.g., passed to timer callbacks) still push changes to the original collection,
-/// while keeping `CallbackInfo` as Copy.
+/// - **Read-only queries**: Inspect layout results, window state, and resource managers.
+/// - **Deferred mutations**: Record modifications into a shared `Arc<Mutex<...>>` vector of `CallbackChange` items so `CallbackInfo` stays `Copy`.
+/// - **Atomic commit**: Apply queued changes after the callback returns.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct CallbackInfo {
@@ -1861,7 +1850,11 @@ impl CallbackInfo {
         self.push_change(CallbackChange::RemoveTimer { timer_id });
     }
 
-    /// Register this window's frame tap (applied after the callback returns): from then on `callback` is called with `data` and the frame (`FrameTapInfo`) every time the CPU renderer paints a frame that changed, and never for one that did not. The first frame it hears is the whole window; after that the rectangles that changed. An app that records its window copies the damaged rows out of the frame and returns: the callback runs on the window's thread, inside the frame. A window drawn by the GPU has no CPU frame and never calls it. One tap a window: this replaces the one before.
+    /// Registers or replaces this window's CPU frame tap callback (applied after the callback returns).
+    ///
+    /// - Invokes `callback` with `data` and `FrameTapInfo` on the window's thread whenever the CPU renderer paints a changed frame (no-op when unchanged or GPU-rendered).
+    /// - Delivers the full window on the first frame, then only damaged rectangles on subsequent frames.
+    /// - Replaces any previously registered frame tap on this window.
     ///
     /// # Arguments
     ///
@@ -1873,7 +1866,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Take this window's frame tap away (applied after the callback returns; nothing happens when the window has none).
+    /// Removes this window's frame tap after the callback returns (no-op when none is set).
     pub fn clear_frame_tap(&mut self) {
         self.push_change(CallbackChange::ClearFrameTap);
     }
@@ -2126,7 +2119,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Clear the focus of seat `seat_id` (9b-ii-a-i-d).
+    /// Clears focus for seat `seat_id`.
     ///
     /// # Arguments
     ///
@@ -2225,8 +2218,7 @@ impl CallbackInfo {
         self.get_layout_window().app_theme.clone()
     }
 
-    /// The node seat `seat_id` focuses (9b-ii-a-i-d); the primary's for
-    /// seat 0. `None` when that seat focuses nothing.
+    /// Returns the node focused by seat `seat_id` (the primary focus for seat `0`), or `None` when unfocused.
     ///
     /// # Arguments
     ///
@@ -2240,7 +2232,7 @@ impl CallbackInfo {
         self.get_focus_manager().focused_node_for(seat_id).into()
     }
 
-    /// Whether seat `seat_id` focuses `node_id` (9b-ii-a-i-d).
+    /// Returns whether seat `seat_id` currently focuses `node_id`.
     ///
     /// # Arguments
     ///
@@ -2452,11 +2444,10 @@ impl CallbackInfo {
         })
     }
 
-    /// Request the compositor to begin an interactive window move.
+    /// Requests the compositor to begin an interactive window move.
     ///
-    /// On Wayland: calls `xdg_toplevel_move(toplevel, seat, serial)` which lets
-    /// the compositor handle the move. This is the only way to move windows on Wayland.
-    /// On other platforms: this is a no-op; use `modify_window_state()` to set position.
+    /// - On Wayland: invokes `xdg_toplevel_move(toplevel, seat, serial)` (required to move windows on Wayland).
+    /// - On other platforms: no-op; use `modify_window_state()` to update window position.
     pub fn begin_interactive_move(&mut self) {
         self.push_change(CallbackChange::BeginInteractiveMove);
     }
@@ -2937,8 +2928,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Go one entry back in the history of the `<webview>` at `node`
-    /// (nothing at its start).
+    /// Navigates one entry back in the history of the `<webview>` at `node` (no-op at the start of history).
     ///
     /// # Arguments
     ///
@@ -3514,9 +3504,9 @@ impl CallbackInfo {
         self.push_change(CallbackChange::RecordDocumentEdit { changeset });
     }
 
-    /// The commit handshake: confirm structural edit `id` was applied to the
-    /// app's model (usually called for you by
-    /// `document_edit::apply_document_operation` users).
+    /// Confirms that structural document edit `id` was applied to the application's model.
+    ///
+    /// Typically called automatically by `document_edit::apply_document_operation`.
     ///
     /// # Arguments
     ///
@@ -4136,12 +4126,9 @@ impl CallbackInfo {
 
     // === Multi-Cursor Operations ===
 
-    /// Add an additional cursor at the specified position (for multi-cursor editing).
+    /// Adds a cursor at the specified position for multi-cursor editing and returns its `SelectionId`.
     ///
-    /// If a `MultiCursorState` already exists, the cursor is added and overlapping
-    /// selections are merged. If not, a new `MultiCursorState` is created.
-    ///
-    /// Returns the `SelectionId` of the new cursor.
+    /// Creates a new `MultiCursorState` if absent, or adds the cursor and merges overlapping selections.
     ///
     /// # Arguments
     ///
@@ -5172,27 +5159,16 @@ impl CallbackInfo {
         self.cursor_in_viewport
     }
 
-    /// Get cursor position in virtual screen coordinates (all monitors combined).
+    /// Returns the cursor position in virtual screen logical coordinates (`window_position + cursor_position_in_window`), or `None` if outside the window or unknown.
     ///
-    /// Computed as: `window_position + cursor_position_in_window`.
-    /// All coordinates are in logical pixels (HiDPI-independent on macOS; on Win32
-    /// this depends on DPI-awareness mode).
-    ///
-    /// The origin (0, 0) is at the **top-left of the primary monitor**.
-    /// Y increases downward. On multi-monitor setups, coordinates may be negative
-    /// for monitors to the left of or above the primary monitor.
-    ///
-    /// Returns `None` if the cursor is outside the window or the window position
-    /// is unknown.
+    /// Origin `(0, 0)` is the top-left of the primary monitor with Y increasing downward (monitors left of or above primary have negative coordinates).
     ///
     /// ## Platform notes
     ///
-    /// | Platform | Accuracy |
-    /// |----------|----------|
-    /// | **macOS** | Exact (points = logical pixels) |
-    /// | **Win32** | Exact when DPI-aware; approximate otherwise |
-    /// | **X11** | Exact (pixels) |
-    /// | **Wayland** | Falls back to window-local (compositor hides global position) |
+    /// - **macOS**: Exact (points equal logical pixels).
+    /// - **Win32**: Exact when DPI-aware; approximate otherwise.
+    /// - **X11**: Exact (pixels).
+    /// - **Wayland**: Falls back to window-local coordinates (compositor hides global position).
     ///
     /// # Returns
     ///
@@ -5222,13 +5198,9 @@ impl CallbackInfo {
         }
     }
 
-    /// Get the drag delta in window-local coordinates.
+    /// Returns the drag delta from drag start to the current cursor position in window-local logical pixels, or `None` if no drag is active.
     ///
-    /// Returns the offset from drag start to current cursor position in window-local
-    /// logical pixels. Returns `None` if no drag is active.
-    ///
-    /// **Warning**: This is not stable during window moves (titlebar drag).
-    /// Use `get_drag_delta_screen()` for titlebar dragging.
+    /// Unstable during window moves (such as titlebar drags); use `get_drag_delta_screen()` instead.
     ///
     /// # Returns
     ///
@@ -5243,11 +5215,9 @@ impl CallbackInfo {
         }
     }
 
-    /// Get the drag delta in screen coordinates.
+    /// Returns the total drag delta in screen coordinates, or `None` if no drag is active.
     ///
-    /// Unlike `get_drag_delta()`, this is stable even when the window moves
-    /// (e.g., during titlebar drag). Returns `None` if no drag is active.
-    /// On Wayland: falls back to window-local delta.
+    /// Remains stable when the window moves (for example during titlebar drags); falls back to window-local delta on Wayland.
     ///
     /// # Returns
     ///
@@ -5262,19 +5232,9 @@ impl CallbackInfo {
         }
     }
 
-    /// Get the **incremental** (frame-to-frame) drag delta in screen coordinates.
+    /// Returns the frame-to-frame incremental drag delta in screen coordinates, or `None` if no drag is active or fewer than 2 samples exist.
     ///
-    /// Returns the screen-space delta between the current and previous sample
-    /// (not the total delta since drag start). Use this with the current window
-    /// position for robust titlebar drag:
-    ///
-    /// ```text
-    /// new_pos = current_window_pos + incremental_delta
-    /// ```
-    ///
-    /// This handles external position changes (DPI change, OS clamping, compositor
-    /// resize) that would make the initial position stale.
-    /// Returns `None` if no drag is active or fewer than 2 samples exist.
+    /// Apply via `new_pos = current_window_pos + incremental_delta` for titlebar drags so external position changes (DPI shifts, OS clamping, compositor resizes) do not leave the initial position stale.
     ///
     /// # Returns
     ///
@@ -5310,11 +5270,9 @@ impl CallbackInfo {
         unsafe { (*self.ref_data).system_style.clone() }
     }
 
-    /// Get a snapshot of all monitors available on the system.
+    /// Returns a snapshot of all monitors cloned from the cached monitor list without making OS calls.
     ///
-    /// The returned `MonitorVec` is cloned from the shared monitor cache.
-    /// The cache is initialized once at app start and updated by the platform
-    /// layer on monitor topology changes. No OS calls are made here.
+    /// The cache is initialized at startup and updated by the platform layer on monitor topology changes.
     ///
     /// # Returns
     ///
@@ -5327,11 +5285,7 @@ impl CallbackInfo {
             .map_or_else(|_| MonitorVec::from_const_slice(&[]), |g| g.clone())
     }
 
-    /// Get the monitor that the current window is on, if known.
-    ///
-    /// Uses `FullWindowState::monitor_id` (set by the platform layer) to find
-    /// the matching monitor in the cached monitor list. Returns `None` if the
-    /// monitor ID is not set or no matching monitor is found.
+    /// Returns the monitor containing the current window based on `FullWindowState::monitor_id`, or `None` if unset or not found.
     ///
     /// # Returns
     ///
@@ -5734,19 +5688,10 @@ impl CallbackInfo {
     // makes `get_image_cache_clone()` below possible without threading
     // `&ImageCache` through every `CallbackInfoRefData` construction site.
 
-    /// Snapshot of the app's registered images (`css id -> ImageRef`) as an
-    /// ABI handle (`ImageCacheSnapshot`).
+    /// Returns a shared `ImageCacheSnapshot` handle mapping CSS image IDs to refcounted `ImageRef` entries.
     ///
-    /// `ImageRef`s are refcounted: decoded pixel data is shared with the
-    /// running app, never copied or re-decoded. The handle stays valid after
-    /// the callback returns, so an export job (e.g.
-    /// `Pdf::from_styled_dom_with_resources`) can run off-thread.
-    ///
-    /// Images embedded DIRECTLY in the DOM (an `ImageRef` on an image node)
-    /// do not need this snapshot - they travel with the DOM clone itself
-    /// (`get_styled_dom_clone` / `get_dom_subtree` clone the refcounted
-    /// handles). This snapshot covers the INDIRECT case: images registered
-    /// by css id and resolved through the cache at layout time.
+    /// - Shares decoded pixel data without copying and stays valid off-thread after the callback returns (e.g. for `Pdf::from_styled_dom_with_resources`).
+    /// - Covers indirect images resolved by CSS ID at layout time; direct `ImageRef`s on DOM nodes are cloned with the DOM (`get_styled_dom_clone` / `get_dom_subtree`).
     ///
     /// # Returns
     ///
@@ -5901,34 +5846,17 @@ impl CallbackInfo {
 
     // Screenshot API
 
-    /// Take a CPU-rendered screenshot of the current window content
-    ///
-    /// This renders the current display list to a PNG image using CPU rendering.
-    /// The screenshot captures the window content as it would appear on screen,
-    /// without window decorations.
+    /// Captures a CPU-rendered PNG screenshot of `dom_id` without window decorations.
     ///
     /// # Arguments
-    /// * `dom_id` - The DOM to screenshot (use the main DOM ID for the full window)
+    ///
+    /// * `dom_id` - The DOM to screenshot (use the main DOM ID for the full window).
     ///
     /// # Returns
-    /// * `Ok(Vec<u8>)` - PNG-encoded image data
-    /// * `Err(String)` - Error message if rendering failed
     ///
-    /// # Example
-    /// ```ignore
-    /// fn on_click(info: &mut CallbackInfo) -> Update {
-    ///     let dom_id = info.get_hit_node().dom;
-    ///     match info.take_screenshot(dom_id) {
-    ///         Ok(png_data) => {
-    ///             std::fs::write("screenshot.png", png_data).unwrap();
-    ///         }
-    ///         Err(e) => eprintln!("Screenshot failed: {}", e),
-    ///     }
-    ///     Update::DoNothing
-    /// }
-    /// ```
+    /// * `Ok(Vec<u8>)` - PNG-encoded image data.
+    /// * `Err(String)` - Error message if rendering failed.
     #[cfg(feature = "cpurender")]
-    /// Captures a CPU-rendered PNG screenshot of `dom_id` without window decorations.
     pub fn take_screenshot(&self, dom_id: DomId) -> Result<Vec<u8>, AzString> {
         self.render_screenshot(dom_id)?
             .encode_png()
@@ -6126,16 +6054,16 @@ impl CallbackInfo {
         crate::dialogs::report::crop_png(&full, x, y, w, h).map_err(AzString::from)
     }
 
-    /// Take a native OS-level screenshot and return the PNG data as bytes
+    /// Captures a native OS screenshot and returns its PNG bytes.
     ///
-    /// **NOTE**: This is a stub implementation. For full native screenshot support,
+    /// Stub implementation on `CallbackInfo`; for full native screenshot support,
     /// use the `NativeScreenshotExt` trait from the `azul-dll` crate.
     ///
     /// # Returns
-    /// * `Ok(Vec<u8>)` - PNG-encoded image data
-    /// * `Err(String)` - Error message if screenshot failed
+    ///
+    /// * `Ok(Vec<u8>)` - PNG-encoded image data.
+    /// * `Err(String)` - Error message if screenshot capture failed.
     #[cfg(feature = "std")]
-    /// Captures a native OS screenshot and returns its PNG bytes.
     pub fn take_native_screenshot_bytes(&self) -> Result<Vec<u8>, AzString> {
         Err(AzString::from(
             "Native screenshot requires the NativeScreenshotExt trait from azul-dll crate. Import \
@@ -6143,16 +6071,13 @@ impl CallbackInfo {
         ))
     }
 
-    /// Take a native OS-level screenshot and return as a Base64 data URI
-    ///
-    /// Returns the screenshot as a "data:image/png;base64,..." string that can
-    /// be directly used in HTML img tags or JSON responses.
+    /// Captures a native OS screenshot and returns it as a Base64 `data:image/png;base64,...` URI.
     ///
     /// # Returns
-    /// * `Ok(String)` - Base64 data URI string
-    /// * `Err(String)` - Error message if screenshot failed
+    ///
+    /// * `Ok(String)` - Base64 data URI string.
+    /// * `Err(String)` - Error message if screenshot capture failed.
     #[cfg(feature = "std")]
-    /// Captures a native OS screenshot and returns it as a Base64 `data:image/png;base64,...` URI.
     pub fn take_native_screenshot_base64(&self) -> Result<AzString, AzString> {
         let png_bytes = self.take_native_screenshot_bytes()?;
         let base64_str = base64_encode(&png_bytes);
@@ -6161,16 +6086,17 @@ impl CallbackInfo {
         )))
     }
 
-    /// Take a CPU-rendered screenshot and return as a Base64 data URI
+    /// Captures a CPU-rendered screenshot of `dom_id` (without window chrome) encoded as a Base64 PNG data URI.
     ///
-    /// Returns the screenshot as a "data:image/png;base64,..." string.
-    /// This is the software-rendered version without window decorations.
+    /// # Arguments
+    ///
+    /// * `dom_id` - The DOM to screenshot.
     ///
     /// # Returns
-    /// * `Ok(String)` - Base64 data URI string
-    /// * `Err(String)` - Error message if rendering failed
+    ///
+    /// * `Ok(String)` - Base64 data URI string.
+    /// * `Err(String)` - Error message if rendering failed.
     #[cfg(feature = "cpurender")]
-    /// Captures a CPU-rendered screenshot of `dom_id` (without window chrome) encoded as a Base64 PNG data URI.
     pub fn take_screenshot_base64(&self, dom_id: DomId) -> Result<AzString, AzString> {
         let png_bytes = self.take_screenshot(dom_id)?;
         let base64_str = base64_encode(&png_bytes);
@@ -6462,11 +6388,9 @@ impl CallbackInfo {
             .effective_safe_area_insets(self.get_current_window_state())
     }
 
-    /// The cutouts of the display (a punch-hole camera, a notch, the Dynamic Island), its rounded
-    /// corners, the system bars and the fingerprint sensor, in logical px of the window (origin
-    /// top left). Where `get_safe_area_insets` merges them into one number per side,
-    /// this has the shapes. Empty on a desktop window; the shell writes it after each rotation or
-    /// change of the window, and `WindowFlags::display_preset` simulates a phone's.
+    /// Returns display cutouts (notches, punch-holes, Dynamic Island), rounded corners, system bars, and fingerprint sensor regions in window-local logical pixels (top-left origin).
+    ///
+    /// Preserves individual shapes rather than per-side margins (`get_safe_area_insets`); empty on desktop unless simulated with `WindowFlags::display_preset`.
     ///
     /// # Returns
     ///
@@ -6477,12 +6401,9 @@ impl CallbackInfo {
             .effective_display_features(self.get_current_window_state())
     }
 
-    /// Where the system takes the swipes of its own gestures, in logical px: the back swipe from the
-    /// side edges, the home and app-switch swipes at the bottom, the shade at the top - the three
-    /// kinds of region Android reports (`WindowInsets.getSystemGestureInsets`, `getMandatorySystemGestureInsets`
-    /// and `getTappableElementInsets`). A touch that starts inside one may be taken by the system, and the
-    /// app then gets a cancel instead of the rest of it: keep draggable strips, sliders and drawer handles
-    /// out of them. Zero where the platform has none (the desktop). Set by the platform shell.
+    /// Returns system gesture inset regions in logical pixels (side back swipes, bottom home/app-switch, top shade), matching Android's system gesture, mandatory gesture, and tappable element insets.
+    ///
+    /// Keep draggable controls, sliders, and drawer handles outside these zones to avoid OS gesture cancellation; zero on desktop platforms.
     ///
     /// # Returns
     ///
@@ -6585,13 +6506,9 @@ impl CallbackInfo {
         );
     }
 
-    /// Store `secret` under `key` in the app's own namespace, guarded as `protection` says: a
-    /// secret that only the user's biometric (`Biometric`) or biometric-or-passcode
-    /// (`UserPresence`) opens again (`keyring_unlock`), released by the OS or the secure
-    /// hardware where the platform can (`Keyring::support` says where). Call it from the
-    /// callback of the user's action (a button): the platform may show its sheet, with `prompt`'s
-    /// text. The outcome arrives via `get_keyring_result()`: `Stored`, or why not (`NotEnrolled`:
-    /// the device cannot meet the level, nothing was stored; `Cancelled`; `Unavailable`).
+    /// Stores `secret` under `key` in the app's namespace guarded by `protection` (`Biometric` or `UserPresence`), prompting the user with `prompt`.
+    ///
+    /// Call from a user-action callback; the asynchronous result arrives via `get_keyring_result()` (`Stored`, or `NotEnrolled` when unstored due to insufficient device enrollment, `Cancelled`, or `Unavailable`; see `Keyring::support`).
     ///
     /// # Arguments
     ///
@@ -6667,13 +6584,9 @@ impl CallbackInfo {
         );
     }
 
-    /// Read the secret stored under `key` in the app's own namespace behind the user check its
-    /// protection asks: the only read that shows the platform's sheet (biometric, or biometric
-    /// or passcode), with `prompt`'s text. Call it from the callback of the user's action.
-    /// Arrives via `get_keyring_result()` on a later frame, and the answer says why when the
-    /// secret does not: `Cancelled`, `Failed`, `LockedOut`, `NotEnrolled`, `Invalidated` (the
-    /// enrolled biometrics changed: store the secret again), `Denied` (the system refuses this
-    /// app). An unprotected item is read plainly, with no sheet.
+    /// Reads the secret stored under `key` in the app's namespace, presenting the OS biometric or passcode prompt with `prompt` when protected.
+    ///
+    /// Call from a user-action callback; unprotected items read without a prompt, and results arrive via `get_keyring_result()` on a later frame (`Cancelled`, `Failed`, `LockedOut`, `NotEnrolled`, `Invalidated`, or `Denied`).
     ///
     /// # Arguments
     ///
@@ -6775,10 +6688,9 @@ impl CallbackInfo {
             .request_notification_permission();
     }
 
-    /// Take the notification posted under `id` off the screen. Its callback
-    /// is forgotten: a withdrawn notification reports nothing more. A
-    /// withdraw still fits when posts filled the request queue (it has room
-    /// they cannot take).
+    /// Withdraws the notification posted under `id` and discards its callback so no further events are delivered.
+    ///
+    /// Uses a dedicated queue slot so withdrawals still succeed when the notification post queue is full.
     ///
     /// # Arguments
     ///
@@ -6818,10 +6730,9 @@ impl CallbackInfo {
         self.get_layout_window().app_services.tray.current_tray_event()
     }
 
-    /// Inside the app's lifecycle handler (`set_lifecycle_handler`): which event it runs for -
-    /// the app was sent to the background (`Paused`: write what a person would lose, the process may
-    /// be ended without another word), brought back (`Resumed`), is asked to give memory back
-    /// (`LowMemory`) or is about to end (`WillTerminate`). `None` in any other callback.
+    /// Returns the active `LifecycleEvent` inside a `set_lifecycle_handler` callback (`Paused`, `Resumed`, `LowMemory`, or `WillTerminate`), or `None` elsewhere.
+    ///
+    /// On `Paused`, persist unsaved user state immediately as the OS may terminate the process without further warning.
     ///
     /// # Returns
     ///
@@ -6834,10 +6745,9 @@ impl CallbackInfo {
             .current_lifecycle_event()
     }
 
-    /// Install the app's lifecycle handler, replacing any earlier one: `callback` runs with `data`
-    /// whenever the app is sent to the background, brought back, short of memory or about to end, and
-    /// reads which with `get_lifecycle_event`. One handler for the app, not one per window: the usual
-    /// place is the window's create callback. An app that sets none hears nothing.
+    /// Installs or replaces the single application-wide lifecycle handler (`callback` with `data`), typically registered during window creation.
+    ///
+    /// Fires on backgrounding, foregrounding, low memory, or termination, with the event exposed via `get_lifecycle_event()`; when unset, lifecycle events are ignored.
     ///
     /// # Arguments
     ///
@@ -6876,12 +6786,10 @@ impl CallbackInfo {
             .get_status(capability)
     }
 
-    /// Opens the system's settings page where the user can change the permission of
-    /// `capability`: Android's details page of the app, iOS's page of the app, macOS's Privacy &
-    /// Security pane of that permission, Windows's Privacy page of it. `Unsupported` where there
-    /// is no such page (Linux has no per-app permission settings): the app tells the user where
-    /// to look. For a `Denied` capability, from the callback of the user's tap on "Open settings"
-    /// - a denied permission is not asked again, this is the way back.
+    /// Opens the OS settings page where the user can adjust permissions for `capability`.
+    ///
+    /// - Opens the app details page on Android/iOS, Privacy & Security on macOS, or Privacy settings on Windows; returns `Unsupported` on Linux.
+    /// - Intended for recovery after `Denied`, where the OS will not re-prompt automatically.
     ///
     /// # Arguments
     ///
@@ -6994,21 +6902,8 @@ impl CallbackInfo {
         self.get_gesture_drag_manager().get_dial_state()
     }
 
-    /// Raw pointer motion since the last frame, in DEVICE units, or `None`
-    /// when the pointer is not locked or nothing moved.
-    ///
-    /// This is not the difference between two cursor positions: those have
-    /// already had the OS acceleration curve applied and are clamped to the
-    /// screen, so differencing them gives accelerated motion that stops dead
-    /// at the display edge. Raw deltas are pre-acceleration and unbounded,
-    /// which is what a 3D orbit, a first-person camera or an infinite-drag
-    /// scrubber needs.
-    ///
-    /// Units are the device's own counts, whose size depends on its DPI -
-    /// which is exactly why applications expose a sensitivity setting rather
-    /// than treating them as pixels.
-    #[must_use]
     /// Returns the latest platform media control request (`SeekRelative`, `SeekAbsolute`, `OpenUri`, or `SetVolume`), or `None` if none has been delivered.
+    #[must_use]
     pub fn get_media_control_request(&self) -> azul_core::media_session::OptionMediaControlRequest {
         self.get_layout_window()
             .media_session_manager
@@ -7196,22 +7091,11 @@ impl CallbackInfo {
         self.push_change(CallbackChange::PlayHaptic { request });
     }
 
-    /// Play the system sound that stands for this meaning.
+    /// Queues the platform's native system sound for `sound` to play at the end of the outermost event pass.
     ///
-    /// What plays is the platform's own sound for it, never a file of the app's: Android
-    /// plays its `AudioManager` UI effects (`TabChange` and `Click` are the "Touch sounds" click)
-    /// and the user's notification tone, iOS answers with its haptic idiom, and a platform
-    /// with no system sound for the meaning plays nothing. `get_sound_route` says which.
-    ///
-    /// Queued like a haptic: the call costs one push, and the shell plays at the end of the
-    /// outermost event pass. The same sound asked for twice in one pass plays once, and a
-    /// sound asked for again within its minimum interval (40 ms for `Tick` and `TabChange`,
-    /// 100 ms for the others) is dropped, so a callback that fires per page of a fling or per
-    /// frame of a drag ticks once per page, not once per frame. Every request is recorded
-    /// (`get_sound_log`), played or not, with the reason it was not.
-    ///
-    /// The OS stays in charge: Android's "Touch sounds" switch, the ringer mode and Do Not
-    /// Disturb silence what they silence, and `set_sounds_muted` is for kiosks and tests.
+    /// - Uses OS-owned feedback (Android `AudioManager` effects / notification tone, iOS haptic idiom), or is a no-op where unsupported (check `get_sound_route`).
+    /// - Deduplicates identical sounds within a pass and rate-limits repeats (`40 ms` for `Tick` and `TabChange`, `100 ms` for others); all requests and suppression reasons are recorded in `get_sound_log`.
+    /// - Respects OS mute and Do Not Disturb switches; use `set_sounds_muted` to silence sounds in kiosks or tests.
     ///
     /// # Arguments
     ///
@@ -7220,11 +7104,9 @@ impl CallbackInfo {
         self.push_change(CallbackChange::PlaySound { sound });
     }
 
-    /// Mute (`true`) or unmute every sound the app asks for with `play_system_sound`.
+    /// Mutes (`true`) or unmutes sounds queued via `play_system_sound` for kiosks, tests, and screen recordings.
     ///
-    /// A switch for kiosks, tests and screen recordings: the OS's own settings are the user's
-    /// control, and an app should not put a second one in front of them. On Android the camera
-    /// shutter still plays where the region requires it.
+    /// On Android, the camera shutter sound still plays where required by regional regulations.
     ///
     /// # Arguments
     ///
@@ -7233,10 +7115,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::SetSoundsMuted { muted });
     }
 
-    /// What `play_system_sound` would do with this sound right now, as one word of text:
-    /// `system:android:FX_KEY_CLICK`, `ringtone:android:notification`,
-    /// `media-action:android:SHUTTER_CLICK`, `haptic:Selection` or `none:<why>`
-    /// (`none:no-system-route`, `none:app-muted`, `none:os:input-feedback-sounds-off`).
+    /// Returns the active route for `play_system_sound` (e.g. `system:android:FX_KEY_CLICK`, `ringtone:android:notification`, `media-action:android:SHUTTER_CLICK`, `haptic:Selection`, or `none:<reason>` such as `none:no-system-route`, `none:app-muted`, or `none:os:input-feedback-sounds-off`).
     ///
     /// # Arguments
     ///
@@ -7263,11 +7142,9 @@ impl CallbackInfo {
         .into()
     }
 
-    /// The last (up to 32) sound requests of this window, oldest first, one line each:
-    /// `#3 TabChange [input] route=system:android:FX_KEY_CLICK suppressed_by=- outcome=played`.
+    /// Returns up to the 32 most recent sound requests on this window (oldest first), one line each (e.g. `#3 TabChange [input] route=system:android:FX_KEY_CLICK suppressed_by=- outcome=played`).
     ///
-    /// The outcome is `pending` until the shell has handed the sound to the platform, at the
-    /// end of the pass; read it from the next callback.
+    /// Entries report `outcome=pending` until the shell dispatches the sound at the end of the pass.
     ///
     /// # Returns
     ///
@@ -7682,12 +7559,9 @@ impl CallbackInfo {
         self.get_layout_window().focus_manager.has_focus(&node_id)
     }
 
-    /// Get the currently hovered file (if drag-drop is in progress)
+    /// Returns the first file currently hovered during a drag-and-drop operation, or `None` if no file is hovered.
     ///
-    /// Returns None if no file is being hovered over the window.
-    /// (First file only - use `get_hovered_files`
-    /// for multi-file drags; no longer `const` since MWA-B7 made the manager
-    /// store a Vec.)
+    /// Use `get_hovered_files` when handling multi-file drags.
     ///
     /// # Returns
     ///
@@ -7788,11 +7662,7 @@ impl CallbackInfo {
             .current_hover_node_full()
     }
 
-    /// Check if a node or file drag is currently active
-    ///
-    /// Returns true if either a node drag or file drag is in progress.
-    /// `gesture_drag_manager` is the single source of truth (the old
-    /// `drag_drop_manager` mirror has been deleted - see `managers/drag_drop.rs`).
+    /// Returns `true` if either a node drag or file drag is currently active (backed by `gesture_drag_manager`).
     ///
     /// # Returns
     ///
@@ -8124,14 +7994,9 @@ impl CallbackInfo {
             .get_scroll_node_info(dom_id, node_id)
     }
 
-    /// The raw wheel / trackpad delta that triggered the current `Scroll`
-    /// callback, or `None` outside a scroll dispatch. The value is the per-pass
-    /// delta recorded by the platform scroll handler (see
-    /// `ScrollManager::pending_wheel_event`); it is global to the pass, so the
-    /// `dom_id` / `node_id` arguments are advisory - a `Scroll` callback only
-    /// fires on the hovered node, which is what they identify. Wheel-as-zoom
-    /// widgets (the map) read `.y` here instead of consuming the scroll-physics
-    /// input queue (which only carries deltas for actual scroll containers).
+    /// Returns the raw per-pass wheel or trackpad delta for the current `Scroll` callback, or `None` outside a scroll dispatch.
+    ///
+    /// Reads `ScrollManager::pending_wheel_event` globally for the pass (`dom_id` and `node_id` identify the hovered node); useful for wheel-as-zoom widgets (such as maps) reading `.y` without consuming scroll-container physics deltas.
     ///
     /// # Arguments
     ///
@@ -8212,14 +8077,17 @@ impl CallbackInfo {
         self.find_scroll_container(dom_id, node_id, Inclusivity::AncestorsOnly)
     }
 
-    /// The scroll box `node_id` LIVES IN - itself, if it is one.
-    ///
-    /// Drag-autoscroll wants this, not [`Self::find_scroll_parent`]: the caret
-    /// in a `TextInput` sits on the value `<p>`, which is simultaneously the
-    /// IFC root and the horizontal scroll box, so a strict-ancestor search
-    /// skipped straight past the field and scrolled the page instead.
-    #[must_use]
     /// Returns the nearest scrollable node for `(dom_id, node_id)` including itself, or `None` if not inside a scroll container.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - DOM containing the node.
+    /// * `node_id` - Node to start searching from.
+    ///
+    /// # Returns
+    ///
+    /// The nearest scrollable container node (including `node_id` itself), or `None` if none exists.
+    #[must_use]
     pub fn find_scroll_target(
         &self,
         dom_id: DomId,
@@ -8304,7 +8172,7 @@ impl CallbackInfo {
         self.inspect_copy_changeset(target)
     }
 
-    /// Returns the selection range in `target` that a paste would replace, or `None` if nothing is selected.
+    /// Returns the selection range in `target` that a paste would replace, or `None` if no text is selected.
     ///
     /// # Arguments
     ///
@@ -8329,12 +8197,7 @@ impl CallbackInfo {
             })
     }
 
-    /// Inspect what text would be selected by Select All operation
-    ///
-    /// Returns the text Ctrl+A on `target` selects (its blocks' texts, one
-    /// line between two) and the range from its first caret to its last -
-    /// what `LayoutWindow::select_all_text` selects, read without selecting
-    /// (`LayoutWindow::select_all_preview`).
+    /// Previews the text and caret range that a Select All (`Ctrl+A`) operation on `target` would select via `LayoutWindow::select_all_preview` without modifying selection.
     ///
     /// # Arguments
     ///
@@ -8438,7 +8301,7 @@ impl CallbackInfo {
             .is_some_and(super::managers::undo_redo::NodeUndoRedoStack::can_redo)
     }
 
-    /// Returns the text that undoing the latest edit on `node_id` would restore, or `None` if nothing can be undone.
+    /// Returns the text that undoing the latest edit on `node_id` would restore, or `None` if no edit can be undone.
     ///
     /// # Arguments
     ///
@@ -9156,11 +9019,9 @@ impl From<OptionMenuCallback> for Option<MenuCallback> {
 
 // -- RenderImage callbacks
 
-/// Callback type that renders an OpenGL texture
+/// Callback function pointer type that renders an OpenGL texture or bitmap.
 ///
-/// **Important**: In azul-core, this is stored as `CoreRenderImageCallbackType = usize`
-/// to avoid circular dependencies. The actual function pointer is cast to usize for
-/// storage in the data model, then unsafely cast back to this type when invoked.
+/// Stored in `azul-core` as `CoreRenderImageCallbackType = usize` to avoid circular crate dependencies and cast back on invocation.
 ///
 /// # Arguments
 ///
@@ -9172,12 +9033,9 @@ impl From<OptionMenuCallback> for Option<MenuCallback> {
 /// Rendered texture or bitmap as an `ImageRef` (for example a GPU OpenGL texture `ImageRef::gl_texture(...)` or `ImageRef::null_image(...)` on failure).
 pub type RenderImageCallbackType = extern "C" fn(RefAny, RenderImageCallbackInfo) -> ImageRef;
 
-/// Callback that returns a rendered OpenGL texture
+/// Wrapper around `RenderImageCallbackType` for rendering an OpenGL texture.
 ///
-/// **Important**: In azul-core, this is stored as `CoreRenderImageCallback` with
-/// a `cb: usize` field. When creating callbacks in the data model, function pointers
-/// are cast to usize. This type is used in azul-layout where we can safely work
-/// with the actual function pointer type.
+/// Mirrors `CoreRenderImageCallback` (which stores the pointer as `cb: usize` in `azul-core`) with a typed function pointer in `azul-layout`.
 #[repr(C)]
 pub struct RenderImageCallback {
     /// C function pointer invoked to rasterize or render an offscreen `ImageRef`.

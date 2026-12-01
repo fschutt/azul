@@ -115,21 +115,11 @@ pub struct NumberInput {
     pub number_input_state: NumberInputStateWrapper,
     /// Embedded `TextInput` handling text rendering and keyboard entry.
     pub text_input: TextInput,
-    /// The widget's own CSS, or `None` for "no opinion".
-    ///
-    /// A `NumberInput` draws nothing of its own - the `TextInput` it wraps carries
-    /// the container and label styling - so the resolved default here is empty.
-    /// The field exists so a caller can style the outer widget, and `None` keeps
-    /// that distinct from `Some(empty)`, which asks for no properties at all.
+    /// CSS override for the outer widget wrapper (`None` uses an empty default since the wrapped `TextInput` styles the field; `Some` with an empty list clears all properties).
     pub style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible name forwarded to the widget's accessibility node for assistive technology.
     pub accessibility_name: OptionString,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). Handed
-    /// to the wrapped `TextInput`, which draws the field; a theme is a
-    /// DOM-level choice, so switching it rebuilds the field.
+    /// Widget theme forwarded to the wrapped `TextInput`, or `None` to follow `AppConfig::with_theme` (changing it requires rebuilding the DOM).
     pub theme: OptionUiTheme,
 }
 
@@ -403,10 +393,7 @@ impl NumberInput {
         self
     }
 
-    /// Renders the field. Rendering goes through the theme modules (as
-    /// `Button::dom` does). Unpinned (`theme: None`), the field follows the
-    /// APP theme: built in the look of the theme its DOM is built for
-    /// (`themes::theme_blocks::follow_app_theme`).
+    /// Renders the field through the theme modules, following the app theme via `themes::theme_blocks::follow_app_theme` when `theme` is `None`.
     ///
     /// # Returns
     ///

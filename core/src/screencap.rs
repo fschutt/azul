@@ -26,9 +26,9 @@ pub enum ScreenCaptureSource {
     Display(u32),
     /// A specific window by its platform id / handle.
     Window(u64),
-    /// A specific display by the system's own id (macOS: its `CGDirectDisplayID`; `0` is the
-    /// primary display). Unlike an index it names the same display while others come and go, and
-    /// the id of a display is what a list of displays (`Monitor`) and a setting can keep.
+    /// Identifies a display by its platform-native ID (such as `CGDirectDisplayID` on macOS, with `0` selecting the primary display).
+    ///
+    /// Unlike monitor indices, native IDs remain stable across display hot-plug events and can be persisted from `Monitor::native_id`.
     DisplayId(u32),
 }
 
@@ -47,7 +47,7 @@ pub struct ScreenCaptureConfig {
     pub output_format: RawImageFormat,
     /// Whether the cursor is in the picture. Default: yes.
     pub show_cursor: bool,
-    /// Whether this app's own windows are in the picture. Default: no - a shared desktop that shows the sharing app loops (every repaint of the tile is a change of the screen); an app that records its own review from the display wants them in.
+    /// Whether this application's own windows appear in the capture (default: `false` to avoid recursive feedback loops when displaying the shared screen; set `true` to record in-app previews).
     pub include_own_windows: bool,
 }
 

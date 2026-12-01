@@ -219,11 +219,9 @@ pub struct AddressBar {
     pub search_placeholder: AzString,
     /// Hears every action on the bar.
     pub on_event: OptionAddressBarOnEvent,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
-    /// Whether Back does anything (a history behind); an arrow that cannot
-    /// go reports nothing.
+    /// Whether back navigation is available; when `false`, clicking the Back button is a no-op.
     pub can_go_back: bool,
     /// Whether Forward does anything.
     pub can_go_forward: bool,
@@ -489,8 +487,7 @@ pub(crate) fn folded_crumbs(labels: &[&str], room_px: f32) -> usize {
 }
 
 impl AddressBar {
-    /// A bar showing `crumbs`, nothing to go back, forward or up to, no
-    /// search text.
+    /// Creates an address bar displaying `crumbs` with empty search text and back/forward/up navigation disabled.
     ///
     /// # Arguments
     ///

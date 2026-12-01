@@ -49,11 +49,7 @@ pub trait NativeScreenshotExt {
     /// * `Err(String)` - Error message if screenshot failed
     fn take_native_screenshot(&self, path: &str) -> Result<(), AzString>;
 
-    /// Take a native OS-level screenshot and return the PNG data as bytes
-    ///
-    /// Same as `take_native_screenshot` but returns the PNG data directly
-    /// instead of saving to a file. The capture is performed entirely in
-    /// memory — no temporary files are touched.
+    /// Captures a native OS-level screenshot in memory and returns PNG bytes without writing temporary files, matching `take_native_screenshot`.
     fn take_native_screenshot_bytes(&self) -> Result<Vec<u8>, AzString>;
 
     /// Take a native OS-level screenshot and return as a Base64 data URI

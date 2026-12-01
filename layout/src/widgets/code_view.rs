@@ -100,8 +100,7 @@ mod code_view_tests;
 
 // ---- the types the app sees ----
 
-/// A place in the text: a line and a BYTE offset into its UTF-8 text (the
-/// line break not counted). Ordered by line, then column.
+/// Line index and UTF-8 byte offset within that line (excluding the line break), ordered by line then column.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct CodeViewPosition {
@@ -137,8 +136,7 @@ impl_option!(
 /// No goal column: Up / Down take the caret's own visual column.
 pub const CODE_VIEW_NO_GOAL: u32 = u32::MAX;
 
-/// One cursor: the caret (`head`) and where its selection started
-/// (`anchor`; the same place when nothing is selected).
+/// Text cursor defined by its caret (`head`) and selection origin (`anchor`, equal to `head` when empty).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CodeViewCursor {
@@ -152,7 +150,7 @@ pub struct CodeViewCursor {
 }
 
 impl CodeViewCursor {
-    /// A caret at `at`, nothing selected.
+    /// Creates a collapsed cursor at `at` with an empty selection.
     ///
     /// # Arguments
     ///
@@ -189,7 +187,7 @@ impl CodeViewCursor {
         }
     }
 
-    /// Nothing is selected.
+    /// Returns `true` when the selection is empty (`head == anchor`).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.anchor == self.head
@@ -240,9 +238,7 @@ impl_vec_debug!(CodeViewCursor, CodeViewCursorVec);
 impl_vec_mut!(CodeViewCursor, CodeViewCursorVec);
 impl_vec_partialeq!(CodeViewCursor, CodeViewCursorVec);
 
-/// What a run of a line is, for its colour. The themes colour every kind in
-/// both modes; a highlighter maps its own categories (`TextMate` scopes,
-/// tree-sitter captures) onto these.
+/// Semantic syntax token category colored by both light and dark themes (highlighters map `TextMate` scopes or tree-sitter captures onto these variants).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum CodeTokenKind {
@@ -382,9 +378,7 @@ impl_vec_debug!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_mut!(CodeViewSpan, CodeViewSpanVec);
 impl_vec_partialeq!(CodeViewSpan, CodeViewSpanVec);
 
-/// One line - what the DATA callback answers: its text (without the line
-/// break) and its coloured runs (sorted, not overlapping; bytes no span
-/// covers are `CodeTokenKind::Plain`).
+/// Single line returned by `CodeViewDataSource`: text without line break plus sorted, non-overlapping token `spans` (uncovered bytes default to `CodeTokenKind::Plain`).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeViewLine {
@@ -530,7 +524,7 @@ impl CodeViewView {
         self.cursors.len()
     }
 
-    /// One caret at `at`, nothing selected (the other cursors dropped).
+    /// Replaces all cursors with a single empty-selection caret at `at`.
     pub fn set_cursor(&mut self, at: CodeViewPosition) {
         self.cursors = CodeViewCursorVec::from_vec(alloc::vec![CodeViewCursor::create(at)]);
     }
@@ -679,7 +673,7 @@ pub struct CodeViewEvent {
 }
 
 impl CodeViewEvent {
-    /// A `kind` event leaving `view`, nothing else set.
+    /// Creates a `CodeViewEvent` of `kind` with `view` and empty `edits` and `text`.
     ///
     /// # Arguments
     ///
@@ -795,10 +789,7 @@ pub struct CodeView {
     pub data_source: OptionCodeViewDataSource,
     /// Hears every action.
     pub on_event: OptionCodeViewOnEvent,
-    /// The px the view fills (gutter and scroll bar included), a hint for
-    /// the handlers until the view is laid out: its lines are built for the
-    /// box it really has (its `VirtualView`'s), and it measures that box at
-    /// every action for paging and for keeping the caret in sight.
+    /// Initial viewport width hint in pixels (including gutter and scrollbar) used before layout; once laid out, paging and caret-reveal read the actual `VirtualView` box size.
     pub viewport_width: f32,
     /// See `viewport_width`.
     pub viewport_height: f32,
@@ -810,8 +801,7 @@ pub struct CodeView {
     pub line_count: u32,
     /// The columns between two tab stops (default 4).
     pub tab_width: u32,
-    /// The widget theme this view is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Show the line-number gutter (default on).
     pub show_line_numbers: bool,

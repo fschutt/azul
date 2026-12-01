@@ -81,7 +81,7 @@ pub struct ActionSheetItem {
     pub tag: usize,
     /// A destructive action: its label and icon are red (`system:danger`).
     pub danger: bool,
-    /// Why the action cannot run now; empty: it can. A disabled row is dimmed and runs nothing.
+    /// Human-readable reason why the action is currently disabled (empty = enabled); disabled rows render dimmed and ignore activation.
     pub disabled_reason: AzString,
 }
 
@@ -214,13 +214,13 @@ pub struct ActionSheet {
     pub items: ActionSheetItemVec,
     /// Whether the sheet shows.
     pub open: bool,
-    /// Desktop or phone: `Auto` asks the window. A desktop draws nothing.
+    /// Form factor override (`Auto` queries the window); renders only in phone layout and produces an empty node on desktop.
     pub form: FormFactor,
     /// What the sheet is painted with.
     pub surface: SidebarSurface,
     /// The chosen row and the dismissal.
     pub on_event: OptionActionSheetOnEvent,
-    /// The widget theme this sheet is PINNED to, or `None` to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
@@ -354,12 +354,11 @@ impl ActionSheet {
         self.open && self.form.is_phone()
     }
 
-    /// The sheet's DOM: a node that fills the nearest positioned ancestor (the frame) with the
-    /// scrim and the sheet at its bottom, or a node with no size when it shows nothing.
+    /// Renders the action sheet into a `Dom` subtree filling its nearest positioned ancestor with a scrim and bottom sheet, or a zero-sized node when closed or on desktop.
     ///
     /// # Returns
     ///
-    /// Resulting `Dom` value from `ActionSheet::dom`.
+    /// Rendered `Dom` subtree for this `ActionSheet`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

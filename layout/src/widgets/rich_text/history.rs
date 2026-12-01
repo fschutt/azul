@@ -96,8 +96,7 @@ impl RichTextHistory {
         !self.redo_stack.as_ref().is_empty()
     }
 
-    /// Undoes the newest step: returns the document to show (`current`
-    /// goes onto the redo list), or `None` with nothing to undo.
+    /// Undoes the most recent edit, pushing `current` onto the redo stack and returning the restored document (or `None` when the undo stack is empty).
     pub fn undo(&mut self, current: &RichTextDoc) -> Option<RichTextDoc> {
         let mut undo = core::mem::take(&mut self.undo_stack).into_library_owned_vec();
         let previous = undo.pop();

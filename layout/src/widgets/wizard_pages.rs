@@ -695,8 +695,7 @@ pub struct WizardWelcomePage {
     pub title: AzString,
     /// The text; paragraphs are `\n\n` apart.
     pub text: AzString,
-    /// The widget theme this page is PINNED to, or `None` to follow the app
-    /// theme.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
@@ -770,7 +769,7 @@ pub struct WizardLicensePage {
     pub reason: AzString,
     /// Hears `LicenseAccepted`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether "I accept" is ticked.
     pub accepted: bool,
@@ -955,7 +954,7 @@ pub struct WizardDestinationPage {
     pub available_bytes: u64,
     /// Hears `PathChanged`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether `available_bytes` is known (the app asked the drive:
     /// `file::disk_space_for_new`).
@@ -1202,11 +1201,11 @@ pub struct WizardComponentsPage {
     pub intro: AzString,
     /// The label before the total ("Space required:").
     pub total_label: AzString,
-    /// The reason Next is held while nothing is ticked.
+    /// Explanation shown while Next is disabled because no components are selected.
     pub reason: AzString,
     /// Hears `ComponentToggled`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
@@ -1453,7 +1452,7 @@ pub struct WizardOptionsPage {
     pub intro: AzString,
     /// Hears `OptionToggled`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
@@ -1553,7 +1552,7 @@ pub struct WizardSummaryPage {
     pub rows: StringPairVec,
     /// The line over the entries ("Setup is ready to install `AzOffice`.").
     pub intro: AzString,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 
@@ -1661,7 +1660,7 @@ pub struct WizardProgressPage {
     pub on_event: OptionWizardPageOnEvent,
     /// How far along, 0 to 100.
     pub percent: f32,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether the log is shown.
     pub show_log: bool,
@@ -1897,7 +1896,7 @@ pub struct WizardFinishPage {
     pub options: WizardOptionVec,
     /// Hears `OptionToggled`.
     pub on_event: OptionWizardPageOnEvent,
-    /// The widget theme this page is PINNED to, or `None` to follow.
+    /// Widget theme override for this page, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
 }
 

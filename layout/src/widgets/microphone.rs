@@ -40,12 +40,8 @@ use crate::{
 
 // --- User hook: on_frame (backreference DI, FFI-exposed) ---
 
-/// User hook fired once per captured audio chunk.
-///
-/// The widget's private writeback invokes it with each
-/// `AudioFrame` so application code can save it, apply effects, or send it
-/// over the network (azul-meet). Returns `Update` like any callback. Wired via
-/// `MicrophoneWidget::with_on_frame`.
+/// User hook fired once per captured audio chunk (`AudioFrame`) so the application can save,
+/// process, or stream it (`MicrophoneWidget::with_on_frame`).
 ///
 /// # Arguments
 ///

@@ -177,8 +177,7 @@ pub struct Tile {
     pub on_click: OptionTileOnClick,
     /// Fires on a double-click: the app opens what the tile stands for.
     pub on_double_click: OptionTileOnClick,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
     /// Drawn as the selected item, and announced as such.
     pub is_selected: bool,

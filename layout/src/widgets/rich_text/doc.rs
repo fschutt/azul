@@ -134,13 +134,9 @@ impl_option!(
 
 // ==== Fonts ====
 
-/// The font a run is set in: a family and a size, each left empty for the
-/// editor's own (the body text's).
+/// Font family and size override for a rich-text run (empty/unset values inherit the editor's body font).
 ///
-/// The size is in half points, the unit word processors store (22 is 11 pt,
-/// 21 is 10.5 pt): an exact integer a document can compare, merge and save.
-/// The editor draws it relative to its body size
-/// (`RichTextEditor::body_points`), so a zoomed page scales it with the rest.
+/// - Size is stored as an exact integer in half-points (e.g. `22` = 11 pt, `21` = 10.5 pt) for exact comparison, merging, and serialization, rendered relative to `RichTextEditor::body_points`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct RichFont {
@@ -1312,9 +1308,7 @@ impl RichTextDoc {
         self.put_blocks(blocks);
     }
 
-    /// Every block's text, one line per block (search, word count, a
-    /// preview): an image as its text alternative, a table's cells split by
-    /// tabs and its rows by line breaks.
+    /// Extracts plain text from every block (one line per block), using alt text for images and tab-separated cells with line-broken rows for tables.
     #[must_use]
     pub fn plain_text(&self) -> AzString {
         let mut out = String::new();
@@ -1413,9 +1407,7 @@ impl RichTextDoc {
         StringVec::from_vec(srcs)
     }
 
-    /// The number a numbered item shows: 1 + the numbered items at the same
-    /// indent (and quote depth) right before it (deeper items between them
-    /// do not break the count; anything else does).
+    /// Computes the 1-based ordinal for a numbered list item by counting consecutive preceding numbered items at the same indent and quote depth (skipping deeper nested items).
     #[must_use]
     pub fn number_of(&self, index: usize) -> usize {
         let blocks = self.blocks();

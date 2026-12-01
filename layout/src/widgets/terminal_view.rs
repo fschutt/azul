@@ -530,8 +530,7 @@ pub enum TerminalMouseEncoding {
     Sgr,
 }
 
-/// The modes that change what the keys, the pointer and a paste send, as
-/// the program set them - and the one the USER sets (`alt_sends_escape`).
+/// Terminal input, pointer, focus, and paste modes configured by the guest program, plus user-configured `alt_sends_escape`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct TerminalModes {
@@ -899,7 +898,7 @@ pub enum TerminalMouseButton {
     WheelUp,
     /// A wheel notch towards the user.
     WheelDown,
-    /// No button (a move with nothing held).
+    /// No mouse button pressed (pointer motion only).
     None,
 }
 
@@ -1182,20 +1181,20 @@ impl TerminalGridSize {
         Self { columns, rows }
     }
 
-    /// The grid a box of `width` x `height` px holds in cells of
-    /// `cell_width` x `line_height` px, at least 2 x 1 (what a terminal
-    /// engine accepts); 2 x 1 for a box that is not there yet.
+    /// Computes the cell grid dimensions fitting inside a `width` x `height` px box using `cell_width` x `line_height` px cells.
+    ///
+    /// - Clamped to at least `2 x 1` cells (also used when the layout box is not yet sized).
     ///
     /// # Arguments
     ///
-    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
-    /// * `height` - Vertical size in logical pixels (for example `240.0`).
-    /// * `cell_width` - Cell width value as `f32` (for example `1.0`).
-    /// * `line_height` - Line height value as `f32` (for example `1.0`).
+    /// * `width` - Available container width in logical pixels (for example `320.0`).
+    /// * `height` - Available container height in logical pixels (for example `240.0`).
+    /// * `cell_width` - Width of a single character cell in logical pixels (for example `8.0`).
+    /// * `line_height` - Height of a single terminal row in logical pixels (for example `16.0`).
     ///
     /// # Returns
     ///
-    /// A new `TerminalGridSize` instance initialized via `fitting` (for example `TerminalGridSize::fitting(...)`).
+    /// A `TerminalGridSize` clamped to at least 2 columns by 1 row.
     #[must_use]
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // floored, saturating
     pub fn fitting(width: f32, height: f32, cell_width: f32, line_height: f32) -> Self {
@@ -1224,18 +1223,11 @@ pub struct TerminalScreen {
     pub selection: OptionTerminalSelection,
     /// The lines of scrollback above the screen.
     pub history: u32,
-    /// How far the view is scrolled up into them, in whole lines - the
-    /// display offset whose rows `lines` are (0 = at the bottom, following
-    /// the output; at most `history`).
+    /// Whole-line scrollback offset above the live bottom of the output (`0` = pinned to live output; at most `history`).
     pub scroll: u32,
-    /// How far those rows are slid up, a fraction of a line in `[0, 1)`:
-    /// the view scrolls by pixels, so it is `scroll - scroll_fraction`
-    /// lines up from the output in all (0 at the output, and for an app
-    /// that keeps whole lines).
+    /// Sub-line fractional scroll offset in `[0.0, 1.0)` for smooth pixel scrolling, yielding an effective offset of `scroll - scroll_fraction` lines (`0.0` at live bottom or when snapping to whole lines).
     pub scroll_fraction: f32,
-    /// The lines of output that came in below the view since it left the
-    /// output (0 while it follows, or for an app that does not count): the
-    /// view's follow button shows them.
+    /// Count of new output lines received below the viewport while scrolled up (`0` when following live output or uncounted), shown on the follow button.
     pub new_lines: u32,
     /// The cursor, in view.
     pub cursor: TerminalCursor,
@@ -1278,9 +1270,7 @@ impl TerminalScreen {
         Self::create(TerminalLineVec::from_const_slice(&[]))
     }
 
-    /// The selected text in view: the selected cells of every row, the rows
-    /// joined by a line break (none after a soft-wrapped row), the trailing
-    /// blanks of a row dropped.
+    /// Returns the currently selected text across visible rows, joining hard-wrapped lines with newlines and trimming trailing blank cells.
     #[must_use]
     pub fn selected_text(&self) -> AzString {
         let Some(selection) = self.selection.into_option() else {
@@ -1369,17 +1359,12 @@ pub enum TerminalSelectionKind {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum TerminalViewEventKind {
-    /// Bytes for the program (`TerminalViewEvent::bytes`): a key, typed
-    /// text, a paste, a pointer report, a focus report. Write them to the
-    /// PTY (and scroll to the bottom).
+    /// Input bytes in `TerminalViewEvent::bytes` (keystrokes, typed text, pastes, pointer/focus reports) ready to write to the PTY and scroll to bottom.
     #[default]
     Input,
-    /// Show the scrollback at display offset `TerminalViewEvent::scroll`,
-    /// slid up by `TerminalViewEvent::scroll_fraction` of a line. The view
-    /// works it out from the screen it showed last: an engine whose offset
-    /// moved since (output that came in while the view was scrolled up -
-    /// the engine keeps what is in view) moves by the difference instead.
-    /// Display offset 0 with no slide is the output: follow it.
+    /// Scroll viewport to line offset `TerminalViewEvent::scroll` minus `scroll_fraction` (`0` with `0.0` resumes following live output).
+    ///
+    /// - Adjusts relative to the last displayed screen so scrollback remains anchored if new output shifted the engine offset in the meantime.
     Scroll,
     /// A selection starts at `TerminalViewEvent::point`
     /// (`TerminalViewEvent::selection_kind` says what it selects).
@@ -1418,11 +1403,11 @@ pub struct TerminalViewEvent {
 }
 
 impl TerminalViewEvent {
-    /// A `kind` event, nothing else set.
+    /// Creates a `TerminalViewEvent` of `kind` with all remaining fields defaulted.
     ///
     /// # Arguments
     ///
-    /// * `kind` - Kind parameter (`TerminalViewEventKind`, passed as `TerminalViewEventKind`).
+    /// * `kind` - Event discriminant specifying the terminal event.
     ///
     /// # Returns
     ///

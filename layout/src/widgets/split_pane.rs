@@ -179,9 +179,7 @@ pub struct SplitPaneStateWrapper {
     pub size_at_drag_start: f32,
 }
 
-/// Which pane of a `SplitPane` keeps a size of its own while the container
-/// resizes (Explorer's navigation pane, a preview pane): the other one takes
-/// every change.
+/// Selects which pane of a `SplitPane` preserves its size across container resizes while the other pane absorbs the delta.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum SplitPaneFixed {
@@ -620,12 +618,7 @@ impl SplitPane {
         self
     }
 
-    /// Sets the orientation.
-    ///
-    /// Does not write `container_style`: the default is derived from the
-    /// direction when the DOM is built, so this stays correct, and a caller who
-    /// set their own style no longer loses it the first time the orientation
-    /// changes.
+    /// Sets the split orientation without overwriting `container_style` (the default flex direction is derived during `dom()`, preserving caller style overrides).
     #[inline]
     pub const fn set_direction(&mut self, direction: SplitDirection) {
         self.split_pane_state.inner.direction = direction;
@@ -714,10 +707,7 @@ impl SplitPane {
         self
     }
 
-    /// Renders the pane. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands `build` its skin. Unpinned
-    /// (`theme: None`), the pane follows the APP theme: built in the look of
-    /// the theme its DOM is built for.
+    /// Renders the split pane through the theme modules, following the app theme when `theme` is `None`.
     ///
     /// # Returns
     ///

@@ -89,13 +89,9 @@ pub struct Switch {
     pub track_style: OptionCssPropertyWithConditionsVec,
     /// Style for the sliding knob
     pub knob_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
+    /// Accessible name announced for this control by assistive technology.
     ///
-    /// Carried by the WIDGET rather than patched onto the finished `Dom`: that
-    /// is what lets the widget know at build time whether it was named, so its
-    /// warning fires only when nobody supplied one. Forwarded into the
-    /// accessibility declaration the widget builds anyway, beside its role and
-    /// state.
+    /// Stored on the widget so build-time checks can warn if unnamed, and forwarded into the accessibility declaration alongside role and state.
     pub accessibility_name: OptionString,
 }
 
@@ -434,11 +430,7 @@ impl Switch {
         self
     }
 
-    /// Renders the switch. Unpinned (`theme: None`), it follows the APP
-    /// theme: built in the structure of the theme its DOM is built for,
-    /// every node carrying flat's and flora's blocks
-    /// (`themes::theme_blocks::follow_app_theme`; the two looks are one today, so
-    /// the merge keeps every declaration unconditional).
+    /// Renders the switch; when unpinned (`theme: None`), follows the application theme via `themes::theme_blocks::follow_app_theme` with both `flat` and `flora` blocks.
     ///
     /// # Returns
     ///

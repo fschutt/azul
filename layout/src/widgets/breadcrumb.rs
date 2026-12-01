@@ -103,16 +103,9 @@ pub struct Breadcrumb {
     pub breadcrumb_state: BreadcrumbStateWrapper,
     /// The crumb labels, in order (the last is the current, non-clickable page).
     pub labels: StringVec,
-    /// Style for the row container, or `None` for "no opinion" - in which case
-    /// the widget's default applies.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// Style overrides for the breadcrumb row container; `None` (default) uses the widget default, while `Some(empty)` sets an empty property list.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override (`with_theme`), or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -143,10 +136,7 @@ pub struct BreadcrumbStateWrapper {
     pub inner: BreadcrumbState,
     /// Optional: function to call when a crumb is clicked.
     pub on_navigate: OptionBreadcrumbOnNavigate,
-    /// Optional: with it every crumb - the current page too - is followed
-    /// by a CHEVRON that is a button, reporting the crumb's index in
-    /// `selected_index`: a file manager opens that folder's entries beside
-    /// it (`CallbackInfo::open_menu_for_hit_node`).
+    /// Optional callback invoked when a per-crumb chevron button is clicked, receiving that crumb's index in `selected_index` (for example, to open a submenu via `CallbackInfo::open_menu_for_hit_node`).
     pub on_segment_menu: OptionBreadcrumbOnNavigate,
 }
 
@@ -391,10 +381,7 @@ impl Breadcrumb {
         self
     }
 
-    /// Converts this breadcrumb into its DOM (classed
-    /// `__azul-native-breadcrumb`). The look comes from the theme module
-    /// (`themes::flat::breadcrumb` / `themes::flora::breadcrumb`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Converts this breadcrumb into a `__azul-native-breadcrumb` DOM, embedding either the pinned theme or both `@theme(<name>)` rule sets when `theme` is `None`.
     ///
     /// # Returns
     ///

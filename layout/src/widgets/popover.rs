@@ -135,21 +135,13 @@ pub struct Popover {
     pub anchor: Dom,
     /// The content shown inside the floating panel.
     pub content: Dom,
-    /// Style for the positioning wrapper around the anchor, or `None` for
-    /// "no opinion" - in which case the widget's default applies.
+    /// Style for the positioning wrapper around the anchor, or `None` to use the widget default.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub wrapper_style: OptionCssPropertyWithConditionsVec,
-    /// Style for the floating panel, or `None` for "no opinion" - in which
-    /// case the widget's default panel applies. The panel is a window of its
-    /// own, so it carries no `display` toggle: open and closed are the
-    /// window's.
+    /// Style for the floating panel window, or `None` to use the widget default (open/closed state is managed via the window itself rather than a CSS `display` toggle).
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` lets the widget apply its default styles, whereas `Some(empty)` clears all properties.
     pub content_style: OptionCssPropertyWithConditionsVec,
     /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
     /// theme is a DOM-level choice: it picks the skin the panel is built
@@ -364,10 +356,7 @@ impl Popover {
         })
     }
 
-    /// Declares the panel open (the HTML `open` state). A CHANGE of it
-    /// shows or hides the panel; while it stays `true`, a panel the user
-    /// closed stays closed until it goes `false` and `true` again. A popover
-    /// the app leaves at `false` is opened and closed by its anchor alone.
+    /// Controls the panel's HTML `open` state: transitioning this flag opens or hides the panel, whereas a user-dismissed panel remains closed while `open` stays `true` until toggled `false` then `true` again; leaving `open` as `false` lets the anchor manage toggling.
     #[inline]
     pub const fn set_open(&mut self, open: bool) {
         self.popover_state.inner.open = open;

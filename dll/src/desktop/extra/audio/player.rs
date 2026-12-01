@@ -452,11 +452,9 @@ impl PlayerCore {
 /// Opens the output a player plays on: the platform's (`AudioSink::open`), or a test's.
 pub(crate) type OpenOutput = fn(azul_core::audio::AudioConfig) -> super::AudioSink;
 
-/// A music player: hand it audio files, it decodes and plays them on its own thread through an
-/// `AudioSink` - gapless from one queued file to the next - and says what is heard
-/// (`get_state`). Every call returns at once; a file opens on the player's
-/// thread (one that does not open shows up as `AudioPlayerState::failed_track` and
-/// `error_message`). Dropping the handle stops playback.
+/// Asynchronous gapless audio file player backed by a dedicated decoding thread and `AudioSink`.
+///
+/// Calls return immediately while files open on the worker thread (failures appear on `AudioPlayerState::failed_track` and `error_message`; inspect state via `get_state`). Dropping the handle stops playback.
 #[repr(C)]
 pub struct AudioPlayer {
     /// Opaque pointer to the engine-side state (null when closed).
@@ -813,8 +811,7 @@ impl AudioPlayer {
         id
     }
 
-    /// Plays the audio file at `path` now (what was playing and queued is dropped). Returns the
-    /// track's id (what `AudioPlayerState::track` names while it is heard); 0 when closed.
+    /// Replaces any active and queued audio with `path` and returns its track ID (matching `AudioPlayerState::track`, or `0` if closed).
     ///
     /// # Arguments
     ///
@@ -922,7 +919,7 @@ impl AudioPlayer {
         self.send(Command::Toggle);
     }
 
-    /// Stops: nothing plays, nothing is queued.
+    /// Stops playback immediately and clears the queue.
     pub fn stop(&self) {
         self.send(Command::Stop);
     }

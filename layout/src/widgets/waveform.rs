@@ -82,9 +82,7 @@ pub fn resample_peaks(peaks: &[f32], buckets: usize) -> Vec<f32> {
 
 // ==== The widget ====
 
-/// A waveform: the peaks of an audio file as bars, the part already played in the accent, a
-/// playhead; a press or a drag seeks (the `SeekBar`'s hook
-/// and state - one seek callback for both).
+/// Audio waveform display rendering peak bars with played region highlighting and a playhead; clicking or dragging seeks using the shared `SeekBar` seek callback and state.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Waveform {
@@ -215,8 +213,7 @@ impl Waveform {
         }
     }
 
-    /// Moves the playhead of a built waveform (its root `node`) to `position_s` in place (the
-    /// played colouring follows at the next rebuild). False when `node` is not a waveform.
+    /// Moves the playhead of a rendered waveform (`node`) to `position_s` in place (played-region coloring updates on the next rebuild); returns `false` if `node` is not a waveform.
     ///
     /// # Arguments
     ///

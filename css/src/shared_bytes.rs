@@ -19,8 +19,8 @@ use crate::corety::U8Vec;
 /// Reference-counted immutable byte buffer (`Arc<[u8]>`) shared across clones without copying.
 #[repr(C)]
 pub struct SharedBytes {
-    /// `Arc::into_raw` of the `Arc<[u8]>`, as the data pointer; null for a
-    /// zeroed handle (no bytes, nothing to free).
+    /// Raw pointer from `Arc::into_raw` on `Arc<[u8]>`, or null for a zeroed empty handle with
+    /// no backing allocation.
     ptr: *const u8,
     /// The number of bytes.
     len: usize,
@@ -39,9 +39,8 @@ impl SharedBytes {
         Self { ptr, len }
     }
 
-    /// The bytes of `bytes`, copied once into the one shared allocation (a
-    /// `Vec`'s buffer cannot become an `Arc<[u8]>` without a copy: the counts
-    /// sit in front of the bytes). Every clone afterwards shares it.
+    /// Copies `bytes` into a single reference-counted allocation so subsequent clones share the
+    /// underlying buffer.
     #[must_use]
     // an API method: the C API hands the value over (api.json), so the signature is fixed
     #[allow(clippy::needless_pass_by_value)]

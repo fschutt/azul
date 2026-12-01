@@ -10,19 +10,15 @@
 //! no volume - so the six events described a state machine that did not
 //! exist and dispatched to nothing. This struct is that state (11c).
 
-/// What a media node's playback looks like right now.
-///
-/// Field order is by descending alignment (the `f32`s, then the `bool`s):
-/// the repo's alignment-order check is a hard error, and a `bool` wedged
-/// between two `f32`s is what trips it.
+/// Current playback state of a media node (fields ordered by descending alignment for C-ABI
+/// layout checks).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaybackState {
     /// Playback position, in seconds from the start.
     pub position_s: f32,
-    /// Total length in seconds, or `0.0` when it is not known yet (a live
-    /// stream, or metadata that has not arrived). An unknown duration means
-    /// playback never reaches an end, so `Ended` cannot fire.
+    /// Total duration in seconds, or `0.0` when unknown (such as live streams or pending
+    /// metadata, in which case `Ended` cannot fire).
     pub duration_s: f32,
     /// Output gain, `0.0..=1.0`.
     pub volume: f32,

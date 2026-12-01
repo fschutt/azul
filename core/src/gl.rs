@@ -875,14 +875,7 @@ pub struct GlShaderPrecisionFormatReturn {
 /// Reference-counted FFI-safe handle wrapping the active OpenGL / OpenGL ES context function table and internal shaders.
 #[repr(C)]
 pub struct GlContextPtr {
-    /// `ManuallyDrop` so the owned `Box` is freed only when `run_destructor` is
-    /// still set (see `Drop`). The codegen FFI wrappers (`AzTexture` etc.) embed
-    /// this by value and have their own `Drop` that `drop_in_place`s the real
-    /// type first; Rust's drop glue would then drop this field a SECOND time on
-    /// the same bytes. Gating the `Box` free on `run_destructor` (which the first
-    /// drop clears in the shared memory) makes that second drop a safe no-op.
-    /// Layout is unchanged: `ManuallyDrop<Box<T>>` is a single pointer, identical
-    /// to the old `Box<T>` and to the FFI `*mut c_void`.
+    /// Owned OpenGL context pointer wrapped in `ManuallyDrop<Box<...>>` so `Drop` frees the allocation only when `run_destructor` is `true`, avoiding double-frees in embedded FFI wrappers while preserving single-pointer layout.
     pub ptr: ManuallyDrop<Box<Rc<GlContextPtrInner>>>,
     /// Whether to force a hardware or software renderer
     pub renderer_type: RendererType,

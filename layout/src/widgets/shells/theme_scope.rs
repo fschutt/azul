@@ -196,8 +196,8 @@ pub(crate) fn accent_sheet(accent: ShellThemeAccent) -> Css {
 pub struct ShellThemeScope {
     /// The app's content.
     pub content: Dom,
-    /// The widget theme this scope is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme this scope is pinned to (`with_theme`), or `None` to follow the
+    /// application theme.
     pub theme: OptionUiTheme,
     /// The accent family.
     pub accent: ShellThemeAccent,

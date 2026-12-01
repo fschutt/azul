@@ -6,14 +6,9 @@
 //! in `azul_layout::managers::geolocation::GeolocationManager` and
 //! re-exports these types for the existing import paths.
 
-/// One GPS / network-located fix. Mirrors the W3C
-/// `GeolocationPosition`
-/// shape so the future web backend lands without API churn.
+/// GPS or network-located position fix modeled after W3C `GeolocationPosition`.
 ///
-/// `accuracy_m` is the 1-sigma radius in metres. `altitude_m` /
-/// `altitude_accuracy_m` / `heading_deg` / `speed_mps` are reported as
-/// `f32::NAN` when the platform doesn't supply them - iOS / Android
-/// always supply lat/lon but the other fields depend on hardware.
+/// `accuracy_m` is the 1-sigma radius in meters; `altitude_m`, `altitude_accuracy_m`, `heading_deg`, and `speed_mps` are `f32::NAN` when unavailable from hardware.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct LocationFix {
@@ -94,22 +89,14 @@ impl LocationFix {
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct GeolocationProbeConfig {
-    /// `true` requests precise (GPS-driven) location. iOS maps this to
-    /// `CLLocationManager.desiredAccuracy = kCLLocationAccuracyBest`;
-    /// Android to `LocationRequest.PRIORITY_HIGH_ACCURACY`. Costs
-    /// battery - leave `false` for city-block-level apps.
+    /// Requests precise GPS location when `true` (`kCLLocationAccuracyBest` on iOS, `LocationRequest.PRIORITY_HIGH_ACCURACY` on Android); leave `false` for coarse location to save battery.
     pub high_accuracy: bool,
-    /// Subscribe to *background* location updates. Requires extra
-    /// per-platform manifest declarations and a separate
-    /// `Capability::GeolocationBackground` permission grant. `false`
-    /// is the safe default.
+    /// Enables background location updates (defaults to `false`; requires platform manifest entries and `Capability::GeolocationBackground`).
     pub background: bool,
     /// Reject any fix whose `accuracy_m` exceeds this radius. `0`
     /// disables the filter - every native sample is delivered.
     pub max_accuracy_m: f32,
-    /// Minimum time between delivered updates, in milliseconds. `0`
-    /// disables throttling (every native sample is delivered;
-    /// expensive when the platform fires at 10 Hz indoors).
+    /// Minimum interval between delivered location updates in milliseconds (`0` disables throttling and forwards every native sample).
     pub min_interval_ms: u32,
 }
 

@@ -112,8 +112,7 @@ pub struct PathInput {
     pub accessibility_name: AzString,
     /// Hears the new path.
     pub on_change: OptionPathInputOnChange,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Explicit widget theme (`with_theme`), or `None` to follow the app theme.
     pub theme: OptionUiTheme,
     /// Whether Browse picks a folder (the default) or a file.
     pub directory: bool,

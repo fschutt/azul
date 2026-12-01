@@ -40,12 +40,10 @@ pub struct FileInput {
 
     /// Optional image that is displayed next to the label
     pub image: OptionImageRef,
-    /// Style for this button container, or `None` for "no opinion".
+    /// Inline CSS overrides for the button container (forwarded to the underlying `Button`).
     ///
-    /// A `FileInput` renders AS a `Button` and forwards these three fields to it,
-    /// so
-    /// `None` here means the Button resolves them. `Some(empty)` still means "no
-    /// properties at all", as everywhere else.
+    /// `None` uses the `Button` default style, whereas `Some(empty)` explicitly clears all
+    /// default properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Style of the label, or `None` to let the Button decide.
     pub label_style: OptionCssPropertyWithConditionsVec,
@@ -364,9 +362,8 @@ impl FileInput {
         self
     }
 
-    /// Renders the input as a `Button` in its theme. Unpinned (`theme:
-    /// None`), it follows the APP theme: the button of the theme its DOM is
-    /// built for (`themes::theme_blocks::follow_app_theme`).
+    /// Renders the file input as a `Button` using the pinned widget theme or the application
+    /// theme (`themes::theme_blocks::follow_app_theme` when `theme` is `None`).
     ///
     /// # Returns
     ///

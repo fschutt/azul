@@ -249,17 +249,13 @@ pub struct Chip {
     pub kind: ChipKind,
     /// Whether to render the "x" remove affordance (hides the chip on click).
     pub removable: bool,
-    /// The computed inline style for the pill container.
-    /// The container's CSS, or `None` for "no opinion" - in which case the style
-    /// is derived from `kind` at render time.
+    /// Inline CSS overrides for the pill container.
     ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// `None` derives the default style from `kind` at render time, whereas `Some(empty)`
+    /// explicitly clears all default properties.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme this chip is pinned to (`with_theme`), or `None` to follow the application
+    /// theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; defaults to flat).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -590,10 +586,8 @@ impl Chip {
         self
     }
 
-    /// Converts this chip into a DOM subtree with the `__azul-native-chip`
-    /// class. The look comes from the theme module (`themes::flat::chip` /
-    /// `themes::flora::chip`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Converts this chip into a DOM subtree with class `__azul-native-chip`, styled using
+    /// `themes::flat::chip` / `themes::flora::chip` (or `@theme(<name>)` blocks when `theme` is `None`).
     ///
     /// # Returns
     ///

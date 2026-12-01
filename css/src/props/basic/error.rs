@@ -19,10 +19,7 @@ pub struct InvalidValueErrOwned {
     pub value: AzString,
 }
 
-/// C-compatible enum mirroring `core::num::ParseFloatError` internals.
-///
-/// `core::num::ParseFloatError` is a 1-byte enum with variants `Empty` and `Invalid`,
-/// but its `kind` field is private. We mirror the variants here for FFI compatibility.
+/// FFI-safe enum mirroring `core::num::ParseFloatError` variants (`Empty` and `Invalid`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub enum ParseFloatError {

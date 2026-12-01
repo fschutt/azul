@@ -71,13 +71,11 @@ fn parse_keyword<'a, T: Copy>(
 
 // --- Font Stretch ---
 
-/// The `font-stretch` property (CSS Fonts 4, also `font-width`): how wide the face is, as a
-/// percentage of the normal width.
+/// CSS `font-stretch` (alias `font-width`) property specifying face width as a percentage of normal (CSS Fonts 4).
 ///
-/// `50%` is ultra condensed, `100%` normal, `200%` ultra expanded. The keywords (`condensed`,
-/// `semi-expanded`, ...) are the percentages they stand for, and a value always prints as its
-/// percentage. A variable font draws any percentage on its `wdth` axis; a family of separate
-/// faces picks the face nearest to it. Inherited. The initial value is `100%`.
+/// - Range and keywords: `50%` (ultra-condensed) to `200%` (ultra-expanded); keywords map to percentages and serialize as percentages.
+/// - Variable fonts interpolate along the `wdth` axis; static families select the nearest available face.
+/// - Inherited; initial value is `100%`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleFontStretch {
@@ -172,14 +170,10 @@ pub fn parse_style_font_stretch(input: &str) -> Result<StyleFontStretch, Invalid
 
 // --- Font Variation Settings ---
 
-/// The `font-variation-settings` property (CSS Fonts 4): the value of each design axis of a
-/// variable font, by the axis' four-character tag.
+/// CSS `font-variation-settings` property specifying variable font design axis values by four-character tag (CSS Fonts 4), such as `"wght" 650, "wdth" 87.5`.
 ///
-/// `"wght" 650`, `"wdth" 87.5`, `"opsz" 14`. Inherited. Held as its canonical CSS text (`normal`,
-/// or each axis as its tag in double quotes and its number, separated by `, `): one string keeps
-/// the value a single C struct. `variations` reads the axes back; a tag given twice keeps
-/// only its last value, where it last stands. An axis a font does not have is ignored. A value
-/// keeps its first `MAX_VARIATION_AXES` distinct tags.
+/// - Inherited; stored as canonical CSS text (`normal` or comma-separated `"tag" value` pairs) to keep the type a single FFI struct.
+/// - `variations` parses back up to `MAX_VARIATION_AXES` distinct axes (duplicate tags keep their last value; unsupported axes are ignored).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleFontVariationSettings {
@@ -372,11 +366,9 @@ pub fn parse_style_font_variation_settings(
 
 // --- Font Optical Sizing ---
 
-/// The `font-optical-sizing` property (CSS Fonts 4): whether a variable font's `opsz` axis
-/// follows the font size.
+/// CSS `font-optical-sizing` property controlling whether a variable font's `opsz` axis tracks font size (CSS Fonts 4).
 ///
-/// `auto`, the initial value, sets the axis from the font size; `none` leaves it alone.
-/// Inherited.
+/// Inherited; `auto` (initial) sets `opsz` from the font size, while `none` disables optical sizing.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontOpticalSizing {
@@ -428,11 +420,9 @@ pub fn parse_style_font_optical_sizing(
 
 // --- Font Kerning ---
 
-/// The `font-kerning` property (CSS Fonts 4): whether the pair adjustments of the font are
-/// applied.
+/// CSS `font-kerning` property controlling font glyph pair adjustments (CSS Fonts 4).
 ///
-/// `auto`, the initial value, leaves the choice to the shaper (kerning on), `normal` asks for
-/// it, `none` turns it off. Inherited.
+/// Inherited; `auto` (initial) lets the shaper decide (kerning enabled), `normal` enables kerning, and `none` disables it.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontKerning {
@@ -489,10 +479,9 @@ pub fn parse_style_font_kerning(input: &str) -> Result<StyleFontKerning, Invalid
 
 // --- Font Variant Position ---
 
-/// The `font-variant-position` property (CSS Fonts 4): the subscript or superscript forms of the
-/// glyphs of a font, which the shaper asks for as its `subs` and `sups` features.
+/// CSS `font-variant-position` property requesting OpenType subscript (`subs`) or superscript (`sups`) glyph forms (CSS Fonts 4).
 ///
-/// `normal`, the initial value, asks for neither. Inherited.
+/// Inherited; `normal` (initial) requests neither form.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontVariantPosition {
@@ -549,12 +538,9 @@ pub fn parse_style_font_variant_position(input: &str) -> Result<StyleFontVariant
 
 // --- Text Rendering ---
 
-/// The `text-rendering` property (SVG 1.1, CSS Text 4 informative): what the text is drawn for.
+/// CSS/SVG `text-rendering` hint (SVG 1.1, CSS Text 4).
 ///
-/// `auto`, the initial value, leaves it to the engine. `optimizeSpeed` turns the kerning and the
-/// ligatures off where `font-kerning` and `font-variant-ligatures` do not say otherwise;
-/// `optimizeLegibility` and `geometricPrecision` ask for both (the engine draws both anyway, at
-/// linear advances). Inherited.
+/// Inherited; `auto` (initial) uses engine defaults, `optimizeSpeed` disables kerning and ligatures unless explicitly requested by `font-kerning` or `font-variant-ligatures`, and `optimizeLegibility` / `geometricPrecision` request both.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextRendering {
@@ -615,12 +601,13 @@ pub fn parse_style_text_rendering(input: &str) -> Result<StyleTextRendering, Inv
 
 // --- Text Wrap ---
 
-/// The `text-wrap` property (CSS Text 4): how the lines of a paragraph are broken.
+/// CSS `text-wrap` property controlling paragraph line-breaking strategy (CSS Text 4).
 ///
-/// `wrap`, the initial value, breaks greedily: each line takes all the words that fit. `nowrap`
-/// puts the text on one line. `balance` breaks the paragraph so that its lines are as even in
-/// length as the words allow; `pretty` breaks it as a whole, to avoid a ragged edge (the last line
-/// is left as long as it falls); `stable` is `wrap`. Inherited.
+/// - `wrap` (initial) and `stable`: Greedy line breaking fitting as many words per line as possible.
+/// - `nowrap`: Keeps text on a single line.
+/// - `balance`: Equalizes line lengths across the paragraph.
+/// - `pretty`: Optimizes whole-paragraph breaks to avoid ragged edges while leaving the last line natural.
+/// - Inherited.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextWrap {
@@ -685,8 +672,7 @@ pub fn parse_style_text_wrap(input: &str) -> Result<StyleTextWrap, InvalidValueE
 
 // --- Font Variant Ligatures ---
 
-/// What one group of `font-variant-ligatures` asks for: nothing (`Unset`, the group is left to
-/// the font and the shaper), the group's ligatures on, or off.
+/// Per-group setting for `font-variant-ligatures`: `Unset` (no preference; deferred to font and shaper), enabled, or disabled.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontLigatureChoice {
@@ -706,18 +692,13 @@ impl FormatAsRustCode for StyleFontLigatureChoice {
     }
 }
 
-/// The `font-variant-ligatures` property (CSS Fonts 4): which ligatures the text asks the font
-/// for, as OpenType features.
+/// CSS `font-variant-ligatures` property specifying requested OpenType ligature features per group (CSS Fonts 4).
 ///
-/// One choice per group, in any combination of groups:
-///
-/// - common: `common-ligatures` / `no-common-ligatures` (`liga`, `clig`);
-/// - discretionary: `discretionary-ligatures` / `no-discretionary-ligatures` (`dlig`);
-/// - historical: `historical-ligatures` / `no-historical-ligatures` (`hlig`);
-/// - contextual: `contextual` / `no-contextual` (`calt`).
-///
-/// `normal`, the initial value (every group `Unset`), leaves them to the font; `none` turns
-/// every group off. Inherited.
+/// - Common (`liga`, `clig`): `common-ligatures` / `no-common-ligatures`
+/// - Discretionary (`dlig`): `discretionary-ligatures` / `no-discretionary-ligatures`
+/// - Historical (`hlig`): `historical-ligatures` / `no-historical-ligatures`
+/// - Contextual (`calt`): `contextual` / `no-contextual`
+/// - Inherited; `normal` (initial, all groups `Unset`) defers to the font, while `none` disables all groups.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct StyleFontVariantLigatures {
@@ -925,18 +906,12 @@ pub fn parse_style_font_variant_ligatures(
 
 // --- Font Variant East Asian ---
 
-/// The `font-variant-east-asian` property (CSS Fonts 4): which East Asian glyph forms the text
-/// asks the font for, as OpenType features.
+/// CSS `font-variant-east-asian` property requesting East Asian OpenType glyph forms (CSS Fonts 4).
 ///
-/// One choice of the variant group, one of the width group, and `ruby`:
-///
-/// - variant: `jis78` (`jp78`), `jis83` (`jp83`), `jis90` (`jp90`), `jis04` (`jp04`),
-///  `simplified` (`smpl`) or `traditional` (`trad`);
-/// - width: `full-width` (`fwid`) or `proportional-width` (`pwid`);
-/// - `ruby` (`ruby`): the glyphs made for ruby annotation.
-///
-/// `normal`, the initial value (every field `false`), asks for none of them. Inherited. A font
-/// without a feature shapes the text as if it had not been asked.
+/// - Variant: `jis78` (`jp78`), `jis83` (`jp83`), `jis90` (`jp90`), `jis04` (`jp04`), `simplified` (`smpl`), or `traditional` (`trad`).
+/// - Width: `full-width` (`fwid`) or `proportional-width` (`pwid`).
+/// - Annotation: `ruby` (`ruby`).
+/// - Inherited; `normal` (initial, all fields `false`) requests no substitutions; unsupported features are ignored by the shaper.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 #[allow(clippy::struct_excessive_bools)] // one flag per CSS keyword, as the grammar has them
@@ -1107,11 +1082,9 @@ pub fn parse_style_font_variant_east_asian(
 
 // --- Font Synthesis ---
 
-/// The value of the four `font-synthesis-*` longhands (`weight`, `style`, `small-caps` and
-/// `position`): whether the engine may fake a face the font lacks.
+/// Value for `font-synthesis-*` properties (`weight`, `style`, `small-caps`, `position`) controlling whether missing faces may be synthesized.
 ///
-/// `auto`, the initial value, lets it fake the bold, the italic, the small capitals or the
-/// super- and subscripts; `none` does not. Inherited.
+/// Inherited; `auto` (initial) allows synthesizing bold, italic, small-caps, or super/subscripts, while `none` forbids it.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontSynthesis {

@@ -401,7 +401,7 @@ pub enum SelectionAdornerEventKind {
     /// A press on object `indices[0]`; `shift` / `ctrl` held: add it to the
     /// selection or toggle it, else select it alone.
     Select,
-    /// A press on the empty canvas without a modifier: select nothing.
+    /// Unmodified click on empty canvas cleared the selection.
     Clear,
     /// A drag step: `frames` are the new frames of the objects `indices`
     /// (`handle` says move, resize or rotate), `guides` the snapping guides.
@@ -421,7 +421,7 @@ pub enum SelectionAdornerEventKind {
     Nudge,
     /// Delete / Backspace: delete `indices`.
     Delete,
-    /// Escape: leave the text, or select nothing.
+    /// Escape key exited active text editing or cleared the current selection.
     Escape,
 }
 
@@ -532,8 +532,7 @@ pub struct SelectionAdorner {
     pub snap_distance: f32,
     /// An arrow key's step with Ctrl / Cmd, canvas units (ten without).
     pub nudge: f32,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Moves and resizes snap to the canvas and the other objects.
     pub snap: bool,

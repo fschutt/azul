@@ -464,9 +464,7 @@ impl EchoStream {
     }
 }
 
-/// An echo canceller handle: feed it what is played (`far_end`) and pass the
-/// microphone through `process`. Its methods may be called from different
-/// threads (the playout's and the microphone's): the state sits behind a lock.
+/// Thread-safe acoustic echo canceller fed playout audio via `far_end` and microphone input via `process`.
 #[repr(C)]
 pub struct EchoCanceller {
     /// Opaque pointer to the underlying `EchoCanceller` state.
@@ -590,8 +588,7 @@ impl EchoCanceller {
         })
     }
 
-    /// How much of the echo is removed right now, in dB (echo return loss enhancement, over the
-    /// last half second the far end played); 0 while nothing played.
+    /// Returns current echo return loss enhancement in dB over the last 0.5 s of far-end playback (`0.0` when no far-end audio has played).
     ///
     /// # Returns
     ///

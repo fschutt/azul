@@ -684,11 +684,9 @@ impl ColorU {
         }
     }
 
-    /// Calculate approximate luminance (0.0 = black, 1.0 = white).
+    /// Calculates approximate luminance in `0.0..=1.0` (`0.0` = black, `1.0` = white).
     ///
-    /// **Note:** This applies BT.709 coefficients directly to gamma-encoded sRGB
-    /// values without linearizing first, so it is only an approximation.
-    /// For accurate results (e.g. WCAG contrast checks), use `relative_luminance()`.
+    /// - Applies BT.709 coefficients directly to gamma-encoded sRGB channels without linearizing; use `relative_luminance()` for WCAG contrast calculations.
     #[must_use]
     pub fn luminance(&self) -> f32 {
         let r = f32::from(self.r) / 255.0;
@@ -753,13 +751,13 @@ impl ColorU {
         self.contrast_ratio(other) >= 3.0
     }
 
-    /// Check if the contrast ratio meets WCAG AAA requirements for normal text (>= 7.0:1).
+    /// Returns `true` if the contrast ratio against `other` meets WCAG AAA requirements for normal text (`>= 7.0:1`).
     #[must_use]
     pub fn meets_wcag_aaa(&self, other: &Self) -> bool {
         self.contrast_ratio(other) >= 7.0
     }
 
-    /// Check if the contrast ratio meets WCAG AAA requirements for large text (>= 4.5:1).
+    /// Returns `true` if the contrast ratio against `other` meets WCAG AAA requirements for large text (`>= 4.5:1`).
     #[must_use]
     pub fn meets_wcag_aaa_large(&self, other: &Self) -> bool {
         self.contrast_ratio(other) >= 4.5
@@ -778,11 +776,7 @@ impl ColorU {
         self.relative_luminance() <= 0.5
     }
 
-    /// Suggest the best text color (black or white) for this background,
-    /// ensuring WCAG AA compliance for normal text.
-    ///
-    /// If neither black nor white meets AA requirements (unlikely),
-    /// returns the one with higher contrast.
+    /// Returns black or white depending on which achieves higher contrast against this background (preferring WCAG AA compliance for normal text).
     #[must_use]
     pub fn best_contrast_text(&self) -> Self {
         let white_contrast = self.contrast_ratio(&Self::WHITE);
@@ -795,11 +789,7 @@ impl ColorU {
         }
     }
 
-    /// Adjust the color to ensure it meets the minimum contrast ratio against a background.
-    /// Lightens or darkens the color as needed.
-    ///
-    /// Returns the original color if it already meets the requirement,
-    /// otherwise returns an adjusted color that meets the minimum contrast.
+    /// Adjusts this color by lightening or darkening until it reaches `min_ratio` against `background`, returning the original color if it already qualifies.
     #[must_use]
     pub fn ensure_contrast(&self, background: &Self, min_ratio: f32) -> Self {
         let current_ratio = self.contrast_ratio(background);
@@ -887,13 +877,13 @@ impl ColorU {
         }
     }
 
-    /// Check if the APCA contrast meets the recommended minimum for body text (|Lc| >= 60).
+    /// Returns `true` if the APCA contrast against `background` meets the body-text threshold (`|Lc| >= 60`).
     #[must_use]
     pub fn meets_apca_body(&self, background: &Self) -> bool {
         libm::fabsf(self.apca_contrast(background)) >= 60.0
     }
 
-    /// Check if the APCA contrast meets the minimum for large text (|Lc| >= 45).
+    /// Returns `true` if the APCA contrast against `background` meets the large-text threshold (`|Lc| >= 45`).
     #[must_use]
     pub fn meets_apca_large(&self, background: &Self) -> bool {
         libm::fabsf(self.apca_contrast(background)) >= 45.0
@@ -1517,10 +1507,7 @@ impl From<ColorF> for ColorU {
     }
 }
 
-/// A color reference that can be either a concrete color or a system color.
-/// System colors are lazily evaluated at runtime based on the user's system theme.
-///
-/// CSS syntax: `system:accent`, `system:text`, `system:background`, etc.
+/// Color value that resolves either to an explicit RGBA color or a lazy runtime `SystemColorRef` (CSS syntax: `system:accent`, `system:text`, `system:background`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum ColorOrSystem {
@@ -1587,17 +1574,10 @@ impl ColorOrSystem {
     }
 }
 
-/// Reference to a specific system color.
-/// These are resolved at runtime based on the user's system preferences.
+/// Reference to a semantic `SystemColors` slot resolved at runtime from the active OS theme.
 ///
-/// Every variant names one slot of `SystemColors`; the CSS
-/// spelling is `system:` plus the slot's name in kebab-case
-/// (`window_background` -> `system:window-background`).
-///
-/// A reference always resolves to some colour: a slot the platform did not
-/// fill answers the reference's own per-theme default
-/// (`SystemColorRef::fallback`), so `system:` colours stay coherent with
-/// the theme even on a desktop whose detection reported nothing.
+/// - Written in CSS as `system:` followed by the slot's kebab-case name (for example `window_background` -> `system:window-background`).
+/// - Unpopulated platform slots fall back to per-theme defaults via `SystemColorRef::fallback`, keeping `system:` colors coherent even without desktop theme detection.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum SystemColorRef {
@@ -1655,9 +1635,7 @@ pub enum SystemColorRef {
     /// (`system:text-selection-background`)
     TextSelectionBackground,
     // --- APPENDED 2026-10-10 (discriminant 24) ---
-    /// The ink of a monochrome (symbolic) icon: a toolbar's, a list's, a
-    /// sidebar's glyph (`system:icon`). The desktop's secondary label colour
-    /// where the platform names no icon ink; flora's `--fl-icon` under flora.
+    /// Monochrome symbolic icon ink for toolbars, lists, and sidebars (`system:icon`); falls back to secondary label color when unprovided by the platform, or `--fl-icon` under the flora theme.
     Icon,
     // --- appended (discriminants 25..30), so the ones before keep theirs ---
     /// Something went wrong or cannot be undone: an error line, a destructive

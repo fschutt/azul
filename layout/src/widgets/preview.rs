@@ -112,8 +112,7 @@ pub const PREVIEW_POPOVER_CLASS: &str = "__azul-native-preview-popover";
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PreviewEventKind {
-    /// The pane is being dragged (or a key moved it): `size` is its size now. Fires for every
-    /// move; an app that keeps the size stores it, one that does not loses nothing.
+    /// Emitted on each pane resize drag or keyboard step with the updated `size` (applications that persist pane size store it; stateless apps may ignore it).
     Resized,
     /// The pane was let go (or a key, a tap on the grip, settled it): `size` is where it stays,
     /// the detents already snapped to.
@@ -331,9 +330,7 @@ pub const MAX_DETAILS: usize = 6;
 // The widget
 // ---------------------------------------------------------------------------
 
-/// The Preview: a body and the pane that is docked to it.
-///
-/// The fields stand in the order of their alignment (the ABI check wants no padding between them).
+/// Dockable preview container pairing a primary body with a resizable side or bottom preview pane.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct Preview {
@@ -355,7 +352,7 @@ pub struct Preview {
     /// The DOM id of the Preview's root (`#id` in a selector, an e2e script finds it by it); empty
     /// for none.
     pub dom_id: AzString,
-    /// The widget theme this Preview is PINNED to, or `None` to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Where the pane is docked; `Auto` is the right on a desktop and the bottom on a phone.
     pub dock: PreviewDock,
@@ -584,8 +581,7 @@ impl Preview {
         self.dock.resolved(self.form)
     }
 
-    /// The pane's size as it is built: its width or height held to the limits (the container is
-    /// not known at build time: the upper limit is applied while it is dragged).
+    /// Returns the pane size clamped to configured bounds at build time (upper container bounds are enforced interactively while dragging).
     #[must_use]
     pub fn built_size(&self) -> f32 {
         match self.resolved_dock() {

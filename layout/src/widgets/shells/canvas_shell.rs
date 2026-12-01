@@ -64,7 +64,7 @@ pub const TOOLS_WIDTH: f32 = 44.0;
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct CanvasShell {
-    /// The in-window menu bar (or nothing under a native one).
+    /// In-window menu bar, or `None` when using a native system menu bar.
     pub menu_bar: OptionDom,
     /// The tool options bar for the active tool.
     pub tool_options: OptionDom,
@@ -82,13 +82,13 @@ pub struct CanvasShell {
     pub canvas_ratio: f32,
     /// The drawer's share of the height (default 0.3).
     pub drawer_ratio: f32,
-    /// The widget theme this shell is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme this shell is pinned to (`with_theme`), or `None` to follow the application
+    /// theme.
     pub theme: OptionUiTheme,
 }
 
 impl CanvasShell {
-    /// A shell around `canvas`, nothing else.
+    /// Creates a minimal shell wrapping `canvas` with all optional panes unset.
     #[must_use]
     pub const fn create(canvas: Dom) -> Self {
         Self {

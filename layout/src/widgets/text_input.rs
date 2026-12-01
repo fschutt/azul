@@ -530,11 +530,7 @@ pub(crate) static TEXT_INPUT_LABEL_PROPS: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_font_family(SANS_SERIF_FAMILY)),
 ];
 
-/// Single-line text input widget with platform-native styling.
-///
-/// Use `TextInput::create()` to build an instance, configure it with the
-/// `with_*` / `set_*` builder methods, and call `TextInput::dom()` to
-/// obtain a renderable DOM tree.
+/// Single-line text input widget with platform-native styling (`TextInput::create()`, `with_*`/`set_*` builders, and `TextInput::dom()`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TextInput {
@@ -544,10 +540,7 @@ pub struct TextInput {
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Optional custom CSS properties applied to the inner text label element.
     pub label_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible name forwarded to the widget's accessibility node for assistive technology.
     pub accessibility_name: OptionString,
     /// The HTML `name` this field submits its value under (see
     /// `Form`). `None` keeps the field out of a form's
@@ -557,14 +550,9 @@ pub struct TextInput {
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
-/// Which HTML `<input type=..>` a `TextInput` stands for.
+/// HTML `<input type=..>` mode for a `TextInput`.
 ///
-/// One widget, several modes, rather than one copy of the widget per type:
-/// every kind edits a single line of text through the same engine-owned
-/// buffer. The kind decides what the line SHOWS (a password shows one bullet
-/// per grapheme), which checks the value must pass (email and url syntax),
-/// the soft keyboard the platform offers (`type` attribute, read by
-/// `crate::form::input_purpose`) and what assistive technology announces.
+/// All variants share a single-line editing buffer while controlling masked display (bullets for passwords), value validation (`email` / `url`), soft keyboard hints via `crate::form::input_purpose`, and accessibility announcements.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TextInputKind {
@@ -604,8 +592,7 @@ impl TextInputKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TextInputState {
-    /// The REAL value, one `u32` per Unicode scalar - for a password too:
-    /// what the line shows is derived from it (see `display_text`).
+    /// Unmasked Unicode scalar values (`u32` per `char`) for the input; masked display is derived via `display_text`.
     pub text: U32Vec, // Vec<char>
     /// Optional hint text displayed when empty.
     pub placeholder: OptionString,
@@ -615,9 +602,7 @@ pub struct TextInputState {
     pub selection: OptionTextInputSelection,
     /// Zero-based character/cluster cursor index within the input.
     pub cursor_pos: usize,
-    /// HTML `pattern`: the WHOLE value must match this regular expression
-    /// (compiled as `^(?:pattern)$`). An empty value is exempt, a pattern that
-    /// does not compile is ignored - both exactly as in HTML.
+    /// HTML `pattern` regular expression compiled as `^(?:pattern)$` that the entire value must match (empty values and invalid patterns are ignored, matching HTML).
     pub pattern: OptionString,
     /// Which constraints the current value fails - HTML's `ValidityState`.
     /// Recomputed by the widget on every build and every edit; read it from
@@ -1341,18 +1326,9 @@ impl TextInput {
         s
     }
 
-    /// Renders the widget.
+    /// Renders the widget with a focusable `contenteditable` container and two `<p>` text-node children (caret and selection are painted via the display list).
     ///
-    /// The container is the `contenteditable` host - the flag, the tab index and
-    /// the focus callbacks all sit on it, because focus events do not bubble and
-    /// the engine records an edit against the *focused* node. Its two children
-    /// are `<p>` blocks wrapping a bare text node each; nothing else is emitted,
-    /// in particular no caret node (the engine paints the caret and the
-    /// selection from its display list).
-    ///
-    /// Unpinned (`theme: None`), the field follows the APP theme: built in
-    /// the structure of the theme its DOM is built for, every node carrying
-    /// flat's and flora's blocks (`themes::theme_blocks::follow_app_theme`).
+    /// When `theme` is `None`, follows the app theme via `themes::theme_blocks::follow_app_theme`.
     ///
     /// # Returns
     ///

@@ -1097,9 +1097,7 @@ impl VideoEncoder {
         taken
     }
 
-    /// Pull the next encoded chunk, or `None` when nothing is ready yet.
-    /// Drain it from a timer (or after each `encode`): the
-    /// chunks of a frame come out once its encoder thread has them.
+    /// Pops the next encoded chunk from the encoder thread, returning `None` if no chunk is ready yet (poll from a timer or after `encode`).
     ///
     /// # Returns
     ///
@@ -1177,11 +1175,7 @@ struct RecorderInner {
     frames: u64,
 }
 
-/// A **software** screen/frame recorder: feed it RGBA `VideoFrame`s and it muxes
-/// them into an MP4 via a gstreamer `x264enc` subprocess (`fdsrc ! rawvideoparse !
-/// videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`). This is
-/// the fallback when there's no hardware encode (see `provision::VideoEncodeCheck`
-/// - true on this GTX 960). A C-ABI handle like `VideoEncoder`.
+/// Software RGBA-to-MP4 screen/frame recorder backed by a GStreamer `x264enc` subprocess (`fdsrc ! rawvideoparse ! videoconvert ! video/x-raw,format=I420 ! x264enc ! mp4mux ! filesink`), serving as a C-ABI fallback when hardware encoding is unavailable (see `provision::VideoEncodeCheck`).
 #[repr(C)]
 pub struct ScreenRecorder {
     /// Opaque pointer to the underlying `ScreenRecorder` state.
@@ -1462,14 +1456,9 @@ impl Default for VideoDecoder {
 }
 
 impl VideoDecoder {
-    /// Open a decoder (H.265 if `h265` else H.264) using the platform-native
-    /// backend, on a thread of its own: `decode` only queues
-    /// the chunk, and the pictures come out of
-    /// `recv_frame` once that thread has decoded them.
-    /// Returns an invalid handle (`is_open()` false) wherever this build
-    /// cannot decode: no engine compiled in, the engine does not open on
-    /// this machine (no Vulkan Video device, VideoToolbox not loadable), or
-    /// H.265 (no backend implements it yet).
+    /// Opens a platform-native video decoder (H.265 when `h265` is `true`, otherwise H.264) on a background thread (`decode` queues chunks for `recv_frame`).
+    ///
+    /// Returns an invalid handle (`is_open() == false`) when no decoder backend is compiled in, no hardware decoder can be opened, or `h265` is requested without backend support.
     ///
     /// # Arguments
     ///
@@ -1566,8 +1555,7 @@ impl VideoDecoder {
         }
     }
 
-    /// Pull the next decoded frame, or `None` when nothing is ready yet. Drain in a
-    /// loop after each `decode` (or from a timer).
+    /// Pops the next decoded frame from the decoder thread, returning `None` if no frame is ready yet (drain in a loop after `decode` or from a timer).
     ///
     /// # Returns
     ///

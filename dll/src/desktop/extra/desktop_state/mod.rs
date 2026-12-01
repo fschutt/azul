@@ -36,7 +36,11 @@ use macos as platform;
 use azul_core::geom::{OptionScreenPosition, ScreenPosition};
 use azul_css::{AzString, OptionString};
 
-/// The desktop's state, polled: the app in front, the pointer on the desktop, whether the screen is locked and whether the display sleeps. Cheap enough to ask ten or twenty times a second from the thread that asks; no permission of the system is needed. macOS today; where a platform has no reading every field is 'not known' and the screen is not locked. In a headless or E2E test run it is what the file named by AZ_DESKTOP_STATE_FILE says. It reads the app's bundle id and name, the pointer's place, the lock and the display's sleep and nothing else (no window titles or contents, no keys, no clicks, no list of the other apps), and keeps and sends nothing: an app that asks says so to the person.
+/// Snapshot of desktop session state (frontmost app bundle ID and name, pointer position, screen lock, and display sleep), polled without OS permissions.
+///
+/// - Implemented on macOS; unsupported platforms report unknown fields and an unlocked screen.
+/// - In headless or E2E runs, reads from the file specified by `AZ_DESKTOP_STATE_FILE`.
+/// - Captures no window contents, keystrokes, clicks, or background app lists, and stores or transmits no data.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopState {
@@ -83,7 +87,7 @@ impl DesktopState {
         platform::read()
     }
 
-    /// What a headless or E2E run reports when no script says otherwise: nothing known, nothing locked.
+    /// Default state reported in headless or E2E runs when unscripted (all optional fields unknown, screen unlocked).
     #[must_use]
     pub fn headless() -> DesktopState {
         DesktopState::HEADLESS

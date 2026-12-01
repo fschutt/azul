@@ -292,7 +292,7 @@ pub struct DateRangePickerView {
 }
 
 impl DateRangePickerView {
-    /// Nothing picked, `year`-`month` on the left.
+    /// Creates a `DateRangePickerView` with no range selected and `year`-`month` shown on the left calendar.
     ///
     /// # Arguments
     ///
@@ -374,7 +374,7 @@ pub enum DateRangePickerEventKind {
     Cancelled,
 }
 
-/// One action of the picker: what happened and the NEXT view.
+/// Event emitted by the date range picker containing what occurred and the updated view.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateRangePickerEvent {
@@ -428,7 +428,7 @@ pub struct DateRangePicker {
     pub presets: DateRangePresetVec,
     /// The hook every action reports to.
     pub on_event: OptionDateRangePickerOnEvent,
-    /// What this control is CALLED, for assistive technology.
+    /// Accessible name of this control for assistive technology.
     pub accessibility_name: OptionString,
     /// What the picker shows.
     pub view: DateRangePickerView,

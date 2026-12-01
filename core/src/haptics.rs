@@ -56,10 +56,7 @@
 
 use alloc::vec::Vec;
 
-/// A haptic pattern to play, named by INTENT rather than by waveform.
-///
-/// See the module docs for the per-platform mapping and for why this names
-/// intents instead of envelopes.
+/// Haptic feedback pattern specified by interaction intent rather than raw waveform; see the module docs for per-platform mappings.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum HapticPattern {
@@ -97,9 +94,7 @@ pub enum HapticPattern {
     KeyPress,
     /// A key came up on an on-screen keyboard.
     KeyRelease,
-    /// A long press crossed its threshold and is now committed. Fire this at
-    /// the MOMENT the threshold is crossed, not when the finger lifts - the
-    /// whole point is to tell the user they can let go.
+    /// Signals that a long press has crossed its activation threshold; trigger immediately at threshold crossing rather than on finger lift.
     LongPress,
     /// A secondary/context action was invoked - a right-click, a long-press
     /// menu opening.
@@ -194,33 +189,23 @@ impl HapticPattern {
     }
 }
 
-/// Which device should play the pattern.
+/// Target device that should play a haptic pattern.
 ///
-/// `#[repr(C, u8)]` rather than `#[repr(C)]` because `Gamepad` carries a
-/// payload: a data-carrying enum needs an explicit discriminant type for its
-/// layout to be defined across the FFI boundary, and the API's FFI checker
-/// rejects `repr(C)` on one for exactly that reason.
+/// Uses `#[repr(C, u8)]` for an explicit FFI discriminant because `Gamepad` carries a payload.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum HapticTarget {
     /// Whatever the system considers the default - the trackpad on a laptop,
     /// the body of a phone.
     System,
-    /// A specific gamepad, by its `GamepadId`. Rumble rather than a tap: a
-    /// controller's actuators are motors, so the light patterns become short
-    /// low-amplitude pulses rather than the crisp taps a trackpad gives.
+    /// Targets a specific gamepad by its `GamepadId`, mapping light tap intents to short, low-amplitude motor rumble pulses.
     Gamepad(u32),
     /// The pen currently in proximity. Only Apple Pencil Pro and some Surface
     /// pens have an actuator; a request to any other pen is silently ignored.
     Pen,
 }
 
-/// A queued haptic request.
-///
-/// Queued rather than played synchronously because a callback runs on the
-/// layout thread, and the platform APIs that drive actuators want to be called
-/// from the event loop - the same reason clipboard writes and menu opens are
-/// deferred.
+/// Queued haptic playback request executed on the platform event loop, since callbacks run on the layout thread while OS actuator APIs require the main event loop.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct HapticRequest {
@@ -228,22 +213,13 @@ pub struct HapticRequest {
     pub pattern: HapticPattern,
     /// Target actuator or controller surface that receives the haptic pulse.
     pub target: HapticTarget,
-    /// Strength scale in `0.0..=1.0`, where `1.0` is the platform's own
-    /// default strength for the pattern.
+    /// Normalized haptic strength scale in `0.0..=1.0`, where `1.0` uses the platform default strength for the pattern.
     ///
-    /// Portable because three of the four backends take a scale natively:
-    /// Android's composition primitives take a float scale, iOS's
-    /// `impactOccurred(intensity:)` takes one, and gamepad rumble is an
-    /// amplitude. macOS is the exception - `NSHapticFeedbackPattern` has no
-    /// strength axis at all, so the value is ignored there rather than
-    /// emulated, because faking it with repeated taps feels like a stutter.
+    /// Supported natively by Android composition primitives, iOS `impactOccurred(intensity:)`, and gamepad rumble amplitude; ignored on macOS because `NSHapticFeedbackPattern` has no intensity parameter.
     pub intensity: f32,
-    /// How long the effect should last, in milliseconds. `0` means "the
-    /// pattern's own natural duration", which is what every tap-style
-    /// actuator wants.
+    /// Requested effect duration in milliseconds, or `0` to use the pattern's default duration.
     ///
-    /// Only meaningful for continuous actuators - gamepad rumble motors,
-    /// which run until told to stop. Tap-style actuators ignore it.
+    /// Applies only to continuous actuators such as gamepad rumble motors; tap-style actuators ignore this value.
     pub duration_ms: u32,
 }
 

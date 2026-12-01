@@ -115,8 +115,7 @@ pub struct ShortcutRecorder {
     pub on_event: OptionShortcutRecorderOnEvent,
     /// The shortcut (meaningful while `has_hotkey`).
     pub hotkey: GlobalHotkey,
-    /// The widget theme this widget is PINNED to, or `None` to follow the
-    /// app theme.
+    /// Widget theme override, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// Whether there is a shortcut.
     pub has_hotkey: bool,

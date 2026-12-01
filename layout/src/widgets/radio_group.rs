@@ -110,24 +110,11 @@ pub struct RadioGroup {
     pub radio_group_state: RadioGroupStateWrapper,
     /// The label of each option, in order.
     pub options: StringVec,
-    /// Style for the group container, or `None` for "no opinion" - in which case
-    /// the style is derived from the horizontal flag at render time.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// Style overrides for the group container; `None` (default) derives styling from layout orientation at render time, while `Some(empty)` sets an empty property list.
     pub container_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET rather than patched onto the finished `Dom`: that
-    /// is what lets the widget know at build time whether it was named, so its
-    /// warning fires only when nobody supplied one. Forwarded into the
-    /// accessibility declaration the widget builds anyway, beside its role and
-    /// state.
+    /// Accessible label announced by assistive technology, stored on the widget so build-time missing-label checks can detect it before generating accessibility metadata.
     pub accessibility_name: OptionString,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). A
-    /// theme is a DOM-level choice: it picks the skin the rows, indicators
-    /// and labels are built from, so switching it rebuilds the group.
+    /// Widget theme override, or `None` to follow the application theme (`AppConfig::with_theme`); changing the theme rebuilds the group's row, indicator, and label skin.
     pub theme: OptionUiTheme,
 }
 
@@ -557,10 +544,7 @@ impl RadioGroup {
         self
     }
 
-    /// Renders the group. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands `build` its skin. Unpinned
-    /// (`theme: None`), the group follows the APP theme: built in the look of
-    /// the theme its DOM is built for.
+    /// Renders the radio group DOM using the pinned theme or following the application theme when `theme` is `None`.
     ///
     /// # Returns
     ///

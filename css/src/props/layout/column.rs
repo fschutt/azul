@@ -175,11 +175,9 @@ impl PrintAsCssValue for ColumnRuleStyle {
     }
 }
 
-/// CSS `column-rule-color` property: the color of the rule between columns.
+/// CSS `column-rule-color` property specifying the color of the rule drawn between columns.
 ///
-/// Per the CSS spec this should default to `currentcolor`, but currently
-/// defaults to black as `currentcolor` requires a resolved-value pass at
-/// layout time.
+/// Defaults to black because `currentcolor` requires a resolved-value pass at layout time.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ColumnRuleColor {

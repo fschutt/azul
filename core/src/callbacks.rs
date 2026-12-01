@@ -99,20 +99,9 @@ impl Update {
 
 // -- layout callback
 
-/// Callback function pointer (has to be a function pointer in
-/// order to be compatible with C APIs later on).
+/// C-compatible callback function pointer type for building a window's `Dom` subtree.
 ///
-/// Important: The callback needs to deallocate the `RefAnyPtr` and `LayoutCallbackInfoPtr`,
-/// otherwise that memory is leaked. If you use the official auto-generated
-/// bindings, this is already done for you.
-///
-/// Note: The original callback was `fn(&self, LayoutCallbackInfo) -> Dom`
-/// which then evolved to `fn(&RefAny, LayoutCallbackInfo) -> Dom`.
-/// The indirection is necessary because of the memory management
-/// around the C API
-///
-/// The memory management across the callback boundary is handled by
-/// the caller (see `LayoutCallback` and `LayoutCallbackInfo`).
+/// - The callback must manage `RefAny` and `LayoutCallbackInfo` lifetimes across the FFI boundary (handled automatically by official bindings; see `LayoutCallback` and `LayoutCallbackInfo`).
 ///
 /// # Arguments
 ///
@@ -128,14 +117,9 @@ extern "C" fn default_layout_callback(_: RefAny, _: LayoutCallbackInfo) -> Dom {
     Dom::create_body()
 }
 
-/// Wrapper around the layout callback
+/// FFI-safe wrapper around a layout callback function pointer.
 ///
-/// For FFI languages (Python, Java, etc.), the `RefAny` contains both:
-/// - The user's application data
-/// - The callback function object from the foreign language
-///
-/// The trampoline function (stored in `cb`) knows how to extract both
-/// from the `RefAny` and invoke the foreign callback with the user data.
+/// - For FFI language bindings (such as Python or Java), the `RefAny` bundles both the user state and the foreign callable, which the trampoline in `cb` extracts and invokes.
 #[repr(C)]
 pub struct LayoutCallback {
     /// C function pointer invoked whenever the window needs its `StyledDom` laid out or rebuilt.
@@ -253,11 +237,9 @@ impl VirtualViewCallback {
 /// Inner `Dom` content rendered inside the transient window (for example `Dom::create_div().with_child(Dom::create_text("Item"))`).
 pub type TransientContentCallbackType = extern "C" fn(RefAny) -> Dom;
 
-/// Callback that returns the content of a `<transient-window>` - a popup's panel - when the engine
-/// shows the window.
+/// Lazy callback that builds the `Dom` content of a `<transient-window>` popup panel only when shown.
 ///
-/// So that a DOM full of closed popups does not build, style and reconcile the panel of each of
-/// them on every rebuild. See `Dom::with_transient_content`.
+/// - Avoids constructing, styling, and reconciling closed popup subtrees on every frame rebuild (see `Dom::with_transient_content`).
 #[repr(C)]
 pub struct TransientContentCallback {
     /// C function pointer invoked to build the DOM for a transient window.
@@ -309,8 +291,7 @@ impl TransientContentCallback {
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct CaretTweenInfo {
-    /// Caret rectangle the previous frame RENDERED (mid-flight retargets
-    /// start from the interpolated position, not the old logical one).
+    /// Caret rectangle rendered in the previous frame (mid-flight retargets start from the interpolated position rather than the previous logical position).
     pub past: LogicalRect,
     /// Caret rectangle the current layout actually wants.
     pub current: LogicalRect,
@@ -372,7 +353,7 @@ crate::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SelectionTweenInfo {
-    /// Selection rectangles the previous frame RENDERED.
+    /// Selection rectangles rendered in the previous frame.
     pub past: LogicalRectVec,
     /// Selection rectangles the current layout actually wants.
     pub current: LogicalRectVec,
@@ -590,43 +571,22 @@ pub struct VirtualViewCallbackInfo {
     pub image_cache: *const ImageCache,
     /// Current dark or light appearance mode of the host window.
     pub window_mode: DarkLightMode,
-    /// The window's CURRENT frame: normal, minimized, maximized, fullscreen.
+    /// Current window frame state (`normal`, `minimized`, `maximized`, or `fullscreen`).
     ///
-    /// Here for the same reason `window_theme` is: a view whose content
-    /// depends on a window-level fact should read that fact, not be handed a
-    /// copy of it at build time and then kept in sync. The window control that
-    /// has to draw "maximize" or "restore" is the case - a seeded copy is
-    /// wrong the moment the window manager maximizes the window itself
-    /// (super+up, edge snap, a tiling rule), which never goes through the
-    /// button's own callback.
+    /// - Reflects live window-manager transitions (such as edge snapping or tiling shortcuts) directly during virtual view callbacks without stale cached state.
     pub window_frame: WindowFrame,
-    /// RECT 1 - the CONTAINER: the `VirtualView`'s on-screen box, computed by
-    /// the framework from the outer DOM. You do not set this; you render into
-    /// it.
+    /// On-screen container bounds of the `VirtualView` computed from the outer DOM (read-only viewport target to render into).
     pub bounds: HidpiAdjustedBounds,
-    /// RECT 2 - WHAT is CURRENTLY MATERIALIZED, in VIRTUAL space: the window
-    /// you returned last time (`origin` = where it starts in the document,
-    /// `size` = its extent). Zero-sized on the first invoke.
+    /// Currently materialized sub-rectangle in virtual space returned by the previous invocation (`origin` = document start, `size` = extent; zero-sized on the first call).
     pub materialized: LogicalRect,
-    /// RECT 3 - the DOCUMENT, in VIRTUAL space: the extent you last declared,
-    /// which is what the scrollbar currently represents.
+    /// Total virtual document bounds last declared by the view, determining the scrollbar extent.
     pub virtual_rect: LogicalRect,
-    /// WHERE the USER is LOOKING: the live scroll offset in virtual space.
-    ///
-    /// This is the input your "which slice do I render?" math keys off. It was
-    /// previously spelled `virtual_scroll_offset` and the engine hardcoded
-    /// that to zero, so apps computing a page index from it always rendered
-    /// the first page - one of the two reasons a `VirtualView` could not
-    /// scroll.
+    /// Live scroll offset in virtual document space, used to determine which virtual slice to materialize.
     pub scroll_offset: LogicalPosition,
     /// Pointer to the callable (`OptionRefAny`) for FFI language bindings (Python, etc.)
     /// Set by the caller before invoking the callback. Native Rust callbacks have this as null.
     callable_ptr: *const OptionRefAny,
-    /// Headless DOM measurement hook (see `measure_dom`): a
-    /// layout-crate trampoline (a `MeasureDomFn` stored as an opaque
-    /// pointer, null = no hook) + its `LayoutWindow` context, injected at
-    /// invoke time. Null on paths that cannot measure (then `measure_dom`
-    /// returns zero).
+    /// Opaque `MeasureDomFn` layout trampoline injected at invocation time for `measure_dom`; null when measurement is unavailable (causing `measure_dom` to return zero).
     measure_dom_fn: *const c_void,
     /// Opaque context pointer passed alongside `measure_dom_fn` when measuring subtrees.
     measure_dom_ctx: *mut c_void,
@@ -634,11 +594,9 @@ pub struct VirtualViewCallbackInfo {
     _abi_mut: *mut c_void,
 }
 
-/// Trampoline signature for `VirtualViewCallbackInfo::measure_dom` and
-/// `VirtualViewCallbackInfo::measure_dom_shrink_to_fit`:
-/// `(layout_window_ctx, dom, available, mode) -> content extent`.
+/// Trampoline function pointer signature for `VirtualViewCallbackInfo::measure_dom` and `VirtualViewCallbackInfo::measure_dom_shrink_to_fit`.
 ///
-/// The `Dom` is passed by pointer and consumed (moved out) by the trampoline.
+/// - Moves and consumes the temporary `Dom` passed via `*mut Dom`.
 ///
 /// # Arguments
 ///
@@ -657,14 +615,9 @@ pub type MeasureDomFn =
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum MeasureDomMode {
-    /// Lay the DOM out against the given box and report the union of every
-    /// node's bounds. A block root stretches to the box's width, so this
-    /// reports the box's width for any block content - the right answer for
-    /// "how tall is this item at this width".
+    /// Lays out the DOM within the given constraint box and returns the union of all node bounds (block roots stretch to the box width, suited for measuring wrapped height at a fixed width).
     Extent,
-    /// Lay the DOM out at its own max-content width (no wider than the given
-    /// box) and report that - "how big does this content want to be", the
-    /// answer a label or a popup needs.
+    /// Lays out the DOM at its intrinsic max-content width clamped to the given box, suited for sizing labels or popups.
     ShrinkToFit,
 }
 
@@ -1080,14 +1033,9 @@ pub enum RelayoutReason {
     Initial = 0,
     /// A user callback returned `Update::RefreshDom`.
     RefreshDom = 1,
-    /// Window size changed across a CSS breakpoint or DPI scale change.
-    /// The callback can branch on `info.window_width_*` to emit a
-    /// different tree (e.g. hamburger menu vs sidebar).
+    /// Window dimensions crossed a CSS breakpoint or DPI scale changed; callbacks can branch on `info.window_size` or width helpers to adapt layout structure.
     Resize = 2,
-    /// The MODE changed (light / dark) and this `layout()` read it
-    /// (`LayoutCallbackInfo::get_mode`) - otherwise a mode switch only
-    /// restyles. Value 3: the light / dark `ThemeChange` before the
-    /// theme / mode rename.
+    /// Window light or dark mode changed and the previous `layout()` call read `LayoutCallbackInfo::get_mode` (otherwise mode changes only restyle).
     ModeChange = 3,
     /// `CallbackInfo::switch_route` or `set_route_param` produced a new
     /// route match. The callback should branch on
@@ -1095,11 +1043,7 @@ pub enum RelayoutReason {
     RouteChange = 4,
     /// Catch-all for relayouts that don't fit one of the above categories.
     Other = 5,
-    /// The APP THEME changed (`CallbackInfo::set_theme`): every window's DOM
-    /// is recreated, because a theme may change a widget's structure. The
-    /// callback builds for `info.get_theme()`. Appended after `Other` so the
-    /// existing discriminants keep their values (6: `AppThemeChange` before
-    /// the theme / mode rename; a binding's `ThemeChange` now means THIS).
+    /// Application theme changed via `CallbackInfo::set_theme`, recreating every window's DOM for `info.get_theme()` so widgets can adapt their structure.
     ThemeChange = 6,
 }
 
@@ -1127,9 +1071,7 @@ pub struct LayoutCallbackInfo {
     /// Single reference to all readonly reference data
     /// This consolidates 4 individual parameters into 1, improving API ergonomics
     ref_data: *const LayoutCallbackInfoRefData<'static>,
-    /// Window size (so that apps can return a different UI depending on
-    /// the window size - mobile / desktop view). Should be later removed
-    /// in favor of "resize" handlers and @media queries.
+    /// Current window dimensions passed to layout callbacks for responsive UI branching.
     pub window_size: WindowSize,
     /// The window's dark / light mode; reading it registers the UI as
     /// depending on it
@@ -1858,15 +1800,14 @@ impl LayoutCallbackInfo {
         unsafe { (*self.ref_data).safe_area }
     }
 
-    /// The cutouts of the display (a punch-hole camera, a notch, the Dynamic Island), its
-    /// rounded corners, the system bars and the fingerprint sensor, in logical px of the window
-    /// (origin top left). Where `get_safe_area_insets` merges them into one number per side,
-    /// this has the shapes, so that a row in the status bar's band can go around the camera.
-    /// Empty on a desktop window; the shell writes it after each rotation or change of the window.
+    /// Returns physical display feature geometries (camera cutouts, notches, rounded corners, system bars, fingerprint sensor) in logical window pixels from top-left.
+    ///
+    /// - Unlike `get_safe_area_insets` (which merges obstructions into per-side insets), this provides exact shapes for laying out content around cutouts.
+    /// - Updated by the platform shell on rotation or window geometry changes; empty on desktop windows.
     ///
     /// # Returns
     ///
-    /// The requested display features as `DisplayFeatures` (passed as `DisplayFeatures`).
+    /// The current `DisplayFeatures` geometry collection for this window.
     #[must_use]
     pub fn get_display_features(&self) -> crate::display_features::DisplayFeatures {
         // SAFETY: same contract as `get_safe_area_insets` above.
@@ -2021,13 +1962,13 @@ impl LayoutCallbackInfo {
         unsafe { (*self.ref_data).system_style.clone() }
     }
 
-    /// #28 (d): snapshot of the system's monitors, taken by the caller right
-    /// before this layout pass. Empty when the platform hasn't populated
-    /// monitor info (headless, web, very early startup).
+    /// Returns a snapshot of connected system monitors captured immediately before this layout pass.
+    ///
+    /// - Empty when monitor enumeration is unavailable (headless, web, or early startup).
     ///
     /// # Returns
     ///
-    /// The requested monitors as `MonitorVec` (passed as `MonitorVec`).
+    /// `MonitorVec` containing the detected monitors.
     #[must_use]
     pub fn get_monitors(&self) -> crate::window::MonitorVec {
         unsafe { (*self.ref_data).monitors.clone() }
@@ -2350,10 +2291,7 @@ impl LayoutCallbackInfo {
     }
 }
 
-/// Information about the bounds of a laid-out div rectangle.
-///
-/// Necessary when invoking `VirtualViewCallbacks` and `RenderImageCallbacks`, so
-/// that they can change what their content is based on their size.
+/// Laid-out HiDPI-adjusted bounds of a DOM node, passed to `VirtualView` and `RenderImage` callbacks so they can size their rendered content.
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 pub struct HidpiAdjustedBounds {
@@ -2435,20 +2373,9 @@ pub enum FocusTarget {
     Last,
     /// Clear keyboard focus from all nodes in the window.
     NoFocus,
-    /// Move focus in a SPATIAL direction rather than along the tab order.
-    /// APPENDED at the end for ABI stability.
+    /// Moves focus geometrically in a 2D spatial direction rather than linearly along tab order.
     ///
-    /// Tab order is a single sequence; a grid of thumbnails, a TV menu or a
-    /// media-player transport row is two-dimensional, and pressing Right in
-    /// one should land on the thing to the right, not on whatever happens to
-    /// be next in document order.
-    ///
-    /// This is not really a device feature - it is a focus-engine feature that
-    /// a dozen devices drive: a TV remote's D-pad, a game controller, a car's
-    /// jog dial, and switch access. Android models it as a first-class input
-    /// source (`SOURCE_DPAD`) and the W3C specifies it in `css-nav-1`. It
-    /// needs no shell code at all: the search is geometric, over the focusable
-    /// set the engine already computes.
+    /// - Implements CSS Spatial Navigation Level 1 (`css-nav-1`) over the computed focusable element set for two-dimensional layouts (grids, TV menus, transport bars) driven by D-pads, game controllers, jog dials, or switch access (for example Android `SOURCE_DPAD`).
     Directional(FocusDirection),
 }
 
@@ -2471,28 +2398,20 @@ pub enum FocusDirection {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum FocusableAreaSearchMode {
-    /// Only the areas at least partly ON SCREEN: inside the scrollport of
-    /// every scroll container above them (and the window's viewport). The
-    /// spec's default.
+    /// Only focusable areas at least partially visible inside the window viewport and every enclosing scrollport (spec default).
     #[default]
     Visible,
     /// Every focusable area, scrolled out of view or not.
     All,
 }
 
-/// The options of `element.spatialNavigationSearch(dir, options)` (CSS
-/// Spatial Navigation Level 1 Section 5.2), for
-/// `CallbackInfo::spatial_navigation_search`.
+/// Options for `CallbackInfo::spatial_navigation_search` (CSS Spatial Navigation Level 1 Section 5.2).
 ///
-/// Both default to "not given": the search then runs over the VISIBLE
-/// focusable areas of the element's nearest spatial navigation container and,
-/// as the spec notes, does not climb further up when that container has
-/// nothing in the direction.
+/// - When both fields are `None`, searches visible focusable areas within the element's nearest spatial navigation container without climbing to ancestor containers if no target is found in that direction.
 #[derive(Debug, Default, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SpatialNavigationSearchOptions {
-    /// Search among exactly these nodes. `None`: the focusable areas of the
-    /// container. `Some` of an empty list finds nothing, as in the spec.
+    /// Explicit candidate node IDs to search (`None` uses the container's focusable areas; `Some` with an empty list yields no match per spec).
     pub candidates: crate::dom::OptionDomNodeIdVec,
     /// The container to search in: itself if it is a spatial navigation
     /// container, else its nearest container ancestor. `None`: the element's
@@ -2527,14 +2446,9 @@ pub struct FocusTargetPath {
 /// Type-erased function pointer representation for callbacks stored inside DOM nodes.
 pub type CoreCallbackType = usize;
 
-/// Stores a callback as usize (actually a function pointer cast to usize)
+/// Type-erased DOM callback pairing a function pointer (`usize`) with an optional FFI callable context.
 ///
-/// **Important**: The `cb` field stores a function pointer disguised as usize to avoid
-/// circular dependencies between azul-core and azul-layout. When creating a `CoreCallback`,
-/// you can directly assign a function pointer - Rust will implicitly cast it to usize.
-/// When invoking, the usize must be unsafely cast back to the function pointer type.
-///
-/// Must return an `Update` that denotes if the screen should be redrawn.
+/// - Stores the function pointer as `usize` (`CoreCallbackType`) to break crate dependency cycles; callers must cast it back to the expected callback signature (returning `Update`) before invocation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CoreCallback {

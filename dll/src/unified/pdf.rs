@@ -78,7 +78,7 @@ impl Pdf {
         azul_layout::resource_handles::PaginationSnapshot::empty()
     }
     /// Renders `page_count` pages starting at `first_page` from `styled_dom` stacked vertically into a single `RawImage` at `dpi_factor` over `background`.
-    /// Pages past the end of the document are omitted; returns `None` if nothing could be rendered.
+    /// Pages past the end of the document are omitted; returns `None` if no pages can be rendered.
     #[allow(clippy::too_many_arguments)]
     pub fn render_pages_with_policy(
         &self,

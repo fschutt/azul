@@ -148,18 +148,9 @@ pub struct Badge {
     pub string: AzString,
     /// The colour variant.
     pub kind: BadgeKind,
-    /// The pill's CSS, or `None` for "no opinion" - in which case the style is
-    /// derived from `kind` at render time.
-    ///
-    /// `None` and `Some(empty)` are different answers: the first means the
-    /// widget picks, the second means the caller asked for no properties at all
-    /// and gets none.
+    /// Custom CSS properties for the pill container (`None` derives styling from `kind`; `Some` of an empty list clears default styling).
     pub badge_style: OptionCssPropertyWithConditionsVec,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another). A theme is a
-    /// DOM-level choice: the badge is rebuilt in the other look when it
-    /// changes.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`); changing theme rebuilds the badge DOM.
     pub theme: OptionUiTheme,
 }
 
@@ -316,20 +307,14 @@ impl Badge {
         self
     }
 
-    /// Converts this badge into a `<p>` pill carrying the
-    /// `__azul-native-badge` class and wrapping a bare text node.
+    /// Renders this badge as a `<p>` pill with class `__azul-native-badge` wrapping a text node.
     ///
-    /// The pill's background, padding and border-radius live on the `<p>`: a
-    /// `NodeType::Text` node is always inline-level and owns no rect, so those
-    /// properties would never paint on a raw text node.
-    ///
-    /// The look comes from the theme module (`themes::flat::badge` /
-    /// `themes::flora::badge`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// - Places background, padding, and border-radius on `<p>` because inline `NodeType::Text` nodes have no box to paint on.
+    /// - Uses `themes::flat::badge` or `themes::flora::badge`; when `theme` is `None`, embeds both looks in `@theme(<name>)` blocks for runtime selection.
     ///
     /// # Returns
     ///
-    /// Resulting `Dom` value from `Badge::dom`.
+    /// Rendered `Dom` subtree for this `Badge`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

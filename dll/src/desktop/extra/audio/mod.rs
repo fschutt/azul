@@ -201,10 +201,7 @@ fn platform_output(config: AudioConfig) -> Result<Box<dyn OutputDevice>, String>
     }
 }
 
-/// An audio output handle. Open one with `AudioSink::open`, feed it
-/// `AudioFrame`s with `play`; drop it to stop. Carries an
-/// engine resource (the output stream), so it follows the C-ABI handle
-/// convention (`run_destructor` + custom `Drop`) like `Db`.
+/// Audio output stream handle opened via `AudioSink::open`, fed `AudioFrame`s with `play`, and stopped on drop (uses `run_destructor` + `Drop` for C ABI safety).
 #[repr(C)]
 pub struct AudioSink {
     /// Opaque pointer to the engine-side `AudioSinkInner` (or null when not
@@ -455,8 +452,7 @@ impl AudioSink {
             .map_or_else(AudioConfig::default, |inner| inner.config)
     }
 
-    /// Hands `frame` (interleaved `f32` samples in the frame's format) to the
-    /// output device. Does nothing on a closed handle.
+    /// Sends interleaved `f32` samples in `frame` to the output device (no-op on a closed handle).
     ///
     /// # Arguments
     ///
@@ -588,9 +584,7 @@ pub(crate) fn raw_microphone() -> Option<RawMicrophone> {
     })
 }
 
-/// The audio output (sink) + input (source) devices on this machine, by name -
-/// enumerate them so the app can pick where to play audio or which mic to capture.
-/// (A device can be both, e.g. a duplex interface - it then appears in both lists.)
+/// Enumerated output (sink) and input (source) audio devices by name (duplex devices appear in both lists).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct AudioDeviceList {

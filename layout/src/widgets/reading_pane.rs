@@ -190,8 +190,7 @@ pub struct ReadingPane {
     pub on_load_images: OptionReadingPaneOnEvent,
     /// An attachment chip was clicked.
     pub on_attachment: OptionReadingPaneOnEvent,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 

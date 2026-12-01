@@ -114,39 +114,21 @@ const DEFAULT_SEPARATOR_WIDTH: f32 = 1.0;
 
 // ── Titlebar ─────────────────────────────────────────────────────────────
 
-/// A titlebar widget with optional close / minimize / maximize
-/// buttons, drag-to-move, and double-click-to-maximize.
+/// Titlebar widget with optional close, minimize, and maximize buttons, drag-to-move, and double-click-to-maximize.
 ///
 /// # Two modes
 ///
-/// 1. **Title-only** (`Titlebar::dom`, the default for `WindowDecorations::NoTitleAutoInject`):
-///  The OS still draws the native window-control buttons (traffic lights on macOS, caption
-///  buttons on Windows). The titlebar reserves `padding_left` / `padding_right` so the title
-///  text doesn't overlap them.
-///
-/// 2. **Full CSD** (`Titlebar::dom_with_buttons`, used when `WindowDecorations::None` +
-///  `has_decorations`): The titlebar renders its own close / minimize / maximize buttons as
-///  regular DOM nodes. Each button carries a plain `MouseDown` callback that calls
-///  `CallbackInfo::modify_window_state()` - exactly the same mechanism used for window dragging.
-///  No special event-system hooks.
-///
-/// Window-control buttons use `Dom::create_icon("system:titlebar-close,...")` - an
-/// icon spec is a fallback chain, so the DESKTOP's own control icons win where
-/// the session registered them and the engine's glyphs cover everywhere else - so that
-/// icons are resolved through the icon provider system (Material Icons
-/// by default) and can be swapped out by registering a different icon pack.
+/// 1. **Title-only** (`Titlebar::dom`, default for `WindowDecorations::NoTitleAutoInject`): Reserves `padding_left` / `padding_right` so the title does not overlap OS-drawn native window controls.
+/// 2. **Full CSD** (`Titlebar::dom_with_buttons`, used with `WindowDecorations::None` + `has_decorations`): Renders DOM control buttons with `MouseDown` handlers calling `CallbackInfo::modify_window_state()`, resolving icons via `Dom::create_icon("system:titlebar-close,...")` so desktop session icons take precedence over the default icon pack.
 ///
 /// # Button layout
 ///
-/// `button_side` controls where the buttons appear:
-/// - `Left` - macOS traffic-light style (buttons before title)
-/// - `Right` - Windows / Linux style (title then buttons)
+/// - `Left` - macOS traffic-light order (buttons before title).
+/// - `Right` - Windows / Linux order (title then buttons).
 ///
 /// # Styling
 ///
-/// The DOM uses CSS classes `.csd-titlebar`, `.csd-title`, `.csd-buttons`,
-/// `.csd-button`, `.csd-close`, `.csd-minimize`, `.csd-maximize`.
-/// These match the output of `SystemStyle::create_csd_stylesheet()`.
+/// Uses `.csd-titlebar`, `.csd-title`, `.csd-buttons`, `.csd-button`, `.csd-close`, `.csd-minimize`, and `.csd-maximize`, matching `SystemStyle::create_csd_stylesheet()`.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct Titlebar {
@@ -162,49 +144,25 @@ pub struct Titlebar {
     pub padding_right: f32,
     /// Title text color (resolved from SystemStyle.colors.text or platform default).
     pub title_color: ColorU,
-    /// The titlebar's own background.
-    ///
-    /// `None` = the caller styles it (the historical behaviour: apps passed
-    /// `background:` through `.with_css()`). `from_system_style` fills it with
-    /// the DESKTOP's titlebar colour, so a client-side decoration is the right
-    /// colour without every app having to know what KDE's `Colors:Header` is.
+    /// Titlebar background fill, or `None` for caller-provided CSS styling (`from_system_style` populates this from the desktop environment's header color, such as KDE `Colors:Header`).
     pub background_color: OptionColorU,
-    /// The titlebar's background while the window does not have focus.
-    ///
-    /// Emitted under `:backdrop`, the pseudo-class that means exactly "this
-    /// window is unfocused". Every desktop dims its titlebar on focus loss,
-    /// and a decoration that does not is the one window on screen that always
-    /// looks active.
+    /// Titlebar background while the window is unfocused, emitted under `:backdrop` so inactive windows dim like native desktop decorations.
     pub background_inactive: OptionColorU,
     /// Title text colour while the window is unfocused, same mechanism.
     pub title_color_inactive: OptionColorU,
     /// Background a window-control button takes on hover.
     pub button_hover_color: OptionColorU,
-    /// Background the CLOSE button takes on hover - its own colour, because
-    /// Breeze and Windows both turn it red while the others stay neutral.
+    /// Hover background color specifically for the close button (typically red on Breeze and Windows, neutral on other desktops).
     pub close_hover_color: OptionColorU,
-    /// The line under the bar, between it and the content. `None` = no line.
-    ///
-    /// macOS draws one under every standard titlebar: one device pixel
-    /// (0.5pt) of #D0D0D0 in light mode, #000000 in dark mode. The default
-    /// light colour carries that dark twin, like the default title colour.
+    /// Bottom hairline separator color between the titlebar and window content, or `None` for no separator (defaults to a dark-mode-aware `#D0D0D0` / `#000000` pair matching macOS).
     pub separator_color: OptionColorU,
     /// The line's colour while the window is unfocused (`:backdrop`).
     pub separator_color_inactive: OptionColorU,
-    /// The line's thickness in CSS pixels. The bar's `height` INCLUDES it
-    /// (`box-sizing: border-box`), as `AppKit`'s 28pt band includes its
-    /// separator, so a line never makes the bar taller.
+    /// Bottom separator thickness in CSS pixels, included inside the bar's `height` (`box-sizing: border-box`, matching `AppKit`'s 28 pt titlebar).
     pub separator_width: f32,
-    /// The widget theme this bar is PINNED to (`with_theme`), or `None` to
-    /// follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme pinned via `with_theme`, or `None` to follow the app theme (`AppConfig::with_theme` / `CallbackInfo::set_theme`, defaulting to `Flat`).
     ///
-    /// A theme decides the bar's paint - its fill, ink, line colour and the
-    /// controls' hover faces - never its metrics: height, font, padding,
-    /// centring, the line's width and the drag region are the platform's in
-    /// every theme. The colour fields above are the FLAT look's (the native
-    /// one, filled from the desktop by `from_system_style`); flora draws its
-    /// own window chrome.
+    /// Controls paint colors and hover states (`Flat` uses the desktop colors above; `Flora` draws custom chrome) while preserving platform metrics (height, font, padding, centering, separator width, and drag region).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -990,23 +948,11 @@ const DEFAULT_CONTROLS_OVER_CONTENT: bool = true;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const DEFAULT_CONTROLS_OVER_CONTENT: bool = false;
 
-/// Where a tab strip sits when it is the window's title bar.
+/// Layout offsets for placing a tab strip inside the window's titlebar area (`WindowDecorations::NoTitle`).
 ///
-/// Firefox's "tabs in titlebar" (2014, Australis): the window has no title
-/// row; its tab strip is the top of the window, held a few pixels below the
-/// top edge and clear of the window controls, and everything AROUND the tabs
-/// - the strip above them, before the first and after the last - moves the
-/// window (`-azul-app-region: drag`; a double click maximizes, on macOS it
-/// zooms). The tabs themselves stay tabs.
-///
-/// The window is `WindowDecorations::NoTitle`: the OS keeps its controls (the
-/// traffic lights over the strip's top-left on macOS, the software controls
-/// overlay at its corner on Linux) and the offsets leave them room. The
-/// strip's own paint runs up to the window's edges - the offsets are space
-/// INSIDE the strip, not around it.
-///
-/// `TabsInTitlebar::platform` is this platform's default; every offset can
-/// be set (`TabsInTitlebar::create`).
+/// - Reserves space inside the painted strip for OS window controls (macOS traffic lights or Linux overlay buttons) while background paint extends to the window edges.
+/// - Empty space around the tabs (`-azul-app-region: drag`) drags the window, and double-clicking maximizes (or zooms on macOS).
+/// - Use `TabsInTitlebar::platform` for platform defaults or `TabsInTitlebar::create` for custom offsets.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct TabsInTitlebar {

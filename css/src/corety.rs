@@ -16,20 +16,18 @@ use crate::props::basic::ColorU;
 // EmptyStruct type - FFI-safe replacement for ()
 // ============================================================================
 
-/// FFI-safe void type to replace `()` in Result types.
-///
-/// Since `()` (unit type) has zero size, it's not FFI-safe.
-/// This type provides a minimal 1-byte representation that can be
-/// safely passed across the C ABI boundary.
+/// FFI-safe 1-byte void type replacing zero-sized `()` in C ABI `Result` types.
 ///
 /// # Usage
-/// Instead of `Result<(), Error>`, use `Result<EmptyStruct, Error>`.
+///
+/// Use `Result<EmptyStruct, Error>` instead of `Result<(), Error>`.
 ///
 /// # Example
+///
 /// ```ignore
 /// fn do_something() -> Result<EmptyStruct, MyError> {
-///  // ... do work ...
-///  Ok(EmptyStruct::default())
+///     // ... do work ...
+///     Ok(EmptyStruct::default())
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -167,10 +165,9 @@ impl LayoutDebugMessage {
     }
 }
 
-/// FFI-safe string type backed by `U8Vec` with destructor-based memory management.
+/// FFI-safe UTF-8 string backed by `U8Vec` with destructor-tracked ownership.
 ///
-/// Contents are guaranteed to be valid UTF-8 by all safe constructors.
-/// Memory ownership is tracked via the inner `U8Vec`'s destructor field.
+/// - Safe constructors enforce valid UTF-8 invariants, and the inner `U8Vec` destructor manages deallocation.
 #[repr(C)]
 pub struct AzString {
     /// UTF-8 byte buffer backing this FFI-safe string.
@@ -262,9 +259,7 @@ macro_rules! impl_secret_vec {
                 }
             }
 
-            /// Zero every element this vec owns now and empty it; the buffer
-            /// stays allocated, zeroed. A buffer it does not own (a static, a
-            /// host language's) cannot be written: it is only let go.
+            /// Zeros all elements in an owned buffer and resets length to zero while keeping capacity allocated; borrowed or static buffers are detached without writing.
             pub fn zeroize(&mut self) {
                 if matches!(self.destructor, $destructor::DefaultRust)
                     && !self.ptr.is_null()
@@ -323,28 +318,22 @@ impl AzString {
         }
     }
 
-    /// Creates a new `AzString` from a null-terminated C string (const char*).
-    /// This copies the string data into a new allocation.
+    /// Creates an owned `AzString` by copying a null-terminated C string (`const char*`).
+    ///
+    /// - Accepts `*const i8` for uniform FFI signatures across targets where `c_char` signedness varies (`i8` vs. `u8`).
     ///
     /// # Safety
-    /// - `ptr` must be a valid pointer to a null-terminated UTF-8 string
-    /// - The string must remain valid for the duration of this call
     ///
-    /// Note: `ptr` is `*const i8` rather than `*const core::ffi::c_char`
-    /// so the auto-generated FFI signature in `dll_api_internal.rs`
-    /// (which uses a literal `i8`) matches on every target -
-    /// `c_char` is `i8` on x86/ARM Apple/Windows/Linux but `u8` on
-    /// Android, which would otherwise produce a `*const u8 vs *const i8`
-    /// mismatch at codegen-call sites. We cast internally before
-    /// handing the pointer to `CStr::from_ptr`.
+    /// - `ptr` must be a valid pointer to a null-terminated UTF-8 string.
+    /// - The memory behind `ptr` must remain valid for the duration of this call.
     ///
     /// # Arguments
     ///
-    /// * `ptr` - Ptr parameter (`*const i8`, passed as `*const i8`).
+    /// * `ptr` - Pointer to a null-terminated UTF-8 C string (`*const i8`).
     ///
     /// # Returns
     ///
-    /// A new `String` instance initialized via `from_c_str` (for example `String::from_c_str(...)`).
+    /// A newly allocated `AzString` copied from `ptr`.
     #[inline]
     #[must_use]
     pub unsafe fn from_c_str(ptr: *const i8) -> Self {
@@ -358,28 +347,19 @@ impl AzString {
         }
     }
 
-    /// Copies bytes from a pointer into a new `AzString`.
-    /// This is useful for C FFI where you have a char* buffer.
+    /// Creates an `AzString` by copying `len` bytes starting at byte offset `start` from `ptr`.
     ///
-    /// Invalid UTF-8 sequences are replaced with U+FFFD to maintain
-    /// the UTF-8 invariant required by `as_str()`.
-    ///
-    /// `#[inline]` (2026-06-03 web-lift FIX): forces inlining into the
-    /// `extern "C" AzString_copyFromBytes` wrapper so there is no separate
-    /// C-ABI(X8-sret) -> Rust-ABI(X0-sret) boundary call. The lift mis-threads
-    /// %state across that sret-in-X0 shift (X1/ptr 0x13f80->garbage, X3/len 5->0,
-    /// empty `AzString`); inlining lets the wrapper do the alloc/memcpy directly
-    /// with the standard X8-sret ABI the cascade proves works.
+    /// - Replaces invalid UTF-8 sequences with `U+FFFD` to preserve the UTF-8 invariant required by `as_str()`.
     ///
     /// # Arguments
     ///
-    /// * `ptr` - Ptr parameter (`*const u8`, passed as `*const u8`).
-    /// * `start` - Start value as `usize` (for example `0` or `1`).
-    /// * `len` - Len value as `usize` (for example `0` or `1`).
+    /// * `ptr` - Source byte pointer (`*const u8`).
+    /// * `start` - Byte offset from `ptr` at which copying begins.
+    /// * `len` - Number of bytes to copy.
     ///
     /// # Returns
     ///
-    /// A new `String` instance initialized via `copy_from_bytes` (for example `String::copy_from_bytes(...)`).
+    /// A new `AzString` containing the copied UTF-8 data.
     #[inline]
     #[must_use]
     pub fn copy_from_bytes(ptr: *const u8, start: usize, len: usize) -> Self {
@@ -558,39 +538,41 @@ impl AzString {
         }
     }
 
-    /// Creates a new `AzString` from UTF-16 encoded bytes (little-endian).
-    /// Returns an empty string if the input is invalid UTF-16 or has odd length.
+    /// Creates an `AzString` from little-endian UTF-16 bytes, returning an empty string on odd length or invalid UTF-16.
     ///
     /// # Arguments
-    /// * `ptr` - Pointer to UTF-16 encoded bytes
-    /// * `len` - Length in bytes (not code units) - must be even
+    ///
+    /// * `ptr` - Pointer to little-endian UTF-16 encoded bytes.
+    /// * `len` - Byte length (not code units); must be even.
     ///
     /// # Safety
-    /// - `ptr` must be valid for reading `len` bytes
-    /// - `len` must be even (UTF-16 uses 2 bytes per code unit)
+    ///
+    /// - `ptr` must be valid for reading `len` bytes.
+    /// - `len` must be even (2 bytes per UTF-16 code unit).
     ///
     /// # Returns
     ///
-    /// Computed `String` result (for example `"Hello"`).
+    /// A decoded `AzString`, or an empty `AzString` if decoding fails.
     #[inline]
     pub unsafe fn from_utf16_le(ptr: *const u8, len: usize) -> Self {
         unsafe { Self::from_utf16_with_byte_order(ptr, len, u16::from_le_bytes) }
     }
 
-    /// Creates a new `AzString` from UTF-16 encoded bytes (big-endian).
-    /// Returns an empty string if the input is invalid UTF-16 or has odd length.
+    /// Creates an `AzString` from big-endian UTF-16 bytes, returning an empty string on odd length or invalid UTF-16.
     ///
     /// # Arguments
-    /// * `ptr` - Pointer to UTF-16 encoded bytes
-    /// * `len` - Length in bytes (not code units) - must be even
+    ///
+    /// * `ptr` - Pointer to big-endian UTF-16 encoded bytes.
+    /// * `len` - Byte length (not code units); must be even.
     ///
     /// # Safety
-    /// - `ptr` must be valid for reading `len` bytes
-    /// - `len` must be even (UTF-16 uses 2 bytes per code unit)
+    ///
+    /// - `ptr` must be valid for reading `len` bytes.
+    /// - `len` must be even (2 bytes per UTF-16 code unit).
     ///
     /// # Returns
     ///
-    /// Computed `String` result (for example `"Hello"`).
+    /// A decoded `AzString`, or an empty `AzString` if decoding fails.
     #[inline]
     pub unsafe fn from_utf16_be(ptr: *const u8, len: usize) -> Self {
         unsafe { Self::from_utf16_with_byte_order(ptr, len, u16::from_be_bytes) }

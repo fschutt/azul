@@ -715,8 +715,7 @@ pub enum CoordinateSpace {
 // Type-safe coordinate newtypes for API clarity
 // =============================================================================
 
-/// Position in screen coordinates (logical pixels, relative to primary monitor origin).
-/// On Wayland: falls back to window-local since global coords are unavailable.
+/// Screen coordinates in logical pixels relative to the primary monitor origin (falls back to window-local coordinates on Wayland).
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct ScreenPosition {

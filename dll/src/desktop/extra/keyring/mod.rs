@@ -769,19 +769,11 @@ fn platform_move(key: &AzString, service: &str, interaction: Interaction) -> boo
     move_by_copy(key, service, &Backend::Platform, interaction)
 }
 
-/// The system keyring as a worker thread uses it: every call runs its op
-/// where it is made and returns the answer (blocking) - unlike
-/// `CallbackInfo::keyring_*`, whose answer arrives on a later frame as the
-/// window's `KeyringResult` event. What an app's `Thread` re-reads a secret
-/// with that another process may have changed, and writes one with before
-/// its work goes on. Both reach the same keyring (in a headless / E2E run the
-/// same stand-in).
+/// Synchronous system keyring interface for worker threads (unlike `CallbackInfo::keyring_*`, which delivers results asynchronously as `KeyringResult` events).
 ///
-/// These calls never show the user-check sheet (biometric / passcode / Hello) and read and write
-/// UNPROTECTED items only: a protected item answers `WouldPrompt` - the app asks the user with
-/// `CallbackInfo::keyring_unlock` from the callback of their action. The system keychain's own
-/// dialogs (a locked keychain, an unsigned build's access list) can still show for the blocking
-/// calls; the `*_quietly*` ones never show anything.
+/// - Accesses the same underlying keyring (or headless/E2E stand-in) as the async UI API.
+/// - Operates on unprotected items only without displaying biometric/passcode/Hello sheets; protected items return `WouldPrompt` (unlock via `CallbackInfo::keyring_unlock`).
+/// - Blocking calls may still trigger system keychain unlock or ACL dialogs; `*_quietly*` variants suppress all prompts.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
@@ -816,9 +808,9 @@ impl Keyring {
         Self { _reserved: 0 }
     }
 
-    /// Reads the secret stored under `key` in the app's own namespace (its
-    /// app id), on this thread: `Retrieved`, `NotFound`, or why not (`WouldPrompt` for a
-    /// protected item, `Invalidated`, `Denied`, `Unavailable`, `Error`). Never a sheet.
+    /// Synchronously reads the secret stored under `key` in the application's namespace without showing an auth sheet.
+    ///
+    /// - Returns `Retrieved`, `NotFound`, or an error/prompt status (`WouldPrompt` for protected items, `Invalidated`, `Denied`, `Unavailable`, `Error`).
     ///
     /// # Arguments
     ///
@@ -832,9 +824,9 @@ impl Keyring {
         Self::get_blocking_in(KeyringNamespace::app(), key)
     }
 
-    /// Stores `secret` under `key` in the app's own namespace (replacing what
-    /// was there, unprotected), on this thread: `Stored`, or why not. Never a sheet:
-    /// a protected item is made with `CallbackInfo::keyring_store_protected`.
+    /// Synchronously stores an unprotected `secret` under `key` in the application's namespace, overwriting any existing entry without showing an auth sheet.
+    ///
+    /// - Use `CallbackInfo::keyring_store_protected` to store protected items.
     ///
     /// # Arguments
     ///
@@ -967,10 +959,9 @@ impl Keyring {
         request_quietly_blocking(&namespace, &KeyringRequest::Delete { key })
     }
 
-    /// What a read of `key` in the app's own namespace needs, asked quietly (the item's record
-    /// only, never a sheet): nothing, the user's biometric, the user's biometric or passcode, or
-    /// the keyring's own unlock - so an app can explain before the sheet comes. See
-    /// `needs_prompt_in`.
+    /// Quietly queries item metadata in the application's namespace without showing an auth sheet (see `needs_prompt_in`).
+    ///
+    /// - Reports whether reading `key` requires no prompt, biometric verification, biometric or passcode, or unlocking the keyring.
     ///
     /// # Arguments
     ///
@@ -999,11 +990,10 @@ impl Keyring {
         need_for(&namespace, &key)
     }
 
-    /// What this device does for `protection`, asked quietly: `Hardware` (the OS or the secure
-    /// hardware releases the secret only after the user's check), `Library` (azul runs the
-    /// check, then reads an item that is not itself bound to it), `NotEnrolled` (nothing set up:
-    /// no biometric, no passcode) or `Unavailable`. For `DeviceUnlocked` it says whether the
-    /// platform keyring works at all.
+    /// Quietly queries device support for `protection` without prompting.
+    ///
+    /// - Returns `Hardware` (OS/secure hardware releases secret after user verification), `Library` (azul gates an unprotected item), `NotEnrolled` (no biometric or passcode configured), or `Unavailable`.
+    /// - For `DeviceUnlocked`, reports whether the platform keyring is functional.
     ///
     /// # Arguments
     ///

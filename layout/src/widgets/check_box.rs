@@ -80,13 +80,7 @@ pub struct CheckBox {
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Style for the checkbox content
     pub content_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET rather than patched onto the finished `Dom`: that
-    /// is what lets the widget know at build time whether it was named, so its
-    /// warning fires only when nobody supplied one. Forwarded into the
-    /// accessibility declaration the widget builds anyway, beside its role and
-    /// state.
+    /// Accessible label announced by assistive technology, stored on the widget so build-time missing-label checks can detect it before generating accessibility metadata.
     pub accessibility_name: OptionString,
 }
 

@@ -199,10 +199,7 @@ impl_option!(
 // MULTI-CURSOR SUPPORT (Sublime Text style)
 // ============================================================================
 
-/// Stable identifier for a cursor/selection within a `MultiCursorState`.
-///
-/// Uses a monotonic u64 counter (not UUID) so it is `Copy` and C-API friendly.
-/// Each `SelectionId` is unique within the lifetime of the process.
+/// Process-unique, monotonic `u64` identifier for a cursor or selection in `MultiCursorState` (implements `Copy` for C API compatibility).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct SelectionId {
@@ -257,13 +254,10 @@ pub struct IdentifiedSelection {
     pub id: SelectionId,
     /// Current cursor or range selection state.
     pub selection: Selection,
-    /// WHOSE selection this is (U1).
+    /// Participant that owns this selection.
     ///
-    /// `SelectionOwner::LOCAL` for the person at this machine, which is
-    /// every selection the engine creates itself. An app running a shared
-    /// editing session injects the other participants' cursors with their own
-    /// owners, and the paint path colours by this rather than by the node's
-    /// `caret-color` - one colour per participant is the whole point.
+    /// - Defaults to `SelectionOwner::LOCAL` for engine-created selections.
+    /// - Collaborative editing apps can inject remote cursors with distinct owners so painting colors each participant separately instead of using `caret-color`.
     pub owner: SelectionOwner,
 }
 
@@ -289,18 +283,10 @@ impl_vec_clone!(
 );
 impl_vec_partialeq!(IdentifiedSelection, IdentifiedSelectionVec);
 
-/// WHO a cursor or selection belongs to (U1).
+/// Globally unique 128-bit identifier for the owner of a cursor or selection.
 ///
-/// A 128-bit id rather than an index, because it has to survive a NETWORK: in a
-/// shared editing session the participants are decided elsewhere - a server, a
-/// CRDT peer id, a user account - and an engine-allocated number could not be
-/// agreed on by two machines. `SelectionId` is that engine-allocated number
-/// and stays local; this is the app's, and the two are separate fields for
-/// exactly that reason.
-///
-/// Split into two `u64`s rather than a `u128` because this crosses the C ABI,
-/// where `u128` had no stable layout until recently and still surprises
-/// bindings.
+/// - Carries an application-assigned ID (server, CRDT peer, or user account) across networks, complementing the local engine-assigned `SelectionId`.
+/// - Split into two `u64` fields for C ABI compatibility.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct SelectionOwner {
@@ -1609,20 +1595,10 @@ impl_vec_partialord!(TextFormatSpan, TextFormatSpanVec);
 impl_vec_ord!(TextFormatSpan, TextFormatSpanVec);
 impl_vec_hash!(TextFormatSpan, TextFormatSpanVec);
 
-/// One un-synced character-level edit: `node`'s effective text is now
-/// `text` (revision-stamped), formatted as `runs` say.
+/// Unsynchronized character-level text edit specifying the revision-stamped `text` and inline formatting `runs` for `node`.
 ///
-/// The app folds it into its model and acks the highest revision it saw via
-/// `CallbackInfo::mark_text_revision_synced` - the character-path counterpart
-/// of the structural `DocumentEdit` loop.
-///
-/// `runs` are the inline formats of `text` as the user sees it: ordered,
-/// disjoint byte spans, each with the formats it carries OVER `node`'s own
-/// style (a heading's bold is the heading's, not a format of its text).
-/// Text in no span is plain. They cover what the text pipeline formats
-/// without the app: what was typed after a format toggle at a collapsed
-/// caret, an inline formatted paste, and typing into formatted text - so a
-/// model that replaces the block's runs from them keeps every format.
+/// - Counterpart to structural `DocumentEdit`: applications merge this into their model and acknowledge the highest observed revision via `CallbackInfo::mark_text_revision_synced`.
+/// - `runs` are ordered, disjoint byte spans carrying inline formats layered over `node`'s base style (unspanned text is plain), covering caret format toggles, formatted pastes, and typing inside formatted spans.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct DocumentTextEdit {

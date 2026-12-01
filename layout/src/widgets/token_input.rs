@@ -115,8 +115,7 @@ pub const TOKEN_INPUT_MAX_SUGGESTIONS: usize = 8;
 
 // ==== Types ====
 
-/// The state of a token input the APP keeps. Every `TokenInputEvent`
-/// carries the next one; store it and rebuild.
+/// Application-managed state for a `TokenInput`; store the updated `TokenInputState` carried by each `TokenInputEvent` and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenInputState {
@@ -124,16 +123,16 @@ pub struct TokenInputState {
     pub tokens: StringVec,
     /// What is typed in the entry (not yet a token).
     pub text: AzString,
-    /// The highlighted suggestion: its place among the suggestions SHOWN.
+    /// Zero-based index of the currently highlighted entry among the displayed suggestions, or `None`.
     pub active: OptionUsize,
 }
 
 impl TokenInputState {
-    /// `tokens`, nothing typed, nothing highlighted.
+    /// Creates a `TokenInputState` holding initial `tokens` with empty input text and no highlighted suggestion.
     ///
     /// # Arguments
     ///
-    /// * `tokens` - Tokens parameter (`StringVec`, passed as `StringVec`).
+    /// * `tokens` - Initial list of committed token strings.
     ///
     /// # Returns
     ///
@@ -215,12 +214,12 @@ pub struct TokenInputEvent {
 }
 
 impl TokenInputEvent {
-    /// A `kind` event leaving `state`, nothing else set.
+    /// Creates a `TokenInputEvent` of `kind` carrying `state` with all other fields defaulted.
     ///
     /// # Arguments
     ///
-    /// * `kind` - Kind parameter (`TokenInputEventKind`, passed as `TokenInputEventKind`).
-    /// * `state` - State parameter (`TokenInputState`, passed as `TokenInputState`).
+    /// * `kind` - Event discriminant specifying the token input action.
+    /// * `state` - Updated `TokenInputState` resulting from the interaction.
     ///
     /// # Returns
     ///
@@ -371,7 +370,7 @@ pub struct TokenInput {
     pub state: TokenInputState,
     /// The candidates the suggestions are picked from.
     pub suggestions: StringVec,
-    /// The entry's prompt while nothing is typed ("Add people").
+    /// Placeholder prompt displayed in the input field when no text is entered (for example `"Add people"`).
     pub placeholder: AzString,
     /// What a screen reader calls the field ("To").
     pub accessibility_name: AzString,
@@ -381,8 +380,7 @@ pub struct TokenInput {
     pub on_validate: OptionTokenInputOnValidate,
     /// How many suggestions show at most.
     pub max_suggestions: usize,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme.
+    /// Widget theme pinned via `with_theme`, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The same token may be added twice.
     pub allow_duplicates: bool,

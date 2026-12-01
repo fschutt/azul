@@ -748,7 +748,7 @@ pub fn parse_layout_align_content(
 
 // --- align-self ---
 
-/// Represents an `align-self` attribute, which allows the default alignment (or the one specified by align-items) to be overridden for individual flex items. Default: `Auto`
+/// CSS `align-self` property overriding `align-items` for an individual flex item (defaults to `Auto`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]

@@ -209,9 +209,7 @@ impl Modal {
         self
     }
 
-    /// Declares the dialog open. A CHANGE of it shows or closes the dialog;
-    /// while it stays `true`, a dialog the user closed stays closed until it
-    /// goes `false` and `true` again - drop the flag in `on_close`.
+    /// Controls whether the dialog is open: toggling this flag shows or hides the dialog, while a user-closed dialog remains closed until the flag transitions `false` then `true` again (clear the flag in `on_close`).
     #[inline]
     pub const fn set_open(&mut self, open: bool) {
         self.modal_state.inner.open = open;

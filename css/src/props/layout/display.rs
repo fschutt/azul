@@ -79,16 +79,11 @@ pub enum LayoutDisplay {
     // display:contents - element generates no box, children promoted to parent
     Contents,
 
-    /// `display: inline list-item` (CSS Display 3 s2.4): an inline box that is
-    /// a list item. It steps its list's `list-item` counter and starts with
-    /// its `::marker`, a node the styled DOM generates for it. Appended last
-    /// for ABI stability.
+    /// CSS `display: inline list-item` (CSS Display 3 section 2.4): inline box acting as a list
+    /// item, stepping `list-item` and generating a leading `::marker` node.
     InlineListItem,
-    /// `display: inline flow-root list-item` (CSS Display 3 s2.4): an
-    /// inline-block that is a list item. It sits in its line like an
-    /// inline-block, steps its list's `list-item` counter, and the block
-    /// inside it carries the `::marker` a block list item has. Appended last
-    /// for ABI stability.
+    /// CSS `display: inline flow-root list-item` (CSS Display 3 section 2.4): inline-block box
+    /// acting as a list item, stepping `list-item` and containing a `::marker` node.
     InlineBlockListItem,
 }
 
@@ -230,12 +225,10 @@ pub enum LayoutFloat {
     /// CSS `float: none`.
     #[default]
     None,
-    /// `float: footnote` (CSS Generated Content for Paged Media, "Footnotes":
-    /// "An element becomes a footnote by applying `float: footnote` to that
-    /// element"): on paged media the element is taken out of the flow and
-    /// placed in the footnote area at the bottom of the page its place in
-    /// the flow lands on. It is no float of CSS 2.1 9.5: nothing flows
-    /// around it. In continuous media it behaves as `none`.
+    /// CSS `float: footnote` (CSS Generated Content for Paged Media).
+    ///
+    /// Moves the element out of flow into the page footnote area on paged media without wrapping
+    /// surrounding content; behaves as `none` in continuous media.
     Footnote,
 }
 

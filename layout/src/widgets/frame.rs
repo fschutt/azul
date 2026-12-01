@@ -349,9 +349,7 @@ pub struct Frame {
     pub flex_grow: f32,
     /// Inner `Dom` subtree framed by the titled border.
     pub content: Dom,
-    /// The widget theme this widget is PINNED to (`with_theme`), or `None`
-    /// to follow the app theme (`AppConfig::with_theme`,
-    /// `CallbackInfo::set_theme`; flat unless the app chose another).
+    /// Widget theme override pinned via `with_theme`, or `None` to follow the application theme (`AppConfig::with_theme`, `CallbackInfo::set_theme`; defaults to `flat`).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -447,10 +445,7 @@ impl Frame {
         self
     }
 
-    /// Converts this frame into its DOM (classed `__azul-native-frame`). The
-    /// look comes from the theme module (`themes::flat::frame` /
-    /// `themes::flora::frame`); `None` follows the app theme: the look of
-    /// the theme the DOM is built for.
+    /// Converts this frame into a DOM node with class `__azul-native-frame`, using `themes::flat::frame` or `themes::flora::frame` (or following the active app theme when `theme` is `None`).
     ///
     /// # Returns
     ///

@@ -31,17 +31,14 @@ use alloc::vec::Vec;
 
 use azul_css::AzString;
 
-/// What the player is doing right now.
+/// Playback state reported to the platform's system media widget.
 ///
-/// Deliberately three states and not four: MPRIS has exactly these, and
-/// macOS's `MPNowPlayingPlaybackState` adds `unknown` and `interrupted` which
-/// no app can meaningfully assert about itself - `interrupted` is something the
-/// SYSTEM does to you (a phone call), not something you declare.
+/// Matches MPRIS's three states (`Stopped`, `Playing`, `Paused`); omits macOS-specific
+/// `unknown` and OS-driven `interrupted` states.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum MediaPlaybackState {
-    /// Nothing is loaded, or playback finished. The desktop widget shows no
-    /// track.
+    /// No track is loaded, or playback has finished (desktop widget shows no track).
     #[default]
     Stopped = 0,
     /// Advancing. A desktop extrapolates the position from here, which is why
@@ -51,12 +48,10 @@ pub enum MediaPlaybackState {
     Paused = 2,
 }
 
-/// What the app is playing, as the system media widget should show it.
+/// Metadata and playback status published to the system media widget.
 ///
-/// Every field is optional in the sense that an empty string or a zero is a
-/// valid "I do not know" - there is no `Option` here because a media widget
-/// treats an absent title and an empty title identically, and the FFI cost of
-/// six `Option<AzString>`s would buy nothing.
+/// Uses empty strings and `0` for unknown values instead of `Option<AzString>` to avoid FFI
+/// overhead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct NowPlayingInfo {
@@ -65,50 +60,35 @@ pub struct NowPlayingInfo {
     pub state: MediaPlaybackState,
     /// Track title. Empty means unknown.
     pub title: AzString,
-    /// Performer. Empty means unknown.
+    /// Performer name (empty means unknown).
     ///
-    /// one artist, not a list, even though MPRIS's `xesam:artist` is an array
-    /// of strings: every widget that displays it joins the array back into one
-    /// line, and an app with several artists can join them itself with the
-    /// separator its locale wants. The MPRIS backend wraps this in a
-    /// single-element array because the spec's type demands it.
+    /// Stored as a single string (callers can join multiple artists with locale-appropriate
+    /// separators); the MPRIS backend wraps it in a single-element `xesam:artist` array.
     pub artist: AzString,
     /// Album title. Empty means unknown.
     pub album: AzString,
-    /// Cover art, as a URI - `file://` or `http(s)://`.
+    /// Cover art URI (`file://` or `http(s)://`, empty if none).
     ///
-    /// A URI and not bytes because that is what MPRIS wants and because the
-    /// alternative makes every publish copy an image. macOS is the platform
-    /// that pays for this: `MPMediaItemArtwork` needs a decoded image, so the
-    /// macOS backend drops this field rather than fetching a URL from inside a
-    /// UI toolkit.
+    /// Uses a URI as expected by MPRIS to avoid copying image bytes on every publish; macOS
+    /// (`MPMediaItemArtwork`) drops this field rather than fetching URLs synchronously.
     pub artwork_url: AzString,
-    /// Track length in MILLISECONDS. `0` means unknown, which is correct for a
-    /// live stream.
+    /// Track length in milliseconds (`0` means unknown, such as for a live stream).
     ///
-    /// 64-bit because 32-bit milliseconds overflow at 49.7 days but, more to
-    /// the point, because a `u32` of *microseconds* - the unit MPRIS actually
-    /// wants - overflows at 71 minutes, which is an ordinary audiobook chapter.
-    /// The conversion to microseconds happens in the backend.
+    /// Uses `u64` because `u32` microseconds (used by MPRIS) overflow at 71 minutes; converted to
+    /// microseconds in the backend.
     pub duration_ms: u64,
-    /// How far in, in MILLISECONDS.
+    /// Current playback position in milliseconds.
     ///
-    /// SEE `MediaSessionManager::set`: this field deliberately does not
-    /// trigger a change announcement, because MPRIS forbids announcing it.
+    /// Deliberately does not trigger a change announcement in `MediaSessionManager::set`, per
+    /// MPRIS requirements.
     pub position_ms: u64,
-    /// The app's OUTPUT VOLUME, `0.0` silent to `1.0` full, or `None` when the
-    /// app does not expose one (9h-i-a-i-b).
+    /// Application output volume in `0.0..=1.0`, or `None` if not exposed.
     ///
-    /// azul plays no audio; this is the app's own volume, published so the
-    /// desktop can show it and ask to change it - MPRIS `Volume` is a
-    /// read/WRITE property, and some desktops render a volume slider only
-    /// when it exists. A request to change it arrives as a `MediaControl`
-    /// event of kind `SetVolume`; the app applies it to its own output and
-    /// publishes the new value here. `None` answers the property with `1.0`
-    /// and still accepts writes, so a desktop's slider is never dead.
-    /// Only MPRIS has a per-player volume: Windows SMTC, the Apple remote
-    /// command centre and Android's session (for local playback) route volume
-    /// to the system mixer and carry none.
+    /// - Published for desktop media widgets (MPRIS `Volume` is read/write); change requests
+    ///   arrive as `MediaControl` events with kind `SetVolume`.
+    /// - When `None`, MPRIS reports `1.0` and still accepts writes.
+    /// - Platform support: MPRIS only; Windows SMTC, Apple remote command center, and Android
+    ///   route volume to the system mixer.
     pub volume: azul_css::OptionF32,
 }
 
@@ -209,50 +189,36 @@ pub fn ms_to_winrt_ticks(ms: u64) -> i64 {
     i64::try_from(ms.saturating_mul(10_000)).unwrap_or(i64::MAX)
 }
 
-/// Holds the current session state and remembers whether the platform has been
-/// told about it.
-///
-/// Mirrors `HapticManager`: the callback thread writes, the
-/// shell drains once per pass. The difference is that this is a LATEST-WINS
-/// value rather than a queue - a media widget wants the current track, not
-/// every track the app has ever played.
-/// What a control request from the platform's media controls asks for
-/// (9h-i-a-i-a, 9h-i-a-i-b): everything a transport KEY cannot carry.
+/// Inbound control action requested by platform media controls for commands that cannot be
+/// represented as transport keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum MediaControlKind {
-    /// Move by `position_us` RELATIVE to the current position (MPRIS `Seek`;
-    /// negative moves back). The app clamps to the track.
+    /// Seek by `position_us` relative to the current position (MPRIS `Seek`; negative seeks
+    /// backward, clamped by the app).
     SeekRelative,
-    /// Jump to the ABSOLUTE `position_us` (MPRIS `SetPosition`, SMTC's
-    /// position change, `MPChangePlaybackPositionCommand`, `onSeekTo`).
+    /// Jump to absolute `position_us` (MPRIS `SetPosition`, SMTC position change,
+    /// `MPChangePlaybackPositionCommand`, `onSeekTo`).
     SeekAbsolute,
     /// Open and play `uri` (MPRIS `OpenUri`). `position_us` is 0.
     OpenUri,
-    /// Set the app's output volume to `volume` (MPRIS `Volume` written;
-    /// `0.0` silent, `1.0` full, above `1.0` is amplification a client may
-    /// ask for and the app may clamp). The app applies it and publishes the
-    /// result in `NowPlayingInfo::volume`.
+    /// Set application output volume to `volume` (MPRIS `Volume`: `0.0` silent, `1.0` full;
+    /// values above `1.0` may be clamped), then publish the result in `NowPlayingInfo::volume`.
     SetVolume,
 }
 
-/// One inbound request from the platform's media controls (9h-i-a-i-a): a
-/// desktop scrubber, a lock-screen slider, `playerctl position 30`, a volume
-/// slider in the desktop's media widget.
+/// Inbound value-carrying request from platform media controls (such as a scrubber seek, URI
+/// open, or volume slider change).
 ///
-/// Unlike the transport commands, which become media KEY events, these carry
-/// a value - a position, a URI, a volume - which is why they are their own
-/// event kind (`EventType::MediaControl`) with their own data rather than a
-/// key code.
+/// Dispatched as `EventType::MediaControl` rather than a media key event because it carries
+/// a position, URI, or volume payload.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct MediaControlRequest {
     /// The URI for `OpenUri`, empty otherwise.
     pub uri: AzString,
-    /// For `SeekAbsolute`: the track id the request was made against, so an
-    /// app can drop a seek meant for a track that has since ended - MPRIS
-    /// says exactly that about `SetPosition`. Empty when the platform gave
-    /// none.
+    /// Target track identifier for `SeekAbsolute` (empty if omitted by the platform), allowing
+    /// apps to discard seeks for ended tracks per MPRIS `SetPosition`.
     pub track_id: AzString,
     /// Microseconds, the MPRIS unit; relative for `SeekRelative`, absolute for
     /// `SeekAbsolute`, 0 otherwise.
@@ -270,37 +236,31 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// What the system did with the audio the app took over (9h-i-a-i-d-i).
+/// System change to the application's audio focus or session hold, read via
+/// `CallbackInfo::get_system_audio_change`.
 ///
-/// Delivered as a `SystemAudioChange` event and readable through
-/// `CallbackInfo::get_system_audio_change`. The vocabulary is the union of
-/// iOS's interruption notification and Android's audio-focus changes, each
-/// variant naming what the APP should do.
+/// Unifies iOS audio-session interruption notifications and Android audio-focus changes, naming
+/// the action the app should take.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SystemAudioChange {
-    /// The takeover is in place: the app owns the system audio. iOS session
-    /// activated, Android focus granted (possibly after a delay), or a
-    /// platform where nothing needed taking (desktop mixers share).
+    /// Audio focus or session is active (iOS session activated, Android focus granted, or shared
+    /// desktop mixer requiring no exclusive hold).
     Granted,
-    /// Something took it for a while - a call, an alarm, another player:
-    /// PAUSE. iOS interruption began; Android `AUDIOFOCUS_LOSS_TRANSIENT`.
+    /// Audio temporarily interrupted (call, alarm, or another player): pause playback (iOS
+    /// interruption began; Android `AUDIOFOCUS_LOSS_TRANSIENT`).
     Interrupted,
-    /// Something short wants to be heard over the app - a navigation prompt,
-    /// a notification: LOWER the volume and keep playing. Android
-    /// `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`; iOS has no ducking signal, it
-    /// interrupts instead.
+    /// Short transient audio wants priority (notification or navigation prompt): lower volume
+    /// and keep playing (Android `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`; iOS interrupts instead).
     Ducked,
-    /// The interruption or ducking ended and the app SHOULD RESUME where it
-    /// was: iOS ended with the "should resume" hint, Android regained
-    /// `AUDIOFOCUS_GAIN` after a transient loss.
+    /// Transient interruption or ducking ended and playback should resume (iOS "should resume"
+    /// hint; Android `AUDIOFOCUS_GAIN` after transient loss).
     Resumed,
     /// The interruption ended without a resume hint (iOS): the session is the
     /// app's again, but it must wait for the user to press play.
     Ended,
-    /// The takeover was refused or is gone for good: iOS could not activate
-    /// the session, Android refused the request or reported
-    /// `AUDIOFOCUS_LOSS`. STOP, and take over again only on the user's ask.
+    /// Audio hold was refused or permanently lost: stop playback and re-acquire only on user
+    /// request (iOS activation failure; Android `AUDIOFOCUS_LOSS`).
     Lost,
 }
 

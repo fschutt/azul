@@ -137,9 +137,9 @@ pub struct RefCountInner {
 ///
 /// - `RefCount::clone()` increments `num_copies` in `RefCountInner`
 /// - `RefCount::drop()` decrements `num_copies` and, if it reaches 0:
-///  1. Frees the `RefCountInner`
-///  2. Calls the custom destructor on the data
-///  3. Deallocates the data memory
+///   1. Frees the `RefCountInner`
+///   2. Calls the custom destructor on the data
+///   3. Deallocates the data memory
 ///
 /// # Why `run_destructor: bool`
 ///
@@ -605,8 +605,7 @@ impl<T> core::ops::DerefMut for RefMut<'_, T> {
 ///
 /// # Memory Safety
 ///
-/// Fixed critical UB bugs in alignment, copy count, and pointer provenance.
-/// All operations are verified with Miri to ensure absence of undefined behavior.
+/// Alignment, copy counts, and pointer provenance are verified with Miri to prevent undefined behavior.
 ///
 /// # Usage
 ///
@@ -617,7 +616,7 @@ impl<T> core::ops::DerefMut for RefMut<'_, T> {
 ///
 /// // Runtime-checked downcasting with type safety
 /// if let Some(value_ref) = data_clone.downcast_ref::<i32>() {
-///  assert_eq!(*value_ref, 42);
+///     assert_eq!(*value_ref, 42);
 /// };
 ///
 /// // Runtime-checked mutable borrowing
@@ -628,14 +627,7 @@ impl<T> core::ops::DerefMut for RefMut<'_, T> {
 #[derive(Debug)]
 #[repr(C)]
 pub struct RefAny {
-    /// Shared metadata: reference counts, type info, destructor, and data pointer.
-    ///
-    /// All `RefAny` clones point to the same `RefCountInner` via this field.
-    /// The data pointer is stored in `RefCountInner` so all clones see the same
-    /// pointer, even after `replace_contents()` is called.
-    ///
-    /// The `run_destructor` flag on `RefCount` controls whether dropping this
-    /// `RefAny` should decrement the reference count and potentially free memory.
+    /// Shared reference-counted metadata (`RefCountInner`: reference counts, type info, destructor, and data pointer) accessed across `RefAny` clones, with `run_destructor` controlling drop-time decrement.
     pub sharing_info: RefCount,
 
     /// Unique ID for this specific clone (root = 0, subsequent clones increment).
@@ -866,8 +858,8 @@ impl RefAny {
     /// - `type_id`: Unique identifier for the type (for downcast safety)
     /// - `type_name`: Human-readable type name (for debugging)
     /// - `custom_destructor`: Function to call when the last reference is dropped
-    /// - `serialize_fn`: Function pointer for JSON serialization (0 = not set)
-    /// - `deserialize_fn`: Function pointer for JSON deserialization (0 = not set)
+    /// - `serialize_fn`: Function pointer for JSON serialization (`0` = not set)
+    /// - `deserialize_fn`: Function pointer for JSON deserialization (`0` = not set)
     ///
     /// # Safety
     ///
@@ -876,20 +868,16 @@ impl RefAny {
     /// - `type_id` uniquely identifies the type
     /// - `custom_destructor` correctly drops the type at `ptr`
     /// - `len` and `align` match the actual type's layout
-    /// - If `serialize_fn != 0`, it must be a valid function pointer of type `extern "C" fn(RefAny)
-    ///   -> Json`
-    /// - If `deserialize_fn != 0`, it must be a valid function pointer of type `extern "C" fn(Json)
-    ///   -> ResultRefAnyString`
+    /// - If `serialize_fn != 0`, it must be a valid function pointer of type `extern "C" fn(RefAny) -> Json`
+    /// - If `deserialize_fn != 0`, it must be a valid function pointer of type `extern "C" fn(Json) -> ResultRefAnyString`
     ///
     /// # Zero-Sized Types
     ///
-    /// Special case: ZSTs use a null pointer but still track the type info
-    /// and call the destructor (which may have side effects even for ZSTs).
+    /// Zero-sized types (ZSTs) use a null pointer while still tracking type info and calling the destructor (which may have side effects even for ZSTs).
     ///
     /// # Panics
     ///
-    /// Panics if `ptr` is null while `len > 0` (a non-empty value must have a
-    /// valid backing pointer).
+    /// Panics if `ptr` is null while `len > 0` (a non-empty value must have a valid backing pointer).
     ///
     /// # Returns
     ///

@@ -50,9 +50,7 @@ use crate::{
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum WebViewStorage {
-    /// In memory, in one store all of this app's ephemeral web views share,
-    /// gone when the app quits, and never the system browser's. The default:
-    /// a sign-in that only has to hand the app a code leaves nothing behind.
+    /// Shared in-memory ephemeral storage (default) cleared when the application exits, isolated from the system browser and persisting no state on disk.
     #[default]
     Ephemeral,
     /// The app's own persistent store (`storage="persistent"`): a sign-in
@@ -82,12 +80,7 @@ impl WebViewStorage {
     }
 }
 
-/// The inline configuration of a `NodeType::WebView`.
-///
-/// `Copy` and small on purpose: it rides inside `NodeType` the way
-/// `TransientWindowConfig` does, so a web view node costs no allocation and
-/// `NodeType` does not grow. The page is not here - it is the node's `src`
-/// attribute.
+/// Compact `Copy` configuration stored inline in `NodeType::WebView` (like `TransientWindowConfig`); the target URL is stored on the node's `src` attribute.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct WebViewConfig {
@@ -170,12 +163,9 @@ pub struct WebViewLoadError {
     pub reason: AzString,
 }
 
-/// What a web view reports to the app. Each variant is its own
-/// `EventType` (see `event_type`) and its own
-/// `ComponentEventFilter`, fired at the web view's node.
+/// Events emitted by a web view node, each mapped to its own `EventType` and `ComponentEventFilter`.
 ///
-/// Data-carrying variants are TUPLE variants: the codegen refuses struct
-/// variants with more than one field.
+/// Payload-carrying variants use tuple variants for C-ABI codegen compatibility.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum WebViewEvent {

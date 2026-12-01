@@ -32,11 +32,7 @@ pub const LIST_ID: &str = "shell-list";
 /// The reading pane's DOM id.
 pub const READING_ID: &str = "shell-reading";
 
-/// S4: navigation | list | reading, with an optional To-Do bar.
-///
-/// The preset holds the panes; the chrome (title row, ribbon, backstage,
-/// status bar, the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
-/// `PimShell::create(nav, list, reading).office_shell().with_ribbon(ribbon)`.
+/// Navigation, list, and reading pane layout preset (`S4`) with an optional To-Do bar, wrapped in `OfficeShell` for window chrome (`.office_shell().with_ribbon(ribbon)`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct PimShell {
@@ -58,7 +54,7 @@ pub struct PimShell {
 }
 
 impl PimShell {
-    /// A shell of the three panes, nothing else.
+    /// Creates a `PimShell` with the three core panes and no optional slots enabled.
     #[must_use]
     pub const fn create(navigation: Dom, list: Dom, reading: Dom) -> Self {
         Self {

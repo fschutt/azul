@@ -49,7 +49,7 @@ pub enum TextLayoutDirection {
 pub struct TextLayoutOptions {
     /// The font size, in the unit the layout's positions come in (px, mm, ...).
     pub font_size: f32,
-    /// The width the lines are broken to fit, at spaces (the spaces are kept as written: `white-space: pre-wrap`). None: a line per hard break (`white-space: pre`).
+    /// Maximum line width for soft wrapping at spaces (`white-space: pre-wrap`), or `None` to break only on explicit newlines (`white-space: pre`).
     pub max_width: OptionF32,
     /// The direction the paragraph reads in.
     pub direction: TextLayoutDirection,
@@ -93,7 +93,7 @@ impl TextLayoutOptions {
     }
 }
 
-/// The box of a glyph's outline: from its origin, x to the right, y up (font units from `FontRef::get_glyph_bounds`, the layout's unit in a `TextGlyph`).
+/// Bounding box of a glyph outline relative to its origin with `+x` right and `+y` up (in font units from `FontRef::get_glyph_bounds`, or layout units in `TextGlyph`).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]
 #[repr(C)]
 pub struct GlyphBounds {
@@ -123,7 +123,7 @@ pub struct TextGlyph {
     pub font_index: u32,
     /// Where the pen stands at it, from the left edge of the layout: its advance box starts here.
     pub x: f32,
-    /// How far it moves the pen on: its advance with its kerning (nothing for a mark on a letter).
+    /// Horizontal pen advance including kerning (`0.0` for non-advancing combining marks).
     pub advance: f32,
     /// Horizontal glyph offset relative to the pen position in pixels.
     pub offset_x: f32,

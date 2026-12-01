@@ -185,8 +185,7 @@ pub enum SidebarSurface {
     /// material), with the theme's selection and ink.
     #[default]
     Theme,
-    /// Nothing: the app paints one surface under the whole window (a leather window) and the
-    /// sidebar lets it show.
+    /// Transparent surface that lets the parent window background show through.
     Inherit,
     /// The leather the tab strip lies on.
     Leather,
@@ -286,8 +285,8 @@ pub enum SidebarRowMark {
     Checked,
 }
 
-/// A document row's collaboration switch (`AzWriter`, `AzSheets`, `AzShow` list the open documents in
-/// the sidebar): UI only, the sync kit behind it is not part of the widget.
+/// UI-only collaboration toggle on a document row (actual sync transport lives outside the
+/// widget).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SidebarCollab {
@@ -319,8 +318,8 @@ pub struct SidebarRow {
     pub depth: usize,
     /// A check box before the icon.
     pub mark: SidebarRowMark,
-    /// How far this row's own pie is, 0 to 1 (a document's sync state); a number below 0 (or no
-    /// number) is no pie. APPENDED for ABI stability.
+    /// Progress fraction in `0.0..=1.0` for this row's status pie; negative or non-finite values
+    /// omit the pie.
     pub pie_fraction: f32,
     /// What the row's pie means: its colour, and whether it breathes.
     pub pie_tone: PieTone,
@@ -654,16 +653,16 @@ pub enum SidebarStatusShape {
     Badge,
 }
 
-/// A status indicator in the slot above the toggle: a pie (how far a sync has come, how full a
-/// drive is) or a badge. Which indicators appear is the app's: the widget has none of its own.
+/// Application-supplied status indicator (progress pie or short badge) displayed above the
+/// sidebar toggle.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct SidebarStatus {
     /// What it is ("Sync"): the accessible name, the popover's title when it has no content of its
     /// own, and the label of the expanded row.
     pub label: AzString,
-    /// A short text beside the pie in the expanded sidebar ("82 %", "3 waiting"); for a badge the
-    /// text IN the badge (the first three characters are drawn). Empty for none.
+    /// Label beside the pie in the expanded sidebar (such as `"82 %"`) or text inside a badge
+    /// (first three characters drawn); empty to omit.
     pub text: AzString,
     /// A line of detail under the title in the default popover; empty for none.
     pub detail: AzString,
@@ -808,15 +807,14 @@ pub enum SidebarQuickState {
     Off,
     /// A toggle that is on: drawn pressed.
     On,
-    /// Cannot run now: dimmed, and a press reports nothing.
+    /// Dimmed and non-interactive; pressing emits no event.
     Disabled,
 }
 
-/// One quick-access button of the collapsed rail: what an app puts where the thumb of a
-/// right-handed user holding the phone upright reaches (`AzWriter`: font colour, bold, highlight,
-/// size, undo). The rail draws them at the bottom, above the status slot; the last one is the
-/// nearest to the thumb, so the app puts the most used button last. An expanded sidebar does not
-/// show them (the app's rows and its ribbon have the same commands).
+/// Quick-access action button shown at the bottom of the collapsed rail above the status slot.
+///
+/// Ordered top-to-bottom so the last item sits closest to the thumb on upright phones; omitted
+/// when the sidebar is expanded.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct SidebarQuickAction {
@@ -914,8 +912,8 @@ impl SidebarQuickAction {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum SidebarEventKind {
-    /// A row (or the rail's button of a row) was chosen: `index` is its place in the rows as the
-    /// app gave them (every section in order, a closed section's rows counted), `tag` its tag.
+    /// Row (or rail button) was clicked: `index` is its flat position across all sections in
+    /// order (including closed sections), and `tag` is its caller tag.
     RowClicked,
     /// A disclosure triangle (or Left / Right on a row): `index` and `tag` name the row, `expand`
     /// says whether the children should show now.
@@ -994,10 +992,8 @@ azul_core::impl_managed_callback! {
 // The widget
 // ---------------------------------------------------------------------------
 
-/// The standard left sidebar: sections of rows, a rail of quick-access buttons and status
-/// indicators as its collapsed state.
-///
-/// The fields stand in the order of their alignment (the ABI check wants no padding between them).
+/// Standard left sidebar widget with collapsible sections, a quick-access icon rail, and
+/// status indicators (fields ordered by descending alignment for C-ABI layout checks).
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct Sidebar {
@@ -1020,7 +1016,7 @@ pub struct Sidebar {
     /// The DOM id of the sidebar's root (`#id` in a selector, an e2e script finds it by it); empty
     /// for none.
     pub dom_id: AzString,
-    /// The widget theme this sidebar is PINNED to, or `None` to follow the app theme.
+    /// Widget theme this sidebar is pinned to, or `None` to follow the application theme.
     pub theme: OptionUiTheme,
     /// The state the app keeps and rebuilds with.
     pub state: SidebarState,
@@ -1036,10 +1032,10 @@ pub struct Sidebar {
     pub controls_left: f32,
     /// How tall the band they sit in is (the title bar's height).
     pub controls_height: f32,
-    /// The width of the frame the sidebar stands in, px; 0 when the app does not say. With it a
-    /// phone's drawer has a width in px (a share of the frame up to its cap) like the rail and the
-    /// handle, so the column's width can be TWEENED between the states (the sidebar slides open
-    /// and shut); without it the drawer is a percent share and the column jumps.
+    /// Width of the enclosing frame in logical pixels (`0.0` if unspecified).
+    ///
+    /// When non-zero, phone drawers use an explicit pixel width so column width transitions
+    /// animate smoothly instead of jumping.
     pub frame_width: f32,
     /// Whether the toggle's round includes the 16 px handle.
     pub handle_in_cycle: bool,
@@ -1238,11 +1234,10 @@ impl Sidebar {
         self
     }
 
-    /// Keeps the room the OS's window controls need: a band `height` px tall at the top (it moves
-    /// the window), over which the controls (macOS's traffic lights: 78 px wide, the title bar's
-    /// height) sit and overhang the 18 px rail. `left` 0: the controls are not at the left,
-    /// nothing is kept. A phone has no window controls, whatever it is told (a camera housing's
-    /// safe area is not one): nothing is kept there.
+    /// Reserves top-left space of `left` by `height` logical pixels for OS window controls
+    /// (such as macOS traffic lights, 78 px wide) overhanging the 18 px rail.
+    ///
+    /// No space is reserved when `left` is `0.0` or on phone form factors.
     pub const fn set_window_controls(&mut self, left: f32, height: f32) {
         self.controls_left = left;
         self.controls_height = height;
@@ -1255,8 +1250,8 @@ impl Sidebar {
         self
     }
 
-    /// The width of the frame the sidebar stands in, px (what `LayoutCallbackInfo::get_window_width`
-    /// says for an app whose window is the frame): the column then animates between its states.
+    /// Sets the enclosing frame width in logical pixels (such as `LayoutCallbackInfo::get_window_width`)
+    /// so column width transitions animate smoothly.
     pub const fn set_frame_width(&mut self, width: f32) {
         self.frame_width = width;
     }
@@ -1336,11 +1331,11 @@ impl Sidebar {
         column_width(self.state, self.form, self.expanded_width, self.controls_left)
     }
 
-    /// How far the tab row keeps from the window's left edge to clear the OS's window controls
-    /// that the sidebar does not cover: what the app hands the ribbon as `TabsInTitlebar::left`.
-    /// The 18 px rail and the 16 px handle are narrower than the controls and cover little of them
-    /// (macOS's traffic lights are 78 px: 60 px are left for the tab row to clear); an expanded
-    /// sidebar is wider than they are: 0.
+    /// Left padding in logical pixels needed by a title-bar tab row to clear OS window controls
+    /// not covered by the sidebar (`TabsInTitlebar::left`).
+    ///
+    /// Returns the uncovered remainder for the 18 px rail or 16 px handle (for example 60 px for
+    /// 78 px macOS traffic lights), or `0.0` when expanded or on phones.
     #[must_use]
     pub fn header_left_pad(&self) -> f32 {
         if self.form.is_phone() {
@@ -1349,10 +1344,11 @@ impl Sidebar {
         super::sidebar_layout::header_left_pad(self.controls_left, self.column().px)
     }
 
-    /// How far the content beside the sidebar starts from the window's left edge ON A PHONE, below
-    /// the tab row: the rail's 18 px (the handle's 16). 0 with the drawer open (it pushes
-    /// everything aside) and on a desktop (the sidebar is a column of the frame there, and the
-    /// ribbon starts after it). What the app hands the ribbon's content as its inset.
+    /// Left content inset in logical pixels below the tab row on phone form factors (`18.0` for
+    /// rail, `16.0` for handle).
+    ///
+    /// Returns `0.0` when the drawer is expanded or on desktop form factors where the sidebar
+    /// occupies a layout column.
     #[must_use]
     pub fn phone_content_inset(&self) -> f32 {
         if self.form.is_phone() && self.state != SidebarState::Expanded {

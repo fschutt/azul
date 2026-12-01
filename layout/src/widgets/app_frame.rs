@@ -223,11 +223,7 @@ impl AppFrame {
         self
     }
 
-    /// How far the body, the Preview and the footer keep from the left edge in this frame: a
-    /// phone's rail (18 px) or handle (16 px) stands beside them below the tab row; 0 on a
-    /// desktop (the sidebar is a column of the frame there), with the drawer open (it pushes
-    /// everything aside) and with no sidebar. What the app hands the ribbon's content as its
-    /// inset, so that the tab content clears the rail as well.
+    /// Left horizontal inset in pixels reserved for a phone rail (`18` px) or handle (`16` px) below the tab row (`0` on desktop, with no sidebar, or when the drawer is open), suitable for aligning ribbon tab content.
     #[must_use]
     pub fn rail_inset(&self) -> f32 {
         self.sidebar.as_ref().map_or(0.0, |sb| {

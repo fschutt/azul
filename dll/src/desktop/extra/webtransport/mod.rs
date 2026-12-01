@@ -94,9 +94,8 @@ pub struct WtStats {
     pub packet_loss_x1000: u32,
 }
 
-/// One inbound event from the room. Inspect `kind`; only the relevant fields are
-/// set (others are default/empty). `audio` is ready for `AudioSink::play`; `data`
-/// (for `Video`) is the encoded frame, ready for a `VideoDecoder`.
+/// Inbound WebTransport room event; inspect `kind` for populated fields (`audio` feeds
+/// `AudioSink::play`; `data` on `Video` holds an encoded frame for `VideoDecoder`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct WtEvent {
@@ -180,7 +179,7 @@ impl WtEvent {
     }
 }
 
-/// Optional `WtEvent` returned by `WebTransport::recv()` (None when nothing queued).
+/// Optional `WtEvent` returned by `WebTransport::recv()` (`None` when the receive queue is empty).
 #[repr(C, u8)]
 #[derive(Debug, Clone)]
 pub enum OptionWtEvent {

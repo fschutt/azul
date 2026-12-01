@@ -73,17 +73,17 @@ pub enum DownloadPolicy {
 /// Where the model is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelPhase {
-    /// The file is there and complete: nothing to do.
+    /// Model file is present and complete; no action required.
     Present,
     /// It is being fetched: [`ModelState::bytes_done`] of [`ModelState::bytes_total`].
     Downloading,
     /// It is not there, the policy is `Ask` and nobody has allowed it: the app asks its user.
     NeedsConsent,
-    /// It is not there and nothing will fetch it (the policy is `Never`, or `Automatic` before the first need).
+    /// Model file is absent and will not be fetched automatically (policy is `Never`, or `Automatic` before first use).
     Missing,
     /// The last attempt failed: [`ModelState::message`] says how; allowing again tries again.
     Failed,
-    /// It is not there and the program is offline: nothing is fetched.
+    /// Model file is absent and cannot be fetched because the device is offline.
     Offline,
     /// There is no folder to keep it in: the app names one.
     NoFolder,

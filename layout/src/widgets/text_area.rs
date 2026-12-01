@@ -241,10 +241,7 @@ pub struct TextArea {
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Optional custom CSS properties applied to the inner text element.
     pub label_style: OptionCssPropertyWithConditionsVec,
-    /// What this control is CALLED, for assistive technology.
-    ///
-    /// Carried by the WIDGET so it knows at build time whether it was named;
-    /// forwarded into the accessibility declaration it already builds.
+    /// Accessible label exposed to assistive technology via the widget's generated accessibility declaration.
     pub accessibility_name: OptionString,
     /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: crate::widgets::themes::OptionUiTheme,
@@ -658,21 +655,14 @@ impl TextArea {
         s
     }
 
-    /// Renders the widget.
+    /// Renders the multi-line text area into a `Dom` subtree.
     ///
-    /// The container is the `contenteditable` host - the flag, the tab index and
-    /// the focus callbacks all sit on it, because focus events do not bubble and
-    /// the engine records an edit against the *focused* node. Its two children
-    /// are `<p>` blocks wrapping a bare text node each; nothing else is emitted,
-    /// in particular no caret node.
-    ///
-    /// Unpinned (`theme: None`, the default), the area follows the APP theme:
-    /// built in the structure of the theme its DOM is built for, every node
-    /// carrying flat's and flora's blocks (`themes::theme_blocks::follow_app_theme`).
+    /// - Places `contenteditable`, tab index, and focus callbacks on the outer container because focus events do not bubble; emits only two `<p>` child blocks wrapping bare text nodes (no synthetic caret node).
+    /// - When `theme` is `None` (default), includes both `flat` and `flora` theme blocks via `themes::theme_blocks::follow_app_theme`.
     ///
     /// # Returns
     ///
-    /// Resulting `Dom` value from `TextArea::dom`.
+    /// Rendered `Dom` subtree for this `TextArea`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};

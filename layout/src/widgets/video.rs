@@ -184,10 +184,8 @@ pub struct VideoWidget {
     pub on_mount: OptionVideoMount,
     /// Optional hook fired with every `VideoStatus` the decoder reports.
     pub on_status: OptionOnVideoStatus,
-    /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). The
-    /// picture is the source's own; the theme draws the widget's chrome - the
-    /// "no signal" poster shown until the first frame. A DOM-level choice:
-    /// switching it rebuilds the widget.
+    /// Widget theme used for chrome such as the "no signal" poster, or `None` to follow the
+    /// application theme (`AppConfig::with_theme`); switching rebuilds the widget.
     pub theme: OptionUiTheme,
 }
 
@@ -515,7 +513,7 @@ impl azul_core::host_invoker::HostOut for VideoSetup {
 }
 
 impl VideoSetup {
-    /// A setup that shares nothing
+    /// Creates a `VideoSetup` with no shared HTTP client or thread pool.
     ///
     /// # Returns
     ///
