@@ -1,11 +1,6 @@
-//! CSS properties for writing modes and clearing.
+//! CSS properties for writing modes (`LayoutWritingMode`) and clearing (`LayoutClear`).
 //!
-//! Key types:
-//! - [`LayoutWritingMode`] — `writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`)
-//! - [`LayoutClear`] — `clear` (`none`, `left`, `right`, `both`)
-//!
-//! Parse functions are gated behind the `parser` feature and are consumed
-//! by the CSS property system in `property.rs`.
+//! Parsers are gated behind the `parser` feature.
 
 use alloc::string::{String, ToString};
 
@@ -444,10 +439,7 @@ mod autotest_generated {
 
     #[test]
     fn display_impl_ignores_width_and_precision_flags() {
-        // The Display impl forwards through `write!(f, "{}", String)`, which writes
-        // straight to the underlying buffer and drops the outer formatter's flags.
-        // Padding/truncation therefore does NOT apply — pinning the real behaviour so
-        // callers never build a stylesheet assuming `{:>20}` aligns.
+        // `Display` forwards to `String`, which ignores outer padding and precision format flags.
         assert_eq!(format!("{:>20}", LayoutClear::Both), "both");
         assert_eq!(format!("{:.2}", LayoutClear::Both), "both");
         assert_eq!(
@@ -595,9 +587,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_is_ascii_case_sensitive() {
-        // NOTE: CSS keywords are ASCII case-insensitive per css-values-4, but these
-        // parsers match case-sensitively. Locking in the CURRENT behaviour; see the
-        // report for the spec deviation.
+        // CSS keywords are ASCII case-insensitive per css-values-4, but these parsers match
+        // case-sensitively; keep this test aligned with the current behavior.
         for upper in ["HORIZONTAL-TB", "Vertical-Rl", "VERTICAL-LR", "TB-LR"] {
             assert!(
                 parse_layout_writing_mode(upper).is_err(),
@@ -647,10 +638,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_trims_unicode_whitespace_beyond_css_whitespace() {
-        // `str::trim` uses the Unicode White_Space property, which is a SUPERSET of
-        // CSS whitespace (space, tab, LF, CR, FF). So NBSP-padded keywords parse
-        // here even though a spec-conformant CSS tokenizer would reject them.
-        // Asserting the CURRENT behaviour; see the report.
+        // `str::trim` strips Unicode `White_Space` (including NBSP), which is broader than CSS
+        // whitespace; this pins the current behavior.
         assert_eq!(
             parse_layout_clear("\u{00a0}both\u{00a0}"),
             Ok(LayoutClear::Both)
@@ -764,7 +753,7 @@ mod autotest_generated {
     fn parse_error_payload_borrows_the_trimmed_slice_not_the_whole_input() {
         let input = "   bogus-value   ";
         let LayoutClearParseError::InvalidValue(payload) = parse_layout_clear(input).unwrap_err();
-        // The error echoes the TRIMMED slice, not the raw input.
+        // The error echoes the trimmed slice, not the raw input.
         assert_eq!(payload, "bogus-value");
         assert_eq!(payload.len(), 11);
         // ...and it is a borrowed subslice of the original buffer, not a copy.

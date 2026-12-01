@@ -111,7 +111,7 @@ impl LayoutDisplay {
         matches!(self, Self::Table | Self::InlineTable)
     }
 
-    /// Returns true for layout-internal display types (CSS Display 3 §2.4):
+    /// Returns true for layout-internal display types (CSS Display 3 section 2.4):
     /// table-row-group, table-header-group, table-footer-group, table-row,
     /// table-column-group, table-column, table-cell, table-caption.
     #[must_use]
@@ -148,14 +148,11 @@ impl LayoutDisplay {
         )
     }
 
-    /// Returns true for an ATOMIC inline-level box (CSS Display 3 §2.2 / §5.1):
-    /// `inline-block`, `inline-flex`, `inline-table`, `inline-grid`. These are
-    /// inline-level but establish their own independent formatting context and
-    /// participate in their parent's IFC as a single opaque unit — unlike a
-    /// (non-atomic) inline box (`Inline`), whose content flows directly into the
-    /// IFC. `is_inline_level` covers both; this predicate is the distinction
-    /// between them (which the enum has variants for but previously had no way to
-    /// query).
+    /// Returns true for an atomic inline-level box (CSS Display 3 section 2.2 / 5.1):
+    /// `inline-block`, `inline-flex`, `inline-table`, or `inline-grid`.
+    ///
+    /// Unlike `Inline`, atomic inline boxes establish an independent formatting context and
+    /// participate in their parent's IFC as a single opaque unit (`is_inline_level` covers both).
     #[must_use]
     pub const fn is_atomic_inline(&self) -> bool {
         matches!(
@@ -168,7 +165,7 @@ impl LayoutDisplay {
         )
     }
 
-    /// Returns true for a list item (CSS Display 3 §2.4: `list-item` among
+    /// Returns true for a list item (CSS Display 3 section 2.4: `list-item` among
     /// the keywords): a box that steps the `list-item` counter and carries a
     /// marker.
     #[must_use]
@@ -243,7 +240,7 @@ impl PrintAsCssValue for LayoutFloat {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 #[derive(Clone, PartialEq, Eq)]
@@ -641,11 +638,9 @@ mod autotest_generated {
 
     #[test]
     fn creates_block_context_matches_an_exact_variant_set() {
-        // NOTE (spec deviation, pinned as *current* behaviour): CSS 2.1 §9.4.1
-        // also gives inline-blocks, table-cells and table-captions a new block
-        // formatting context, and flex/grid containers establish flex/grid
-        // formatting contexts rather than block ones. This implementation uses
-        // the narrower set below.
+        // Spec deviation (pinned behavior): CSS 2.1 section 9.4.1 also treats inline-blocks,
+        // table-cells, and table-captions as BFC roots, and flex/grid containers establish
+        // flex/grid contexts rather than block ones.
         const EXPECTED: [LayoutDisplay; 6] = [
             LayoutDisplay::Block,
             LayoutDisplay::FlowRoot,
@@ -1045,10 +1040,8 @@ mod autotest_generated {
 
     #[test]
     fn parsers_are_ascii_case_sensitive() {
-        // NOTE (spec deviation, pinned as *current* behaviour): CSS keywords are
-        // ASCII case-insensitive, so `display: BLOCK` is valid CSS. These
-        // parsers match exactly; the requirement asserted here is only that they
-        // reject deterministically instead of panicking.
+        // Spec deviation (pinned behavior): CSS keywords are ASCII case-insensitive, while these
+        // parsers match exact case and deterministically reject mismatched casing.
         for bad in ["BLOCK", "Block", "bLoCk", "INLINE-FLEX", "Table-Cell"] {
             assert!(
                 parse_layout_display(bad).is_err(),
@@ -1083,9 +1076,8 @@ mod autotest_generated {
 
     #[test]
     fn parsers_trim_unicode_whitespace_but_not_zero_width_characters() {
-        // `str::trim` uses the Unicode `White_Space` property, a strict superset
-        // of CSS whitespace (space, tab, LF, CR, FF). NBSP / ideographic space /
-        // line separator therefore pass as padding - pinned as current behaviour.
+        // `str::trim` uses Unicode `White_Space` (a superset of CSS whitespace), so NBSP,
+        // ideographic space, and line separator are trimmed (pinned behavior).
         assert_eq!(
             parse_layout_display("\u{a0}block\u{a0}"),
             Ok(LayoutDisplay::Block)

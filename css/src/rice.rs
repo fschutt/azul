@@ -1,61 +1,10 @@
-//! The end user's stylesheets: the "rice".
+//! User stylesheet ("rice") loader, sanitizer, and status reporter.
 //!
-//! Design: `scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md`
-//! (sections 4.1, 4.4, 7, 9, 9.2; pitfalls 7, 8, 12).
-//!
-//! # Where the files are
-//!
-//! The rice root is `~/.azul` (`%USERPROFILE%\.azul` on Windows). For every
-//! entry `n` of the app's THEME CHAIN (most specific first, the app's default
-//! theme last), the loader reads `<root>/css/<n>/*.css`, with `:` as a path
-//! segment because `:` is illegal in NTFS file names: `xyz:pink` is
-//! `css/xyz/pink/`. Files directly in `<root>/css/` are GLOBAL: their header's
-//! `theme:` names the theme they belong to (`css/foo.css` with
-//! `theme: abc-base` IS the base theme `abc-base`), and without one they are
-//! live under every theme. The legacy per-app file
-//! (`~/.config/azul/styles/<app>.css`; `%APPDATA%\azul\styles\` on Windows,
-//! `~/Library/Application Support/azul/styles/` on macOS) keeps loading, as a
-//! per-app, unthemed file.
-//!
-//! [`chain_directories`] is the one walk from a chain to its directories; the
-//! icon remap loader walks `<root>/icons/<n>/` with it.
-//!
-//! # The header
-//!
-//! The first comment of a file, `// ...` lines or one `/* ... */` block:
-//!
-//! ```css
-//! // theme: abc-base@1.4.0; priority: widgets; fallback: native; app: azwriter; azul: 0.2.*; requires: abc@^1.2
-//! ```
-//!
-//! | key | meaning |
-//! |---|---|
-//! | `theme` | the theme (and `@version`) the file belongs to; implied by its directory |
-//! | `priority` | `base` (default), `palette`, `app`, `widgets`, `force` or `off` |
-//! | `fallback` | the themes below this one in the chain ([`fallback_of`]) |
-//! | `app` | the file is inert for every other application |
-//! | `azul` | the ONE gate: azul versions the file applies to; no match, the file is ignored |
-//! | `requires` | theme-to-theme dependency, caret ranges; never gates, warns and attributes |
-//!
-//! Every rule of a file is wrapped in `@theme(<its theme>)` (so the chain's
-//! rank applies to it) and stamped with its priority's slot
-//! ([`RicePriority::rule_priority`]).
-//!
-//! # Precedence, hardening, attribution
-//!
-//! A per-app file (`app:` names this app, or the legacy file) beats the
-//! global files of its theme both ways: its rules come after theirs, and an
-//! explicit `priority:` in it replaces theirs for this app (`base` or `off`
-//! turns a global `widgets` theme down; `widgets` turns a global `base` up).
-//!
-//! Rice files are untrusted input: a remote `url()` drops its declaration, an
-//! `@import` is dropped, a file above [`MAX_RICE_FILE_BYTES`] is refused, and
-//! a theme name or symlink that would leave the rice root is refused.
-//!
-//! [`RiceStatus`] lists the chain, every file with its priority, version,
-//! `requires` check and live versus inert rules - the About panel and the
-//! `AZ_DEBUG` log print it. `AZ_RICING=off` loads nothing: the self-check a
-//! bug report states.
+//! Loads overrides from `<root>/css/<theme>/*.css` (`:` mapped to `/`), global
+//! files in `<root>/css/`, and legacy per-app stylesheets, wrapping rules in
+//! `@theme(<name>)` with header-configured priority and `fallback:` chains.
+//! Untrusted rules strip comments, `@import`, and remote `url()` declarations;
+//! `AZ_RICING=off` disables all filesystem reads.
 
 use alloc::{
     string::{String, ToString},
@@ -82,19 +31,15 @@ pub const MAX_RICE_FILE_BYTES: u64 = 1024 * 1024;
 /// name; the rest are ignored).
 pub const MAX_RICE_FILES_PER_DIR: usize = 256;
 
-/// Theme names that are the COLOUR SCHEME, never a theme (pitfall 5): a
-/// directory or `theme:` of this name is refused.
+/// Theme names reserved for color schemes and rejected as theme names.
 pub static RESERVED_THEME_NAMES: &[&str] = &["light", "dark"];
 
-/// The line every rice report ends with: the support policy and the
-/// self-check (pitfall 12, gap 5).
+/// Footer appended to every rice status report with the support policy.
 pub const RICE_SUPPORT_POLICY: &str = "A rice above `base` restyles this app beyond what it \
      was tested with: report visual issues to the theme's author, not the app's. Run with \
      AZ_RICING=off to check: a bug that reproduces without the rice is the app's.";
 
-// ---------------------------------------------------------------------------------------------
-// priorities
-// ---------------------------------------------------------------------------------------------
+// Priorities
 
 /// The `priority:` of a rice file: which cascade slot its rules take.
 ///
@@ -167,9 +112,7 @@ impl RicePriority {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// the header
-// ---------------------------------------------------------------------------------------------
+// Header parsing
 
 /// One `requires:` entry: `abc-base@^1.2`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -204,8 +147,7 @@ pub struct RiceHeader {
 
 const HEADER_KEYS: &str = "theme, priority, fallback, app, azul, requires";
 
-/// The text of a source's FIRST comment, if the source starts with one: the
-/// consecutive `//` lines, or the one `/* ... */` block.
+/// Returns the text of a source's leading comment (`//` lines or a single `/* ... */` block).
 fn header_comment(source: &str) -> Option<String> {
     let s = source.trim_start_matches('\u{feff}').trim_start();
     if let Some(rest) = s.strip_prefix("/*") {
@@ -250,13 +192,8 @@ fn non_empty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-/// Parse the header meta-comment of a rice file: its first comment, `key:
-/// value` items separated by `;` or line breaks.
-///
-/// Free text in the comment is ignored. A key the loader does not know is a
-/// warning only when the comment has at least one key it does know (so an
-/// ordinary leading comment stays silent, and a typo in a real header does
-/// not).
+/// Parses `key: value` metadata items from the leading comment of a rice file
+/// (warns on unknown keys only if at least one known rice header key is present).
 #[must_use]
 pub fn parse_rice_header(source: &str) -> RiceHeader {
     let mut header = RiceHeader::default();
@@ -330,9 +267,7 @@ pub fn parse_rice_header(source: &str) -> RiceHeader {
     header
 }
 
-// ---------------------------------------------------------------------------------------------
-// versions
-// ---------------------------------------------------------------------------------------------
+// Versions
 
 /// A version component without its pre-release / build suffix (`0-beta` is `0`).
 fn numeric_part(component: &str) -> &str {
@@ -391,21 +326,15 @@ fn wildcard_matches(pattern: &str, version: &str) -> bool {
     true
 }
 
-/// Does the running azul `running` match the `azul:` list `patterns`?
-///
-/// An OR list; empty (the key is absent) matches everywhere. Each entry is a
-/// version with `*` as wildcard (`0.2.*`), or a plain version that matches as a
-/// prefix (`0.2` is every `0.2.x`).
+/// Returns `true` if `running` matches any `azul:` pattern in `patterns`
+/// (empty matches all; supports `*` wildcards and minor-version prefixes).
 #[must_use]
 pub fn azul_version_matches(patterns: &[String], running: &str) -> bool {
     patterns.is_empty() || patterns.iter().any(|p| wildcard_matches(p, running))
 }
 
-/// Does `version` satisfy the Cargo-style `range`?
-///
-/// `^1.2` (and a bare `1.2`): same left-most non-zero component; `~1.2`: same
-/// major.minor; `=1.2.3`, `>=`, `>`, `<=`, `<`; `1.*` wildcards; `*` or empty:
-/// any.
+/// Checks whether `version` satisfies a Cargo-style version constraint (`^`, `~`,
+/// comparison operators, wildcards, or `*`).
 #[must_use]
 pub fn version_satisfies(range: &str, version: &str) -> bool {
     let Some(have) = version_parts(version) else {
@@ -435,7 +364,7 @@ pub fn version_satisfies(range: &str, version: &str) -> bool {
         "=" => given.iter().enumerate().all(|(i, g)| have[i] == *g),
         "~" => have >= base && have[0] == base[0] && (given.len() < 2 || have[1] == base[1]),
         _ => {
-            // Caret: the left-most non-zero GIVEN component may not change.
+            // Caret: the left-most non-zero given component may not change.
             if have < base {
                 return false;
             }
@@ -453,9 +382,7 @@ pub fn version_satisfies(range: &str, version: &str) -> bool {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// hardening
-// ---------------------------------------------------------------------------------------------
+// Hardening
 
 /// A rice source after [`sanitize_rice_source`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -626,28 +553,20 @@ fn drop_remote_urls(bytes: &mut [u8], warnings: &mut Vec<String>) {
     }
 }
 
-/// Make a rice source safe to parse.
-///
-/// Comments are blanked (`//` lines included, which CSS does not have),
-/// `@import` statements dropped, and every declaration with a REMOTE `url()`
-/// dropped (a rice cannot make the app fetch from the network, pitfall 8). A
-/// relative, `file:///` or `data:` url stays. One warning per drop.
+/// Strips comments, `@import` rules, and declarations with remote `url()` values
+/// while keeping relative, `file:///`, and `data:` URLs (emitting one warning per drop).
 #[must_use]
 pub fn sanitize_rice_source(source: &str) -> SanitizedRice {
     let mut bytes = blank_comments(source);
     let mut warnings = Vec::new();
     drop_imports(&mut bytes, &mut warnings);
     drop_remote_urls(&mut bytes, &mut warnings);
-    // Every blanked range starts and ends at an ASCII delimiter or covers
-    // whole characters, so this is valid UTF-8. Fail CLOSED if it is not:
-    // handing back the original would hand back the remote url.
+    // Every blanked range aligns to ASCII delimiters or full chars; fail closed on invalid UTF-8.
     let source = String::from_utf8(bytes).unwrap_or_default();
     SanitizedRice { source, warnings }
 }
 
-/// Does the (sanitized) source declare custom properties and nothing else?
-/// A declaration is a `key: value` segment ended by `;` or `}` inside a
-/// block; a segment ended by `{` is a selector or an at-rule prelude.
+/// Returns `true` if the sanitized source contains only custom-property declarations.
 fn is_palette_source(source: &str) -> bool {
     let mut declarations = 0usize;
     let mut depth = 0usize;
@@ -679,12 +598,8 @@ fn is_palette_source(source: &str) -> bool {
     declarations > 0
 }
 
-/// The on-disk path segments of the theme `name` (`xyz:pink` is
-/// `["xyz", "pink"]`), or `None` when the name is refused.
-///
-/// A segment must be ASCII letters, digits, `-` and `_` (so no `..`, no
-/// separator, nothing absolute), no segment may be empty, and the name may not
-/// start with a colour scheme ([`RESERVED_THEME_NAMES`]).
+/// Splits theme `name` (`xyz:pink` -> `["xyz", "pink"]`) into safe path segments,
+/// returning `None` for empty/non-ASCII-ident segments or [`RESERVED_THEME_NAMES`].
 #[must_use]
 pub fn theme_dir_segments(name: &str) -> Option<Vec<&str>> {
     let segments: Vec<&str> = name.split(':').collect();
@@ -702,11 +617,8 @@ pub fn theme_dir_segments(name: &str) -> Option<Vec<&str>> {
     (valid && !reserved).then_some(segments)
 }
 
-/// THE walk from a theme chain to its directories under the rice root.
-///
-/// `<root>/<kind>/<segment>/<segment>/` for every entry, in chain order,
-/// refused names ([`theme_dir_segments`]) left out. `kind` is `"css"` for
-/// the stylesheets and `"icons"` for the icon remap tables.
+/// Maps a theme chain to `<root>/<kind>/<segment>/...` directories in chain order,
+/// skipping invalid theme names (`kind` is `"css"` or `"icons"`).
 #[must_use]
 pub fn chain_directories(root: &Path, kind: &str, chain: &[String]) -> Vec<(String, PathBuf)> {
     chain
@@ -722,20 +634,15 @@ pub fn chain_directories(root: &Path, kind: &str, chain: &[String]) -> Vec<(Stri
         .collect()
 }
 
-// ---------------------------------------------------------------------------------------------
-// where the files are
-// ---------------------------------------------------------------------------------------------
+// File discovery
 
-/// Where the rice loader looks, and for whom.
-///
-/// [`Self::from_lookup`] for the home directory of an environment; [`Self::with_root`] for
-/// anything else (every test).
+/// Filesystem root and application identity used by the rice loader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RiceEnv {
     /// The rice root (`~/.azul`), holding `css/<theme>/` and `icons/<theme>/`.
     /// `None`: no theme directories.
     pub root: Option<PathBuf>,
-    /// The legacy per-app stylesheet. `None`: none.
+    /// Legacy per-app stylesheet path, if any.
     pub legacy_file: Option<PathBuf>,
     /// This application's name, what `app:` is matched against
     /// (case-insensitive): the executable's file stem.
@@ -745,7 +652,7 @@ pub struct RiceEnv {
 }
 
 impl RiceEnv {
-    /// A rice root at `root`, for the application `app`, with no legacy file.
+    /// Constructs a [`RiceEnv`] rooted at `root` for `app` with no legacy file.
     #[must_use]
     pub fn with_root(root: impl Into<PathBuf>, app: &str) -> Self {
         Self {
@@ -756,8 +663,7 @@ impl RiceEnv {
         }
     }
 
-    /// The one of the environment `env`: `~/.azul` under its home directory, the legacy file of
-    /// this executable, its name.
+    /// Constructs a [`RiceEnv`] from `env` using `~/.azul` and the current executable.
     #[must_use]
     pub fn from_lookup(env: &dyn crate::env::EnvSource) -> Self {
         let app = std::env::current_exe()
@@ -796,11 +702,8 @@ pub fn default_rice_root(env: &dyn crate::env::EnvSource) -> Option<PathBuf> {
     home_dir(env).map(|home| home.join(".azul"))
 }
 
-/// The legacy per-app stylesheet of `app`, under the directories the environment `env` names.
-///
-/// `$XDG_CONFIG_HOME` (else `~/.config`) `/azul/styles/<app>.css` on Linux and
-/// the BSDs, `~/Library/Application Support/azul/styles/<app>.css` on macOS,
-/// `%APPDATA%\azul\styles\<app>.css` on Windows.
+/// Resolves the platform legacy per-app stylesheet path for `app` from `env`
+/// (`XDG_CONFIG_HOME` / `~/.config`, macOS `Application Support`, or Windows `%APPDATA%`).
 #[must_use]
 pub fn legacy_stylesheet_path(app: &str, env: &dyn crate::env::EnvSource) -> Option<PathBuf> {
     let config = if cfg!(target_os = "windows") {
@@ -818,9 +721,7 @@ pub fn legacy_stylesheet_path(app: &str, env: &dyn crate::env::EnvSource) -> Opt
     )
 }
 
-// ---------------------------------------------------------------------------------------------
-// the status listing (FFI)
-// ---------------------------------------------------------------------------------------------
+// Status listing (FFI)
 
 /// What became of one rice file.
 #[repr(C)]
@@ -1033,18 +934,14 @@ const fn or_none(s: &str) -> &str {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// loading
-// ---------------------------------------------------------------------------------------------
+// Loading
 
 /// The rice of one theme chain: every applied file's rules, stamped and
 /// wrapped, in one stylesheet, and the listing of what was found.
 #[derive(Debug, Clone, Default)]
 pub struct LoadedRice {
-    /// The user-origin stylesheet: every applied rule, least specific theme
-    /// first, each wrapped in `@theme(<its theme>)` and stamped with its
-    /// file's priority. Unscoped: it addresses the whole window
-    /// (`StyledDom::create_from_dom_with_user_sheets`).
+    /// Merged user-origin stylesheet ordered least-specific-theme first, with each
+    /// file's rules wrapped in `@theme(<name>)` and stamped with its priority.
     pub css: Css,
     /// The listing. Its live / inert counts are filled in by
     /// [`Self::status_under`]; here every rule of an applied file counts as
@@ -1202,11 +1099,8 @@ fn push_unique(out: &mut Vec<String>, items: &[String]) {
     }
 }
 
-/// The `fallback:` list of the theme `name`, from the headers of its files (its
-/// directory's, and the global files whose `theme:` names it).
-///
-/// In file order, de-duplicated. Only files that apply to this app and this
-/// azul speak. What the theme chain's expansion asks ([`rice_chain`]).
+/// Collects deduplicated `fallback:` targets for theme `name` from headers of
+/// matching rice files in file order.
 #[must_use]
 pub fn fallback_of(env: &RiceEnv, name: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1232,12 +1126,8 @@ pub fn fallback_of(env: &RiceEnv, name: &str) -> Vec<String> {
     out
 }
 
-/// The theme chain the rice of `head` is loaded for, and the expansion's
-/// warnings.
-///
-/// The theme chain's expansion (`crate::theme_chain::expand_chain`: `:`
-/// prefixes, `fallback:` headers transitively, `app_default` as the floor), fed
-/// by the headers this loader parses.
+/// Expands the active theme chain starting at `head` using rice `fallback:` headers
+/// and `app_default`, returning `(chain, warnings)`.
 #[must_use]
 pub fn rice_chain(env: &RiceEnv, head: &str, app_default: &str) -> (Vec<String>, Vec<String>) {
     let fallback = |name: &str| fallback_of(env, name);
@@ -1377,8 +1267,8 @@ fn resolve(raw: RawFile, env: &RiceEnv, warnings: &mut Vec<String>) -> Entry {
     }
 }
 
-/// Pitfall 7: an explicit `priority:` in a per-app file replaces the
-/// priority of the global files of the same theme for this app - both ways.
+/// Applies explicit `priority:` overrides from per-app files to global files of the
+/// same theme for this application.
 fn apply_per_app_priorities(entries: &mut [Entry], env: &RiceEnv, warnings: &mut Vec<String>) {
     let mut scopes: Vec<Option<String>> = Vec::new();
     for e in entries.iter() {
@@ -1498,8 +1388,7 @@ fn check_requirements(entries: &mut [Entry], warnings: &mut Vec<String>) {
     }
 }
 
-/// The rice files [`load_rice`] reads for `chain`, in collection order: the
-/// global files, the chain's directories, the legacy file.
+/// Collects raw rice files for `chain` in load order (global, chain dirs, legacy).
 fn collect_raw_files(
     env: &RiceEnv,
     chain: &[String],
@@ -1538,13 +1427,8 @@ fn collect_raw_files(
     raws
 }
 
-/// Load the rice of the theme chain `chain` (most specific first) from
-/// `env`: the global files, every chain entry's directory, the legacy file.
-///
-/// The returned stylesheet orders the rules for the cascade: files of themes
-/// outside the chain (inert), unthemed files, then the chain from its last
-/// entry to its head; per-app files after the global files of their theme.
-/// At equal priority the chain's rank decides, then this order.
+/// Loads and sanitizes all rice files for `chain` (most specific first) from `env`,
+/// ordering rules for the cascade by theme rank, global vs. per-app, and file order.
 #[must_use]
 pub fn load_rice(env: &RiceEnv, chain: &[String]) -> LoadedRice {
     let mut warnings: Vec<String> = Vec::new();
@@ -1558,9 +1442,8 @@ pub fn load_rice(env: &RiceEnv, chain: &[String]) -> LoadedRice {
     clamp_unthemed(&mut entries, &mut warnings);
     check_requirements(&mut entries, &mut warnings);
 
-    // Cascade order: themes outside the chain, unthemed, then the chain from
-    // its floor to its head; within a group global before per-app, then the
-    // collection order (global files, directory files, legacy; by name).
+    // Order rules for cascade: out-of-chain, unthemed, then chain floor-to-head
+    // (global before per-app within each group).
     let group = |e: &Entry| -> usize {
         e.theme.as_ref().map_or(1, |t| {
             chain.iter().position(|c| c == t).map_or(0, |rank| 2 + (chain.len() - 1 - rank))
@@ -1649,14 +1532,9 @@ pub fn load_rice(env: &RiceEnv, chain: &[String]) -> LoadedRice {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// the process's rice
-// ---------------------------------------------------------------------------------------------
+// Process-wide rice state
 
-/// The rice of this process: where it is read from, what was loaded for
-/// which chain head, and the watch state. `None` until [`install`]: a
-/// process that never calls it (a test, a headless tool) never reads the
-/// home directory.
+/// Process-global rice configuration, cached chain loads, and file-watch state.
 #[derive(Debug)]
 struct ProcessRice {
     env: RiceEnv,
@@ -1670,10 +1548,7 @@ struct ProcessRice {
     reload_signal: bool,
     /// A load whose listing nobody printed yet.
     report_pending: bool,
-    /// [`installed_fallback_of`]'s answers: the chain builder runs whenever
-    /// a context is built (every restyle, every widget's structure pick),
-    /// and the headers only change with the rice tree - a watch reload
-    /// clears this.
+    /// Cached [`installed_fallback_of`] results, cleared on watch reload.
     fallbacks: alloc::collections::BTreeMap<String, Vec<String>>,
 }
 
@@ -1686,10 +1561,8 @@ fn with_process<R>(f: impl FnOnce(&mut Option<ProcessRice>) -> R) -> R {
     f(&mut guard)
 }
 
-/// Start this process's rice: read from `env`, in the `AZ_RICING` mode `mode`.
-///
-/// `App::create` calls it with [`RiceEnv::from_lookup`] and the mode of
-/// [`RicingMode::from_lookup`]. Nothing is read until a window asks ([`rice_for_theme`]).
+/// Initializes process-wide rice configuration without reading disk until requested
+/// by [`rice_for_theme`].
 pub fn install(env: RiceEnv, mode: RicingMode) {
     with_process(|p| {
         *p = Some(ProcessRice {
@@ -1757,12 +1630,8 @@ pub fn generation() -> u64 {
     with_process(|p| p.as_ref().map_or(0, |p| p.generation))
 }
 
-/// `AZ_RICING=watch`: has a rice file changed since the last poll?
-///
-/// If so the loaded rice is dropped (the next [`rice_for_theme`] reloads), the
-/// [`generation`] moves on, and [`take_reload_signal`] answers `true` once.
-/// Reads the file tree (names, sizes, modification times) - call it off the
-/// event loop, a few times a second. `false` in any other mode.
+/// Polls rice file metadata under `AZ_RICING=watch`; clears the cache, bumps
+/// [`generation`], and sets [`take_reload_signal`] if files changed.
 #[must_use]
 pub fn poll_watch() -> bool {
     let Some(env) = with_process(|p| {
@@ -1805,9 +1674,8 @@ pub fn take_reload_signal() -> bool {
     })
 }
 
-/// The listing of a load nobody printed yet, under `ctx` - what the shell
-/// logs after a window was styled (visible under `AZ_DEBUG`). `None` when
-/// there is nothing new.
+/// Returns the status of the latest unprinted rice load under `ctx`, or `None` if
+/// already consumed.
 #[must_use]
 pub fn take_pending_status(ctx: &DynamicSelectorContext) -> Option<RiceStatus> {
     let loaded = with_process(|p| {
@@ -1820,9 +1688,8 @@ pub fn take_pending_status(ctx: &DynamicSelectorContext) -> Option<RiceStatus> {
     Some(loaded.status_under(ctx))
 }
 
-/// The listing of this process's rice under `ctx` (its chain replaced by
-/// the rice's). Before anything was loaded: the mode, root and app, and why
-/// there is nothing.
+/// Returns the current process rice status under `ctx` (or configuration details
+/// before any load).
 #[must_use]
 pub fn rice_status(ctx: Option<&DynamicSelectorContext>) -> RiceStatus {
     let (loaded, mode, env) = with_process(|p| {
@@ -1858,14 +1725,11 @@ pub fn rice_status(ctx: Option<&DynamicSelectorContext>) -> RiceStatus {
     }
 }
 
-/// [`fallback_of`] against this process's rice root.
-///
-/// What the theme chain of the cascade (`DynamicSelectorContext::theme_chain`)
-/// asks, so the window's chain and the rice's chain are one chain. Empty before
-/// [`install`] and under `AZ_RICING=off`.
+/// Queries cached `fallback:` targets for `name` from the process rice root
+/// (empty before [`install`] or under `AZ_RICING=off`).
 #[must_use]
 pub fn installed_fallback_of(name: &str) -> Vec<String> {
-    // No rice (headless, tests, `AZ_RICING=off`): nothing, without a read.
+    // Return empty without disk I/O when rice is unconfigured or disabled.
     let cached = with_process(|p| match p.as_ref() {
         Some(p) if p.mode != RicingMode::Off => Some(p.fallbacks.get(name).cloned()),
         _ => None,
@@ -1888,8 +1752,7 @@ pub fn installed_fallback_of(name: &str) -> Vec<String> {
     found
 }
 
-/// A hash of the rice tree's file names, sizes and modification times (and
-/// the legacy file's). Bounded: 8 directory levels, 4096 entries.
+/// Hashes rice file names, sizes, and mtimes (bounded to 8 directory levels, 4096 entries).
 fn fingerprint(env: &RiceEnv) -> u64 {
     use core::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

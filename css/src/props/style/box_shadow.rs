@@ -82,11 +82,10 @@ impl StyleBoxShadow {
         self.spread_radius.scale_for_dpi(scale_factor);
     }
 
-    /// This shadow with no size and no strength: what a slot without a shadow
-    /// stands for while a shadow comes or goes (CSS Backgrounds 3 s7.1: "a
-    /// transparent shadow" whose lengths are all zero). It keeps its own hue
-    /// at alpha 0 - a tween toward transparent BLACK would darken a fading
-    /// gold rim on its way out - and its lengths keep their units.
+    /// Returns a zero-sized transparent copy of this shadow for fade-in/out transitions.
+    ///
+    /// Preserves hue (at alpha 0) and length units so interpolating toward transparent
+    /// black does not darken a fading shadow (CSS Backgrounds 3 section 7.1).
     #[must_use]
     pub(crate) fn faded_out(&self) -> Self {
         let none = |len: PixelValueNoPercent| PixelValueNoPercent {
@@ -102,9 +101,9 @@ impl StyleBoxShadow {
         }
     }
 
-    /// This shadow on its way to `other` at `t`: every length and the colour
-    /// tween. Inset or outset is this shadow's; [`interpolate_shadow`] pairs
-    /// only shadows that agree on it.
+    /// Interpolates every length and color toward `other` at progress `t`.
+    ///
+    /// Keeps `self.clip_mode`; [`interpolate_shadow`] only pairs matching clip modes.
     #[must_use]
     pub(crate) fn interpolate(&self, other: &Self, t: f32) -> Self {
         // An equal length is kept as it is: the fixed-point round trip of a
@@ -129,21 +128,11 @@ impl StyleBoxShadow {
     }
 }
 
-/// The shadow a shadow slot shows on its way from `from` to `to` at `t`
-/// (the eased progress, `0..=1`; `None`: no shadow) - every frame of a
-/// `box-shadow` or `text-shadow` transition.
+/// Interpolates a shadow slot between `from` and `to` at progress `t` (`0..=1`).
 ///
-/// Two shadows tween every length and their colour. A shadow that comes or
-/// goes tweens with a transparent shadow of zero size
-/// ([`StyleBoxShadow::faded_out`]), so it fades in or out where it stands. An
-/// inset shadow and an outset one have nothing in between: the first fades
-/// out over the first half and the second in over the second - the nearest a
-/// slot holding one shadow comes to cross-fading two (CSS would not animate
-/// them at all).
-///
-/// flora's hover glow is two shadows - the gold rim and the bloom off the
-/// stone - and its lip, its pressed well and its keyboard ring are shadows
-/// too; with no tween a shadow held, then jumped half way.
+/// - Missing endpoints fade via [`StyleBoxShadow::faded_out`].
+/// - Mismatched inset/outset modes fade `from` out over the first half (`t < 0.5`)
+///   and fade `to` in over the second half.
 #[must_use]
 pub(crate) fn interpolate_shadow(
     from: Option<&StyleBoxShadow>,
@@ -217,7 +206,7 @@ impl crate::codegen::format::FormatAsRustCode for StyleBoxShadow {
     }
 }
 
-// --- PARSER ---
+// Parser
 
 /// Error returned when parsing a CSS shadow value fails.
 #[derive(Clone, PartialEq)]
@@ -289,20 +278,11 @@ impl CssShadowParseErrorOwned {
 /// [`box_shadow_slots`]).
 pub const MAX_BOX_SHADOWS: usize = 4;
 
-/// The four shadow slots a `box-shadow` list fills, as `[left, right, top,
-/// bottom]`; `None` for an empty list.
+/// Maps up to [`MAX_BOX_SHADOWS`] shadows into `[left, right, top, bottom]` slots
+/// (`None` if `list` is empty).
 ///
-/// CSS paints the FIRST shadow of a list on top. The painter paints each
-/// DISTINCT slot shadow once, in slot order left, right, top, bottom - the
-/// last on top (`azul_layout::solver3::getters::get_box_shadows`). So the
-/// list fills the slots from the bottom up: bottom = 1st, top = 2nd, right =
-/// 3rd, left = 4th. A slot a shorter list leaves over repeats the list's LAST
-/// shadow, which paints nothing twice - one shadow fills all four slots, as
-/// the shorthand always did. Shadows past the [`MAX_BOX_SHADOWS`]th are
-/// dropped (the stylesheet parser warns).
-///
-/// A list that names the same shadow twice paints it once, at its lowest
-/// position.
+/// Fills slots bottom-up (`bottom`, `top`, `right`, `left`) so the painter renders
+/// the first CSS shadow on top, repeating the last kept shadow for remaining slots.
 #[must_use]
 pub fn box_shadow_slots(list: &[StyleBoxShadow]) -> Option<[StyleBoxShadow; MAX_BOX_SHADOWS]> {
     let kept = &list[..list.len().min(MAX_BOX_SHADOWS)];
@@ -311,12 +291,8 @@ pub fn box_shadow_slots(list: &[StyleBoxShadow]) -> Option<[StyleBoxShadow; MAX_
     Some([nth(3), nth(2), nth(1), nth(0)])
 }
 
-/// Parses a `box-shadow` value: one shadow or a comma-separated list of them,
-/// such as `"0 1px 2px red, 0 0 0 1px blue"`.
-///
-/// Split at top-level commas only (`rgba(0, 0, 0, 0.5)` stays one colour);
-/// every shadow must parse, as in CSS, where one invalid shadow invalidates the
-/// list.
+/// Parses a comma-separated `box-shadow` list, splitting only at top-level commas
+/// so color functions stay intact and failing if any item is invalid.
 #[cfg(feature = "parser")]
 /// # Errors
 ///
@@ -335,11 +311,10 @@ pub fn parse_style_box_shadow_list(
         .collect()
 }
 
-/// Parses a CSS box-shadow, such as `"5px 10px #888 inset"`.
+/// Parses a single CSS `box-shadow` value (such as `"5px 10px #888 inset"`).
 ///
-/// Note: This parser does not handle the `none` keyword, as that is handled by the
-/// `CssPropertyValue` enum wrapper. It parses ONE shadow; a comma-separated
-/// list is [`parse_style_box_shadow_list`].
+/// Does not handle `none` (handled by `CssPropertyValue`); for comma-separated
+/// lists, use [`parse_style_box_shadow_list`].
 #[cfg(feature = "parser")]
 /// # Errors
 ///
@@ -347,8 +322,7 @@ pub fn parse_style_box_shadow_list(
 pub fn parse_style_box_shadow(input: &str) -> Result<StyleBoxShadow, CssShadowParseError<'_>> {
     use crate::props::basic::parse::split_string_respect_whitespace;
 
-    // Parenthesis-aware: `rgba(16, 24, 40, 0.1)` is ONE component. A plain
-    // `split_whitespace` tore it into four and dropped the whole declaration.
+    // Parenthesis-aware so `rgba(16, 24, 40, 0.1)` stays one component.
     let mut parts: Vec<&str> = split_string_respect_whitespace(input);
     let mut shadow = StyleBoxShadow::default();
 
@@ -358,11 +332,8 @@ pub fn parse_style_box_shadow(input: &str) -> Result<StyleBoxShadow, CssShadowPa
         parts.remove(pos);
     }
 
-    // The color can also be anywhere. Find it, set the color, and remove it.
-    // It's the only part that isn't a length. We iterate from the back because
-    // it's slightly more common for the color to be last. A `system:` colour
-    // keyword is a colour too (its token, resolved where the shadow is read) -
-    // `box-shadow`, `text-shadow` and `drop-shadow()` all come through here.
+    // Color can appear anywhere; search from the back since trailing colors are most
+    // common (including `system:` tokens for `box-shadow`, `text-shadow`, and `drop-shadow()`).
     if let Some((pos, color)) = parts
         .iter()
         .enumerate()
@@ -594,13 +565,11 @@ mod autotest_generated {
         ]
     }
 
-    // ---------------------------------------------------------------
     // serializer: BoxShadowClipMode::fmt
-    // ---------------------------------------------------------------
 
     #[test]
     fn clip_mode_display_outset_is_empty_inset_is_keyword() {
-        // Outset is the CSS default and is deliberately NOT written out.
+        // Outset is the CSS default and is not written out.
         assert_eq!(BoxShadowClipMode::Outset.to_string(), "");
         assert_eq!(BoxShadowClipMode::Inset.to_string(), "inset");
     }
@@ -617,13 +586,12 @@ mod autotest_generated {
 
     #[test]
     fn clip_mode_display_with_format_flags_does_not_panic() {
-        // The impl writes straight to the formatter, so width/fill/precision are
-        // ignored rather than applied -- assert only that nothing panics and the
-        // keyword survives.
+        // Formatter writes directly, ignoring width/fill/precision; verify it
+        // does not panic and preserves the keyword.
         assert!(format!("{:>16}", BoxShadowClipMode::Inset).contains("inset"));
         assert!(format!("{:*<16}", BoxShadowClipMode::Inset).contains("inset"));
         assert!(format!("{:.2}", BoxShadowClipMode::Inset).contains("inset"));
-        // Outset writes nothing at all, whatever the flags.
+        // Outset produces an empty string regardless of format flags.
         assert_eq!(format!("{:>16}", BoxShadowClipMode::Outset), "");
     }
 
@@ -637,9 +605,7 @@ mod autotest_generated {
         assert!(BoxShadowClipMode::Outset < BoxShadowClipMode::Inset);
     }
 
-    // ---------------------------------------------------------------
     // numeric: StyleBoxShadow::scale_for_dpi
-    // ---------------------------------------------------------------
 
     fn scaled(mut s: StyleBoxShadow, factor: f32) -> StyleBoxShadow {
         s.scale_for_dpi(factor);
@@ -794,9 +760,7 @@ mod autotest_generated {
         assert_eq!(s.color, ColorU::new(1, 2, 3, 4));
     }
 
-    // ---------------------------------------------------------------
     // getters: CssShadowParseError::to_contained / ..Owned::to_shared
-    // ---------------------------------------------------------------
 
     /// One error of each `CssShadowParseError` variant.
     fn error_corpus() -> Vec<CssShadowParseError<'static>> {
@@ -894,9 +858,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------
     // parser: parse_style_box_shadow -- malformed / boundary / unicode
-    // ---------------------------------------------------------------
 
     #[test]
     fn parse_valid_minimal_positive_control() {
@@ -1130,8 +1092,8 @@ mod autotest_generated {
 
     #[test]
     fn parse_unicode_input_does_not_panic() {
-        // parse_color_no_hash indexes by BYTE length, so multi-byte tokens behind
-        // a '#' must error instead of slicing through a char boundary.
+        // parse_color_no_hash indexes by byte length; multi-byte tokens after '#'
+        // must fail cleanly instead of slicing through a char boundary.
         for input in [
             "\u{1F600}",
             "\u{1F600} \u{1F600}",
@@ -1148,9 +1110,8 @@ mod autotest_generated {
             let _ = parse_style_box_shadow(input); // must not panic
         }
 
-        // CSS whitespace is ASCII only (space, tab, LF, CR), so a no-break
-        // space does NOT separate components: `10px\u{00a0}5px` is one
-        // unparseable token, as in a browser.
+        // CSS whitespace is ASCII-only, so NBSP does not split `10px\u{00a0}5px`
+        // into two tokens.
         assert!(parse_style_box_shadow("10px\u{00a0}5px").is_err());
     }
 
@@ -1191,9 +1152,7 @@ mod autotest_generated {
         assert!(parse_style_box_shadow(&format!("1px 2px {}", "[".repeat(10_000))).is_err());
     }
 
-    // ---------------------------------------------------------------
     // round-trip: print_as_css_value <-> parse_style_box_shadow
-    // ---------------------------------------------------------------
 
     #[test]
     fn print_then_parse_is_the_identity() {
@@ -1315,9 +1274,7 @@ mod autotest_generated {
         assert!(code.contains("            offset_x:"));
     }
 
-    // ---------------------------------------------------------------
     // predicates / invariants on StyleBoxShadow itself
-    // ---------------------------------------------------------------
 
     #[test]
     fn default_shadow_is_an_opaque_black_outset_at_the_origin() {

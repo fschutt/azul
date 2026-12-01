@@ -274,7 +274,7 @@ impl crate::codegen::format::FormatAsRustCode for ColumnRuleColor {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parser {
@@ -600,8 +600,8 @@ pub mod parser {
     ///
     /// Returns an error if `input` is not a valid CSS `column-rule-color` value.
     ///
-    /// Accepts the `system:` colour keywords, like the `column-rule`
-    /// shorthand (which parses through the border grammar) always did.
+    /// Accepts the `system:` color keywords, like the `column-rule`
+    /// shorthand (which parses through the border grammar).
     pub fn parse_column_rule_color(
         input: &str,
     ) -> Result<ColumnRuleColor, ColumnRuleColorParseError<'_>> {

@@ -1,13 +1,5 @@
-//! Types and methods used to describe the style of an application.
-//!
-//! This module defines the core CSS data model:
-//!
-//! - [`Css`] contains one or more [`Stylesheet`]s, each holding [`CssRuleBlock`]s.
-//! - A [`CssRuleBlock`] pairs a [`CssPath`] (selector) with [`CssDeclaration`]s (properties).
-//! - [`CssPropertyValue<T>`] wraps individual property values with CSS keywords (`auto`, `inherit`,
-//!   `initial`, etc.).
-//! - [`BoxOrStatic<T>`] is a smart-pointer enum for heap-allocated or static CSS values.
-//! - [`NodeTypeTag`] enumerates all recognized HTML/SVG element types for selector matching.
+//! Core CSS data model: [`Css`] stylesheets, [`CssRuleBlock`]s, [`CssPath`] selectors,
+//! [`CssDeclaration`] properties, [`CssPropertyValue<T>`], [`BoxOrStatic<T>`], and [`NodeTypeTag`].
 use alloc::{
     boxed::Box,
     string::{String, ToString},
@@ -182,10 +174,7 @@ impl Css {
     #[must_use]
     pub fn from_string(s: AzString) -> Self {
         let text = s.as_str();
-        // A view rendered again (a pan that leaves its margin, a tile that
-        // arrives) hands in the sheet it handed in the last time: a text
-        // parsed before is answered from this thread's memory of parsed
-        // sheets, as a copy. A very long text is not kept.
+        // Cache parsed sheets per thread unless the text exceeds `MAX_SHEET_TEXT`.
         if text.len() > ParsedStyles::MAX_SHEET_TEXT {
             return crate::parser2::new_from_str(text).0;
         }
@@ -251,11 +240,9 @@ impl Css {
         wrapped.push_str(style);
         wrapped.push_str("\n}");
         let (mut css, _warnings) = crate::parser2::new_from_str(&wrapped);
-        // A `}` in `style` closes the `* {` wrapper early, so the remainder is parsed as
-        // a free-standing rule with a caller-controlled selector (selector injection).
-        // Every rule an inline style produces MUST stay rooted at the `*` wrapper, so
-        // drop any that isn't Global-rooted. Legitimate pseudo/at-rule nesting stays a
-        // child of `*` (still Global-rooted per push_front_scope), so it is kept.
+        // Reject rules whose leading selector is not `Global`: an embedded `}` in `style`
+        // closes the `* {` wrapper early and would otherwise inject top-level selectors.
+        // Nested pseudo/at-rules stay rooted under `*` and are kept.
         css.rules.retain(|rule| {
             matches!(
                 rule.path.selectors.as_ref().first(),
@@ -327,23 +314,12 @@ impl Ord for CssRuleBlock {
     }
 }
 
-/// Convert a flat list of `CssPropertyWithConditions` (the legacy inline-CSS form)
-/// into a `Css`. Each property becomes a single-declaration `CssRuleBlock` with
-/// `priority = INLINE`, an empty path (implicitly `:scope` — applies to the node it
-/// lives on), and the original conditions intact.
-///
-/// This bridge lets widget code that built `&[CssPropertyWithConditions]` arrays
-/// keep working through `.into()` while the storage on `NodeData` is the unified
-/// `Css` type.
+/// Converts a flat `CssPropertyWithConditionsVec` into a `Css` of single-declaration
+/// `rule_priority::INLINE` rules scoped implicitly to `:scope`.
 impl From<crate::dynamic_selector::CssPropertyWithConditionsVec> for Css {
     fn from(props: crate::dynamic_selector::CssPropertyWithConditionsVec) -> Self {
-        // Build via an explicit push loop rather than `.into_iter().map(|p| CssRuleBlock {
-        // declarations: vec![...], ... }).collect()`. On the web/remill lift, constructing a
-        // complex struct with nested Vecs *inside* a mapped+collected closure drops every
-        // element (AzButton's inline container style came back with 0 rules even though the
-        // source Vec had props), whereas the identical construction in a plain loop body lifts
-        // correctly — same pattern `NodeData::add_css_property` already relies on. Native
-        // behavior is byte-identical.
+        // Use an explicit push loop rather than `.map().collect()`: the web/remill lift
+        // drops elements when constructing nested-Vec structs inside a mapped iterator.
         let owned = props.into_library_owned_vec();
         let mut rules: Vec<CssRuleBlock> = Vec::with_capacity(owned.len());
         for p in owned {
@@ -527,10 +503,8 @@ impl CssDeclaration {
         matches!(self, Self::CustomProperty(_)) || self.var_reference().is_some()
     }
 
-    /// The first variable name of a `var()` reference that declares NO
-    /// fallback (design gap 1: every `var()` must declare one). The parser
-    /// gives such a reference the property's initial value as its fallback
-    /// and warns; the widget lint rejects it.
+    /// First variable name of a `var()` reference without an explicit fallback
+    /// (parsed with the property's initial value as its fallback).
     #[must_use]
     pub fn var_without_fallback(&self) -> Option<&str> {
         let d = self.var_reference()?;
@@ -550,11 +524,9 @@ impl CssDeclaration {
         !matches!(self, Self::CustomProperty(_))
     }
 
-    /// Whether this declaration's value depends on the window's
-    /// [`DynamicSelectorContext`](crate::dynamic_selector::DynamicSelectorContext)
-    /// - i.e. it is an `env()` - so a context change must re-run the cascade for it, exactly as it
-    ///   must for a rule with `@media`-style conditions. (A `var()` depends on the context through
-    ///   the conditions of the DEFINITIONS it reads; those rules are conditional themselves.)
+    /// Whether this declaration depends on [`DynamicSelectorContext`](crate::dynamic_selector::DynamicSelectorContext)
+    /// (i.e. it is an `env()`), requiring cascade re-evaluation on context changes
+    /// (`var()` dependencies come from their conditional definition rules).
     #[must_use]
     pub fn depends_on_dynamic_context(&self) -> bool {
         self.reads_env()
@@ -571,20 +543,13 @@ impl CssDeclaration {
         self.resolve_with_variables(ctx, None)
     }
 
-    /// The concrete property this declaration contributes to the cascade
-    /// under `ctx`, for a node that sees the custom properties `vars`.
+    /// Resolves this declaration under `ctx` and custom properties `vars`.
     ///
-    /// - `Static` - the property itself.
-    /// - `env()` - the variable's live value (an absolute length parsed as the declared property's
-    ///   own type, so `padding-bottom` gets a padding and `top` gets an inset), or the parsed
-    ///   fallback when the platform reports none for it, or when there is no context yet (a
-    ///   `StyledDom` no window has adopted - the same rule conditional rule blocks follow). A
-    ///   `system:` length is read the same way; a `calc()` with `env()` calls inside is parsed
-    ///   again with each call's live length.
-    /// - `var()` - the first variable of its fallback chain that `vars` defines with a value that
-    ///   parses as the property ([`crate::custom_properties::resolve_var`]), else the fallback.
-    ///   `vars: None` (no environment known) is the fallback.
-    /// - a custom-property definition - `None`: it sets no property.
+    /// - `Static`: returns the property unchanged.
+    /// - `env()` / `system:` / `calc()` with `env()`: parses the live length as the target
+    ///   property type, falling back to `default_value` when unavailable or unattached.
+    /// - `var()`: resolves against `vars` via [`crate::custom_properties::resolve_var`], else fallback.
+    /// - `CustomProperty`: returns `None`.
     #[must_use]
     pub fn resolve_with_variables(
         &self,
@@ -615,10 +580,8 @@ impl CssDeclaration {
         }
     }
 
-    /// `value` - a value with `env()` calls inside its `calc()` - with each
-    /// call's live length (its fallback, or `0px`, when the window has none),
-    /// parsed as `like`'s property. `like` itself, the value with every
-    /// fallback, when there is no window yet or the result does not parse.
+    /// Evaluates `env()` calls inside a `calc()` expression `value` under `ctx`
+    /// and re-parses as `like`'s property type, falling back to `like` if missing or invalid.
     #[allow(unused_variables)]
     fn env_expression_as(
         like: &CssProperty,
@@ -644,11 +607,8 @@ impl CssDeclaration {
         like.clone()
     }
 
-    /// `px` (logical, absolute) re-typed as `like`'s property. Goes through
-    /// the property's own parser rather than a hand-written match over every
-    /// length-taking variant, so a new length property is covered the day it
-    /// gets a parser. Without the parser feature `env()` cannot be parsed in
-    /// the first place, so the fallback is the only value that can exist.
+    /// Re-parses logical `px` as `like`'s property type via the property parser
+    /// (falls back to `like` when built without the `parser` feature).
     #[allow(unused_variables)]
     fn env_length_as(like: &CssProperty, px: f32) -> CssProperty {
         #[cfg(feature = "parser")]
@@ -739,10 +699,7 @@ impl<T> BoxOrStatic<T> {
     where
         T: Clone,
     {
-        // Clone the inner value, then let `self` drop normally so `Drop` frees the
-        // heap box (for the Boxed variant). The old `mem::forget(self)` LEAKED that
-        // box on every call — the clone is an independent value, so there is no
-        // double-free to guard against.
+        // Clone the inner value and let `self` drop so `Boxed` frees its heap allocation.
         self.as_ref().clone()
     }
 }
@@ -1104,11 +1061,11 @@ impl DynamicCssProperty {
 ///
 /// `u8` leaves 256 slots, so a new layer can be inserted between any
 /// two existing slots without renumbering consumers. The gaps between
-/// named slots are intentional — fill them with custom intermediate
+/// named slots are intentional -- fill them with custom intermediate
 /// layers if/when `@layer` lands.
 pub mod rule_priority {
     /// User-Agent / framework defaults. Widget code that emits its
-    /// own default CSS uses this. Lowest priority — anything else
+    /// own default CSS uses this. Lowest priority -- anything else
     /// overrides it.
     pub const UA: u8 = 0;
 
@@ -1121,9 +1078,8 @@ pub mod rule_priority {
     /// declared and cannot break the app.
     pub const SYSTEM: u8 = 10;
 
-    /// A node's PRESENTATIONAL HINTS: what its markup attributes say about its
-    /// style (`<svg width="100">`, `<img height>`, an SVG `<text>`'s
-    /// `font-size`).
+    /// A node's presentational hints: style implied by markup attributes
+    /// (`<svg width="100">`, `<img height>`, SVG `<text>` `font-size`).
     ///
     /// Author-level with specificity 0 (CSS 2.2 6.4.4): every stylesheet rule
     /// and inline style beats them. Stored on the node (its `style`) but
@@ -1139,34 +1095,31 @@ pub mod rule_priority {
     /// the widgets keep their look.
     pub const APP: u8 = 25;
 
-    /// Inline `style="..."` / `NodeData::set_css(...)` rules — used
-    /// once the inline-vs-component unification (separate plan) folds
-    /// inline storage into the same Vec.
+    /// Inline `style="..."` / `NodeData::set_css(...)` rules stored alongside
+    /// component stylesheet rules.
     pub const INLINE: u8 = 30;
 
     /// A rice file's `priority: widgets`, and the priority a CSS base theme is
     /// written at: a full theme.
     ///
     /// Above the widgets' inline declarations, below the app's own runtime
-    /// overrides ([`RUNTIME`]: a colour-picker preview, a drag ghost).
+    /// overrides ([`RUNTIME`]: a color-picker preview, a drag ghost).
     pub const WIDGETS: u8 = 35;
 
     /// A rice file of custom properties only (`priority: palette`, or a
     /// header-less file whose every declaration is a `--name`).
     ///
-    /// The SAME slot as [`WIDGETS`]: a palette sets values, never geometry, and
-    /// a spin-off's `:root { --accent }` has to meet its base theme's
-    /// definitions in one slot so the theme chain's rank decides between them.
+    /// Same slot as [`WIDGETS`]: a palette sets values, never geometry, and
+    /// a spin-off's `:root { --accent }` meets its base theme's definitions
+    /// in one slot so the theme chain's rank decides between them.
     pub const PALETTE: u8 = WIDGETS;
 
     /// Reserved for direct-rule runtime overrides.
     ///
-    /// Today the
-    /// `prop_cache` handles runtime overrides via
-    /// `user_overridden_properties`; this slot is reserved so a
-    /// future "push a `CssRuleBlock` at runtime" path stays above
-    /// inline. Used only when a callback writes a full rule, not a
-    /// single property.
+    /// Today `prop_cache` handles runtime overrides via
+    /// `user_overridden_properties`; this slot is reserved so a future
+    /// runtime `CssRuleBlock` override stays above inline (used for full
+    /// rules, not single properties).
     pub const RUNTIME: u8 = 50;
 
     /// A rice file's `priority: force`: above everything, the app's runtime
@@ -1212,16 +1165,10 @@ impl CssRuleBlock {
                 .any(CssDeclaration::depends_on_dynamic_context)
     }
 
-    /// This rule in the form a node's OWN style reads: the trailing dynamic
-    /// pseudo-states of a path that targets the node itself (`*:hover`,
-    /// `*:focus:hover`) move into the conditions (`*` +
-    /// `PseudoState(Hover)`), the form a widget's `on_hover(..)` declaration
-    /// has. The cascade reads a node's own style by its conditions alone and
-    /// matches no selector there, so a `:hover` left in the path applied in
-    /// every state.
-    ///
-    /// A path that reaches past the node (`* .x:hover`) or keeps a
-    /// structural pseudo-class (`*:first:hover`) is left as it is.
+    /// Moves trailing dynamic pseudo-states on node-targeting paths (`*:hover`, `*:focus:hover`)
+    /// into `conditions` (`*` + `PseudoState(Hover)`), matching widget `on_hover(..)` rules so
+    /// the inline cascade does not apply `:hover` unconditionally. Paths reaching descendants
+    /// (`* .x:hover`) or keeping structural pseudo-classes (`*:first:hover`) are left unchanged.
     pub fn lower_node_pseudo_states(&mut self) {
         let (base, states) = self.path.split_trailing_states();
         if states.is_empty() || !base.iter().all(|s| matches!(s, CssPathSelector::Global)) {
@@ -1276,16 +1223,12 @@ fn has_app_theme_condition(conditions: &[DynamicSelector]) -> bool {
 }
 
 impl CssRuleBlock {
-    /// THE cascade order of a rule whose theme rank is `rank`
-    /// ([`crate::dynamic_selector::cascade_rank`]): rules sort ASCENDING by
-    /// this key, stably, and the last one of a property wins.
+    /// Cascade sort key `(priority, Reverse(rank), specificity)` for a rule with theme
+    /// `rank` ([`crate::dynamic_selector::cascade_rank`]); rules sort ascending and the
+    /// last rule for a property wins.
     ///
-    /// `(priority, rank, selector specificity)`, then source order (the
-    /// stable sort) - CSS `@layer` semantics: the theme rank sorts BEFORE
-    /// specificity, so a spin-off's `.btn` beats its base's `.btn.primary`.
-    /// A LOWER rank is more specific and wins, hence `Reverse`; a rule
-    /// outside every theme block (`UNTHEMED_RANK`) sorts first of its
-    /// priority.
+    /// Theme rank sorts before specificity (`@layer` semantics, lower rank wins), and
+    /// rules outside theme blocks use `UNTHEMED_RANK`.
     #[must_use]
     pub fn cascade_key(
         &self,
@@ -2309,17 +2252,8 @@ impl_vec_partialeq!(CssPathSelector, CssPathSelectorVec);
 impl_vec_eq!(CssPathSelector, CssPathSelectorVec);
 impl_vec_hash!(CssPathSelector, CssPathSelectorVec);
 
-/// The path the declarations of `@page { @footnote { ... } }` are kept under.
-///
-/// (CSS Generated Content for Paged Media, "The footnote area": "A page area that can be used to
-/// display footnotes is described in the page context using an @footnote rule").
-///
-/// The footnote area is no element: no node of a document is selected by
-/// its rule. The stylesheet parser stores the rule as an ordinary rule
-/// block whose path - two class names reserved for it - matches no node,
-/// and the paged layout reads it back from the stylesheet
-/// ([`Css::footnote_area_declarations`]). A document that gives two nested
-/// nodes exactly these classes is styled by the rule too; do not.
+/// Reserved path under which `@page { @footnote { ... } }` declarations are stored
+/// (`-azul-page > -azul-footnote-area`), read back via [`Css::footnote_area_declarations`].
 #[must_use]
 pub fn footnote_area_path() -> CssPath {
     CssPath::new(alloc::vec![
@@ -2334,9 +2268,7 @@ impl Css {
     /// stylesheet, in source order: a later one overrides an earlier one
     /// ([`footnote_area_path`]).
     pub fn footnote_area_declarations(&self) -> impl Iterator<Item = &CssDeclaration> + '_ {
-        // The END of the rule's path: a stylesheet that came with a node (a
-        // `<style>` element) has its rules scoped to that node's subtree,
-        // by a scope selector in front.
+        // Match suffix since node `<style>` stylesheets prepend a scope selector.
         let path = footnote_area_path();
         self.rules
             .as_ref()
@@ -2354,8 +2286,8 @@ impl CssPath {
         }
     }
 
-    /// This path split into its base and its trailing DYNAMIC pseudo-states,
-    /// in source order: `.btn:focus:hover` -> (`.btn`, `[Focus, Hover]`).
+    /// Splits this path into its base and trailing dynamic pseudo-states,
+    /// in source order (`.btn:focus:hover` -> (`.btn`, `[Focus, Hover]`)).
     /// Structural pseudo-classes (`:first`, `:nth-child`, ..) stay in the
     /// base (see [`CssPathPseudoSelector::dynamic_state`]).
     #[must_use]
@@ -2381,42 +2313,23 @@ impl CssPath {
         (&selectors[..end], states)
     }
 
-    /// Prepend a `Root` scope selector (`push_front`) confining this rule to the owner
-    /// node `start` (whose subtree spans the inclusive flat ids `[start, end]`).
-    /// Two cases (#47 leak fix + descendant-selector support):
+    /// Prepends a `Root` scope selector confining this rule to owner node `start`
+    /// (subtree `[start, end]`).
     ///
-    /// - A **bare `*` rule** (the `parse_inline` wrapper for a `with_css`/`set_css`
-    ///   bare-declaration string) is scoped **node-only** (`[start, start]`): inline-style
-    ///   semantics — it applies to the OWNER only and must not leak to descendants or siblings.
-    ///   `[Root([s,s]), Global]` matches `s` only.
-    /// - A rule with a **real selector** (`.menu-item`, `div`, a descendant chain — from
-    ///   `add_component_css` / a component stylesheet) is scoped to the whole **subtree** (`[start,
-    ///   end]`), so its selectors match within the owner's subtree (e.g. a menu container's
-    ///   `.menu-item` children). `[Root([s,e]), Class(x)]` matches any node in `[s,e]` that also
-    ///   matches `.x`.
+    /// - Bare `*` rules (from `parse_inline`) are scoped node-only (`[start, start]`)
+    ///   so inline styles apply only to the owner node.
+    /// - Rules with real selectors (`.menu-item`, `div`, etc.) are scoped to the
+    ///   full subtree (`[start, end]`).
     pub fn push_front_scope(&mut self, start: usize, end: usize) {
         self.push_front_scope_for(start, end, true);
     }
 
-    /// Like [`Self::push_front_scope`], but the CALLER decides whether a bare
-    /// `[Global]` path is a bare-declaration wrapper (scope it NODE-ONLY,
-    /// `[start, start]`) or a real stylesheet `* { ... }` rule (scope it to
-    /// the whole subtree).
-    ///
-    /// The two are indistinguishable by path shape - `parse_inline` wraps
-    /// selector-less declarations in `*`, and an author stylesheet's
-    /// universal rule IS `*` - but they differ by RULE PRIORITY
-    /// (`rule_priority::INLINE` vs `AUTHOR`), which only the caller holding
-    /// the `CssRuleBlock` can see. Treating every bare global as a wrapper
-    /// scoped the classic `* { margin: 0 }` reset of a mounted document to
-    /// the mount root alone: the UA body margin survived on every child and
-    /// each reftest page rendered shifted by 8px against the browser.
+    /// Like [`Self::push_front_scope`], letting the caller choose whether a bare `[Global]`
+    /// path is an inline wrapper (node-only `[start, start]`) or an author `* { ... }` rule
+    /// (subtree `[start, end]`), distinguished by `rule_priority::INLINE` vs `AUTHOR`.
     pub fn push_front_scope_for(&mut self, start: usize, end: usize, node_only_bare_global: bool) {
-        // The wrapper `*`, alone or with pseudo-classes only: `with_css`'s
-        // nested `:hover { .. }` block is `*:hover` - the OWNER's hover, as
-        // inline as the declarations around it. Scoped to the subtree it
-        // matched every hovered child too. Its nested `::after { .. }` is
-        // `* > ::after`, the owner's own pseudo-element, as inline.
+        // Bare `*` (including `*:hover` / `* > ::after`) in inline styles applies to the
+        // owner node only rather than descendants.
         let selectors = self.selectors.as_ref();
         let is_pseudo_element = |s: &CssPathSelector| {
             matches!(
@@ -2473,9 +2386,7 @@ impl fmt::Display for CssPath {
     }
 }
 
-/// `CssPath(div > p)`: the type name around the selector text, so an empty
-/// path is `CssPath()`, never an empty string (the bindings' conformance
-/// programs check that no value formats to nothing).
+/// Formats as `CssPath(...)` (e.g. `CssPath()` for an empty path) rather than an empty string.
 impl fmt::Debug for CssPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("CssPath").field(&format_args!("{self}")).finish()
@@ -2730,18 +2641,16 @@ impl fmt::Display for CssPathPseudoSelector {
             Dragging => write!(f, "dragging"),
             DragOver => write!(f, "drag-over"),
             Root => write!(f, "root"),
-            // The extra colon is part of the NAME: `:{p}` at the call site
-            // plus this leading one spells the pseudo-ELEMENT `::placeholder`.
+            // Extra colon combines with the leading `:` to format `::placeholder`.
             Placeholder => write!(f, ":placeholder"),
         }
     }
 }
 
 impl CssPathPseudoSelector {
-    /// The dynamic pseudo-STATE this pseudo-class names (`:hover` ->
-    /// `PseudoStateType::Hover`); `None` for the structural ones (`:first`,
-    /// `:last`, `:nth-child`, `:lang`, `:root`), which select an element by
-    /// its place in the document, not by a state it enters and leaves.
+    /// Returns the dynamic pseudo-state named by this pseudo-class (`:hover` ->
+    /// `PseudoStateType::Hover`), or `None` for structural selectors (`:first`,
+    /// `:last`, `:nth-child`, `:lang`, `:root`).
     #[must_use]
     pub const fn dynamic_state(&self) -> Option<crate::dynamic_selector::PseudoStateType> {
         use crate::dynamic_selector::PseudoStateType;
@@ -2777,14 +2686,12 @@ impl Css {
             .sort_by_cached_key(|r| r.cascade_key(crate::dynamic_selector::UNTHEMED_RANK));
     }
 
-    /// Put `rules` in full CASCADE ORDER under a theme chain: ascending
-    /// [`CssRuleBlock::cascade_key`] - `(priority, theme rank, selector
-    /// specificity)` - so that the LAST rule of a property wins. `rank` is
-    /// the chain's [`crate::dynamic_selector::cascade_rank`] (the window
-    /// context's `cascade_rank`).
+    /// Stably sorts `rules` in cascade order under a theme chain using
+    /// [`CssRuleBlock::cascade_key`] (`(priority, theme rank, selector specificity)`),
+    /// where `rank` is [`crate::dynamic_selector::cascade_rank`].
     ///
-    /// `rules` must come in source order or in [`Self::sort_by_specificity`]
-    /// order: the sort is stable, so source order breaks every remaining tie.
+    /// Expects `rules` in source or [`Self::sort_by_specificity`] order so ties
+    /// preserve source order and the last rule wins.
     pub fn sort_rules_in_cascade_order(
         rules: &mut [&CssRuleBlock],
         rank: impl Fn(&[DynamicSelector]) -> usize,
@@ -2796,13 +2703,9 @@ impl Css {
         rules.sort_by_cached_key(|r| r.cascade_key(rank(r.conditions.as_slice())));
     }
 
-    /// THE resolution of a node's inline style for one property: among the
-    /// declarations of `property_type` whose conditions `applies` accepts,
-    /// the one of the LOWEST cascade rank wins (`rank`: the chain's
-    /// [`crate::dynamic_selector::cascade_rank`]), the LAST in source order
-    /// among equals. Inline declarations share priority and specificity, so
-    /// this is the rule order of [`CssRuleBlock::cascade_key`] reduced to
-    /// `(rank, source order)`: with no theme block in play, the last match.
+    /// Resolves the winning inline declaration for `property_type`: among matching
+    /// conditions (`applies`), picks the lowest cascade `rank` and the last in
+    /// source order among ties.
     pub fn winning_inline_property(
         &self,
         property_type: CssPropertyType,
@@ -2812,14 +2715,9 @@ impl Css {
         winning_inline_in(self.iter_inline_properties(), property_type, applies, rank)
     }
 
-    /// This inline style's `(declaration, conditions)` pairs in CASCADE
-    /// ORDER, weakest first, into `out` (cleared first; a buffer the caller
-    /// reuses across nodes): applied in turn, later overwriting earlier, the
-    /// declarations that apply leave every property at the value
-    /// [`Self::winning_inline_property`] picks. Every declaration is listed,
-    /// applicable or not - the caller filters, as it did on
-    /// [`Self::iter_inline_properties`]. Source order when no declaration
-    /// sits in an app-theme block.
+    /// Writes this inline style's `(declaration, conditions)` pairs into `out`
+    /// (cleared first) in cascade order, weakest first, matching
+    /// [`Self::winning_inline_property`] when filtered by the caller.
     pub fn inline_properties_in_cascade_order<'a>(
         &'a self,
         rank: impl Fn(&[DynamicSelector]) -> usize,
@@ -2832,16 +2730,8 @@ impl Css {
         self.rules.as_ref().iter()
     }
 
-    /// Iterate `(property, conditions)` pairs as if this were a flat list of
-    /// `CssPropertyWithConditions`. Each `Static` declaration yields one item,
-    /// sharing the conditions of its enclosing rule. `var()` / `env()`
-    /// references and custom-property definitions are skipped: this is the
-    /// DECLARED static style. The cascade's readers go through
-    /// `CssPropertyCache::inline_properties` instead, which yields the
-    /// references as the cascade resolved them.
-    ///
-    /// Used by diff and widget code that walks per-property to keep the
-    /// flat-iteration shape after the inline-vs-component unification.
+    /// Iterates declared static `(property, conditions)` pairs, skipping `var()`, `env()`,
+    /// and custom-property definitions (cascade readers use `CssPropertyCache::inline_properties`).
     pub fn iter_inline_properties(
         &self,
     ) -> impl Iterator<Item = (&CssProperty, &DynamicSelectorVec)> + '_ {
@@ -3047,8 +2937,8 @@ mod root_scope_tests {
 
     #[test]
     fn push_front_scope_compounds_with_wrapper() {
-        // a bare-decl `set_css` path is `[Global]` (the parse_inline `*` wrapper) and
-        // is scoped NODE-ONLY ([start, start]) so it applies to the owner only.
+        // A bare-decl `set_css` path is `[Global]` (the `parse_inline` `*` wrapper)
+        // and is scoped node-only (`[start, start]`) so it applies to the owner only.
         let mut p = CssPath::new(vec![CssPathSelector::Global]);
         p.push_front_scope(5, 9);
         assert_eq!(
@@ -3058,7 +2948,7 @@ mod root_scope_tests {
                 CssPathSelector::Global
             ][..]
         );
-        // a path with a real selector is SUBTREE-scoped ([start, end]).
+        // A path with a real selector is subtree-scoped ([start, end]).
         let subtree = CssScopeRange { start: 5, end: 9 };
         let mut p2 = CssPath::new(vec![
             CssPathSelector::Global,
@@ -3124,7 +3014,7 @@ mod priority_sort_tests {
         let mut css = Css::new(vec![
             // Author rule, no specificity.
             rule_with(rule_priority::AUTHOR, vec![CssPathSelector::Global]),
-            // UA rule with high specificity — must still come BEFORE any author rule.
+            // UA rule with high specificity -- must still come before any author rule.
             rule_with(
                 rule_priority::UA,
                 vec![
@@ -3297,12 +3187,12 @@ mod autotest_generated {
     // helpers
     // ---------------------------------------------------------------------
 
-    /// `width` — NOT inheritable, DOES trigger relayout.
+    /// `width` -- not inheritable, triggers relayout.
     fn prop_width(px: f32) -> CssProperty {
         CssProperty::width(LayoutWidth::Px(PixelValue::px(px)))
     }
 
-    /// `color` — IS inheritable, does NOT trigger relayout.
+    /// `color` -- inheritable, does not trigger relayout.
     fn prop_text_color(r: u8) -> CssProperty {
         CssProperty::const_text_color(StyleTextColor {
             inner: ColorU::new(r, 0, 0, 255),
@@ -3332,7 +3222,7 @@ mod autotest_generated {
     }
 
     /// A stand-in property payload so the generic `CssPropertyValue<T>` surface can be
-    /// driven with hostile floats (NaN / ±inf) that no real CSS type would hand us.
+    /// driven with hostile floats (NaN / +/-inf) that no real CSS type would hand us.
     #[derive(Debug, Copy, Clone, PartialEq, Default)]
     struct TestVal(f32);
 
@@ -3360,9 +3250,7 @@ mod autotest_generated {
         ]
     }
 
-    // =====================================================================
-    // Css — constructors, predicates, getters
-    // =====================================================================
+    // Css -- constructors, predicates, getters
 
     #[test]
     fn css_empty_is_the_neutral_element() {
@@ -3512,10 +3400,8 @@ mod autotest_generated {
 
     #[test]
     fn css_ord_is_length_based_by_design() {
-        // Documented deviation: `Ord for Css` compares rule COUNT only, so two
-        // structurally different stylesheets of equal length compare Equal while
-        // PartialEq reports them as different. Pinned here so the deviation is a
-        // deliberate choice, not an accident.
+        // Documented deviation: `Ord for Css` compares rule count only, so structurally
+        // different stylesheets of equal length compare Equal while PartialEq differs.
         let a = Css::new(vec![rule_at(
             rule_priority::UA,
             vec![CssPathSelector::Global],
@@ -3536,9 +3422,7 @@ mod autotest_generated {
         assert_eq!(Css::empty().cmp(&a), core::cmp::Ordering::Less);
     }
 
-    // =====================================================================
     // CssDeclaration
-    // =====================================================================
 
     #[test]
     fn css_declaration_new_static_matches_the_wrapped_property() {
@@ -3598,8 +3482,7 @@ mod autotest_generated {
         // color inherits, width does not — that is the CSS spec.
         assert!(CssDeclaration::new_static(prop_text_color(1)).is_inheritable());
         assert!(!CssDeclaration::new_static(prop_width(1.0)).is_inheritable());
-        // A Dynamic declaration is NEVER inheritable, even when its default value
-        // is an inheritable property. Guards the documented anti-surprise rule.
+        // Dynamic declarations are never inheritable, even when wrapping an inheritable property.
         assert!(
             !CssDeclaration::new_dynamic(dyn_prop("c", prop_text_color(1))).is_inheritable(),
             "Dynamic declarations must never inherit, even wrapping an inheritable prop"
@@ -3666,9 +3549,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // DynamicCssProperty
-    // =====================================================================
 
     #[test]
     fn dynamic_css_property_is_never_inheritable() {
@@ -3700,9 +3581,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // BoxOrStatic
-    // =====================================================================
 
     static STATIC_U32: u32 = 0xDEAD_BEEF;
 
@@ -3807,8 +3686,8 @@ mod autotest_generated {
     fn box_or_static_into_inner_must_not_leak_the_box() {
         use core::sync::atomic::{AtomicIsize, Ordering};
 
-        // Counts LIVE instances: +1 on construction, +1 on clone, -1 on drop.
-        // Never touched by any other test, so parallel execution is safe.
+        // Counts live instances: +1 on construction, +1 on clone, -1 on drop.
+        // Unused by other tests, so parallel execution is safe.
         static LIVE: AtomicIsize = AtomicIsize::new(0);
 
         struct Tracked(u32);
@@ -3853,9 +3732,7 @@ mod autotest_generated {
         assert_eq!(size_of::<BoxOrStaticString>(), 16);
     }
 
-    // =====================================================================
     // CssPropertyValue
-    // =====================================================================
 
     #[test]
     fn css_property_value_predicates_are_mutually_exclusive() {
@@ -4028,9 +3905,7 @@ mod autotest_generated {
         assert_eq!(mapped, CssPropertyValue::Exact(i64::MAX));
     }
 
-    // =====================================================================
     // CssRuleBlock
-    // =====================================================================
 
     #[test]
     fn css_rule_block_new_defaults_to_author_priority_and_no_conditions() {
@@ -4082,9 +3957,7 @@ mod autotest_generated {
         const _: () = assert!(rule_priority::INLINE < rule_priority::RUNTIME);
     }
 
-    // =====================================================================
-    // NodeTypeTag — parse / serialize round trip
-    // =====================================================================
+    // NodeTypeTag -- parse / serialize round trip
 
     const ALL_TAGS: &[NodeTypeTag] = {
         use NodeTypeTag::*;
@@ -4458,9 +4331,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // CssPath / CssScopeRange
-    // =====================================================================
 
     #[test]
     fn css_path_new_preserves_selectors_including_empty() {
@@ -4490,8 +4361,7 @@ mod autotest_generated {
             format!("CssPath({p})"),
             "Debug wraps Display in the type name"
         );
-        // An empty path displays as the empty string, and debug-formats to
-        // `CssPath()`, never to nothing - deterministic, no panic.
+        // Empty paths display as "" and debug-format as "CssPath()".
         assert_eq!(format!("{}", CssPath::default()), "");
         assert_eq!(format!("{:?}", CssPath::default()), "CssPath()");
     }
@@ -4513,11 +4383,7 @@ mod autotest_generated {
 
     #[test]
     fn push_front_scope_scopes_an_inline_state_block_to_the_node_only() {
-        // `Dom::with_css("background: a; :hover { background: b }")`: the
-        // nested block is `*:hover` - the OWNER's hover, inline semantics like
-        // the bare `*` around it. Scoped to the whole subtree it matched every
-        // hovered CHILD as well, so hovering a toolbar tool's label gave the
-        // label the tool's hover face (AzDrive, AzNews).
+        // Inline `*:hover` applies to the owner node only rather than leaking to hovered descendants.
         for pseudo in [CssPathPseudoSelector::Hover, CssPathPseudoSelector::Active] {
             let mut p = CssPath::new(vec![
                 CssPathSelector::Global,
@@ -4530,8 +4396,7 @@ mod autotest_generated {
                 "an inline `*:{pseudo:?}` block is the owner's state, not its subtree's"
             );
         }
-        // An AUTHOR stylesheet's `*:hover` (a component sheet) is a real rule
-        // over the subtree.
+        // An author stylesheet's `*:hover` (a component sheet) scopes over the subtree.
         let mut p = CssPath::new(vec![
             CssPathSelector::Global,
             CssPathSelector::PseudoSelector(CssPathPseudoSelector::Hover),
@@ -4567,8 +4432,8 @@ mod autotest_generated {
 
     #[test]
     fn push_front_scope_at_numeric_boundaries_does_not_panic() {
-        // 0, usize::MAX, and an INVERTED range (start > end) — the function does no
-        // arithmetic, so all three must be stored verbatim without overflow.
+        // 0, usize::MAX, and an inverted range (start > end) -- no arithmetic is
+        // performed, so all three are stored verbatim without overflow.
         for (start, end) in [
             (0_usize, 0_usize),
             (0, usize::MAX),
@@ -4657,16 +4522,14 @@ mod autotest_generated {
 
     #[test]
     fn scope_range_inverted_contains_nothing() {
-        // start > end is nonsense but must degrade to "matches nothing", not panic.
+        // Inverted ranges (start > end) must match no node without panicking.
         let inverted = CssScopeRange { start: 9, end: 5 };
         for n in [0_usize, 4, 5, 7, 9, 10, usize::MAX] {
             assert!(!inverted.contains(n), "inverted range must never match {n}");
         }
     }
 
-    // =====================================================================
     // Selector serializers
-    // =====================================================================
 
     #[test]
     fn css_path_selector_display_covers_every_variant() {
@@ -4795,7 +4658,7 @@ mod autotest_generated {
             ("", ""),
             ("😀", "😀"),
             ("a\u{0301}", "e\u{0301}"),
-            ("a", "has \" quote"), // NOTE: not escaped — see report
+            ("a", "has \" quote"), // quotes are unescaped in current serializer
             ("a", "]"),
             ("a", "\u{0}"),
             ("a", "\n"),
@@ -4885,9 +4748,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // get_specificity
-    // =====================================================================
 
     #[test]
     fn get_specificity_of_an_empty_path_is_all_zero() {
@@ -4905,7 +4766,7 @@ mod autotest_generated {
             CssPathSelector::Attribute(CssAttributeSelector::default()),
             CssPathSelector::Type(NodeTypeTag::Div),
         ]);
-        // pseudo-classes and attribute selectors count in the CLASS column (per W3C).
+        // Pseudo-classes and attribute selectors count in the class column (per W3C).
         assert_eq!(get_specificity(&path), (2, 3, 1, 6));
     }
 
@@ -4948,9 +4809,7 @@ mod autotest_generated {
         assert_eq!(get_specificity(&path), (50_000, 0, 0, 50_000));
     }
 
-    // =====================================================================
     // Parsers (feature = "parser")
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     fn parse(s: &str) -> Css {
@@ -5176,8 +5035,7 @@ mod autotest_generated {
             !warnings.is_empty(),
             "an unknown property must surface as a warning rather than being dropped silently"
         );
-        // The unknown property is a RECOVERABLE error: the parse keeps going, so the
-        // stylesheet must not be torn down around it.
+        // The unknown property is a recoverable error: parsing continues for surrounding rules.
         assert!(css.rules.as_ref().len() <= 1);
     }
 
@@ -5308,11 +5166,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_inline_must_not_let_a_brace_escape_the_star_wrapper() {
-        // parse_inline builds `* {\n<input>\n}`. A `}` inside the input closes that
-        // wrapper early, so whatever follows is parsed as a TOP-LEVEL rule with an
-        // attacker-chosen selector. An inline style string must never be able to define
-        // rules that target other elements — every rule it produces has to stay rooted
-        // at the `*` wrapper (push_front_scope also keys node-only scoping off that).
+        // `parse_inline` wraps input in `* {\n...\n}`; ensure an embedded `}` cannot close
+        // the wrapper early and inject top-level rules targeting other elements.
         let css = Css::parse_inline("color: red; } div { background: green;");
         for r in css.rules() {
             let first = r.path.selectors.as_ref().first();
@@ -5326,14 +5181,11 @@ mod autotest_generated {
     }
 }
 
-/// [`Css::winning_inline_property`] over any `(declaration, conditions)`
-/// stream.
+/// [`Css::winning_inline_property`] over any `(declaration, conditions)` stream.
 ///
-/// The cascade's readers pass the node's inline style AS RESOLVED
-/// (`CssPropertyCache::inline_properties`: `var()` references substituted), so
-/// the rank decides over the values that will actually paint. Among the
-/// declarations of `property_type` that `applies`, the lowest `rank` wins, the
-/// LAST in source order among equals.
+/// Cascade readers pass the node's inline style as resolved (`CssPropertyCache::inline_properties`,
+/// with `var()` substituted); among matching declarations for `property_type`, the lowest
+/// `rank` wins (last in source order on ties).
 pub fn winning_inline_in<'a>(
     items: impl Iterator<Item = (&'a CssProperty, &'a DynamicSelectorVec)>,
     property_type: CssPropertyType,
@@ -5369,8 +5221,7 @@ pub fn inline_in_cascade_order<'a>(
         .iter()
         .any(|(_, conds)| has_app_theme_condition(conds.as_slice()))
     {
-        // Stable: source order among equal ranks. A HIGHER rank (less
-        // specific, outside every block last of all) applies first.
+        // Stable sort preserves source order on equal ranks; higher ranks apply first.
         out.sort_by_key(|(_, conds)| core::cmp::Reverse(rank(conds.as_slice())));
     }
 }

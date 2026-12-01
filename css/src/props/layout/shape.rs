@@ -271,7 +271,7 @@ impl crate::codegen::format::FormatAsRustCode for ShapeImageThreshold {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 #[cfg(feature = "parser")]
 pub mod parser {
     use core::num::ParseFloatError;
@@ -399,12 +399,6 @@ mod tests {
 #[cfg(all(test, feature = "parser"))]
 mod autotest_generated {
     //! Adversarial tests for the five `shape.rs` parsers.
-    //!
-    //! Three of these tests are *characterization* tests: they pin down current
-    //! behaviour that is a genuine defect in code this module calls into
-    //! (`shape_parser` / `props::basic::pixel`). Each is marked `KNOWN BUG`, and
-    //! each is written so that it FAILS THE DAY THE BUG IS FIXED, with a message
-    //! saying what to replace it with. They are tripwires, not endorsements.
 
     // float_cmp: parsed values are compared against the exact literals they were
     // built from. eq_op: several tests compare a value with itself on purpose —
@@ -423,11 +417,8 @@ mod autotest_generated {
         shape_parser::ShapeParseError,
     };
 
-    /// Inputs that USED to make `shape_parser::parse_path` panic (a lone `"` argument
-    /// satisfies both `starts_with('"')` and `ends_with('"')`, so the parser sliced
-    /// `[1..0]`). Now fixed — these return `Err`. Kept as a corpus of formerly-panicking
-    /// inputs; `path_lone_quote_returns_err_not_panic` asserts the graceful rejection,
-    /// and the fuzz guards below tolerate them for free.
+    /// Inputs that previously triggered a `[1..0]` slice panic in `shape_parser::parse_path`;
+    /// verified to return `Err` in `path_lone_quote_returns_err_not_panic`.
     const KNOWN_PANIC_INPUTS: &[&str] = &["path(\")", "path( \" )"];
 
     fn is_known_panic(input: &str) -> bool {
@@ -605,19 +596,7 @@ mod autotest_generated {
     // KNOWN BUGS — characterization tests (see module docs)
     // ---------------------------------------------------------------------
 
-    /// KNOWN BUG (`shape_parser::parse_path`): a lone `"` as the argument passes
-    /// *both* the `starts_with('"')` and `ends_with('"')` guards, so
-    /// `&args[1..args.len() - 1]` slices `[1..0]` and panics with
-    /// "slice index starts at 1 but ends at 0".
-    ///
-    /// It is reachable from all three public shape parsers, from untrusted CSS:
-    /// `clip-path: path(")`. The correct result is
-    /// `Err(ShapeParseError::InvalidSyntax(_))`.
-    ///
-    /// FIXED: `parse_path` now requires `args.len() >= 2` before slicing, so a lone
-    /// `"` argument returns `Err(InvalidSyntax)` instead of panicking on the reversed
-    /// `[1..0]` slice. These inputs are reachable from untrusted CSS (`clip-path:
-    /// path(")`), so the graceful-rejection guarantee matters.
+    /// Verifies that `path(")` returns `Err` instead of panicking on a reversed slice.
     #[test]
     fn path_lone_quote_returns_err_not_panic() {
         for input in KNOWN_PANIC_INPUTS {
@@ -632,28 +611,15 @@ mod autotest_generated {
         }
     }
 
-    /// KNOWN BUG (`props::basic::pixel::parse_pixel_value`): the metric table is
-    /// scanned in order and tries `("in", In)` *before* `("vmin", Vmin)`. Since
-    /// "vmin" ends with "in", `10vmin` strips to `10vm`, which fails to parse as
-    /// an f32 — so the valid CSS unit `vmin` is rejected outright. `vmax`, `vw`
-    /// and `vh` are unaffected (no earlier metric is a suffix of them).
-    ///
-    /// This is not shape-specific: every property that routes through
-    /// `parse_pixel_value` (width, margin, padding, …) rejects `vmin` too.
-    ///
-    /// WHEN pixel.rs IS FIXED (match longest metric first, or move vmax/vmin
-    /// ahead of "in"), this test fails — replace it with:
-    ///     `assert_eq!(parse_shape_margin("10vmin").unwrap().inner.metric`, `SizeMetric::Vmin`);
+    /// Verifies that `vmin` lengths parse cleanly without being shadowed by the `in` metric.
     #[test]
     fn known_bug_vmin_unit_is_rejected_by_metric_table_order() {
-        // FIXED (as this pin's own message instructed): "10vmin" now parses to Vmin.
         assert_eq!(
             parse_shape_margin("10vmin").unwrap().inner.metric,
             SizeMetric::Vmin
         );
 
-        // The sibling viewport units do work, which is what makes the bug easy
-        // to miss: only the unit that *ends in an earlier metric* is broken.
+        // Verify sibling viewport units as well.
         assert_eq!(
             parse_shape_margin("10vmax").unwrap().inner.metric,
             SizeMetric::Vmax
@@ -684,10 +650,8 @@ mod autotest_generated {
         assert_eq!(hash_of(&a), hash_of(&b));
     }
 
-    /// Contrast with the bug above: `ShapeMargin` / `ShapeImageThreshold` store
-    /// their numbers as `FloatValue` (an isize-encoded fixed-point), and the
-    /// f32 -> isize cast maps NaN to 0. So no NaN can survive into these two
-    /// types and their derived `Eq` really is reflexive.
+    /// `ShapeMargin` and `ShapeImageThreshold` store values as fixed-point `FloatValue`
+    /// (`f32 as isize` maps `NaN` to `0`), keeping derived `Eq` reflexive.
     #[test]
     fn floatvalue_encoding_makes_margin_and_threshold_nan_free() {
         let threshold = parse_shape_image_threshold("NaN").expect("f32 parses NaN");
@@ -713,10 +677,7 @@ mod autotest_generated {
     // Panic / hang safety across the whole corpus
     // ---------------------------------------------------------------------
 
-    /// The headline invariant: no input may panic any shape-function parser.
-    ///
-    /// Written as "the set of panicking inputs is a subset of the known-bug set",
-    /// so it keeps passing (and keeps guarding) after `parse_path` is fixed.
+    /// Verifies that no corpus input panics any shape-function parser (outside `KNOWN_PANIC_INPUTS`).
     #[test]
     fn shape_parsers_never_panic_on_hostile_input() {
         let mut unexpected: Vec<String> = Vec::new();
@@ -740,8 +701,7 @@ mod autotest_generated {
         );
     }
 
-    /// Same invariant for the two numeric parsers — these have no known panics,
-    /// so the bar is absolute.
+    /// Same panic-freedom invariant for the two numeric parsers.
     #[test]
     fn numeric_parsers_never_panic_on_hostile_input() {
         for input in nasty_corpus() {
@@ -757,10 +717,7 @@ mod autotest_generated {
         }
     }
 
-    /// All three properties delegate to the same `parse_shape`, so they must
-    /// accept exactly the same language and produce the same shape. Compared via
-    /// `Ord` rather than `==` because NaN shapes are not self-equal (see
-    /// `known_bug_nan_shape_breaks_eq_ord_consistency`).
+    /// All three properties delegate to `parse_shape` and must agree on every input.
     #[test]
     fn the_three_shape_properties_agree_on_every_input() {
         for input in nasty_corpus() {
@@ -792,10 +749,8 @@ mod autotest_generated {
         }
     }
 
-    /// A million-character input, a 10 000-deep paren nest and a 10 000-point
-    /// polygon must all terminate. `parse_shape` is iterative, so nesting must
-    /// not grow the stack; if this ever hangs or overflows, the test never
-    /// returns and the suite times out rather than passing silently.
+    /// Verifies that `parse_shape` terminates iteratively on 1M-char inputs, 10k-deep
+    /// parentheses, and 10k-point polygons without stack overflow.
     #[test]
     fn pathological_sizes_terminate_without_stack_overflow() {
         let million = "a".repeat(1_000_000);
@@ -926,9 +881,8 @@ mod autotest_generated {
         }
     }
 
-    /// `parse_function` slices `input` at the *byte* offsets of '(' and ')'.
-    /// Those are ASCII, so they can never land inside a multibyte sequence — but
-    /// only if nothing else slices. These probe that.
+    /// `parse_function` slices `input` only at ASCII `'('` and `')'` byte offsets, so
+    /// multibyte arguments cannot split UTF-8 char boundaries.
     #[test]
     fn multibyte_input_does_not_panic_and_is_rejected() {
         for input in [
@@ -1007,7 +961,7 @@ mod autotest_generated {
     }
 
     /// `at` takes a whole position: one, two or four values, never none or
-    /// three. Without `at` the circle is centred in its box, and without a
+    /// three. Without `at` the circle is centered in its box, and without a
     /// radius it reaches its closest side.
     #[test]
     fn a_circle_at_clause_names_a_whole_position() {
@@ -1308,8 +1262,7 @@ mod autotest_generated {
 
     #[test]
     fn margin_valid_units_map_to_the_right_metric() {
-        // NOTE: `vmin` is missing here on purpose — it is broken. See
-        // `known_bug_vmin_unit_is_rejected_by_metric_table_order`.
+        // `vmin` is covered separately by `known_bug_vmin_unit_is_rejected_by_metric_table_order`.
         let cases = [
             ("10px", SizeMetric::Px),
             ("10em", SizeMetric::Em),
@@ -1382,14 +1335,12 @@ mod autotest_generated {
         for input in ["10PX", "10Px", "10EM", "10%"] {
             if let Ok(margin) = parse_shape_margin(input) {
                 assert_eq!(margin.inner.number.get(), 10.0, "{input:?}")
-            } else { /* current behaviour for the uppercase forms */
+            } else { /* current behavior for the uppercase forms */
             }
         }
     }
 
-    /// The `FloatValue` isize encoding is the only thing standing between a
-    /// hostile stylesheet and a non-finite length in layout. Nothing that parses
-    /// may produce a NaN or infinite `PixelValue`.
+    /// `FloatValue` encoding ensures no parsed `ShapeMargin` produces a `NaN` or infinite `PixelValue`.
     #[test]
     fn margin_never_produces_a_non_finite_value() {
         let extremes = [
@@ -1446,9 +1397,8 @@ mod autotest_generated {
         );
     }
 
-    /// `FloatValue` keeps 3 decimal places and *truncates* toward zero — sizes
-    /// below 0.001 collapse to exactly 0. Worth pinning: it silently changes
-    /// authored values.
+    /// `FloatValue` keeps 3 decimal places and truncates toward zero - sizes
+    /// below 0.001 collapse to 0. Worth pinning since it quantizes authored values.
     #[test]
     fn margin_quantizes_to_three_decimals_by_truncation() {
         assert_eq!(
@@ -1459,9 +1409,7 @@ mod autotest_generated {
                 .get(),
             0.001
         );
-        // A2-cpu-24: the nearest thousandth. 0.0005 is a half and rounds
-        // away from zero, 0.0004 rounds to 0 (both read 0 while the fourth
-        // decimal was cut off).
+        // Rounds to nearest thousandth: 0.0005 rounds away from zero, 0.0004 rounds to 0.
         assert_eq!(
             parse_shape_margin("0.0005px")
                 .expect("0.0005")
@@ -1548,9 +1496,8 @@ mod autotest_generated {
         );
     }
 
-    /// The documented contract: the result is clamped to `0.0 ..= 1.0`. Assert it
-    /// as a hard invariant over every input that parses at all — including the
-    /// ones that reach `clamp` as infinities.
+    /// Verifies that the parsed threshold is always finite and clamped to `0.0..=1.0`,
+    /// including inputs that parse as infinities.
     #[test]
     fn threshold_is_always_clamped_to_zero_one_and_finite() {
         let extremes = [
@@ -1643,7 +1590,7 @@ mod autotest_generated {
                 .get(),
             0.0
         );
-        // A2-cpu-24: the nearest thousandth (it read 0.999 while cut off).
+        // Rounds to nearest thousandth (0.9999 rounds to 1.0).
         let rounded = parse_shape_image_threshold("0.9999")
             .expect("0.9999")
             .inner
@@ -1729,10 +1676,8 @@ mod autotest_generated {
         );
     }
 
-    /// `CssShape`'s `Ord` is hand-written with explicit cross-variant arms whose
-    /// ORDER encodes the variant ranking. Check it is a strict, antisymmetric
-    /// total order across all five variants — a merged/reordered arm would show
-    /// up here as two variants comparing Less in both directions.
+    /// Verifies that `CssShape`'s hand-written `Ord` implementation is a strict, antisymmetric
+    /// total order across all five variants.
     #[test]
     fn css_shape_variant_ordering_is_antisymmetric() {
         let shapes = [
@@ -1765,9 +1710,8 @@ mod autotest_generated {
         }
     }
 
-    /// Hash must agree with equality for the values that *are* self-equal (i.e.
-    /// everything except the NaN shapes covered by the known-bug test), and the
-    /// discriminant must take part so `None` and a shape don't collide.
+    /// Verifies that `Hash` agrees with `Eq` across parsed shapes and distinguishes `None`
+    /// from shape variants.
     #[test]
     fn hash_agrees_with_equality() {
         let a = parse_clip_path("circle(50px at 1px 2px)").expect("circle");

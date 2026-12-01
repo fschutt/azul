@@ -6,21 +6,10 @@ use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 
 /// Nominal engine tick (frame) rate, in ticks per second.
 ///
-/// The CSS `t` unit — and `azul_core::task::Duration::Tick` behind it — counts
-/// FRAMES, not wall time. Nothing needs a real clock to advance a tick; that is
-/// the entire point of the unit. But a tick span still has to be COMPARABLE
-/// against a wall-clock one, because the engine's interval constants are
-/// milliseconds (`Duration::System`) and a comparison between the two variants
-/// has to answer something truthful rather than "not yet, forever".
-///
-/// This constant is the single exchange rate between the two scales, shared by
-/// `azul-css` (parsing/printing) and `azul-core` (`Duration` arithmetic). It is
-/// NOT a clock: nothing reads it to decide *when* a frame happens, only how many
-/// nanoseconds a frame is worth when the two units must be put side by side.
-///
-/// 60 Hz because that is the frame budget the renderer already targets (see the
-/// `16_666_667`ns scroll-animation step in `azul-layout`), so `1t` is one frame
-/// at the target rate and `60t` is exactly one second.
+/// CSS `t` units (`azul_core::task::Duration::Tick`) count rendered frames rather than wall time,
+/// while sharing this fixed conversion factor with `Duration::System` millisecond intervals for
+/// cross-unit comparisons. At 60 Hz (`16_666_667` ns per frame), `1t` equals one frame budget and
+/// `60t` equals one second.
 pub const TICKS_PER_SECOND: u64 = 60;
 
 /// Unit for a `CssDuration` magnitude.
@@ -114,7 +103,7 @@ impl CssDuration {
     /// [`TICKS_PER_SECOND`] and truncating toward zero.
     ///
     /// Truncation means a sub-frame duration (`10ms` at 60Hz) is **zero** ticks,
-    /// not one — "how many whole frames fit in this span".
+    /// not one (counts whole frames fitting in this span).
     // `as` rather than `From`/`TryFrom`: this is a `const fn`. `u32::MAX * 60 /
     // 1000` is ~2.6e8, comfortably inside u32, so the narrowing cannot truncate.
     #[allow(clippy::cast_lossless, clippy::cast_possible_truncation)]
@@ -197,20 +186,13 @@ impl DurationParseErrorOwned {
     }
 }
 
-/// Parses a CSS duration string (e.g. `"200ms"`, `"1.5s"`, `"5t"`) into a
-/// [`CssDuration`].
+/// Parses a CSS duration string (e.g. `"200ms"`, `"1.5s"`, `"5t"`) into a [`CssDuration`].
 ///
-/// Three units are accepted:
-///
-/// * `ms` — milliseconds
-/// * `s`  — seconds (stored as milliseconds)
-/// * `t`  — engine ticks / frames, kept as ticks (see [`CssDurationUnit::Ticks`])
-///
-/// `t` is deliberately NOT normalised to milliseconds here: the whole reason the
-/// unit exists is that a tick count survives to the timer as an exact frame
-/// count, so a test can advance N ticks and assert the Nth frame — and only the
-/// Nth — flipped. Converting at parse time would throw that away and reintroduce
-/// the wall-clock rounding the unit is meant to escape.
+/// Accepted units:
+/// - `ms` - milliseconds
+/// - `s` - seconds (stored as milliseconds)
+/// - `t` - engine ticks / frames (preserved as ticks rather than converted to milliseconds, so
+///   frame-based timers and tests remain exact)
 #[cfg(feature = "parser")]
 /// # Errors
 ///
@@ -337,9 +319,7 @@ mod autotest_generated {
 
     // ---------------------------------------------------------- tick unit ---
 
-    /// `t` counts FRAMES and must survive parsing as a frame count. If this ever
-    /// starts returning milliseconds, every "advance exactly N ticks" test
-    /// silently becomes a wall-clock test again.
+    /// `t` counts frames and must survive parsing as a frame count rather than milliseconds.
     #[cfg(feature = "parser")]
     #[test]
     fn the_t_unit_parses_to_a_tick_count_and_is_not_normalised_to_millis() {
@@ -369,9 +349,8 @@ mod autotest_generated {
         }
     }
 
-    /// Truncation across units is exact at the boundaries that matter: 60 ticks
-    /// is one whole second, and a sub-frame millisecond span is zero frames (not
-    /// one) — "how many whole frames fit", never "round up so something happens".
+    /// Conversion truncates toward zero: 60 ticks equal one second, and a sub-frame millisecond
+    /// span equals zero ticks.
     #[test]
     fn millis_and_ticks_convert_at_the_nominal_frame_rate() {
         assert_eq!(TICKS_PER_SECOND, 60);
@@ -581,8 +560,7 @@ mod autotest_generated {
         );
     }
 
-    /// `-0.0 < 0.0` is false, so signed zero slips past the negativity check —
-    /// but the cast lands on `0`, so the result is still sane.
+    /// `-0.0 < 0.0` is false, so signed zero passes the negativity check and clamps to `0`.
     #[cfg(feature = "parser")]
     #[test]
     fn negative_zero_is_accepted_and_clamps_to_zero() {
@@ -729,9 +707,8 @@ mod autotest_generated {
         assert_eq!(ms("\u{3000}1.5s\u{3000}"), 1500); // ideographic space
     }
 
-    /// `to_lowercase` can *grow* the string (`İ` -> `i` + combining dot), which
-    /// would corrupt any byte-index-based suffix logic. Suffix stripping here is
-    /// char-safe, so this must merely fail to parse.
+    /// `to_lowercase` can grow the string (e.g. `U+0130` -> `i` + combining dot), so suffix
+    /// stripping must remain char-safe.
     #[cfg(feature = "parser")]
     #[test]
     fn lowercasing_that_changes_the_byte_length_does_not_panic() {
@@ -767,9 +744,8 @@ mod autotest_generated {
         }
     }
 
-    /// A tick duration must print back as `t` and reparse as the SAME tick count.
-    /// A printer that emitted `ms` here would silently convert every stylesheet
-    /// round-trip from frames to wall time.
+    /// A tick duration must print back as `t` and reparse as the same tick count
+    /// rather than converting frames to wall time.
     #[cfg(feature = "parser")]
     #[test]
     fn print_as_css_value_round_trips_tick_durations_as_ticks() {
@@ -937,10 +913,7 @@ mod autotest_generated {
     }
 
     /// `DurationParseErrorOwned::to_shared` maps `ParseFloat(msg)` onto
-    /// `DurationParseError::InvalidValue(msg)` — the variant is *not* preserved,
-    /// so the error message ("invalid float literal") ends up in the slot that
-    /// normally holds the offending source text. Pinned as the current behaviour;
-    /// see the report accompanying this test module.
+    /// `DurationParseError::InvalidValue(msg)` rather than preserving the variant (pinned behavior).
     #[cfg(feature = "parser")]
     #[test]
     fn to_shared_downgrades_parse_float_to_invalid_value() {
@@ -984,9 +957,8 @@ mod autotest_generated {
         assert_eq!(owned.to_shared(), DurationParseError::InvalidValue(input));
     }
 
-    /// `"200 nanoseconds"` ends in `s`, so it goes down the *seconds* branch and
-    /// fails in the float parse — not the "unknown unit" branch. Pinning this
-    /// keeps the two error variants from being swapped by accident.
+    /// `"200 nanoseconds"` ends in `s`, so it takes the seconds branch and
+    /// fails in float parsing rather than the unknown-unit branch.
     #[cfg(feature = "parser")]
     #[test]
     fn a_word_ending_in_s_is_treated_as_a_seconds_value() {

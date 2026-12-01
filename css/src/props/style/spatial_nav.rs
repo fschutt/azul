@@ -1,20 +1,8 @@
-//! CSS Spatial Navigation Level 1 - the three per-container overrides.
+//! CSS Spatial Navigation Level 1 (`css-nav-1`) per-container override properties.
 //!
-//! 9a-i-a made an arrow key try focus first and fall back to scrolling, which
-//! is the spec's default behaviour and is right almost everywhere. These
-//! properties are how a container opts OUT of that default, and none of them is
-//! expressible any other way:
-//!
-//! - [`StyleSpatialNavigationAction`] forces the choice on a scroll container: always scroll (a
-//!   map, a canvas, a code editor - places where an arrow means "pan", never "jump to the next
-//!   button"), or always move focus.
-//! - [`StyleSpatialNavigationContain`] makes an element a spatial navigation CONTAINER even when it
-//!   is not a scroll container, so navigation inside a panel stays inside it.
-//! - [`StyleSpatialNavigationFunction`] picks the candidate-selection rule inside a container: the
-//!   spec's distance function, or `grid`, which prefers the candidate lined up with the focus.
-//!
-//! All three are from `css-nav-1`, and each has an initial value that changes
-//! nothing until a stylesheet asks.
+//! - [`StyleSpatialNavigationAction`]: overrides default focus-first arrow behavior on scroll containers.
+//! - [`StyleSpatialNavigationContain`]: designates an element as a spatial navigation container.
+//! - [`StyleSpatialNavigationFunction`]: chooses between default distance scoring and `grid` alignment.
 
 use alloc::string::String;
 
@@ -126,13 +114,7 @@ impl core::fmt::Display for CssSpatialNavigationActionParseError<'_> {
 }
 
 /// Owned mirror of `CssSpatialNavigationActionParseError`.
-// `AzString`, not `String`, and `#[repr(C, u8)]`, not bare `repr(C)`. Both
-// are FFI requirements this type cannot opt out of: it is reachable from the
-// exposed parse-error surface, the codegen builds its mirror from `AzString`,
-// and a payload enum with no repr compiles silently and is undefined across
-// the boundary. `CssAppRegionParseErrorOwned` beside it is the same shape for
-// the same reasons - api.json's own checker passes either way, so this is
-// caught only by building the generated C ABI.
+// FFI ABI requirement: use `AzString` and `#[repr(C, u8)]` on exposed payload error enums.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationActionParseErrorOwned {
@@ -178,13 +160,7 @@ impl core::fmt::Display for CssSpatialNavigationContainParseError<'_> {
 }
 
 /// Owned mirror of `CssSpatialNavigationContainParseError`.
-// `AzString`, not `String`, and `#[repr(C, u8)]`, not bare `repr(C)`. Both
-// are FFI requirements this type cannot opt out of: it is reachable from the
-// exposed parse-error surface, the codegen builds its mirror from `AzString`,
-// and a payload enum with no repr compiles silently and is undefined across
-// the boundary. `CssAppRegionParseErrorOwned` beside it is the same shape for
-// the same reasons - api.json's own checker passes either way, so this is
-// caught only by building the generated C ABI.
+// FFI ABI requirement: use `AzString` and `#[repr(C, u8)]` on exposed payload error enums.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationContainParseErrorOwned {
@@ -358,8 +334,7 @@ mod tests {
         );
     }
 
-    /// `none` is NOT a spelling of either. Accepting it would silently turn a
-    /// typo into the initial value, which reads as "the property did nothing".
+    /// Rejects `none` rather than treating an invalid keyword as the initial default.
     #[test]
     fn a_wrong_keyword_is_an_error_and_not_the_default() {
         assert!(parse_style_spatial_navigation_action("none").is_err());
@@ -370,10 +345,8 @@ mod tests {
         assert!(parse_style_spatial_navigation_function("flex").is_err());
     }
 
-    /// THE PROPERTY NAME HAS TO REACH THE PARSER, and a keyword parser that
-    /// works in isolation proves nothing about that: the name table, the
-    /// `CssPropertyType` arm and the dispatch all have to agree, and each is
-    /// in a different file.
+    /// Verifies end-to-end parsing by CSS property name across the name table,
+    /// `CssPropertyType`, and dispatch.
     #[test]
     fn both_properties_parse_from_their_css_name() {
         use crate::props::property::{
@@ -408,10 +381,8 @@ mod tests {
         assert!(!CssPropertyType::SpatialNavigationContain.can_trigger_relayout());
     }
 
-    /// `spatial-navigation-function` (css-nav-1 §9.3) reaches the parser by
-    /// its CSS name, prints back to the keyword it was written as, and charges
-    /// no layout pass. Written against the name table and `CssProperty::value`
-    /// only, so it says the same thing before and after the type exists.
+    /// Verifies `spatial-navigation-function` (`css-nav-1`) parsing, formatting,
+    /// and that it does not trigger relayout.
     #[test]
     fn the_function_property_parses_from_its_css_name_and_prints_back() {
         use crate::props::property::{get_css_key_map, parse_css_property, CssPropertyType};
@@ -425,10 +396,7 @@ mod tests {
             assert_eq!(parsed.get_type(), ty);
             assert_eq!(parsed.value(), keyword, "`{keyword}` must print back as itself");
         }
-        // `auto` is a keyword of the two sibling properties, not of this one,
-        // and it is not a CSS-wide keyword: a bare `auto` here is an invalid
-        // value, so the declaration is dropped rather than overriding an
-        // earlier valid one.
+        // `auto` belongs to sibling spatial-navigation properties, not `spatial-navigation-function`.
         assert!(parse_css_property(ty, "auto").is_err());
         assert!(!ty.can_trigger_relayout());
     }

@@ -346,8 +346,8 @@ mod autotest_generated {
     use super::*;
     use crate::{css::PrintAsCssValue, props::basic::length::SizeMetric};
 
-    /// Every metric that `parse_pixel_value` has a suffix for. `Vmin` is
-    /// deliberately absent — see `vmin_radius_should_parse_but_is_shadowed_by_in`.
+    /// Every metric that `parse_pixel_value` supports; `Vmin` is omitted here
+    /// (covered by `vmin_radius_parses`).
     const ROUNDTRIPPABLE_METRICS: [SizeMetric; 11] = [
         SizeMetric::Px,
         SizeMetric::Pt,
@@ -402,13 +402,12 @@ mod autotest_generated {
         ]
     }
 
-    // ================================================= shorthand: malformed ===
+    // shorthand: malformed
 
     #[test]
     fn shorthand_rejects_empty_and_whitespace_only() {
-        // `split_whitespace` yields zero components, which falls into the `_`
-        // arm — so a *missing* value is reported as TooManyValues. That variant
-        // is a misnomer for this input (see report), but it is still an Err.
+        // `split_whitespace` yields zero components, falling through to the `_`
+        // arm and returning `TooManyValues` for empty/whitespace-only inputs.
         for input in ["", " ", "   ", "\t\n", "\r\n\t ", "\u{a0}"] {
             let err = parse_style_border_radius(input)
                 .expect_err("whitespace-only border-radius must not parse");
@@ -475,7 +474,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================== shorthand: numerics ===
+    // shorthand: numerics
 
     #[test]
     fn shorthand_boundary_numbers_never_produce_nan_or_infinity() {
@@ -515,10 +514,8 @@ mod autotest_generated {
 
     #[test]
     fn shorthand_nan_input_is_flattened_to_zero() {
-        // f32::from_str accepts "NaN"; FloatValue::new then casts NaN*1000 to
-        // isize, and `as` maps NaN to 0. So `border-radius: NaNpx` is silently
-        // accepted as 0px rather than rejected — assert it at least cannot
-        // smuggle a NaN into the layout engine.
+        // `f32::from_str` accepts "NaN", which `FloatValue::new` saturates to 0;
+        // verify NaN cannot reach layout.
         for input in ["NaN", "nan", "NaNpx", "-nan%"] {
             let radius = parse_style_border_radius(input)
                 .unwrap_or_else(|e| panic!("{input:?} unexpectedly rejected: {e}"));
@@ -558,7 +555,7 @@ mod autotest_generated {
         assert_eq!(neg.top_left.number.number(), 0);
     }
 
-    // ==================================== shorthand: long / unicode / nested ===
+    // shorthand: long / unicode / nested
 
     #[test]
     fn shorthand_extremely_long_input_terminates() {
@@ -611,16 +608,14 @@ mod autotest_generated {
 
     #[test]
     fn shorthand_treats_non_breaking_space_as_a_value_separator() {
-        // `str::split_whitespace` uses the Unicode White_Space property, so
-        // U+00A0 separates values here even though CSS tokenization does not
-        // treat it as whitespace (browsers reject this). Pinning current
-        // behaviour — see report.
+        // `str::split_whitespace` splits on Unicode White_Space (including U+00A0),
+        // unlike CSS tokenization; pin current behavior.
         let radius = parse_style_border_radius("1px\u{a0}2px").unwrap();
         assert_eq!(radius.top_left, PixelValue::px(1.0));
         assert_eq!(radius.top_right, PixelValue::px(2.0));
     }
 
-    // ==================================== shorthand: corner-expansion invariants
+    // shorthand: corner-expansion invariants
 
     #[test]
     fn shorthand_one_value_fills_every_corner() {
@@ -683,7 +678,7 @@ mod autotest_generated {
         assert_eq!(radius.top_right, PixelValue::px(2.0));
     }
 
-    // ====================================================== longhand parsers ===
+    // longhand parsers
 
     #[test]
     fn longhands_reject_empty_whitespace_and_garbage() {
@@ -798,7 +793,7 @@ mod autotest_generated {
         }
     }
 
-    // =========================================================== round-trips ===
+    // round-trips
 
     #[test]
     fn print_as_css_value_round_trips_through_every_longhand_parser() {
@@ -871,10 +866,7 @@ mod autotest_generated {
 
     #[test]
     fn vmin_radius_parses() {
-        // `border-radius: 3vmin` is valid CSS. parse_pixel_value used to check the
-        // "in" suffix before "vmin", so "3vmin" stripped to "3vm" and failed to
-        // parse as f32. The suffix table now orders "vmin"/"vmax" before "in"
-        // (css/src/props/basic/pixel.rs), so this round-trips like every other metric.
+        // Regression test: "vmin"/"vmax" must be checked before "in" in `parse_pixel_value`.
         let printed = StyleBorderTopLeftRadius {
             inner: PixelValue::from_metric(SizeMetric::Vmin, 3.0),
         }
@@ -886,7 +878,7 @@ mod autotest_generated {
         );
     }
 
-    // ================================================ constructors / getters ===
+    // constructors / getters
 
     #[test]
     fn default_and_zero_agree_for_every_corner_type() {
@@ -975,11 +967,11 @@ mod autotest_generated {
         let mid = em.interpolate(&px, 0.5);
         assert_eq!(mid.inner.metric, SizeMetric::Px);
         assert_eq!(mid.inner.number.get(), 13.0);
-        // Note: unlike the same-metric case, t=0 does NOT return `em` itself.
+        // Note: unlike the same-metric case, t=0 does not return `em` itself.
         assert_eq!(em.interpolate(&px, 0.0), StyleBorderTopLeftRadius::px(16.0));
     }
 
-    // ========================================================= error getters ===
+    // error getters
 
     #[test]
     fn shorthand_error_to_contained_round_trips_for_every_variant() {

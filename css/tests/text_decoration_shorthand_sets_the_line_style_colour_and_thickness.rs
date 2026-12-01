@@ -1,10 +1,5 @@
-//! The `text-decoration` shorthand (CSS Text Decoration 3, 2.4) is
-//! `<'text-decoration-line'> || <'text-decoration-style'> || <'text-decoration-color'> ||
-//! <'text-decoration-thickness'>`: `underline wavy red 2px` sets the four longhands, in any
-//! order, and the ones a value does not name are reset to their initial value. The line part takes
-//! any of `underline`, `overline` and `line-through` (`underline overline`), or `none`;
-//! `text-decoration-line` is the longhand of it and `text-decoration-style` is a typed property
-//! of its own (`solid`, `double`, `dotted`, `dashed`, `wavy`) that is not inherited.
+//! Tests the `text-decoration` shorthand (`line || style || color || thickness`), ensuring
+//! any-order parsing and reset of omitted longhands to their initial values.
 
 use azul_css::{
     css::CssPropertyValue,
@@ -30,8 +25,7 @@ fn expand(value: &str) -> Vec<CssProperty> {
         .unwrap_or_else(|e| panic!("`{value}` is a text-decoration: {e:?}"))
 }
 
-/// The four longhands as the shorthand lists them: line, style, colour, thickness. `None` is the
-/// initial value, which the shorthand writes for a part it does not name.
+/// Extracts the four longhands (line, style, color, thickness), mapping `Initial` to `None`.
 fn parts(
     value: &str,
 ) -> (
@@ -100,8 +94,7 @@ fn the_parts_come_in_any_order() {
     }
 }
 
-/// A part a value does not name is reset: `text-decoration: underline` after a rule that set the
-/// colour and the style ends them.
+/// Unspecified sub-properties are reset to their initial values (including color and style).
 #[test]
 fn a_part_that_is_not_named_is_reset_to_its_initial_value() {
     assert_eq!(parts("underline"), (Some(StyleTextDecoration::Underline), None, None, None));
@@ -131,10 +124,10 @@ fn the_line_part_is_none_or_any_of_the_three_lines() {
     ] {
         assert_eq!(parts(value).0, Some(line), "{value}");
     }
-    // `blink` is a line a UA may leave undrawn: read, and it draws nothing
+    // `blink` is accepted by the line parser and resolves to no visible decoration (`None`).
     assert_eq!(parts("blink").0, Some(StyleTextDecoration::None));
     assert_eq!(parts("underline blink").0, Some(StyleTextDecoration::Underline));
-    // `none` names the line part: the style, the colour and the thickness are reset
+    // `none` sets the line part and resets style, color, and thickness.
     assert_eq!(parts("none"), (Some(StyleTextDecoration::None), None, None, None));
 }
 

@@ -17,9 +17,7 @@ use crate::{
 #[cfg(feature = "parser")]
 use crate::props::basic::color::{parse_color_or_system_token, parse_css_color};
 
-// ============================================================================
-// CSS Standard Scroll Behavior Properties
-// ============================================================================
+// CSS standard scroll-behavior properties
 
 /// CSS `scroll-behavior` property - controls smooth scrolling
 /// <https://developer.mozilla.org/en-US/docs/Web/CSS/scroll-behavior>
@@ -66,9 +64,7 @@ impl PrintAsCssValue for OverscrollBehavior {
     }
 }
 
-// ============================================================================
-// Extended Scroll Configuration (Azul-specific)
-// ============================================================================
+// Extended scroll configuration (Azul-specific)
 
 /// Configuration for momentum scrolling physics (scroll weight and friction).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
@@ -212,9 +208,7 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, PartialOrd]
 );
 
-// ============================================================================
-// Scrollbar Visibility Mode (CSS: -azul-scrollbar-visibility)
-// ============================================================================
+// Scrollbar visibility mode (-azul-scrollbar-visibility)
 
 /// Controls scrollbar visibility per element via `-azul-scrollbar-visibility`.
 ///
@@ -245,9 +239,7 @@ impl PrintAsCssValue for ScrollbarVisibilityMode {
     }
 }
 
-// ============================================================================
-// Scrollbar Fade Delay (CSS: -azul-scrollbar-fade-delay)
-// ============================================================================
+// Scrollbar fade delay (-azul-scrollbar-fade-delay)
 
 /// Delay in milliseconds before an overlay scrollbar starts fading out (`0` disables fading; typically `500ms` on macOS, `0ms` on Windows).
 ///
@@ -277,9 +269,7 @@ impl PrintAsCssValue for ScrollbarFadeDelay {
     }
 }
 
-// ============================================================================
-// Scrollbar Fade Duration (CSS: -azul-scrollbar-fade-duration)
-// ============================================================================
+// Scrollbar fade duration (-azul-scrollbar-fade-duration)
 
 /// Duration in milliseconds of the overlay scrollbar fade-out animation (`0` disappears immediately; typically `200ms` on macOS, `0ms` on Windows).
 ///
@@ -309,9 +299,7 @@ impl PrintAsCssValue for ScrollbarFadeDuration {
     }
 }
 
-// ============================================================================
-// Per-node Overflow Scrolling Mode (CSS: -azul-overflow-scrolling)
-// ============================================================================
+// Per-node overflow scrolling mode (-azul-overflow-scrolling)
 
 /// Controls per-node momentum scrolling and rubber-banding (analogous to `-webkit-overflow-scrolling` on iOS Safari).
 ///
@@ -336,9 +324,7 @@ impl PrintAsCssValue for OverflowScrolling {
     }
 }
 
-// ============================================================================
-// Standard Properties
-// ============================================================================
+// Standard properties
 
 /// Represents the standard `scrollbar-width` property.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -422,10 +408,7 @@ pub struct ScrollbarInfo {
     /// Addresses the draggable resizing handle that appears above the
     /// `corner` at the bottom corner of some elements (`-webkit-resizer`)
     pub resizer: StyleBackgroundContent,
-    /// Whether to clip the scrollbar to the container's border-radius.
-    /// When true, if the container has rounded corners, the scrollbar will be
-    /// clipped to those rounded corners instead of having rectangular edges.
-    /// Default is false for classic scrollbars, true for overlay scrollbars.
+    /// Clips the scrollbar to the container's `border-radius` (false for classic, true for overlay).
     pub clip_to_container_border: bool,
     /// Scroll behavior for this scrollbar's container (auto or smooth)
     pub scroll_behavior: ScrollBehavior,
@@ -573,19 +556,9 @@ pub struct ComputedScrollbarStyle {
     pub thumb_color: Option<ColorU>,
     /// The color of the scrollbar track. `None` means use UA default.
     pub track_color: Option<ColorU>,
-    /// How wide the HANDLE is, in logical px — which is not the same thing as
-    /// how wide the scrollbar is.
-    ///
-    /// Breeze draws a 6px handle centred in a 21px groove; Adwaita and macOS
-    /// also inset theirs. Deriving the handle from the groove instead produced
-    /// a handle that fills the whole track, which is why an azul scrollbar
-    /// read as a fat pill next to a native one. `None` = fill the groove
-    /// (the previous behaviour).
+    /// Width of the thumb handle in logical px (distinct from overall scrollbar width; `None` fills the groove).
     pub handle_width: Option<f32>,
-    /// The handle's corner radius in logical px. `None` = half the handle
-    /// width (a capsule), which is right for Breeze and Adwaita but wrong for
-    /// the square handles of older/classic styles — so it is a value the
-    /// platform gets to state rather than one the renderer assumes.
+    /// Corner radius of the thumb handle in logical px (`None` uses half of `handle_width` for a capsule).
     pub handle_radius: Option<f32>,
 }
 
@@ -920,7 +893,7 @@ pub const SCROLLBAR_ANDROID_DARK: ScrollbarInfo = ScrollbarInfo {
     overflow_scrolling: OverflowScrolling::Auto,
 };
 
-// --- PARSERS ---
+// Parsers
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum OverscrollBehaviorParseError<'a> {
@@ -958,15 +931,14 @@ impl OverscrollBehaviorParseErrorOwned {
 }
 
 #[cfg(feature = "parser")]
+/// Parses a CSS `overscroll-behavior` value (`auto`, `contain`, or `none`).
+///
+/// Both `contain` and `none` prevent scroll chaining to ancestor containers; `none` also
+/// suppresses local bounce/glow effects. Both `-x`/`-y` longhands and the shorthand use this parser.
+///
 /// # Errors
 ///
 /// Returns an error if `input` is not a valid CSS `overscroll-behavior` value.
-///
-/// `contain` and `none` both stop scroll CHAINING to an ancestor; `none`
-/// additionally suppresses the local bounce/glow. (CSS also defines `auto` as
-/// the initial value.) The `-x` / `-y` longhands and the shorthand all parse
-/// through here — the shorthand simply assigns the same value to both axes,
-/// which is what the one-value form means in CSS.
 pub fn parse_overscroll_behavior(
     input: &str,
 ) -> Result<OverscrollBehavior, OverscrollBehaviorParseError<'_>> {
@@ -1198,11 +1170,7 @@ impl ScrollbarFadeDelayParseErrorOwned {
     }
 }
 
-/// `scrollbar-fade-delay` / `scrollbar-fade-duration` are stored as a plain
-/// millisecond `u32`, so a `t` (tick) value has to be converted here rather than
-/// carried. `CssDuration::millis` does that at the nominal frame rate — reading
-/// `d.inner` directly would hand a FRAME COUNT to a field every consumer reads as
-/// milliseconds (`5t` would silently become 5ms, a 16x error).
+/// Parses a CSS duration into milliseconds, converting `t` (tick) units via `CssDuration::millis`.
 #[cfg(feature = "parser")]
 fn parse_time_ms(input: &str) -> Option<u32> {
     crate::props::basic::time::parse_duration(input)
@@ -1361,9 +1329,7 @@ mod autotest_generated {
         "{[(<",
     ];
 
-    // ======================================================================
-    // ScrollPhysics presets  (other)
-    // ======================================================================
+    // ScrollPhysics presets
 
     /// Every preset must be usable as-is by a scroll animator: no NaN/inf can
     /// reach the physics integrator, the deceleration rate has to stay strictly
@@ -1458,9 +1424,7 @@ mod autotest_generated {
         assert_eq!(ScrollPhysics::default().overscroll_elasticity, 0.0);
     }
 
-    // ======================================================================
-    // ScrollbarFadeDelay::new / ScrollbarFadeDuration::new  (constructors)
-    // ======================================================================
+    // ScrollbarFadeDelay::new / ScrollbarFadeDuration::new
 
     #[test]
     fn fade_delay_and_duration_constructors_store_their_argument_verbatim() {
@@ -1493,9 +1457,7 @@ mod autotest_generated {
         assert!(ScrollbarFadeDuration::new(0) < ScrollbarFadeDuration::new(u32::MAX));
     }
 
-    // ======================================================================
-    // print_as_css_value  (encoders)
-    // ======================================================================
+    // print_as_css_value encoders
 
     #[test]
     fn enum_printers_emit_the_css_keywords() {
@@ -1532,9 +1494,7 @@ mod autotest_generated {
         );
     }
 
-    /// `0` is printed unit-less (a bare `0` is legal CSS for a time), everything
-    /// else carries the `ms` unit — dropping the unit on a non-zero value would
-    /// emit invalid CSS.
+    /// `0` prints unit-less while non-zero values carry the `ms` unit.
     #[test]
     fn fade_printers_special_case_zero_and_keep_the_unit_otherwise() {
         assert_eq!(ScrollbarFadeDelay::new(0).print_as_css_value(), "0");
@@ -1581,9 +1541,7 @@ mod autotest_generated {
         assert!(info.contains("resizer:"), "{info}");
     }
 
-    // ======================================================================
-    // FormatAsRustCode  (codegen encoders)
-    // ======================================================================
+    // FormatAsRustCode codegen encoders
 
     #[cfg(feature = "codegen")]
     #[test]
@@ -1646,9 +1604,7 @@ mod autotest_generated {
         }
     }
 
-    // ======================================================================
-    // Defaults / constants  (invariants)
-    // ======================================================================
+    // Defaults and constants
 
     #[test]
     fn scrollbar_info_default_is_the_classic_light_constant() {
@@ -1692,9 +1648,7 @@ mod autotest_generated {
         );
     }
 
-    /// Overlay presets must clip to the container border, classic (space-reserving)
-    /// ones must not — the flag is what decides whether the bar is drawn inside
-    /// rounded corners.
+    /// Overlay presets clip to the container border while classic presets do not.
     #[test]
     fn preset_constants_agree_on_the_overlay_clipping_flag() {
         for info in [SCROLLBAR_CLASSIC_LIGHT, SCROLLBAR_CLASSIC_DARK] {
@@ -1719,8 +1673,7 @@ mod autotest_generated {
         }
     }
 
-    /// Light and dark variants of the same platform must differ only in color,
-    /// never in geometry — a width drift would make theme switching relayout.
+    /// Light and dark presets of the same platform share identical geometry.
     #[test]
     fn light_and_dark_presets_share_their_geometry() {
         for (light, dark) in [
@@ -1741,9 +1694,7 @@ mod autotest_generated {
         }
     }
 
-    // ======================================================================
-    // parse_layout_scrollbar_width  (parser)
-    // ======================================================================
+    // parse_layout_scrollbar_width
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1840,9 +1791,7 @@ mod autotest_generated {
         }
     }
 
-    // ======================================================================
-    // parse_style_scrollbar_color  (parser)
-    // ======================================================================
+    // parse_style_scrollbar_color
 
     #[cfg(feature = "parser")]
     #[test]
@@ -1916,9 +1865,7 @@ mod autotest_generated {
         ));
     }
 
-    /// The component split is parenthesis-aware, so a functional color with
-    /// spaces after its commas stays ONE component (this pin used to record
-    /// `rgb(255, 0, 0) blue` being torn apart and rejected).
+    /// Verifies parenthesis-aware splitting keeps functional colors with internal spaces intact.
     #[cfg(feature = "parser")]
     #[test]
     fn scrollbar_color_accepts_functional_colors_containing_spaces() {
@@ -2046,9 +1993,7 @@ mod autotest_generated {
         }
     }
 
-    // ======================================================================
-    // parse_scrollbar_visibility_mode  (parser)
-    // ======================================================================
+    // parse_scrollbar_visibility_mode
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2117,9 +2062,7 @@ mod autotest_generated {
         }
     }
 
-    // ======================================================================
-    // parse_time_ms  (private parser)
-    // ======================================================================
+    // parse_time_ms
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2138,10 +2081,7 @@ mod autotest_generated {
         );
     }
 
-    /// The scrollbar fade fields are a bare millisecond `u32`, so a `t` (tick)
-    /// value has to be CONVERTED at the nominal frame rate on the way in, not
-    /// passed through. `60t` is one second; passing the raw tick count through
-    /// would make it 60ms.
+    /// Verifies `t` (tick) durations convert to milliseconds at the nominal frame rate.
     #[cfg(feature = "parser")]
     #[test]
     fn parse_time_ms_converts_the_tick_unit_to_milliseconds() {
@@ -2152,8 +2092,7 @@ mod autotest_generated {
         assert_ne!(parse_time_ms("60t"), Some(60), "ticks passed through as ms");
     }
 
-    /// A unit is mandatory (except for a bare `0`) and must be attached to the
-    /// number — `"1 s"` has an interior space and cannot parse.
+    /// A unit is mandatory (except for bare `0`) and must be attached without spaces.
     #[cfg(feature = "parser")]
     #[test]
     fn parse_time_ms_requires_an_attached_unit() {
@@ -2195,8 +2134,7 @@ mod autotest_generated {
         assert_eq!(parse_time_ms("-inf ms"), None);
     }
 
-    /// Negative *zero* is not less than zero in IEEE-754, so it slips past the
-    /// `< 0.0` guard and casts to 0 — harmless, but worth pinning.
+    /// Negative zero passes `< 0.0` in IEEE-754 and casts to `0`.
     #[cfg(feature = "parser")]
     #[test]
     fn parse_time_ms_accepts_negative_zero_as_zero() {
@@ -2204,10 +2142,7 @@ mod autotest_generated {
         assert_eq!(parse_time_ms("-0.0s"), Some(0));
     }
 
-    /// The float -> u32 cast saturates instead of wrapping or panicking:
-    /// `inf` clamps to `u32::MAX`, `NaN` becomes 0. Both are *safe* (no UB, no
-    /// panic), but note that `"infms"` and `"NaNms"` are accepted as durations
-    /// at all — a stricter parser would reject non-finite times outright.
+    /// Float-to-u32 saturates safely (`inf` -> `u32::MAX`, `NaN` -> `0`) without panicking.
     #[cfg(feature = "parser")]
     #[test]
     fn parse_time_ms_saturates_on_non_finite_and_huge_values() {
@@ -2259,9 +2194,7 @@ mod autotest_generated {
         );
     }
 
-    // ======================================================================
-    // parse_scrollbar_fade_delay / parse_scrollbar_fade_duration  (parsers)
-    // ======================================================================
+    // parse_scrollbar_fade_delay / parse_scrollbar_fade_duration
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2393,9 +2326,7 @@ mod autotest_generated {
         assert_eq!(decoded.ms, TWO_POW_24, "must snap down to the nearest f32");
     }
 
-    // ======================================================================
-    // Error to_contained / to_shared  (getters)
-    // ======================================================================
+    // Error conversions (to_contained / to_shared)
 
     /// Strings that stress the owned<->borrowed error conversions: empty, blank,
     /// multibyte, embedded NUL, and a 100k-byte payload.

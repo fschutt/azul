@@ -1023,7 +1023,7 @@ impl FormatAsRustCode for StyleVerticalAlign {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 use crate::props::basic::{
@@ -1087,7 +1087,7 @@ impl StyleTextColorParseErrorOwned {
 ///
 /// Returns an error if `input` is not a valid CSS `text-color` value.
 ///
-/// Accepts the `system:` colour keywords (`color: system:text`); see
+/// Accepts `system:` color keywords (`color: system:text`); see
 /// [`parse_color_or_system_token`].
 pub fn parse_style_text_color(input: &str) -> Result<StyleTextColor, StyleTextColorParseError<'_>> {
     parse_color_or_system_token(input)
@@ -2841,8 +2841,8 @@ pub fn parse_style_text_decoration(
 ) -> Result<StyleTextDecoration, StyleTextDecorationParseError<'_>> {
     let input = input.trim();
     let invalid = || StyleTextDecorationParseError::InvalidValue(InvalidValueErr(input));
-    // `none`, or any of `underline`, `overline` and `line-through`, each once and in any order
-    // (`blink` is a line a UA may leave undrawn: it is read and draws nothing).
+    // `none`, or any of `underline`, `overline`, and `line-through`, each once in any order
+    // (`blink` is parsed and ignored at paint time).
     let mut lines = (false, false, false);
     let mut named = false;
     for word in input.split_ascii_whitespace() {
@@ -2903,8 +2903,8 @@ pub fn parse_style_text_decoration_style(
 }
 
 #[cfg(feature = "parser")]
-/// Parses a `text-decoration-color` value: `currentcolor` (in any case) or a colour, a `system:`
-/// keyword included.
+/// Parses a `text-decoration-color` value: `currentcolor` (case-insensitive) or a color
+/// (including `system:` keywords).
 ///
 /// # Errors
 ///
@@ -2922,12 +2922,12 @@ pub fn parse_style_text_decoration_color(
 }
 
 #[cfg(feature = "parser")]
-/// Parses a `text-decoration-thickness` value: `auto`, `from-font` (in any case), a length or a
-/// percentage. A thickness below nothing is no thickness.
+/// Parses a `text-decoration-thickness` value: `auto`, `from-font` (case-insensitive),
+/// or a non-negative length/percentage.
 ///
 /// # Errors
 ///
-/// Returns an error if `input` is none of these or is negative.
+/// Returns an error if `input` is invalid or negative.
 pub fn parse_style_text_decoration_thickness(
     input: &str,
 ) -> Result<StyleTextDecorationThickness, InvalidValueErr<'_>> {
@@ -2947,18 +2947,14 @@ pub fn parse_style_text_decoration_thickness(
 }
 
 #[cfg(feature = "parser")]
-/// Parses the `text-decoration` shorthand: line, style, colour and thickness, each at most once.
-///
-/// CSS Text Decoration 3, 2.4: `<'text-decoration-line'> || <'text-decoration-style'> ||
-/// <'text-decoration-color'> || <'text-decoration-thickness'>`, in any order. All four properties
-/// are set, the ones the value does not name at their initial value; `none` is the line part. The
-/// colour may be a function (`rgb(0, 0, 0)`), so the value is cut into its parts outside
-/// parentheses.
+/// Parses the `text-decoration` shorthand (`<'text-decoration-line'> ||
+/// <'text-decoration-style'> || <'text-decoration-color'> || <'text-decoration-thickness'>`),
+/// setting omitted properties to their initial values (CSS Text Decoration 3, 2.4).
 ///
 /// # Errors
 ///
-/// Returns an error for a part that none of the four properties takes, a part given twice, the
-/// line `none` together with another line, and a value with no part.
+/// Returns an error on unknown parts, duplicate categories, `none` combined with another line,
+/// or empty input.
 pub fn parse_text_decoration_shorthand(
     input: &str,
 ) -> Result<Vec<crate::props::property::CssProperty>, InvalidValueErr<'_>> {
@@ -3227,7 +3223,7 @@ impl FormatAsRustCode for CaretColor {
 ///
 /// Returns an error if `input` is not a valid CSS `caret-color` value.
 ///
-/// Accepts the `system:` colour keywords; see [`parse_color_or_system_token`].
+/// Accepts `system:` color keywords; see [`parse_color_or_system_token`].
 pub fn parse_caret_color(input: &str) -> Result<CaretColor, CssColorParseError<'_>> {
     parse_color_or_system_token(input).map(|inner| CaretColor { inner })
 }
@@ -3344,12 +3340,8 @@ mod tests {
     use super::*;
     use crate::props::basic::{color::ColorU, length::PercentageValue, pixel::PixelValue};
 
-    /// A `system:` colour travels as a reserved, fully transparent token
-    /// (`SystemColorRef::to_color_token`); printed as CSS it is the keyword
-    /// again, so a printed style (the HTML dump, a CSS export) reads back as
-    /// the colour it names. AzNotes' check box (`color: system:accent`)
-    /// printed `#53590200` - a transparent colour - in the HTML dump
-    /// (WRITER6 N2).
+    /// `system:` colors are stored as reserved transparent tokens (`SystemColorRef::to_color_token`)
+    /// and print back as the keyword so serialized CSS round-trips.
     #[test]
     fn a_system_colour_prints_as_its_keyword() {
         use crate::props::basic::color::SystemColorRef;
@@ -3443,10 +3435,8 @@ mod tests {
         );
     }
 
-    /// Every absolute length is its pixel count (pdfocr's html2pdf writes
-    /// `line-height: 14pt`: it was rejected and the declaration dropped);
-    /// `em` and `%` are the element's own font size, `rem` the root's, the
-    /// viewport units the viewport's.
+    /// Absolute lengths resolve to px; `em` and `%` resolve against the element's
+    /// font size, `rem` against root font size, and viewport units against the viewport.
     #[test]
     fn test_parse_line_height_in_any_unit_resolves_to_px() {
         // font size 10px, root font size 20px, viewport 800 x 600
@@ -3497,11 +3487,8 @@ mod tests {
         }
     }
 
-    /// `line-height` keeps its unit until it is computed: an `em` or a
-    /// percentage computes to a length the descendants inherit, a number is
-    /// inherited as the number, and `rem` and the viewport units need the
-    /// root font size and the viewport - so `normal`, a number, a percentage
-    /// and every length parse, and print back as written.
+    /// `line-height` preserves its unit until computed (`em` / `%` compute to lengths,
+    /// unitless numbers inherit as numbers, `rem` / viewport units stay relative).
     #[test]
     fn test_parse_line_height_keeps_its_unit_until_it_is_computed() {
         for input in [
@@ -4666,9 +4653,7 @@ mod autotest_generated {
     /// `FloatValue` encodes an f32 as `isize` scaled by this factor.
     const SCALE: isize = 1000;
 
-    // =====================================================================
     // StyleTextIndent — constructors + numeric edges
-    // =====================================================================
 
     #[test]
     fn text_indent_zero_is_the_neutral_element() {
@@ -4726,9 +4711,8 @@ mod autotest_generated {
                 .number(),
             max * SCALE
         );
-        // NOTE: one step past those bounds (e.g. `const_px(isize::MAX)`) overflows the
-        // `value * 1000` multiply and panics in debug. See the report — not asserted here
-        // because the behaviour differs between debug (panic) and release (wrap).
+        // Values beyond `isize::MAX / SCALE` overflow `value * 1000` (panic in debug,
+        // wrap in release), so they are not asserted here.
     }
 
     #[test]
@@ -4872,9 +4856,7 @@ mod autotest_generated {
         assert!(mixed.inner.number.get().is_finite());
     }
 
-    // =====================================================================
     // StyleTextColor::interpolate
-    // =====================================================================
 
     #[test]
     fn text_color_interpolate_endpoints_are_exact() {
@@ -4928,9 +4910,8 @@ mod autotest_generated {
         // transparent black rather than a panic or garbage.
         assert_eq!(a.interpolate(&b, f32::NAN).inner, TRANSPARENT_BLACK);
 
-        // With t = +inf the changing channels saturate to 255, but alpha is *equal* in
-        // both endpoints, so it computes 255 + (0 * inf) = NaN and saturates to 0.
-        // A fully-opaque pair therefore interpolates to a fully-transparent colour.
+        // With t = +inf, changing channels saturate to 255, but equal alpha yields
+        // 255 + (0 * inf) = NaN, which saturates to 0 (transparent).
         assert_eq!(
             a.interpolate(&b, f32::INFINITY).inner,
             ColorU {
@@ -4951,9 +4932,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // StyleHangingPunctuation::is_enabled (predicate invariants)
-    // =====================================================================
 
     #[test]
     fn hanging_punctuation_is_enabled_matches_its_flags_exhaustively() {
@@ -4995,9 +4974,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // Parser-gated tests
-    // =====================================================================
 
     #[cfg(feature = "parser")]
     mod parser {
@@ -5289,10 +5266,8 @@ mod autotest_generated {
 
         #[test]
         fn keyword_parsers_are_case_sensitive() {
-            // BUG: CSS keywords are ASCII case-insensitive (CSS Syntax 3 §3.1), but every
-            // `match input.trim()` parser in this file compares exactly, so `text-align: LEFT`
-            // is rejected. `hanging-punctuation` / `text-combine-upright` *do* fold case, so
-            // the file is internally inconsistent too. Pinned as-is; see the report.
+            // Pin current behavior: `match input.trim()` parsers are case-sensitive,
+            // while `hanging-punctuation` and `text-combine-upright` fold ASCII case.
             assert!(parse_style_text_align("LEFT").is_err());
             assert!(parse_style_text_align("Left").is_err());
             assert!(parse_style_white_space("Normal").is_err());
@@ -5390,8 +5365,8 @@ mod autotest_generated {
                     "word-spacing {bad:?}"
                 );
             }
-            // BUG: the shared pixel parser trims *after* stripping the unit suffix, so a space
-            // between the number and its unit is accepted even though CSS forbids it.
+            // Pin current behavior: the pixel parser trims after stripping the unit suffix,
+            // accepting whitespace between number and unit.
             assert_eq!(
                 parse_style_letter_spacing("10 px").unwrap().inner,
                 PixelValue::px(10.0)
@@ -5400,9 +5375,8 @@ mod autotest_generated {
 
         #[test]
         fn pixel_parsers_accept_float_keywords_and_saturate_instead_of_panicking() {
-            // BUG: `f32::from_str` accepts "NaN"/"inf"/"1e400", so these are *not* rejected
-            // as CSS lengths. They cannot panic (the isize cast saturates), but they should
-            // be Err. Pinned as-is; see the report.
+            // Pin current behavior: `f32::from_str` accepts "NaN"/"inf"/"1e400" and
+            // saturates on the `isize` cast rather than returning an error.
             assert_eq!(
                 parse_style_letter_spacing("NaN")
                     .unwrap()
@@ -5499,9 +5473,7 @@ mod autotest_generated {
 
         #[test]
         fn text_indent_defaults_missing_length_to_zero_and_keeps_the_last_one() {
-            // BUG: `text-indent` requires a <length-percentage>; these should all be Err.
-            // Instead an absent length silently defaults to 0px, so empty/whitespace/keyword-
-            // only input parses Ok. Pinned as-is; see the report.
+            // Pin current behavior: missing lengths default to 0px instead of erroring.
             assert_eq!(
                 parse_style_text_indent("").unwrap(),
                 StyleTextIndent::zero()
@@ -5517,7 +5489,7 @@ mod autotest_generated {
                     ..StyleTextIndent::zero()
                 }
             );
-            // BUG: repeated lengths are not rejected — the last token silently wins.
+            // Pin current behavior: repeated lengths are accepted with the last token winning.
             assert_eq!(
                 parse_style_text_indent("10px 20px").unwrap().inner,
                 PixelValue::px(20.0)
@@ -5572,7 +5544,7 @@ mod autotest_generated {
                 parse_style_initial_letter("4294967295").unwrap().size,
                 u32::MAX
             );
-            // BUG: a third component should be a parse error, but it is silently dropped.
+            // Pin current behavior: extra trailing components are ignored.
             assert_eq!(
                 parse_style_initial_letter("3 2 9").unwrap(),
                 StyleInitialLetter {
@@ -5645,8 +5617,7 @@ mod autotest_generated {
 
         #[test]
         fn hanging_punctuation_accepts_empty_input_as_none() {
-            // BUG: empty / whitespace-only input has no tokens, so the loop body never runs
-            // and the parser returns Ok(none) instead of Err. Pinned as-is; see the report.
+            // Pin current behavior: empty/whitespace input defaults to `none`.
             assert_eq!(
                 parse_style_hanging_punctuation("").unwrap(),
                 StyleHangingPunctuation::default()
@@ -5702,9 +5673,8 @@ mod autotest_generated {
 
         #[test]
         fn text_combine_upright_accepts_garbage_after_the_digits_prefix() {
-            // BUG: the `digits` branch is chosen by `starts_with("digits")` with no word
-            // boundary, and any token count != 2 falls back to `digits 2`. So junk that
-            // merely starts with "digits" parses Ok. Pinned as-is; see the report.
+            // Pin current behavior: `digits` matches by prefix and falls back to `digits 2`
+            // when token count != 2.
             assert_eq!(
                 parse_style_text_combine_upright("digits").unwrap(),
                 StyleTextCombineUpright::Digits(2)
@@ -5781,10 +5751,7 @@ mod autotest_generated {
 
         #[test]
         fn line_height_rejects_non_ascii_numerals_without_panicking() {
-            // `char::is_numeric()` is true for U+FF15 FULLWIDTH DIGIT FIVE, so
-            // parse_percentage_value sets split_pos = idx + 1 = 1 and then slices
-            // `input[1..]` — a byte index inside a 3-byte char -> panic.
-            // Any of these is a CSS-reachable crash:
+            // Reject non-ASCII Unicode numerals (e.g. U+FF15) without panicking on byte slicing.
             assert!(parse_style_line_height("\u{FF15}").is_err()); // fullwidth 5
             assert!(parse_style_line_height("\u{0665}").is_err()); // arabic-indic 5
             assert!(parse_style_line_height("1\u{00B2}").is_err()); // superscript 2
@@ -5940,11 +5907,7 @@ mod autotest_generated {
                 ("vw", SizeMetric::Vw),
                 ("vh", SizeMetric::Vh),
                 ("vmax", SizeMetric::Vmax),
-                // FIXED: `vmin` used to be unreachable — the suffix table tried "in"
-                // before "vmin", so "1vmin" was stripped to "1vm" and failed to parse,
-                // making every parse_pixel_value-backed property (letter-spacing,
-                // word-spacing, text-indent, tab-size, vertical-align) reject a valid
-                // CSS unit. The table now puts "vmin" ahead of "in".
+                // Regression test: `vmin` must be checked before `in` in `parse_pixel_value`.
                 ("vmin", SizeMetric::Vmin),
             ] {
                 let parsed = parse_style_letter_spacing(&format!("1{unit}")).unwrap();

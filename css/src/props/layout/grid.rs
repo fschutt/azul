@@ -1489,11 +1489,8 @@ pub fn parse_grid_template_areas(input: &str) -> Result<GridTemplateAreas, ()> {
 mod autotest_generated {
     use super::*;
 
-    // Every assertion below pins the *observed* behaviour of the code as it stands.
-    // Where that behaviour deviates from the CSS Grid spec or loses information, the
-    // test is named `..._is_lax` / `..._is_lossy` / `..._saturates` and carries a
-    // BUG/DEVIATION comment. Those comments are the deliverable: they mark the places
-    // where a fix would have to change the assertion, not the code under test.
+    // Assertions below pin current behavior; `..._is_lax`, `..._is_lossy`, and `..._saturates`
+    // tests mark pinned deviations and bugs.
 
     // ---------------------------------------------------------------------
     // NamedGridLine::create / NamedGridLine::span
@@ -1510,10 +1507,8 @@ mod autotest_generated {
 
     #[test]
     fn named_grid_line_span_of_some_zero_is_lossy() {
-        // BUG (encoding collision): `span_count == 0` is the sentinel for "no span",
-        // so an explicitly requested `Some(0)` is indistinguishable from `None` on
-        // the way out. `create(_, Some(0)).span()` should arguably be `Some(0)` or
-        // `create` should reject 0; today it silently becomes `None`.
+        // Pinned bug: `span_count == 0` is the "no span" sentinel, so `create(_, Some(0)).span()`
+        // returns `None`.
         let explicit_zero = NamedGridLine::create("a".to_string().into(), Some(0));
         let absent = NamedGridLine::create("a".to_string().into(), None);
 
@@ -1544,15 +1539,11 @@ mod autotest_generated {
         assert_eq!(line.grid_line_name.as_str().len(), huge_name.len());
     }
 
-    // ---------------------------------------------------------------------
-    // track splitting (the shared split_string_respect_whitespace; it
-    // replaced the private split_respecting_parens twin)
-    // ---------------------------------------------------------------------
+    // Track splitting (uses shared `split_string_respect_whitespace`)
 
     #[test]
     fn parse_grid_template_empty_and_whitespace_are_an_empty_track_list() {
-        // DEVIATION: the adversarial expectation is Err for empty input, but no
-        // tokens is an empty track list.
+        // Spec deviation: empty input yields an empty track list rather than Err.
         for input in ["", "   ", " \t\n "] {
             assert_eq!(parse_grid_template(input).unwrap().tracks.len(), 0);
         }
@@ -1573,7 +1564,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_template_rejects_an_unbalanced_close_paren() {
-        // Nothing after a stray `)` is split, and no track parses the rest.
+        // Tokens after a stray `)` fail to parse as tracks.
         for input in [")", "a)b", "(a))", ")(", "100px) 200px"] {
             assert!(parse_grid_template(input).is_err(), "{input:?}");
         }
@@ -1587,9 +1578,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_template_splits_tracks_at_every_css_whitespace() {
-        // CSS whitespace is space, tab, LF, CR and FF, so a multi-line
-        // `grid-template-columns` declaration is a list of tracks (the old
-        // private splitter only cut at U+0020 and rejected these).
+        // Splits tracks on all CSS whitespace (space, tab, LF, CR, FF).
         assert_eq!(parse_grid_template("100px\t200px").unwrap().tracks.len(), 2);
         assert_eq!(parse_grid_template("100px\n200px").unwrap().tracks.len(), 2);
         assert_eq!(parse_grid_template("100px 200px").unwrap().tracks.len(), 2);
@@ -1637,7 +1626,7 @@ mod autotest_generated {
             Ok(GridTrackSizing::Auto),
             "leading/trailing whitespace is trimmed"
         );
-        // DEVIATION: CSS keywords are ASCII case-insensitive; this parser is not.
+        // Spec deviation: CSS keywords are ASCII case-insensitive; this parser is not.
         assert_eq!(parse_grid_track_owned("AUTO"), Err(()));
         assert_eq!(parse_grid_track_owned("Min-Content"), Err(()));
     }
@@ -1661,7 +1650,7 @@ mod autotest_generated {
             Ok(GridTrackSizing::Fr(199))
         );
 
-        // DEVIATION: CSS forbids negative <flex> values; this accepts them.
+        // Spec deviation: CSS forbids negative <flex> values; this accepts them.
         assert_eq!(
             parse_grid_track_owned("-1fr"),
             Ok(GridTrackSizing::Fr(-100))
@@ -1723,10 +1712,8 @@ mod autotest_generated {
             parse_grid_track_owned("minmax(fit-content(10px), 2px)"),
             Ok(GridTrackSizing::MinMax(_))
         ));
-        // ...but anything with an inner comma blows the `split(',')` arity check.
-        // DEVIATION: `minmax(minmax(1px,2px), 3px)` is legal-ish CSS shape-wise and is
-        // rejected here purely because the comma split ignores parens. It fails closed
-        // (Err, not a mis-parse), and it is also what bounds recursion depth to 2.
+        // Spec deviation: nested `minmax(...)` fails because `split(',')` ignores parens (which
+        // also bounds recursion depth to 2).
         assert_eq!(
             parse_grid_track_owned("minmax(minmax(1px,2px), 3px)"),
             Err(())
@@ -1784,8 +1771,7 @@ mod autotest_generated {
             parse_grid_track_owned("25%"),
             Ok(GridTrackSizing::Fixed(PixelValue::percent(25.0)))
         );
-        // DEVIATION (inherited from parse_pixel_value): a unitless number is accepted
-        // and silently means px.
+        // Spec deviation (from parse_pixel_value): unitless numbers are accepted as px.
         assert_eq!(
             parse_grid_track_owned("100"),
             Ok(GridTrackSizing::Fixed(PixelValue::px(100.0)))
@@ -1794,9 +1780,8 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_track_owned_pixel_fallback_swallows_nan_and_inf() {
-        // BUG (inherited from parse_pixel_value + FloatValue::new): the fr path guards
-        // against NaN/inf, the *pixel* path does not. "NaN" is silently coerced to 0px
-        // and "inf" saturates to isize::MAX rather than being rejected.
+        // Pinned bug (from parse_pixel_value + FloatValue::new): `NaN` coerces to 0px and `inf`
+        // saturates rather than returning Err.
         assert_eq!(
             parse_grid_track_owned("NaNpx"),
             Ok(GridTrackSizing::Fixed(PixelValue::px(0.0))),
@@ -1883,10 +1868,8 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_track_or_repeat_expansion_is_amplified_by_the_track_list_length() {
-        // The 10_000 cap bounds the *count*, not the expansion: `repeat(N, <k tracks>)`
-        // yields N*k tracks. 10 tracks x 10_000 => 100_000 entries from a 60-byte input.
-        // Not unsound, but worth pinning — the real bound on memory is N * k, and k is
-        // limited only by the length of the declaration.
+        // The 10_000 cap bounds repeat count rather than expanded length (`repeat(10_000, <10 tracks>)`
+        // produces 100_000 tracks).
         let mut tracks = Vec::new();
         let input = format!("repeat(10000, {})", "1fr ".repeat(10).trim());
         assert_eq!(parse_grid_track_or_repeat(&input, &mut tracks), Ok(()));
@@ -1896,8 +1879,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_track_or_repeat_with_an_empty_track_list_is_lax() {
-        // DEVIATION: `repeat(2, )` has nothing to repeat. It is accepted and contributes
-        // zero tracks instead of being rejected.
+        // Spec deviation: `repeat(2, )` with an empty track list succeeds and yields zero tracks.
         let mut tracks = Vec::new();
         assert_eq!(
             parse_grid_track_or_repeat("repeat(2, )", &mut tracks),
@@ -1926,10 +1908,8 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_track_or_repeat_appends_nothing_when_it_fails() {
-        // Atomicity invariant: on Err the caller's Vec must be left exactly as it was.
-        // The repeat path validates the entire track list (collect::<Result<Vec<_>,_>>)
-        // *before* it expands, and the plain path propagates with `?` before pushing —
-        // so a half-expanded repeat can never leak into the caller's tracks.
+        // Atomicity invariant: on Err the caller's Vec stays unmodified because tracks are
+        // validated before expanding.
         let mut tracks = vec![GridTrackSizing::Auto];
         for bad in [
             "repeat(2, 1fr garbage)",  // fails on the 2nd track of the list
@@ -1957,8 +1937,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_template_empty_and_whitespace_are_ok_empty_is_lax() {
-        // DEVIATION: `grid-template-columns: ;` is not valid CSS, but empty / whitespace
-        // input yields `Ok` with zero tracks — silently identical to `none`.
+        // Spec deviation: empty/whitespace input returns Ok with zero tracks (same as `none`).
         for input in ["", "   ", "\t\n", "  \r\n  "] {
             let parsed = parse_grid_template(input)
                 .unwrap_or_else(|e| panic!("{input:?} unexpectedly failed: {e:?}"));
@@ -1977,7 +1956,7 @@ mod autotest_generated {
             parse_grid_template("  none  ").unwrap(),
             GridTemplate::default()
         );
-        // DEVIATION: CSS keywords are ASCII case-insensitive.
+        // Spec deviation: CSS keywords are ASCII case-insensitive.
         assert!(parse_grid_template("NONE").is_err());
         assert!(parse_grid_template("None").is_err());
     }
@@ -2074,10 +2053,7 @@ mod autotest_generated {
             Ok(GridLine::Line(i32::MIN))
         );
 
-        // BUG (silent reinterpretation): one past the i32 range, the integer parse fails
-        // and the input falls through to the "named line" catch-all — so `grid-row:
-        // 2147483648` becomes a *named* line called "2147483648" instead of an error.
-        // A typo'd or overflowing line number is silently accepted as a name.
+        // Pinned bug: values outside i32 range fall through to the named-line catch-all (e.g. "2147483648").
         assert_eq!(
             parse_grid_line_owned("2147483648"),
             Ok(GridLine::Named(NamedGridLine::create(
@@ -2098,9 +2074,7 @@ mod autotest_generated {
         assert_eq!(parse_grid_line_owned("span -2147483649"), Err(()));
         assert_eq!(parse_grid_line_owned("span abc"), Err(()));
 
-        // ...unless the input trims down to bare "span": the leading `trim()` eats the
-        // trailing space, `strip_prefix("span ")` then misses, and `span` with no count
-        // (invalid CSS) becomes a grid line *named* "span" instead of an error.
+        // Trailing space is trimmed before `strip_prefix("span ")`, so bare "span" becomes a named line.
         assert_eq!(
             parse_grid_line_owned("span "),
             Ok(GridLine::Named(NamedGridLine::create(
@@ -2112,8 +2086,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_line_owned_span_accepts_zero_and_negative_is_lax() {
-        // DEVIATION: CSS requires `span <integer [1,∞]>`. Both of these are invalid CSS
-        // and both are accepted here; taffy gets a nonsensical span.
+        // Spec deviation: CSS requires `span <integer [1,inf]>`, while 0 and negatives are accepted here.
         assert_eq!(parse_grid_line_owned("span 0"), Ok(GridLine::Span(0)));
         assert_eq!(parse_grid_line_owned("span -5"), Ok(GridLine::Span(-5)));
         assert_eq!(
@@ -2124,10 +2097,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_line_owned_never_errs_on_garbage_it_names_it() {
-        // BUG (unbounded catch-all): every input that is not `auto` / an i32 / a bad
-        // `span` becomes a named grid line. Empty string, punctuation, emoji, an entire
-        // stylesheet — all `Ok`. This is why parse_grid_placement effectively cannot
-        // reject anything (see below).
+        // Pinned bug: any input other than `auto`, an i32, or an invalid `span` becomes a named grid line.
         for garbage in [
             "",
             "   ",
@@ -2194,8 +2164,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_placement_extra_slash_segments_are_silently_dropped() {
-        // DEVIATION: `1 / 2 / 3` is not valid CSS. Only parts[0] and parts[1] are read;
-        // everything after the second slash is discarded without an error.
+        // Spec deviation: only parts[0] and parts[1] are read; segments after a second `/` are ignored.
         assert_eq!(
             parse_grid_placement("1 / 2 / 3").unwrap(),
             GridPlacement {
@@ -2214,9 +2183,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_placement_empty_and_garbage_are_ok_named_is_lax() {
-        // BUG: consequence of the parse_grid_line_owned catch-all — `grid-row: ;` and
-        // `grid-row: !!!;` both parse successfully into a named line. There is no
-        // input-validation value in the Result at all except via the `span` path.
+        // Pinned bug: empty/punctuation inputs parse as named lines via parse_grid_line_owned's catch-all.
         let empty = parse_grid_placement("").unwrap();
         assert_eq!(
             empty,
@@ -2287,11 +2254,11 @@ mod autotest_generated {
             "",
             "   ",
             "\t\n",
-            "ROW", // DEVIATION: CSS keywords are case-insensitive
+            "ROW", // Spec deviation: CSS keywords are case-insensitive
             "Row",
-            "dense row", // DEVIATION: CSS allows either order
+            "dense row", // Spec deviation: CSS allows either order
             "dense column",
-            "row  dense", // DEVIATION: internal whitespace is not collapsed
+            "row  dense", // Spec deviation: internal whitespace is not collapsed
             "row\tdense",
             "row dense extra",
             "row;",
@@ -2403,10 +2370,7 @@ mod autotest_generated {
             Ok(LayoutJustifyItems::Stretch)
         );
 
-        // Asymmetry with justify-self, pinned deliberately: `auto` and the `flex-*`
-        // aliases are accepted by justify-self but rejected by justify-items. `auto` is
-        // in fact valid CSS for justify-items (it means "legacy"/inherit-ish), so this
-        // is a DEVIATION, and the two parsers disagree about the same input.
+        // Spec deviation (asymmetry with justify-self): justify-items rejects `auto` and `flex-*` aliases.
         assert!(parse_layout_justify_items("auto").is_err());
         assert!(parse_layout_justify_self("auto").is_ok());
         assert!(parse_layout_justify_items("flex-start").is_err());
@@ -2467,17 +2431,14 @@ mod autotest_generated {
 
     #[test]
     fn parse_layout_gap_accepts_negative_unitless_and_split_units_is_lax() {
-        // DEVIATION: `gap` is a <length-percentage [0,∞]> — negatives are invalid CSS,
-        // and a nonzero unitless number is invalid too. Both are accepted here.
+        // Spec deviation: `gap` accepts negatives and nonzero unitless numbers.
         assert_eq!(
             parse_layout_gap("-20px").unwrap().inner,
             PixelValue::px(-20.0)
         );
         assert_eq!(parse_layout_gap("10").unwrap().inner, PixelValue::px(10.0));
 
-        // DEVIATION (inherited from parse_pixel_value_inner): the unit suffix is stripped
-        // *before* the remainder is trimmed, so whitespace between the number and its
-        // unit is silently tolerated. `gap: 10 px` is not valid CSS but parses as 10px.
+        // Spec deviation (from parse_pixel_value_inner): whitespace between number and unit is accepted.
         assert_eq!(
             parse_layout_gap("10 px").unwrap().inner,
             PixelValue::px(10.0)
@@ -2497,9 +2458,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_layout_gap_nan_and_inf_do_not_panic_but_are_swallowed() {
-        // BUG (silent coercion, inherited from FloatValue::new): the f32 -> isize cast
-        // saturates, so `gap: NaN` becomes 0px and `gap: inf` becomes isize::MAX/1000 px.
-        // Neither is rejected, and neither panics.
+        // Pinned bug (from FloatValue::new): `gap: NaN` coerces to 0px and `inf` saturates without Err.
         assert_eq!(
             parse_layout_gap("NaN").unwrap().inner,
             PixelValue::px(0.0),
@@ -2634,8 +2593,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_template_areas_ignores_junk_outside_the_quotes_is_lax() {
-        // DEVIATION: the scanner only looks at quoted runs; anything between them is
-        // skipped without complaint. `grid-template-areas: garbage "a" ;;;` parses.
+        // Spec deviation: unquoted tokens between quoted row strings are skipped.
         let parsed = parse_grid_template_areas("garbage \"a\" ;;; \u{1F600}").unwrap();
         assert_eq!(parsed.areas.len(), 1);
         assert_eq!(area_named(&parsed, "a").row_start, 1);
@@ -2661,10 +2619,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_template_areas_non_rectangular_becomes_a_bounding_box() {
-        // BUG (spec violation): CSS requires each named area to form a single rectangle;
-        // a discontiguous name is a parse error. Here the min/max reduction just takes
-        // the bounding box, so `"b a b"` yields a `b` that spans columns 1..4 and
-        // *swallows* the `a` sitting between the two halves.
+        // Pinned bug: discontiguous area names collapse to their bounding box (`"b a b"` overlaps `a`).
         let parsed = parse_grid_template_areas("\"b a b\"").unwrap();
         let b = area_named(&parsed, "b");
         let a = area_named(&parsed, "a");
@@ -2701,9 +2656,7 @@ mod autotest_generated {
             "true end line is 65_600; it saturates and the grid is silently truncated"
         );
 
-        // BUG (degenerate output): "b" starts at row 65_600, so BOTH of its line numbers
-        // clamp to u16::MAX — producing a zero-height area (row_start == row_end). Every
-        // other area produced by this parser satisfies row_end > row_start.
+        // Pinned bug: rows past row 65_599 clamp both start and end to u16::MAX (zero-height area).
         let b = area_named(&parsed, "b");
         assert_eq!(b.row_start, u16::MAX);
         assert_eq!(b.row_end, u16::MAX);
@@ -2736,9 +2689,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_grid_template_areas_invariant_end_line_exceeds_start_line() {
-        // The invariant PrintAsCssValue relies on (it computes `max_row - 1` on u16 and
-        // would underflow if any row_end were 0). Holds for every non-degenerate input;
-        // the saturation test above is the one case that violates row_end > row_start.
+        // PrintAsCssValue computes `max_row - 1` on u16; row_end > row_start holds for non-saturated grids.
         for input in [
             "\"a\"",
             "\"a b\" \"c d\"",
@@ -2836,12 +2787,8 @@ mod autotest_generated {
 
     #[test]
     fn roundtrip_fr_track_inflates_by_100x_every_cycle() {
-        // BUG (serialization): GridTrackSizing::Fr stores the value pre-multiplied by
-        // FR_SCALING_FACTOR (1fr == Fr(100)), but PrintAsCssValue prints the RAW integer
-        // — `format!("{f}fr")` — instead of dividing it back out. So `1fr` serializes as
-        // `100fr`, and every print/parse cycle multiplies the track's flex factor by 100.
-        // Any code path that round-trips a stylesheet (serialize a computed style, then
-        // re-parse it) corrupts every fr track. Correct output would be "1fr".
+        // Pinned bug: GridTrackSizing::Fr stores scaled integers (1fr == Fr(100)) but PrintAsCssValue
+        // prints the raw integer (`100fr`), multiplying by 100 per round-trip.
         let once = parse_grid_track_owned("1fr").unwrap();
         assert_eq!(once, GridTrackSizing::Fr(100));
         assert_eq!(once.print_as_css_value(), "100fr", "should be \"1fr\"");
@@ -2865,7 +2812,7 @@ mod autotest_generated {
             "the fifth cycle exceeds i32 and the declaration is discarded"
         );
 
-        // Same bug through the minmax and template printers.
+        // Same scaling bug through the minmax and template printers.
         assert_eq!(
             parse_grid_track_owned("minmax(100px, 1fr)")
                 .unwrap()
@@ -2897,10 +2844,7 @@ mod autotest_generated {
 
     #[test]
     fn roundtrip_grid_auto_tracks_empty_prints_auto_but_reparses_to_one_track() {
-        // GridAutoTracks::default() is *zero* tracks yet prints as "auto"; re-parsing
-        // that text yields *one* Auto track. Structurally lossy, semantically equivalent
-        // (taffy treats a missing grid-auto-* as `auto`), pinned so a future change to
-        // either side is a deliberate one.
+        // GridAutoTracks::default() has zero tracks, prints as "auto", and reparses as one Auto track.
         let empty = GridAutoTracks::default();
         assert_eq!(empty.tracks.len(), 0);
         assert_eq!(empty.print_as_css_value(), "auto");
@@ -2954,12 +2898,8 @@ mod autotest_generated {
 
     #[test]
     fn roundtrip_named_grid_line_with_a_span_is_lossy() {
-        // BUG (unparseable output): `GridLine::Named` with a span prints as "name N"
-        // (e.g. "header 2"), but parse_grid_line_owned has no production for that shape —
-        // it falls into the named catch-all and produces a line literally *named*
-        // "header 2" with span 0. The span is silently lost. Nothing in this file can
-        // construct a spanned Named line from CSS text, so the only way to hit this is to
-        // build one via NamedGridLine::create and serialize it.
+        // Pinned bug: spanned `GridLine::Named` prints as `"name N"`, which reparses as a line
+        // named `"name N"` with no span.
         let spanned = GridLine::Named(NamedGridLine::create("header".to_string().into(), Some(2)));
         assert_eq!(spanned.print_as_css_value(), "header 2");
 
@@ -3005,10 +2945,7 @@ mod autotest_generated {
 
     #[test]
     fn roundtrip_grid_template_areas_non_rectangular_loses_a_whole_area() {
-        // BUG (data loss), the printing half of the bounding-box bug above: areas are
-        // repainted in alphabetical order, so a later name overwrites the cells of an
-        // earlier one that its bounding box happens to cover. `"b a b"` -> `"b b b"`:
-        // the `a` area vanishes on serialization.
+        // Pinned bug: printing repaints bounding boxes alphabetically, so `"b a b"` overwrites `a` as `"b b b"`.
         let parsed = parse_grid_template_areas("\"b a b\"").unwrap();
         assert_eq!(parsed.areas.len(), 2);
         assert_eq!(

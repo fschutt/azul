@@ -1,10 +1,5 @@
-//! CSS properties for styling text selections (`-azul-selection-*`).
-//!
-//! Defines the following properties (analogous to the `::selection` pseudo-element):
-//!
-//! - `-azul-selection-background-color` ([`SelectionBackgroundColor`])
-//! - `-azul-selection-color` ([`SelectionColor`])
-//! - `-azul-selection-radius` ([`SelectionRadius`])
+//! CSS properties for text selection styling (`-azul-selection-background-color`,
+//! `-azul-selection-color`, and `-azul-selection-radius`).
 
 use alloc::string::{String, ToString};
 
@@ -15,7 +10,7 @@ use crate::props::{
 #[cfg(feature = "parser")]
 use crate::props::basic::color::{parse_color_or_system_token, parse_css_color};
 
-/// Default selection highlight background — light blue, similar to macOS.
+/// Default selection highlight background (light blue, similar to macOS).
 static DEFAULT_SELECTION_BG: ColorU = ColorU::new(173, 214, 255, 255);
 
 // --- -azul-selection-background-color ---
@@ -58,7 +53,7 @@ impl crate::codegen::format::FormatAsRustCode for SelectionBackgroundColor {
 ///
 /// Returns an error if `input` is not a valid CSS `selection-background-color` value.
 ///
-/// Accepts the `system:` colour keywords; see [`parse_color_or_system_token`].
+/// Accepts the `system:` color keywords; see [`parse_color_or_system_token`].
 pub fn parse_selection_background_color(
     input: &str,
 ) -> Result<SelectionBackgroundColor, CssColorParseError<'_>> {
@@ -105,7 +100,7 @@ impl crate::codegen::format::FormatAsRustCode for SelectionColor {
 ///
 /// Returns an error if `input` is not a valid CSS `selection-color` value.
 ///
-/// Accepts the `system:` colour keywords; see [`parse_color_or_system_token`].
+/// Accepts the `system:` color keywords; see [`parse_color_or_system_token`].
 pub fn parse_selection_color(input: &str) -> Result<SelectionColor, CssColorParseError<'_>> {
     parse_color_or_system_token(input).map(|inner| SelectionColor { inner })
 }
@@ -177,10 +172,8 @@ mod autotest_generated {
         h.finish()
     }
 
-    /// Every metric whose `Display` string round-trips through `parse_pixel_value`.
-    ///
-    /// `Vmin` is deliberately absent — see
-    /// [`known_bug_vmin_radius_is_rejected_by_metric_table_order`].
+    /// Every metric whose `Display` string round-trips through `parse_pixel_value`
+    /// (`Vmin` is tested separately in [`known_bug_vmin_radius_is_rejected_by_metric_table_order`]).
     const ROUND_TRIPPABLE_METRICS: [SizeMetric; 11] = [
         SizeMetric::Px,
         SizeMetric::Pt,
@@ -203,7 +196,7 @@ mod autotest_generated {
             " ".to_string(),
             "\t\n\r\u{b}\u{c}".to_string(),
             "\u{a0}".to_string(),   // NBSP: is White_Space, so trim() eats it
-            "\u{200b}".to_string(), // ZWSP: NOT White_Space, survives the trim
+            "\u{200b}".to_string(), // ZWSP: not White_Space, survives trim
             "\0".to_string(),
             "#\0\0\0".to_string(),
             ";".to_string(),
@@ -258,10 +251,8 @@ mod autotest_generated {
             let _ = parse_selection_background_color(&input);
             let _ = parse_selection_color(&input);
 
-            // Anything the radius parser *accepts* must be a finite fixed-point
-            // value: `FloatValue` stores `value * 1000` in an isize, and the `as`
-            // cast saturates (NaN -> 0, +-inf -> isize::MAX/MIN). No input may
-            // smuggle a NaN/infinite length into the layout engine.
+            // Ensure accepted radii are finite so fixed-point `FloatValue` conversion
+            // cannot pass NaN or infinite lengths into layout.
             if let Ok(r) = parse_selection_radius(&input) {
                 assert!(
                     r.inner.number.get().is_finite(),
@@ -300,8 +291,7 @@ mod autotest_generated {
             );
         }
 
-        // ZWSP is *not* White_Space, so it is not trimmed away and must be
-        // rejected as a value rather than reported as "empty".
+        // ZWSP is not `White_Space`, so it must fail parsing rather than trimming to empty.
         assert!(parse_selection_color("\u{200b}").is_err());
         assert!(parse_selection_radius("\u{200b}").is_err());
     }
@@ -463,10 +453,8 @@ mod autotest_generated {
 
     #[test]
     fn radius_nan_and_infinity_saturate_instead_of_leaking_into_layout() {
-        // LENIENCY (worth knowing): `parse_pixel_value` falls back to
-        // `str::parse::<f32>()`, which accepts "NaN"/"inf"/"infinity". CSS does
-        // not. The values are at least clamped by the fixed-point cast, so no
-        // NaN/inf ever reaches layout — that saturation is what is pinned here.
+        // `parse_pixel_value` falls back to `f32::from_str`, which accepts NaN/inf;
+        // verify fixed-point saturation clamps them before reaching layout.
         let nan = parse_selection_radius("NaN").unwrap();
         assert_eq!(nan.inner.number.get(), 0.0, "NaN must collapse to 0");
         assert!(nan.inner.number.get().is_finite());
@@ -545,9 +533,7 @@ mod autotest_generated {
 
     #[test]
     fn radius_accepts_unitless_numbers_which_css_would_reject() {
-        // LENIENCY: CSS only allows a unitless length for `0`. This parser treats
-        // *any* bare number as px. Pinned so a future tightening is a visible,
-        // deliberate change rather than a silent one.
+        // Pins current behavior accepting unitless non-zero numbers as px.
         assert_eq!(
             parse_selection_radius("12").unwrap().inner,
             PixelValue::px(12.0)
@@ -664,19 +650,9 @@ mod autotest_generated {
         }
     }
 
-    /// KNOWN BUG (root cause characterized in `props::basic::pixel`): the metric
-    /// table in `parse_pixel_value` tests the `"in"` suffix *before* `"vmin"`, so
-    /// `5vmin` strips to `5vm`, which is not an f32. Every `vmin` selection radius
-    /// is therefore rejected outright, even though it is valid CSS.
-    ///
-    /// WHEN pixel.rs IS FIXED (longest-suffix-first, or move vmax/vmin ahead of
-    /// "in"), this test fails — replace it with the positive assertion:
-    ///     `assert_eq!(parse_selection_radius("5vmin").unwrap().inner.metric`, `SizeMetric::Vmin`);
-    /// and add `SizeMetric::Vmin` to `ROUND_TRIPPABLE_METRICS`.
+    /// Verifies that `5vmin` parses as `SizeMetric::Vmin` rather than matching `in` first.
     #[test]
     fn known_bug_vmin_radius_is_rejected_by_metric_table_order() {
-        // FIXED (as this pin's own message instructed): the metric-order bug is fixed,
-        // so "5vmin" now parses to SizeMetric::Vmin.
         assert_eq!(
             parse_selection_radius("5vmin").unwrap().inner.metric,
             SizeMetric::Vmin
@@ -715,19 +691,9 @@ mod autotest_generated {
         );
     }
 
-    /// KNOWN BUG: the 6-/8-digit hex branches parse with `u32::from_str_radix`,
-    /// which accepts a leading `+`. So `#+fff000f` is accepted as a color even
-    /// though `+` is not a hex digit and this is not valid CSS. The 3-/4-digit
-    /// branches use a per-byte hex decoder and correctly reject it.
-    ///
-    /// WHEN color.rs IS FIXED (reject any non-hex-digit byte before the radix
-    /// conversion), this test fails — flip the two `unwrap()`s to `is_err()`.
+    /// Verifies that 6- and 8-digit hex colors reject a leading `+` sign.
     #[test]
     fn hex_color_rejects_a_leading_plus_sign() {
-        // FIXED (as this pin's own message instructed): the 6-/8-digit branches now
-        // reject any non-hex-digit byte before the radix conversion, so a leading '+'
-        // (which u32::from_str_radix used to swallow) is an error like every other
-        // non-hex character.
         assert!(parse_selection_color("#+fff000f").is_err());
         assert!(parse_selection_background_color("#+fff00").is_err());
 
@@ -828,7 +794,7 @@ mod autotest_generated {
             "SelectionRadius { inner: PixelValue::from_metric(SizeMetric::Px, 0) }"
         );
 
-        // The colour formatter's exact spelling belongs to codegen::format; only
+        // The color formatter's exact spelling belongs to codegen::format; only
         // the wrapper shape is this module's contract.
         let bg = SelectionBackgroundColor::default().format_as_rust_code(0);
         assert!(bg.starts_with("SelectionBackgroundColor { inner: "), "{bg}");
@@ -843,8 +809,7 @@ mod autotest_generated {
 
     #[test]
     fn parse_errors_survive_the_owned_round_trip() {
-        // The borrowed errors are re-hydrated from their owned form (used to send
-        // errors across the FFI boundary); the message must not change.
+        // Borrowed errors rehydrated from owned FFI errors must preserve the message.
         let color_err = parse_selection_color("not-a-color").unwrap_err();
         let owned: CssColorParseErrorOwned = color_err.to_contained();
         assert_eq!(format!("{:?}", owned.to_shared()), format!("{color_err:?}"));

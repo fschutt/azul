@@ -122,22 +122,16 @@ impl StyleFontWeight {
         }
     }
 
-    /// The computed weight of a node that declares `self` and whose parent's
-    /// computed weight is `parent`: `bolder` / `lighter` are RELATIVE to the
-    /// parent (CSS Fonts 4 section 2.2, the relative-weight table), every
-    /// other value is its own computed value. A `parent` that is itself still
-    /// a keyword counts as 400.
+    /// Computes the resolved `font-weight` relative to `parent` per CSS Fonts 4
+    /// section 2.2 (`bolder`/`lighter` step relative to `parent`, treating non-numeric
+    /// parent weights as 400; descendants inherit the resulting number).
     ///
-    /// | parent `w`        | bolder    | lighter   |
-    /// |-------------------|-----------|-----------|
-    /// | `w < 100`         | 400       | unchanged |
-    /// | `100 <= w < 350`  | 400       | 100       |
-    /// | `350 <= w < 550`  | 700       | 100       |
-    /// | `550 <= w < 750`  | 900       | 400       |
-    /// | `750 <= w < 900`  | 900       | 700       |
-    /// | `900 <= w`        | unchanged | 700       |
-    ///
-    /// The descendants inherit the result (a number), never the keyword.
+    /// - `parent < 100`: `bolder` -> 400, `lighter` -> unchanged
+    /// - `100 <= parent < 350`: `bolder` -> 400, `lighter` -> 100
+    /// - `350 <= parent < 550`: `bolder` -> 700, `lighter` -> 100
+    /// - `550 <= parent < 750`: `bolder` -> 900, `lighter` -> 400
+    /// - `750 <= parent < 900`: `bolder` -> 900, `lighter` -> 700
+    /// - `parent >= 900`: `bolder` -> unchanged, `lighter` -> 700
     #[must_use]
     pub const fn computed(self, parent: Self) -> Self {
         // In thousandths, as the `FloatValue` holds it.
@@ -388,8 +382,7 @@ impl FormatAsRustCode for StyleFontVariantNumeric {
 ///
 /// Returns an error if `input` is not a valid CSS `font-variant-numeric`
 /// value: an unknown word, two values of one group (`lining-nums
-/// oldstyle-nums`), a repeated keyword, `normal` with anything else, or
-/// nothing at all.
+/// oldstyle-nums`), a repeated keyword, `normal` with another keyword, or empty input.
 pub fn parse_style_font_variant_numeric(
     input: &str,
 ) -> Result<StyleFontVariantNumeric, InvalidValueErr<'_>> {
@@ -590,19 +583,13 @@ impl StyleFontFeatureSettings {
     }
 }
 
-/// The most distinct features one `font-feature-settings` value keeps.
+/// Maximum distinct OpenType feature tags retained by a `font-feature-settings` value.
 ///
-/// A font has a few dozen OpenType features at most and a feature it lacks is ignored, so a
-/// value that writes more distinct tags than this is a hostile or a mistaken one: its first
-/// `MAX_FONT_FEATURES` tags are kept (a later value of a kept tag still wins) and the rest is
-/// dropped, as the value is read, and the stylesheet parser says so in a warning. Reading a
-/// value of any length is linear in it.
+/// Excess distinct tags beyond `MAX_FONT_FEATURES` are dropped with a parser warning
+/// so parsing remains linear in input length.
 pub const MAX_FONT_FEATURES: usize = 64;
 
-/// Puts one feature into `kept`: a tag that is kept already takes the new value, at the end of
-/// the list (where it last stands); a new tag is appended while `kept` holds fewer than
-/// [`MAX_FONT_FEATURES`] features and dropped after that. The scan is over at most
-/// [`MAX_FONT_FEATURES`] entries, so a list of any length is read in linear time.
+/// Inserts or updates a feature tag in `kept`, keeping at most [`MAX_FONT_FEATURES`] entries.
 fn keep_feature(kept: &mut Vec<([u8; 4], u32)>, tag: [u8; 4], value: u32) {
     if let Some(at) = kept.iter().position(|(other, _)| *other == tag) {
         kept.remove(at);
@@ -612,11 +599,9 @@ fn keep_feature(kept: &mut Vec<([u8; 4], u32)>, tag: [u8; 4], value: u32) {
     kept.push((tag, value));
 }
 
-/// Reads the entries of a `font-feature-settings` value that is not `normal`, in order, and
-/// hands each tag and value to `entry`: comma-separated, each a quoted four-character
-/// printable-ASCII tag, then nothing (1), `on` (1), `off` (0) or a non-negative integer. `None`
-/// for anything the grammar does not allow (`entry` has run for the entries before the one that
-/// broke it).
+/// Iterates `(tag, value)` pairs of a non-`normal` `font-feature-settings` string
+/// (quoted 4-character ASCII tag with optional `on`, `off`, or non-negative integer,
+/// defaulting to 1), returning `None` on syntax errors.
 fn read_feature_entries(input: &str, mut entry: impl FnMut([u8; 4], u32)) -> Option<()> {
     for item in input.split(',') {
         let item = item.trim();
@@ -640,10 +625,8 @@ fn read_feature_entries(input: &str, mut entry: impl FnMut([u8; 4], u32)) -> Opt
     Some(())
 }
 
-/// The `(tag, value)` list of a `font-feature-settings` value that is not
-/// `normal`: see [`read_feature_entries`]. A tag given twice keeps its last
-/// value, where it last stands; the list keeps its first [`MAX_FONT_FEATURES`]
-/// distinct tags. `None` for anything the grammar does not allow.
+/// Parses a non-`normal` `font-feature-settings` string into up to
+/// [`MAX_FONT_FEATURES`] `(tag, value)` pairs, returning `None` on invalid input.
 fn parse_feature_tag_values(input: &str) -> Option<Vec<([u8; 4], u32)>> {
     let mut kept: Vec<([u8; 4], u32)> = Vec::new();
     read_feature_entries(input, |tag, value| keep_feature(&mut kept, tag, value))?;
@@ -689,7 +672,7 @@ impl FormatAsRustCode for StyleFontFeatureSettings {
 /// # Errors
 ///
 /// Returns an error for an unquoted, short, long or non-ASCII tag, a
-/// negative, fractional or unknown value, an empty item, or nothing at all.
+/// negative, fractional or unknown value, an empty item, or empty input.
 pub fn parse_style_font_feature_settings(
     input: &str,
 ) -> Result<StyleFontFeatureSettings, InvalidValueErr<'_>> {
@@ -752,12 +735,7 @@ pub struct FontRef {
     pub parsed_destructor: FontRefDestructorCallbackType,
 }
 
-/// Never-reused source of [`FontRef::id`]. Starts at 1 so `id == 0` can flag
-/// an un-initialised / raw-reconstructed handle.
-///
-/// Kept process-wide because `FontRef::new` is a C-ABI constructor (`AzFontRef`): there is no
-/// owner a caller could hand it, and the id must stay unique across every font of the process
-/// for as long as any map keyed by it lives (an address would be reused once a font is freed).
+/// Monotonic process-wide ID source for [`FontRef::id`] (0 is reserved for uninitialized handles).
 static FONT_REF_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[must_use]
@@ -920,10 +898,8 @@ impl StyleFontFamily {
         }
     }
 
-    /// The RAW family name, for querying the font backend (fontconfig). Unlike
-    /// `as_string()` this does NOT apply CSS serialization — a multi-word name comes
-    /// back as `Times New Roman`, not `"Times New Roman"`, since the backend matches on
-    /// the bare name and the quotes would corrupt the query.
+    /// Returns the unquoted font family name for backend queries (e.g. fontconfig),
+    /// unlike [`Self::as_string`] which applies CSS quoting.
     #[must_use]
     pub fn as_query_string(&self) -> String {
         match &self {
@@ -974,7 +950,7 @@ impl FormatAsRustCode for StyleFontFamilyVec {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 // -- Font Weight Parser --
 
@@ -1979,13 +1955,7 @@ mod tests {
 
     #[test]
     fn font_size_keywords_parse_to_the_sizes_browsers_use() {
-        // CSS Fonts 4 s2.5: `font-size` takes the absolute-size keywords
-        // (`xx-small` .. `xxx-large`, Chrome's px at the 16px default) and the
-        // relative ones (`smaller` / `larger`, the step the UA sheet's
-        // `small` / `big` take). A keyword was a parse error, so the whole
-        // declaration was dropped: WPT local/ua/small-is-smaller's reference
-        // (`.s { font-size: smaller }`) kept the parent's size while the
-        // test's `<small>` shrank.
+        // Verify CSS Fonts 4 absolute (`xx-small`..`xxx-large`) and relative (`smaller`/`larger`) keywords.
         for (keyword, px) in [
             ("xx-small", 9.0),
             ("x-small", 10.0),
@@ -2029,7 +1999,7 @@ mod autotest_generated {
         hasher.finish()
     }
 
-    /// Leaks nothing: the matching destructor below reconstructs the `Box`.
+    /// Allocates a boxed `u64` freed by the matching test destructor.
     fn boxed_font_data(value: u64) -> *const c_void {
         Box::into_raw(Box::new(value)).cast::<c_void>().cast_const()
     }
@@ -2062,9 +2032,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // next_font_ref_id (private)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn next_font_ref_id_is_monotonic_and_never_zero() {
@@ -2076,9 +2044,7 @@ mod autotest_generated {
         assert!(b > a, "ids must be strictly increasing ({a} -> {b})");
     }
 
-    // ---------------------------------------------------------------------
     // FontRef::new / FontRef::get_parsed
-    // ---------------------------------------------------------------------
 
     #[test]
     fn font_ref_new_post_construction_invariants() {
@@ -2212,9 +2178,7 @@ mod autotest_generated {
         drop(raw); // must not double-free / deref null
     }
 
-    // ---------------------------------------------------------------------
     // StyleFontFamily::as_string
-    // ---------------------------------------------------------------------
 
     #[test]
     fn style_font_family_as_string_quotes_only_when_whitespace_is_present() {
@@ -2252,7 +2216,7 @@ mod autotest_generated {
             StyleFontFamily::System("e\u{0301}".into()).as_string(),
             "e\u{0301}"
         );
-        // U+00A0 NO-BREAK SPACE *is* `char::is_whitespace`, so it gets quoted.
+        // U+00A0 (NBSP) satisfies `char::is_whitespace`, so it gets quoted.
         assert_eq!(
             StyleFontFamily::System("a\u{00A0}b".into()).as_string(),
             "\"a\u{00A0}b\""
@@ -2283,9 +2247,7 @@ mod autotest_generated {
         assert_eq!(fam.as_string().len(), 1_000_000);
     }
 
-    // ---------------------------------------------------------------------
     // parse_font_weight
-    // ---------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2443,9 +2405,7 @@ mod autotest_generated {
         assert!(parse_font_weight(&long_digits).is_err());
     }
 
-    // ---------------------------------------------------------------------
     // parse_font_style
-    // ---------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2517,9 +2477,7 @@ mod autotest_generated {
         assert!(parse_font_style(&nested).is_err());
     }
 
-    // ---------------------------------------------------------------------
     // parse_style_font_size
-    // ---------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2529,8 +2487,7 @@ mod autotest_generated {
             PixelValue::px(16.0)
         );
 
-        // NOTE: `SizeMetric::Vmin` is deliberately excluded — see
-        // `parse_style_font_size_vmin_is_shadowed_by_the_in_suffix`.
+        // `SizeMetric::Vmin` is tested separately in `parse_style_font_size_vmin_is_shadowed_by_the_in_suffix`.
         for metric in [
             SizeMetric::Px,
             SizeMetric::Pt,
@@ -2564,10 +2521,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_style_font_size_vmin_is_shadowed_by_the_in_suffix() {
-        // FIXED (was a characterization of the bug): "in" used to be tested before
-        // "vmin", so "12vmin" stripped to "12vm" and failed to parse. The suffix
-        // table in css/src/props/basic/pixel.rs now orders "vmin" ahead of "in", so
-        // font-size in vmin round-trips.
+        // Regression test: "vmin" must match before "in" so "12vmin" round-trips.
         let size = StyleFontSize {
             inner: PixelValue::from_metric(SizeMetric::Vmin, 12.0),
         };
@@ -2739,9 +2693,7 @@ mod autotest_generated {
         assert!(parse_style_font_size(&nested).is_err());
     }
 
-    // ---------------------------------------------------------------------
     // parse_style_font_family
-    // ---------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2845,7 +2797,7 @@ mod autotest_generated {
             parsed.as_slice()[0],
             StyleFontFamily::System("system:".into())
         );
-        // Uppercase prefix is not recognised as a system font.
+        // Uppercase prefix is not recognized as a system font.
         let parsed = parse_style_font_family("SYSTEM:UI").unwrap();
         assert_eq!(
             parsed.as_slice()[0],
@@ -2919,9 +2871,7 @@ mod autotest_generated {
         assert_eq!(parsed.len(), 1);
     }
 
-    // ---------------------------------------------------------------------
     // as_string <-> parse_style_font_family round-trips
-    // ---------------------------------------------------------------------
 
     #[cfg(feature = "parser")]
     #[test]
@@ -2972,9 +2922,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn style_font_family_as_string_quotes_a_name_with_a_comma() {
-        // `as_string()` quotes a name with a comma, and the parser splits the
-        // list only at top-level commas, so the name round-trips as ONE family
-        // (it used to print bare and re-parse as two).
+        // Commas inside quotes stay part of a single family name on round-trip.
         let family = StyleFontFamily::System("Foo,Bar".into());
         assert_eq!(family.as_string(), "\"Foo,Bar\"");
         let parsed = parse_style_font_family(&family.as_string()).unwrap();
@@ -3011,9 +2959,7 @@ mod autotest_generated {
         assert_eq!(reparsed, parsed, "encode==decode failed for a font stack");
     }
 
-    // ---------------------------------------------------------------------
     // Error to_contained / to_shared
-    // ---------------------------------------------------------------------
 
     #[test]
     fn css_font_weight_parse_error_invalid_value_roundtrips() {
@@ -3133,9 +3079,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // FormatAsRustCode / defaults / ordering
-    // ---------------------------------------------------------------------
 
     #[test]
     fn font_enum_defaults_and_ordering() {
@@ -3233,9 +3177,7 @@ mod autotest_generated {
             .starts_with("StyleFontFamily::File(STRING_"));
     }
 
-    // ---------------------------------------------------------------------
     // Panose::zero / FontMetrics::zero + getters
-    // ---------------------------------------------------------------------
 
     #[test]
     fn panose_zero_is_the_neutral_element() {

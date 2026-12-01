@@ -1,11 +1,7 @@
-//! CSS basic shapes for `shape-inside`, `shape-outside` and `clip-path`.
+//! C-compatible (`repr(C)`) CSS basic shapes for `shape-inside`, `shape-outside`, and `clip-path`.
 //!
-//! A shape keeps its lengths as written - pixels, points, ems, percentages -
-//! because a percentage or a relative length means nothing until the box it
-//! is measured against is known. [`CssShape::resolve`] measures them against
-//! a [`ShapeReference`] at layout time.
-//!
-//! These types are C-compatible (repr(C)) for use across FFI boundaries.
+//! Shapes store lengths as authored (px, pt, em, %) and resolve relative units against a
+//! [`ShapeReference`] box at layout time via [`CssShape::resolve`].
 
 use alloc::{string::String, vec::Vec};
 
@@ -429,16 +425,13 @@ impl CssShape {
         })
     }
 
-    /// The shape measured against `reference` (CSS Shapes 1, 3.1 basic
-    /// shapes).
+    /// Resolves this shape's lengths and keywords against `reference` per CSS Shapes 1.
     ///
-    /// A polygon's or a position's percentages are of the box's width
-    /// horizontally and of its height vertically; a circle's radius
-    /// percentage is of the box's diagonal over the square root of two, and
-    /// `closest-side` / `farthest-side` reach to the box side closest to or
-    /// farthest from the centre (for an ellipse, along each axis alone); an
-    /// inset's top and bottom percentages are of the height, its left and
-    /// right ones and its corner radius of the width.
+    /// - Polygons and positions resolve horizontal percentages against width and vertical against height.
+    /// - Circle radii resolve percentages against `hypot(width, height) / sqrt(2)`, and
+    ///   `closest-side`/`farthest-side` measure to the nearest or farthest box side from the center
+    ///   (independently per axis for ellipses).
+    /// - Insets resolve top/bottom percentages against height, and left/right/corner radii against width.
     #[must_use]
     pub fn resolve(&self, reference: &ShapeReference) -> ResolvedShape<'_> {
         let (width, height) = (reference.width, reference.height);

@@ -223,7 +223,7 @@ impl crate::codegen::format::FormatAsRustCode for WrapThrough {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parser {

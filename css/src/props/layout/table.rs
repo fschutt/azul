@@ -1,12 +1,5 @@
-//! CSS properties for table layout and styling.
-//!
-//! This module contains properties specific to CSS table formatting:
-//! - `table-layout`: Controls the algorithm used to layout table cells, rows, and columns
-//! - `border-collapse`: Specifies whether cell borders are collapsed into a single border or
-//!   separated
-//! - `border-spacing`: Sets the distance between borders of adjacent cells (separate borders only)
-//! - `caption-side`: Specifies the placement of a table caption
-//! - `empty-cells`: Specifies whether or not to display borders on empty cells in a table
+//! CSS properties for table layout and styling (`table-layout`, `border-collapse`,
+//! `border-spacing`, `caption-side`, and `empty-cells`).
 
 use alloc::{
     string::{String, ToString},
@@ -427,9 +420,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // constructors
-    // ------------------------------------------------------------------------
+    // Constructors
 
     #[test]
     fn new_applies_the_same_spacing_to_both_axes() {
@@ -560,9 +551,7 @@ mod autotest_generated {
         assert_eq!(d.horizontal.metric, SizeMetric::Px);
     }
 
-    // ------------------------------------------------------------------------
-    // keyword parsers: table-layout / border-collapse / caption-side / empty-cells
-    // ------------------------------------------------------------------------
+    // Keyword parsers: table-layout / border-collapse / caption-side / empty-cells
 
     #[test]
     fn keyword_parsers_accept_every_variant() {
@@ -645,10 +634,8 @@ mod autotest_generated {
 
     #[test]
     fn keyword_parsers_also_trim_non_css_unicode_whitespace() {
-        // Characterized leniency: `str::trim` strips everything with the Unicode
-        // White_Space property, but CSS whitespace is only space/tab/LF/CR/FF. So
-        // NBSP- and LINE-SEPARATOR-padded keywords are accepted here even though a
-        // conformant tokenizer would reject them.
+        // `str::trim` strips Unicode `White_Space` (such as NBSP and line separator)
+        // rather than only CSS whitespace (space/tab/LF/CR/FF).
         assert_eq!(
             parse_table_layout("\u{a0}auto\u{a0}").unwrap(),
             LayoutTableLayout::Auto
@@ -685,9 +672,7 @@ mod autotest_generated {
 
     #[test]
     fn keyword_parsers_are_case_sensitive() {
-        // Conformance gap (characterized, matching `parse_pixel_value`): CSS
-        // keywords are ASCII case-insensitive, so `table-layout: AUTO` is valid CSS
-        // -- but the match arms only cover the lowercase spelling.
+        // Parser matches lowercase only (stricter than CSS ASCII case-insensitivity).
         for input in [
             "AUTO", "Auto", "aUtO", "FIXED", "SEPARATE", "Collapse", "TOP", "Bottom", "SHOW",
             "Hide",
@@ -771,7 +756,7 @@ mod autotest_generated {
             "\u{FF41}\u{FF55}\u{FF54}\u{FF4F}", // fullwidth "auto"
             "\u{202E}auto",                     // RTL override prefix
             "\u{FEFF}auto",                     // BOM prefix (not Unicode whitespace)
-            "аuto",                             // leading CYRILLIC A homoglyph
+            "аuto",                             // leading Cyrillic A homoglyph
             "🇩🇪",                               // regional indicator pair
             "e\u{0301}\u{0301}\u{0301}",
             "\u{10FFFF}", // highest scalar value
@@ -818,9 +803,7 @@ mod autotest_generated {
         assert_all_keyword_parsers_reject(&braces, "50k open braces");
     }
 
-    // ------------------------------------------------------------------------
     // border-spacing
-    // ------------------------------------------------------------------------
 
     #[test]
     fn border_spacing_single_value_applies_to_both_axes() {
@@ -901,10 +884,7 @@ mod autotest_generated {
 
     #[test]
     fn border_spacing_splits_on_non_css_unicode_whitespace() {
-        // Characterized leniency (same root cause as the keyword trim):
-        // `split_whitespace` uses the Unicode White_Space property, so a
-        // non-breaking space separates the two components even though CSS would
-        // tokenize `5px\u{a0}10px` as a single (invalid) dimension token.
+        // `split_whitespace` splits on Unicode `White_Space` (including NBSP), unlike CSS.
         let s = parse_border_spacing("5px\u{a0}10px").unwrap();
         assert_eq!(s.horizontal, PixelValue::const_px(5));
         assert_eq!(s.vertical, PixelValue::const_px(10));
@@ -965,8 +945,7 @@ mod autotest_generated {
 
     #[test]
     fn border_spacing_accepts_negative_values() {
-        // Characterized gap: `border-spacing` is a non-negative <length> in CSS,
-        // but nothing here clamps -- the negative value is stored as-is.
+        // `border-spacing` does not clamp negative lengths here; stored as-is.
         let s = parse_border_spacing("-5px -10px").unwrap();
         assert_eq!(raw(s.horizontal), -5000);
         assert_eq!(raw(s.vertical), -10_000);
@@ -1082,9 +1061,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------------
-    // round-trips: print_as_css_value -> parse_* must be the identity
-    // ------------------------------------------------------------------------
+    // Round-trips: print_as_css_value -> parse_*
 
     #[test]
     fn keyword_enums_roundtrip_through_css() {
@@ -1223,9 +1200,7 @@ mod autotest_generated {
         }
     }
 
-    // ------------------------------------------------------------------------
     // FormatAsRustCode
-    // ------------------------------------------------------------------------
 
     #[cfg(feature = "codegen")]
     #[test]

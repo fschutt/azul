@@ -1,11 +1,5 @@
-//! An `env()` AMONG the components of a shorthand: in `padding:
-//! env(safe-area-inset-top, 4px) 8px` the top and bottom padding read the
-//! safe-area inset and the left and right padding are 8px.
-//!
-//! The parser took any value that STARTED with `env(` for one `env()` call,
-//! cut it at its LAST `)` and dropped every token after it: all four sides
-//! read the inset and `8px` was lost, without a warning. A longhand lost its
-//! trailing tokens the same way.
+//! Tests that `env()` inside a shorthand component (e.g. `padding: env(...) 8px`) expands per
+//! side without dropping trailing tokens, while trailing tokens on a longhand are rejected.
 
 use azul_css::{
     css::Css,
@@ -113,9 +107,7 @@ fn a_longhand_with_a_token_after_its_env_is_rejected_not_truncated() {
     assert_eq!(warnings, 1, "and dropping it must be said");
 }
 
-/// An `env()` stands for a WHOLE longhand value (the cascade replaces the
-/// value with the live length): inside a shadow it is refused, with a
-/// warning, never half-applied.
+/// Rejects `env()` when embedded inside a single component of a compound value like `box-shadow`.
 #[test]
 fn an_env_inside_one_component_of_a_compound_value_is_rejected() {
     let (got, warnings) = longhands("box-shadow: 0 env(safe-area-inset-top, 1px) red;");

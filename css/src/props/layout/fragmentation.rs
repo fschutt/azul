@@ -226,7 +226,7 @@ impl crate::codegen::format::FormatAsRustCode for BoxDecorationBreak {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parser {
@@ -996,10 +996,8 @@ mod autotest_generated {
         }
     }
 
-    /// Characterization: parsing goes through `i32`, so values above
-    /// `i32::MAX` are *rejected*, not saturated — even though the field is
-    /// `u32` and can hold them. `Widows { inner: u32::MAX }` therefore does not
-    /// survive a print/parse round-trip.
+    /// Parsing goes through `i32`, so values above `i32::MAX` are rejected rather than saturated
+    /// even though `Widows::inner` is `u32` (preventing `Widows { inner: u32::MAX }` round-trips).
     #[test]
     fn widows_above_i32_max_is_rejected_not_saturated() {
         assert!(parse_widows("2147483648").is_err()); // i32::MAX + 1

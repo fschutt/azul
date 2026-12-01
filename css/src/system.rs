@@ -1,29 +1,9 @@
-//! Discovers system-native styling for colors, fonts, and other metrics.
+//! Host OS system-style discovery for colors, fonts, metrics, and user CSS overrides ("rice").
 //!
-//! This module provides a best-effort attempt to query the host operating system
-//! for its UI theme information. This is gated behind the **`io`** feature flag.
-//!
-//! **End-user customization (`AZ_RICING`):**
-//! The end user's stylesheets ("rice") are loaded by [`crate::rice`]: one
-//! directory per theme of the app's theme chain, `~/.azul/css/<theme>/*.css`
-//! (`xyz:pink` is `css/xyz/pink/`), plus the legacy per-app file
-//! `~/.config/azul/styles/<app_name>.css` (`%APPDATA%\azul\styles\` on
-//! Windows, `~/Library/Application Support/azul/styles/` on macOS), which keeps
-//! loading as a per-app file. Each file's header comment names its priority
-//! (`base` by default: it fills what nobody declared and cannot break the app).
-//!
-//! The `AZ_RICING` env var has four modes (case-insensitive):
-//!
-//! - unset (default): load the rice if present; on Linux, the detection chain is `KDE > GNOME >
-//!   riced > defaults`.
-//! - `AZ_RICING=off` (aliases: `disabled`, `none`, `0`): skip every rice file and the
-//!   riced-desktop sources (Hyprland config, pywal cache). Use for kiosk builds, CI runs that
-//!   mustn't pick up local customization, and the "is it the rice?" check of a bug report.
-//! - `AZ_RICING=force` (aliases: `prefer`, `aggressive`, `1`): on Linux, reorder the detection
-//!   chain so riced-desktop sources win over GNOME/KDE — useful for tiling-WM users whose
-//!   `XDG_CURRENT_DESKTOP` still says `gnome`. The rice still loads.
-//! - `AZ_RICING=watch` (aliases: `live`, `reload`): as the default, and a change to a rice file
-//!   rebuilds every window with the new rice (the app-theme rebuild path) - for writing a theme.
+//! Platform discovery is gated behind the `io` feature. User stylesheets under
+//! `~/.azul/css/<theme>/*.css` and legacy per-app paths are controlled via `AZ_RICING`
+//! (`off`, `force` to prefer riced-desktop sources over GNOME/KDE on Linux, or `watch` for live
+//! reload).
 
 use alloc::{
     boxed::Box,
@@ -91,27 +71,11 @@ pub fn ricing_mode_from(value: Option<&str>) -> RicingMode {
     }
 }
 
-/// Force a freshly discovered [`SystemStyle`] to the polarity `AZ_MODE`
-/// pins (or the deprecated `AZ_THEME=light|dark`), swapping in `light` /
-/// `dark` as the replacement palette.
+/// Overrides polarity-dependent visuals (`mode`, `colors`, `focus_visuals`, `scrollbar`) on a
+/// discovered [`SystemStyle`] when `AZ_MODE` (or `AZ_THEME=light|dark`) pins light or dark mode.
 ///
-/// `AZ_MODE=light|dark` exists so a screenshot or a reftest renders the same
-/// on any machine. The pin used to reach only the CASCADE (`@theme` blocks, via
-/// `dynamic_selector::mode_pinned_by_env`) and the WINDOW theme — but the
-/// window BACKGROUND, the "is this a full regeneration" decision and the
-/// display list's no-context fallback all read `SystemStyle` instead. On a
-/// dark desktop a light pin therefore rendered light-theme TEXT on the
-/// desktop's DARK background: unreadable, and shipped to the website as the
-/// "light" screenshot of the Linux build. A pin that does not reach here is
-/// not a pin.
-///
-/// Only the polarity-dependent visuals move — the palette, the focus ring and
-/// the scrollbar. The desktop's fonts, metrics, icon and cursor themes are
-/// what make a capture look like the platform it was taken on, and none of
-/// them have a light/dark polarity to disagree about. `light` and `dark` are
-/// closures so the caller picks the palette family that matches what it just
-/// discovered — Breeze on a KDE session, Adwaita on GNOME — and so neither is
-/// built when nothing is pinned, which is every normal run.
+/// Platform fonts, metrics, and icon/cursor themes remain unchanged; `light` and `dark` are
+/// closures so callers supply matching platform palettes only when a mode pin is active.
 #[cfg(feature = "std")]
 pub fn apply_env_mode_pin(
     style: &mut SystemStyle,
@@ -142,21 +106,14 @@ pub fn adopt_theme_palette(
         DarkLightMode::Light => light(),
     };
 
-    // An EXPLICIT list of what has a polarity, not "replace the struct and put
-    // a few things back". These callers run the pin at the END of discovery,
-    // after `platform`, `language`, `os_version`, the accessibility flags and
-    // the user's ricing stylesheet have all been filled in, and a wholesale
-    // replacement would quietly reset every one of them to whatever the
-    // built-in palette carries.
+    // Update only polarity-dependent fields so previously discovered platform, language,
+    // accessibility, and ricing properties remain intact.
     style.mode = replacement.mode;
     style.focus_visuals = replacement.focus_visuals;
-    // `SystemStyle` implements `Drop` (the FFI double-drop guard), so the one
-    // boxed field here has to be TAKEN rather than moved out of `replacement`.
+    // `SystemStyle` implements `Drop` (double-drop guard), so move `scrollbar` via `take`.
     style.scrollbar = core::mem::take(&mut replacement.scrollbar);
 
-    // The ACCENT survives: it is the one colour the user picked themselves,
-    // it is a hue rather than a polarity, and both desktops that report one
-    // (KDE, the XDG portal) report it independently of light/dark.
+    // Preserve user-picked accent hue (reported independently of light/dark by KDE and XDG).
     let accent = style.colors.accent;
     style.colors = replacement.colors;
     if accent.is_some() {
@@ -311,16 +268,11 @@ impl SystemLanguage {
         Self::new(&tag, is_rtl)
     }
 
-    /// The language a PHONE reports, as the BCP 47 tag the engine translates and formats for:
-    /// Android's `Configuration` (language `en` and country `US` joined as `en-US`, with the old
-    /// Java codes `iw`, `in`, `ji` and `jw` for Hebrew, Indonesian, Yiddish and Javanese), iOS's
-    /// `NSLocale.preferredLanguages` (`en-US`, `zh-Hans-CN`) or `localeIdentifier`
-    /// (`en_US@calendar=gregorian`), a POSIX name (`de_DE.UTF-8`). `None` when the string names
-    /// no language (empty, `und`, `C`, `POSIX`): the caller keeps the language it has.
+    /// Normalizes a platform-reported locale string (Android `Configuration`, iOS `NSLocale`, or
+    /// POSIX locale like `de_DE.UTF-8`) into a canonical BCP 47 [`Self`], resolving RTL via
+    /// [`Self::resolve`] against `known`.
     ///
-    /// The case is fixed (language lower, script Title, region UPPER), `_` is `-`, an encoding or a
-    /// modifier suffix and any `-u-` / `-x-` extension go, the Java codes are the current ones;
-    /// then [`Self::resolve`] gives it the right-to-left-ness of `known`.
+    /// Returns `None` for empty or generic tags (`und`, `C`, `POSIX`).
     #[must_use]
     pub fn from_platform_tag(tag: &str, known: &[Self]) -> Option<Self> {
         canonical_language_tag(tag).map(|canonical| Self::resolve(&canonical, known))
@@ -507,14 +459,9 @@ impl Default for SystemStyle {
 
 impl Drop for SystemStyle {
     fn drop(&mut self) {
-        // Gate the heap frees on `run_destructor` to defuse the codegen
-        // double-drop (see the `run_destructor` field docs). drop_in_place
-        // runs THIS method, then the field drop-glue; so:
-        //  * FIRST drop (flag set): disarm the flag, then let the field drop-glue free the two
-        //    Boxes exactly once.
-        //  * SECOND drop on the same bytes (flag cleared by the first): the Boxes are already freed
-        //    but the fields still hold dangling `Some(ptr)`. Take them out (-> None) and forget the
-        //    dangling values so the trailing drop-glue is a no-op (never derefs/frees).
+        // Gate heap frees on `run_destructor` to defuse FFI double-drops: first drop clears the
+        // flag and lets field drop-glue run; subsequent drops clear and forget the dangling
+        // `Option<Box>` fields before drop-glue runs.
         if self.run_destructor {
             self.run_destructor = false;
         } else {
@@ -747,13 +694,13 @@ pub struct SystemColors {
     /// Find/search highlight color (NSColor.findHighlightColor)
     pub find_highlight: OptionColorU,
 
-    // === Sidebar colors (macOS-specific) ===
+    // Sidebar colors (macOS-specific)
     /// Sidebar background color
     pub sidebar_background: OptionColorU,
     /// Selected row in sidebar
     pub sidebar_selection: OptionColorU,
 
-    // === Editable controls (APPENDED 2026-09-26 for ABI stability) ===
+    // Editable controls
     /// Background color for editable controls and content lists (text fields, list views, tables), distinct from `background` where platforms separate them (`NSColor.controlBackgroundColor` on macOS, `COLOR_WINDOW` on Windows, `Colors:View` `BackgroundNormal` on KDE).
     pub control_background: OptionColorU,
     /// The prompt shown in an empty field (`NSColor.placeholderTextColor`)
@@ -947,10 +894,7 @@ impl Default for TitlebarMetrics {
         Self {
             button_side: TitlebarButtonSide::Right,
             buttons: TitlebarButtons::default(),
-            // None = "not detected", like title_font above: SystemMetrics::default()
-            // must be able to represent an unknown titlebar so PixelValueOrSystem's
-            // resolve() falls back to system detection instead of these hardcoded
-            // guesses. (The concrete px values pinned the fallback path unreachable.)
+            // Leave unknown so `SystemMetrics::default()` lets `PixelValueOrSystem::resolve()` fall back.
             height: OptionPixelValue::None,
             button_area_width: OptionPixelValue::None,
             padding_horizontal: OptionPixelValue::None,
@@ -1019,8 +963,7 @@ impl TitlebarMetrics {
             safe_area: SafeAreaInsets::default(),
             title_font: OptionString::Some(".SF NS".into()),
             title_font_size: OptionF32::Some(13.0),
-            // `NSFont.titleBarFont`: weight trait 0.4 = NSFontWeightBold (700).
-            // Semibold (590/600) is a TOOLBAR-style bar's 15pt title.
+            // `NSFont.titleBarFont`: weight 700 (bold; semibold 600 is for 15pt toolbar titles).
             title_font_weight: OptionU16::Some(700), // Bold
             // No fill: behind a transparent titlebar (`NoTitle`,
             // `NoTitleAutoInject`) the window's own background shows.
@@ -1030,7 +973,7 @@ impl TitlebarMetrics {
             text_inactive: OptionColorU::None,
             button_hover_background: OptionColorU::None,
             close_button_hover_background: OptionColorU::None,
-            // The separator's colour depends on the theme, so the macOS
+            // The separator's color depends on the theme, so the macOS
             // presets set it. Its thickness does not: one device pixel on a
             // Retina display, 0.5pt.
             separator_color: OptionColorU::None,
@@ -1139,12 +1082,8 @@ impl TitlebarMetrics {
     }
 }
 
-/// The part of a window's title bar its content may draw in.
-///
-/// The strip along the window's top edge that the content runs under, less
-/// the window's own controls and the padding beside them. CSS reads it as
-/// `env(titlebar-area-x)`, `-y`, `-width` and `-height` (the Window Controls
-/// Overlay names), in logical px from the window's top-left.
+/// Region of a window's titlebar available for client content (`env(titlebar-area-x/y/width/height)`
+/// in logical px from the window's top-left).
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct TitlebarArea {
     /// Where the area starts, from the window's left edge: past the controls
@@ -1158,10 +1097,7 @@ pub struct TitlebarArea {
     pub height: f32,
 }
 
-/// Where a window's own controls stand in its title bar.
-///
-/// The edges of the box around them, in logical px from the top-left corner
-/// of the window's content, as the window's shell measured them.
+/// Bounding insets of window-chrome controls in logical px from the content top-left corner.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct TitlebarControls {
     pub left: f32,
@@ -1170,12 +1106,7 @@ pub struct TitlebarControls {
     pub bottom: f32,
 }
 
-/// The title bar a window's content runs under, as room taken from its edges.
-///
-/// `height` is how far down the content it lies, `left` and `right` the room
-/// the window's own controls take from the window's left and right edge (0
-/// where none stand). Taken from the edges, so it holds while the window is
-/// resized.
+/// Edge insets reserved by an overlaid titlebar (`height`, `left`, `right`), stable across resizes.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct TitlebarGeometry {
     pub height: f32,
@@ -1184,13 +1115,8 @@ pub struct TitlebarGeometry {
 }
 
 impl TitlebarGeometry {
-    /// The geometry around `controls` in a title bar `band` px tall, of a
-    /// window `content_width` px wide.
-    ///
-    /// The controls keep as much room after them as they have before them,
-    /// from the edge they stand nearer to, and the title bar is at least the
-    /// row they are centred in: what a title bar strip beside them needs to
-    /// look as though it was laid out with them.
+    /// Computes symmetric titlebar geometry around `controls` in a bar of height `band` px and
+    /// width `content_width` px.
     #[must_use]
     pub fn around_controls(band: f32, content_width: f32, controls: TitlebarControls) -> Self {
         let height = band.max(controls.top + controls.bottom);
@@ -1215,7 +1141,7 @@ impl TitlebarGeometry {
 /// What a window reports of the title bar its content runs under.
 #[derive(Debug, Copy, Clone, PartialEq, Default)]
 pub enum TitlebarReport {
-    /// Nothing measured: the desktop's metrics stand in.
+    /// No window-specific measurement; use the desktop's metrics.
     #[default]
     Unmeasured,
     /// The content runs under no title bar: a standard title bar above it,
@@ -1226,7 +1152,7 @@ pub enum TitlebarReport {
 }
 
 impl TitlebarReport {
-    /// This report, or `other` where this one measured nothing.
+    /// Returns `self` if measured, or `other` when `self` is [`Self::Unmeasured`].
     #[must_use]
     pub const fn or(self, other: Self) -> Self {
         match self {
@@ -1237,22 +1163,12 @@ impl TitlebarReport {
 }
 
 impl SystemStyle {
-    /// The title bar of a window `content_width` px wide whose content runs
-    /// under it, from the desktop's metrics: what stands in where the window
-    /// measured nothing ([`TitlebarReport::Unmeasured`]).
+    /// Computes overlaid titlebar geometry for a window `content_width` px wide from desktop
+    /// metrics (used when the window reports [`TitlebarReport::Unmeasured`]).
     ///
-    /// The controls take the desktop's `button_area_width` on their side
-    /// (`TabsInTitlebar::from_system_style` keeps the same room), and its
-    /// safe area. On macOS `traffic_lights` is where the window put its
-    /// close button (`MacWindowOptions::traffic_light_position`, its frame's
-    /// top-left), `None` for `AppKit`'s own place: the room is then the one
-    /// around `AppKit`'s buttons there. A metric the desktop does not report
-    /// is the platform's own.
-    ///
-    /// `None` where the platform keeps its controls above the content, so
-    /// nothing of the title bar lies over it: Windows' caption, a phone's
-    /// status bar. Only macOS (the traffic lights over the content view) and
-    /// Linux (the controls overlaid at the frame's corner) draw them there.
+    /// On macOS, `traffic_lights` specifies custom close-button coordinates relative to the frame's
+    /// top-left (or `None` for AppKit's default placement). Returns `None` on platforms whose
+    /// native titlebar or status bar sits outside the client content area.
     #[must_use]
     pub fn titlebar_geometry(
         &self,
@@ -1301,10 +1217,8 @@ impl SystemStyle {
         })
     }
 
-    /// The [`TitlebarArea`] a window `viewport_width` px wide has under
-    /// `geometry`: past the room its controls take and the title bar's
-    /// padding beside them, or past the title bar's safe area on a side
-    /// without controls. `None` without a band to draw in.
+    /// Computes the [`TitlebarArea`] for `viewport_width` px under `geometry`, returning `None`
+    /// if the bar has no height.
     #[must_use]
     pub fn titlebar_area_in(
         &self,
@@ -1324,10 +1238,7 @@ impl SystemStyle {
         })
     }
 
-    /// The [`TitlebarArea`] of a window `viewport_width` px wide whose content
-    /// runs under its title bar, from the desktop's metrics alone
-    /// ([`Self::titlebar_geometry`] with the traffic lights in `AppKit`'s own
-    /// place).
+    /// Computes the [`TitlebarArea`] for `viewport_width` px using default desktop metrics.
     #[must_use]
     pub fn titlebar_area(&self, viewport_width: f32) -> Option<TitlebarArea> {
         let geometry = self.titlebar_geometry(viewport_width, None)?;
@@ -1719,12 +1630,8 @@ pub mod windows_fonts {
     pub const COURIER_NEW: &str = "Courier New";
 }
 
-/// The Windows UI accent colour, parsed from the registry as the `reg query`
-/// CLI prints it.
-///
-/// Pure text parsing, so it is tested on every platform; the Windows discovery
-/// (`dll/src/desktop/shell2/windows/system_style.rs`) runs the queries and
-/// hands the output here.
+/// Parses the Windows UI accent color from `reg query` CLI output (queries are executed in the
+/// Windows system-style backend).
 pub mod windows_accent {
     use super::SystemStyle;
     use crate::props::basic::color::{ColorU, OptionColorU};
@@ -1733,8 +1640,8 @@ pub mod windows_accent {
     /// (`UISettings.GetColorValue(UIColorType::Accent)` reads the same data).
     pub const EXPLORER_ACCENT_KEY: &str =
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
-    /// DWM's key: `AccentColor` mirrors the accent, `ColorizationColor` is
-    /// the window-FRAME colourisation and must not be read as the accent.
+    /// DWM registry key (`AccentColor` mirrors the accent; `ColorizationColor` is the translucent
+    /// window-frame tint and must not be treated as the accent).
     pub const DWM_KEY: &str = r"HKCU\Software\Microsoft\Windows\DWM";
 
     /// The seven accent shades of the `AccentPalette` value, named like the
@@ -1750,15 +1657,11 @@ pub mod windows_accent {
         pub dark_3: ColorU,
     }
 
-    /// The UI accent from `reg query` output (of [`EXPLORER_ACCENT_KEY`] or
-    /// [`DWM_KEY`]).
+    /// Extracts the opaque UI accent color from `reg query` output for [`EXPLORER_ACCENT_KEY`] or
+    /// [`DWM_KEY`].
     ///
-    /// Reads the NAMED value, never the first number in the output:
-    /// `AccentColorMenu` (Explorer) or `AccentColor` (DWM), both `REG_DWORD`
-    /// in 0xAABBGGRR order, else the base entry of `AccentPalette`. The DWM
-    /// key also lists `ColorizationColor` (the window-frame tint, 0xAARRGGBB
-    /// with a translucent alpha), which is NOT the accent. The accent is an
-    /// opaque colour, so the stored alpha byte is ignored.
+    /// Reads `AccentColorMenu` or `AccentColor` (`REG_DWORD`, `0xAABBGGRR`, ignoring alpha) or
+    /// falls back to the base entry of `AccentPalette`, ignoring `ColorizationColor`.
     #[must_use]
     pub fn accent_from_reg_query(output: &str) -> Option<ColorU> {
         reg_dword(output, "AccentColorMenu")
@@ -1793,9 +1696,7 @@ pub mod windows_accent {
         })
     }
 
-    /// Writes the discovered accent into `style`. Only the ACCENT: the
-    /// selection colours are their own slots (Windows' highlight colour),
-    /// and copying the accent over them made every selection accent-blue.
+    /// Writes `accent` into `style.colors.accent` without overwriting selection highlight slots.
     pub const fn apply_accent(style: &mut SystemStyle, accent: ColorU) {
         style.colors.accent = OptionColorU::Some(accent);
     }
@@ -1866,7 +1767,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accen
     MotionAccentId_v1.00    REG_DWORD    0xdb\r\n\
 \r\n";
 
-        /// `reg query HKCU\...\DWM`: the frame colourisation comes first.
+        /// `reg query HKCU\...\DWM`: the frame colorization comes first.
         const DWM: &str = "\r\n\
 HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\DWM\r\n\
     Composition    REG_DWORD    0x1\r\n\
@@ -1989,13 +1890,8 @@ impl SystemFontType {
 
     fn macos_fallback_chain(self) -> Vec<&'static str> {
         match self {
-            // System Font first, regular AND bold. `SFNS.ttf` ("System Font")
-            // is ONE variable font: a `wght` axis from 1 to 1000, Bold at 700.
-            // rust-fontconfig indexes it at its default instance (400), and the
-            // resolver draws the instance at the requested weight
-            // (`solver3::getters::variable_weight_instance` in azul-layout).
-            // Helvetica Neue, which has static bold faces, stays behind it for
-            // a system without SFNS.
+            // `SFNS.ttf` is a variable font (`wght` 1..=1000, bold at 700), so it precedes
+            // static `Helvetica Neue` for both regular and bold system UI chains.
             Self::Ui | Self::UiBold | Self::TitleBold => vec![
                 apple_fonts::SYSTEM_FONT,
                 apple_fonts::HELVETICA_NEUE,
@@ -2099,10 +1995,8 @@ impl SystemFontType {
 }
 
 impl SystemStyle {
-    /// Format the `SystemStyle` as a human-readable JSON string for debugging.
-    ///
-    /// This does NOT use serde — it manually formats the most important fields
-    /// so that they can be verified against OS-reported values in a test script.
+    /// Formats the `SystemStyle` as a human-readable JSON string for debugging (hand-formatted
+    /// without serde for verifying OS-reported values).
     #[allow(clippy::too_many_lines)]
     // large but cohesive: single-purpose CSS parser/formatter/dispatch table (one branch per
     // property/variant)
@@ -2366,26 +2260,15 @@ impl SystemStyle {
         AzString::from(json)
     }
 
-    /// The colour palette for `theme`: this style's own (detected) colours
-    /// when it IS that theme; otherwise an empty palette that keeps only the
-    /// user's accent, so every other slot takes the keyword's own default
-    /// for `theme` (`SystemColorRef::fallback`).
-    ///
-    /// The cascade can run in a theme the desktop is not in - an app that
-    /// pins its window light on a dark desktop, `AZ_MODE`, the frames
-    /// between a switch and the re-discovery - and a `system:` colour has to
-    /// follow the CASCADE's theme: resolved against the desktop's palette
-    /// instead, a light window would get the dark field background under its
-    /// light-theme text. What the desktop would show in the other theme is
-    /// only known to the platform probe; nothing platform-specific is
-    /// guessed here.
+    /// Returns the color palette for `theme`: `self.colors` when `self.mode == theme`, or a
+    /// default palette preserving only the user's `accent` so `system:` colors fall back to
+    /// `SystemColorRef::fallback` defaults for the requested theme.
     #[must_use]
     pub fn colors_for_theme(&self, theme: DarkLightMode) -> SystemColors {
         if self.mode == theme {
             return self.colors;
         }
-        // The accent is the one colour the user picked, and it is a hue,
-        // not a polarity - the same rule `adopt_theme_palette` follows.
+        // Preserve the user-picked accent hue across light/dark fallback (matches `adopt_theme_palette`).
         SystemColors {
             accent: self.colors.accent,
             ..SystemColors::default()
@@ -2487,11 +2370,7 @@ impl SystemStyle {
             })
             .unwrap_or_else(|| "4px".to_string());
 
-        // The titlebar's own metrics, from the desktop rather than from here.
-        // A CSD titlebar that is 32px tall with 13px text next to a Breeze
-        // frame that is not reads as a foreign toolkit, which is exactly what
-        // it is until it asks. The constants stay as the fallback for a
-        // platform that reports nothing.
+        // Prefer desktop-reported titlebar metrics so CSD chrome matches native frames.
         let tb = &self.metrics.titlebar;
         let px_of = |v: &OptionPixelValue, fallback: f32| -> f32 {
             v.as_option().map_or(fallback, |p| {
@@ -2525,24 +2404,13 @@ impl SystemStyle {
             titlebar_padding,
         );
 
-        // The controls-only overlay (`WindowDecorations::NoTitle` on a frame
-        // that cannot show controls without a title). It sits ON the app's
-        // chrome rather than above it - `NoTitle` promised the app the whole
-        // client area - so it is taken out of flow, pinned to the corner the
-        // platform puts its buttons in, and sized to its buttons instead of
-        // the window's width.
+        // Controls-only overlay for `NoTitle`: positioned in the button corner without taking flow space.
         let _ = write!(
             css,
             ".csd-controls-only {{ position: absolute; top: 0; right: 0; width: auto;              background: transparent; border-bottom: none; padding: 0 4px; }} ",
         );
 
-        // Title text.
-        //
-        // It does NOT grow. A title that eats whatever the buttons left over
-        // is centred in THAT, which put it half a button block off the
-        // window's middle. The bar centres it by giving the blocks either
-        // side of it the same share - see `.csd-title-spacer` below, and the
-        // matching claim the widget puts on the button block.
+        // Title text does not flex-grow so `.csd-title-spacer` and `.csd-buttons` center it in the bar.
         let _ = write!(
             css,
             ".csd-title {{ color: rgb({}, {}, {}); font-size: {}px; font-weight: {}; {}min-width: \
@@ -2563,11 +2431,7 @@ impl SystemStyle {
             ".csd-title-spacer { flex-grow: 1; flex-basis: 0px; min-width: 0px; } ",
         );
 
-        // Button container. In a BAR it is the other end the title is centred
-        // between, and claims the same share as the spacer — but that claim is
-        // declared by the widget, not here, because the same class also
-        // carries the `NoTitle` controls overlay, which is sized to its
-        // buttons rather than to a bar.
+        // Button container: flex-balance matches `.csd-title-spacer` when inside a bar (sized to buttons in NoTitle).
         css.push_str(".csd-buttons { display: flex; flex-direction: row; gap: 4px; } ");
 
         self.write_csd_button_rules(&mut css, &corner_radius, text_color);
@@ -2585,12 +2449,7 @@ impl SystemStyle {
     /// their hover states and the platform's own button faces.
     #[cfg(feature = "parser")]
     fn write_csd_button_rules(&self, css: &mut String, corner_radius: &str, text_color: ColorU) {
-        // Buttons. The glyph inside is CENTRED BY THE BOX, not by the line
-        // box: a control's glyph is an `<svg>` (an inline-block) as often as
-        // it is a character, and an inline-block sits on the BASELINE, which
-        // put a 16px icon roughly 3px above the middle of a 24px button while
-        // a text glyph landed correctly. `text-align` and `line-height` stay
-        // for the text case and cost nothing for the other.
+        // Center glyph/SVG buttons via flex box alignment rather than baseline (`text-align`/`line-height` cover text glyphs).
         let _ = write!(
             css,
             ".csd-button {{ width: 32px; height: 24px; border-radius: {}; background: \
@@ -2618,12 +2477,7 @@ impl SystemStyle {
 
         // Platform-specific button styling
         if self.platform == Platform::MacOs {
-            // macOS traffic lights. They stay IN FLOW: taking them out of
-            // it left the title with one block beside it instead of two,
-            // and the bar could no longer centre it. The block they live
-            // in is pinned to the leading edge by `justify-content`
-            // above, and inset by the bar's own horizontal padding, which
-            // is what `left: 8px` was approximating.
+            // Keep macOS traffic lights in flow so the title centers between the two side blocks.
             css.push_str(
                 ".csd-close { background: rgb(255, 95, 86); width: 12px; height: 12px; \
                  border-radius: 50%; } ",
@@ -2637,21 +2491,13 @@ impl SystemStyle {
                  border-radius: 50%; } ",
             );
         } else {
-            // Windows, Linux and the rest: the bar centres its title, the
-            // controls take the side the desktop puts them on. (Linux used
-            // to left-align the title here. It was dead - the widget's own
-            // inline `text-align: center` outranks a class rule - and it
-            // said the opposite of what a GNOME, KDE or Xfwm4 caption
-            // actually does, which is centre it.)
+            // Center title and place controls on the platform-configured side for Windows/Linux.
         }
     }
 }
 
-/// Detect the Linux desktop environment from the environment `env`
-/// ([`SystemEnv::from_lookup`], then [`desktop_env_of`]).
-///
-/// Checks `XDG_CURRENT_DESKTOP`, `DESKTOP_SESSION`, and specific env markers
-/// to identify GNOME, KDE, XFCE, Cinnamon, MATE, Hyprland, Sway, i3, etc.
+/// Detects the Linux desktop environment from `env` (`XDG_CURRENT_DESKTOP`, `DESKTOP_SESSION`,
+/// and compositor markers).
 #[must_use]
 pub fn detect_linux_desktop_env(env: &dyn crate::env::EnvSource) -> DesktopEnvironment {
     desktop_env_of(&crate::settings::SystemEnv::from_lookup(env))
@@ -2743,11 +2589,8 @@ pub fn desktop_env_of(sys: &crate::settings::SystemEnv) -> DesktopEnvironment {
     DesktopEnvironment::Other(AzString::from_const_str("Unknown"))
 }
 
-/// Detect the system language as a BCP 47 tag.
-///
-/// Checks `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, and `LANG` of the environment `env`
-/// in priority order. Returns `"en-US"` if detection fails. For runtime detection
-/// via native OS APIs, the platform discovery in `azul-dll` overrides this.
+/// Detects the system language as a BCP 47 tag from `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, and
+/// `LANG` in priority order, defaulting to `"en-US"`.
 #[must_use]
 pub fn detect_system_language(env: &dyn crate::env::EnvSource) -> AzString {
     system_language_of(&crate::settings::SystemEnv::from_lookup(env))
@@ -2777,12 +2620,7 @@ pub fn system_language_of(sys: &crate::settings::SystemEnv) -> AzString {
 }
 
 pub mod defaults {
-    //! A collection of hard-coded system style defaults that mimic the appearance
-    //! of various operating systems and desktop environments.
-    //!
-    //! These are used as a
-    //! fallback when the "io" feature is disabled, ensuring deterministic styles
-    //! for testing and environments where system calls are not desired.
+    //! Hard-coded per-OS/DE default `SystemStyle` presets used as fallbacks when `io` is disabled.
 
     use alloc::boxed::Box;
 
@@ -3482,15 +3320,8 @@ pub mod defaults {
         }
     }
 
-    /// KDE Breeze LIGHT defaults — the stock `BreezeLight` colour scheme, so a
-    /// KDE session that reads back nothing still looks like KDE rather than
-    /// like GNOME.
-    ///
-    /// The values are Breeze's own `kdeglobals` groups: `Colors:Window` for the
-    /// window chrome, `Colors:View` for content surfaces, `Colors:Button` for
-    /// controls and `Colors:Selection` for highlights. `discover_kde_style`
-    /// overwrites each one it can actually read; these are what survives when
-    /// `kreadconfig` is absent or the user never customised the scheme.
+    /// Stock KDE Breeze Light defaults (`BreezeLight` `kdeglobals` color scheme) used when
+    /// `kreadconfig` is unavailable or uncustomized.
     #[must_use]
     pub fn kde_breeze_light() -> SystemStyle {
         SystemStyle {
@@ -3560,13 +3391,7 @@ pub mod defaults {
         }
     }
 
-    /// KDE Breeze DARK defaults — the stock `BreezeDark` colour scheme.
-    ///
-    /// The counterpart to [`kde_breeze_light`], and the reason it exists: a
-    /// KDE dark session used to fall back to GNOME Adwaita Dark, which is a
-    /// different grey (`#242424` vs Breeze's `#2a2e32`) with a different
-    /// accent — so a dark KDE desktop rendered visibly not-KDE. Values are
-    /// Breeze's own `kdeglobals` groups, same mapping as the light preset.
+    /// Stock KDE Breeze Dark defaults (`BreezeDark` `kdeglobals` color scheme).
     #[must_use]
     pub fn kde_breeze_dark() -> SystemStyle {
         SystemStyle {
@@ -3610,10 +3435,7 @@ pub mod defaults {
                 button_padding_vertical: OptionPixelValue::Some(PixelValue::px(4.0)),
                 titlebar: TitlebarMetrics::linux_gnome(),
             },
-            // `SCROLLBAR_KDE_OXYGEN` is a LIGHT scrollbar (track #f2f2f2,
-            // thumb #b1b1b1): correct for Breeze Light, glaring on a dark
-            // desktop. The dark preset takes the dark classic bar, exactly as
-            // `gnome_adwaita_dark` does.
+            // Use the dark scrollbar preset (`SCROLLBAR_CLASSIC_DARK`) rather than light `SCROLLBAR_KDE_OXYGEN`.
             scrollbar: Some(Box::new(scrollbar_info_to_computed(
                 &SCROLLBAR_CLASSIC_DARK,
             ))),
@@ -3915,7 +3737,7 @@ mod autotest_generated {
 
     #[test]
     fn from_css_str_is_case_sensitive() {
-        // Documents current behaviour: unlike `AZ_RICING`, the font keyword
+        // Documents current behavior: unlike `AZ_RICING`, the font keyword
         // is matched case-sensitively, so upper/mixed case is rejected.
         for s in [
             "SYSTEM:UI",
@@ -4179,15 +4001,8 @@ mod autotest_generated {
         }
     }
 
-    /// A bold system face on macOS is the SYSTEM font, drawn bold.
-    ///
-    /// `SFNS.ttf` ("System Font") is one variable font: a `wght` axis from 1
-    /// to 1000 with a named Bold instance at 700. It is what AppKit's
-    /// `titleBarFont` and `boldSystemFontOfSize:` draw with. The bold chain
-    /// skipped it for Helvetica Neue ("System Font has no Bold variant in
-    /// fontconfig"), so every bold title and label on macOS came out in a
-    /// different typeface from the regular text beside it. Helvetica Neue,
-    /// which has static bold faces, stays behind it for a system without SFNS.
+    /// Verifies that bold system UI/title chains prioritize the variable `SFNS` system font before
+    /// static `Helvetica Neue`.
     #[test]
     fn a_bold_system_font_on_macos_is_the_system_font_first() {
         for ty in [SystemFontType::UiBold, SystemFontType::TitleBold] {
@@ -4240,10 +4055,7 @@ mod autotest_generated {
 
     #[test]
     fn titlebar_metrics_have_sane_geometry() {
-        // NB: TitlebarMetrics::default() is deliberately the "unknown" variant (all-None,
-        // so SystemMetrics::default() can represent "not detected" and resolve() falls
-        // back) — it is NOT a rendering profile, so it is excluded here. The platform
-        // constructors below are the ones that must carry concrete, sane geometry.
+        // Excludes `TitlebarMetrics::default()` (all-None fallback sentinel) and validates platform presets.
         let all = [
             ("windows", TitlebarMetrics::windows()),
             ("macos", TitlebarMetrics::macos()),
@@ -4336,10 +4148,7 @@ mod autotest_generated {
         );
     }
 
-    /// The macOS title is `NSFont.titleBarFont`: SF at 13pt with the weight
-    /// trait 0.4, which is `NSFontWeightBold` = 700 (measured through AppKit
-    /// on macOS 15.5). 600 is the semibold of a TOOLBAR-style bar's 15pt
-    /// title, not of the plain 28pt titlebar.
+    /// Verifies macOS title weight matches `NSFont.titleBarFont` (`NSFontWeightBold` = 700, vs 600 for 15pt toolbar titles).
     #[test]
     fn the_macos_title_is_bold_like_the_titlebarfont() {
         assert_eq!(
@@ -4441,8 +4250,7 @@ mod autotest_generated {
 
     #[test]
     fn default_styles_carry_a_fully_resolved_scrollbar() {
-        // Exercises the private `scrollbar_info_to_computed` helper: every
-        // built-in ScrollbarInfo uses solid colors, so nothing may map to None.
+        // Built-in `ScrollbarInfo` presets use solid colors, so `scrollbar_info_to_computed` maps none to `None`.
         for (name, style) in all_default_styles() {
             let sb = style
                 .scrollbar
@@ -4720,10 +4528,7 @@ mod autotest_generated {
         assert_eq!(style.create_csd_stylesheet(), style.create_csd_stylesheet());
     }
 
-    // ── AZ_RICING / environment probes ───────────────────────────────────
-    //
-    // The probes take the environment they read as a value ([`crate::env::EnvSource`]); no test
-    // here touches the process's.
+    // AZ_RICING / environment probes (uses `EnvSource`, never reads process env)
 
     use crate::env::{MapEnv, NoEnv};
 
@@ -4817,10 +4622,7 @@ pub enum Handedness {
     LeftHanded,
 }
 
-// NOTE: no explicit `is_left_handed()` here - the codegen already emits an
-// `isLeftHanded()` predicate for every enum variant, and a hand-written one
-// collides with it (PHP refuses the duplicate, other bindings get ambiguous
-// dispatch). Match on the variant instead.
+// Omit `is_left_handed()` because codegen already generates `isLeftHanded()` per enum variant.
 
 #[cfg(test)]
 mod system_language_tests {
@@ -4828,11 +4630,7 @@ mod system_language_tests {
 
     #[test]
     fn a_regional_variant_of_a_known_rtl_language_is_rtl() {
-        // `LocalizationConfig::known_languages` lists ONE region per RTL
-        // language (ar-SA, he-IL, ...). The platforms looked the OS locale up
-        // by exact id, so an Arabic user in Algeria (`ar-DZ`), a bare `he`,
-        // or an OS name with an encoding/modifier suffix came out
-        // left-to-right.
+        // Match primary language subtags so regional OS locales (e.g. `ar-DZ`) match `ar-SA` RTL config.
         let known = [
             SystemLanguage::new("en-US", false),
             SystemLanguage::new("ar-SA", true),
@@ -4846,7 +4644,7 @@ mod system_language_tests {
         assert_eq!(resolve("ar_EG@calendar=islamic"), SystemLanguage::new("ar-EG", true));
         assert_eq!(resolve("de_DE.UTF-8"), SystemLanguage::new("de-DE", false));
         assert_eq!(resolve("en-us"), SystemLanguage::new("en-US", false));
-        // Nothing known about the language: left-to-right, id kept.
+        // Unknown language falls back to left-to-right with the tag unchanged.
         assert_eq!(SystemLanguage::resolve("fr-FR", &[]), SystemLanguage::new("fr-FR", false));
     }
 }

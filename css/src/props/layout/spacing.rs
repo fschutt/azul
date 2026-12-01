@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-// --- TYPE DEFINITIONS ---
+// Type definitions
 
 // Spacing properties - wrapper structs around PixelValue for type safety
 
@@ -148,7 +148,7 @@ pub struct LayoutRowGap {
 }
 impl_spacing_type_impls!(LayoutRowGap);
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 macro_rules! impl_spacing_parse_error {
@@ -230,7 +230,7 @@ impl_spacing_parse_error!(
     "padding"
 );
 
-/// Result of parsing the CSS `padding` shorthand property (1–4 values).
+/// Result of parsing the CSS `padding` shorthand property (1-4 values).
 #[cfg(feature = "parser")]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LayoutPadding {
@@ -333,7 +333,7 @@ impl_spacing_parse_error!(
     "margin"
 );
 
-/// Result of parsing the CSS `margin` shorthand property (1–4 values).
+/// Result of parsing the CSS `margin` shorthand property (1-4 values).
 #[cfg(feature = "parser")]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct LayoutMargin {
@@ -625,8 +625,8 @@ mod autotest_generated {
         PixelValueWithAuto::Exact(PixelValue::px(value))
     }
 
-    /// `parse(print(parse(s))) == parse(s)` — the encode/decode fixed point. Also
-    /// checks the two formatting traits agree, since they are separate impls.
+    /// `parse(print(parse(s))) == parse(s)` - verifies the encode/decode fixed point and
+    /// checks that both formatting traits agree.
     macro_rules! assert_css_roundtrip {
         ($parse:ident, $input:expr) => {{
             let parsed = $parse($input).expect("positive control must parse");
@@ -904,8 +904,8 @@ mod autotest_generated {
         assert_eq!(parse_layout_padding("-0").unwrap(), zero);
         assert_eq!(zero.top, PixelValueWithAuto::Exact(PixelValue::zero()));
 
-        // Overflowing literals become +/-inf in `f32::from_str` and must then saturate
-        // to the isize bounds: nothing infinite may escape into layout arithmetic.
+        // Overflowing literals become +/-inf in `f32::from_str` and saturate to `isize` bounds
+        // (no infinities reach layout arithmetic).
         for input in [
             "1e39px",
             "-1e39px",
@@ -928,10 +928,8 @@ mod autotest_generated {
             );
         }
 
-        // SPEC DIVERGENCE (pinned, not endorsed): CSS has no `NaN` value, but Rust's
-        // `f32::from_str` accepts it, so `padding: NaN` parses. The saturating cast at
-        // least keeps it safe -- it quantises to exactly 0px rather than poisoning
-        // layout with a NaN.
+        // Spec divergence (pinned): Rust's `f32::from_str` accepts `NaN`, so `padding: NaN`
+        // parses; the saturating cast quantizes it to 0px rather than poisoning layout.
         let nan = parse_layout_padding("NaN").unwrap();
         assert_eq!(nan.top, PixelValueWithAuto::Exact(PixelValue::zero()));
         assert_eq!(nan.right, nan.top);
@@ -954,8 +952,7 @@ mod autotest_generated {
             parse_layout_padding_top("1e-40px").unwrap(),
             LayoutPaddingTop::zero()
         );
-        // The nearest thousandth (A2-cpu-24): 1.9999px is 2px, it read 1.999
-        // while the fourth decimal was cut off.
+        // Rounds to nearest thousandth: 1.9999px rounds to 2px.
         assert_eq!(
             parse_layout_padding_top("1.9999px")
                 .unwrap()
@@ -990,11 +987,8 @@ mod autotest_generated {
 
     #[test]
     fn unicode_whitespace_separates_values_even_though_css_only_splits_on_ascii() {
-        // `split_whitespace()` follows the Unicode White_Space property, so U+00A0
-        // (NO-BREAK SPACE) and U+2003 (EM SPACE) split a declaration into two values,
-        // where CSS would treat the whole thing as one malformed token. Stated as an
-        // invariant against `split_whitespace()` itself, so the test pins the parser's
-        // contract instead of restating a Unicode table.
+        // `split_whitespace()` follows Unicode `White_Space`, so U+00A0 (NBSP) and U+2003 (EM SPACE)
+        // split a declaration into two tokens where CSS treats the input as one malformed token.
         for sep in [" ", "\u{a0}", "\u{2003}"] {
             let input = format!("10px{sep}20px");
             let tokens = input.split_whitespace().count();
@@ -1063,10 +1057,8 @@ mod autotest_generated {
 
     #[test]
     fn shorthands_accept_css_wide_keywords_per_side() {
-        // SPEC DIVERGENCE (pinned, not endorsed): the shorthands run every side through
-        // `parse_pixel_value_with_auto`, so `padding: auto` parses (CSS has no such
-        // value) and `initial`/`inherit` are accepted per side rather than only as a
-        // whole declaration. Pinned so that tightening this is a visible change.
+        // Spec divergence (pinned): shorthands run each side through `parse_pixel_value_with_auto`,
+        // so `padding: auto` and per-side `initial`/`inherit` keywords parse.
         assert_eq!(
             parse_layout_padding("auto").unwrap().top,
             PixelValueWithAuto::Auto
@@ -1232,7 +1224,7 @@ mod autotest_generated {
     #[test]
     fn every_longhand_spacing_parser_round_trips_through_its_printed_form() {
         // Only exactly-representable values here: the point is the encode/decode fixed
-        // point, not the quantisation (covered by `sub_milli_unit_values_*`).
+        // point, not the quantization (covered by `sub_milli_unit_values_*`).
         for input in [
             "0", "1px", "10.5px", "1.5em", "2rem", "-20pt", "50%", "0.125px", "3.25in", "12.75mm",
             "2.54cm", "0.5vmin", "4vmax", "8vw", "100vh",
@@ -1343,7 +1335,7 @@ mod autotest_generated {
         assert_eq!(hash_of(&pos), hash_of(&neg));
         assert_eq!(pos, LayoutMarginTop::zero());
 
-        // Two values that quantise to the same thousandth are Eq, so they must hash
+        // Two values that quantize to the same thousandth are Eq, so they must hash
         // alike -- otherwise they would behave inconsistently as HashMap keys.
         let a = LayoutMarginTop::px(1.0001);
         let b = LayoutMarginTop::px(1.0004);

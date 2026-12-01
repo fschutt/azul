@@ -395,7 +395,7 @@ mod autotest_generated {
         isize::MAX,
     ];
 
-    // =================================================== constructors ========
+    // constructors
 
     #[test]
     fn point_new_stores_every_extreme_verbatim() {
@@ -411,7 +411,7 @@ mod autotest_generated {
 
     #[test]
     fn size_new_stores_every_extreme_verbatim_including_negative_sizes() {
-        // Nothing rejects a negative width/height: the type is a plain pair.
+        // LayoutSize is a plain pair and permits negative width/height.
         for w in EXTREMES {
             for h in EXTREMES {
                 let s = LayoutSize::new(w, h);
@@ -478,7 +478,7 @@ mod autotest_generated {
         assert_eq!(Z, LayoutRect::new(LayoutPoint::zero(), LayoutSize::zero()));
     }
 
-    // =================================================== serializers =========
+    // serializers
 
     #[test]
     fn display_of_extremes_is_well_formed_and_debug_delegates_to_it() {
@@ -523,7 +523,7 @@ mod autotest_generated {
         assert_eq!(alloc::format!("{:#?}", size(3, 4)), "3x4");
     }
 
-    // =================================================== round-trip ==========
+    // round-trip
 
     #[test]
     fn display_round_trips_through_a_parser_for_every_extreme() {
@@ -560,7 +560,7 @@ mod autotest_generated {
         assert_eq!(parse_rect("-1x-2 @ (-7, -8)"), r);
     }
 
-    // =================================================== getters =============
+    // getters
 
     #[test]
     fn getters_return_the_construction_values() {
@@ -621,9 +621,8 @@ mod autotest_generated {
         assert_eq!(r.max_y(), isize::MIN);
     }
 
-    // KNOWN HAZARD (reported, not weakened): `max_x`/`max_y` are a plain `+` on
-    // `isize`, so an out-of-range right/bottom edge now saturates instead of
-    // panicking (debug) / wrapping (release). These two tests pin that.
+    // `max_x` and `max_y` use saturating addition on `isize` so out-of-range
+    // edges clamp instead of panicking or wrapping.
     #[test]
     fn max_x_saturates_instead_of_overflowing() {
         let r = core::hint::black_box(rect(isize::MAX, 0, 1, 0));
@@ -636,7 +635,7 @@ mod autotest_generated {
         assert_eq!(r.max_y(), isize::MIN);
     }
 
-    // =================================================== contains ============
+    // contains
 
     #[test]
     fn contains_is_min_inclusive_and_max_exclusive_on_every_edge() {
@@ -688,9 +687,8 @@ mod autotest_generated {
         assert!(!r.contains(&point(isize::MIN + 1, isize::MIN)));
     }
 
-    // KNOWN HAZARD (reported): a rect wide enough that `origin.x + width`
-    // overflows no longer makes `contains` panic: the saturating `max_x()` clamps
-    // the right edge to isize::MAX, so an interior point is still inside.
+    // `max_x()` saturates to `isize::MAX` when `origin.x + width` overflows,
+    // so `contains` treats interior points as inside without panicking.
     #[test]
     fn contains_does_not_panic_on_a_rect_whose_right_edge_overflows() {
         let r = core::hint::black_box(rect(1, 0, isize::MAX, 10));
@@ -698,7 +696,7 @@ mod autotest_generated {
         assert!(r.contains(&p));
     }
 
-    // =================================================== contains_f32 ========
+    // contains_f32
 
     #[test]
     fn contains_f32_matches_contains_on_integer_coordinates() {
@@ -756,9 +754,8 @@ mod autotest_generated {
         assert!(!r.contains_f32(f32::INFINITY, f32::INFINITY));
     }
 
-    /// KNOWN DIVERGENCE (reported): `contains_f32` casts the edges to `f32`, so
-    /// above 2^24 the edges snap to the nearest representable float and the
-    /// predicate disagrees with the exact-integer `contains`.
+    /// `contains_f32` casts edges to `f32`, so coordinates above 2^24 round
+    /// to the nearest float and diverge from exact-integer `contains`.
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn contains_f32_reports_a_point_left_of_the_rect_as_inside_past_2_pow_24() {
@@ -788,7 +785,7 @@ mod autotest_generated {
         assert!(r.contains_f32(core::hint::black_box(5.0), 5.0));
     }
 
-    // =================================================== hit_test ============
+    // hit_test
 
     #[test]
     fn hit_test_excludes_every_boundary_and_returns_the_origin_relative_offset() {
@@ -847,9 +844,8 @@ mod autotest_generated {
         }
     }
 
-    // `hit_test` computes all four edge deltas up front with saturating math, so
-    // a far-away point or an overflowing right edge no longer panics. Hit-testing
-    // is the mouse path — these were the two most reachable overflows in the file.
+    // `hit_test` computes edge deltas with saturating math so distant points
+    // and overflowing edges do not panic.
     #[test]
     fn hit_test_of_a_point_far_left_of_a_perfectly_ordinary_rect_is_none() {
         let r = core::hint::black_box(rect(0, 0, 10, 10));
@@ -864,7 +860,7 @@ mod autotest_generated {
         assert_eq!(r.hit_test(&p), Some(point(4, 5)));
     }
 
-    // =================================================== contains_rect =======
+    // contains_rect
 
     #[test]
     fn contains_rect_is_reflexive_and_uses_inclusive_edges() {
@@ -923,7 +919,7 @@ mod autotest_generated {
         assert!(a.contains_rect(&b));
     }
 
-    // =================================================== union ===============
+    // union
 
     #[test]
     fn union_of_a_single_rect_is_that_rect_even_at_the_extremes() {
@@ -984,7 +980,7 @@ mod autotest_generated {
             rect(100, 100, 1, 1),
             rect(-100, -100, 1, 1),
         ]);
-        // A sub-range must not pull in the neighbouring rects.
+        // A sub-range must not pull in the neighboring rects.
         assert_eq!(
             LayoutRect::union(vec.as_c_slice_range(0, 1)),
             OptionLayoutRect::Some(rect(0, 0, 1, 1))
@@ -1038,9 +1034,8 @@ mod autotest_generated {
         );
     }
 
-    // `union` does three `isize` operations — `x + width` per rect and `max - min`
-    // for the result extent — all saturating now, so a bounding box exceeding
-    // isize::MAX clamps the extent instead of panicking (debug) / wrapping (release).
+    // `union` uses saturating math for `x + width` and `max - min`, clamping
+    // extents exceeding `isize::MAX` instead of panicking or wrapping.
     #[test]
     fn union_spanning_the_whole_isize_range_saturates_the_extent() {
         let vec = rect_vec(&[rect(isize::MIN, 0, 0, 0), rect(isize::MAX, 0, 0, 0)]);
@@ -1059,7 +1054,7 @@ mod autotest_generated {
         );
     }
 
-    // =================================================== LayoutSize::round ===
+    // LayoutSize::round
 
     #[test]
     fn round_of_zero_and_negative_zero_is_the_zero_size() {
@@ -1072,7 +1067,7 @@ mod autotest_generated {
     fn round_goes_half_away_from_zero_not_half_to_even() {
         assert_eq!(LayoutSize::round(0.5, -0.5), size(1, -1));
         assert_eq!(LayoutSize::round(1.5, -1.5), size(2, -2));
-        // 2.5 -> 3 (away from zero), NOT 2 (banker's rounding).
+        // 2.5 -> 3 (away from zero), not 2 (banker's rounding).
         assert_eq!(LayoutSize::round(2.5, -2.5), size(3, -3));
         assert_eq!(LayoutSize::round(3.5, -3.5), size(4, -4));
     }
@@ -1198,7 +1193,7 @@ mod autotest_generated {
         }
     }
 
-    // =================================================== derived traits ======
+    // derived traits
 
     #[test]
     fn point_and_size_ordering_is_lexicographic_on_their_fields() {
@@ -1219,7 +1214,7 @@ mod autotest_generated {
     fn hash_agrees_with_eq_for_points_and_sizes() {
         assert_eq!(hash_of(&point(3, -4)), hash_of(&point(3, -4)));
         assert_eq!(hash_of(&size(3, -4)), hash_of(&size(3, -4)));
-        // (x, y) and (y, x) must not collide — a field-order bug would show here.
+        // Verify field order so (x, y) and (y, x) hash distinctly.
         assert_ne!(hash_of(&point(3, -4)), hash_of(&point(-4, 3)));
         assert_ne!(hash_of(&point(0, 0)), hash_of(&point(0, 1)));
         assert_eq!(

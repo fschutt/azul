@@ -1,11 +1,7 @@
-//! `SharedBytes`: one immutable byte allocation shared across the C API.
+//! Reference-counted immutable byte slice (`Arc<[u8]>`) shared across the C API.
 //!
-//! A `U8Vec` owns a `Vec`'s allocation and copies it on `clone`; an app that
-//! hands azul the bytes of a font it also keeps (for its own PDF export, for
-//! saving) held them twice. A `SharedBytes` is a reference to an `Arc<[u8]>`:
-//! every clone - the app's, azul's font registry, every face loaded from it -
-//! is the same allocation, freed when the last one is dropped. Its bytes are
-//! never written through it (there is no mutator), so sharing them is sound.
+//! Clones share the underlying allocation without copying until the last handle
+//! is dropped, and no mutators exist so concurrent sharing is sound.
 
 use alloc::sync::Arc;
 use core::{
@@ -165,14 +161,13 @@ impl Hash for SharedBytes {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`, A8-26).
+/// Reference-counting and zeroed-handle regression tests for [`SharedBytes`].
 #[cfg(test)]
 mod audit_a8_tests {
     use super::*;
 
-    /// A clone and the `Arc` handed out share the caller's allocation; the
-    /// bytes outlive every handle but the last; a zeroed handle is empty and
-    /// frees nothing.
+    /// Verifies that clones share the caller's allocation, data outlives early
+    /// handle drops, and a zeroed handle is empty and does not deallocate.
     #[test]
     fn clones_share_one_allocation_that_outlives_the_first_handle() {
         let arc: Arc<[u8]> = Arc::from(&b"font bytes"[..]);

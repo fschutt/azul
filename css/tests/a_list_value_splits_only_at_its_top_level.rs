@@ -1,11 +1,6 @@
-//! A CSS value is cut into its components (at spaces) or its list items (at
-//! commas) only at its TOP level: never inside a function's parentheses and
-//! never inside a quoted string.
-//!
-//! `spaces_inside_parentheses_stay_in_one_value.rs` covers the shadows,
-//! borders and scrollbar colours. This file covers the other families: the
-//! comma lists (`font-family`, `animation`, background layers), quoted
-//! strings, grid tracks, filter lists and `var()` fallbacks.
+//! Tests that CSS values split on spaces/commas only at the top level, never
+//! inside function parentheses or quoted strings (covering comma lists, quoted
+//! strings, grid tracks, filter lists, and `var()` fallbacks).
 
 use azul_css::{
     css::{Css, CssDeclaration},
@@ -172,7 +167,7 @@ fn a_grid_repeat_keeps_a_minmax_track_whole() {
 fn a_background_layer_list_splits_after_a_quoted_url_that_contains_a_parenthesis() {
     let layers = parse_style_background_content_multiple("url(\"a).png\"), red")
         .expect("an image layer and a colour layer");
-    // In paint order: the colour (the bottom layer) first.
+    // In paint order: the color (the bottom layer) first.
     assert_eq!(
         layers.as_slice(),
         &[

@@ -2,13 +2,10 @@ use super::*;
 use super::StyleFontLigatureChoice::{Off, On, Unset};
 use crate::hash::GetHash;
 
-// These tests pin the contract of the font-variation module: the grammar of
-// every property (keywords, ASCII case, trimming, what is rejected), the
-// canonical print and its round trip, the defaults and the helper methods.
+// Contract tests for font-variation properties: grammar (keywords, ASCII case, trimming,
+// rejections), canonical formatting, round-trips, defaults, and helper methods.
 
-// ---------------------------------------------------------------------------
 // helpers
-// ---------------------------------------------------------------------------
 
 /// What the parsers trim around a value: `(left, right)`.
 static PADDINGS: [(&str, &str); 4] = [
@@ -21,9 +18,8 @@ static PADDINGS: [(&str, &str); 4] = [
 #[cfg(feature = "parser")]
 type KeywordParser<T> = for<'a> fn(&'a str) -> Result<T, InvalidValueErr<'a>>;
 
-/// The grammar of an `auto | none`-style property: every keyword parses in
-/// every spelling (lower, upper and mixed case, padded), prints as itself and
-/// reads back; the `rejected` inputs fail with the trimmed input as the error.
+/// Verifies an `auto | none`-style keyword parser: accepts case-insensitive padded keywords,
+/// round-trips formatted output, and rejects invalid inputs with the trimmed slice.
 #[cfg(feature = "parser")]
 fn assert_keyword_property<T>(
     parse: KeywordParser<T>,
@@ -106,9 +102,7 @@ fn east_asian_mask_is_valid(mask: u32) -> bool {
     (mask & 0b11_1111).count_ones() <= 1 && ((mask >> 6) & 0b11).count_ones() <= 1
 }
 
-// ---------------------------------------------------------------------------
 // layout, defaults, ordering, const-ness
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_values_have_the_layout_the_c_api_declares() {
@@ -117,10 +111,8 @@ fn the_values_have_the_layout_the_c_api_declares() {
         core::mem::size_of::<StyleFontStretch>(),
         core::mem::size_of::<PercentageValue>()
     );
-    // A fieldless `repr(C)` enum is a C `enum`: as big as a C `int`. The API
-    // generator demands `repr(C)` of every fieldless enum, so the four choices
-    // of the ligatures are four of those (a size of 4 bytes would take a
-    // one-byte enum, which `repr(C)` forbids).
+    // Fieldless `#[repr(C)]` enums have `c_int` size (as required by the API generator), so
+    // `StyleFontVariantLigatures` spans four `c_int` values.
     let int = core::mem::size_of::<core::ffi::c_int>();
     assert_eq!(core::mem::size_of::<StyleFontLigatureChoice>(), int);
     assert_eq!(core::mem::size_of::<StyleFontVariantLigatures>(), 4 * int);
@@ -211,9 +203,7 @@ fn the_const_fns_run_at_compile_time() {
     assert_eq!(WIDTH, StyleFontStretch::default());
 }
 
-// ---------------------------------------------------------------------------
 // font-stretch
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_initial_font_stretch_is_one_hundred_percent() {
@@ -443,9 +433,7 @@ fn a_printed_font_stretch_reads_back() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // font-variation-settings
-// ---------------------------------------------------------------------------
 
 #[test]
 fn the_initial_font_variation_settings_is_normal() {
@@ -551,10 +539,8 @@ fn a_tag_differing_in_case_is_another_tag() {
     assert_eq!(value.variations(), [(*b"wght", 400.0), (*b"WGHT", 700.0)]);
 }
 
-// The grammar does not say what `from_variations` does with an entry it cannot
-// write (a tag that is not four printable ASCII characters, a number that is
-// not finite): it leaves the entry out, so the text always reads back as what
-// it says.
+// `from_variations` omits entries whose tag is not 4 printable ASCII bytes or whose value is
+// non-finite, so formatted output always round-trips.
 #[test]
 fn from_variations_leaves_out_what_the_text_cannot_hold() {
     let value = StyleFontVariationSettings::from_variations(&[
@@ -827,9 +813,7 @@ fn a_font_variation_settings_error_carries_the_trimmed_input() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // the cap on the axes of one font-variation-settings value
-// ---------------------------------------------------------------------------
 
 /// `count` distinct tags of four characters of `[a-zA-Z0-9]`, each with a number, in order.
 fn distinct_variations(count: usize) -> Vec<([u8; 4], f32)> {
@@ -862,10 +846,7 @@ fn a_font_variation_settings_value_keeps_at_most_64_axes() {
     assert_eq!(MAX_VARIATION_AXES, 64);
 }
 
-/// The hostile list this guards against: tens of thousands of distinct tags. The first 64 are
-/// kept, in order, however the value is made, and it is read in time proportional to its length
-/// (a scan of everything kept for every tag, without the cap, is a quadratic hang: a hundred
-/// thousand tags are ten billion steps).
+/// Verifies that 50,000 distinct variation axes cap at the first 64 entries in linear time.
 #[cfg(feature = "parser")]
 #[test]
 fn a_list_of_fifty_thousand_distinct_axes_is_capped_at_the_first_64_in_bounded_time() {
@@ -893,8 +874,7 @@ fn a_list_of_fifty_thousand_distinct_axes_is_capped_at_the_first_64_in_bounded_t
     );
 }
 
-/// The cap is on DISTINCT tags: a tag written many times is one axis, so a long list of a few
-/// tags is no hostile list and keeps what the last values say.
+/// Verifies that the 64-axis cap counts distinct tags, keeping the last value per repeated tag.
 #[cfg(feature = "parser")]
 #[test]
 fn a_long_list_of_a_few_tags_keeps_the_last_value_of_each() {
@@ -982,9 +962,7 @@ fn count_variation_axes_is_none_for_a_value_that_is_not_valid() {
     }
 }
 
-// ---------------------------------------------------------------------------
 // font-optical-sizing, font-kerning, font-synthesis-*
-// ---------------------------------------------------------------------------
 
 #[test]
 fn font_optical_sizing_has_the_two_keywords_in_grammar_order() {
@@ -1132,9 +1110,7 @@ fn a_keyword_error_carries_the_trimmed_input() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // font-variant-ligatures
-// ---------------------------------------------------------------------------
 
 #[test]
 fn normal_and_none_are_the_two_extreme_ligature_values() {
@@ -1472,9 +1448,7 @@ fn a_ligature_error_carries_the_trimmed_input() {
     );
 }
 
-// ---------------------------------------------------------------------------
 // font-variant-east-asian
-// ---------------------------------------------------------------------------
 
 #[test]
 fn normal_east_asian_asks_for_nothing() {
@@ -1696,9 +1670,7 @@ fn an_east_asian_error_carries_the_trimmed_input() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// the Rust code of the values (the code generator)
-// ---------------------------------------------------------------------------
+// Rust code generation for variation values
 
 #[cfg(feature = "codegen")]
 #[test]

@@ -1,14 +1,8 @@
-//! CSS @-rule and :lang() Pseudo-Class Parsing Tests
+//! Tests for `@media`, `@os`, `@lang`, and `:lang()` parsing/matching.
 //!
-//! Tests for @media, @os, and @lang CSS at-rule parsing and :lang() pseudo-class.
-//!
-//! NOTE: The azul_simplecss tokenizer has limited support for @-rules:
-//! - `@media screen { ... }` works (simple identifier after @media)
-//! - `@media (min-width: 800px) { ... }` does NOT work (parentheses not supported)
-//! - `@os linux { ... }` works (simple identifier after @os)
-//!
-//! For language support, use the standard CSS `:lang()` pseudo-class:
-//! - `div:lang(de) { ... }` works correctly
+//! `azul_simplecss` supports simple identifiers after `@media` / `@os`
+//! (`@media screen`, `@os linux`) rather than parenthesized media queries;
+//! language rules use standard `:lang(...)`.
 
 #[allow(unused_imports)]
 use azul_css::dynamic_selector::{
@@ -19,9 +13,7 @@ use azul_css::{
     parser2::new_from_str,
 };
 
-// ============================================================================
 // @media parsing tests
-// ============================================================================
 
 #[test]
 fn test_media_screen() {
@@ -322,9 +314,7 @@ fn test_no_conditions_for_regular_rules() {
     }
 }
 
-// ============================================================================
 // :lang() pseudo-class parsing tests
-// ============================================================================
 
 #[test]
 fn test_lang_pseudo_class_simple() {
@@ -539,9 +529,7 @@ fn test_lang_pseudo_class_combined_with_other_pseudo() {
     );
 }
 
-// ============================================================================
 // LanguageCondition matching tests
-// ============================================================================
 
 #[test]
 fn test_language_condition_exact_match() {
@@ -585,9 +573,7 @@ fn test_language_condition_prefix_exact_language() {
     assert!(!cond.matches("de-AT"));
 }
 
-// ============================================================================
 // Mixed @media and regular rules
-// ============================================================================
 
 #[test]
 fn test_mixed_media_and_regular_rules() {
@@ -620,9 +606,7 @@ fn test_mixed_media_and_regular_rules() {
     assert!(rules[2].conditions.iter().count() == 0);
 }
 
-// ============================================================================
 // MinMaxRange tests
-// ============================================================================
 
 #[test]
 fn test_min_max_range_matches() {
@@ -662,9 +646,7 @@ fn test_min_max_range_unbounded() {
     assert!(range.matches(f32::MAX));
 }
 
-// ============================================================================
 // @os parsing tests
-// ============================================================================
 
 #[test]
 fn test_os_linux() {
@@ -817,9 +799,7 @@ fn test_os_aliases() {
     }
 }
 
-// ============================================================================
 // Nested/Combined dynamic selectors tests
-// ============================================================================
 
 #[test]
 fn test_nested_os_and_media() {
@@ -938,9 +918,7 @@ fn test_mixed_os_media_and_regular_rules() {
     );
 }
 
-// ============================================================================
 // OsCondition matching tests
-// ============================================================================
 
 #[test]
 fn test_os_condition_any_matches_all() {
@@ -1064,9 +1042,7 @@ fn test_combined_conditions_all_must_match() {
     assert!(!selector_light.matches(&ctx));
 }
 
-// ============================================================================
 // Unified @os(...) parser: family[:de] [op version]
-// ============================================================================
 
 fn os_conditions(css_in: &str) -> Vec<DynamicSelector> {
     let (result, _) = new_from_str(css_in);

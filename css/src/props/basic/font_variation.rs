@@ -1,12 +1,8 @@
-//! CSS properties for the width, the axes and the OpenType features of a font (CSS Fonts 4).
+//! CSS Fonts 4 font-width, axis, OpenType-feature, and text-shaper properties (`font-stretch`,
+//! `font-variation-settings`, `font-optical-sizing`, `font-kerning`, `font-variant-*`,
+//! `font-synthesis-*`, `text-rendering`, `text-wrap`).
 //!
-//! `font-stretch`, `font-variation-settings`, `font-optical-sizing`, `font-kerning`,
-//! `font-variant-ligatures`, `font-variant-east-asian`, `font-variant-position` and the `font-synthesis-*`
-//! longhands, and the keyword properties of the text shaper that go with them: `text-rendering` and
-//! `text-wrap`.
-//!
-//! Every keyword is ASCII case-insensitive and a value is trimmed before it is read; a parse
-//! error carries the trimmed input.
+//! Keywords are ASCII case-insensitive and inputs are trimmed before parsing.
 
 use alloc::{
     collections::BTreeSet,
@@ -150,8 +146,7 @@ static STRETCH_KEYWORDS: [(&str, f32); 9] = [
 /// # Errors
 ///
 /// Returns an error if `input` is not a valid CSS `font-stretch` value: a negative percentage,
-/// a bare number, a percentage that is not a plain decimal (`1e2%`, `inf%`), an unknown word,
-/// or nothing at all.
+/// a bare number, a non-decimal percentage (`1e2%`, `inf%`), an unknown word, or an empty input.
 pub fn parse_style_font_stretch(input: &str) -> Result<StyleFontStretch, InvalidValueErr<'_>> {
     let trimmed = input.trim();
     if let Some((_, percent)) = STRETCH_KEYWORDS
@@ -189,20 +184,19 @@ impl Default for StyleFontVariationSettings {
     }
 }
 
-/// The most axes one `font-variation-settings` value keeps.
+/// Maximum number of distinct variation axes retained in `font-variation-settings`.
 ///
-/// The widest real variable font has about a dozen axes and a face ignores a tag it does not
-/// have, so a value that writes more distinct tags than this is a hostile or a mistaken one: its
-/// first `MAX_VARIATION_AXES` tags are kept (a later value of a kept tag still wins) and the rest
-/// is dropped, as the value is read, and the stylesheet parser says so in a warning.
+/// Excess distinct tags beyond this cap are dropped during parsing (with a stylesheet warning),
+/// while repeated updates to an already-retained tag move and update it in place.
 pub const MAX_VARIATION_AXES: usize = 64;
 
 impl StyleFontVariationSettings {
-    /// The value for `variations`, each an axis tag and its number; `normal` for none. A tag
-    /// listed twice keeps its last value, at the place it last stands. An entry the grammar
-    /// cannot hold - a tag that is not four printable ASCII characters (or holds both kinds of
-    /// quote), a number that is not finite - is left out, so the text always reads back as what
-    /// it says. A list keeps its first [`MAX_VARIATION_AXES`] distinct tags.
+    /// Builds a `StyleFontVariationSettings` value from `(tag, value)` pairs, returning `normal`
+    /// if none are valid.
+    ///
+    /// Invalid tags (not 4 printable ASCII bytes or containing both `"` and `'`) and non-finite
+    /// values are omitted; duplicate tags keep their last value and position, capped at
+    /// [`MAX_VARIATION_AXES`] distinct tags.
     #[must_use]
     pub fn from_variations(variations: &[([u8; 4], f32)]) -> Self {
         let mut kept: Vec<([u8; 4], f32)> = Vec::new();
@@ -254,10 +248,8 @@ fn variation_text(tag: [u8; 4], value: f32) -> String {
     format!("{quote}{name}{quote} {value}")
 }
 
-/// Puts one axis into `kept`: a tag that is kept already takes the new value, at the end of the
-/// list (where it last stands); a new tag is appended while `kept` holds fewer than
-/// [`MAX_VARIATION_AXES`] axes and dropped after that. The scan is over at most
-/// [`MAX_VARIATION_AXES`] entries, so a list of any length is read in linear time.
+/// Inserts or moves `(tag, value)` to the end of `kept`, dropping new tags once `kept` reaches
+/// [`MAX_VARIATION_AXES`] (bounded linear scan).
 fn keep_variation(kept: &mut Vec<([u8; 4], f32)>, tag: [u8; 4], value: f32) {
     if let Some(at) = kept.iter().position(|(other, _)| *other == tag) {
         kept.remove(at);
@@ -267,13 +259,10 @@ fn keep_variation(kept: &mut Vec<([u8; 4], f32)>, tag: [u8; 4], value: f32) {
     kept.push((tag, value));
 }
 
-/// Reads the entries of a `font-variation-settings` value that is not `normal`, in order, and
-/// hands each tag and number to `entry`.
+/// Streams comma-separated `"tag" <decimal>` entries from a non-`normal`
+/// `font-variation-settings` value to `entry`.
 ///
-/// Comma separated, each a quoted four-character printable-ASCII tag (double or single quotes),
-/// then a plain decimal number - which is required. `None` for anything the grammar does not
-/// allow (`entry` has run for the entries before the one that broke it). Every byte of the input
-/// is looked at a constant number of times, so the time is linear in its length.
+/// Returns `None` on invalid syntax after invoking `entry` for any preceding valid entries.
 fn read_variation_entries(input: &str, mut entry: impl FnMut([u8; 4], f32)) -> Option<()> {
     let mut rest = input.trim_start();
     loop {
@@ -349,9 +338,9 @@ impl FormatAsRustCode for StyleFontVariationSettings {
 ///
 /// # Errors
 ///
-/// Returns an error for an unquoted, short, long or non-ASCII tag, a missing or non-numeric
+/// Returns an error for an unquoted, wrong-length, or non-ASCII tag, a missing or non-numeric
 /// value (`"wght"`, `"wght" on`, `"wght" 1e3`, `"wght" 5.`), an empty item (`, "wght" 400`, a
-/// trailing comma), `normal` with anything else, or nothing at all.
+/// trailing comma), `normal` with anything else, or an empty input.
 pub fn parse_style_font_variation_settings(
     input: &str,
 ) -> Result<StyleFontVariationSettings, InvalidValueErr<'_>> {
@@ -874,7 +863,7 @@ fn ligature_keyword(word: &str) -> Option<(usize, StyleFontLigatureChoice)> {
 ///
 /// Returns an error if `input` is not a valid CSS `font-variant-ligatures` value: an unknown
 /// word, two keywords of one group (`common-ligatures no-common-ligatures`), a repeated keyword,
-/// `normal` or `none` with anything else, or nothing at all.
+/// `normal` or `none` with anything else, or an empty input.
 pub fn parse_style_font_variant_ligatures(
     input: &str,
 ) -> Result<StyleFontVariantLigatures, InvalidValueErr<'_>> {
@@ -1041,8 +1030,8 @@ impl FormatAsRustCode for StyleFontVariantEastAsian {
 /// # Errors
 ///
 /// Returns an error if `input` is not a valid CSS `font-variant-east-asian` value: an unknown
-/// word, two values of one group, a repeated keyword, `normal` with anything else, or nothing at
-/// all.
+/// word, two values of one group, a repeated keyword, `normal` with anything else, or an empty
+/// input.
 pub fn parse_style_font_variant_east_asian(
     input: &str,
 ) -> Result<StyleFontVariantEastAsian, InvalidValueErr<'_>> {

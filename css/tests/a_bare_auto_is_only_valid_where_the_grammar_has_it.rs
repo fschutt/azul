@@ -1,10 +1,8 @@
-//! `auto` is NOT a CSS-wide keyword (those are `initial`, `inherit`, `unset`
-//! and `revert`). A bare `auto` on a property whose grammar lacks it is an
-//! invalid value: the declaration is dropped and an earlier valid one stays.
+//! Tests that bare `auto` is rejected on properties whose grammar lacks `auto`.
 //!
-//! `parse_css_property` used to turn a bare `auto` into `CssProperty::auto`
-//! for EVERY property without a typed `auto`, so an invalid
-//! `spatial-navigation-function: auto` overrode an earlier valid declaration.
+//! Unlike CSS-wide keywords (`initial`, `inherit`, `unset`, `revert`), an invalid
+//! `auto` must be dropped without overriding earlier declarations (regression test
+//! for `parse_css_property` mapping bare `auto` to `CssProperty::auto` unconditionally).
 
 use azul_css::{
     css::{Css, CssDeclaration},
@@ -74,8 +72,8 @@ fn properties_without_auto_in_their_grammar_reject_a_bare_auto() {
     }
 }
 
-/// Control: every property whose grammar DOES contain `auto` keeps reading a
-/// bare `auto` exactly as before (the generic `CssProperty::auto`).
+/// Control check: properties whose grammar includes `auto` still parse a bare
+/// `auto` as `CssProperty::auto`.
 #[test]
 fn properties_with_auto_in_their_grammar_keep_the_bare_auto() {
     for ty in [
@@ -101,9 +99,8 @@ fn properties_with_auto_in_their_grammar_keep_the_bare_auto() {
         CssPropertyType::BreakBefore,
         CssPropertyType::TableLayout,
         CssPropertyType::ScrollbarColor,
-        // `scrollbar-width: auto` is not on this list any more: auto, thin and none are the typed
-        // values of the property (`CssProperty::ScrollbarWidth(Exact(..))`, css/src/props/
-        // property_scrollbar_test.rs), because the CSS-wide `none` read back as "no value".
+        // `scrollbar-width: auto` uses a typed `ScrollbarWidth` value rather than
+        // generic `CssProperty::auto` so `none` does not read back as unset.
         CssPropertyType::SpatialNavigationAction,
         CssPropertyType::SpatialNavigationContain,
     ] {

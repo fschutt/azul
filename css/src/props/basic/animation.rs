@@ -7,17 +7,14 @@ use alloc::{
 
 use crate::impl_option;
 
-/// Precision-reducing `usize` → `f64` for Bézier sample indices. The step count
-/// is tiny so no precision is actually lost; `as` is the only `usize`→`f64` form,
-/// isolated here behind a documented attribute.
+/// Converts Bezier sample index `usize` -> `f64` for small step counts (`#[allow(clippy::cast_precision_loss)]`).
 #[inline]
 #[allow(clippy::cast_precision_loss)]
 const fn idx_to_f64(v: usize) -> f64 {
     v as f64
 }
 
-/// Truncating `f64` → `f32` for SVG curve sample coordinates. Behaviour-preserving
-/// (`as f32` rounds to the nearest representable value); isolates the narrowing.
+/// Truncates `f64` -> `f32` for SVG curve sample coordinates (behavior-preserving rounding; `#[allow(clippy::cast_possible_truncation)]`).
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
 const fn f64_to_f32(v: f64) -> f32 {
@@ -58,11 +55,7 @@ pub struct SvgCubicCurve {
     /// Curve ending anchor point.
     pub end: SvgPoint,
 }
-/// Mass-spring-damper parameters for [`AnimationInterpolationFunction::Spring`].
-///
-/// Lives here rather than in `azul-core` because it is part of a `#[repr(C)]`
-/// CSS enum that crosses the C ABI; `azul-core` re-exports it so the animation
-/// engine can keep talking about `Spring` without reaching across layers.
+/// Mass-spring-damper parameters for [`AnimationInterpolationFunction::Spring`] (`#[repr(C)]` for C ABI).
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct SpringCurve {
@@ -105,10 +98,7 @@ impl SpringCurve {
         }
     }
 
-    /// One integration step. Returns the new `(value, velocity)`.
-    ///
-    /// `dt` is clamped: a stalled frame (tab restored, breakpoint hit) must not
-    /// hand the integrator a huge step and fling the value off to infinity.
+    /// Advances the spring by one integration step (clamping `dt` to [`Self::MAX_STEP_SECS`]), returning `(value, velocity)`.
     #[must_use]
     pub fn step(&self, value: f32, target: f32, velocity: f32, dt: f32) -> (f32, f32) {
         let dt = dt.clamp(0.0, Self::MAX_STEP_SECS);
@@ -116,7 +106,7 @@ impl SpringCurve {
             // Degenerate parameters: snap rather than divide by zero.
             return (target, 0.0);
         }
-        // Semi-implicit Euler: velocity first, then position FROM THE NEW
+        // Semi-implicit Euler: velocity first, then position from the new
         // velocity. That ordering is what makes this stable where explicit
         // Euler is not. Explicit FP on purpose: mul_add is fused only with
         // +fma and changes results bit-for-bit; animation sampling must stay
@@ -133,20 +123,8 @@ impl SpringCurve {
     /// Longest step handed to the integrator, in seconds (~3 frames at 60 Hz).
     pub const MAX_STEP_SECS: f32 = 0.05;
 
-    /// Whether the spring has effectively arrived: it can never again move
-    /// further than [`Self::EPSILON_VALUE`] from the target.
-    ///
-    /// Position AND velocity decide, through the spring's energy: the
-    /// displacement `x` and velocity `v` hold `k x^2 / 2 + m v^2 / 2`, damping
-    /// only ever removes energy, so the spring's future excursion is bounded
-    /// by `sqrt(x^2 + (m / k) v^2)`. Settled is that bound under the epsilon.
-    /// Position alone would settle at a zero crossing, mid-flight.
-    ///
-    /// The previous test, `|x| < 0.06 && |v| < 0.06`, put the two epsilons on
-    /// unrelated scales: on a spring's tail `|v| ~ omega |x|` (omega = 13 for
-    /// SMOOTH), so the velocity term demanded `|x| < 0.005` and a converged,
-    /// invisible state such as `(0.016, -0.2)` counted as moving - `AzWidgets`
-    /// held 476 such FLIP moves at rest and never went idle (PR #476 ledger).
+    /// Returns `true` when the spring's energy-bounded future excursion
+    /// `sqrt(x^2 + (m / k) v^2)` is below [`Self::EPSILON_VALUE`].
     #[must_use]
     pub fn is_settled(&self, value: f32, target: f32, velocity: f32) -> bool {
         let x = value - target;
@@ -162,8 +140,7 @@ impl SpringCurve {
 
     /// Distance below which a spring counts as arrived (~a sixteenth of a device px).
     pub const EPSILON_VALUE: f32 = 0.06;
-    /// Speed below which a spring WITHOUT a restoring force (stiffness or mass
-    /// not positive) counts as stopped, in units/second.
+    /// Speed below which a spring without a restoring force counts as stopped, in units/second.
     pub const EPSILON_VELOCITY: f32 = 0.06;
 }
 
@@ -186,14 +163,8 @@ pub enum AnimationInterpolationFunction {
     EaseOut,
     EaseInOut,
     CubicBezier(SvgCubicCurve),
-    /// A physical spring rather than a fixed-duration curve.
-    ///
-    /// Unlike every other variant this one has NO duration: it runs until the
-    /// mass settles. That is the point — a spring can be retargeted mid-flight
-    /// while preserving position AND velocity, so an interrupted animation
-    /// bends toward the new target instead of restarting from a standstill.
-    /// A bezier cannot express that, which is why engine-driven layout
-    /// transitions default to this.
+    /// Physical spring animation with no fixed duration (runs until settled,
+    /// preserving velocity when retargeted mid-flight).
     Spring(SpringCurve),
 }
 
@@ -408,16 +379,8 @@ impl SvgCubicCurve {
         (3.0 * a_x * t * t) + (2.0 * b_x * t) + c_x
     }
 
-    /// The y of the curve where its x is `x`: how a CSS `cubic-bezier()`
-    /// timing function turns linear progress `x` into eased progress (CSS
-    /// Easing 1: solve x(t) = x for t, answer y(t)). NOT [`Self::get_y_at_t`]
-    /// with `t = x` - that reads the curve at its PARAMETER, which for
-    /// `linear` ((0,0) (0,0) (1,1) (1,1)) is the smoothstep 3x^2 - 2x^3, and
-    /// for every other curve a different easing than the one declared.
-    ///
-    /// A timing curve's x runs monotonically from 0 to 1 (its control x's
-    /// lie in [0, 1]), so Newton steps converge; bisection takes over where
-    /// the slope vanishes.
+    /// Evaluates the CSS `cubic-bezier()` easing value `y(t)` where `x(t) = x`,
+    /// using Newton steps with a bisection fallback when the slope vanishes.
     #[must_use]
     pub fn get_y_at_x(&self, x: f64) -> f64 {
         const EPSILON: f64 = 1e-7;
@@ -457,7 +420,7 @@ impl SvgCubicCurve {
     /// Returns the approximate arc length of the curve using linear sampling.
     #[must_use]
     pub fn get_length(&self) -> f64 {
-        // NOTE: this arc length parametrization is not very precise, but fast
+        // Fast arc-length approximation
         let mut arc_length = 0.0;
         let mut prev_point = self.get_start();
 
@@ -511,14 +474,7 @@ impl SvgCubicCurve {
     /// Returns the normalized tangent vector at parameter `t`.
     #[must_use]
     pub fn get_tangent_vector_at_t(&self, t: f64) -> SvgVector {
-        // 1. Calculate the derivative of the bezier curve.
-        //
-        // This means that we go from 4 points to 3 points and redistribute
-        // the weights of the control points according to the formula:
-        //
-        // w'0 = 3 * (w1-w0)
-        // w'1 = 3 * (w2-w1)
-        // w'2 = 3 * (w3-w2)
+        // Derivative of the cubic Bezier is a quadratic curve: w'_i = 3 * (w_{i+1} - w_i).
 
         let w0 = SvgPoint {
             x: self.ctrl_1.x - self.start.x,
@@ -541,10 +497,7 @@ impl SvgCubicCurve {
             end: w2,
         };
 
-        // The first derivative of a cubic bezier curve is a quadratic
-        // bezier curve. Luckily, the first derivative is also the tangent
-        // vector (slope) of the curve. So all we need to do is to sample the
-        // quadratic curve at t
+        // Sample the quadratic derivative at `t` for the tangent vector.
         let tangent_vector = SvgVector {
             x: quadratic_curve.get_x_at_t(t),
             y: quadratic_curve.get_y_at_t(t),
@@ -770,38 +723,22 @@ impl AnimationInterpolationFunction {
                 end: SvgPoint { x: 1.0, y: 1.0 },
             },
             Self::CubicBezier(c) => c,
-            // A spring HAS no equivalent curve — its shape depends on the
-            // velocity it carries at the moment it is sampled, which a fixed
-            // curve cannot represent. `ease-in-out` is returned as the closest
-            // fixed stand-in for callers that can only think in curves (CSS
-            // serialisation, the SVG path preview); anything actually animating
-            // a spring must integrate it instead — see
-            // `azul_core::animation::Spring::step`.
+            // Springs have no fixed-duration curve (callers must integrate via `Spring::step`);
+            // return `ease-in-out` as a curve stand-in for CSS serialization and previews.
             Self::Spring(_) => Self::EaseInOut.get_curve(),
         }
     }
 
-    /// Whether this function is a physical spring, and therefore has no
-    /// duration and cannot be evaluated as a curve.
-    ///
-    /// Callers that own a timeline must branch on this: asking a spring for its
-    /// value at `t` silently gives them an ease-in-out instead.
+    /// Returns `true` if this function is a physical spring (no fixed duration;
+    /// timeline callers must integrate rather than sampling `get_curve`).
     #[must_use]
     pub const fn is_spring(self) -> bool {
         matches!(self, Self::Spring(_))
     }
 
-    /// Evaluates the interpolation function at linear progress `t`, returning
-    /// the eased value - the curve's y where its x is `t`
-    /// ([`SvgCubicCurve::get_y_at_x`]).
+    /// Evaluates the interpolation function at linear progress `t` in `0.0..=1.0`.
     ///
-    /// For a spring - a TIMED one, `animation: transform 220ms spring-snappy` -
-    /// this is the spring's own way from rest to its target, stretched over the
-    /// declared duration (it leaves at speed; `SNAPPY` overshoots and comes
-    /// back; `t = 1` is exactly on the target). Not [`Self::get_curve`]'s
-    /// ease-in-out stand-in, which only serialisation and previews use. A
-    /// retargetable spring with no duration (a structural move) is integrated
-    /// instead (`SpringCurve::step`).
+    /// Timed springs evaluate their step response over the duration (`t = 1.0` lands on target).
     #[must_use]
     pub fn evaluate(self, t: f64) -> f32 {
         match self {
@@ -815,12 +752,8 @@ impl AnimationInterpolationFunction {
 /// a jump nobody sees).
 const SPRING_SETTLE: f64 = 1e-3;
 
-/// A spring's way from 0 to 1 over a declared duration, at linear progress `t`: the step
-/// response of the mass-spring-damper from rest, its time stretched so the declared duration is
-/// the time the spring takes to settle within [`SPRING_SETTLE`] of its target (`t = 1` lands on
-/// it exactly). It leaves at speed; an under-damped spring (`SNAPPY`) overshoots and comes back,
-/// a critically damped one (`SMOOTH`) arrives without. Degenerate parameters (no stiffness, no
-/// mass, no damping - a spring that never settles) fall back to linear.
+/// Step response of a mass-spring-damper over normalized duration `t` in `0..=1`
+/// (settling within [`SPRING_SETTLE`] at `t = 1`, falling back to linear for degenerate parameters).
 // Explicit FP (no mul_add), as in `SpringCurve::step`: bit-reproducible sampling.
 #[allow(clippy::suboptimal_flops)]
 fn spring_progress(spring: SpringCurve, t: f64) -> f64 {
@@ -872,7 +805,7 @@ fn spring_progress(spring: SpringCurve, t: f64) -> f64 {
 mod autotest_generated {
     use super::*;
 
-    // ---- timing functions map PROGRESS, not the curve parameter ----------
+    // Timing functions map progress x, not curve parameter t
 
     #[test]
     fn linear_timing_is_linear() {
@@ -888,8 +821,7 @@ mod autotest_generated {
 
     #[test]
     fn ease_timing_matches_css_cubic_bezier() {
-        // cubic-bezier(0.25, 0.1, 0.25, 1) at x = 0.5 is ~0.8024 in every
-        // browser; read at the PARAMETER 0.5 it would be 0.5375.
+        // cubic-bezier(0.25, 0.1, 0.25, 1) at x = 0.5 is ~0.8024 (vs. parameter t = 0.5 -> 0.5375).
         let y = AnimationInterpolationFunction::Ease.evaluate(0.5);
         assert!((y - 0.8024).abs() < 1e-3, "ease(0.5) = {y}");
         // ease-in (0.42, 0, 1, 1) at x = 0.5 is ~0.3153.
@@ -942,7 +874,7 @@ mod autotest_generated {
         );
     }
 
-    // ---- helpers -----------------------------------------------------------
+    // Helpers
 
     fn approx(a: f64, b: f64, eps: f64) -> bool {
         (a - b).abs() <= eps
@@ -991,7 +923,7 @@ mod autotest_generated {
         f64::NAN,
     ];
 
-    // ---- 1. idx_to_f64 (numeric: zero / min_max / overflow) ----------------
+    // idx_to_f64
 
     #[test]
     fn idx_to_f64_zero_and_small_values_are_exact() {
@@ -1028,7 +960,7 @@ mod autotest_generated {
         assert!(approx(idx_to_f64(STEP_SIZE) * STEP_SIZE_F64, 1.0, 1e-12));
     }
 
-    // ---- 2. f64_to_f32 (numeric: zero / negative / overflow / nan_inf) -----
+    // f64_to_f32
 
     #[test]
     fn f64_to_f32_zero_preserves_sign() {
@@ -1086,7 +1018,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- 3. SvgPoint::new (constructor) ------------------------------------
+    // SvgPoint::new
 
     #[test]
     fn svg_point_new_stores_fields_verbatim_including_extremes() {
@@ -1113,7 +1045,7 @@ mod autotest_generated {
         assert_eq!(SvgPoint::default(), p(0.0, 0.0));
     }
 
-    // ---- 4. SvgPoint::distance (other) -------------------------------------
+    // SvgPoint::distance
 
     #[test]
     fn distance_basic_values_and_identity() {
@@ -1157,7 +1089,7 @@ mod autotest_generated {
             .is_infinite());
     }
 
-    // ---- 5. SvgRect::union_with (other) ------------------------------------
+    // SvgRect::union_with
 
     fn rect(width: f32, height: f32, x: f32, y: f32) -> SvgRect {
         SvgRect {
@@ -1231,7 +1163,7 @@ mod autotest_generated {
         assert!(!a.height.is_nan());
     }
 
-    // ---- 6. SvgRect::contains_point (numeric) ------------------------------
+    // SvgRect::contains_point
 
     #[test]
     fn contains_point_is_strictly_exclusive_on_every_edge() {
@@ -1294,16 +1226,13 @@ mod autotest_generated {
     #[test]
     fn contains_point_at_f32_extremes_does_not_panic() {
         let r = rect(f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        // Unlike integers, `f32::MIN == -f32::MAX` exactly, so x + width is exactly
-        // 0.0 -- no overflow to +inf. That puts (0,0) exactly ON the rect's corner,
-        // and `contains_point` is strictly exclusive on every edge (see
-        // `contains_point_is_strictly_exclusive_on_every_edge`), so it is NOT inside.
+        // `f32::MIN == -f32::MAX`, so x + width = 0.0 places (0, 0) on the exclusive rect corner.
         let _ = r.contains_point(p(f32::MAX, f32::MAX));
         let _ = r.contains_point(p(f32::MIN, f32::MIN));
         assert!(!r.contains_point(p(0.0, 0.0)));
     }
 
-    // ---- 7. SvgRect::expand (numeric) --------------------------------------
+    // SvgRect::expand
 
     #[test]
     fn expand_by_zero_is_the_identity() {
@@ -1386,7 +1315,7 @@ mod autotest_generated {
         assert!(e.x.is_infinite() && e.x < 0.0);
     }
 
-    // ---- 8. SvgRect::get_center (getter) -----------------------------------
+    // SvgRect::get_center
 
     #[test]
     fn get_center_of_a_known_rect() {
@@ -1418,7 +1347,7 @@ mod autotest_generated {
         assert!(nan.x.is_nan() && nan.y.is_nan());
     }
 
-    // ---- 9-12. SvgCubicCurve new / reverse / get_start / get_end -----------
+    // SvgCubicCurve constructors and endpoints
 
     #[test]
     fn cubic_new_stores_all_four_control_points_verbatim() {
@@ -1492,7 +1421,7 @@ mod autotest_generated {
         assert_eq!(c, degenerate_curve());
     }
 
-    // ---- 13-14. SvgCubicCurve::get_x_at_t / get_y_at_t (numeric) -----------
+    // SvgCubicCurve::get_x_at_t / get_y_at_t
 
     #[test]
     fn cubic_endpoints_are_hit_exactly_at_t_0_and_t_1() {
@@ -1575,7 +1504,7 @@ mod autotest_generated {
         assert!(!c.get_x_at_t(0.5).is_finite());
     }
 
-    // ---- 15. SvgCubicCurve::get_length (getter) ----------------------------
+    // SvgCubicCurve::get_length
 
     #[test]
     fn cubic_length_of_the_linear_timing_curve_is_the_unit_diagonal() {
@@ -1631,7 +1560,7 @@ mod autotest_generated {
         assert!(nan.is_nan() || nan >= 0.0);
     }
 
-    // ---- 16. SvgCubicCurve::get_t_at_offset (numeric) ----------------------
+    // SvgCubicCurve::get_t_at_offset
 
     #[test]
     fn cubic_t_at_offset_zero_is_zero() {
@@ -1724,7 +1653,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- 17. SvgCubicCurve::get_tangent_vector_at_t (numeric) --------------
+    // SvgCubicCurve::get_tangent_vector_at_t
 
     #[test]
     fn cubic_tangent_of_the_linear_curve_points_along_the_diagonal() {
@@ -1793,7 +1722,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- 18. SvgCubicCurve::get_bounds (getter) ----------------------------
+    // SvgCubicCurve::get_bounds
 
     #[test]
     fn cubic_bounds_of_a_known_curve() {
@@ -1862,7 +1791,7 @@ mod autotest_generated {
         assert_eq!(b.height, 4.0);
     }
 
-    // ---- 19. SvgVector::angle_degrees (getter) -----------------------------
+    // SvgVector::angle_degrees
 
     fn vec2(x: f64, y: f64) -> SvgVector {
         SvgVector { x, y }
@@ -1916,7 +1845,7 @@ mod autotest_generated {
         assert!(vec2(1.0, f64::NAN).angle_degrees().is_nan());
     }
 
-    // ---- 20. SvgVector::normalize (getter) ---------------------------------
+    // SvgVector::normalize
 
     #[test]
     fn normalize_of_a_known_vector() {
@@ -1980,7 +1909,7 @@ mod autotest_generated {
         assert!(v.x.is_nan());
     }
 
-    // ---- 21. SvgVector::rotate_90deg_ccw (getter) --------------------------
+    // SvgVector::rotate_90deg_ccw
 
     #[test]
     fn rotate_90deg_ccw_of_the_cardinal_directions() {
@@ -2027,7 +1956,7 @@ mod autotest_generated {
         assert!(v.y.is_nan());
     }
 
-    // ---- 22-26. SvgQuadraticCurve new / reverse / getters ------------------
+    // SvgQuadraticCurve constructors and getters
 
     fn quad() -> SvgQuadraticCurve {
         SvgQuadraticCurve::new(p(0.0, 0.0), p(10.0, 20.0), p(30.0, 0.0))
@@ -2121,7 +2050,7 @@ mod autotest_generated {
         assert!(q.get_bounds().width.is_infinite());
     }
 
-    // ---- 27-28. SvgQuadraticCurve::get_x_at_t / get_y_at_t (numeric) -------
+    // SvgQuadraticCurve::get_x_at_t / get_y_at_t
 
     #[test]
     fn quadratic_endpoints_are_hit_exactly() {
@@ -2177,7 +2106,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- 29-31. SvgQuadraticCurve length / t_at_offset / tangent -----------
+    // SvgQuadraticCurve length / t_at_offset / tangent
 
     #[test]
     fn quadratic_length_of_a_straight_line_matches_the_chord() {
@@ -2260,7 +2189,7 @@ mod autotest_generated {
         assert!(v.x.is_nan() && v.y.is_nan());
     }
 
-    // ---- 32. SvgQuadraticCurve::to_cubic (private) -------------------------
+    // SvgQuadraticCurve::to_cubic
 
     #[test]
     fn to_cubic_preserves_the_endpoints() {
@@ -2325,7 +2254,7 @@ mod autotest_generated {
         assert!(q.to_cubic().ctrl_1.x.is_nan());
     }
 
-    // ---- 33. AnimationInterpolationFunction::get_curve ---------------------
+    // AnimationInterpolationFunction::get_curve
 
     #[test]
     fn get_curve_round_trips_a_custom_cubic_bezier() {
@@ -2378,7 +2307,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- 34. AnimationInterpolationFunction::evaluate (numeric) ------------
+    // AnimationInterpolationFunction::evaluate
 
     #[test]
     fn evaluate_at_the_endpoints_is_exactly_0_and_1() {
@@ -2421,9 +2350,7 @@ mod autotest_generated {
 
     #[test]
     fn evaluate_samples_the_curve_at_progress_x() {
-        // CSS timing functions map PROGRESS (the curve's x) to eased progress:
-        // solve x(t) == progress, answer y(t). Read at the curve's PARAMETER
-        // instead, `linear` was the smoothstep -2t^3 + 3t^2 (0.25 -> 0.15625).
+        // Timing functions solve x(t) == progress and return y(t) rather than sampling at parameter t.
         let linear = AnimationInterpolationFunction::Linear;
         for x in [0.0, 0.25, 0.5, 0.75, 1.0] {
             assert!((f64::from(linear.evaluate(x)) - x).abs() < 1e-5, "linear({x})");
@@ -2546,7 +2473,7 @@ mod autotest_generated {
         let c = parse_style_animation("bounce 300ms ease-out 3").unwrap();
         assert_eq!(c.iterations, AnimationIterationCount::Count(3));
 
-        // A comma-separated LIST: per-property clocks.
+        // Comma-separated list with per-property animations.
         let v = parse_style_animation_vec("width 1s linear, color 2s ease-out").unwrap();
         let v = v.as_ref();
         assert_eq!(v.len(), 2);
@@ -2556,8 +2483,7 @@ mod autotest_generated {
         assert_eq!(v[1].duration.millis(), 2000);
         assert_eq!(v[1].timing, AnimationTiming::EaseOut);
 
-        // `no-clip` clears the exit clip (USER ruling: configurable,
-        // default clipped).
+        // `no-clip` clears the exit clip (default is clipped).
         let n = parse_style_animation("slideOut 1s no-clip").unwrap();
         assert!(!n.clip);
         assert!(
@@ -2565,9 +2491,7 @@ mod autotest_generated {
             "default clipped"
         );
 
-        // A custom cubic-bezier POINT LIST, permille-encoded (Eq-safe), and
-        // the paren-aware tokenizer keeps `cubic-bezier(0.4, 0, 0.2, 1)`
-        // one token despite its inner spaces.
+        // Custom cubic-bezier point list (permille-encoded, Eq-safe; paren-aware tokenizer preserves inner spaces).
         let cb = parse_style_animation("swoosh 1s cubic-bezier(0.4, 0, 0.2, 1)").unwrap();
         match cb.timing {
             AnimationTiming::CubicBezier(b) => {
@@ -2600,7 +2524,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- OptionSvgPoint (impl_option round-trip) ---------------------------
+    // OptionSvgPoint
 
     #[test]
     fn option_svg_point_round_trips_through_std_option() {
@@ -2632,7 +2556,7 @@ mod autotest_generated {
         assert_eq!(o.as_ref(), Some(&p(3.0, 4.0)));
     }
 
-    // ---- InterpolateResolver ------------------------------------------------
+    // InterpolateResolver
 
     #[test]
     fn interpolate_resolver_stores_its_fields_verbatim() {
@@ -2656,17 +2580,8 @@ mod autotest_generated {
     }
 }
 
-// ---------------------------------------------------------------------------
-// CSS animation properties (`animation`, `-azul-animation-in`,
-// `-azul-animation-out`) — USER spec 2026-08-17.
-//
-// One value type serves all three. `name` resolves in this order at the
-// consumer: "all" / a CSS property name (diff-transition scope, `animation`
-// only) → a `@keyframes` name → an AppConfig-registered native animation
-// function. `@keyframes` is web-compat sugar; internally every animation is
-// an invocation of a named animation function against the one
-// `AnimationManager` clock.
-// ---------------------------------------------------------------------------
+// CSS animation properties (`animation`, `-azul-animation-in`, `-azul-animation-out`).
+// Resolves `name` in order: "all"/property name -> `@keyframes` -> AppConfig-registered function.
 
 /// Control points `(x1, y1, x2, y2)` for `cubic-bezier(...)` stored in permille (`x` in `0..=1000`, signed `y` may overshoot).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -2945,26 +2860,20 @@ impl StyleAnimationParseErrorOwned {
 #[cfg(feature = "parser")]
 /// Parse `<name> <duration> [<delay>] [<timing>] [infinite | <count>]`.
 ///
-/// The name is any non-keyword token; order is name-first (web `animation`
-/// shorthand accepts more permutations — the strict form keeps ambiguity
-/// out of native function names).
+/// Name is any non-keyword token; the strict order avoids ambiguity with native function names.
 ///
 /// # Errors
 ///
-/// Returns [`StyleAnimationParseError`] when the value is empty, has no
-/// recognisable name, or its duration fails to parse.
+/// Returns [`StyleAnimationParseError`] when empty, missing a recognizable name, or duration fails.
 pub fn parse_style_animation(input: &str) -> Result<StyleAnimation, StyleAnimationParseError<'_>> {
-    // CSS-shorthand-style, order-insensitive except the standard rule that
-    // the FIRST time value is the duration and the SECOND is the delay:
-    //   <name> <duration> [<delay>] [<timing>] [infinite | <count>]
+    // Order-insensitive except the first time value is duration and the second is delay.
     let mut name: Option<&str> = None;
     let mut duration: Option<crate::props::basic::time::CssDuration> = None;
     let mut delay: Option<crate::props::basic::time::CssDuration> = None;
     let mut timing: Option<AnimationTiming> = None;
     let mut iterations: Option<AnimationIterationCount> = None;
     let mut clip: Option<bool> = None;
-    // Top-level whitespace only: `cubic-bezier(0.4, 0, 0.2, 1)` contains
-    // spaces and must arrive as ONE token.
+    // Top-level whitespace only so `cubic-bezier(0.4, 0, 0.2, 1)` stays one token.
     for tok in crate::props::basic::parse::split_string_respect_whitespace(input) {
         if let Ok(d) = crate::props::basic::time::parse_duration(tok) {
             if duration.is_none() {
@@ -3013,14 +2922,11 @@ pub fn parse_style_animation(input: &str) -> Result<StyleAnimation, StyleAnimati
 }
 
 #[cfg(feature = "parser")]
-/// The full `animation` value: a COMMA-SEPARATED list, one entry per
-/// animation, so different properties can animate on different clocks
-/// (`animation: width 1s linear, color 2s ease-out`).
+/// Parses a comma-separated `animation` value into [`StyleAnimationVec`].
 ///
 /// # Errors
 ///
-/// Returns the first entry's [`StyleAnimationParseError`] — one bad entry
-/// fails the whole declaration, matching CSS list-valued shorthand rules.
+/// Returns the first entry's [`StyleAnimationParseError`] -- one invalid entry fails the declaration.
 pub fn parse_style_animation_vec(
     input: &str,
 ) -> Result<StyleAnimationVec, StyleAnimationParseError<'_>> {

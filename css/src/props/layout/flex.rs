@@ -1217,10 +1217,7 @@ mod autotest_generated {
         assert!(min.inner.get() < 0.0);
     }
 
-    /// `const_new()` stores `value * 1000` in an `isize`, so the largest safe
-    /// input is `isize::MAX / 1000`. Anything above that overflows the
-    /// multiplication (debug-panic / release-wrap) — this pins the documented
-    /// safe boundary. See the report note on `const_new` overflow.
+    /// `const_new()` scales by 1000 in `isize`, so inputs above `isize::MAX / 1000` overflow.
     #[test]
     fn flex_grow_const_new_at_safe_encoding_boundary() {
         let hi = isize::MAX / 1000;
@@ -1436,9 +1433,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // Parser-gated tests
-    // =====================================================================
 
     // --- flex-grow / flex-shrink (numeric parsers) -----------------------
 
@@ -1508,7 +1503,7 @@ mod autotest_generated {
         assert_eq!(parse_layout_flex_grow("+2.5").unwrap().inner.get(), 2.5);
         assert_eq!(parse_layout_flex_grow(".5").unwrap().inner.get(), 0.5);
 
-        // Signed zero is accepted and normalised to +0.
+        // Signed zero is accepted and normalized to +0.
         let neg_zero = parse_layout_flex_grow("-0").unwrap();
         assert_eq!(neg_zero.inner.get(), 0.0);
         assert_eq!(neg_zero.inner.number(), 0);
@@ -1527,8 +1522,8 @@ mod autotest_generated {
             Err(FlexGrowParseError::NegativeValue(_))
         ));
 
-        // Sub-quantum negatives (|v| < 0.001) truncate to 0 and are ACCEPTED —
-        // the negative check runs after the fixed-point quantisation.
+        // Sub-quantum negatives (|v| < 0.001) truncate to 0 and are accepted because
+        // the negative check runs after fixed-point quantization.
         let tiny_neg = parse_layout_flex_grow("-0.0001").unwrap();
         assert_eq!(tiny_neg.inner.get(), 0.0);
         assert_eq!(parse_layout_flex_grow("-1e-30").unwrap().inner.get(), 0.0);
@@ -1544,7 +1539,7 @@ mod autotest_generated {
             assert!(parsed.inner.get() >= 0.0);
         }
 
-        // Denormal-scale positives quantise to 0 rather than erroring.
+        // Denormal-scale positives quantize to 0 rather than erroring.
         assert_eq!(parse_layout_flex_grow("1e-40").unwrap().inner.get(), 0.0);
 
         // "NaN" is a valid Rust float literal, so it reaches the fixed-point
@@ -1589,7 +1584,7 @@ mod autotest_generated {
     }
 
     /// The error must carry the *original* (untrimmed) input, not the trimmed
-    /// slice — callers rely on it to point back into the source CSS.
+    /// slice -- callers rely on it to point back into the source CSS.
     #[cfg(feature = "parser")]
     #[test]
     fn flex_grow_error_preserves_untrimmed_input() {
@@ -1713,7 +1708,7 @@ mod autotest_generated {
             "inf",
             "9223372036854775807",
             "\u{1F600}",
-            "row\u{200B}", // zero-width space is NOT css whitespace
+            "row\u{200B}", // zero-width space is not CSS whitespace
             "row\u{0}",    // embedded NUL
             "row row",
             "row;",
@@ -1733,8 +1728,7 @@ mod autotest_generated {
         }
     }
 
-    /// CSS keywords are ASCII case-insensitive, but these parsers match
-    /// case-sensitively. Pinned as current behaviour (see report).
+    /// CSS keywords are ASCII case-insensitive, but these parsers match case-sensitively.
     #[cfg(feature = "parser")]
     #[test]
     fn keyword_parsers_are_case_sensitive() {
@@ -1909,12 +1903,12 @@ mod autotest_generated {
             parse_layout_flex_basis("-0").unwrap(),
             LayoutFlexBasis::Exact(PixelValue::px(0.0))
         );
-        // Negative lengths are accepted even though CSS forbids them (see report).
+        // Pin current behavior: negative lengths are accepted even though CSS forbids them.
         assert_eq!(
             parse_layout_flex_basis("-5px").unwrap(),
             LayoutFlexBasis::Exact(PixelValue::px(-5.0))
         );
-        // Whitespace *inside* the token is tolerated (see report).
+        // Pin current behavior: whitespace inside the token is tolerated.
         assert_eq!(
             parse_layout_flex_basis("5 px").unwrap(),
             LayoutFlexBasis::Exact(PixelValue::px(5.0))

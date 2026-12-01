@@ -181,9 +181,7 @@ mod autotest_generated {
 
     use super::*;
 
-    // =====================================================================
     // helpers
-    // =====================================================================
 
     /// Parse `s` as `T`, expecting failure, and funnel the std error through
     /// the private `from_std` constructor under test.
@@ -231,9 +229,7 @@ mod autotest_generated {
         ParseIntError::Zero,
     ];
 
-    // =====================================================================
-    // ParseFloatError::from_std  (constructor, private)
-    // =====================================================================
+    // ParseFloatError::from_std (constructor, private)
 
     #[test]
     fn float_from_std_empty_string_maps_to_empty() {
@@ -246,8 +242,7 @@ mod autotest_generated {
 
     #[test]
     fn float_from_std_blank_input_is_invalid_not_empty() {
-        // A string that *looks* empty but is not: `from_std` must NOT collapse
-        // these into `Empty`, because std trims nothing.
+        // `from_std` must not collapse whitespace/control strings into `Empty`, since std does not trim.
         for s in [
             " ", "  ", "\t", "\n", "\r\n", "\u{a0}",   // NBSP
             "\u{feff}", // BOM
@@ -316,9 +311,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // float numeric limits: magnitude overflow never reaches our error type
-    // =====================================================================
 
     #[test]
     fn float_magnitude_overflow_saturates_to_infinity_instead_of_erroring() {
@@ -357,9 +350,7 @@ mod autotest_generated {
         assert!("-0".parse::<f32>().expect("-0 is valid").is_sign_negative());
     }
 
-    // =====================================================================
-    // ParseFloatError::to_std  (getter) + round-trip
-    // =====================================================================
+    // ParseFloatError::to_std (getter) + round-trip
 
     #[test]
     fn float_to_std_returns_the_matching_std_error() {
@@ -395,9 +386,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // ParseIntError::from_std  (constructor, private)
-    // =====================================================================
+    // ParseIntError::from_std (constructor, private)
 
     #[test]
     fn int_from_std_empty_string_maps_to_empty_for_every_width() {
@@ -539,9 +528,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // ParseIntError::to_std  (getter) + round-trip
-    // =====================================================================
+    // ParseIntError::to_std (getter) + round-trip
 
     #[test]
     fn int_to_std_maps_each_variant_onto_the_expected_std_kind() {
@@ -591,9 +578,8 @@ mod autotest_generated {
             assert_eq!(ParseIntError::from(v.to_std()), v);
         }
 
-        // `Zero` is the one variant that does NOT survive to_std() -> from_std(),
-        // exactly as the code comments document. (It is *not* an un-representable
-        // kind though — see `int_from_std_zero_variant_is_reachable_via_nonzero_types`.)
+        // `Zero` maps to `InvalidDigit` across `to_std()` -> `from_std()`, while `from_std` can
+        // still observe `Zero` via `NonZero*` types (`int_from_std_zero_variant_is_reachable_via_nonzero_types`).
         assert_eq!(
             ParseIntError::from_std(&ParseIntError::Zero.to_std()),
             ParseIntError::InvalidDigit,
@@ -615,9 +601,7 @@ mod autotest_generated {
         assert_eq!(ParseIntError::Zero.to_std(), invalid);
     }
 
-    // =====================================================================
     // Display / Debug (serializers)
-    // =====================================================================
 
     #[test]
     fn display_output_is_non_empty_and_unique_per_variant() {
@@ -711,9 +695,7 @@ mod autotest_generated {
         assert_eq!(format!("{:?}", ParseIntError::Zero), "Zero");
     }
 
-    // =====================================================================
     // derived-trait invariants (Eq / Ord / Hash / Copy)
-    // =====================================================================
 
     #[test]
     fn error_enums_have_consistent_eq_hash_and_ord() {
@@ -753,9 +735,7 @@ mod autotest_generated {
         assert_eq!(a, b);
     }
 
-    // =====================================================================
     // InvalidValueErr::to_contained / InvalidValueErrOwned::to_shared
-    // =====================================================================
 
     #[test]
     fn invalid_value_err_round_trips_through_owned() {
@@ -856,9 +836,7 @@ mod autotest_generated {
         assert_eq!(a.to_shared(), b.to_shared());
     }
 
-    // =====================================================================
     // ParseFloatErrorWithInput / WrongComponentCountError
-    // =====================================================================
 
     #[test]
     fn parse_float_error_with_input_keeps_error_and_input_together() {

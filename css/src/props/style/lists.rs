@@ -162,12 +162,8 @@ impl fmt::Display for StyleListStylePosition {
 
 // --- Counter representations ---
 
-/// The text of a counter `value` in the counter style `style` (CSS Counter
-/// Styles 3 s6).
-///
-/// What a list marker and `counter()` in generated content show. A style
-/// that cannot write a value (an alphabet has no zero) falls back to
-/// decimal, so the text is never blank.
+/// Formats counter `value` using `style` per CSS Counter Styles 3 (falling back
+/// to decimal when the style cannot represent the value, such as 0 in alphabetic).
 #[must_use]
 pub fn format_counter(value: i32, style: StyleListStyleType) -> String {
     match style {
@@ -211,12 +207,8 @@ fn quote_css_string(text: &str) -> String {
     out
 }
 
-/// The text of `input` when it is exactly one CSS string, its escapes undone.
-///
-/// CSS Syntax 3 s4.3.5: a backslash and one to six hex digits (and
-/// one whitespace after them) is that code point, a backslash before a line
-/// break continues the line, before any other character is that character.
-/// `None` for anything else.
+/// Unescapes a single CSS string token (hex escapes, escaped newlines, and
+/// backslash escapes), returning `None` if `input` is not a single CSS string.
 #[must_use]
 pub fn parse_css_string(input: &str) -> Option<String> {
     let mut chars = input.chars().peekable();
@@ -263,7 +255,7 @@ pub fn parse_css_string(input: &str) -> Option<String> {
     chars.next().is_none().then_some(out)
 }
 
-/// `formatted`, or the decimal `value` when the style wrote nothing.
+/// Returns `formatted`, or the decimal `value` if `formatted` is empty.
 fn decimal_fallback(value: i32, formatted: String) -> String {
     if formatted.is_empty() {
         value.to_string()
@@ -411,10 +403,8 @@ impl StyleListStyleTypeParseErrorOwned {
     }
 }
 
-/// Parses a CSS `list-style-type` value from a string.
-///
-/// Not behind `parser`: azul-core reads the style of `counter(name, style)`
-/// with it when it builds generated content.
+/// Parses a CSS `list-style-type` value from a string (always compiled so
+/// `azul-core` can resolve `counter(name, style)`).
 ///
 /// # Errors
 ///
@@ -505,16 +495,8 @@ pub fn parse_style_list_style_position(
 
 #[cfg(test)]
 mod autotest_generated {
-    //! Adversarial tests for the two list-style keyword enums: serializer
-    //! well-formedness, `print_as_css_value` -> `parse_*` round-trips over every
-    //! variant, parser abuse (empty / whitespace / garbage / megabyte-sized /
-    //! unicode / deeply nested input) and the `to_contained` / `to_shared` error
-    //! conversion invariants.
-    //!
-    //! Both parsers are pure keyword matchers over a trimmed `&str`, so the
-    //! interesting failure modes are (a) panicking or hanging on hostile input,
-    //! (b) losing or corrupting the borrowed error payload, and (c) a variant
-    //! whose serialized form does not parse back to itself.
+    //! Tests for `list-style-type` and `list-style-position` serialization,
+    //! round-trip parsing, hostile inputs, and owned/shared error conversions.
 
     use std::collections::BTreeSet;
 
@@ -812,10 +794,8 @@ mod autotest_generated {
     #[test]
     #[cfg(feature = "parser")]
     fn parsers_agree_with_str_trim_on_unicode_whitespace() {
-        // `str::trim` strips *Unicode* whitespace (U+00A0 NBSP, U+2003 EM SPACE,
-        // U+3000 IDEOGRAPHIC SPACE), which CSS does not consider whitespace. The
-        // parsers trim first, so whatever `trim` decides, they must stay
-        // consistent with it rather than accepting a keyword `trim` left dirty.
+        // `str::trim` strips Unicode `White_Space` (NBSP, U+2003, U+3000), so trimmed
+        // variants must match their unpadded counterparts.
         for pad in ["\u{a0}", "\u{2003}", "\u{3000}"] {
             let padded = format!("{pad}disc{pad}");
             assert_eq!(
@@ -849,9 +829,7 @@ mod autotest_generated {
     #[test]
     #[cfg(feature = "parser")]
     fn keyword_matching_is_case_sensitive() {
-        // NOTE: CSS keyword values are ASCII case-insensitive, so `DISC` /
-        // `Inside` *should* parse per spec. These parsers are exact-match only;
-        // the assertions below pin the current (stricter than spec) behavior.
+        // Parsers currently match exact lowercase rather than ASCII case-insensitively.
         for input in [
             "Disc",
             "DISC",

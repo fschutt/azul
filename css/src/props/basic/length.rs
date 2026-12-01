@@ -6,13 +6,7 @@ use core::{fmt, num::ParseFloatError};
 
 use crate::corety::AzString;
 
-/// Multiplier for floating point accuracy.
-///
-/// Elements such as px or %
-/// are only accurate until a certain number of decimal points, therefore
-/// they have to be casted to isizes in order to make the f32 values
-/// hash-able: Css has a relatively low precision here, roughly 3 digits, i.e
-/// `1.001 == 1.0`
+/// Scale factor converting `f32` CSS values into fixed-point thousandths (`isize`) for hashability.
 pub const FP_PRECISION_MULTIPLIER: f32 = 1000.0;
 const FP_PRECISION_MULTIPLIER_CONST: isize = crate::cast::f32_to_isize(FP_PRECISION_MULTIPLIER);
 
@@ -47,17 +41,8 @@ impl PercentageValue {
         }
     }
 
-    /// Creates a `PercentageValue` from a fractional number in const context.
-    ///
-    /// # Arguments
-    /// * `pre_comma` - The integer part (e.g., 100 for 100.5%)
-    /// * `post_comma` - The fractional part as digits (e.g., 5 for 0.5%)
-    ///
-    /// # Examples
-    /// ```
-    /// // 100% = const_new_fractional(100, 0)
-    /// // 50.5% = const_new_fractional(50, 5)
-    /// ```
+    /// Creates a `PercentageValue` from integer and fractional digits in `const` context
+    /// (for example `const_new_fractional(50, 5)` produces `50.5%`).
     #[inline]
     #[must_use]
     pub const fn const_new_fractional(pre_comma: isize, post_comma: isize) -> Self {
@@ -74,7 +59,7 @@ impl PercentageValue {
         }
     }
 
-    // NOTE: no get() function, to avoid confusion with "150%"
+    // Intentionally omits `get()` to avoid confusion with unnormalized percentages (e.g. 150%).
 
     #[inline]
     #[must_use]
@@ -138,28 +123,8 @@ impl FloatValue {
         }
     }
 
-    /// Creates a `FloatValue` from a fractional number in const context.
-    ///
-    /// This uses integer arithmetic to represent fractional values like 1.5, 0.83, etc.
-    /// in const context without relying on f32 operations.
-    ///
-    /// The function automatically detects the number of decimal places in `post_comma`
-    /// and supports up to 3 decimal places. If more digits are provided, only the first
-    /// 3 are used (truncation, not rounding).
-    ///
-    /// # Arguments
-    /// * `pre_comma` - The integer part (e.g., 1 for 1.5)
-    /// * `post_comma` - The fractional part as digits (e.g., 5 for 0.5, 52 for 0.52, 523 for 0.523)
-    ///
-    /// # Examples
-    /// ```
-    /// // 1.5 = const_new_fractional(1, 5)
-    /// // 1.52 = const_new_fractional(1, 52)
-    /// // 1.523 = const_new_fractional(1, 523)
-    /// // 0.83 = const_new_fractional(0, 83)
-    /// // 1.17 = const_new_fractional(1, 17)
-    /// // 2.123456 -> 2.123 (truncated to 3 decimal places)
-    /// ```
+    /// Creates a `FloatValue` from integer and fractional digits in `const` context,
+    /// truncating `post_comma` past 3 decimal places (for example `const_new_fractional(1, 52)` -> `1.52`).
     #[inline]
     #[must_use]
     pub const fn const_new_fractional(pre_comma: isize, post_comma: isize) -> Self {
@@ -182,12 +147,8 @@ impl FloatValue {
             // 3 digits: 523 → 0.523
             (abs_post, 1000)
         } else {
-            // 4+ digits: keep only the first 3 (e.g. 5234 → 523 → 0.523).
-            // A fixed division ladder cannot bound the digit count for
-            // arbitrarily large `post_comma` (an 11-digit value keeps 4 digits,
-            // etc.), letting the "fraction" grow past 1.0 and corrupt the
-            // integer part. Reduce until strictly below 1000 so the result is
-            // always a proper 3-digit fraction.
+            // 4+ digits: loop down below 1000 (keep first 3 digits) so large `post_comma`
+            // values cannot overflow 1.0.
             let mut reduced = abs_post;
             while reduced >= 1000 {
                 reduced /= 10;
@@ -234,10 +195,8 @@ impl FloatValue {
         crate::cast::isize_to_f32(self.number) / FP_PRECISION_MULTIPLIER
     }
 
-    /// Returns the raw encoded `isize` (the f32 value scaled by
-    /// `FP_PRECISION_MULTIPLIER`). Exposed so external callers can
-    /// round-trip the value through the compact-cache encoding without
-    /// re-multiplying through f32.
+    /// Returns the raw fixed-point `isize` (scaled by `FP_PRECISION_MULTIPLIER`)
+    /// for lossless compact-cache round-tripping.
     #[inline]
     #[must_use]
     pub const fn number(&self) -> isize {
@@ -705,7 +664,7 @@ mod autotest_generated {
         h.finish()
     }
 
-    // ------------------------------------------------------- FloatValue::new ---
+    // FloatValue::new
 
     #[test]
     fn float_value_new_never_produces_a_non_finite_get() {
@@ -775,9 +734,7 @@ mod autotest_generated {
         assert_eq!(FloatValue::new(-0.0004).number(), 0);
     }
 
-    /// A2-cpu-24 (was `float_value_new_truncates_toward_zero_not_to_nearest`,
-    /// which pinned the truncation): the encoding is the NEAREST thousandth,
-    /// a half away from zero, on both sides of zero.
+    /// Verifies rounding to the nearest thousandth (half away from zero) on both sides of zero.
     #[test]
     fn float_value_new_rounds_to_the_nearest_thousandth() {
         // One float step under 1 (a zoom in and back out): 999.99994 -> 1000.
@@ -854,7 +811,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------- FloatValue::const_new ---
+    // FloatValue::const_new
 
     #[test]
     fn const_new_matches_the_documented_encoding() {
@@ -893,7 +850,7 @@ mod autotest_generated {
         assert!(lo < hi);
     }
 
-    // --------------------------------------- FloatValue::const_new_fractional ---
+    // FloatValue::const_new_fractional
 
     #[test]
     fn const_new_fractional_zero_and_sign_handling() {
@@ -953,17 +910,13 @@ mod autotest_generated {
 
     #[test]
     fn const_new_fractional_cannot_express_a_leading_zero_fraction() {
-        // The bucket is picked from the *digit count* of post_comma, so a leading
-        // zero is unrepresentable in an integer argument: 0.05 has no spelling.
-        // Both of the obvious attempts land on 0.5 instead. Pin the footgun so a
-        // caller writing `(0, 50)` for "0.05em" is caught by this test, not by a
-        // 10x-too-large margin on screen.
+        // Leading zeros cannot be represented in integer `post_comma`, so `(0, 50)` yields 0.5.
         assert_eq!(FloatValue::const_new_fractional(0, 5).get(), 0.5);
         assert_eq!(FloatValue::const_new_fractional(0, 50).get(), 0.5);
         assert_eq!(FloatValue::const_new_fractional(0, 500).get(), 0.5);
     }
 
-    // ------------------------------------------------- FloatValue::interpolate ---
+    // FloatValue::interpolate
 
     #[test]
     fn interpolate_endpoints_are_exact() {
@@ -1025,7 +978,7 @@ mod autotest_generated {
         }
     }
 
-    // -------------------------------------------------------- round-tripping ---
+    // Round-tripping
 
     #[test]
     fn float_value_round_trips_through_display_and_parse() {
@@ -1066,7 +1019,7 @@ mod autotest_generated {
         assert_eq!(FloatValue::default().to_string(), "0");
     }
 
-    // ---------------------------------------------------------- SizeMetric ---
+    // SizeMetric
 
     #[test]
     fn size_metric_display_is_non_empty_and_unique() {
@@ -1107,7 +1060,7 @@ mod autotest_generated {
         assert_eq!(SizeMetric::default().to_string(), "px");
     }
 
-    // -------------------------------------------------------- PercentageValue ---
+    // PercentageValue
 
     #[test]
     fn percentage_value_normalized_divides_by_a_hundred() {
@@ -1197,7 +1150,7 @@ mod autotest_generated {
         }
     }
 
-    // ----------------------------------------------------- parse_float_value ---
+    // parse_float_value
 
     #[test]
     fn parse_float_value_positive_control() {
@@ -1285,12 +1238,12 @@ mod autotest_generated {
         for input in [
             "\u{1F600}",  // emoji
             "5\u{1F600}", // digit + emoji
-            "\u{0665}",   // ARABIC-INDIC DIGIT FIVE (is_numeric() == true)
+            "\u{0665}",   // Arabic-Indic digit five (is_numeric() == true)
             "5\u{0301}",  // digit + combining acute
             "\u{00BD}",   // ½ (No category, is_numeric() == true)
-            "\u{FF15}",   // FULLWIDTH DIGIT FIVE
+            "\u{FF15}",   // Fullwidth digit five
             "\u{200B}5",  // zero-width space + digit
-            "\u{2212}5",  // U+2212 MINUS SIGN (not ASCII '-')
+            "\u{2212}5",  // U+2212 minus sign (not ASCII '-')
         ] {
             assert!(
                 parse_float_value(input).is_err(),
@@ -1322,7 +1275,7 @@ mod autotest_generated {
         assert!(parse_float_value(&nested_pair).is_err());
     }
 
-    // ------------------------------------------------ parse_percentage_value ---
+    // parse_percentage_value
 
     #[test]
     fn parse_percentage_value_positive_control() {
@@ -1462,7 +1415,7 @@ mod autotest_generated {
         assert!(parse_percentage_value(&nested).is_err());
     }
 
-    // --------------------------------------------- PercentageParseError glue ---
+    // PercentageParseError conversions
 
     #[test]
     fn percentage_parse_error_round_trips_through_owned() {
@@ -1511,21 +1464,11 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------- former known bugs ---
-    //
-    // The two regression tests below pin behaviour these functions used to get
-    // wrong (a multi-byte-digit slice panic and a fraction escaping [0, 1)).
-    // Both are now fixed and asserted un-ignored.
+    // Regression tests for fixed parser and const-fractional bugs
 
     #[test]
     fn known_bug_percentage_multibyte_numeric_char_panics() {
-        // `char::is_numeric()` is true for Nd/Nl/No — including multi-byte chars
-        // like '½' (U+00BD, 2 bytes) and '٥' (U+0665, 2 bytes). The scanner
-        // records their *start* byte index, then slices at `split_pos + 1`, which
-        // lands inside the codepoint => `input[split_pos..]` panics.
-        //
-        // Reachable from any author stylesheet (`width: ½%`), so this panics the
-        // CSS parser on untrusted input.
+        // Multi-byte `is_numeric()` chars (e.g. U+00BD, U+0665) must be rejected without mid-codepoint slicing panics.
         for input in ["\u{00BD}%", "\u{0665}%", "5\u{00BD}", "\u{FF15}%"] {
             assert!(
                 parse_percentage_value(input).is_err(),
@@ -1537,10 +1480,7 @@ mod autotest_generated {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn known_bug_const_new_fractional_huge_post_comma_escapes_the_fraction() {
-        // The digit-count ladder's last arm divides by 10_000_000, which only
-        // truncates a 10-digit post_comma down to 3 digits. An 11-digit value
-        // keeps 4 digits, a 12-digit value keeps 5, ... so the "fractional" part
-        // grows past 1.0 and corrupts the integer part.
+        // Multi-digit `post_comma` values past 10 digits must stay < 1.0 without overflowing into the integer part.
         for post in [12_345_678_901_isize, 123_456_789_012, isize::MAX] {
             let frac = FloatValue::const_new_fractional(0, post).get();
             assert!(

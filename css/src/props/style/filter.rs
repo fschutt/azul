@@ -44,7 +44,7 @@ use crate::{
     },
 };
 
-// --- TYPE DEFINITIONS ---
+// Type definitions
 
 /// CSS or SVG image filter primitive (`blur`, `drop-shadow`, `brightness`, `color-matrix`, etc.).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -175,13 +175,10 @@ impl StyleColorMatrix {
         ]
     }
 
-    /// `flood(color) composite(in)` as one matrix: every pixel takes
-    /// `color`'s RGB, at the input's alpha times `color`'s alpha.
+    /// Encodes `flood(color) composite(in)` as a single row-major color matrix.
     ///
-    /// Row-major (SVG `feColorMatrix` order: the R, G, B, A rows, each four
-    /// input weights and an offset): the colour rows are pure offsets, the
-    /// alpha row scales the input alpha. Exact on unpremultiplied colour,
-    /// which is what a colour-matrix filter works on.
+    /// Color rows output `color`'s RGB via offsets, and the alpha row scales input alpha by
+    /// `color`'s alpha (exact on unpremultiplied colors).
     #[must_use]
     pub fn flood_in(color: ColorU) -> Self {
         let zero = FloatValue::new(0.0);
@@ -210,11 +207,8 @@ impl StyleColorMatrix {
         }
     }
 
-    /// This matrix in the layout `WebRender`'s `ColorMatrix` takes: the
-    /// weights of each INPUT channel as a column (R, G, B, A), then the
-    /// offset vector - a GLSL `mat4` built from four column vectors plus an
-    /// offset. The azul value is row-major (see [`Self::flood_in`]), so it
-    /// has to be transposed; passing it through as-is scrambles the matrix.
+    /// Transposes this row-major matrix to `WebRender`'s column-major `[f32; 20]` `ColorMatrix`
+    /// layout (four input-channel column vectors plus the offset vector).
     #[must_use]
     pub fn to_column_major(&self) -> [f32; 20] {
         let m = self.to_array();
@@ -229,13 +223,10 @@ impl StyleColorMatrix {
     }
 }
 
-/// `filters` with every `flood(c) composite(in)` pair folded into the one
-/// colour matrix it is ([`StyleColorMatrix::flood_in`]).
+/// Folds adjacent `flood(c) composite(in)` pairs into a single [`StyleColorMatrix::flood_in`].
 ///
-/// For renderers with a colour matrix but no composite step: `WebRender`'s
-/// `Flood` op REPLACES its input with the colour (so the pair's first half
-/// alone paints a filled box) and it has no `composite()` at all. Any other
-/// flood or composite is left as it is.
+/// Needed for renderers like `WebRender` whose `Flood` op replaces its input and which have no
+/// standalone `composite()` step; other `Flood` and `Composite` filters are left unchanged.
 #[must_use]
 pub fn fold_flood_in(filters: &[StyleFilter]) -> Vec<StyleFilter> {
     let mut out = Vec::with_capacity(filters.len());
@@ -302,7 +293,7 @@ pub enum StyleCompositeFilter {
     Arithmetic(ArithmeticCoefficients),
 }
 
-// --- PRINTING IMPLEMENTATIONS ---
+// Printing implementations
 
 impl PrintAsCssValue for StyleFilterVec {
     fn print_as_css_value(&self) -> String {
@@ -379,7 +370,7 @@ impl PrintAsCssValue for StyleCompositeFilter {
     }
 }
 
-// --- PARSER ---
+// Parser
 
 #[cfg(feature = "parser")]
 pub mod parser {
@@ -895,7 +886,7 @@ pub mod parser {
             "blend" => Ok(StyleFilter::Blend(parse_style_mix_blend_mode(
                 filter_values,
             )?)),
-            // A `system:` keyword floods with the theme's colour (a token
+            // A `system:` keyword floods with the theme's color (a token
             // here, resolved where the filter is read).
             "flood" => Ok(StyleFilter::Flood(parse_color_or_system_token(
                 filter_values,
@@ -1141,9 +1132,7 @@ pub mod parser {
             "x".parse::<f32>().unwrap_err()
         }
 
-        // ==================================================================
-        // StyleColorMatrix::to_array  (getter)
-        // ==================================================================
+        // StyleColorMatrix::to_array (getter)
 
         #[test]
         fn color_matrix_to_array_preserves_field_order() {
@@ -1221,9 +1210,7 @@ pub mod parser {
             }
         }
 
-        // ==================================================================
-        // parse_style_filter  (parser, public)
-        // ==================================================================
+        // parse_style_filter (parser, public)
 
         #[test]
         fn parse_style_filter_empty_and_whitespace_only_input() {
@@ -1352,10 +1339,8 @@ pub mod parser {
 
         #[test]
         fn parse_style_filter_function_names_are_case_sensitive_and_space_sensitive() {
-            // NOTE (spec deviation): CSS function names are ASCII
-            // case-insensitive and `filter: BLUR(5px)` is legal. This parser
-            // compares the stopword byte-for-byte, so the uppercase spelling is
-            // rejected. Pinned as-is so the behaviour cannot change silently.
+            // Spec deviation (pinned behavior): CSS function names are ASCII case-insensitive,
+            // while this parser compares function names byte-for-byte.
             for input in ["BLUR(5px)", "Blur(5px)", "Hue-Rotate(90deg)"] {
                 assert!(
                     matches!(
@@ -1426,9 +1411,8 @@ pub mod parser {
 
         #[test]
         fn parse_style_filter_component_transfer_does_not_round_trip() {
-            // BUG (pinned): print_as_css_value() emits the bare keyword
-            // "component-transfer" (no parens), but the parser requires a '(' —
-            // so printing a StyleFilter and re-parsing it loses this variant.
+            // Pinned bug: print_as_css_value() emits bare "component-transfer", while the parser
+            // requires '(', so this variant does not round-trip.
             let printed = StyleFilter::ComponentTransfer.print_as_css_value();
             assert_eq!(printed, "component-transfer");
             assert!(matches!(
@@ -1503,10 +1487,8 @@ pub mod parser {
 
         #[test]
         fn parse_style_filter_grayscale_invert_sepia_are_range_unchecked() {
-            // NOTE (spec deviation): CSS clamps grayscale/invert/sepia to
-            // [0%, 100%] and rejects negatives. This parser range-checks only
-            // opacity/brightness/contrast/saturate, so these pass through
-            // unclamped. Pinned so the leniency is visible.
+            // Spec deviation (pinned): grayscale/invert/sepia are not clamped to [0%, 100%] here
+            // (unlike opacity/brightness/contrast/saturate).
             assert_eq!(
                 parse_style_filter("grayscale(-50%)").unwrap(),
                 StyleFilter::Grayscale(PercentageValue::new(-50.0))
@@ -1608,14 +1590,12 @@ pub mod parser {
             assert!(parse_style_filter_vec(&nested_vec).is_err());
         }
 
-        // ==================================================================
-        // parse_style_filter_vec  (parser, public)
-        // ==================================================================
+        // parse_style_filter_vec (parser, public)
 
         #[test]
         fn parse_style_filter_vec_empty_and_whitespace_only_yield_an_empty_vec() {
-            // NOTE: unlike parse_style_filter(), the vec parser treats "nothing
-            // at all" as a successful empty list rather than an error.
+            // Unlike parse_style_filter(), the vec parser treats empty or whitespace-only input
+            // as an empty list rather than an error.
             for input in ["", "   ", "\t\n", "\r\n \t"] {
                 let v = parse_style_filter_vec(input)
                     .unwrap_or_else(|e| panic!("{input:?} should be an empty vec, got {e}"));
@@ -1762,9 +1742,7 @@ pub mod parser {
             }
         }
 
-        // ==================================================================
-        // parse_one_filter_function  (parser, private)
-        // ==================================================================
+        // parse_one_filter_function (parser, private)
 
         #[test]
         fn parse_one_filter_function_empty_and_whitespace_only_input() {
@@ -1863,9 +1841,7 @@ pub mod parser {
             ));
         }
 
-        // ==================================================================
-        // parse_style_blur  (parser, private)
-        // ==================================================================
+        // parse_style_blur (parser, private)
 
         #[test]
         fn parse_style_blur_one_value_is_used_for_both_axes() {
@@ -2031,9 +2007,7 @@ pub mod parser {
             assert!(parse_style_blur(&nested).is_err());
         }
 
-        // ==================================================================
-        // parse_color_matrix  (parser, private)
-        // ==================================================================
+        // parse_color_matrix (parser, private)
 
         #[test]
         fn parse_color_matrix_valid_minimal_positive_control() {
@@ -2181,9 +2155,7 @@ pub mod parser {
             assert!(parse_color_matrix(&nested).is_err());
         }
 
-        // ==================================================================
-        // parse_filter_offset  (parser, private)
-        // ==================================================================
+        // parse_filter_offset (parser, private)
 
         #[test]
         fn parse_filter_offset_valid_minimal_positive_control() {
@@ -2290,9 +2262,7 @@ pub mod parser {
             assert!(parse_filter_offset(&nested).is_err());
         }
 
-        // ==================================================================
-        // parse_filter_composite  (parser, private)
-        // ==================================================================
+        // parse_filter_composite (parser, private)
 
         #[test]
         fn parse_filter_composite_valid_minimal_positive_control() {
@@ -2386,9 +2356,8 @@ pub mod parser {
 
         #[test]
         fn parse_filter_composite_arithmetic_ignores_extra_coefficients() {
-            // NOTE: there is no TooManyComponents check here (unlike blur()), so
-            // trailing junk after the 4th coefficient is silently dropped —
-            // including junk that is not even a number.
+            // No TooManyComponents check here (unlike blur()), so trailing tokens after the 4th
+            // coefficient are ignored.
             let coeffs = parse_filter_composite("arithmetic 1 2 3 4 5 6 garbage").unwrap();
             assert_eq!(
                 coeffs,
@@ -2472,9 +2441,7 @@ pub mod parser {
             assert!(parse_filter_composite(&nested).is_err());
         }
 
-        // ==================================================================
         // Error getters: to_contained() / to_shared() round-trips
-        // ==================================================================
 
         fn all_filter_errors() -> Vec<CssStyleFilterParseError<'static>> {
             vec![
@@ -2866,8 +2833,8 @@ mod tests {
     }
 }
 
-/// `flood(c) composite(in)` as the one colour matrix it is, for renderers
-/// with a matrix but no composite step (WebRender's `FilterOp`).
+/// `flood(c) composite(in)` folded into one color matrix for renderers
+/// with a matrix op but no composite step (WebRender's `FilterOp`).
 #[cfg(test)]
 mod flood_in_matrix_tests {
     use super::*;
@@ -2938,12 +2905,12 @@ mod flood_in_matrix_tests {
     #[test]
     fn flood_in_paints_the_colour_at_the_inputs_alpha() {
         let got = StyleColorMatrix::flood_in(INK).to_column_major();
-        // No input colour channel contributes to anything...
+        // No input color channel contributes to anything...
         assert!(got[..12].iter().all(|v| near(*v, 0.0)), "{got:?}");
         // ...alpha is the input's alpha times the flood's...
         assert!(near(got[12], 0.0) && near(got[13], 0.0) && near(got[14], 0.0));
         assert!(near(got[15], 0.8), "{got:?}");
-        // ...and the colour is the flood's, as offsets.
+        // ...and the color is the flood's, as offsets.
         assert!(near(got[16], 1.0) && near(got[17], 0.2) && near(got[18], 0.0));
         assert!(near(got[19], 0.0));
     }

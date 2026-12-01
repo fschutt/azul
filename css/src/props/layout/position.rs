@@ -314,7 +314,7 @@ impl LayoutZIndexParseError<'_> {
 impl LayoutZIndexParseErrorOwned {
     /// Converts back to the borrowed error type.
     ///
-    /// **Note:** This conversion is lossy for `ParseInt` — the original
+    /// **Note:** This conversion is lossy for `ParseInt` - the original
     /// `core::num::ParseIntError` cannot be reconstructed from its string
     /// representation, so `ParseInt` is mapped to `InvalidValue` instead.
     #[must_use]
@@ -470,8 +470,8 @@ mod autotest_generated {
         LayoutPosition::Sticky,
     ];
 
-    /// Every `SizeMetric` variant *except* `Vmin`, which cannot survive a
-    /// `parse_pixel_value` round-trip — see `vmin_suffix_is_shadowed_by_in_bug`.
+    /// Every `SizeMetric` variant except `Vmin`, which cannot survive a
+    /// `parse_pixel_value` round-trip - see `vmin_suffix_is_shadowed_by_in_bug`.
     const ROUNDTRIPPABLE_METRICS: [SizeMetric; 11] = [
         SizeMetric::Px,
         SizeMetric::Pt,
@@ -575,8 +575,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_position_is_ascii_case_sensitive() {
-        // NOTE: pins *current* behaviour. Per CSS Syntax, keywords are ASCII
-        // case-insensitive, so these arguably ought to be Ok(..) — see report.
+        // Pins current behavior: per CSS Syntax, keywords are ASCII case-insensitive.
         for input in ["Static", "STATIC", "sTaTiC", "Absolute", "FIXED"] {
             assert!(
                 parse_layout_position(input).is_err(),
@@ -780,7 +779,7 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn parse_z_index_rejects_floats_and_float_literals() {
-        // z-index is an <integer>; nothing float-shaped may sneak through.
+        // z-index is an <integer>; reject float-shaped inputs.
         for input in [
             "1.5", "1.0", "0.0", "-0.0", "1e3", "1E3", "1e-3", "NaN", "nan", "inf", "-inf",
             "infinity",
@@ -977,8 +976,8 @@ mod autotest_generated {
     #[cfg(feature = "parser")]
     #[test]
     fn offsets_infinite_input_saturates_to_finite_bounds() {
-        // f32::from_str maps overflow to +/-inf; the fixed-point cast then
-        // saturates at isize::MIN/MAX. Nothing infinite may reach the solver.
+        // f32::from_str maps overflow to +/-inf, which saturates at isize::MIN/MAX (no
+        // infinities reach the solver).
         for (input, positive) in [
             ("inf", true),
             ("infinity", true),
@@ -1105,22 +1104,10 @@ mod autotest_generated {
         assert_eq!(seen.len(), 4, "expected 4 distinct pixel-value errors");
     }
 
-    /// KNOWN BUG (pinned, not endorsed): `vmin` lengths are unparseable.
-    ///
-    /// `parse_pixel_value`'s suffix table tries `("in", In)` *before*
-    /// `("vmin", Vmin)`, so `"10vmin"` hits `strip_suffix("in")` first, leaving
-    /// `"10vm"` to be parsed as an f32 — which fails. Every `vmin` length in a
-    /// stylesheet is therefore silently dropped, on `top`/`right`/`bottom`/
-    /// `left` and on every other property that goes through `parse_pixel_value`.
-    ///
-    /// This test asserts the *current* (broken) behaviour so the suite stays
-    /// honest; flip it to `is_ok()` / an equality assert once the suffix table
-    /// in `css/src/props/basic/pixel.rs` is reordered.
+    /// Verifies that `vmin` lengths parse across all offset properties without being shadowed by `in`.
     #[cfg(feature = "parser")]
     #[test]
     fn vmin_suffix_is_shadowed_by_in_bug() {
-        // FIXED (was a characterization of the bug): "vmin" used to be shadowed by an
-        // earlier "in" suffix and rejected. It now parses on every longhand.
         assert!(parse_layout_top("10vmin").is_ok());
         assert!(parse_layout_right("0vmin").is_ok());
         assert!(parse_layout_bottom("2.5vmin").is_ok());

@@ -8,30 +8,21 @@ use alloc::{string::ToString, vec::Vec};
 
 use crate::corety::AzString;
 
-/// Whether `byte` is CSS whitespace: space, tab and the newlines LF, CR and FF
-/// (CSS Syntax 3, section 4.2).
+/// Returns whether `byte` is CSS whitespace (space, tab, LF, CR, or FF per CSS Syntax 3 section 4.2).
 ///
-/// NOT the wider Unicode `White_Space` set `str::split_whitespace` uses: a
-/// no-break space is part of a token, as in a browser.
+/// Excludes non-ASCII Unicode `White_Space` (such as NBSP) so tokens remain intact.
 #[must_use]
 pub const fn is_css_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0C')
 }
 
-/// Byte offset of the first byte of `input` that sits at the TOP level and
-/// that `is_separator` accepts; `None` when there is none.
+/// Returns the byte offset of the first top-level byte in `input` matching `is_separator`.
 ///
-/// The ONE scanner every value splitter of the crate goes through. The top
-/// level is outside every `( ... )` and outside every quoted string:
+/// Top-level means outside `(...)` parentheses and outside `"` or `'` quoted strings (supporting
+/// `\` escapes). An unmatched closing `)` stops the search so unbalanced values remain unsplit.
 ///
-/// - a `"` or `'` opens a string that the same quote closes (a backslash inside it escapes the byte
-///   after it); parentheses and separators inside a string are text;
-/// - a `)` with no `(` open ends the search: nothing after it is at the top level, so an unbalanced
-///   value stays in one piece and fails in its own parser instead of being cut somewhere arbitrary.
-///
-/// `(`, `)`, `"`, `'` and non-ASCII bytes are never separators. Every byte
-/// the scan reacts to is ASCII and UTF-8 continuation bytes are >= 0x80, so
-/// the offset is always a char boundary.
+/// `(`, `)`, `"`, `'`, and non-ASCII bytes are never passed to `is_separator`; matched offsets are
+/// always UTF-8 char boundaries.
 #[must_use]
 pub fn find_top_level(input: &str, is_separator: impl Fn(u8) -> bool) -> Option<usize> {
     let mut depth: usize = 0;
@@ -92,25 +83,18 @@ const fn top_level_pieces<F: Fn(u8) -> bool>(input: &str, is_separator: F) -> To
     }
 }
 
-/// `input` cut at every top-level byte `is_separator` accepts (see
-/// [`find_top_level`]), otherwise exactly like `str::split`.
+/// Splits `input` at every top-level byte matching `is_separator` (via [`find_top_level`]).
 ///
-/// N separators give N + 1 pieces, empty pieces included, an empty input is one
-/// empty piece, and the pieces are not trimmed.
-///
-/// `"a, 'b, c', f(d, e)"` split at `,` is `["a", " 'b, c'", " f(d, e)"]`.
+/// Behaves like `str::split` outside parentheses and quotes: N separators yield N + 1 untrimmed
+/// pieces (an empty input yields `[""]`).
 #[must_use]
 pub fn split_top_level(input: &str, is_separator: impl Fn(u8) -> bool) -> Vec<&str> {
     top_level_pieces(input, is_separator).collect()
 }
 
-/// Splits a comma-separated list at its top-level commas (see
-/// [`split_top_level`]): never inside parentheses or a quoted string.
+/// Splits a comma-separated list at top-level commas (via [`split_top_level`]) without trimming.
 ///
-/// E.g. `url(something,else), url(another,thing)` becomes `["url(something,else)",
-/// " url(another,thing)"]` whereas a normal split by comma would yield `["url(something", "else)",
-/// " url(another", "thing)"]`. The items are not trimmed. Unlike `str::split`, a trailing comma
-/// adds no empty last item: `"a,"` is `["a"]` and `""` is `[]`.
+/// Unlike `str::split`, trailing commas omit an empty final element (`"a,"` -> `["a"]`, `""` -> `[]`).
 #[must_use]
 pub fn split_string_respect_comma(input: &str) -> Vec<&str> {
     let mut items = split_top_level(input, |byte| byte == b',');
@@ -120,13 +104,9 @@ pub fn split_string_respect_comma(input: &str) -> Vec<&str> {
     items
 }
 
-/// Splits a value into its space-separated components at its top-level CSS
-/// whitespace (see [`split_top_level`], [`is_css_whitespace`]).
+/// Splits `input` on runs of top-level CSS whitespace (via [`split_top_level`] and [`is_css_whitespace`]).
 ///
-/// Never inside parentheses or a quoted string. Runs of whitespace collapse; no
-/// component is empty.
-///
-/// E.g. `0 1px rgba(0, 0, 0, 0.5)` becomes `["0", "1px", "rgba(0, 0, 0, 0.5)"]`.
+/// Consecutive whitespace collapses and empty items are omitted.
 #[must_use]
 pub fn split_string_respect_whitespace(input: &str) -> Vec<&str> {
     top_level_pieces(input, is_css_whitespace)
@@ -201,11 +181,8 @@ impl ParenthesisParseErrorOwned {
     }
 }
 
-/// Checks whether a given input is enclosed in parentheses, prefixed
-/// by a certain number of stopwords.
-///
-/// On success, returns what the stopword was + the string inside the braces
-/// on failure returns None.
+/// Checks whether `input` is a `stopword(...)` call matching one of `stopwords` and returns
+/// `(matched_stopword, inner_contents)`.
 ///
 /// ```rust
 /// # use azul_css::props::basic::parse::{parse_parentheses, ParenthesisParseError::*};
@@ -364,11 +341,12 @@ impl CssImageParseErrorOwned {
     }
 }
 
-/// A string slice that has been stripped of its quotes.
-/// In CSS, quotes are optional in `url()` so we accept both quoted and unquoted strings.
+/// Parses a CSS `url()` image path, stripping surrounding quotes when present (unquoted inputs
+/// are trimmed).
+///
 /// # Errors
 ///
-/// Returns an error if `input` is not a valid CSS `image` value.
+/// Never returns an error in the current implementation.
 pub fn parse_image(input: &str) -> Result<AzString, CssImageParseError<'_>> {
     Ok(strip_quotes(input).map_or_else(|_| input.trim().into(), |stripped| stripped.0.into()))
 }
@@ -504,9 +482,7 @@ mod tests {
 mod autotest_generated {
     use super::*;
 
-    // ---------------------------------------------------------------------
-    // find_top_level (the one scanner; it replaced skip_next_braces)
-    // ---------------------------------------------------------------------
+    // find_top_level
 
     fn comma(byte: u8) -> bool {
         byte == b','
@@ -549,8 +525,7 @@ mod autotest_generated {
 
     #[test]
     fn find_top_level_a_stray_closing_paren_ends_the_search() {
-        // Nothing after an unbalanced ')' is at the top level, so the value
-        // stays one piece and fails in its own parser.
+        // No bytes after an unbalanced ')' are top-level, so the value stays unsplit.
         assert_eq!(find_top_level(")a,b", comma), None);
         assert_eq!(find_top_level("))))", comma), None);
         assert_eq!(find_top_level("a) (b,c", comma), None);
@@ -587,9 +562,7 @@ mod autotest_generated {
         assert_eq!(find_top_level(&input, comma), Some(20_000));
     }
 
-    // ---------------------------------------------------------------------
-    // split_top_level (it replaced split_string_by_char)
-    // ---------------------------------------------------------------------
+    // split_top_level
 
     #[test]
     fn split_top_level_is_str_split_outside_parens_and_quotes() {
@@ -618,9 +591,7 @@ mod autotest_generated {
         assert_eq!(split_top_level("a(b)c", |b| b == b')'), vec!["a(b)c"]);
     }
 
-    // ---------------------------------------------------------------------
-    // split_string_respect_comma (other)
-    // ---------------------------------------------------------------------
+    // split_string_respect_comma
 
     #[test]
     fn split_comma_empty_and_separator_only_inputs() {
@@ -640,7 +611,7 @@ mod autotest_generated {
 
     #[test]
     fn split_comma_unbalanced_closing_paren_swallows_separators() {
-        // Stray ')' => depth goes negative => nothing splits. No panic.
+        // Stray ')' keeps subsequent commas from splitting at top level without panicking.
         assert_eq!(split_string_respect_comma("a),b"), vec!["a),b"]);
         assert_eq!(split_string_respect_comma("a(b,c"), vec!["a(b,c"]);
     }
@@ -729,9 +700,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
-    // split_string_respect_whitespace (other)
-    // ---------------------------------------------------------------------
+    // split_string_respect_whitespace
 
     #[test]
     fn split_whitespace_empty_and_blank_inputs_yield_nothing() {
@@ -809,9 +778,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // parse_parentheses (parser)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn parse_parentheses_empty_and_whitespace_only_input() {
@@ -964,9 +931,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // ParenthesisParseError <-> Owned (getters / round-trip)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn parenthesis_error_to_contained_maps_each_variant() {
@@ -1034,9 +999,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // strip_quotes (parser)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn strip_quotes_valid_minimal_positive_control() {
@@ -1180,9 +1143,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // CssImageParseError <-> Owned (getters / round-trip)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn css_image_error_round_trips_through_owned() {
@@ -1213,9 +1174,7 @@ mod autotest_generated {
         assert_eq!(e, CssImageParseError::UnclosedQuotes("bad"));
     }
 
-    // ---------------------------------------------------------------------
     // parse_image (parser)
-    // ---------------------------------------------------------------------
 
     #[test]
     fn parse_image_is_infallible_for_every_adversarial_input() {

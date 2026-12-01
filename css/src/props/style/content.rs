@@ -1,9 +1,5 @@
-//! CSS properties for generated content (`content`, `counter-reset`,
+//! CSS generated content properties (`content`, `quotes`, `counter-reset`,
 //! `counter-increment`, `counter-set`, `string-set`).
-//!
-//! Defines [`Content`], [`CounterReset`], [`CounterIncrement`],
-//! [`CounterSet`] (each a list of [`CounterEntry`]) and [`StringSet`], which
-//! are registered as [`CssProperty`] variants.
 
 use alloc::{
     string::{String, ToString},
@@ -339,7 +335,7 @@ impl crate::codegen::format::FormatAsRustCode for StringSet {
     }
 }
 
-// --- PARSERS ---
+// Parsers
 
 #[cfg(feature = "parser")]
 pub mod parser {
@@ -357,11 +353,8 @@ pub mod parser {
         })
     }
 
-    /// `none | [ <counter-name> <integer>? ]+` (CSS Lists 3 s4.2), every
-    /// counter without a value taking `default_value`: the counters in order,
-    /// none for `none`. A name is an identifier other than `none` that does
-    /// not start with a digit, so a number where a name belongs, a value out
-    /// of the integer range and an empty list are errors.
+    /// Parses a counter list (`none | [ <counter-name> <integer>? ]+`, CSS Lists 3 s4.2)
+    /// using `default_value` when the count is omitted.
     fn parse_counter_list(input: &str, default_value: i32) -> Result<CounterEntryVec, ()> {
         let trimmed = input.trim();
         if trimmed.eq_ignore_ascii_case("none") {
@@ -583,9 +576,7 @@ mod autotest_generated {
         ]
     }
 
-    // ---------------------------------------------------------------
-    // Constructors: CounterReset / CounterIncrement / CounterSet ::{new,none,list_item}
-    // ---------------------------------------------------------------
+    // Constructors: CounterReset / CounterIncrement / CounterSet
 
     #[test]
     fn counter_constructors_preserve_fields_at_i32_extremes() {
@@ -642,16 +633,11 @@ mod autotest_generated {
         assert_eq!(StringSet::default().inner.as_str(), "none");
     }
 
-    // ---------------------------------------------------------------
-    // parse_content / parse_string_set  (raw passthrough parsers)
-    // ---------------------------------------------------------------
+    // parse_content / parse_string_set
 
     #[test]
     fn content_and_string_set_are_pure_trim_and_never_error() {
-        // NOTE: both parsers are infallible despite their `# Errors` docs --
-        // they accept empty input and arbitrary garbage. `str::trim` is the
-        // exact oracle, which also means Unicode whitespace (NBSP) is stripped
-        // while ZWSP is not.
+        // Both parsers accept any input and trim via `str::trim` (stripping NBSP, preserving ZWSP).
         for input in hostile_corpus() {
             let c = parse_content(&input).expect("parse_content never errors");
             assert_eq!(c.inner.as_str(), input.trim());
@@ -721,7 +707,7 @@ mod autotest_generated {
         let c = parse_content(input).unwrap();
         assert_eq!(c.inner.as_str(), input.trim());
         assert_eq!(c.inner.as_str().len(), input.trim().len());
-        // 5 scalar values, not 4 glyphs: U+0301 COMBINING ACUTE ACCENT is its own
+        // 5 scalar values, not 4 glyphs: U+0301 combining acute accent is its own
         // `char` (it renders as one grapheme with the preceding 'a', but `chars()`
         // counts scalars).
         assert_eq!(c.inner.as_str().chars().count(), 5);
@@ -780,11 +766,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------
-    // parse_counter_reset / parse_counter_increment / parse_counter_set
-    // (these fully exercise the private `parse_counter_list`:
-    //  default_value = 0 for reset and set, 1 for increment)
-    // ---------------------------------------------------------------
+    // parse_counter_reset / parse_counter_increment / parse_counter_set (default 0/1/0)
 
     fn single(counters: &CounterEntryVec) -> (&str, i32) {
         assert_eq!(counters.len(), 1, "one counter expected in {counters:?}");
@@ -1005,9 +987,7 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------
     // PrintAsCssValue <-> parser round-trips
-    // ---------------------------------------------------------------
 
     #[test]
     fn counter_print_parse_roundtrips_for_well_formed_values() {
@@ -1064,9 +1044,7 @@ mod autotest_generated {
         assert_ne!(reparsed, r);
     }
 
-    // ---------------------------------------------------------------
     // Derived-trait invariants (Eq / Ord / Hash) and codegen formatting
-    // ---------------------------------------------------------------
 
     #[test]
     fn counter_ord_is_name_then_value_and_hash_agrees_with_eq() {
@@ -1122,8 +1100,7 @@ mod autotest_generated {
             r#"CounterEntry { counter_name: AzString::from_const_str("a\"b"), value: -2147483648 }"#
         );
 
-        // A list borrows its entries from the const slice the compiled sheet
-        // declares for it; `none` borrows nothing.
+        // A non-empty list references a const slice; `none` uses an empty slice.
         let r = CounterReset::new("a".into(), 1);
         assert_eq!(
             r.format_as_rust_code(0),

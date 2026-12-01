@@ -314,9 +314,7 @@ fn test_at_os_top_level() {
     );
 }
 
-/// A nested descendant rule keeps its combinator: `.outer { .a .b { } }` is
-/// `.outer .a .b`, not the compound `.outer .a.b` (the tokenizer used to skip
-/// the space between nested selectors).
+/// Nested descendant selectors preserve their combinator (`.outer { .a .b { } }` -> `.outer .a .b`).
 #[test]
 fn test_nested_descendant_selector_keeps_its_combinator() {
     let (result, _warnings) = new_from_str(".outer { .a .b { color: red; } }");

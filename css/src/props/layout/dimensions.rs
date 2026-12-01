@@ -1,13 +1,7 @@
-//! CSS properties related to dimensions and sizing.
+//! CSS dimension and sizing properties (`width`, `height`, `min-*`, `max-*`, and `box-sizing`).
 //!
-//! Key types: [`LayoutWidth`] / [`LayoutHeight`] (support `auto`, pixel values,
-//! `min-content`, `max-content`, `fit-content()`, and `calc()` expressions),
-//! [`LayoutMinWidth`], [`LayoutMinHeight`], [`LayoutMaxWidth`], [`LayoutMaxHeight`]
-//! (simple pixel-value constraints), and [`LayoutBoxSizing`].
-//!
-//! `calc()` expressions use a flat stack-machine representation via [`CalcAstItem`]
-//! — see its documentation for the encoding scheme. The layout solver in
-//! `layout/src/solver3/calc.rs` evaluates these at resolve time.
+//! `calc()` expressions are stored in a flat stack-machine representation via
+//! [`CalcAstItem`] and evaluated by `layout/src/solver3/calc.rs`.
 
 use alloc::{
     string::{String, ToString},
@@ -86,20 +80,12 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Parse a `calc()` inner expression (the part between the parentheses) into
-/// a flat `CalcAstItemVec` suitable for stack-machine evaluation.
+/// Parses a `calc()` inner expression (without outer parentheses) into a flat
+/// `CalcAstItemVec` for stack-machine evaluation.
 ///
-/// Examples:
-/// - `"100% - 20px"` → `[Value(100%), Sub, Value(20px)]`
-/// - `"(100% - 20px) / 3"` → `[BraceOpen, Value(100%), Sub, Value(20px), BraceClose, Div,
-///   Value(3)]`
-///
-/// **Tokenisation rules**:
-///  - Whitespace is skipped between tokens.
-///  - `+`, `-`, `*`, `/` are operators (but `-` at the start of a number is part of the number
-///    literal, e.g. `-10px`).
-///  - `(` / `)` produce `BraceOpen` / `BraceClose`.
-///  - Anything else is parsed as a `PixelValue` via `parse_pixel_value`.
+/// - Whitespace is skipped between tokens.
+/// - `+`, `-`, `*`, `/` map to operators (`-` before a number starts a negative literal).
+/// - `(` and `)` map to `BraceOpen` and `BraceClose`; other tokens parse via `parse_pixel_value`.
 #[cfg(feature = "parser")]
 fn parse_calc_expression(input: &str) -> Result<CalcAstItemVec, ()> {
     use crate::props::basic::pixel::parse_pixel_value;
@@ -138,10 +124,7 @@ fn parse_calc_expression(input: &str) -> Result<CalcAstItemVec, ()> {
                 i += 1;
             }
             b'-' => {
-                // Decide: is this a subtraction operator or a negative number?
-                // It's a negative number if:
-                //   - it's the first token, OR
-                //   - the previous token is an operator or BraceOpen
+                // Leading '-' or '-' after an operator / '(' starts a negative literal.
                 let is_negative_number = items.is_empty()
                     || matches!(
                         items.last(),
@@ -343,17 +326,17 @@ define_dimension_property!(LayoutMinWidth, || Self {
 define_dimension_property!(LayoutMinHeight, || Self {
     inner: PixelValue::zero()
 });
-/// CSS `max-width` property. Defaults to `f32::MAX` pixels (i.e. unconstrained).
+/// CSS `max-width` property (unconstrained by default via `core::f32::MAX`).
 ///
-/// NOTE: The layout solver must handle `f32::MAX` gracefully — adding
-/// padding/margin to this sentinel would overflow to infinity.
+/// The layout solver must handle the unconstrained sentinel without overflowing
+/// when adding padding or margin.
 define_dimension_property!(LayoutMaxWidth, || Self {
     inner: PixelValue::px(core::f32::MAX)
 });
-/// CSS `max-height` property. Defaults to `f32::MAX` pixels (i.e. unconstrained).
+/// CSS `max-height` property (unconstrained by default via `core::f32::MAX`).
 ///
-/// NOTE: The layout solver must handle `f32::MAX` gracefully — adding
-/// padding/margin to this sentinel would overflow to infinity.
+/// The layout solver must handle the unconstrained sentinel without overflowing
+/// when adding padding or margin.
 define_dimension_property!(LayoutMaxHeight, || Self {
     inner: PixelValue::px(core::f32::MAX)
 });
@@ -504,12 +487,7 @@ pub mod parser {
                     "auto" => Ok($enum_name::Auto),
                     "min-content" => Ok($enum_name::MinContent),
                     "max-content" => Ok($enum_name::MaxContent),
-                    // The `fit-content` KEYWORD (css-sizing-3 3.2): min(max-content,
-                    // max(min-content, stretch-fit)). The layout takes the
-                    // function's argument as the available space, so the
-                    // keyword is `fit-content(100%)` (the containing block).
-                    // It did not parse at all: the declaration was dropped and
-                    // the box sized as `auto`.
+                    // `fit-content` keyword (CSS Sizing 3 s3.2) maps to `fit-content(100%)`.
                     "fit-content" => Ok($enum_name::FitContent(PixelValue::percent(100.0))),
                     s if s.starts_with("fit-content(") && s.ends_with(')') => {
                         let inner = &s[12..s.len() - 1].trim();
@@ -745,9 +723,7 @@ mod autotest_generated {
         calc_items(w).iter().map(tag).collect()
     }
 
-    // ---------------------------------------------------------------------
-    // parse_calc_expression — malformed / boundary / unicode
-    // ---------------------------------------------------------------------
+    // parse_calc_expression - malformed / boundary / unicode
 
     #[test]
     fn calc_empty_and_whitespace_only_input_is_err() {
@@ -869,17 +845,17 @@ mod autotest_generated {
 
     #[test]
     fn calc_unicode_input_is_rejected_without_panic() {
-        // Every one of these puts a multi-byte char where the tokeniser slices `&input[i..]`;
+        // Every one of these puts a multi-byte char where the tokenizer slices `&input[i..]`;
         // if `find_value_end` ever returned a non-char-boundary offset this would panic.
         for input in [
             "\u{1F600}",          // emoji
             "100px\u{1F600}",     // emoji after a valid token
             "10px\u{0301}",       // combining acute accent
-            "10px\u{00A0}- 5px",  // non-breaking space is NOT ascii whitespace
+            "10px\u{00A0}- 5px",  // non-breaking space is not ASCII whitespace
             "\u{FF11}\u{FF10}px", // full-width digits
             "１００%",            // full-width digits + ascii percent
             "π",
-            "10\u{2212}5",  // U+2212 MINUS SIGN, not ASCII '-'
+            "10\u{2212}5",  // U+2212 minus sign, not ASCII '-'
             "\u{202E}10px", // RTL override
             "e\u{0301}m",
         ] {
@@ -892,10 +868,8 @@ mod autotest_generated {
 
     #[test]
     fn calc_nan_literal_is_accepted_but_coerced_to_zero() {
-        // ADVERSARIAL: `parse_pixel_value` delegates to `f32::from_str`, which happily
-        // parses "NaN". The value survives into the AST — but `FloatValue::new` casts
-        // `NaN * 1000.0` to isize, and `as isize` maps NaN to 0. So no NaN ever reaches
-        // the layout solver; the expression silently means `calc(0px)` instead of failing.
+        // `parse_pixel_value` accepts "NaN" via `f32::from_str`, which `FloatValue::new`
+        // converts to 0 via `as isize`, preventing NaN from reaching layout.
         let parsed = parse_calc_expression("NaN").unwrap();
         match parsed.get(0).unwrap() {
             CalcAstItem::Value(v) => {
@@ -971,7 +945,7 @@ mod autotest_generated {
 
     #[test]
     fn calc_deeply_nested_braces_do_not_stack_overflow() {
-        // The tokeniser is iterative, so 10_000 levels of nesting must not blow the stack.
+        // The tokenizer is iterative, so 10_000 levels of nesting must not blow the stack.
         const DEPTH: usize = 10_000;
         let input = format!("{}1px{}", "(".repeat(DEPTH), ")".repeat(DEPTH));
         let parsed = parse_calc_expression(&input).unwrap();
@@ -989,10 +963,8 @@ mod autotest_generated {
 
     #[test]
     fn calc_unbalanced_braces_are_accepted_without_validation() {
-        // ADVERSARIAL / documents current behaviour: the tokeniser performs NO grammar
-        // validation, so structurally meaningless expressions parse to Ok(..). Anything
-        // that consumes a CalcAstItemVec (the solver in layout/src/solver3/calc.rs) must
-        // therefore be robust against unbalanced braces and dangling operators.
+        // Tokenizer performs no grammar validation, so layout calc evaluation must
+        // tolerate unbalanced braces and dangling operators.
         assert_eq!(shape(&parse_calc_expression("(((").unwrap()), vec![5, 5, 5]);
         assert_eq!(shape(&parse_calc_expression(")))").unwrap()), vec![6, 6, 6]);
         assert_eq!(
@@ -1028,7 +1000,7 @@ mod autotest_generated {
 
     #[test]
     fn calc_extremely_long_expression_terminates() {
-        // 50_000 terms — the tokeniser is O(n), so this must not hang.
+        // 50_000 terms - the tokenizer is O(n), so this must not hang.
         const TERMS: usize = 50_000;
         let mut input = String::from("1px");
         for _ in 0..TERMS {
@@ -1086,7 +1058,7 @@ mod autotest_generated {
 
     #[test]
     fn calc_fuzz_triples_never_panic_and_reprint_keeps_the_shape() {
-        // Deterministic mini-fuzz over the tokeniser's decision points, including two
+        // Deterministic mini-fuzz over the tokenizer's decision points, including two
         // multi-byte chars to smoke out any non-char-boundary slicing.
         const ALPHABET: [&str; 16] = [
             "(",
@@ -1134,9 +1106,7 @@ mod autotest_generated {
         }
     }
 
-    // ---------------------------------------------------------------------
     // find_value_end
-    // ---------------------------------------------------------------------
 
     #[test]
     fn find_value_end_basic_offsets() {
@@ -1158,8 +1128,7 @@ mod autotest_generated {
 
     #[test]
     fn find_value_end_is_lax_and_hands_junk_to_the_pixel_parser() {
-        // ADVERSARIAL: find_value_end is a *scanner*, not a validator — it happily returns
-        // a non-empty span for these. The rejection only happens later, in parse_pixel_value.
+        // `find_value_end` only scans token boundaries; `parse_pixel_value` validates later.
         assert_eq!(find_value_end("..."), 3);
         assert_eq!(find_value_end("1.2.3px"), 7);
         assert_eq!(find_value_end("1px%em"), 6);
@@ -1216,9 +1185,7 @@ mod autotest_generated {
         assert_eq!(find_value_end(&long_unit), 200_000);
     }
 
-    // ---------------------------------------------------------------------
     // calc_ast_to_css_string
-    // ---------------------------------------------------------------------
 
     #[test]
     fn calc_ast_to_css_string_of_empty_vec_is_empty_calc() {
@@ -1297,10 +1264,8 @@ mod autotest_generated {
 
     #[test]
     fn calc_ast_to_css_string_is_lossy_for_adjacent_values() {
-        // ADVERSARIAL: the printer joins items with a single space and adds no
-        // disambiguating parens, so an AST holding two adjacent Values — reachable via the
-        // FFI/api constructors, though not via parse_calc_expression — prints to CSS that
-        // re-parses as a *subtraction*. The encoding is not injective.
+        // AST serialization joins adjacent items with spaces and no parens, so two
+        // adjacent `Value` items (possible via FFI) can re-parse as subtraction.
         let items = CalcAstItemVec::from_vec(vec![
             CalcAstItem::Value(PixelValue::px(1.0)),
             CalcAstItem::Value(PixelValue::px(-1.0)),
@@ -1322,9 +1287,7 @@ mod autotest_generated {
         assert_eq!(printed.len(), 100_000 * 2 - 1 + 6);
     }
 
-    // ---------------------------------------------------------------------
     // parse_layout_box_sizing + LayoutBoxSizingParseError round-trips
-    // ---------------------------------------------------------------------
 
     #[test]
     fn box_sizing_valid_inputs_and_trimming() {
@@ -1393,8 +1356,7 @@ mod autotest_generated {
 
     #[test]
     fn box_sizing_keyword_matching_is_case_sensitive() {
-        // CSS keywords are ASCII case-insensitive per spec; this parser is not.
-        // Documenting the current behaviour so a future fix has to update this test.
+        // Parser is case-sensitive (stricter than CSS ASCII case-insensitivity).
         assert!(parse_layout_box_sizing("Content-Box").is_err());
         assert!(parse_layout_box_sizing("BORDER-BOX").is_err());
     }
@@ -1463,9 +1425,7 @@ mod autotest_generated {
         assert_eq!(owned.to_shared(), err);
     }
 
-    // ---------------------------------------------------------------------
-    // The sizing parsers — the only public path into the calc()/fit-content() slicing
-    // ---------------------------------------------------------------------
+    // The sizing parsers - public entry points for calc()/fit-content() slicing
 
     #[test]
     fn sizing_parser_paren_slicing_is_panic_free() {
@@ -1618,17 +1578,12 @@ mod autotest_generated {
         );
     }
 
-    // ---------------------------------------------------------------------
     // Defaults / numeric invariants
-    // ---------------------------------------------------------------------
 
     #[test]
     fn max_dimension_defaults_are_finite_but_not_actually_f32_max() {
-        // The doc comment says the default is `f32::MAX` pixels. It isn't: FloatValue
-        // stores number * 1000 in an isize, and `f32::MAX * 1000.0` = inf saturates to
-        // isize::MAX — so `get()` comes back as ~9.2e15, not 3.4e38. The sentinel is still
-        // "effectively unconstrained" and, importantly, finite (so the solver's
-        // padding/margin additions cannot reach inf) — but it is NOT f32::MAX.
+        // `FloatValue` stores `value * 1000` in an `isize`, so `f32::MAX` saturates to
+        // `isize::MAX` (~9.2e15) while remaining finite and unconstrained.
         for got in [
             LayoutMaxWidth::default().inner.number.get(),
             LayoutMaxHeight::default().inner.number.get(),

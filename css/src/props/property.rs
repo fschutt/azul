@@ -92,25 +92,12 @@ const COMBINED_CSS_PROPERTIES_KEY_MAP: [(CombinedCssPropertyType, &str); 35] = [
     (CombinedCssPropertyType::FontVariant, "font-variant"),
     (CombinedCssPropertyType::FontSynthesis, "font-synthesis"),
     (CombinedCssPropertyType::TextDecoration, "text-decoration"),
-    // SVG's `fill` IS a background: an SVG shape's box is clipped to its own
-    // geometry, so filling the box fills the shape. Aliasing it here rather
-    // than adding a parallel paint model is what lets all three spellings -
-    // the presentation attribute, `style="fill:…"`, and a stylesheet rule
-    // matching `class="ColorScheme-Text"` - resolve through the ONE cascade,
-    // and it brings every background feature along: a gradient fill, an image
-    // fill and a `:hover` fill need no further plumbing.
-    //
-    // Placed LAST on purpose: `Display for CombinedCssPropertyType` returns
-    // the first name for a type, so this stays an accepted input spelling
-    // without becoming the printed one.
+    // Alias SVG `fill` to `BackgroundColor` so presentation attributes, inline styles, and
+    // stylesheet rules share one cascade (with gradients, images, and `:hover`). Placed last so
+    // `Display` continues printing `"background-color"`.
     (CombinedCssPropertyType::BackgroundColor, "fill"),
-    // ... and SVG's `stroke` is the BORDER of that same box. An SVG shape's
-    // box is clipped to its geometry and can never show a rectangular border,
-    // so the border slots are free, and reusing them means a stroke is styled
-    // by the same cascade as everything else: `stroke="…"`, `style="stroke:…"`
-    // and a stylesheet rule all land in one place. The display list turns them
-    // into a STROKED PATH rather than a rectangle - a stroke follows the
-    // geometry, which is the whole difference between it and a border.
+    // Alias SVG `stroke` / `stroke-width` to border slots (unused by clipped SVG shapes) so they
+    // cascade normally and emit stroked paths in the display list.
     (CombinedCssPropertyType::BorderColor, "stroke"),
     (CombinedCssPropertyType::BorderWidth, "stroke-width"),
 ];
@@ -841,10 +828,7 @@ std::thread_local! {
     pub(crate) static KEY_MAP_BUILDS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// The maps of every CSS property name, for parsing the keys of stylesheets.
-///
-/// Built on first use and kept for the life of the process, so a parse only
-/// looks its keys up (inline styles are parsed for every row a list renders).
+/// Returns the process-wide static [`CssKeyMap`], initialized on first use.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn css_key_map() -> &'static CssKeyMap {
@@ -854,11 +838,8 @@ pub fn css_key_map() -> &'static CssKeyMap {
     MAP.get_or_init(build_css_key_map)
 }
 
-/// Returns a map useful for parsing the keys of CSS stylesheets: a copy of
-/// [`css_key_map`], for a caller that wants its own.
-///
-/// Without `std` there is no process-wide cell to keep the maps in, so each
-/// call builds them.
+/// Returns an owned [`CssKeyMap`] (cloned from [`css_key_map`] when `std` is enabled, or
+/// freshly constructed under `no_std`).
 #[must_use]
 pub fn get_css_key_map() -> CssKeyMap {
     #[cfg(feature = "std")]
@@ -959,9 +940,8 @@ pub enum CombinedCssPropertyType {
 
 impl fmt::Display for CombinedCssPropertyType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The map is `[(CombinedCssPropertyType, &str)]`, so the NAME is slot 1.
-        // `.map(|(k, _)| k)` bound slot 0 — the enum itself — and `write!` then called
-        // this very impl on it again, recursing until the stack blew.
+        // The map stores `(CombinedCssPropertyType, &str)`; extract slot 1 (the name) so `write!`
+        // does not recurse on `Display for CombinedCssPropertyType`.
         let key = COMBINED_CSS_PROPERTIES_KEY_MAP
             .iter()
             .find(|(v, _)| *v == *self)
@@ -1497,20 +1477,13 @@ pub enum CssPropertyCategory {
     InheritedPaint,
 }
 
-/// Fine-grained dirty classification for CSS property changes.
-///
-/// Inspired by Taffy's binary dirty flag but extended to 4 levels for CSS-specific
-/// optimizations. Instead of "clean vs dirty", we classify property changes by their
-/// actual layout impact, enabling the engine to skip unnecessary work.
-///
-/// Reference: Taffy (<https://github.com/DioxusLabs/taffy>) uses a binary dirty flag
-/// (clean/dirty). Our improvement: 4-level classification enables IFC-only reflow,
-/// sizing-only recomputation, and paint-only updates without full subtree relayout.
+/// Four-level dirty classification for CSS property changes (`None`, `IfcOnly`, `SizingOnly`,
+/// `Full`), enabling incremental reflow and paint-only updates without full subtree relayout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum RelayoutScope {
-    /// No relayout needed — repaint only (e.g., color, background, opacity, transform).
+    /// No relayout needed - repaint only (e.g., color, background, opacity, transform).
     /// The node's size and position are unchanged.
     #[default]
     None,
@@ -1977,10 +1950,7 @@ pub enum CssPropertyType {
 }
 
 impl CssPropertyType {
-    /// All CSS property types, in declaration order.
-    ///
-    /// Use this instead of strum's `EnumIter` — ensures a compile error
-    /// if a variant is added to the enum but not to this array.
+    /// All CSS property types, in declaration order (compile-checked against missing variants).
     pub const ALL: &[Self] = &[
         Self::CaretColor,
         Self::CaretAnimationDuration,
@@ -2480,8 +2450,7 @@ impl CssPropertyType {
         }
     }
 
-    /// Returns whether this property will be inherited during cascading
-    /// Returns whether this CSS property is inherited by default according to CSS specifications.
+    /// Returns whether this CSS property is inherited by default during cascading per CSS specs.
     ///
     /// Reference: <https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Cascade/Inheritance>
     // +spec:display-property:b4cf6d - unicode-bidi does not inherit (removed from inheritable set)
@@ -2518,11 +2487,7 @@ impl CssPropertyType {
             // Table properties
             BorderCollapse | BorderSpacing | CaptionSide | EmptyCells |
 
-            // Other inherited properties
-            // NOTE: Cursor is inheritable per CSS spec (https://developer.mozilla.org/en-US/docs/Web/CSS/cursor)
-            // This means a Button with cursor:pointer will pass that to child Text nodes.
-            // This is correct behavior - if you want text inside a button to show I-beam,
-            // the Text node needs an explicit cursor:text style that overrides the inherited value.
+            // Inherited properties (`cursor` inherits per CSS spec so child text overrides with `cursor: text`).
             Visibility | Cursor | Widows | Orphans |
 
             // Writing mode
@@ -2666,17 +2631,11 @@ impl CssPropertyType {
             | BackdropFilter
             | TextShadow
             | Clip
-            // The animation properties are META: they DESCRIBE motion, they
-            // are not motion. Changing them must never charge a layout pass
-            // (the transition driver reads them at the diff seam).
+            // Animation metadata: read by the transition driver at diff time without triggering relayout.
             | Animation
             | AnimationIn
             | AnimationOut
-            // The spatial-navigation properties are meta in the same way, and
-            // one step further: they describe what an ARROW KEY does. They
-            // move no box and paint no pixel, so a relayout here would be pure
-            // cost. The default for an unlisted property is `true`, which is
-            // why they have to be named.
+            // Spatial-navigation metadata: configures arrow-key focus without affecting layout or paint.
             | SpatialNavigationAction
             | SpatialNavigationContain
             | SpatialNavigationFunction
@@ -2693,19 +2652,10 @@ impl CssPropertyType {
         }
     }
 
-    /// Context-dependent relayout scope for a CSS property change.
+    /// Classifies the incremental [`RelayoutScope`] required when this property changes.
     ///
-    /// This is a more granular replacement for `can_trigger_relayout()`.
-    /// Instead of returning a flat bool, it classifies the property change
-    /// into one of four impact levels (see `RelayoutScope`).
-    ///
-    /// Inspired by Taffy's binary dirty flag, extended with CSS-specific
-    /// knowledge: font/text changes only affect IFC, sizing changes don't
-    /// require full subtree relayout, and paint-only changes skip layout entirely.
-    ///
-    /// `node_is_ifc_member`: whether this node participates in an IFC
-    /// (has inline formatting context membership). When true, font/text
-    /// property changes trigger IFC-only relayout instead of being ignored.
+    /// Set `node_is_ifc_member` to `true` when the node participates in an inline formatting
+    /// context so font/text changes trigger `IfcOnly` instead of `None`.
     #[must_use]
     // One classification table over every property type, one arm per scope:
     // splitting it would scatter the table, not shorten it.
@@ -2796,11 +2746,7 @@ impl CssPropertyType {
             | Animation
             | AnimationIn
             | AnimationOut
-            // Same argument, one step further: these describe what an arrow
-            // key does and change nothing on screen at all. `None` and not
-            // `PaintOnly`, because there is nothing to repaint either. The
-            // fallthrough here is `Full`, so being unlisted would cost a whole
-            // layout pass per declaration.
+            // Spatial-navigation properties affect focus movement only (neither layout nor paint).
             | SpatialNavigationAction
             | SpatialNavigationContain
             | SpatialNavigationFunction => RelayoutScope::None,
@@ -2819,10 +2765,7 @@ impl CssPropertyType {
                 if node_is_ifc_member {
                     RelayoutScope::IfcOnly
                 } else {
-                    // Block container with only block children: font properties
-                    // are inherited but don't affect this node's own sizing.
-                    // Children pick up the change via inheritance and get their
-                    // own dirty flags.
+                    // Block container with only block children: inherited font changes mark children dirty directly.
                     RelayoutScope::None
                 }
             }
@@ -2843,7 +2786,7 @@ impl CssPropertyType {
     }
 }
 
-// -- PARSING --
+// Parsing
 
 #[cfg(feature = "parser")]
 /// Master error type that aggregates all possible CSS parsing errors.
@@ -3212,7 +3155,7 @@ pub enum CssParsingErrorOwned {
     Zoom(ZoomParseErrorOwned),
 }
 
-// -- PARSING ERROR IMPLEMENTATIONS --
+// Parsing error implementations
 
 #[cfg(feature = "parser")]
 impl_debug_as_display!(CssParsingError<'a>);
@@ -4318,19 +4261,10 @@ impl CssParsingErrorOwned {
     }
 }
 
-/// Whether a bare `auto` belongs to `key`'s grammar and is read as the generic
-/// [`CssProperty::auto`].
+/// Returns whether bare `auto` belongs to `key`'s grammar as [`CssProperty::auto`].
 ///
-/// `auto` is NOT a CSS-wide keyword (those are `initial`, `inherit`, `unset`
-/// and `revert`), so it must not be accepted on every property: where the
-/// grammar lacks it, `parse_css_property` hands the bare `auto` to the
-/// property's own parser, which rejects it, and the declaration is dropped
-/// instead of overriding an earlier valid one.
-///
-/// Listed: every property whose grammar has `auto` and that is not already
-/// in `parse_css_property`'s `has_typed_auto` list (those parse `auto`
-/// through their own typed parser). A missing entry here silently drops a
-/// valid `auto`, so add new properties with care.
+/// Excludes properties whose typed parser handles `auto` directly (and properties without `auto`
+/// in their grammar, which must reject it so invalid declarations are dropped).
 #[cfg(feature = "parser")]
 const fn grammar_accepts_bare_auto(key: CssPropertyType) -> bool {
     use self::CssPropertyType as T;
@@ -4419,10 +4353,7 @@ pub fn parse_css_property(
         CssPropertyType::OverflowBlock |
         CssPropertyType::OverflowInline |
         CssPropertyType::UserSelect | // user-select: auto is a typed value
-        // overscroll-behavior: auto/none are TYPED values (OverscrollBehavior::
-        // Auto / ::None), not the CSS-wide keywords. Intercepting them here
-        // produced `CssPropertyValue::None`, which reads back as "no value" —
-        // so `overscroll-behavior-x: none` silently resolved to the default.
+        // `overscroll-behavior: auto | none` are typed variants, not CSS-wide keywords.
         CssPropertyType::OverscrollBehaviorX |
         CssPropertyType::OverscrollBehaviorY |
         // scrollbar-width: auto / none / thin are the three typed values
@@ -4452,11 +4383,7 @@ pub fn parse_css_property(
         CssPropertyType::TextDecoration | // text-decoration: none is a typed value
         CssPropertyType::OverscrollBehaviorX | // see the auto list above
         CssPropertyType::OverscrollBehaviorY |
-        // scrollbar-width: none means LayoutScrollbarWidth::None: no bar and no gutter. As the
-        // CSS-wide keyword it read back as "no value" (the compact cache never flagged the node,
-        // the style stayed the UA's), so every `scrollbar-width: none` written as CSS text drew
-        // its scrollbar all the same - only the typed property (`CssProperty::ScrollbarWidth`
-        // with `Exact(None)`) hid it.
+        // `scrollbar-width: none` is `LayoutScrollbarWidth::None` (hide bar and gutter), not "no value".
         CssPropertyType::ScrollbarWidth |
         CssPropertyType::ObjectFit | // object-fit: none means StyleObjectFit::None
         // border-*-style: none is BorderStyle::None. As the CSS-wide keyword
@@ -4479,10 +4406,8 @@ pub fn parse_css_property(
         // text-justify: none turns the justification off (CSS Text 3 s6.4); as the
         // generic keyword it read back as "no value": the initial `auto`, which justifies.
         CssPropertyType::TextJustify |
-        // font-optical-sizing / font-kerning / font-synthesis-*: none turns the
-        // feature off; font-variant-ligatures: none turns every ligature off.
-        // As the generic keyword each read back as "no value": the initial
-        // `auto` / `normal`, so the author's `none` did nothing.
+        // `font-optical-sizing`, `font-kerning`, `font-synthesis-*`, and `font-variant-ligatures`
+        // treat `none` as a typed value disabling features rather than the CSS-wide unset keyword.
         CssPropertyType::FontOpticalSizing |
         CssPropertyType::FontKerning |
         CssPropertyType::FontVariantLigatures |
@@ -5038,7 +4963,7 @@ pub fn parse_css_property(
 }
 
 #[cfg(feature = "parser")]
-/// The `background-color` value of a parsed colour.
+/// The `background-color` value of a parsed color.
 const fn background_color_layer(value: ColorOrSystem) -> StyleBackgroundContent {
     match value {
         ColorOrSystem::Color(color) => StyleBackgroundContent::Color(color),
@@ -5319,19 +5244,11 @@ pub fn parse_combined_css_property(
         }
     };
 
-    // For Overflow, "auto" is a typed value (LayoutOverflow::Auto), not the generic CSS keyword,
-    // so we must not intercept it here and let the specific parser handle it below.
-    // So is the `auto` of `text-decoration`: the thickness `auto`, which the initial values of the
-    // other three longhands go with.
+    // `overflow: auto` (`LayoutOverflow::Auto`) and `text-decoration: auto` (auto thickness) are
+    // typed values handled by their property parsers rather than the CSS-wide `auto` keyword.
     let has_typed_auto = matches!(key, Overflow | TextDecoration);
-    // `list-style: none` is the TYPE `none` (no marker), not the CSS keyword.
-    // So is the `none` of a border: `border: none` is `border-style: none`
-    // with the initial width and colour (CSS Backgrounds 3 s4.4, what
-    // `parse_style_border` makes of it). Expanded as the CSS-wide keyword it
-    // set all twelve longhands to "no value": the compact cache kept the
-    // style a lower layer set (an `<hr>`'s UA `inset`) and read the width as
-    // undeclared - `medium` - so `border: none; border-top: 1px solid` drew
-    // a 1 + 3 px rule (Chrome 1).
+    // `list-style: none` and `border*: none` are typed `none` values (`border: none` resets
+    // style to `none` with initial width and color per CSS Backgrounds 3 rather than unsetting).
     let has_typed_none = matches!(
         key,
         ListStyle
@@ -5475,7 +5392,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderRightColor(if border.color_given {
@@ -5484,7 +5401,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderLeftColor(if border.color_given {
@@ -5493,7 +5410,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderBottomColor(if border.color_given {
@@ -5502,7 +5419,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderTopStyle(
@@ -5564,7 +5481,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderLeftStyle(
@@ -5590,7 +5507,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderRightStyle(
@@ -5616,7 +5533,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderTopStyle(
@@ -5642,7 +5559,7 @@ pub fn parse_combined_css_property(
                     }
                     .into()
                 } else {
-                    // No colour: reset to the initial `currentcolor`.
+                    // No color: reset to the initial `currentcolor`.
                     CssPropertyValue::Initial
                 }),
                 CssProperty::BorderBottomStyle(
@@ -5731,10 +5648,8 @@ pub fn parse_combined_css_property(
             ])
         }
         BackgroundColor => {
-            // Its own property: a later `background-image` (even `none`)
-            // leaves the colour standing. A `system:` keyword stays a
-            // reference; the getters resolve it against the theme the
-            // cascade evaluated.
+            // Separate property so later `background-image` declarations keep this color; `system:`
+            // keywords remain unresolved references until getter resolution against the active theme.
             Ok(vec![CssProperty::BackgroundColor(CssPropertyValue::Exact(
                 background_color_layer(parse_color_or_system(value)?),
             ))])
@@ -5753,7 +5668,7 @@ pub fn parse_combined_css_property(
             // box per layer.
             let layers = parse_style_background_layers(value)?;
             // The shorthand sets `background-color` too: the final layer's
-            // colour, else transparent.
+            // color, else transparent.
             let colour = layers
                 .colour
                 .unwrap_or(StyleBackgroundContent::Color(ColorU::TRANSPARENT));
@@ -5884,10 +5799,7 @@ pub fn parse_combined_css_property(
                 Err(CssParsingError::InvalidValue(InvalidValueErr(value)))
             }
         }
-        // CSS Fonts 4 s2.8: sets every font longhand; the ones the value does
-        // not name are reset to their initial value. A system font keyword
-        // (`caption`, `menu`, `system:ui`...) keeps the family-only
-        // `CssProperty::Font`.
+        // CSS Fonts 4: sets/resets all font longhands, or emits family-only `CssProperty::Font` for system keywords.
         Font => crate::props::basic::font_shorthand::parse_font_shorthand(value)
             .map_err(CssParsingError::InvalidValue),
         FontSynthesis => crate::props::basic::font_shorthand::parse_font_synthesis_shorthand(value)
@@ -5908,12 +5820,7 @@ pub fn parse_combined_css_property(
             Ok(props)
         }
         GridArea => {
-            // CSS grid-area shorthand: grid-area: <name>
-            // Expands to grid-row: <name> / <name> and grid-column: <name> / <name>
-            // This tells taffy to resolve the named area via NamedLineResolver.
-            //
-            // Full syntax: grid-area: row-start / column-start / row-end / column-end
-            // But for named areas, typically just: grid-area: <name>
+            // `grid-area: <name>` expands to `<name> / <name>` for both `grid-row` and `grid-column`.
             let parts: Vec<&str> = value.split('/').map(str::trim).collect();
             let (row_start, col_start, row_end, col_end) = match parts.len() {
                 1 => (parts[0], parts[0], parts[0], parts[0]),
@@ -5970,10 +5877,7 @@ pub fn parse_combined_css_property(
                     CssProperty::TextBoxEdge(CssPropertyValue::Exact(StyleTextBoxEdge::AUTO)),
                 ]);
             }
-            // Trim keywords are single tokens; the edge is ONE value of up
-            // to TWO tokens ("cap alphabetic"). Collect all non-trim tokens
-            // and parse them as one edge - the per-token loop rejected every
-            // two-token edge and silently dropped the whole declaration.
+            // Collect non-trim tokens into a single edge slice so two-token edges (e.g. "cap alphabetic") parse together.
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
             let mut trim_val = None;
             let mut edge_tokens: Vec<&str> = Vec::new();
@@ -6034,10 +5938,7 @@ pub fn parse_combined_css_property(
                 CssProperty::Right(end.into()),
             ])
         }
-        // CSS Lists 3: `list-style: <type> || <position> || <image>`, each at
-        // most once, in any order; an omitted one is reset to its initial value
-        // (`disc`, `outside`); `none` is the type. An image (`url(..)`) is not
-        // supported and ignored.
+        // CSS Lists 3: `<type> || <position> || <image>` (omitted parts reset to `disc`/`outside`; `url()` ignored).
         ListStyle => {
             let mut list_type = None;
             let mut position = None;
@@ -6066,15 +5967,7 @@ pub fn parse_combined_css_property(
                 )),
             ])
         }
-        // CSS Fonts 4 s6.11: `normal | none | [ <common-lig-values> || ... ||
-        // <numeric-figure-values> || ... || <caps-values> || ... ]`. `none`
-        // is the ligatures' `none` (the other longhands are `normal`). The
-        // numeric keywords go to `font-variant-numeric`, the ligature ones to
-        // `font-variant-ligatures`, the East Asian ones to
-        // `font-variant-east-asian`, one caps keyword to `font-variant-caps`,
-        // `sub` or `super` to `font-variant-position`; the keywords of the
-        // longhands azul has not (alternates, emoji) are taken and set
-        // nothing.
+        // CSS Fonts 4: delegates to `parse_font_variant_shorthand` (handles `normal`/`none` and ignored spec sub-keywords).
         FontVariant => crate::props::basic::font_shorthand::parse_font_variant_shorthand(value)
             .map_err(CssParsingError::InvalidValue),
     }
@@ -6294,10 +6187,8 @@ impl_from_css_prop!(LayoutBorderSpacing, CssProperty::BorderSpacing);
 impl_from_css_prop!(StyleCaptionSide, CssProperty::CaptionSide);
 impl_from_css_prop!(StyleEmptyCells, CssProperty::EmptyCells);
 
-/// The colour a `background-color` value shows: its colour, or the
-/// transparent of no background for a value that names none (`auto`, `none`,
-/// `initial`, `unset`); `None` for one that cannot be read without the
-/// cascade (`inherit`, `revert`) or is no colour.
+/// Returns the resolved color for `background-color` (transparent for `auto`/`none`/`initial`/`unset`,
+/// or `None` for cascade-dependent or non-color values).
 const fn background_colour_or_none(v: &CssPropertyValue<StyleBackgroundContent>) -> Option<ColorU> {
     match v {
         CssPropertyValue::Exact(StyleBackgroundContent::Color(c)) => Some(*c),
@@ -6830,15 +6721,8 @@ impl CssProperty {
                 let end = end.get_property().copied().unwrap_or_default();
                 Self::PerspectiveOrigin(CssPropertyValue::Exact(start.interpolate(&end, t)))
             }
-            // A face tweens layer by layer (a solid colour is the one-layer
-            // case, flora's gradient faces and stones the rest), fades in a
-            // layer it adds, and cross-fades into a face of another shape
-            // (`interpolate_background_layers`). No value is no layer: a
-            // background fades in from `none` and out to it. Only a face that
-            // cannot fade (an image) switches half way.
-            // A colour tweens; a `system:` one (unresolved) switches half way.
-            // No colour is the transparent the property starts out as, so a
-            // hover colour fades out to no background and in from it.
+            // Interpolates solid/system colors (unresolved `system:` colors switch discretely;
+            // missing values fade against transparent) and background layers via `interpolate_background_layers`.
             (Self::BackgroundColor(start), Self::BackgroundColor(end))
                 if matches!(
                     (start, end),
@@ -6873,10 +6757,7 @@ impl CssProperty {
                     None => self.clone(),
                 }
             }
-            // A shadow slot tweens its shadow, fades one in or out, or fades
-            // an inset shadow into an outset one through no shadow
-            // (`interpolate_shadow`): flora's glow, its lip, its pressed well,
-            // its keyboard ring.
+            // Interpolates box-shadow values (fading added/removed shadows via zero-size transparent twins).
             (Self::BoxShadowLeft(start), Self::BoxShadowLeft(end)) => {
                 Self::BoxShadowLeft(tween_shadow_value(start, end, t))
             }
@@ -6892,11 +6773,7 @@ impl CssProperty {
             (Self::TextShadow(start), Self::TextShadow(end)) => {
                 Self::TextShadow(tween_shadow_value(start, end, t))
             }
-            // Two lists of the same functions tween function by function, and
-            // `none` / no value stands for the identity of the other side's
-            // (`interpolate_transform_lists`): a chevron turned by a seeded
-            // transition TURNS. Lists that do not pair up keep the half-way
-            // switch below.
+            // Interpolates matching transform function lists per-function; mismatched lists switch at t = 0.5.
             (Self::Transform(start), Self::Transform(end)) => {
                 let from: &[StyleTransform] = match start.get_property() {
                     Some(list) => list.as_ref(),
@@ -6913,11 +6790,7 @@ impl CssProperty {
                     },
                 )
             }
-            /*
-            animate background:
-            CssProperty::BackgroundPosition(CssPropertyValue<StyleBackgroundPositionVec>),
-            CssProperty::BackgroundSize(CssPropertyValue<StyleBackgroundSizeVec>),
-            */
+            // BackgroundPosition and BackgroundSize are not interpolated yet.
             (_, _) => {
                 // not animatable, fallback
                 if t > 0.5 {
@@ -11467,7 +11340,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::basic::animation::AnimationInterpolationFunction;
 
-    // ---- helpers -----------------------------------------------------------
+    // helpers
 
     fn resolver() -> InterpolateResolver {
         InterpolateResolver {
@@ -11498,7 +11371,7 @@ mod autotest_generated {
     // Every property type now resolves through CSS_PROPERTY_KEY_MAP.
     const KEYS_MISSING_FROM_KEY_MAP: &[CssPropertyType] = &[];
 
-    // ---- CssKeyMap / get_css_key_map ---------------------------------------
+    // CssKeyMap / get_css_key_map
 
     #[test]
     fn key_map_is_populated_and_deterministic() {
@@ -11520,7 +11393,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- from_str: malformed / boundary / unicode ---------------------------
+    // from_str: malformed / boundary / unicode
 
     #[test]
     fn from_str_empty_input_returns_none() {
@@ -11587,7 +11460,7 @@ mod autotest_generated {
     #[test]
     fn from_str_is_case_sensitive() {
         // CSS keys are case-insensitive per spec, but these lookups are raw map
-        // hits: normalisation is the caller's job (see parser2). Locked in so a
+        // hits: normalization is the caller's job (see parser2). Locked in so a
         // future change to the casing contract is a deliberate, visible one.
         let map = get_css_key_map();
         for input in ["WIDTH", "Width", "wIdTh"] {
@@ -11718,7 +11591,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- to_str / Display / Debug round-trips -------------------------------
+    // to_str / Display / Debug round-trips
 
     #[test]
     fn css_property_type_to_str_is_non_empty_and_unique() {
@@ -11825,7 +11698,7 @@ mod autotest_generated {
         assert_eq!(map.shorthands.len(), COMBINED_CSS_PROPERTIES_KEY_MAP.len());
     }
 
-    // ---- predicates: totality + known true/false -----------------------------
+    // predicates: totality + known true/false
 
     #[test]
     fn is_inheritable_matches_the_css_spec_for_known_properties() {
@@ -11939,14 +11812,11 @@ mod autotest_generated {
         );
     }
 
-    // ---- relayout_scope ------------------------------------------------------
+    // relayout_scope
 
     #[test]
     fn relayout_scope_never_contradicts_can_trigger_relayout() {
-        // relayout_scope is documented as "a more granular replacement for
-        // can_trigger_relayout()". The safe direction must hold: anything the
-        // coarse predicate calls paint-only must also be scope None, or an
-        // incremental-layout consumer would skip a relayout it actually needs.
+        // Any property where `can_trigger_relayout()` is false must map to `RelayoutScope::None`.
         for t in CssPropertyType::iter() {
             if !t.can_trigger_relayout() {
                 for ifc in [false, true] {
@@ -11990,7 +11860,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- CssProperty keyword constructors: totality over all 180 variants -----
+    // CssProperty keyword constructors: totality over all 180 variants
 
     #[test]
     fn keyword_constructors_preserve_the_property_type_for_every_variant() {
@@ -12071,7 +11941,7 @@ mod autotest_generated {
         assert_eq!(font_size_px_of(&font_size(-16.0)), -16.0);
     }
 
-    // ---- interpolate ---------------------------------------------------------
+    // interpolate
 
     #[test]
     fn interpolate_at_and_beyond_the_endpoints() {
@@ -12119,8 +11989,8 @@ mod autotest_generated {
             a: 255,
         };
 
-        // A switch track fading from its off to its on colour passes through
-        // the colours in between instead of snapping at the half-way mark.
+        // A switch track fading from its off to its on color passes through
+        // the colors in between instead of snapping at the half-way mark.
         let mid = solid(off).interpolate(&solid(on), 0.5, &r);
         let CssProperty::BackgroundContent(CssPropertyValue::Exact(layers)) = &mid else {
             panic!("expected an exact background, got {mid:?}");
@@ -12133,9 +12003,7 @@ mod autotest_generated {
             "the half-way colour lies between the ends, got {c:?}"
         );
 
-        // A gradient without stops paints nothing and has nothing to fade
-        // (a gradient WITH stops fades - `background_face_tween_tests`): it
-        // keeps the nearer endpoint.
+        // Stop-less gradients cannot interpolate smoothly and fall back to the discrete midpoint switch.
         let gradient = CssProperty::background_content(
             vec![B::LinearGradient(LinearGradient::default())].into(),
         );
@@ -12155,10 +12023,7 @@ mod autotest_generated {
         };
         let colour = CssProperty::background_color(B::Color(blue));
         let unset = CssProperty::auto(CssPropertyType::BackgroundColor);
-        // A tab whose hover colour goes away when the pointer leaves: the
-        // colour fades out to the transparent a background without one
-        // shows, hue kept, instead of the tween holding no value for its whole
-        // duration (which restyled the tab on every frame and showed nothing).
+        // Unset `background-color` fades to/from transparent with the active color's RGB preserved.
         for (from, to, alpha) in [(&colour, &unset, 191), (&unset, &colour, 64)] {
             let quarter = from.interpolate(to, 0.25, &r);
             let CssProperty::BackgroundColor(CssPropertyValue::Exact(B::Color(c))) = quarter else {
@@ -12239,7 +12104,7 @@ mod autotest_generated {
         }
     }
 
-    // ---- parse_css_property --------------------------------------------------
+    // parse_css_property
 
     #[test]
     #[cfg(feature = "parser")]
@@ -12425,7 +12290,7 @@ mod autotest_generated {
         assert!(parse_css_property(CssPropertyType::Width, "garbage 100px").is_err());
     }
 
-    // ---- parse_combined_css_property ------------------------------------------
+    // parse_combined_css_property
 
     #[test]
     #[cfg(feature = "parser")]
@@ -12529,7 +12394,7 @@ mod autotest_generated {
         let _ = parse_combined_css_property(CombinedCssPropertyType::Border, &nested);
     }
 
-    // ---- CssParsingError round-trip -------------------------------------------
+    // CssParsingError round-trip
 
     #[test]
     #[cfg(feature = "parser")]
@@ -12575,11 +12440,8 @@ mod autotest_generated {
     }
 }
 
-/// A `transform` tweens: two lists of the same functions interpolate
-/// function by function (CSS Transforms 1, section 9), and `none` stands for
-/// the identity of the other side's functions. It used to hold its start value
-/// until the midpoint and then jump, so a chevron turned on open / close
-/// flipped half way through the tween instead of turning.
+/// Verifies function-by-function `transform` interpolation per CSS Transforms 1 section 9 (`none`
+/// acts as identity for the paired list).
 #[cfg(test)]
 mod transform_tween_tests {
     use super::*;
@@ -12672,9 +12534,7 @@ mod transform_tween_tests {
         }
     }
 
-    /// Lists of different functions have no per-function tween: they keep
-    /// the old discrete half-way switch (CSS would decompose the matrices; a
-    /// turn is not ambiguous there, but a mixed list is a different feature).
+    /// Verifies that lists of differing transform functions fall back to a discrete midpoint switch.
     #[test]
     fn mismatched_lists_still_switch_half_way() {
         let r = linear();
@@ -12685,22 +12545,8 @@ mod transform_tween_tests {
     }
 }
 
-/// A face that changes between two GRADIENTS of the same shape fades stop by
-/// stop (ANIM8, 2026-10-03). flora's buttons are gradient faces (a paper face
-/// that hovers to a lighter paper, a stone with a streak), and a background
-/// tween understood only one solid colour: anything else held its start face
-/// until the midpoint and then jumped - a declared hover fade that snapped
-/// half way. Layers pair up one to one: colour with colour, a gradient with a
-/// gradient of the same kind and number of stops, whose colours AND positions
-/// tween (CSS Images 4); a colour pairs with a gradient as that gradient in
-/// one colour. Faces that do not pair up cross-fade, the way a browser fades
-/// one picture into another.
-///
-/// flora's blue stone - the primary button - is six layers, three of them
-/// radial, and its streak moves its stops on hover: until the user saw it
-/// ("it switches immediately to the hover state without interpolating the
-/// gradient, glow, etc.", 2026-10-07) only linear gradients with stops in
-/// place paired, and the stone held its face and jumped.
+/// Verifies layer-by-layer background interpolation: matching colors, matching gradient shapes/stop
+/// counts, solid-to-gradient promotion, and cross-fade fallback for mismatched shapes or layer counts.
 #[cfg(test)]
 mod background_face_tween_tests {
     use super::*;
@@ -12793,7 +12639,7 @@ mod background_face_tween_tests {
         })
     }
 
-    /// An elliptical radial gradient centred at (`x` %, `y` %).
+    /// An elliptical radial gradient centered at (`x` %, `y` %).
     fn radial_at(x: isize, y: isize, stops: &[(isize, ColorU)]) -> B {
         B::RadialGradient(RadialGradient {
             shape: Shape::Ellipse,
@@ -12818,7 +12664,7 @@ mod background_face_tween_tests {
         }
     }
 
-    /// `(offset in %, colour)` of every stop of a linear or radial layer.
+    /// `(offset in %, color)` of every stop of a linear or radial layer.
     fn stops(layer: &B) -> Vec<(f32, ColorU)> {
         let of = |s: &[NormalizedLinearColorStop]| {
             s.iter()
@@ -12864,10 +12710,7 @@ mod background_face_tween_tests {
 
     #[test]
     fn a_stone_of_radial_layers_tweens_every_layer_and_its_streak_moves() {
-        // flora's stone, cut down to two of its six layers: the radial gem
-        // (the same at rest and hovered) and the specular streak, which
-        // brightens AND widens under the pointer (flora.css's
-        // `.btn-primary:hover::before`).
+        // Two-layer gradient fixture: stationary radial layer plus a linear streak that shifts stops on hover.
         let gem = radial_at(
             30,
             12,
@@ -12957,7 +12800,7 @@ mod background_face_tween_tests {
     #[test]
     fn a_colour_fades_into_a_gradient_and_back() {
         // flat's neutral button on a dark desktop rests on the desktop's
-        // button face (one colour) and hovers to Office's gradient.
+        // button face (one color) and hovers to Office's gradient.
         let r = linear();
         let solid = background(vec![B::Color(rgb(100, 0, 0))]);
         let gradient = background(vec![face(rgb(200, 0, 0), rgb(0, 0, 100), 100)]);
@@ -13007,9 +12850,7 @@ mod background_face_tween_tests {
 
     #[test]
     fn a_cross_fade_into_a_translucent_face_fades_the_old_face_out() {
-        // A linear and a radial gradient have no stops in common: the old
-        // face goes as the new one comes, or it would show through the new
-        // face at the end and jump away when the tween is over.
+        // Incompatible gradient shapes cross-fade rather than snapping at the end.
         let r = linear();
         let paper = face(rgb(250, 250, 250), rgb(230, 230, 230), 100);
         let glow = radial_at(
@@ -13068,8 +12909,7 @@ mod background_face_tween_tests {
 
     #[test]
     fn faces_of_images_keep_the_half_way_switch() {
-        // An image has no colour to fade: a face made of one switches half
-        // way, as a discrete property does.
+        // Images have no color stops to fade and switch discretely at the midpoint.
         let r = linear();
         let a = background(vec![B::Image(AzString::from_const_str("a.png"))]);
         let b = background(vec![B::Image(AzString::from_const_str("b.png"))]);
@@ -13078,15 +12918,8 @@ mod background_face_tween_tests {
     }
 }
 
-/// A box shadow tweens (CSS Backgrounds 3 s7.1, "a shadow list"): two
-/// shadows tween every length and their colour, and a slot with no shadow
-/// takes a transparent shadow of zero size as its twin, so a shadow that
-/// comes or goes fades in or out. An inset shadow has no outset twin: it
-/// fades out through nothing, and the other comes in.
-///
-/// flora's hover glow is two shadows - the gold rim and the bloom off the
-/// stone - and its pressed well, its lip and its keyboard ring are shadows
-/// too. A shadow had no interpolation: every one of them held, then jumped.
+/// Verifies box-shadow list interpolation per CSS Backgrounds 3 section 7.1 (paired shadows tween
+/// lengths and color; added/removed shadows fade via zero-size transparent twins; inset/outset pairs switch).
 #[cfg(test)]
 mod shadow_tween_tests {
     use super::*;
@@ -13265,11 +13098,7 @@ mod shadow_tween_tests {
     }
 }
 
-/// `font-variant-numeric` (CSS Fonts 4 s6.7): `normal | [ <numeric-figure-values>
-/// || <numeric-spacing-values> || <numeric-fraction-values> || ordinal ||
-/// slashed-zero ]`, inherited. It was not a property at all - the declaration
-/// was dropped as unknown - although the shaper supports the OpenType
-/// features (`lnum`, `onum`, `pnum`, `tnum`, `frac`, `afrc`, `ordn`, `zero`).
+/// Tests `font-variant-numeric` (CSS Fonts 4 section 6.7) parsing and OpenType feature mapping.
 #[cfg(test)]
 mod font_variant_numeric_tests {
     use super::*;
@@ -13335,13 +13164,8 @@ mod font_variant_numeric_tests {
     }
 }
 
-/// The `font-variant` shorthand (CSS Fonts 4 s6.11): `normal | none | [
-/// <common-lig-values> || ... || <numeric-figure-values> || ... ||
-/// <caps-values> || ... ]`, each longhand at most once and the ones left out
-/// reset. Azul has `font-variant-numeric` and `font-variant-caps`; the
-/// keywords of the others are taken and set nothing, so a declaration that
-/// names them still applies. The shorthand was not parsed at all: `font-variant:
-/// small-caps` was dropped as unknown.
+/// Tests `font-variant` shorthand (CSS Fonts 4 section 6.11) parsing, longhand resets, and
+/// ignored spec sub-keywords.
 #[cfg(test)]
 mod font_variant_shorthand_tests {
     use super::*;
@@ -13448,12 +13272,8 @@ mod font_variant_shorthand_tests {
     }
 }
 
-/// `font-feature-settings` (CSS Fonts 4 s6.12): `normal | <feature-tag-value>#`
-/// where `<feature-tag-value> = <opentype-tag> [ <integer [0,inf]> | on | off ]?`,
-/// inherited. The tag is a quoted string of four printable ASCII characters,
-/// case-sensitive; a missing value means 1, `on` 1 and `off` 0; a tag given
-/// twice takes its last value. AzDrive asks for `tnum` (the size and date
-/// columns), `dlig` and `ss01` this way.
+/// Tests `font-feature-settings` (CSS Fonts 4 section 6.12): 4-byte ASCII tags, `on`/`off`/integer
+/// values, and last-wins duplicate tags.
 #[cfg(test)]
 mod font_feature_settings_tests {
     use super::*;
@@ -13520,10 +13340,7 @@ mod font_feature_settings_tests {
     }
 }
 
-/// `font-variant-caps` (CSS Fonts 4 s6.6): `normal | small-caps |
-/// all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps`,
-/// inherited. AzDrive's capitals (tab buttons, group titles, caps headers)
-/// are `all-small-caps` in the design.
+/// Tests `font-variant-caps` (CSS Fonts 4 section 6.6) keywords (`small-caps`, `all-small-caps`, etc.).
 #[cfg(test)]
 mod font_variant_caps_tests {
     use super::*;

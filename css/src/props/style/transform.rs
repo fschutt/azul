@@ -1109,10 +1109,8 @@ pub fn parse_style_transform_origin(
 }
 
 #[cfg(feature = "parser")]
-/// The `<position>` of `transform-origin` / `perspective-origin` as an (x, y)
-/// pair. It is the grammar `background-position` parses - one or two values,
-/// keywords in either order, a missing value is `center` - so both origins
-/// use that parser; the keywords become percentages of the box.
+/// Parses a 1- or 2-value `<position>` for `transform-origin` / `perspective-origin` using the
+/// `background-position` parser (missing axis defaults to `center`; keywords become percentages).
 fn parse_origin_position(
     input: &str,
 ) -> Result<(PixelValue, PixelValue), crate::props::style::background::CssBackgroundPositionParseError<'_>>
@@ -1180,12 +1178,11 @@ pub fn parse_style_perspective_origin(
 }
 
 #[cfg(feature = "parser")]
+/// Parses `app-region` / `-webkit-app-region` (`drag` or `no-drag`).
+///
 /// # Errors
 ///
 /// Returns an error if `input` is not `drag` or `no-drag`.
-///
-/// Electron writes `-webkit-app-region: drag`; both spellings map here, so CSS
-/// written for Electron works unchanged.
 pub fn parse_style_app_region(input: &str) -> Result<StyleAppRegion, CssAppRegionParseError<'_>> {
     match input.trim() {
         "drag" => Ok(StyleAppRegion::Drag),
@@ -1210,17 +1207,13 @@ pub fn parse_style_backface_visibility(
 
 // -- Interpolation
 
-/// `from` -> `to` at `t` (0..=1, already eased), function by function.
+/// Interpolates two transform lists function-by-function at eased progress `t` in `0..=1`
+/// per CSS Transforms 1 section 9.
 ///
-/// The CSS Transforms 1 (section 9) rule for two lists of the same functions:
-/// each pair tweens its own arguments, so `rotate(0) -> rotate(180deg)` TURNS
-/// through 90deg rather than decomposing a matrix (where half a turn is
-/// ambiguous). An empty list (`none`, or no value) stands for the identity of
-/// the other side's functions.
-///
-/// `None` when the lists do not pair up (different lengths or different
-/// functions, a matrix, a 3D rotation about an axis): the caller keeps its
-/// discrete switch for those.
+/// Matching function lists interpolate argument-by-argument (e.g. `rotate(0)` to `rotate(180deg)`
+/// rotates through `90deg`), treating an empty list as identity transforms for the other side.
+/// Returns `None` when lists cannot be paired (differing lengths or function types, matrices, or
+/// 3D axis rotations) so callers fall back to discrete switching.
 #[must_use]
 pub fn interpolate_transform_lists(
     from: &[StyleTransform],
@@ -1294,7 +1287,7 @@ fn interpolate_transform(
     t: f32,
 ) -> Option<StyleTransform> {
     use StyleTransform as T;
-    // Degrees, UNFOLDED: `rotate(720deg)` is two turns, not none.
+    // Interpolate unfolded degrees so `rotate(720deg)` preserves multiple turns.
     let angle = |from: &AngleValue, to: &AngleValue| {
         let (from, to) = (from.to_degrees_raw(), to.to_degrees_raw());
         AngleValue::deg(libm::fmaf(to - from, t, from))
@@ -1486,9 +1479,7 @@ mod autotest_generated {
     use super::*;
     use crate::props::basic::length::SizeMetric;
 
-    // ---------------------------------------------------------------------
     // helpers
-    // ---------------------------------------------------------------------
 
     /// Every `FloatValue` is stored as an `isize`, so `get()` can never be
     /// NaN/inf no matter what went in. Used as a blanket invariant below.
@@ -1541,9 +1532,7 @@ mod autotest_generated {
         ]
     }
 
-    // =====================================================================
-    // parse_style_transform  --  malformed / boundary / unicode
-    // =====================================================================
+    // parse_style_transform -- malformed / boundary / unicode
 
     #[test]
     fn transform_rejects_empty_and_whitespace_only_input() {
@@ -1828,10 +1817,7 @@ mod autotest_generated {
 
     #[test]
     fn transform_translate3d_silently_ignores_extra_components() {
-        // BUG (leniency): unlike matrix/scale3d (which go through get_numbers and
-        // check the count), translate3d only indexes [0], [1], [2] and never
-        // rejects a 4th+ component. Per CSS this must be a parse error.
-        // Pinned as current behaviour so a future fix shows up as a diff here.
+        // Lenient: `translate3d` indexes `[0..3]` without rejecting extra arguments (unlike `matrix`/`scale3d`).
         let parsed = parse_style_transform("translate3d(1px, 2px, 3px, 4px, 5px)").unwrap();
         assert_eq!(
             parsed,
@@ -1845,9 +1831,7 @@ mod autotest_generated {
 
     #[test]
     fn transform_ignores_junk_after_the_closing_paren() {
-        // BUG (leniency): parse_parentheses uses find('(') .. rfind(')'), so any
-        // trailing junk that contains no ')' is silently dropped. Per CSS,
-        // "rotate(90deg)garbage" is invalid. Pinned as current behaviour.
+        // Lenient: `parse_parentheses` uses `find('(')..rfind(')')`, so trailing text without `)` is ignored.
         assert_eq!(
             parse_style_transform("rotate(90deg)garbage").unwrap(),
             StyleTransform::Rotate(AngleValue::deg(90.0))
@@ -1856,8 +1840,7 @@ mod autotest_generated {
             parse_style_transform("rotate(90deg) ;drop table").unwrap(),
             StyleTransform::Rotate(AngleValue::deg(90.0))
         );
-        // ...but junk containing a ')' gets swallowed INTO the argument, which then
-        // fails - so the leniency is content-dependent, not a clean "trim" rule.
+        // Trailing text containing `)` is included inside the inner slice and fails argument parsing.
         assert!(parse_style_transform("rotate(90deg))").is_err());
         assert!(parse_style_transform("rotate(90deg) rotate(1deg)").is_err());
     }
@@ -1979,16 +1962,11 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // parse_style_transform_vec
-    // =====================================================================
 
     #[test]
     fn transform_vec_accepts_empty_and_whitespace_only_input_as_an_empty_list() {
-        // NOTE: "" is NOT an error - split_string_respect_whitespace yields zero
-        // tokens and the collect() succeeds with an empty Vec. Callers relying on
-        // `parse_style_transform_vec("").is_err()` to reject an empty declaration
-        // will not get one. Pinned as current behaviour.
+        // Empty input yields zero whitespace tokens and parses as an empty Vec rather than an error.
         for input in ["", "   ", "\t\n", "\r \n \t"] {
             let v = parse_style_transform_vec(input).unwrap();
             assert_eq!(v.len(), 0, "{input:?}");
@@ -2036,9 +2014,7 @@ mod autotest_generated {
         assert!(parse_style_transform_vec(&mixed).is_err());
     }
 
-    // =====================================================================
     // parse_style_transform_origin
-    // =====================================================================
 
     #[test]
     fn transform_origin_takes_one_or_two_components() {
@@ -2189,9 +2165,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // parse_style_perspective_origin
-    // =====================================================================
 
     #[test]
     fn perspective_origin_takes_one_or_two_components() {
@@ -2283,9 +2257,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
     // parse_style_backface_visibility
-    // =====================================================================
 
     #[test]
     fn backface_visibility_accepts_only_the_two_keywords() {
@@ -2359,9 +2331,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
-    // StyleTransform / StyleTransformVec round-trips (encode == decode)
-    // =====================================================================
+    // StyleTransform / StyleTransformVec round-trips
 
     #[test]
     fn transform_print_parse_round_trip() {
@@ -2385,12 +2355,7 @@ mod autotest_generated {
 
     #[test]
     fn scale_axis_print_does_not_round_trip() {
-        // BUG: `StyleTransform::ScaleX/Y/Z` hold a `PercentageValue`, whose Display
-        // appends a '%' ("scaleX(120%)"), but the parser reads the argument with a
-        // bare `parse::<f32>()` and multiplies by 100. So print -> parse fails for
-        // every ScaleX/ScaleY/ScaleZ, and the printed CSS is invalid per spec
-        // (`scaleX()` takes a <number>, not a <percentage>).
-        // Pinned as current behaviour; the fix is to print the raw number.
+        // Pinned behavior: `ScaleX/Y/Z` store `PercentageValue` whose `Display` emits `%`, while the parser expects a bare number.
         for t in [
             StyleTransform::ScaleX(PercentageValue::new(120.0)),
             StyleTransform::ScaleY(PercentageValue::new(120.0)),
@@ -2410,9 +2375,7 @@ mod autotest_generated {
         );
     }
 
-    // =====================================================================
     // StyleTransformOrigin::interpolate / StylePerspectiveOrigin::interpolate
-    // =====================================================================
 
     #[test]
     fn transform_origin_interpolate_endpoints_are_exact() {
@@ -2585,9 +2548,7 @@ mod autotest_generated {
         }
     }
 
-    // =====================================================================
-    // Error types: to_contained / to_shared round-trips + Display invariants
-    // =====================================================================
+    // Error types: to_contained / to_shared round-trips and Display invariants
 
     fn transform_errors() -> Vec<CssStyleTransformParseError<'static>> {
         vec![
@@ -2784,9 +2745,7 @@ mod autotest_generated {
         assert_eq!(input.as_str(), "\u{1F600}");
     }
 
-    // =====================================================================
-    // parse_float_value (re-exported into this module's parse path)
-    // =====================================================================
+    // parse_float_value
 
     #[test]
     fn float_value_parse_helper_saturates_and_rejects_garbage() {
@@ -2840,8 +2799,7 @@ mod app_region_tests {
         assert_eq!(StyleAppRegion::NoDrag.print_as_css_value(), "no-drag");
     }
 
-    /// The DEFAULT must be NoDrag. A default of Drag would make every element
-    /// in the tree move the window.
+    /// Verifies that the default is `NoDrag` so elements do not drag the window unless opted in.
     #[test]
     fn the_default_is_not_draggable() {
         assert_eq!(StyleAppRegion::default(), StyleAppRegion::NoDrag);

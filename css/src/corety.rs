@@ -12,9 +12,7 @@ use alloc::{
 
 use crate::props::basic::ColorU;
 
-// ============================================================================
 // EmptyStruct type - FFI-safe replacement for ()
-// ============================================================================
 
 /// FFI-safe 1-byte void type replacing zero-sized `()` in C ABI `Result` types.
 ///
@@ -59,9 +57,7 @@ impl From<EmptyStruct> for () {
     fn from(_: EmptyStruct) -> Self {}
 }
 
-// ============================================================================
 // Debug message types
-// ============================================================================
 
 /// Debug message severity or category for layout diagnostics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -218,14 +214,12 @@ impl core::fmt::Display for AzString {
     }
 }
 
-/// The flag of a vec (`flags`) that marks a SECRET.
+/// Vec `flags` bit marking sensitive buffers (and clones) whose memory is zeroed on drop.
 ///
-/// Its buffer, and the buffer of every clone of it, is zeroed before it is freed (a password, a
-/// keyring secret). Bit 0 is a string's translation key (`AzString::tr`).
+/// Bit 0 is reserved for `AzString::tr` localization keys.
 pub const VEC_FLAG_SECRET: u8 = 1 << 1;
 
-/// Zeroes `len` bytes at `ptr` with volatile writes, which the optimizer
-/// keeps although nothing reads the bytes again.
+/// Zeroes `len` bytes at `ptr` using volatile writes so the compiler does not elide the wipe.
 ///
 /// # Safety
 /// `ptr` must be valid for writing `len` bytes.
@@ -364,12 +358,8 @@ impl AzString {
     #[must_use]
     pub fn copy_from_bytes(ptr: *const u8, start: usize, len: usize) -> Self {
         let raw = U8Vec::copy_from_bytes(ptr, start, len);
-        // web-lift FIX (2026-06-03): FAST PATH for already-valid UTF-8 (the common case, incl. all
-        // ASCII like "Hello") — wrap the U8Vec directly, avoiding the `String::from_utf8_lossy()
-        // .into_owned()` std sret-in-X0 call that the lift mis-threads (the returned String comes
-        // back with len=0 → empty AzString). `core::str::from_utf8` returns a `Result<&str,_>` (a
-        // slice, NOT a by-value struct) so it has no sret to mis-thread. Also a real perf win (no
-        // 2nd alloc+copy for valid input). Slow path (rare, invalid UTF-8) keeps the lossy replace.
+        // Fast path for valid UTF-8: wrap `raw` directly without an extra allocation/copy, which
+        // also avoids a `String::from_utf8_lossy().into_owned()` sret-in-X0 mis-threading issue.
         if core::str::from_utf8(raw.as_ref()).is_ok() {
             return Self { vec: raw };
         }
@@ -432,8 +422,7 @@ impl AzString {
         unsafe { core::str::from_utf8_unchecked(self.vec.as_ref()) }
     }
 
-    /// NOTE: CLONES the memory if the memory is external or &'static
-    /// Moves the memory out if the memory is library-allocated
+    /// Clones external or `'static` memory into a new allocation, or moves library-owned memory.
     #[inline]
     #[must_use]
     pub fn clone_self(&self) -> Self {
@@ -913,27 +902,19 @@ impl Ord for OptionF32 {
     }
 }
 
-// ============================================================================
-// StringArena — bump allocator for AzString bytes
-// ============================================================================
-//
-// Consolidates thousands of small AzString allocations (tag names,
-// attribute values, text content) into a handful of 64 KiB chunks.
-// Each arena-backed AzString uses `U8VecDestructor::External` and stashes
-// a cloned `Arc<StringArenaInner>` pointer in the `cap` field — dropping
-// the AzString decrements the refcount, and the backing bytes are freed
-// only when the last reference goes away. This works across FFI without
-// changing any public struct layout.
+// StringArena - bump allocator consolidating small `AzString` allocations into 64 KiB chunks.
+// Each string uses `U8VecDestructor::External` with an `Arc<StringArenaInner>` in `cap`,
+// keeping public FFI struct layouts unchanged.
 
 use alloc::sync::Arc;
 use core::cell::UnsafeCell;
 
 /// Shared interior of a [`StringArena`]. Refcounted via `Arc<Self>`;
-/// never accessed through its `Arc` for mutation — only the owning
+/// never accessed through its `Arc` for mutation - only the owning
 /// `StringArena` (with `&mut self`) mutates the chunks.
 struct StringArenaInner {
     /// Pre-allocated byte chunks. Pointers into a chunk stay valid
-    /// because we never push past `Vec::capacity()` — no reallocation.
+    /// because we never push past `Vec::capacity()` - no reallocation.
     chunks: UnsafeCell<Vec<Vec<u8>>>,
     /// Remaining unused bytes in the last chunk; `0` when a fresh
     /// chunk is needed.
@@ -949,16 +930,10 @@ struct StringArenaInner {
 unsafe impl Send for StringArenaInner {}
 unsafe impl Sync for StringArenaInner {}
 
-/// Bump allocator backing arena-owned `AzString` instances.
+/// Bump allocator backing arena-owned [`AzString`] instances.
 ///
-/// Every `AzString` returned by [`StringArena::intern`] holds a cloned
-/// `Arc` to this arena; the backing bytes stay alive until the last
-/// such `AzString` (and the arena handle itself) is dropped.
-///
-/// Intended use: create one arena per XML/HTML parse pass, intern all
-/// tag names / attribute values / text content through it, then drop the
-/// handle. The `AzStrings` embedded in the resulting `StyledDom` keep the
-/// arena alive for as long as they need the bytes.
+/// Each interned string holds an `Arc` to the arena so chunk memory stays alive until the
+/// arena and all interned strings are dropped.
 pub struct StringArena {
     inner: Arc<StringArenaInner>,
 }
@@ -998,16 +973,11 @@ impl StringArena {
         }
     }
 
-    /// Intern `s` into the arena and return an `AzString` whose backing
-    /// bytes live inside the arena. The returned `AzString` owns a cloned
-    /// `Arc` reference; dropping it decrements the refcount, and the
-    /// arena frees its chunks when the final reference is released.
+    /// Interns `s` into the arena and returns an arena-backed [`AzString`].
     ///
     /// # Panics
     ///
-    /// Panics if the arena's internal chunk list is unexpectedly empty when
-    /// appending a non-oversized string (an invariant violation that cannot
-    /// occur through the public API, since a chunk is allocated on demand).
+    /// Panics if the internal chunk list is unexpectedly empty when appending a non-oversized string.
     pub fn intern(&mut self, s: &str) -> AzString {
         let bytes = s.as_bytes();
         let len = bytes.len();
@@ -1029,11 +999,8 @@ impl StringArena {
                     v.extend_from_slice(bytes);
                     let p = v.as_ptr();
                     chunks.push(v);
-                    // This dedicated chunk is FULL (len == cap). `remaining` must not
-                    // keep describing the previous chunk, or the next small intern
-                    // below would see a stale positive `remaining`, skip allocating,
-                    // and `extend_from_slice` into THIS chunk — reallocating it and
-                    // dangling the `p` we just handed out.
+                    // Reset `remaining` to 0 so the next small intern allocates a fresh chunk
+                    // instead of appending to and reallocating this full dedicated chunk.
                     *remaining = 0;
                     p
                 } else {
@@ -1060,10 +1027,8 @@ impl StringArena {
             vec: U8Vec {
                 ptr,
                 len,
-                // NOTE: `cap` stores an Arc pointer, not a capacity. This
-                // works because the `External` destructor path never calls
-                // `Vec::from_raw_parts(ptr, len, cap)` — only `DefaultRust`
-                // does that.
+                // `cap` stores the raw `Arc` pointer; `U8VecDestructor::External` drops it
+                // directly rather than passing `cap` to `Vec::from_raw_parts`.
                 cap: arc_raw as usize,
                 destructor: U8VecDestructor::External(arena_string_destructor),
                 flags: 0,
@@ -1164,9 +1129,7 @@ mod string_arena_tests {
 mod autotest_generated {
     use super::*;
 
-    // ------------------------------------------------------------------
     // helpers
-    // ------------------------------------------------------------------
 
     /// Minimal FNV-1a hasher so the Hash-consistency tests don't depend on
     /// `std` being linked (the crate keeps a `#![no_std]` line commented out).
@@ -1205,9 +1168,7 @@ mod autotest_generated {
             .collect()
     }
 
-    // ==================================================================
     // EmptyStruct
-    // ==================================================================
 
     #[test]
     fn empty_struct_new_invariants() {
@@ -1240,9 +1201,7 @@ mod autotest_generated {
         assert_eq!(hash_of(&a), hash_of(&b));
     }
 
-    // ==================================================================
     // LayoutDebugMessage
-    // ==================================================================
 
     #[test]
     fn debug_message_new_records_fields_and_caller_location() {
@@ -1385,9 +1344,7 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
-    // AzString — constructors
-    // ==================================================================
+    // AzString - constructors
 
     #[test]
     fn azstring_default_is_empty_and_readable() {
@@ -1426,7 +1383,7 @@ mod autotest_generated {
 
         let uni = AzString::from_const_str("héllo \u{1F600}");
         assert_eq!(uni.as_str(), "héllo \u{1F600}");
-        // len() is BYTES, not chars: 5 ASCII-ish + 1 extra for é + space + 4 for the emoji
+        // `len()` counts UTF-8 bytes, not Unicode scalar values.
         assert_eq!(uni.len(), "héllo \u{1F600}".len());
         assert_ne!(
             uni.len(),
@@ -1486,9 +1443,7 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
-    // AzString::copy_from_bytes  (numeric / pointer edge cases)
-    // ==================================================================
+    // AzString::copy_from_bytes (numeric / pointer edge cases)
 
     #[test]
     fn azstring_copy_from_bytes_zero_len_is_empty() {
@@ -1524,8 +1479,7 @@ mod autotest_generated {
 
     #[test]
     fn azstring_copy_from_bytes_zero_len_wins_over_start_overflow() {
-        // start + len overflows usize, but len == 0 must short-circuit BEFORE
-        // the debug_assert / ptr.add() — no panic, no UB.
+        // `start + len` overflows `usize`, so `len == 0` must short-circuit before `debug_assert` / `ptr.add()`.
         let buf = b"abc";
         let s = AzString::copy_from_bytes(buf.as_ptr(), usize::MAX, 0);
         assert!(s.is_empty());
@@ -1568,9 +1522,7 @@ mod autotest_generated {
         assert_eq!(s.as_bytes(), b"a\0b");
     }
 
-    // ==================================================================
-    // U8Vec::copy_from_bytes  (numeric / pointer edge cases)
-    // ==================================================================
+    // U8Vec::copy_from_bytes (numeric / pointer edge cases)
 
     #[test]
     fn u8vec_copy_from_bytes_zero_len_is_empty() {
@@ -1630,9 +1582,7 @@ mod autotest_generated {
         assert_eq!(v.as_ref(), buf.as_slice());
     }
 
-    // ==================================================================
     // AzString::from_c_str
-    // ==================================================================
 
     #[test]
     fn azstring_from_c_str_null_is_empty() {
@@ -1674,9 +1624,7 @@ mod autotest_generated {
         assert_eq!(s.len(), 100_000);
     }
 
-    // ==================================================================
-    // AzString::to_c_str  (+ round trip through from_c_str)
-    // ==================================================================
+    // AzString::to_c_str (+ round trip through from_c_str)
 
     #[test]
     fn azstring_to_c_str_appends_exactly_one_nul() {
@@ -1729,9 +1677,7 @@ mod autotest_generated {
         assert_eq!(s.as_str(), "shared?", "source must be untouched");
     }
 
-    // ==================================================================
     // AzString::from_utf8 / from_utf8_lossy
-    // ==================================================================
 
     #[test]
     fn azstring_from_utf8_null_or_zero_len_is_empty() {
@@ -1801,9 +1747,7 @@ mod autotest_generated {
         assert_eq!(s.len(), 1_000_000);
     }
 
-    // ==================================================================
     // AzString::from_utf16_le / from_utf16_be / from_utf16_with_byte_order
-    // ==================================================================
 
     #[test]
     fn azstring_from_utf16_le_decodes_bmp_and_surrogate_pairs() {
@@ -1923,9 +1867,7 @@ mod autotest_generated {
         .is_empty());
     }
 
-    // ==================================================================
-    // AzString — getters / predicates / conversions
-    // ==================================================================
+    // AzString - getters / predicates / conversions
 
     #[test]
     fn azstring_as_str_and_as_bytes_agree_for_every_constructor() {
@@ -2019,7 +1961,7 @@ mod autotest_generated {
             AzString::from_string(String::from("owned \u{1F600}")).into_library_owned_string(),
             "owned \u{1F600}"
         );
-        // NoDestructor: must COPY the static, never take ownership of it.
+        // `NoDestructor`: must copy the static slice rather than taking ownership.
         assert_eq!(
             AzString::from_const_str("static").into_library_owned_string(),
             "static"
@@ -2047,9 +1989,7 @@ mod autotest_generated {
         assert_eq!(owned, "static + mutable");
     }
 
-    // ==================================================================
     // AzString::clone_self
-    // ==================================================================
 
     #[test]
     fn azstring_clone_self_deep_copies_library_owned_memory() {
@@ -2096,9 +2036,7 @@ mod autotest_generated {
         assert_eq!(s.clone(), s.clone_self());
     }
 
-    // ==================================================================
-    // AzString — Debug / Display round trips (fmt)
-    // ==================================================================
+    // AzString - Debug / Display round trips (fmt)
 
     #[test]
     fn azstring_display_round_trips_through_from() {
@@ -2166,9 +2104,7 @@ mod autotest_generated {
         assert_eq!(format!("{a}"), format!("{c}"));
     }
 
-    // ==================================================================
-    // AzString — Eq / Ord / Hash invariants
-    // ==================================================================
+    // AzString - Eq / Ord / Hash invariants
 
     #[test]
     fn azstring_eq_and_hash_ignore_memory_ownership() {
@@ -2220,9 +2156,7 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
     // StringArena
-    // ==================================================================
 
     #[test]
     fn arena_new_starts_empty() {
@@ -2376,19 +2310,9 @@ mod autotest_generated {
         assert_eq!(b.as_str(), "second");
     }
 
-    /// RED — genuine bug in `StringArena::intern` (use-after-free).
-    ///
-    /// The oversized branch pushes a *dedicated, completely full* chunk
-    /// (`len == cap`) but never touches `current_remaining`. If a small string
-    /// was interned first, `remaining` is still > 0, so the next small intern
-    /// skips the "push a fresh chunk" branch and appends into
-    /// `chunks.last_mut()` — which is now that full dedicated chunk. The
-    /// `extend_from_slice` therefore grows a `len == cap` Vec, reallocating it
-    /// and leaving the `AzString` handed out for the oversized string pointing
-    /// at freed memory.
-    ///
-    /// This test only inspects chunk *lengths* — it never dereferences the
-    /// dangling pointer, so the test itself stays UB-free.
+    /// Verifies that interning a small string after an oversized one allocates a fresh chunk
+    /// instead of growing the full dedicated chunk (which would reallocate and dangle prior
+    /// strings). Inspects chunk lengths only so the test stays UB-free even on regression.
     #[test]
     fn arena_small_after_oversized_must_not_grow_the_full_dedicated_chunk() {
         let mut arena = StringArena::new();
@@ -2425,9 +2349,7 @@ mod autotest_generated {
         );
     }
 
-    // ==================================================================
     // arena_string_destructor
-    // ==================================================================
 
     #[test]
     fn arena_destructor_drops_one_arc_ref_and_is_idempotent() {
@@ -2484,8 +2406,7 @@ mod autotest_generated {
 
     #[test]
     fn arena_last_reference_frees_the_chunks() {
-        // The arena's bytes must survive until the LAST AzString goes away,
-        // and dropping in either order must not double-free.
+        // Arena chunks must survive until the last `AzString` is dropped, without double-freeing.
         let inner_ptr;
         let s = {
             let mut arena = StringArena::new();
@@ -2507,10 +2428,7 @@ mod localizable_flag_tests {
 
     #[test]
     fn a_cloned_translation_key_is_still_a_translation_key() {
-        // A DOM is cloned all the time (an app keeps a parsed XML document in
-        // its model and clones it out of `layout()`; components copy their
-        // templates), and the key must survive every copy or the layout pass
-        // renders the raw key instead of its translation.
+        // Translation keys must survive `AzString` cloning across DOM, model, and template copies.
         let key = AzString::tr("welcome-greeting");
         assert!(key.is_localizable());
 
