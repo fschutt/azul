@@ -434,7 +434,7 @@ impl RadioGroup {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {

@@ -104,7 +104,7 @@ pub struct Waveform {
 
 impl Waveform {
     /// `samples` (interleaved, `channels` of them, `-1.0..=1.0`) as a 16-bit
-    /// PCM WAV file at `sample_rate` Hz ([`wav_pcm16`]): a recording, a test
+    /// PCM WAV file at `sample_rate` Hz (`wav_pcm16`): a recording, a test
     /// tone, a sample sound.
     #[must_use]
     pub fn encode_wav(samples: azul_css::F32Vec, sample_rate: u32, channels: u16) -> azul_css::U8Vec {
@@ -137,7 +137,7 @@ impl Waveform {
         .into();
     }
 
-    /// [`Self::set_on_seek`] for the builder chain.
+    /// Builder method for `set_on_seek`.
     #[must_use]
     pub fn with_on_seek<C: Into<crate::widgets::seek_bar::SeekBarOnSeekCallback>>(
         mut self,
@@ -160,7 +160,7 @@ impl Waveform {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);

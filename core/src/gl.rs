@@ -879,18 +879,12 @@ impl GlContextPtr {
     pub fn get_svg_shader(&self) -> GLuint {
         self.ptr.svg_shader
     }
-    /// Whether this hardware GL context proved usable at construction (the SVG
-    /// shaders compiled+linked at some GLSL version). `false` means context
-    /// creation succeeded but the driver can't run our shaders -- the caller
-    /// should fall back to CPU rendering. Always `false` for a Software context
-    /// (which never compiles these shaders); only meaningful on the GPU path.
+    /// Returns `true` if this hardware GL context compiled the renderer shaders; `false` for software contexts or drivers where callers should fall back to CPU rendering.
     #[must_use]
     pub fn is_gl_usable(&self) -> bool {
         self.ptr.svg_shader != 0
     }
-    /// The GLSL `#version` the driver accepted at construction (e.g. "150" or
-    /// "300 es"), discovered by the probe. Empty string if the context is
-    /// unusable / software. Exposed in the API so apps can report/branch on it.
+    /// Returns the GLSL `#version` string supported by this context (for example `150` or `300 es`), or an empty string for software or unusable contexts.
     #[must_use]
     pub fn get_usable_glsl_version(&self) -> AzString {
         self.ptr.glsl_version.clone()
@@ -3259,10 +3253,7 @@ macro_rules! impl_traits_for_gl_object {
 }
 
 impl Texture {
-    /// GPU painting: stamp one soft-brush dab centered at (`cx`, `cy`) in texture
-    /// pixel coordinates (origin top-left, matching [`RawImage::paint_dot`]).
-    /// No-op if the GL context is unusable -- the caller should then use the CPU
-    /// `RawImage` path (`GlContextPtr::is_gl_usable`).
+    /// Draws a soft-brush dot centered at texture coordinates `(cx, cy)` on the GPU (no-op if GL is unusable).
     pub fn paint_dot(&mut self, cx: f32, cy: f32, brush: Brush) {
         self.paint_stroke(cx, cy, cx, cy, brush);
     }
@@ -3402,9 +3393,7 @@ impl Texture {
         gl.delete_vertex_arrays((&[vao][..]).into());
     }
 
-    /// Read this texture's pixels back into an RGBA8 `RawImage` (top-left origin)
-    /// -- for exporting the painted canvas to disk. Binds an FBO + glReadPixels,
-    /// and puts the framebuffer binding back as it found it.
+    /// Reads texture pixels back into an RGBA8 `RawImage` with top-left origin.
     #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)] // OpenGL/graphics binding: GL-bounded numeric casts
     #[must_use]
     pub fn copy_to_raw_image(&self) -> RawImage {

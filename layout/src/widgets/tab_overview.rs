@@ -392,7 +392,7 @@ impl TabOverview {
         self.highlighted = row;
     }
 
-    /// [`Self::set_highlighted`] for the builder chain.
+    /// Builder method for `set_highlighted`.
     #[must_use]
     pub const fn with_highlighted(mut self, row: usize) -> Self {
         self.set_highlighted(row);
@@ -407,7 +407,7 @@ impl TabOverview {
         self.footer = footer;
     }
 
-    /// [`Self::set_words`] for the builder chain.
+    /// Builder method for `set_words`.
     #[must_use]
     pub fn with_words(
         mut self,
@@ -425,7 +425,7 @@ impl TabOverview {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -441,7 +441,7 @@ impl TabOverview {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C2: Into<TabOverviewOnEventCallback>>(mut self, data: RefAny, cb: C2) -> Self {
         self.set_on_event(data, cb);
@@ -764,7 +764,7 @@ impl TabOverviewButton {
         .into();
     }
 
-    /// [`Self::set_on_click`] for the builder chain.
+    /// Builder method for `set_on_click`.
     #[must_use]
     pub fn with_on_click<C2: Into<ButtonOnClickCallback>>(mut self, data: RefAny, on_click: C2) -> Self {
         self.set_on_click(data, on_click);

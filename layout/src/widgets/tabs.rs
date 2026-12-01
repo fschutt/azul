@@ -1879,17 +1879,12 @@ impl TabHeader {
         self
     }
 
-    /// How the panel opens and closes: the app makes `reveal` once
-    /// (`TabReveal::create`, with its `TabClickBehaviour`), hands the same
-    /// one to every build of this bar and of its `TabContent`, and builds
-    /// the panel for the tab `on_click` reports. The bar feeds it the
-    /// pointer, the clicks and Enter / Space (Shift+Enter, or a double
-    /// Enter, locks), and draws no tab selected while the panel is closed.
+    /// Connects this tab header to a shared `TabReveal` handle controlling panel open/close and pin behavior alongside `TabContent`.
     pub fn set_reveal(&mut self, reveal: crate::widgets::tab_reveal::TabReveal) {
         self.reveal = crate::widgets::tab_reveal::OptionTabReveal::Some(reveal);
     }
 
-    /// [`Self::set_reveal`] for the builder chain.
+    /// Builder method for `set_reveal`.
     #[must_use]
     pub fn with_reveal(mut self, reveal: crate::widgets::tab_reveal::TabReveal) -> Self {
         self.set_reveal(reveal);
@@ -1903,7 +1898,7 @@ impl TabHeader {
         self.style = style;
     }
 
-    /// [`Self::set_style`] for the builder chain.
+    /// Builder method for `set_style`.
     #[must_use]
     pub const fn with_style(mut self, style: TabStyle) -> Self {
         self.set_style(style);
@@ -1916,7 +1911,7 @@ impl TabHeader {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -4115,19 +4110,14 @@ impl TabContent {
         self.reveal = crate::widgets::tab_reveal::OptionTabReveal::Some(reveal);
     }
 
-    /// [`Self::set_reveal`] for the builder chain.
+    /// Builder method for `set_reveal`.
     #[must_use]
     pub fn with_reveal(mut self, reveal: crate::widgets::tab_reveal::TabReveal) -> Self {
         self.set_reveal(reveal);
         self
     }
 
-    /// The tab bar switched from tab `from` to tab `to` and this panel now
-    /// shows `to`: its content slides in from the side the switch leaves -
-    /// right into place for a tab on the right, left for one on the left -
-    /// as it fades in, and the content it replaces fades out. Keep passing
-    /// the last switch on every rebuild: the same switch again keeps the
-    /// content still; `from == to` is no switch.
+    /// Triggers a directional slide/fade transition when switching from tab `from` to `to` (pass the last switch consistently on rebuilds; `from == to` disables transition).
     pub const fn set_switch(&mut self, from: usize, to: usize) {
         self.slide = if to > from {
             TabSlide::Right
@@ -4139,7 +4129,7 @@ impl TabContent {
         self.tab = to;
     }
 
-    /// [`Self::set_switch`] for the builder chain.
+    /// Builder method for `set_switch`.
     #[must_use]
     pub const fn with_switch(mut self, from: usize, to: usize) -> Self {
         self.set_switch(from, to);
@@ -4152,7 +4142,7 @@ impl TabContent {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);

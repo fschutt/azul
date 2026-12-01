@@ -533,32 +533,25 @@ impl MessageBox {
         }
     }
 
-    /// What the confirmed action is about to do, one step each ("Order 3 x
-    /// SX65-2 at Hetzner, EUR 104.00 a month each", "Restart the token
-    /// server"): numbered under the text, a list for assistive technology
-    /// and part of what the box says when it opens. Empty: no list.
+    /// Sets an optional numbered list of action steps shown and announced to assistive technologies.
     pub fn set_steps(&mut self, steps: StringVec) {
         self.steps = steps;
     }
 
-    /// [`Self::set_steps`] for the builder chain.
+    /// Builder method for `set_steps`.
     #[must_use]
     pub fn with_steps(mut self, steps: StringVec) -> Self {
         self.set_steps(steps);
         self
     }
 
-    /// Marks button `index` destructive - it deletes, overwrites or costs
-    /// money: it wears the theme's danger face (red; flora's clay) instead
-    /// of the plain or the primary one, and assistive technology hears
-    /// `warning` as its description ("Deletes 3 files for good."; empty:
-    /// "This cannot be undone."), since the colour tells it nothing.
+    /// Styles button `index` as destructive and assigns assistive `warning` description text (defaults to `"This cannot be undone."` if empty).
     pub fn set_destructive_button(&mut self, index: usize, warning: AzString) {
         self.destructive_button = OptionUsize::Some(index);
         self.destructive_warning = warning;
     }
 
-    /// [`Self::set_destructive_button`] for the builder chain.
+    /// Builder method for `set_destructive_button`.
     #[must_use]
     pub fn with_destructive_button(mut self, index: usize, warning: AzString) -> Self {
         self.set_destructive_button(index, warning);
@@ -571,7 +564,7 @@ impl MessageBox {
         self.default_button = default_button;
     }
 
-    /// [`Self::set_buttons`] for the builder chain.
+    /// Builder method for `set_buttons`.
     #[must_use]
     pub fn with_buttons(mut self, buttons: StringVec, default_button: usize) -> Self {
         self.set_buttons(buttons, default_button);
@@ -583,7 +576,7 @@ impl MessageBox {
         self.detail = detail;
     }
 
-    /// [`Self::set_detail`] for the builder chain.
+    /// Builder method for `set_detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: AzString) -> Self {
         self.set_detail(detail);
@@ -596,7 +589,7 @@ impl MessageBox {
         self.dont_ask = checked;
     }
 
-    /// [`Self::set_dont_ask`] for the builder chain.
+    /// Builder method for `set_dont_ask`.
     #[must_use]
     pub fn with_dont_ask(mut self, label: AzString, checked: bool) -> Self {
         self.set_dont_ask(label, checked);
@@ -819,7 +812,7 @@ impl AboutDialog {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -831,7 +824,7 @@ impl AboutDialog {
         self.description = description;
     }
 
-    /// [`Self::set_description`] for the builder chain.
+    /// Builder method for `set_description`.
     #[must_use]
     pub fn with_description(mut self, description: AzString) -> Self {
         self.set_description(description);
@@ -843,7 +836,7 @@ impl AboutDialog {
         self.copyright = copyright;
     }
 
-    /// [`Self::set_copyright`] for the builder chain.
+    /// Builder method for `set_copyright`.
     #[must_use]
     pub fn with_copyright(mut self, copyright: AzString) -> Self {
         self.set_copyright(copyright);
@@ -860,7 +853,7 @@ impl AboutDialog {
         self.credits = StringPairVec::from_vec(v);
     }
 
-    /// [`Self::add_credit`] for the builder chain.
+    /// Builder method for `add_credit`.
     #[must_use]
     pub fn with_credit(mut self, component: AzString, license: AzString) -> Self {
         self.add_credit(component, license);
@@ -873,7 +866,7 @@ impl AboutDialog {
         self.close_label = close_label;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(mut self, credits_label: AzString, close_label: AzString) -> Self {
         self.set_labels(credits_label, close_label);
@@ -1107,7 +1100,7 @@ impl ProgressDialog {
         self.text = text;
     }
 
-    /// [`Self::set_text`] for the builder chain.
+    /// Builder method for `set_text`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
@@ -1119,7 +1112,7 @@ impl ProgressDialog {
         self.detail = detail;
     }
 
-    /// [`Self::set_detail`] for the builder chain.
+    /// Builder method for `set_detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: AzString) -> Self {
         self.set_detail(detail);
@@ -1131,7 +1124,7 @@ impl ProgressDialog {
         self.percent = percent;
     }
 
-    /// [`Self::set_percent`] for the builder chain.
+    /// Builder method for `set_percent`.
     #[must_use]
     pub const fn with_percent(mut self, percent: f32) -> Self {
         self.set_percent(percent);
@@ -1143,7 +1136,7 @@ impl ProgressDialog {
         self.indeterminate = indeterminate;
     }
 
-    /// [`Self::set_indeterminate`] for the builder chain.
+    /// Builder method for `set_indeterminate`.
     #[must_use]
     pub const fn with_indeterminate(mut self, indeterminate: bool) -> Self {
         self.set_indeterminate(indeterminate);
@@ -1156,7 +1149,7 @@ impl ProgressDialog {
         self.can_cancel = can_cancel;
     }
 
-    /// [`Self::set_cancel`] for the builder chain.
+    /// Builder method for `set_cancel`.
     #[must_use]
     pub fn with_cancel(mut self, label: AzString, can_cancel: bool) -> Self {
         self.set_cancel(label, can_cancel);
@@ -1297,7 +1290,7 @@ impl LoginDialog {
         self.message = message;
     }
 
-    /// [`Self::set_message`] for the builder chain.
+    /// Builder method for `set_message`.
     #[must_use]
     pub fn with_message(mut self, message: AzString) -> Self {
         self.set_message(message);
@@ -1310,20 +1303,20 @@ impl LoginDialog {
         self.password = password;
     }
 
-    /// [`Self::set_credentials`] for the builder chain.
+    /// Builder method for `set_credentials`.
     #[must_use]
     pub fn with_credentials(mut self, user: AzString, password: AzString) -> Self {
         self.set_credentials(user, password);
         self
     }
 
-    /// "Remember me": its label (empty: none) and whether it is ticked.
+    /// Configures the optional "Remember me" checkbox label (empty hides it) and initial checked state.
     pub fn set_remember(&mut self, label: AzString, checked: bool) {
         self.remember_label = label;
         self.remember = checked;
     }
 
-    /// [`Self::set_remember`] for the builder chain.
+    /// Builder method for `set_remember`.
     #[must_use]
     pub fn with_remember(mut self, label: AzString, checked: bool) -> Self {
         self.set_remember(label, checked);
@@ -1335,7 +1328,7 @@ impl LoginDialog {
         self.error = error;
     }
 
-    /// [`Self::set_error`] for the builder chain.
+    /// Builder method for `set_error`.
     #[must_use]
     pub fn with_error(mut self, error: AzString) -> Self {
         self.set_error(error);
@@ -1356,7 +1349,7 @@ impl LoginDialog {
         self.cancel_label = cancel_label;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -1539,7 +1532,7 @@ impl FindReplaceDialog {
         self.show_replace = true;
     }
 
-    /// [`Self::set_replace`] for the builder chain.
+    /// Builder method for `set_replace`.
     #[must_use]
     pub fn with_replace(mut self, replace: AzString) -> Self {
         self.set_replace(replace);
@@ -1551,7 +1544,7 @@ impl FindReplaceDialog {
         self.status = status;
     }
 
-    /// [`Self::set_status`] for the builder chain.
+    /// Builder method for `set_status`.
     #[must_use]
     pub fn with_status(mut self, status: AzString) -> Self {
         self.set_status(status);
@@ -1564,7 +1557,7 @@ impl FindReplaceDialog {
         self.whole_word = whole_word;
     }
 
-    /// [`Self::set_options`] for the builder chain.
+    /// Builder method for `set_options`.
     #[must_use]
     pub const fn with_options(mut self, match_case: bool, whole_word: bool) -> Self {
         self.set_options(match_case, whole_word);

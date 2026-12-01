@@ -223,8 +223,7 @@ pub struct RequestId {
 }
 
 impl RequestId {
-    /// A `RequestId` that never matches a real request - use it to initialise
-    /// state before the first request has been issued.
+    /// A `RequestId` that never matches a real request - use it to initialize state.
     #[must_use]
     pub const fn invalid() -> Self {
         Self { id: 0 }

@@ -111,7 +111,7 @@ impl AuthRequest {
         self
     }
 
-    /// The seconds the session waits: [`Self::timeout_secs`], or the default for `0`.
+    /// The seconds the session waits: `timeout_secs`, or the default for `0`.
     #[must_use]
     pub const fn effective_timeout_secs(&self) -> u32 {
         if self.timeout_secs == 0 {
@@ -222,10 +222,7 @@ impl AuthPkce {
         })
     }
 
-    /// The authorization request at `endpoint` (the provider's authorize URL; a query it has
-    /// already is kept): `response_type=code`, `client_id`, `scope` (left out when empty), the
-    /// S256 challenge and the state, each escaped. The session adds `redirect_uri`; provider
-    /// extras (`access_type=offline`, `token_access_type=offline`) are appended by the app.
+    /// Builds an OAuth authorization URL at `endpoint` with `response_type=code`, `client_id`, optional `scope`, S256 PKCE challenge, and `state`.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzStrings over by value
     pub fn authorize_url(
@@ -247,9 +244,7 @@ impl AuthPkce {
         AzString::from(url)
     }
 
-    /// The URL the browser came back to, read: its `state` must be this sign-in's (else
-    /// [`AuthCodeStatus::StateMismatch`], whatever else it says), then the provider's `error`
-    /// (with its `error_description`) or the `code`.
+    /// Parses an OAuth callback `redirect_url`, verifying `state` (`AuthCodeStatus::StateMismatch` on mismatch) and returning the authorization `code` or provider error.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value
     pub fn read_redirect(&self, redirect_url: AzString) -> AuthCode {

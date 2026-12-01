@@ -167,7 +167,7 @@ impl DateTimeLocalPicker {
         }
     }
 
-    /// Show the time part in 12-hour form (AM/PM); the value stays 24-hour.
+    /// Configures 24-hour (`true`) or 12-hour AM/PM (`false`) time display without altering the underlying 24-hour value.
     #[must_use]
     pub fn with_24h(mut self, is_24h: bool) -> Self {
         let mut time = TimePicker::create(0, 0);
@@ -190,7 +190,7 @@ impl DateTimeLocalPicker {
         .into();
     }
 
-    /// Builder variant of [`Self::set_on_change`].
+    /// Builder variant of `set_on_change`.
     #[must_use]
     pub fn with_on_change<C: Into<DateTimeLocalPickerOnChangeCallback>>(
         mut self,
@@ -213,7 +213,7 @@ impl DateTimeLocalPicker {
         self.name = Some(name).into();
     }
 
-    /// [`Self::set_name`] for the builder chain.
+    /// Builder method for `set_name`.
     #[must_use]
     pub fn with_name(mut self, name: AzString) -> Self {
         self.set_name(name);
@@ -226,7 +226,7 @@ impl DateTimeLocalPicker {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);

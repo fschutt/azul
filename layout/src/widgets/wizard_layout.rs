@@ -378,7 +378,7 @@ impl WizardLayout {
         self.page = OptionDom::Some(page);
     }
 
-    /// [`Self::set_page`] for the builder chain.
+    /// Builder method for `set_page`.
     #[must_use]
     pub fn with_page(mut self, page: Dom) -> Self {
         self.set_page(page);
@@ -390,7 +390,7 @@ impl WizardLayout {
         self.current_step = step;
     }
 
-    /// [`Self::set_current_step`] for the builder chain.
+    /// Builder method for `set_current_step`.
     #[must_use]
     pub const fn with_current_step(mut self, step: usize) -> Self {
         self.set_current_step(step);
@@ -405,7 +405,7 @@ impl WizardLayout {
         self.cancel_label = cancel;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -423,7 +423,7 @@ impl WizardLayout {
         self.can_go_next = can_go_next;
     }
 
-    /// [`Self::set_can_go_next`] for the builder chain.
+    /// Builder method for `set_can_go_next`.
     #[must_use]
     pub const fn with_can_go_next(mut self, can_go_next: bool) -> Self {
         self.set_can_go_next(can_go_next);
@@ -435,7 +435,7 @@ impl WizardLayout {
         self.can_go_back = can_go_back;
     }
 
-    /// [`Self::set_can_go_back`] for the builder chain.
+    /// Builder method for `set_can_go_back`.
     #[must_use]
     pub const fn with_can_go_back(mut self, can_go_back: bool) -> Self {
         self.set_can_go_back(can_go_back);
@@ -449,7 +449,7 @@ impl WizardLayout {
         self.blocked_reason = reason;
     }
 
-    /// [`Self::set_validation`] for the builder chain.
+    /// Builder method for `set_validation`.
     #[must_use]
     pub fn with_validation(mut self, reason: AzString) -> Self {
         self.set_validation(reason);
@@ -467,7 +467,7 @@ impl WizardLayout {
         self.subtitle = subtitle;
     }
 
-    /// [`Self::set_subtitle`] for the builder chain.
+    /// Builder method for `set_subtitle`.
     #[must_use]
     pub fn with_subtitle(mut self, subtitle: AzString) -> Self {
         self.set_subtitle(subtitle);
@@ -480,7 +480,7 @@ impl WizardLayout {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -492,7 +492,7 @@ impl WizardLayout {
         self.style = style;
     }
 
-    /// [`Self::set_style`] for the builder chain.
+    /// Builder method for `set_style`.
     #[must_use]
     pub const fn with_style(mut self, style: WizardLayoutStyle) -> Self {
         self.set_style(style);
@@ -504,7 +504,7 @@ impl WizardLayout {
         self.size = size;
     }
 
-    /// [`Self::set_size`] for the builder chain.
+    /// Builder method for `set_size`.
     #[must_use]
     pub const fn with_size(mut self, size: WizardLayoutSize) -> Self {
         self.set_size(size);
@@ -516,7 +516,7 @@ impl WizardLayout {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -532,7 +532,7 @@ impl WizardLayout {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<WizardOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_event(data, cb);
@@ -556,10 +556,7 @@ impl WizardLayout {
         s
     }
 
-    /// The layout's DOM. The look comes from the theme module
-    /// (`themes::flat::wizard_layout` / `themes::flora::wizard_layout`);
-    /// `None` carries both looks, each in its `@theme(<name>)` block, and
-    /// the app theme picks.
+    /// Builds the wizard layout DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

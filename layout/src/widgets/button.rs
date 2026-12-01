@@ -508,9 +508,7 @@ impl Button {
         Self::with_type(label, ButtonType::Default)
     }
 
-    /// Create a button with a specific type (Primary, Success, Danger, etc.)
-    /// `<input type=submit>` / `<button type=submit>`: a primary button that
-    /// submits the [`crate::widgets::form::Form`] it sits in.
+    /// Creates a primary submit button (`type=submit`) for submitting an enclosing `Form`.
     #[must_use]
     pub fn create_submit(label: AzString) -> Self {
         Self::with_type(label, ButtonType::Primary).with_form_action(ButtonFormAction::Submit)
@@ -534,12 +532,12 @@ impl Button {
         button
     }
 
-    /// What the button does to its form (see [`ButtonFormAction`]).
+    /// What the button does to its form (see `ButtonFormAction`).
     pub const fn set_form_action(&mut self, action: ButtonFormAction) {
         self.form_action = action;
     }
 
-    /// [`Self::set_form_action`] for the builder chain.
+    /// Builder method for `set_form_action`.
     #[must_use]
     pub const fn with_form_action(mut self, action: ButtonFormAction) -> Self {
         self.set_form_action(action);
@@ -572,7 +570,7 @@ impl Button {
     }
 
     /// Disables the button: `reason` says why the command cannot run now
-    /// (an empty reason enables it again). See [`Self::disabled_reason`].
+    /// (an empty reason enables it again). See `disabled_reason`.
     pub fn set_disabled(&mut self, reason: AzString) {
         self.disabled_reason = reason;
     }
@@ -590,7 +588,7 @@ impl Button {
         !self.disabled_reason.as_str().is_empty()
     }
 
-    /// Makes this a toggle button, on or off (see [`Self::toggled`]).
+    /// Makes this a toggle button, on or off (see `toggled`).
     pub const fn set_toggled(&mut self, toggled: bool) {
         self.toggled = OptionBool::Some(toggled);
     }
@@ -694,13 +692,12 @@ impl Button {
         m
     }
 
-    /// Pin the widget theme: the widget keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);

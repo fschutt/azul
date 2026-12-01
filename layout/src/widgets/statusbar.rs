@@ -295,7 +295,7 @@ impl StatusBarSync {
         .into();
     }
 
-    /// [`Self::set_on_click`] for the builder chain.
+    /// Builder method for `set_on_click`.
     #[must_use]
     pub fn with_on_click<C: Into<ButtonOnClickCallback>>(
         mut self,
@@ -368,11 +368,7 @@ impl StatusBarTheme {
         }
     }
 
-    /// The Office 2010 palette (Silver), the flat theme's bar and the
-    /// default: a silver strip under a hairline, dark text, the yellow
-    /// hover, the orange press, the toggled-on yellow for the active view.
-    /// This palette's bar is page-neutral chrome: it goes dark with the
-    /// window, its states are Office 2010's faces (`is_office_2010`).
+    /// Returns the default Office 2010 silver palette for the flat theme status bar.
     #[must_use]
     pub const fn office_2010() -> Self {
         Self {
@@ -399,16 +395,7 @@ impl StatusBarTheme {
             && self.bar_bg.a == O10_BAR.a
     }
 
-    /// Extracts a bar palette from the OS theme.
-    ///
-    /// The status bar is an ACCENT-FILLED strip, so it is the accent colour
-    /// and the colour the platform says goes on top of it that drive the
-    /// whole palette - not the window background. A colour the platform does
-    /// not report falls back to that field's own Office-2013 value, never to
-    /// another derived value; same discipline as
-    /// [`super::ribbon::RibbonTheme::from_system`], no colour arithmetic.
-    ///
-    /// Takes the style by value (FFI constructor convention).
+    /// Builds a `StatusBarTheme` palette from `SystemStyle` accent colors, falling back to Office 2013 values where unreported.
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -1082,8 +1069,7 @@ impl StatusBarStyle {
         Self::from_theme(StatusBarTheme::office_2013())
     }
 
-    /// The Office 2010 look (the silver bar, see
-    /// [`StatusBarTheme::office_2010`]) - the default, the flat theme's bar.
+    /// Returns the default Office 2010 flat-theme `StatusBarStyle` (see `StatusBarTheme::office_2010`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self::from_theme(StatusBarTheme::office_2010())
@@ -1097,7 +1083,7 @@ impl StatusBarStyle {
         Self::from_theme(StatusBarTheme::from_system(style))
     }
 
-    /// Derives every part style from the given palette.
+    /// Derives every part style from the given palette. Pair with `StatusBarTheme.from_system` to take the desktop's neutrals and then re-assert an app's own brand colors.
     #[must_use]
     pub const fn from_theme(theme: StatusBarTheme) -> Self {
         Self {
@@ -1125,7 +1111,7 @@ impl StatusBarStyle {
     }
 
     /// The `bar_style` this bundle renders with: the caller's override if there is one,
-    /// else derived from [`Self::theme`].
+    /// else derived from `theme`.
     #[must_use]
     pub fn resolved_bar_style(&self) -> CssPropertyWithConditionsVec {
         self.bar_style
@@ -1367,9 +1353,7 @@ impl StatusBarSegment {
         self
     }
 
-    /// Builder method: marks the segment for live label updates (see the
-    /// `marker` field). Use a unique string - a `Uuid::short()` the app keeps
-    /// in its state is the intended shape - so two bars never collide.
+    /// Assigns a unique marker string enabling live updates via `StatusBar::update_segment_label` (builder method for `marker`).
     #[must_use]
     pub fn with_marker(mut self, marker: AzString) -> Self {
         self.marker = marker;
@@ -1582,7 +1566,7 @@ impl StatusBarZoom {
     }
 
     /// A zoom cluster at `percent` over the slider window `[min, max]`
-    /// (see [`Self::set_range`]), label shown, no hooks yet.
+    /// (see `set_range`), label shown, no hooks yet.
     #[must_use]
     pub fn create(percent: f32, min: f32, max: f32) -> Self {
         Self::office_2013().with_range(min, max).with_percent(percent)
@@ -1600,18 +1584,14 @@ impl StatusBarZoom {
         self.percent = percent;
     }
 
-    /// Sets the slider's window: `min` is the thumb at the far left, `max`
-    /// at the far right (a reversed pair is the same window). Give it the
-    /// range the app's zoom buttons reach - a percent outside the window
-    /// pins the thumb to its end, and the first drag moves the zoom back
-    /// inside it. `office_2013()`'s window is `[10, 190]`.
+    /// Sets the zoom slider bounds `[min, max]` (`[10, 190]` in `office_2013`); values outside the range clamp at the thumb ends.
     pub fn set_range(&mut self, min: f32, max: f32) {
         let (min, max) = if min <= max { (min, max) } else { (max, min) };
         self.min = min;
         self.max = max;
     }
 
-    /// Builder method: sets the slider's window (see [`Self::set_range`]).
+    /// Builder method: sets the slider's window (see `set_range`).
     #[must_use]
     pub fn with_range(mut self, min: f32, max: f32) -> Self {
         self.set_range(min, max);
@@ -1643,7 +1623,7 @@ impl StatusBarZoom {
     }
 
     /// Sets the slider's callback: it reports the raw slider value, inside
-    /// the window [`Self::set_range`] gave.
+    /// the window `set_range` gave.
     pub fn set_on_slider_change<C: Into<SliderOnValueChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -1760,15 +1740,12 @@ impl StatusBar {
         }
     }
 
-    /// Pick the widget theme: the status bar, its buttons and its zoom
-    /// slider keep this look whatever the app theme is. Unset (`None`), the
-    /// status bar follows the app theme (`AppConfig::with_theme`, flat by
-    /// default).
+    /// Pins the widget theme for the status bar (follows the app theme when unset).
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -1818,25 +1795,7 @@ impl StatusBar {
         self
     }
 
-    /// Rewrites the text of a MARKED segment in place, from any callback.
-    ///
-    /// `node_id` is the segment label's `VirtualView` node - the one that
-    /// carries the marker given to [`StatusBarSegment::with_marker`], found
-    /// with `CallbackInfo::get_node_id_by_marker`. The label's private
-    /// dataset is downcast INSIDE this function, the new text stored, and the
-    /// node's view re-rendered (`CallbackInfo::trigger_virtual_view_rerender`)
-    /// at the size the new text measures to - so only this label re-renders,
-    /// the bar re-flows around it, and nothing else in the window is touched.
-    /// No `RefreshDom`, no DOM diff, no app-data-model round trip: this is
-    /// how a word count keeps up with typing (`AzWriter`'s status bar reads
-    /// the committed text from an `On::TextChanged` callback and lands it
-    /// here).
-    ///
-    /// Returns `false` (and changes nothing) when `node_id` does not name a
-    /// live marked segment: no layout result, no dataset, or a dataset of
-    /// some other widget's type. Returns `true` without re-rendering when the
-    /// text is unchanged, so calling it on every keystroke is free when
-    /// nothing moved.
+    /// Updates the text of a marked `VirtualView` status bar segment at `node_id` in place without rebuilding the parent DOM (`false` if invalid).
     pub fn update_segment_label(
         info: &mut CallbackInfo,
         node_id: DomNodeId,

@@ -227,7 +227,7 @@ impl IrohLoadBalancer {
             .is_some_and(|room| room.backbone.contains(&peer))
     }
 
-    /// Rooms of up to `room_size` people let every peer forward (8 unless set); a larger room picks max(ceil(sqrt N), ceil(N / 8)) forwarders, grown by capacity. Applies from the next `select_backbone`.
+    /// Sets the full-mesh threshold to `room_size` peers (default 8); larger rooms select `max(ceil(sqrt(N)), ceil(N / 8))` forwarders ordered by capacity.
     pub fn set_mesh_cap(&mut self, room_size: u32) {
         if let Some(room) = self.room_mut() {
             room.mesh_cap = room_size;

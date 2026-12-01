@@ -310,7 +310,7 @@ impl Popover {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -393,14 +393,8 @@ impl Popover {
         s
     }
 
-    /// Renders the popover: the `__azul-native-popover` wrapper holding the
-    /// clickable anchor (`__azul-native-popover-trigger`) and the panel's
-    /// `<transient-window>` (the panel is `__azul-native-popover-content`).
-    ///
-    /// Rendering goes through the theme modules (as `Button::dom` does):
-    /// each hands [`Self::build`] its skin. Unpinned (`theme: None`), the
-    /// popover follows the APP theme: built in the look of the theme its DOM
-    /// is built for.
+    /// Renders the popover into a `Dom` subtree with the `__azul-native-popover`
+    /// class.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

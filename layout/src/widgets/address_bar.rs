@@ -506,7 +506,7 @@ impl AddressBar {
         self.path = path;
     }
 
-    /// [`Self::set_path`] for the builder chain.
+    /// Builder method for `set_path`.
     #[must_use]
     pub fn with_path(mut self, path: AzString) -> Self {
         self.set_path(path);
@@ -518,7 +518,7 @@ impl AddressBar {
         self.search = search;
     }
 
-    /// [`Self::set_search`] for the builder chain.
+    /// Builder method for `set_search`.
     #[must_use]
     pub fn with_search(mut self, search: AzString) -> Self {
         self.set_search(search);
@@ -530,7 +530,7 @@ impl AddressBar {
         self.search_shortcut = shortcut;
     }
 
-    /// [`Self::set_search_shortcut`] for the builder chain.
+    /// Builder method for `set_search_shortcut`.
     #[must_use]
     pub fn with_search_shortcut(mut self, shortcut: AzString) -> Self {
         self.set_search_shortcut(shortcut);
@@ -542,7 +542,7 @@ impl AddressBar {
         self.search_placeholder = placeholder;
     }
 
-    /// [`Self::set_search_placeholder`] for the builder chain.
+    /// Builder method for `set_search_placeholder`.
     #[must_use]
     pub fn with_search_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_search_placeholder(placeholder);
@@ -556,7 +556,7 @@ impl AddressBar {
         self.can_go_up = up;
     }
 
-    /// [`Self::set_can_go`] for the builder chain.
+    /// Builder method for `set_can_go`.
     #[must_use]
     pub const fn with_can_go(mut self, back: bool, forward: bool, up: bool) -> Self {
         self.set_can_go(back, forward, up);
@@ -568,7 +568,7 @@ impl AddressBar {
         self.editing = editing;
     }
 
-    /// [`Self::set_editing`] for the builder chain.
+    /// Builder method for `set_editing`.
     #[must_use]
     pub const fn with_editing(mut self, editing: bool) -> Self {
         self.set_editing(editing);
@@ -580,34 +580,31 @@ impl AddressBar {
         self.show_recent = show_recent;
     }
 
-    /// [`Self::set_recent`] for the builder chain.
+    /// Builder method for `set_recent`.
     #[must_use]
     pub const fn with_recent(mut self, show_recent: bool) -> Self {
         self.set_recent(show_recent);
         self
     }
 
-    /// The location's icon at the start of the breadcrumb box (a Material
-    /// icon name; empty draws none) - see [`Self::icon`].
+    /// Sets the leading Material icon name shown in the breadcrumb bar (empty hides the icon; see `icon`).
     pub fn set_icon(&mut self, icon: AzString) {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
         self
     }
 
-    /// How wide the bar is, in px: the trail's leading segments that do not
-    /// fit fold into the overflow menu at its start (0 never folds) - see
-    /// [`Self::available_width`].
+    /// Sets available width in pixels so leading breadcrumb segments fold into an overflow menu (`0` disables folding; see `available_width`).
     pub const fn set_available_width(&mut self, px: f32) {
         self.available_width = px;
     }
 
-    /// [`Self::set_available_width`] for the builder chain.
+    /// Builder method for `set_available_width`.
     #[must_use]
     pub const fn with_available_width(mut self, px: f32) -> Self {
         self.set_available_width(px);
@@ -631,7 +628,7 @@ impl AddressBar {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -647,7 +644,7 @@ impl AddressBar {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<AddressBarOnEventCallback>>(
         mut self,
@@ -666,10 +663,7 @@ impl AddressBar {
         s
     }
 
-    /// The bar's DOM. The look comes from the theme module
-    /// (`themes::flat::address_bar` / `themes::flora::address_bar`); `None`
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks.
+    /// Builds the address bar DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

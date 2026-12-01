@@ -294,9 +294,7 @@ impl DateRangePickerView {
         }
     }
 
-    /// `range` picked, the months turned so it shows (its start's month on
-    /// the left, or - for a range ending more than a month later - the
-    /// month before its end).
+    /// Creates a `DateRangePickerView` preselected to `range` with visible calendar months scrolled to display it.
     #[must_use]
     pub fn with_range(range: DateRange) -> Self {
         let start = Self::create(range.start.year, range.start.month);
@@ -445,7 +443,7 @@ impl DateRangePicker {
         self.view = view;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub const fn with_view(mut self, view: DateRangePickerView) -> Self {
         self.set_view(view);
@@ -457,7 +455,7 @@ impl DateRangePicker {
         self.presets = presets;
     }
 
-    /// [`Self::set_presets`] for the builder chain.
+    /// Builder method for `set_presets`.
     #[must_use]
     pub fn with_presets(mut self, presets: DateRangePresetVec) -> Self {
         self.set_presets(presets);
@@ -469,14 +467,14 @@ impl DateRangePicker {
         self.week_start = week_start;
     }
 
-    /// [`Self::set_week_start`] for the builder chain.
+    /// Builder method for `set_week_start`.
     #[must_use]
     pub const fn with_week_start(mut self, week_start: DatePickerWeekStart) -> Self {
         self.set_week_start(week_start);
         self
     }
 
-    /// The hook every action reports to (the NEXT view in `event.view`).
+    /// Sets the event callback receiving user changes (`event.view` holds the updated view).
     pub fn set_on_event<C: Into<DateRangePickerOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -485,7 +483,7 @@ impl DateRangePicker {
         self.on_event = Some(DateRangePickerOnEvent::create(data, callback)).into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<DateRangePickerOnEventCallback>>(
         mut self,
@@ -501,7 +499,7 @@ impl DateRangePicker {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -712,9 +710,7 @@ fn spacer(px: f32) -> azul_core::dom::Dom {
 }
 
 impl DateRangePicker {
-    /// Renders the picker: the presets, the two months, the summary line -
-    /// the calendars in the date picker's look, the rest in the theme's
-    /// range-picker skin (pinned, or both merged to follow the app theme).
+    /// Builds the date-range picker DOM (presets, dual calendars, and summary line) styled for the active theme.
     #[must_use]
     pub fn dom(self) -> azul_core::dom::Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks::skins_of};

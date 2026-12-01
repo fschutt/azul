@@ -288,22 +288,20 @@ macro_rules! impl_secret_vec {
 }
 
 impl AzString {
-    /// Whether this string holds a secret ([`Self::set_secret`]).
+    /// Whether this string holds a secret (`set_secret`).
     #[inline]
     #[must_use]
     pub const fn is_secret(&self) -> bool {
         self.vec.is_secret()
     }
 
-    /// Mark this string as a secret (a password, a keyring secret): its
-    /// buffer, and the buffer of every clone of it, is zeroed before it is
-    /// freed. A copy made another way (`as_str().to_string()`) is not.
+    /// Marks this string as sensitive so its buffer and future clones are zeroed in memory before being freed.
     #[inline]
     pub const fn set_secret(&mut self, secret: bool) {
         self.vec.set_secret(secret);
     }
 
-    /// Zero this string's bytes now and empty it ([`U8Vec::zeroize`]).
+    /// Zero this string's bytes now and empty it (`U8Vec::zeroize`).
     pub fn zeroize(&mut self) {
         self.vec.zeroize();
     }
@@ -380,9 +378,7 @@ impl AzString {
         }
     }
 
-    /// A translation KEY rather than display text: the string is `key`, marked
-    /// localizable, so the layout pass replaces it with the key's translation
-    /// in the active locale.
+    /// Creates a localizable translation key resolved against the active locale during layout.
     #[must_use]
     pub fn tr(key: &str) -> Self {
         let mut s = Self::from(key);
@@ -390,8 +386,7 @@ impl AzString {
         s
     }
 
-    /// Was this string made with [`Self::tr`] (or marked with
-    /// [`Self::set_localizable`])?
+    /// Returns whether this string was created with `tr` or marked localizable with `set_localizable`.
     #[inline]
     #[must_use]
     pub const fn is_localizable(&self) -> bool {
@@ -546,11 +541,7 @@ impl AzString {
         unsafe { Self::from_utf16_with_byte_order(ptr, len, u16::from_be_bytes) }
     }
 
-    /// Creates a new `AzString` from UTF-8 bytes with lossy conversion.
-    /// Invalid UTF-8 sequences are replaced with the Unicode replacement character (U+FFFD).
-    ///
-    /// # Safety
-    /// - `ptr` must be valid for reading `len` bytes
+    /// Creates a `String` from UTF-8 bytes, replacing invalid sequences with the Unicode replacement character (U+FFFD).
     #[inline]
     #[must_use]
     pub unsafe fn from_utf8_lossy(ptr: *const u8, len: usize) -> Self {

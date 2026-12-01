@@ -689,7 +689,7 @@ impl WizardWelcomePage {
         self.logo = logo;
     }
 
-    /// [`Self::set_logo`] for the builder chain.
+    /// Builder method for `set_logo`.
     #[must_use]
     pub fn with_logo(mut self, logo: AzString) -> Self {
         self.set_logo(logo);
@@ -759,7 +759,7 @@ impl WizardLicensePage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -772,7 +772,7 @@ impl WizardLicensePage {
         self.reason = reason;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(mut self, accept_label: AzString, reason: AzString) -> Self {
         self.set_labels(accept_label, reason);
@@ -784,7 +784,7 @@ impl WizardLicensePage {
         self.accepted = accepted;
     }
 
-    /// [`Self::set_accepted`] for the builder chain.
+    /// Builder method for `set_accepted`.
     #[must_use]
     pub const fn with_accepted(mut self, accepted: bool) -> Self {
         self.set_accepted(accepted);
@@ -796,7 +796,7 @@ impl WizardLicensePage {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -807,7 +807,7 @@ impl WizardLicensePage {
         self
     }
 
-    /// The validation hook: empty once accepted, else [`Self::reason`].
+    /// The validation hook: empty once accepted, else `reason`.
     #[must_use]
     pub fn blocked_reason(&self) -> AzString {
         if self.accepted {
@@ -934,7 +934,7 @@ impl WizardDestinationPage {
         self.available_known = true;
     }
 
-    /// [`Self::set_available`] for the builder chain.
+    /// Builder method for `set_available`.
     #[must_use]
     pub const fn with_available(mut self, bytes: u64) -> Self {
         self.set_available(bytes);
@@ -946,7 +946,7 @@ impl WizardDestinationPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -970,7 +970,7 @@ impl WizardDestinationPage {
         self.available_label = available_label;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(
         mut self,
@@ -996,7 +996,7 @@ impl WizardDestinationPage {
         self.short_reason = short_reason;
     }
 
-    /// [`Self::set_reasons`] for the builder chain.
+    /// Builder method for `set_reasons`.
     #[must_use]
     pub fn with_reasons(mut self, empty_reason: AzString, short_reason: AzString) -> Self {
         self.set_reasons(empty_reason, short_reason);
@@ -1008,7 +1008,7 @@ impl WizardDestinationPage {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1147,7 +1147,7 @@ impl WizardComponentsPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -1159,7 +1159,7 @@ impl WizardComponentsPage {
         self.total_label = label;
     }
 
-    /// [`Self::set_total_label`] for the builder chain.
+    /// Builder method for `set_total_label`.
     #[must_use]
     pub fn with_total_label(mut self, label: AzString) -> Self {
         self.set_total_label(label);
@@ -1171,7 +1171,7 @@ impl WizardComponentsPage {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1193,9 +1193,7 @@ impl WizardComponentsPage {
             .sum()
     }
 
-    /// Ticks (`checked`) or clears component `index`: its parts follow it
-    /// (a required part stays ticked), and every group above it is ticked
-    /// while any of its parts is. A required component cannot be cleared.
+    /// Checks or unchecks component `index`, propagating selection to child parts and ancestor groups (required components remain checked).
     pub fn toggle(&mut self, index: usize, checked: bool) {
         let mut v = core::mem::replace(
             &mut self.components,
@@ -1372,7 +1370,7 @@ impl WizardOptionsPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -1384,7 +1382,7 @@ impl WizardOptionsPage {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1453,7 +1451,7 @@ impl WizardSummaryPage {
         self.rows = StringPairVec::from_vec(v);
     }
 
-    /// [`Self::add_row`] for the builder chain.
+    /// Builder method for `add_row`.
     #[must_use]
     pub fn with_row(mut self, key: AzString, value: AzString) -> Self {
         self.add_row(key, value);
@@ -1465,7 +1463,7 @@ impl WizardSummaryPage {
         self.intro = intro;
     }
 
-    /// [`Self::set_intro`] for the builder chain.
+    /// Builder method for `set_intro`.
     #[must_use]
     pub fn with_intro(mut self, intro: AzString) -> Self {
         self.set_intro(intro);
@@ -1557,7 +1555,7 @@ impl WizardProgressPage {
         self.status = status;
     }
 
-    /// [`Self::set_status`] for the builder chain.
+    /// Builder method for `set_status`.
     #[must_use]
     pub fn with_status(mut self, status: AzString) -> Self {
         self.set_status(status);
@@ -1569,7 +1567,7 @@ impl WizardProgressPage {
         self.current_item = item;
     }
 
-    /// [`Self::set_current_item`] for the builder chain.
+    /// Builder method for `set_current_item`.
     #[must_use]
     pub fn with_current_item(mut self, item: AzString) -> Self {
         self.set_current_item(item);
@@ -1581,7 +1579,7 @@ impl WizardProgressPage {
         self.log = log;
     }
 
-    /// [`Self::set_log`] for the builder chain.
+    /// Builder method for `set_log`.
     #[must_use]
     pub fn with_log(mut self, log: StringVec) -> Self {
         self.set_log(log);
@@ -1593,7 +1591,7 @@ impl WizardProgressPage {
         self.show_log = show;
     }
 
-    /// [`Self::set_show_log`] for the builder chain.
+    /// Builder method for `set_show_log`.
     #[must_use]
     pub const fn with_show_log(mut self, show: bool) -> Self {
         self.set_show_log(show);
@@ -1606,7 +1604,7 @@ impl WizardProgressPage {
         self.hide_label = hide;
     }
 
-    /// [`Self::set_details_labels`] for the builder chain.
+    /// Builder method for `set_details_labels`.
     #[must_use]
     pub fn with_details_labels(mut self, show: AzString, hide: AzString) -> Self {
         self.set_details_labels(show, hide);
@@ -1618,7 +1616,7 @@ impl WizardProgressPage {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,
@@ -1766,7 +1764,7 @@ impl WizardFinishPage {
         self.logo = logo;
     }
 
-    /// [`Self::set_logo`] for the builder chain.
+    /// Builder method for `set_logo`.
     #[must_use]
     pub fn with_logo(mut self, logo: AzString) -> Self {
         self.set_logo(logo);
@@ -1778,7 +1776,7 @@ impl WizardFinishPage {
         self.options = options;
     }
 
-    /// [`Self::set_options`] for the builder chain.
+    /// Builder method for `set_options`.
     #[must_use]
     pub fn with_options(mut self, options: WizardOptionVec) -> Self {
         self.set_options(options);
@@ -1790,7 +1788,7 @@ impl WizardFinishPage {
         self.on_event = on_event_of(data, callback);
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<WizardPageOnEventCallback>>(
         mut self,

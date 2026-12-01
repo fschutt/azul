@@ -422,14 +422,7 @@ impl KeyModifiers {
         !self.shift && !self.ctrl && !self.alt && !self.meta
     }
 
-    /// Is the platform's PRIMARY shortcut modifier held? Cmd (`meta`) on
-    /// macOS, Ctrl everywhere else - the modifier of Copy, Save, Undo and of
-    /// a list's toggle-click.
-    ///
-    /// Test this, never `ctrl || meta`: on a Mac Ctrl+click is the secondary
-    /// click and Ctrl+S is not Save, and elsewhere the Win key is not Ctrl.
-    /// "macOS" means [`crate::window::mac_shortcut_conventions`]: an X11
-    /// window on a Mac follows the Linux rule.
+    /// Returns whether the platform primary shortcut modifier is held (Cmd on macOS, Ctrl on other platforms).
     #[must_use]
     pub fn primary_down(&self) -> bool {
         self.primary_down_for(crate::window::mac_shortcut_conventions())

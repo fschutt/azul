@@ -359,13 +359,13 @@ pub struct CodeViewLine {
 }
 
 impl CodeViewLine {
-    /// A line of `text` with the colours `spans`.
+    /// A line of `text` with the colors `spans`.
     #[must_use]
     pub const fn create(text: AzString, spans: CodeViewSpanVec) -> Self {
         Self { text, spans }
     }
 
-    /// A plain line of `text` (no colours).
+    /// A plain line of `text` (no colors).
     #[must_use]
     pub const fn create_plain(text: AzString) -> Self {
         Self {
@@ -474,7 +474,7 @@ impl CodeViewView {
         self.cursors = CodeViewCursorVec::from_vec(alloc::vec![CodeViewCursor::create(at)]);
     }
 
-    /// [`Self::set_cursor`] for the builder chain.
+    /// Builder method for `set_cursor`.
     #[must_use]
     pub fn with_cursor(mut self, at: CodeViewPosition) -> Self {
         self.set_cursor(at);
@@ -731,7 +731,7 @@ impl Default for CodeView {
 
 impl CodeView {
     /// A view over `line_count` lines: 13 px text on 19 px lines, a gutter,
-    /// no data until [`Self::with_data_source`].
+    /// no data until `with_data_source`.
     #[must_use]
     pub fn create(line_count: u32) -> Self {
         Self {
@@ -758,7 +758,7 @@ impl CodeView {
         self.view = view;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub fn with_view(mut self, view: CodeViewView) -> Self {
         self.set_view(view);
@@ -770,7 +770,7 @@ impl CodeView {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -782,7 +782,7 @@ impl CodeView {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -794,7 +794,7 @@ impl CodeView {
         self.line_count = line_count.max(1);
     }
 
-    /// [`Self::set_line_count`] for the builder chain.
+    /// Builder method for `set_line_count`.
     #[must_use]
     pub fn with_line_count(mut self, line_count: u32) -> Self {
         self.set_line_count(line_count);
@@ -811,7 +811,7 @@ impl CodeView {
         .into();
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
     #[must_use]
     pub fn with_data_source<C: Into<CodeViewDataSourceCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_data_source(data, callback);
@@ -827,7 +827,7 @@ impl CodeView {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<CodeViewOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -840,7 +840,7 @@ impl CodeView {
         self.viewport_height = height;
     }
 
-    /// [`Self::set_viewport`] for the builder chain.
+    /// Builder method for `set_viewport`.
     #[must_use]
     pub const fn with_viewport(mut self, width: f32, height: f32) -> Self {
         self.set_viewport(width, height);
@@ -852,7 +852,7 @@ impl CodeView {
         self.line_height = px;
     }
 
-    /// [`Self::set_line_height`] for the builder chain.
+    /// Builder method for `set_line_height`.
     #[must_use]
     pub const fn with_line_height(mut self, px: f32) -> Self {
         self.set_line_height(px);
@@ -864,7 +864,7 @@ impl CodeView {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -876,7 +876,7 @@ impl CodeView {
         self.tab_width = columns.max(1);
     }
 
-    /// [`Self::set_tab_width`] for the builder chain.
+    /// Builder method for `set_tab_width`.
     #[must_use]
     pub fn with_tab_width(mut self, columns: u32) -> Self {
         self.set_tab_width(columns);
@@ -888,7 +888,7 @@ impl CodeView {
         self.show_line_numbers = show;
     }
 
-    /// [`Self::set_show_line_numbers`] for the builder chain.
+    /// Builder method for `set_show_line_numbers`.
     #[must_use]
     pub const fn with_show_line_numbers(mut self, show: bool) -> Self {
         self.set_show_line_numbers(show);
@@ -900,7 +900,7 @@ impl CodeView {
         self.read_only = read_only;
     }
 
-    /// [`Self::set_read_only`] for the builder chain.
+    /// Builder method for `set_read_only`.
     #[must_use]
     pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.set_read_only(read_only);
@@ -912,7 +912,7 @@ impl CodeView {
         self.highlight_current_line = highlight;
     }
 
-    /// [`Self::set_highlight_current_line`] for the builder chain.
+    /// Builder method for `set_highlight_current_line`.
     #[must_use]
     pub const fn with_highlight_current_line(mut self, highlight: bool) -> Self {
         self.set_highlight_current_line(highlight);
@@ -924,7 +924,7 @@ impl CodeView {
         self.theme = Some(theme).into();
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -2570,10 +2570,7 @@ pub(crate) fn resolve(cv: CodeView) -> CodeViewResolved {
 }
 
 impl CodeView {
-    /// The view's DOM. The data callback is asked ONCE for the lines in
-    /// view; the look comes from the theme module
-    /// (`themes::flat::code_view` / `themes::flora::code_view`), `None`
-    /// carrying both looks.
+    /// Builds the virtualized code view DOM, querying line callbacks once per visible line.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

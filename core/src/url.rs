@@ -63,11 +63,7 @@ impl_result!(
 );
 
 impl Url {
-    /// Parse a URL from a string
-    ///
-    /// # Errors
-    ///
-    /// Returns a `UrlParseError` if `s` is not a valid absolute URL.
+    /// Parses a URL string, returning `Url` or a `UrlParseError`.
     #[cfg(feature = "url")]
     pub fn parse(s: &str) -> Result<Self, UrlParseError> {
         use ::url::Url as UrlParser;
@@ -142,11 +138,7 @@ impl Url {
         spawn_opener(self.href.as_str(), false)
     }
 
-    /// Opens a file in its default app, or a folder in the file manager
-    /// (`open` on macOS, `xdg-open` on Linux and the BSDs, `explorer` on
-    /// Windows; the path is one argument, no shell parses it). `true` once
-    /// the opener started (`false` where the platform has none). A headless
-    /// or scripted test run starts nothing and answers `true`, as [`Self::open`].
+    /// Opens a file in its default application or reveals a folder in the system file manager, returning `true` if launched.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn open_path(path: &str) -> bool {

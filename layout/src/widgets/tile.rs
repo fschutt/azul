@@ -129,7 +129,7 @@ impl TileCapacity {
         self.total > 0 && (self.free as f64) < (self.total as f64) * 0.1
     }
 
-    /// "324 GB free of 456 GB".
+    /// Returns a formatted capacity label (for example `"324 GB free of 456 GB"`).
     #[must_use]
     pub fn label(&self) -> AzString {
         AzString::from(alloc::format!(
@@ -266,7 +266,7 @@ impl Tile {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -278,7 +278,7 @@ impl Tile {
         self.detail = detail;
     }
 
-    /// [`Self::set_detail`] for the builder chain.
+    /// Builder method for `set_detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: AzString) -> Self {
         self.set_detail(detail);
@@ -290,7 +290,7 @@ impl Tile {
         self.capacity = OptionTileCapacity::Some(capacity);
     }
 
-    /// [`Self::set_capacity`] for the builder chain.
+    /// Builder method for `set_capacity`.
     #[must_use]
     pub const fn with_capacity(mut self, capacity: TileCapacity) -> Self {
         self.set_capacity(capacity);
@@ -302,7 +302,7 @@ impl Tile {
         self.is_selected = selected;
     }
 
-    /// [`Self::set_selected`] for the builder chain.
+    /// Builder method for `set_selected`.
     #[must_use]
     pub const fn with_selected(mut self, selected: bool) -> Self {
         self.set_selected(selected);
@@ -314,7 +314,7 @@ impl Tile {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -330,7 +330,7 @@ impl Tile {
         .into();
     }
 
-    /// [`Self::set_on_click`] for the builder chain.
+    /// Builder method for `set_on_click`.
     #[must_use]
     pub fn with_on_click<C: Into<TileOnClickCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_click(data, callback);
@@ -350,7 +350,7 @@ impl Tile {
         .into();
     }
 
-    /// [`Self::set_on_double_click`] for the builder chain.
+    /// Builder method for `set_on_double_click`.
     #[must_use]
     pub fn with_on_double_click<C: Into<TileOnClickCallback>>(
         mut self,

@@ -369,12 +369,7 @@ pub struct TimerCallbackInfo {
 }
 
 impl TimerCallbackInfo {
-    /// Report a diagnostic from inside this callback.
-    ///
-    /// The same sink `CallbackInfo::log` writes to, so a binding's callback
-    /// boundary can report a failure here instead of only to stderr - which
-    /// is what makes a failing timer callback visible to the app's log
-    /// pipeline rather than only to whoever is watching the terminal.
+    /// Writes a diagnostic log entry at `level` to the application log sink.
     pub fn log(&mut self, level: azul_core::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
             azul_core::resources::AppLogLevel::Off => "off",
@@ -496,15 +491,12 @@ impl TimerCallbackInfo {
         self.callback_info.remove_image_from_cache(id);
     }
 
-    /// Re-render ALL image callbacks across all DOMs (applied after callback returns)
-    ///
-    /// This is the most efficient way to update animated GL textures from a timer.
-    /// Triggers only texture re-rendering - no DOM rebuild or display list resubmission.
+    /// Re-renders all image callbacks across all DOMs after this timer returns.
     pub fn update_all_image_callbacks(&mut self) {
         self.callback_info.update_all_image_callbacks();
     }
 
-    /// Trigger re-rendering of a `VirtualView` (applied after callback returns)
+    /// Triggers a `VirtualView` at `(dom_id, node_id)` to re-invoke its callback after this timer returns.
     pub fn trigger_virtual_view_rerender(&mut self, dom_id: DomId, node_id: NodeId) {
         self.callback_info
             .trigger_virtual_view_rerender(dom_id, node_id);

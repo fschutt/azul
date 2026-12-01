@@ -1201,10 +1201,7 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    /// Add an E2E command `name`: a scenario step or a debug-server request
-    /// with that op runs `callback` (see [`crate::events::E2eCommand`]).
-    /// `op_def` describes it for `list_app_ops`. Replaces an earlier command
-    /// of the same name.
+    /// Registers an automated test/debug command handler under `name` with schema `op_def` (replaces any earlier command with the same name).
     pub fn add_e2e_command(
         &mut self,
         name: AzString,
@@ -1221,13 +1218,7 @@ impl AppConfig {
         self.e2e_commands = crate::events::E2eCommandVec::from_vec(list);
     }
 
-    /// Hold `hotkey` for the whole run, app-wide, running `callback` with
-    /// `data` when it is pressed - even while another app has the keyboard
-    /// focus. Replaces an earlier entry for the same accelerator.
-    ///
-    /// For hotkeys that depend on app state, derive them instead: in
-    /// `layout()` (`LayoutCallbackInfo::add_global_hotkey`), or, without a
-    /// window, in [`Self::with_global_hotkeys_callback`].
+    /// Registers an application-wide `hotkey` that invokes `callback` with `data`, replacing any earlier entry for the same shortcut.
     pub fn add_global_hotkey<C: Into<crate::callbacks::CoreCallback>>(
         &mut self,
         hotkey: crate::global_hotkey::GlobalHotkey,
@@ -1244,8 +1235,7 @@ impl AppConfig {
         self.global_hotkeys = crate::global_hotkey::GlobalHotkeyCallbackDataVec::from_vec(list);
     }
 
-    /// Derive the app-level global hotkeys from the app's state with `cb`
-    /// (see [`crate::global_hotkey::GlobalHotkeysCallbackType`]).
+    /// Sets a callback (`GlobalHotkeysCallbackType`) that derives app-wide global hotkeys from application state.
     #[must_use]
     pub fn with_global_hotkeys_callback<C: Into<crate::global_hotkey::GlobalHotkeysCallback>>(
         mut self,
@@ -1255,8 +1245,7 @@ impl AppConfig {
         self
     }
 
-    /// In-place [`Self::with_global_hotkeys_callback`]. Takes the bare
-    /// function or a host-language callback (`GlobalHotkeysCallback`).
+    /// In-place version of `with_global_hotkeys_callback`.
     pub fn set_global_hotkeys_callback<C: Into<crate::global_hotkey::GlobalHotkeysCallback>>(
         &mut self,
         cb: C,
@@ -1265,89 +1254,82 @@ impl AppConfig {
             crate::global_hotkey::OptionGlobalHotkeysCallback::Some(cb.into());
     }
 
-    /// Start the app in a mode: `Some(mode)` pins every window to light or
-    /// dark, `None` (the default, "system") follows the desktop. See
-    /// [`Self::mode`]; switch it later with `CallbackInfo::set_mode`.
+    /// Pins the app to light or dark mode (`Some(mode)`), or follows the system setting (`None`, the default).
+    /// See `mode`; switch at runtime with `CallbackInfo::set_mode`.
     #[must_use]
     pub const fn with_mode(mut self, mode: crate::window::OptionDarkLightMode) -> Self {
         self.set_mode(mode);
         self
     }
 
-    /// In-place [`Self::with_mode`].
+    /// In-place version of `with_mode`.
     pub const fn set_mode(&mut self, mode: crate::window::OptionDarkLightMode) {
         self.mode = mode;
     }
 
     /// Returns the config whose windows anti-alias their text as `settings` say
-    /// (see [`Self::text_antialiasing`]).
+    /// (see `text_antialiasing`).
     #[must_use]
     pub const fn with_text_antialiasing(mut self, settings: TextAntialiasing) -> Self {
         self.set_text_antialiasing(settings);
         self
     }
 
-    /// In-place [`Self::with_text_antialiasing`].
+    /// In-place version of `with_text_antialiasing`.
     pub const fn set_text_antialiasing(&mut self, settings: TextAntialiasing) {
         self.text_antialiasing = settings;
     }
 
-    /// Start the app in the theme `name` (`"flat"`, `"flora"`, ...): every
-    /// window's `@theme(<name>)` blocks apply, the other themes' are inert.
-    /// See [`Self::theme`]; switch it later with `CallbackInfo::set_theme`.
+    /// Starts the application in the named theme (`"flat"`, `"flora"`, etc.); see `theme` and `CallbackInfo::set_theme`.
     #[must_use]
     pub fn with_theme(mut self, name: AzString) -> Self {
         self.set_theme(name);
         self
     }
 
-    /// In-place [`Self::with_theme`].
+    /// In-place version of `with_theme`.
     pub fn set_theme(&mut self, name: AzString) {
         self.theme = name;
     }
 
     /// Set the theme's words and capitals in `families`, a CSS `font-family`
-    /// list (see [`Self::theme_font`]).
+    /// list (see `theme_font`).
     #[must_use]
     pub fn with_theme_font(mut self, families: AzString) -> Self {
         self.set_theme_font(families);
         self
     }
 
-    /// In-place [`Self::with_theme_font`].
+    /// In-place version of `with_theme_font`.
     pub fn set_theme_font(&mut self, families: AzString) {
         self.theme_font = families;
     }
 
-    /// Returns the config whose TLS connections trust `trust_roots` unless their own config
-    /// names a set (see [`Self::trust_roots`]): pin the app's servers' roots, or distrust a
-    /// public root, once for every connection.
+    /// Sets default TLS trust roots for all app connections unless overridden per request config (see `trust_roots`).
     #[must_use]
     pub fn with_trust_roots(mut self, trust_roots: crate::tls::TrustRoots) -> Self {
         self.set_trust_roots(trust_roots);
         self
     }
 
-    /// In-place [`Self::with_trust_roots`].
+    /// In-place version of `with_trust_roots`.
     pub fn set_trust_roots(&mut self, trust_roots: crate::tls::TrustRoots) {
         self.trust_roots = trust_roots;
     }
 
-    /// Light every window of the app with `light` (see [`Self::light`]).
+    /// Light every window of the app with `light` (see `light`).
     #[must_use]
     pub const fn with_light(mut self, light: crate::light::Light) -> Self {
         self.light = light;
         self
     }
 
-    /// In-place [`Self::with_light`].
+    /// In-place version of `with_light`.
     pub const fn set_light(&mut self, light: crate::light::Light) {
         self.light = light;
     }
 
-    /// Name the app: `app_id` is its reverse-DNS id (`org.example.Editor`).
-    /// See [`Self::app_id`] for where each OS uses it and where the
-    /// platform's own declaration wins.
+    /// Sets the reverse-DNS application identifier (such as `org.example.Editor`) used for platform window classes, desktop entries, and notifications.
     #[must_use]
     pub fn with_app_id(mut self, app_id: AzString) -> Self {
         self.set_app_id(app_id);
@@ -1359,15 +1341,7 @@ impl AppConfig {
         self.app_id = app_id;
     }
 
-    /// Register a font face the app ships, under `family` (the name a
-    /// stylesheet's `font-family` uses), before the app runs: every window
-    /// draws with it. `bytes` is a TrueType or OpenType file. Call it once
-    /// per face - regular, italic, bold - with the same family: each face's
-    /// weight and style come from its own tables, and the face covers exactly
-    /// the code points of its cmap, so a character it lacks falls to the next
-    /// family of the stack. The face stands where its family stands in a
-    /// stack; an installed copy of the same family wins, as for the faces
-    /// azul bundles.
+    /// Registers a TrueType or OpenType font face (`bytes`) under CSS `family` name across all windows (installed system copies take precedence).
     pub fn add_font(&mut self, family: AzString, bytes: U8Vec) {
         let empty = NamedFontVec::from_const_slice(&[]);
         let mut fonts = core::mem::replace(&mut self.bundled_fonts, empty).into_library_owned_vec();
@@ -1375,7 +1349,7 @@ impl AppConfig {
         self.bundled_fonts = NamedFontVec::from_vec(fonts);
     }
 
-    /// [`Self::add_font`] for a builder chain.
+    /// `add_font` for a builder chain.
     #[must_use]
     pub fn with_font(mut self, family: AzString, bytes: U8Vec) -> Self {
         self.add_font(family, bytes);
@@ -1480,7 +1454,7 @@ impl AppConfig {
     }
 
     /// Install the app-level notification handler (see
-    /// [`AppConfig::notification_handler`]), replacing any earlier one.
+    /// `AppConfig::notification_handler`), replacing any earlier one.
     pub fn set_notification_handler<I: Into<crate::callbacks::CoreCallback>>(
         &mut self,
         data: RefAny,
@@ -1550,17 +1524,7 @@ impl AppConfig {
         self.component_libraries = ComponentLibraryVec::from_vec(libs);
     }
 
-    /// Register an entire component library.
-    ///
-    /// Calls `register_fn` immediately and adds the returned
-    /// `ComponentLibrary` to the config. Uses `name` as the library name
-    /// (overriding whatever the function sets). If a library with the same
-    /// name already exists, it is replaced wholesale.
-    ///
-    /// # C API
-    /// ```c
-    /// AzAppConfig_addComponentLibrary(&config, AzString_fromConstStr("vendor"), my_lib_fn);
-    /// ```
+    /// Registers a named component library by invoking `register_fn` once (replacing any existing library with the same name).
     pub fn add_component_library<R: Into<RegisterComponentLibraryFn>>(
         &mut self,
         name: AzString,
@@ -1585,16 +1549,8 @@ impl AppConfig {
         self.component_libraries = ComponentLibraryVec::from_vec(libs);
     }
 
-    /// Register a route mapping a URL pattern to a layout callback.
-    ///
-    /// On web: each route becomes an HTTP endpoint. On desktop: the first
-    /// route (or `"/"`) is the initial layout, and `CallbackInfo::switch_route()`
-    /// swaps the active callback.
-    ///
-    /// # C API
-    /// ```c
-    /// AzAppConfig_addRoute(&config, AzString_fromConstStr("/user/:id"), layout_user);
-    /// ```
+    /// Registers a route mapping a URL pattern to a layout callback; the first route (or `/`) is the initial route.
+    /// Registering the same pattern again replaces the previous entry. Switch active routes with `CallbackInfo::switch_route`.
     pub fn add_route<P: Into<AzString>, L: Into<LayoutCallback>>(
         &mut self,
         pattern: P,
@@ -2511,7 +2467,7 @@ impl ImageRef {
         }
     }
 
-    /// NOTE: returns (0, 0) for a Callback
+    /// Returns the image's logical dimensions, or `(0, 0)` for callback-backed images.
     #[allow(clippy::cast_precision_loss)] // image/graphics: bounded pixel/colour/dimension/unit casts
     #[must_use]
     pub const fn get_size(&self) -> LogicalSize {
@@ -3334,11 +3290,7 @@ impl DabProfile {
 }
 
 impl RawImage {
-    /// A whole tightly packed RGBA8 or BGRA8 image (`src`, alpha ignored) as
-    /// tightly packed NV12 in `dst`'s matrix and range (luma per pixel, each
-    /// chroma pair from the average of its 2x2 block): [`rgba_to_nv12`] for
-    /// the C API. None when `src` is not RGBA8 / BGRA8, `dst` is not NV12 or
-    /// `bytes` is shorter than `width x height` pixels.
+    /// Converts tightly packed RGBA8 or BGRA8 pixels to NV12 (`dst` specifies color matrix and range), returning `None` on invalid inputs.
     #[must_use]
     pub fn rgba_to_nv12(
         bytes: &[u8],
@@ -3352,41 +3304,28 @@ impl RawImage {
             .into()
     }
 
-    /// A copy scaled down to fit `max_w x max_h` (aspect kept) as straight
-    /// RGBA8 - a thumbnail, sampled by the area-averaging scaler
-    /// ([`crate::image_scale::resample_rgba`]). `None` for a source the
-    /// scaler cannot read (16-bit, float or two-channel pixels) and for an
-    /// empty one.
+    /// Returns an RGBA8 copy scaled down to fit within `max_w` x `max_h` while preserving aspect ratio, or `None` for empty or unsupported formats.
     #[must_use]
     pub fn thumbnail(&self, max_w: u32, max_h: u32) -> Option<Self> {
         crate::image_scale::thumbnail(self, max_w, max_h)
     }
 
-    /// `width x height` scaled DOWN (never up) to fit `max_w x max_h`, the
-    /// aspect kept, at least one pixel per axis; `0 x 0` for an empty size
-    /// or box: the size [`Self::thumbnail`] makes, for an app that sizes its
-    /// own buffer by the same rule (a video decoder's output, a monitor).
+    /// Scales `width` x `height` down (never up) to fit within `max_w` x `max_h` while keeping aspect ratio (`0` x `0` for empty inputs).
     #[must_use]
     pub fn fit_within(width: u32, height: u32, max_w: u32, max_h: u32) -> crate::geom::PhysicalSizeU32 {
         let (w, h) = crate::image_scale::fit_within(width, height, max_w, max_h);
         crate::geom::PhysicalSizeU32::new(w, h)
     }
 
-    /// A copy resampled to exactly `width x height` - up or down, the
-    /// aspect not kept ([`Self::thumbnail`] keeps it) - as straight RGBA8
-    /// (area-averaging down, bilinear up). `None` for a source the scaler
-    /// cannot read (16-bit, float or two-channel pixels), for an empty one
-    /// and for a zero size.
+    /// Returns an RGBA8 copy resampled to exact `width` x `height` dimensions without preserving aspect ratio (`thumbnail` preserves aspect ratio).
+    /// Returns `None` for zero sizes, empty images, or unsupported pixel formats (such as 16-bit, float, or two-channel images).
     #[must_use]
     pub fn resized(&self, width: u32, height: u32) -> Option<Self> {
         crate::image_scale::resized(self, width, height)
     }
 
-    /// An 8-bit RGBA image, `width x height`, from `pixels`: rows top to
-    /// bottom, four bytes per pixel (`width * height * 4` bytes; a buffer of
-    /// another length makes `ImageRef::create_rawimage` refuse the image).
-    /// `premultiplied_alpha`: whether the colour channels are already
-    /// multiplied by alpha (an opaque image is both).
+    /// Creates a top-to-bottom 8-bit RGBA image (`width` x `height`) from tightly packed `pixels` (`width * height * 4` bytes).
+    /// Set `premultiplied_alpha` to indicate whether color channels are already multiplied by alpha.
     #[must_use]
     pub const fn create_rgba8(
         width: u32,

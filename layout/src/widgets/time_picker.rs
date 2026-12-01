@@ -509,7 +509,7 @@ impl TimePicker {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -539,19 +539,19 @@ impl TimePicker {
         self.state.inner.hour = i64::from(self.state.inner.hour).clamp(lo, hi) as u32;
     }
 
-    /// Builder variant of [`Self::set_24h`].
+    /// Builder variant of `set_24h`.
     #[must_use]
     pub fn with_24h(mut self, is_24h: bool) -> Self {
         self.set_24h(is_24h);
         self
     }
 
-    /// Sets the AM/PM flag (only meaningful in 12-hour mode).
+    /// Sets the AM/PM state (applies in 12-hour mode).
     pub const fn set_pm(&mut self, is_pm: bool) {
         self.state.inner.is_pm = is_pm;
     }
 
-    /// Builder variant of [`Self::set_pm`].
+    /// Builder variant of `set_pm`.
     #[must_use]
     pub const fn with_pm(mut self, is_pm: bool) -> Self {
         self.set_pm(is_pm);
@@ -571,7 +571,7 @@ impl TimePicker {
         .into();
     }
 
-    /// Builder variant of [`Self::set_on_change`].
+    /// Builder variant of `set_on_change`.
     #[must_use]
     pub fn with_on_change<C: Into<TimePickerOnChangeCallback>>(
         mut self,

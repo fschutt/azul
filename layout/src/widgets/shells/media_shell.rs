@@ -75,7 +75,7 @@ impl MediaShell {
         self.sidebar_ratio = ratio;
     }
 
-    /// [`Self::set_sidebar_ratio`] for the builder chain.
+    /// Builder method for `set_sidebar_ratio`.
     #[must_use]
     pub const fn with_sidebar_ratio(mut self, ratio: f32) -> Self {
         self.set_sidebar_ratio(ratio);
@@ -90,7 +90,7 @@ impl MediaShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: sidebar | content, the
+    /// The `OfficeShell` this shell is: sidebar | content, the
     /// now-playing bar as the footer.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

@@ -355,19 +355,12 @@ impl AudioSink {
         taken
     }
 
-    /// Sample frames (per channel) the output took and has not played yet:
-    /// how far ahead of the listener the app is. `0` on a closed handle, and
-    /// for a device that cannot tell (its writes block until the frames are
-    /// nearly out). The headless synthetic sink plays in real time, so its
-    /// queue empties as the wall clock runs.
+    /// Returns the number of sample frames queued in the output device and not yet played (`0` if closed or unreported by the backend).
     pub fn queued_frames(&self) -> u64 {
         unsafe { (self.ptr as *const AudioSinkInner).as_ref() }.map_or(0, AudioSinkInner::queued)
     }
 
-    /// Sample frames (per channel) the listener has heard so far: what the
-    /// output took minus what it still has queued. A media clock: divide by
-    /// the sample rate for seconds (an audio track is the master clock a
-    /// video follows). `0` on a closed handle.
+    /// Returns the number of sample frames per channel played so far (`0` on a closed handle).
     pub fn samples_played(&self) -> u64 {
         unsafe { (self.ptr as *const AudioSinkInner).as_ref() }
             .map_or(0, |inner| inner.samples_taken.saturating_sub(inner.queued()))
@@ -390,7 +383,7 @@ impl AudioSink {
         }
     }
 
-    /// Plays on after [`pause`](Self::pause).
+    /// Plays on after `pause`.
     pub fn resume(&self) {
         let Some(inner) = (unsafe { (self.ptr as *mut AudioSinkInner).as_mut() }) else {
             return;
@@ -442,20 +435,14 @@ impl AudioSink {
         let _ = self.try_play(frame);
     }
 
-    /// Frames the output device took from [`play`](Self::play) so far. A
-    /// frame the device did not take (its queue full, the write failed) is
-    /// not counted, and a closed handle counts nothing (`0`). A headless
-    /// run's synthetic sink counts every frame.
+    /// Returns the number of sample frames accepted by the output device so far (`0` on a closed handle).
     pub fn frames_played(&self) -> u64 {
         unsafe { (self.ptr as *const AudioSinkInner).as_ref() }
             .map(|i| i.frames_played)
             .unwrap_or(0)
     }
 
-    /// Why this sink is not open, readable enough to show the user: no output
-    /// device, no audio backend in this build, the device refused the
-    /// format, or a headless run without the synthetic sink. `None` while the
-    /// sink is open, after an explicit `close`, and on a default handle.
+    /// Returns a user-facing reason why the audio sink failed to open, or `None` while open, after `close`, or on a default handle.
     pub fn error_message(&self) -> OptionString {
         self.error.clone()
     }

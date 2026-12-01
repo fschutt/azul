@@ -494,25 +494,21 @@ impl TerminalModes {
         }
     }
 
-    /// The bytes `key` with `modifiers` sends to the program; empty when the
-    /// key sends nothing of its own (a letter, a digit: its text comes as
-    /// typed text) or is the app's (anything with Cmd / the Windows key).
+    /// Encodes a non-text key press with `modifiers` into terminal escape bytes (returns empty for printable keys or OS/command shortcuts).
     #[must_use]
     pub fn encode_key(&self, key: VirtualKeyCode, modifiers: KeyModifiers) -> U8Vec {
         U8Vec::from_vec(key_bytes(self, key, modifiers).unwrap_or_default())
     }
 
     /// The bytes typed `text` sends: its UTF-8, the control characters left
-    /// out (they come from [`Self::encode_key`]).
+    /// out (they come from `encode_key`).
     #[must_use]
     pub fn encode_text(&self, text: AzString) -> U8Vec {
         let typed: String = text.as_str().chars().filter(|c| !c.is_control()).collect();
         U8Vec::from_vec(typed.into_bytes())
     }
 
-    /// The bytes a paste of `text` sends: bracketed when the program asked
-    /// for it (any ESC in the text dropped, so a paste cannot end the
-    /// bracket), otherwise every line break as a carriage return.
+    /// Encodes pasted `text` for the terminal (wrapping in bracketed-paste sequences with `ESC` stripped when enabled, or translating newlines to CR).
     #[must_use]
     pub fn encode_paste(&self, text: AzString) -> U8Vec {
         let text = text.as_str();
@@ -886,7 +882,7 @@ pub struct TerminalPalette {
 }
 
 impl TerminalPalette {
-    /// Every colour `c` (a starting point for a palette built in code).
+    /// Every color `c` (a starting point for a palette built in code).
     #[must_use]
     pub const fn uniform(c: ChartColor) -> Self {
         Self {
@@ -914,17 +910,14 @@ impl TerminalPalette {
     }
 
     /// Flat's terminal: dark text on the page white by day, the desktop's
-    /// night console at night (Windows Terminal's Campbell colours) -
+    /// night console at night (Windows Terminal's Campbell colors) -
     /// `themes::flat::terminal_palette`.
     #[must_use]
     pub const fn flat() -> Self {
         crate::widgets::themes::flat::terminal_palette()
     }
 
-    /// Flora's "ink" terminal: the code panel's warm ink ground in both
-    /// modes (`--fl-code-bg #211F1B`, `--fl-code-fg #E4E1D6`; the dark
-    /// room `#141414` / `#E2E2E2` at night), the ANSI colours from Flora's
-    /// accent families - `themes::flora::terminal_palette`.
+    /// Returns Flora's ink terminal palette with ANSI colors matched to Flora accents.
     #[must_use]
     pub const fn flora_ink() -> Self {
         crate::widgets::themes::flora::terminal_palette()
@@ -939,7 +932,7 @@ impl TerminalPalette {
         }
     }
 
-    /// ANSI colour `index` (0..15; past 15 the last bright one).
+    /// ANSI color `index` (0..15; past 15 the last bright one).
     #[must_use]
     pub const fn ansi(&self, index: u8) -> ChartColor {
         match index {
@@ -962,7 +955,7 @@ impl TerminalPalette {
         }
     }
 
-    /// The colour `color` is drawn in (`foreground` for the default ink,
+    /// The color `color` is drawn in (`foreground` for the default ink,
     /// `background` for the default ground).
     #[must_use]
     pub const fn color_of(&self, color: TerminalColor) -> ChartColor {
@@ -1436,8 +1429,8 @@ impl Default for TerminalView {
 }
 
 impl TerminalView {
-    /// A view at 13 px with the app theme's colours, no data until
-    /// [`Self::with_data_source`].
+    /// A view at 13 px with the app theme's colors, no data until
+    /// `with_data_source`.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -1451,8 +1444,7 @@ impl TerminalView {
         }
     }
 
-    /// Where the screen comes from: `callback(data, grid)` whenever the view
-    /// renders - the grid is the columns x rows it has room for.
+    /// Sets the render callback supplying cell content for the visible terminal grid dimensions.
     pub fn set_data_source<C: Into<TerminalViewDataSourceCallback>>(
         &mut self,
         data: RefAny,
@@ -1465,7 +1457,7 @@ impl TerminalView {
         .into();
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
     #[must_use]
     pub fn with_data_source<C: Into<TerminalViewDataSourceCallback>>(
         mut self,
@@ -1489,7 +1481,7 @@ impl TerminalView {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<TerminalViewOnEventCallback>>(
         mut self,
@@ -1500,12 +1492,12 @@ impl TerminalView {
         self
     }
 
-    /// The colours (a user's colour scheme).
+    /// The colors (a user's color scheme).
     pub const fn set_palette(&mut self, palette: TerminalPalette) {
         self.palette = OptionTerminalPalette::Some(palette);
     }
 
-    /// [`Self::set_palette`] for the builder chain.
+    /// Builder method for `set_palette`.
     #[must_use]
     pub const fn with_palette(mut self, palette: TerminalPalette) -> Self {
         self.set_palette(palette);
@@ -1517,7 +1509,7 @@ impl TerminalView {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -1529,7 +1521,7 @@ impl TerminalView {
         self.line_height = px;
     }
 
-    /// [`Self::set_line_height`] for the builder chain.
+    /// Builder method for `set_line_height`.
     #[must_use]
     pub const fn with_line_height(mut self, px: f32) -> Self {
         self.set_line_height(px);
@@ -1541,7 +1533,7 @@ impl TerminalView {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -1553,7 +1545,7 @@ impl TerminalView {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -2767,10 +2759,7 @@ extern "C" fn merge_terminal(mut new_data: RefAny, mut old_data: RefAny) -> RefA
 }
 
 impl TerminalView {
-    /// The view's DOM: a node that fills its container (`position:
-    /// absolute`, inset 0 - give the container `position: relative` and a
-    /// size) holding the keys, the pointer and the focus, and a
-    /// `VirtualView` in it that renders the rows the data callback gives.
+    /// Builds the terminal view DOM filling its positioned container (`VirtualView` renders rows from the data source).
     #[must_use]
     pub fn dom(self) -> Dom {
         let palette = self

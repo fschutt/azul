@@ -77,7 +77,7 @@ pub mod node_id {
         /// The zero/first node ID (index 0).
         pub const ZERO: Self = Self { inner: 0 };
 
-        /// Creates a new `NodeId` from a zero-based index.
+        /// Creates a `NodeId` from a zero-based node index.
         #[inline]
         #[must_use]
         pub const fn new(value: usize) -> Self {

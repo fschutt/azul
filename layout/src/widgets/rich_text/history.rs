@@ -56,10 +56,7 @@ impl RichTextHistory {
         }
     }
 
-    /// Records a step: `before` is the document as it was before it. A step
-    /// of the same group as the one before it (typing on in one block) adds
-    /// nothing - the snapshot before the first keystroke covers them all. A
-    /// new step forgets what was undone.
+    /// Records an undo snapshot `before` for an edit, coalescing consecutive edits with the same `group` and clearing the redo stack.
     pub fn record(&mut self, before: &RichTextDoc, group: RichEditGroup) {
         let merges = group != RichEditGroup::None && group == self.group;
         self.group = group;

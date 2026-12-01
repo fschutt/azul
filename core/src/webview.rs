@@ -139,8 +139,8 @@ pub struct WebViewNavigation {
 }
 
 impl WebViewNavigation {
-    /// The query parameter `name` of [`Self::url`], decoded
-    /// ([`url_query_param`]); `None` when the query has none of that name.
+    /// The query parameter `name` of `url`, decoded
+    /// (`url_query_param`); `None` when the query has none of that name.
     /// What a sign-in callback reads the `code` (or the `error`) with.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value

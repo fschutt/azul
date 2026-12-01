@@ -1138,13 +1138,7 @@ impl FilePath {
         dir_delete_all(self.inner.as_str())
     }
 
-    /// Reads the entire file at this path as bytes, resuming `on_result`
-    /// with a [`FileReadBytesResult`].
-    ///
-    /// Never blocks the calling activation in an observable way: the read
-    /// happens here on desktop, and the callback runs as a fresh activation
-    /// after the current one returns (same frame on desktop, a later task on
-    /// web). `data` is handed back to the callback untouched.
+    /// Reads the entire file as bytes and invokes `on_result` with a `FileReadBytesResult`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn read_bytes(
@@ -1335,10 +1329,7 @@ impl DiskSpace {
         self.total.saturating_sub(self.free)
     }
 
-    /// `bytes` as a file manager writes it: "500 B", "1.5 KB", "324 GB" -
-    /// 1024 per step, one decimal below ten, none above (Explorer's rule).
-    /// The one byte-size formatter: the Tile's capacity bar, the setup
-    /// wizard and the apps' size columns all write sizes with it.
+    /// Formats `bytes` as a human-readable IEC size string (for example, `"500 B"`, `"1.5 KB"`, `"324 GB"`).
     #[must_use]
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     pub fn format_bytes(bytes: u64) -> String {
@@ -1489,14 +1480,13 @@ pub fn disk_space_for_new(path: &str) -> Option<DiskSpace> {
 
 impl FilePath {
     /// The size and free space of the volume this path is on; `None` when the
-    /// path does not exist or the platform cannot tell. See [`disk_space`].
+    /// path does not exist or the platform cannot tell. See `disk_space`.
     #[must_use]
     pub fn disk_space(&self) -> Option<DiskSpace> {
         disk_space(self.inner.as_str())
     }
 
-    /// The size and free space of the volume this path WOULD be created on
-    /// (its nearest existing ancestor's). See [`disk_space_for_new`].
+    /// Returns the total and free disk space on the volume of this path's nearest existing ancestor.
     #[must_use]
     pub fn disk_space_for_new(&self) -> Option<DiskSpace> {
         disk_space_for_new(self.inner.as_str())

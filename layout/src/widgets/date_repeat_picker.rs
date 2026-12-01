@@ -244,10 +244,7 @@ impl DateRepeatRule {
         }
     }
 
-    /// The rule as the value of an RFC 5545 `RRULE` (`FREQ=WEEKLY;
-    /// INTERVAL=2;COUNT=10;BYDAY=MO,WE`), its parts in the order `FREQ`,
-    /// `INTERVAL` (when not 1), `COUNT` / `UNTIL` (a date), `BYMONTHDAY` /
-    /// `BYDAY`; empty when it does not repeat.
+    /// Formats this recurrence rule as an RFC 5545 `RRULE` value (empty if non-repeating).
     #[must_use]
     pub fn to_rrule(&self) -> AzString {
         let freq = match self.frequency {
@@ -297,11 +294,7 @@ impl DateRepeatRule {
         AzString::from(parts.join(";"))
     }
 
-    /// The rule an RRULE value (with or without its `RRULE:` name) makes for
-    /// an event or a to-do starting on `start`, when the form can show it;
-    /// `None` for a rule it cannot (another frequency, `BYSETPOS`, days that
-    /// are not the start's): the app keeps such a rule as it is. An empty
-    /// value is a rule that does not repeat.
+    /// Parses an RFC 5545 `RRULE` string relative to `start`, returning `None` if empty or using unsupported recurrence rules.
     #[must_use]
     pub fn from_rrule(rrule: AzString, start: DatePickerState) -> OptionDateRepeatRule {
         parse_rrule(rrule.as_str(), start).into()
@@ -632,7 +625,7 @@ impl DateRepeatPicker {
         .into();
     }
 
-    /// [`Self::set_on_change`] for the builder chain.
+    /// Builder method for `set_on_change`.
     #[must_use]
     pub fn with_on_change<C: Into<DateRepeatPickerOnChangeCallback>>(
         mut self,
@@ -648,7 +641,7 @@ impl DateRepeatPicker {
         self.week_start = week_start;
     }
 
-    /// [`Self::set_week_start`] for the builder chain.
+    /// Builder method for `set_week_start`.
     #[must_use]
     pub const fn with_week_start(mut self, week_start: DatePickerWeekStart) -> Self {
         self.set_week_start(week_start);
@@ -661,7 +654,7 @@ impl DateRepeatPicker {
         self.completion_option = shown;
     }
 
-    /// [`Self::set_completion_option`] for the builder chain.
+    /// Builder method for `set_completion_option`.
     #[must_use]
     pub const fn with_completion_option(mut self, shown: bool) -> Self {
         self.set_completion_option(shown);
@@ -673,7 +666,7 @@ impl DateRepeatPicker {
         self.end_option = shown;
     }
 
-    /// [`Self::set_end_option`] for the builder chain.
+    /// Builder method for `set_end_option`.
     #[must_use]
     pub const fn with_end_option(mut self, shown: bool) -> Self {
         self.set_end_option(shown);
@@ -686,7 +679,7 @@ impl DateRepeatPicker {
         self.month_weekday_option = shown;
     }
 
-    /// [`Self::set_month_weekday_option`] for the builder chain.
+    /// Builder method for `set_month_weekday_option`.
     #[must_use]
     pub const fn with_month_weekday_option(mut self, shown: bool) -> Self {
         self.set_month_weekday_option(shown);
@@ -706,7 +699,7 @@ impl DateRepeatPicker {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -721,10 +714,7 @@ impl DateRepeatPicker {
         s
     }
 
-    /// The editor's DOM. The look comes from the theme module
-    /// (`themes::flat::date_repeat_picker` / `themes::flora::
-    /// date_repeat_picker`); `None` carries both looks, each in its
-    /// `@theme(<name>)` block, and the app theme picks.
+    /// Builds the repeat-rule picker DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};

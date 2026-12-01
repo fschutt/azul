@@ -274,17 +274,7 @@ fn clamp_to_range(value: f32, min: f32, max: f32) -> f32 {
 }
 
 impl Slider {
-    /// Creates a slider with the given current value and `[min, max]` range.
-    /// Name this slider for assistive technology.
-    ///
-    /// ```ignore
-    /// Slider::create(vol, 0.0, 100.0).with_accessibility_name("Volume").dom()
-    /// ```
-    ///
-    /// Prefer this over patching the finished `Dom`: the widget forwards it
-    /// into the accessibility declaration it builds anyway, alongside the role
-    /// and the live value, and knowing the name at build time is what lets the
-    /// widget tell you when it is missing without crying wolf.
+    /// Sets the accessible name for the slider.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(mut self, name: S) -> Self {
         self.accessibility_name = Some(name.into()).into();
@@ -337,8 +327,7 @@ impl Slider {
         })
     }
 
-    /// Pick the widget theme. Unset (`None`), the widget follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }

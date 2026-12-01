@@ -125,10 +125,7 @@ impl ShellThemeAccent {
         }
     }
 
-    /// The family's colours in the light or the dark mode. At night the
-    /// accent keeps its stone; the deep tone lifts to the glow (ink on a dark
-    /// ground), the soft wash sinks to the deep tone, the focus ring is the
-    /// glow (flora.css: "only the focus ring lifts to --fl-glow").
+    /// Returns the accent color tokens for light (`dark = false`) or dark (`dark = true`) mode.
     #[must_use]
     pub const fn colors(self, dark: bool) -> ShellThemeAccentColors {
         let light = self.light();
@@ -222,7 +219,7 @@ impl ShellThemeScope {
         self.accent = accent;
     }
 
-    /// [`Self::set_accent`] for the builder chain.
+    /// Builder method for `set_accent`.
     #[must_use]
     pub const fn with_accent(mut self, accent: ShellThemeAccent) -> Self {
         self.set_accent(accent);
@@ -234,7 +231,7 @@ impl ShellThemeScope {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -257,9 +254,7 @@ impl ShellThemeScope {
         build(self, &look)
     }
 
-    /// The scope as the window's `<body>`: the root an app's `layout()`
-    /// returns. The body fills the window - no UA margin, the full height -
-    /// and the scope grows in it, so the shells' panes take the window.
+    /// Builds the shell theme scope as a full-height `<body>` root element.
     #[must_use]
     pub fn body(self) -> Dom {
         Dom::create_body()

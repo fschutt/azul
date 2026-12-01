@@ -144,17 +144,14 @@ impl Zip {
         !self.ptr.is_null()
     }
 
-    /// Append a file entry. A repeated path is kept as-is: ZIP permits
-    /// duplicates, and silently dropping one would lose data the caller
-    /// believes it stored.
+    /// Appends a file entry at `path` (allows duplicate paths per the ZIP specification).
     pub fn add_file(&mut self, path: AzString, data: U8Vec) {
         if let Some(z) = self.archive_mut() {
             z.add_file(path.as_str().to_string(), data.as_ref().to_vec());
         }
     }
 
-    /// Append a directory entry (no data). Only needed for readers that
-    /// expect explicit directory records - file paths may contain `/` freely.
+    /// Appends an explicit empty directory entry (optional; file paths may already include `/` separators).
     pub fn add_directory(&mut self, path: AzString) {
         if let Some(z) = self.archive_mut() {
             z.add_directory(path.as_str().to_string());
@@ -210,10 +207,7 @@ impl Zip {
             .is_some_and(|e| e.is_directory)
     }
 
-    /// Contents of the entry at `path`; empty if absent.
-    ///
-    /// Ambiguous with a real zero-byte entry - use `contains` when the
-    /// difference matters.
+    /// Returns the bytes of the entry at `path`, or an empty vector if missing (use `contains` to distinguish missing entries from zero-byte files).
     #[must_use]
     pub fn get_file(&self, path: AzString) -> U8Vec {
         self.archive()
@@ -224,17 +218,13 @@ impl Zip {
             )
     }
 
-    /// Compress to ZIP bytes with deflate level 6.
-    ///
-    /// Empty on failure or without the `zip` feature - test the result rather
-    /// than assuming it worked.
+    /// Compresses the archive into ZIP bytes using deflate level 6 (returns empty on failure or without the `zip` feature).
     #[must_use]
     pub fn to_bytes(&self) -> U8Vec {
         self.to_bytes_with_level(6)
     }
 
-    /// Compress to ZIP bytes. `level` 0 stores uncompressed (fastest, right
-    /// for already-compressed payloads); 1-9 deflate at that level.
+    /// Compresses the archive into ZIP bytes (`level` 0 stores uncompressed; 1-9 deflates).
     #[must_use]
     pub fn to_bytes_with_level(&self, level: u8) -> U8Vec {
         #[cfg(feature = "zip")]

@@ -356,13 +356,7 @@ impl RibbonTheme {
         }
     }
 
-    /// The Office 2010 palette (Silver), the flat theme's ribbon and the
-    /// default: white paper fading to silver in the band, Outlook's orange
-    /// File tab, grey captions, the warm yellow hover in a gold rim, the
-    /// orange pressed face, the deeper yellow of a toggled-on command. A
-    /// palette that keeps these hover and pressed colours is painted with
-    /// Office 2010's two-stop faces (the band's fade, the yellow / orange
-    /// gradients); any other is painted in its plain colours.
+    /// Returns the default Office 2010 silver palette for the flat ribbon theme.
     #[must_use]
     pub const fn office_2010() -> Self {
         Self {
@@ -395,11 +389,7 @@ impl RibbonTheme {
         same(self.hover_bg, flat::LIGHT_HB) && same(self.pressed_bg, flat::LIGHT_PT)
     }
 
-    /// Extracts a ribbon palette from the OS theme (accent color, selection
-    /// colors, separators). Colors the platform does not report fall back to
-    /// the the Office-2013-era look palette. Pass `SystemStyle::detect()` for the live
-    /// system theme, or a preset `SystemStyle` for platform mockups.
-    /// Takes the style by value (FFI constructor convention).
+    /// Builds a `RibbonTheme` palette from `SystemStyle`, falling back to Word 2013 colors for metrics the platform does not report.
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -2134,24 +2124,19 @@ impl RibbonStyle {
         Self::from_theme(RibbonTheme::office_2013())
     }
 
-    /// The Office 2010 look (see [`RibbonTheme::office_2010`]) - the default,
-    /// and the flat theme's ribbon.
+    /// Returns the default Office 2010 flat-theme `RibbonStyle` (see `RibbonTheme::office_2010`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self::from_theme(RibbonTheme::office_2010())
     }
 
-    /// Derives every part style from the given palette. This is the styling
-    /// override API: build a [`RibbonTheme`] (or start from a preset), then
-    /// replace individual `*_style` fields for finer control.
+    /// Derives a `RibbonStyle` from `theme` so individual `*_style` fields can be customized.
     #[must_use]
     pub const fn from_theme(theme: RibbonTheme) -> Self {
         Self::from_theme_handed(theme, Handedness::RightHanded)
     }
 
-    /// [`Self::from_theme`] with an explicit hand: the mobile group list sits
-    /// on the dominant-hand side so the thumb reaches it. Independent of text
-    /// direction - see [`Handedness`].
+    /// Derives a `RibbonStyle` from `theme` with explicit `Handedness` for mobile group-list placement.
     #[must_use]
     pub const fn from_theme_handed(theme: RibbonTheme, handedness: Handedness) -> Self {
         Self {
@@ -2211,7 +2196,7 @@ impl RibbonStyle {
     }
 
     /// The `container_style` this bundle renders with: the caller's override if there is one,
-    /// else derived from [`Self::theme`].
+    /// else derived from `theme`.
     #[must_use]
     pub fn resolved_container_style(&self) -> CssPropertyWithConditionsVec {
         self.container_style
@@ -2653,7 +2638,7 @@ impl RibbonStyle {
     }
 
     /// Derives the ribbon style from the OS theme (see
-    /// [`RibbonTheme::from_system`]). Pass `SystemStyle::detect()` for the
+    /// `RibbonTheme::from_system`). Pass `SystemStyle::detect()` for the
     /// live system look, e.g. to render a "system native" ribbon.
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
@@ -2661,12 +2646,7 @@ impl RibbonStyle {
         Self::from_theme_handed(RibbonTheme::from_system(style), handedness)
     }
 
-    /// Returns a [`ComboBox`] with this ribbon's field look injected through
-    /// the combobox's public style fields (flat 1px border, 22px field, 12px
-    /// text - the the Office-2013-era look font-name/font-size pickers). `width` is the
-    /// total field width in px. Demonstrates (and exercises) the widget
-    /// style-injection API; tweak the returned combobox further by replacing
-    /// any of its `*_style` fields.
+    /// Creates a `ComboBox` styled to match this ribbon's inline picker fields at `width` px.
     #[must_use]
     pub fn styled_combo_box(&self, items: StringVec, text: AzString, width: isize) -> ComboBox {
         let mut combo = ComboBox::new(items).with_text(text);
@@ -3146,7 +3126,7 @@ impl RibbonAppButton {
         self
     }
 
-    /// Sets the drop-down the button opens (see [`Self::menu`]).
+    /// Sets the drop-down the button opens (see `menu`).
     pub fn set_menu(&mut self, menu: Dom) {
         self.menu = OptionDom::Some(menu);
     }
@@ -3282,12 +3262,12 @@ impl RibbonGroup {
     }
 
     /// Sets the icon the group's button shows when the group collapses
-    /// (see [`Self::icon`]).
+    /// (see `icon`).
     pub fn set_icon(&mut self, icon: AzString) {
         self.icon = icon;
     }
 
-    /// Builder method: [`Self::set_icon`].
+    /// Builder method: `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -3307,7 +3287,7 @@ impl RibbonGroup {
     }
 
     /// Appends every item of `items`, in order (what folding
-    /// [`Self::with_item`] over a list does).
+    /// `with_item` over a list does).
     pub fn add_items(&mut self, items: RibbonItemVec) {
         for item in items.as_ref() {
             self.items.push(item.clone());
@@ -3364,7 +3344,7 @@ impl RibbonColumn {
     }
 
     /// Appends every item of `items`, in order (what folding
-    /// [`Self::with_item`] over a list does).
+    /// `with_item` over a list does).
     pub fn add_items(&mut self, items: RibbonItemVec) {
         for item in items.as_ref() {
             self.items.push(item.clone());
@@ -3407,7 +3387,7 @@ impl RibbonRow {
     }
 
     /// Appends every item of `items`, in order (what folding
-    /// [`Self::with_item`] over a list does).
+    /// `with_item` over a list does).
     pub fn add_items(&mut self, items: RibbonItemVec) {
         for item in items.as_ref() {
             self.items.push(item.clone());
@@ -3445,8 +3425,8 @@ impl RibbonButton {
     }
 
     /// Makes this a split button: `on_arrow_click` runs when its arrow part
-    /// is clicked (see [`Self::on_arrow_click`]); the arrow becomes
-    /// [`RibbonArrow::Split`].
+    /// is clicked (see `on_arrow_click`); the arrow becomes
+    /// `RibbonArrow::Split`.
     pub fn set_on_arrow_click<C: Into<super::button::ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -3457,7 +3437,7 @@ impl RibbonButton {
             Some(super::button::ButtonOnClick::create(data, on_arrow_click)).into();
     }
 
-    /// Builder method: [`Self::set_on_arrow_click`].
+    /// Builder method: `set_on_arrow_click`.
     #[must_use]
     pub fn with_on_arrow_click<C: Into<super::button::ButtonOnClickCallback>>(
         mut self,
@@ -3476,12 +3456,12 @@ impl RibbonButton {
     }
 
     /// Names an icon-only button for assistive technology (see
-    /// [`Self::alt`]).
+    /// `alt`).
     pub fn set_alt(&mut self, alt: AzString) {
         self.alt = alt;
     }
 
-    /// Builder method: [`Self::set_alt`].
+    /// Builder method: `set_alt`.
     #[must_use]
     pub fn with_alt(mut self, alt: AzString) -> Self {
         self.set_alt(alt);
@@ -3489,7 +3469,7 @@ impl RibbonButton {
     }
 
     /// Disables the button: `reason` says why the command cannot run now
-    /// (an empty reason enables it again). See [`Self::disabled_reason`].
+    /// (an empty reason enables it again). See `disabled_reason`.
     pub fn set_disabled(&mut self, reason: AzString) {
         self.disabled_reason = reason;
     }
@@ -3560,12 +3540,12 @@ impl RibbonGallery {
     }
 
     /// Lays the gallery out as a list of commands in `columns` columns
-    /// (0: the classic strip); see [`Self::columns`].
+    /// (0: the classic strip); see `columns`.
     pub const fn set_columns(&mut self, columns: usize) {
         self.columns = columns;
     }
 
-    /// Builder method: [`Self::set_columns`].
+    /// Builder method: `set_columns`.
     #[must_use]
     pub const fn with_columns(mut self, columns: usize) -> Self {
         self.set_columns(columns);
@@ -3573,12 +3553,12 @@ impl RibbonGallery {
     }
 
     /// Shows `visible` cells in the ribbon (0: every cell); see
-    /// [`Self::visible`].
+    /// `visible`.
     pub const fn set_visible(&mut self, visible: usize) {
         self.visible = visible;
     }
 
-    /// Builder method: [`Self::set_visible`].
+    /// Builder method: `set_visible`.
     #[must_use]
     pub const fn with_visible(mut self, visible: usize) -> Self {
         self.set_visible(visible);
@@ -3759,30 +3739,24 @@ impl Ribbon {
         self
     }
 
-    /// The shape of the tabs: the theme's buttons floating on the leather (`Auto`, the default,
-    /// at touch sizes on a phone; `Pills` names them on a desktop, `TouchPills` at touch sizes),
-    /// in a row as tall as a title bar on one leather surface with the content.
+    /// Sets the visual shape of the ribbon tabs (`Auto`, Aurora, square tabs, or `Pills`).
     pub const fn set_tab_style(&mut self, style: crate::widgets::tabs::TabStyle) {
         self.tab_style = style;
     }
 
-    /// [`Self::set_tab_style`] for the builder chain.
+    /// Builder method for `set_tab_style`.
     #[must_use]
     pub const fn with_tab_style(mut self, style: crate::widgets::tabs::TabStyle) -> Self {
         self.set_tab_style(style);
         self
     }
 
-    /// How the content opens and closes: the app makes `reveal` once
-    /// (`TabReveal::create`, with its `TabClickBehaviour`) and hands the same
-    /// one to every build, so the content shows as it did. The ribbon feeds
-    /// it the pointer and the clicks and tells the app of a tab the content
-    /// switched to through [`Self::on_tab_click`].
+    /// Connects this ribbon to a shared `TabReveal` handle controlling collapsible band reveal and reporting switches via `on_tab_click`.
     pub fn set_reveal(&mut self, reveal: TabReveal) {
         self.reveal = crate::widgets::tab_reveal::OptionTabReveal::Some(reveal);
     }
 
-    /// [`Self::set_reveal`] for the builder chain.
+    /// Builder method for `set_reveal`.
     #[must_use]
     pub fn with_reveal(mut self, reveal: TabReveal) -> Self {
         self.set_reveal(reveal);
@@ -3795,7 +3769,7 @@ impl Ribbon {
         self.strip_end = OptionDom::Some(dom);
     }
 
-    /// [`Self::set_strip_end`] for the builder chain.
+    /// Builder method for `set_strip_end`.
     #[must_use]
     pub fn with_strip_end(mut self, dom: Dom) -> Self {
         self.set_strip_end(dom);
@@ -3803,7 +3777,7 @@ impl Ribbon {
     }
 
     /// The width the ribbon is laid out in, px (see
-    /// [`Self::available_width`]); 0 or a width that is not a number: the
+    /// `available_width`); 0 or a width that is not a number: the
     /// window's.
     pub const fn set_available_width(&mut self, width: f32) {
         self.available_width = if width.is_finite() {
@@ -3813,29 +3787,26 @@ impl Ribbon {
         };
     }
 
-    /// [`Self::set_available_width`] for the builder chain.
+    /// Builder method for `set_available_width`.
     #[must_use]
     pub const fn with_available_width(mut self, width: f32) -> Self {
         self.set_available_width(width);
         self
     }
 
-    /// Pick the widget theme: the ribbon, its buttons and every embedded
-    /// widget without a theme of its own keep this look whatever the app
-    /// theme is. Unset (`None`), the ribbon follows the app theme
-    /// (`AppConfig::with_theme`, flat by default).
+    /// Pins the widget theme for the ribbon and its embedded controls (follows the app theme when unset).
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
-    /// Sets the application button ("FILE").
+    /// Sets the ribbon's left-side application button (such as "File").
     pub fn set_app_button(&mut self, app_button: RibbonAppButton) {
         self.app_button = Some(app_button).into();
     }
@@ -3847,18 +3818,12 @@ impl Ribbon {
         self
     }
 
-    /// Makes the tab strip the window's title bar (Firefox's tabs in the
-    /// titlebar): the strip runs up to the window's top edge and holds its
-    /// tabs `chrome`'s offsets in from it, clear of the window controls, and
-    /// everything around the tabs moves the window - a double click
-    /// maximizes it (zooms it on macOS). The tabs and the application button
-    /// stay controls. For a `WindowDecorations::NoTitle` window that shows no
-    /// title row above the ribbon.
+    /// Merges the ribbon tab strip into the window titlebar for `WindowDecorations::NoTitle` windows, keeping drag and double-click maximize areas.
     pub const fn set_tabs_in_titlebar(&mut self, chrome: TabsInTitlebar) {
         self.tabs_in_titlebar = OptionTabsInTitlebar::Some(chrome);
     }
 
-    /// [`Self::set_tabs_in_titlebar`] for the builder chain.
+    /// Builder method for `set_tabs_in_titlebar`.
     #[must_use]
     pub const fn with_tabs_in_titlebar(mut self, chrome: TabsInTitlebar) -> Self {
         self.set_tabs_in_titlebar(chrome);
@@ -3932,22 +3897,13 @@ impl Ribbon {
         self.themed(RibbonChromeMode::Adaptive)
     }
 
-    /// Builds ONLY the desktop chrome (tab strip + content band), with no
-    /// mobile nodes and no viewport conditions. Pair with
-    /// [`Self::dom_mobile`] by branching on
-    /// `LayoutCallbackInfo::viewport_bigger_than` in `layout()` - the
-    /// framework re-invokes `layout()` on every resize, so crossing the
-    /// breakpoint swaps the structure.
+    /// Builds the desktop ribbon DOM (tab strip and content band) without mobile nodes; pair with `dom_mobile` and `LayoutCallbackInfo::viewport_bigger_than`.
     #[must_use]
     pub fn dom_desktop(self) -> Dom {
         self.themed(RibbonChromeMode::Desktop)
     }
 
-    /// Builds ONLY the touch chrome: the full-width active-tab button (tap
-    /// opens the fullscreen tab picker, double-tap collapses the band), the
-    /// scrollable group list on the dominant-hand side, and ONE visible
-    /// group at a time (tapping a list entry swaps it in with no app
-    /// relayout). See [`Self::dom_desktop`] for the pairing contract.
+    /// Builds the compact touch ribbon DOM showing one group at a time; pair with `dom_desktop` and `LayoutCallbackInfo::viewport_bigger_than`.
     #[must_use]
     pub fn dom_mobile(self) -> Dom {
         self.themed(RibbonChromeMode::Mobile)

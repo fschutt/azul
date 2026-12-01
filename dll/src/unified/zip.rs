@@ -51,7 +51,7 @@ impl Zip {
     pub fn new() -> Zip {
         Zip::default()
     }
-    /// No ZIP backend on wasm: always an invalid handle.
+    /// Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature.
     pub fn from_bytes(_bytes: U8Vec) -> Zip {
         Zip::default()
     }

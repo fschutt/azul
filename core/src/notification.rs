@@ -190,14 +190,14 @@ impl Notification {
     }
 
     /// Show it at `unix_ms` (milliseconds since 1970, UTC) instead of now -
-    /// see [`Notification::deliver_at`].
+    /// see `Notification::deliver_at`.
     #[must_use]
     pub const fn with_deliver_at(mut self, unix_ms: u64) -> Self {
         self.deliver_at = OptionU64::Some(unix_ms);
         self
     }
 
-    /// See [`Notification::payload`].
+    /// See `Notification::payload`.
     #[must_use]
     pub fn with_payload(mut self, payload: AzString) -> Self {
         self.payload = payload;
@@ -210,7 +210,7 @@ impl Notification {
         self
     }
 
-    /// See [`Notification::icon`].
+    /// See `Notification::icon`.
     #[must_use]
     pub fn with_icon(mut self, path: AzString) -> Self {
         self.icon = OptionString::Some(path);

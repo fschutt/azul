@@ -359,12 +359,7 @@ impl ProgressBar {
         self.height = height;
     }
 
-    /// Name the bar for assistive technology, like every other widget's
-    /// `with_accessibility_name`:
-    ///
-    /// ```ignore
-    /// ProgressBar::create(40.0).with_accessibility_name("Upload").dom()
-    /// ```
+    /// Sets the accessible name for the progress bar.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(mut self, name: S) -> Self {
         self.accessibility_name = Some(name.into()).into();
@@ -377,8 +372,7 @@ impl ProgressBar {
         self
     }
 
-    /// Pick the widget theme. Unset (`None`), the bar follows the app theme
-    /// (`AppConfig::with_theme`, flat by default).
+    /// Sets the widget theme.
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
@@ -391,16 +385,7 @@ impl ProgressBar {
         self
     }
 
-    /// Build the widget: a `VirtualView` node (explicitly sized to
-    /// [`height`](Self::height)) whose callback renders [`render_bar`]
-    /// (`Self::render_bar`) into the node's bounds. The node carries the
-    /// widget's private dataset so [`update_progress`](Self::update_progress)
-    /// can find and mutate it later - see the module docs for the fast path.
-    ///
-    /// Unpinned (`theme: None`, the default), the bar follows the APP theme:
-    /// its `VirtualView` renders the bar in both themes and merges them in
-    /// the structure of the theme it is rendered for
-    /// (`render_virtual_view_following`).
+    /// Builds a `VirtualView`-backed progress bar DOM supporting in-place progress updates via `update_progress`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, UiTheme};
@@ -430,13 +415,7 @@ impl ProgressBar {
         true
     }
 
-    /// Renders this progress bar into a [`Dom`] tree consisting of a container div
-    /// with two children: the filled bar and the remaining empty space.
-    ///
-    /// This is the tree the `VirtualView` callback returns on every
-    /// (re-)render; [`dom`](Self::dom) is the wrapper that mounts it. Calling
-    /// it directly gives the bare bar with NO fast-path machinery - useful for
-    /// embedding in a context that manages its own updates.
+    /// Renders the inner progress bar DOM subtree (use `dom()` for normal usage supporting `update_progress`).
     #[must_use]
     pub fn render_bar(self) -> Dom {
         use crate::widgets::themes::{flat, flora, UiTheme};

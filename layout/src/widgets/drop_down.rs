@@ -169,29 +169,19 @@ impl DropDown {
         }
     }
 
-    /// Selects the choice at `index` - what the trigger DISPLAYS.
-    ///
-    /// A drop-down is rebuilt from the host's state on every layout, so the
-    /// host must write the index its `on_choice_change` callback was handed
-    /// back here; otherwise the trigger keeps showing choice 0 no matter what
-    /// the user picks (there was no setter at all, so this was the only
-    /// possible outcome). An out-of-range index displays the empty string
-    /// rather than panicking, the same as an empty choice list.
+    /// Sets the selected option index (`0`-based; out-of-range indices display an empty selection).
     pub const fn set_selected(&mut self, index: usize) {
         self.selected = index;
     }
 
-    /// Builder variant of [`Self::set_selected`].
+    /// Builder variant of `set_selected`.
     #[must_use]
     pub const fn with_selected(mut self, index: usize) -> Self {
         self.set_selected(index);
         self
     }
 
-    /// Appends an `<optgroup>`: the heading `label` over `options`, which are
-    /// appended to [`Self::choices`]. The heading is shown in the menu but is
-    /// never a choice - it cannot be picked, keyboard navigation passes over
-    /// it, and every index the widget reports keeps counting options only.
+    /// Appends a non-selectable `<optgroup>` heading `label` followed by `options` without shifting option indexes.
     pub fn add_optgroup(&mut self, label: AzString, options: StringVec) {
         let first_choice = self.choices.len();
         let len = options.len();
@@ -212,20 +202,19 @@ impl DropDown {
         self.groups = groups.into();
     }
 
-    /// [`Self::add_optgroup`] for the builder chain.
+    /// Builder method for `add_optgroup`.
     #[must_use]
     pub fn with_optgroup(mut self, label: AzString, options: StringVec) -> Self {
         self.add_optgroup(label, options);
         self
     }
 
-    /// Pin the widget theme: the widget keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -245,7 +234,7 @@ impl DropDown {
         .into();
     }
 
-    /// Builder variant of [`Self::set_on_choice_change`].
+    /// Builder variant of `set_on_choice_change`.
     #[must_use]
     pub fn with_on_choice_change<C: Into<DropDownOnChoiceChangeCallback>>(
         mut self,

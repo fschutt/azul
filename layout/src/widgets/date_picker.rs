@@ -1135,25 +1135,24 @@ impl DatePicker {
         }
     }
 
-    /// The weekday the date grid's rows start on (see [`Self::week_start`]).
+    /// The weekday the date grid's rows start on (see `week_start`).
     pub const fn set_week_start(&mut self, week_start: DatePickerWeekStart) {
         self.week_start = week_start;
     }
 
-    /// [`Self::set_week_start`] for the builder chain.
+    /// Builder method for `set_week_start`.
     #[must_use]
     pub const fn with_week_start(mut self, week_start: DatePickerWeekStart) -> Self {
         self.set_week_start(week_start);
         self
     }
 
-    /// Pin the widget theme: the picker keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -1167,35 +1166,31 @@ impl DatePicker {
         Self::create(year, month, 1).with_mode(DatePickerMode::Month)
     }
 
-    /// `<input type=week>`: picks an ISO 8601 week (value `YYYY-Www`) of the
-    /// week-numbering year `year`; `week` is clamped to the weeks that year
-    /// has. The state holds the week's Monday; the calendar is the day grid,
-    /// Monday-first, and a click anywhere in a week picks the whole week.
+    /// Creates an ISO 8601 week picker (`YYYY-Www`) initialized to `year` and `week` (clamped to valid weeks in `year`).
     #[must_use]
     pub fn create_week(year: u32, week: u32) -> Self {
         let (y, m, d) = iso_week_monday(year, week);
         Self::create(y, m, d).with_mode(DatePickerMode::Week)
     }
 
-    /// Switch what the picker picks (see [`DatePickerMode`]).
+    /// Switch what the picker picks (see `DatePickerMode`).
     pub const fn set_mode(&mut self, mode: DatePickerMode) {
         self.mode = mode;
     }
 
-    /// [`Self::set_mode`] for the builder chain.
+    /// Builder method for `set_mode`.
     #[must_use]
     pub const fn with_mode(mut self, mode: DatePickerMode) -> Self {
         self.set_mode(mode);
         self
     }
 
-    /// The name the value is submitted under in a
-    /// [`crate::widgets::form::Form`].
+    /// Sets the form submission field name used inside a `Form`.
     pub fn set_name(&mut self, name: AzString) {
         self.name = Some(name).into();
     }
 
-    /// [`Self::set_name`] for the builder chain.
+    /// Builder method for `set_name`.
     #[must_use]
     pub fn with_name(mut self, name: AzString) -> Self {
         self.set_name(name);
@@ -1203,12 +1198,12 @@ impl DatePicker {
     }
 
     /// Show the calendar itself, always open, in place of the field and its
-    /// popup (see [`Self::inline`]).
+    /// popup (see `inline`).
     pub const fn set_inline(&mut self, inline: bool) {
         self.inline = inline;
     }
 
-    /// [`Self::set_inline`] for the builder chain.
+    /// Builder method for `set_inline`.
     #[must_use]
     pub const fn with_inline(mut self, inline: bool) -> Self {
         self.set_inline(inline);
@@ -1216,12 +1211,12 @@ impl DatePicker {
     }
 
     /// Today's date, ringed in the grid when its month is displayed (see
-    /// [`Self::today`]).
+    /// `today`).
     pub const fn set_today(&mut self, year: u32, month: u32, day: u32) {
         self.today = OptionDatePickerState::Some(DatePickerState { year, month, day });
     }
 
-    /// [`Self::set_today`] for the builder chain.
+    /// Builder method for `set_today`.
     #[must_use]
     pub const fn with_today(mut self, year: u32, month: u32, day: u32) -> Self {
         self.set_today(year, month, day);
@@ -1229,25 +1224,21 @@ impl DatePicker {
     }
 
     /// Light the days from `start` to `end`, both included, where the
-    /// displayed month has them (see [`Self::range_start`]): a calendar's
+    /// displayed month has them (see `range_start`): a calendar's
     /// date navigator showing which days the calendar shows.
     pub const fn set_range(&mut self, start: DatePickerState, end: DatePickerState) {
         self.range_start = OptionDatePickerState::Some(start);
         self.range_end = OptionDatePickerState::Some(end);
     }
 
-    /// [`Self::set_range`] for the builder chain.
+    /// Builder method for `set_range`.
     #[must_use]
     pub const fn with_range(mut self, start: DatePickerState, end: DatePickerState) -> Self {
         self.set_range(start, end);
         self
     }
 
-    /// The container CSS this date picker renders with in the flat look.
-    ///
-    /// `None` means no opinion, so the widget's default applies (the flora
-    /// look draws its own calendar leaf instead); a caller's style is used
-    /// as it is in every look.
+    /// Returns the flat-theme container CSS properties for this date picker.
     #[must_use]
     pub fn resolved_container_style(&self) -> CssPropertyWithConditionsVec {
         self.container_style
@@ -1269,7 +1260,7 @@ impl DatePicker {
         .into();
     }
 
-    /// Builder variant of [`Self::set_on_change`].
+    /// Builder variant of `set_on_change`.
     #[must_use]
     pub fn with_on_change<C: Into<DatePickerOnChangeCallback>>(
         mut self,

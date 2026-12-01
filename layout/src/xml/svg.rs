@@ -1543,11 +1543,7 @@ pub fn allocate_clipmask_texture(
     )
 }
 
-/// Applies an FXAA filter to the texture using the pre-compiled FXAA shader.
-///
-/// Renders a fullscreen quad with the FXAA fragment shader, reading from
-/// the input texture and writing to a temporary texture, then swaps the
-/// texture IDs so the caller gets the post-FXAA result.
+/// Applies an FXAA anti-aliasing filter to the texture.
 pub fn apply_fxaa(texture: &mut Texture) -> Option<()> {
     apply_fxaa_with_config(texture, &azul_core::gl_fxaa::FxaaConfig::enabled())
 }
@@ -2444,10 +2440,7 @@ pub fn svg_render(s: &ParsedSvg, options: SvgRenderOptions) -> Option<RawImage> 
     svg_render_bytes(s.svg_data.as_ref(), options)
 }
 
-/// [`svg_render`] of a document's bytes: the rasteriser parses them (once), with no
-/// [`ParsedSvg`] made first (whose [`svg_parse`] parses the document to check it). What
-/// `RawImage::from_svg` draws: an app that rasterises SVGs it made itself (map tiles, icons)
-/// many times a second. `None` if the document cannot be parsed or the size is 0.
+/// Rasterizes an SVG document `svg_bytes` using `options` into premultiplied RGBA8, returning `None` if invalid or zero-sized.
 #[cfg(feature = "cpurender")]
 #[must_use]
 pub fn svg_render_bytes(svg_data: &[u8], options: SvgRenderOptions) -> Option<RawImage> {

@@ -69,13 +69,7 @@ impl VideoDecodeResult {
     }
 }
 
-/// Demux + decode an in-memory MP4 (H.264) and resume `on_result` with a
-/// [`VideoDecodeResult`] - the API entry point (mirrors
-/// [`decode_mp4_h264_bytes`], which returns a `Result` for Rust callers).
-/// Decoding a whole clip is inherently asynchronous on web (WebCodecs), so
-/// the answer is delivered as a resume on every target; on desktop the
-/// decode runs here and the callback runs right after the current activation
-/// returns.
+/// Demuxes and decodes an in-memory H.264 MP4 clip and invokes `on_result` with a `VideoDecodeResult`.
 pub fn decode_mp4_h264(
     bytes: azul_css::U8Vec,
     data: azul_core::refany::RefAny,

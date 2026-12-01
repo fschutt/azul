@@ -374,7 +374,7 @@ impl Dialog {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -425,9 +425,7 @@ impl Dialog {
         self
     }
 
-    /// Declares the dialog open (the HTML `open` attribute). A change of it
-    /// shows or closes the dialog; while it stays `true`, a dialog the user
-    /// closed stays closed until it goes `false` and `true` again.
+    /// Sets whether the dialog is open (`open` attribute; re-triggers open on `false` -> `true` transitions).
     #[inline]
     pub const fn set_open(&mut self, open: bool) {
         self.dialog_state.inner.open = open;
@@ -651,11 +649,7 @@ impl Dialog {
         })
     }
 
-    /// HTML `dialog.close(returnValue)`, from a callback of a control INSIDE
-    /// the dialog (`node`, usually `info.get_hit_node()`): records the return
-    /// value and closes the dialog. No `cancel`. The `close` callback then
-    /// runs in the app's window with this value. Returns whether `node` was
-    /// inside a dialog.
+    /// Closes the enclosing `<dialog>` containing `node` with `return_value` without firing `cancel` (returns `false` if `node` is not inside a dialog).
     pub fn close_from(info: &mut CallbackInfo, node: DomNodeId, return_value: AzString) -> bool {
         let Some((root, mut data)) = find_dialog(info, node) else {
             return false;
@@ -667,10 +661,7 @@ impl Dialog {
         true
     }
 
-    /// HTML `dialog.requestClose(returnValue)`, from a control inside the
-    /// dialog: runs `cancel` first, and closes the dialog with the value
-    /// unless the app called `info.prevent_default()` there. Returns what the
-    /// `cancel` callback returned.
+    /// Fires `cancel` on the enclosing `<dialog>` containing `node`, closing it with `return_value` unless `prevent_default` was called.
     pub fn request_close_from(
         info: &mut CallbackInfo,
         node: DomNodeId,

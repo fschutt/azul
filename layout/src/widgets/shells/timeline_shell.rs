@@ -98,7 +98,7 @@ impl TimelineShell {
         self.menu_bar = OptionDom::Some(menu_bar);
     }
 
-    /// [`Self::set_menu_bar`] for the builder chain.
+    /// Builder method for `set_menu_bar`.
     #[must_use]
     pub fn with_menu_bar(mut self, menu_bar: Dom) -> Self {
         self.set_menu_bar(menu_bar);
@@ -110,7 +110,7 @@ impl TimelineShell {
         self.meters = OptionDom::Some(meters);
     }
 
-    /// [`Self::set_meters`] for the builder chain.
+    /// Builder method for `set_meters`.
     #[must_use]
     pub fn with_meters(mut self, meters: Dom) -> Self {
         self.set_meters(meters);
@@ -122,7 +122,7 @@ impl TimelineShell {
         self.timeline_ratio = ratio;
     }
 
-    /// [`Self::set_timeline_ratio`] for the builder chain.
+    /// Builder method for `set_timeline_ratio`.
     #[must_use]
     pub const fn with_timeline_ratio(mut self, ratio: f32) -> Self {
         self.set_timeline_ratio(ratio);
@@ -143,7 +143,7 @@ impl TimelineShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: the menu bar as the title row,
+    /// The `OfficeShell` this shell is: the menu bar as the title row,
     /// the four panes in the row, the timeline (with the meters) under it.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

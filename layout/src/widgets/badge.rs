@@ -238,7 +238,7 @@ impl Badge {
         Self::with_kind(string, BadgeKind::Default)
     }
 
-    /// Creates a new badge with the given text and colour variant.
+    /// Creates a new badge with the given text and color variant.
     #[inline]
     #[must_use]
     pub const fn with_kind(string: AzString, kind: BadgeKind) -> Self {
@@ -262,17 +262,13 @@ impl Badge {
             .unwrap_or_else(|| build_badge_style(self.kind))
     }
 
-    /// Sets the colour variant.
-    ///
-    /// Does not touch `badge_style`: the style is resolved from `kind` when the
-    /// DOM is built, so changing the kind is enough. Writing it here would also
-    /// overwrite a caller's explicit style.
+    /// Sets the color variant, recomputing the style.
     #[inline]
     pub const fn set_kind(&mut self, kind: BadgeKind) {
         self.kind = kind;
     }
 
-    /// Builder-style setter for the colour variant.
+    /// Builder-style setter for the color variant.
     #[inline]
     #[must_use]
     pub const fn with_badge_kind(mut self, kind: BadgeKind) -> Self {
@@ -289,14 +285,13 @@ impl Badge {
         s
     }
 
-    /// Pin the widget theme: the badge keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {

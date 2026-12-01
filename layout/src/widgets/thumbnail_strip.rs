@@ -312,7 +312,7 @@ impl ThumbnailStrip {
         self.items = ThumbnailItemVec::from_vec(items);
     }
 
-    /// [`Self::add_item`] for the builder chain.
+    /// Builder method for `add_item`.
     #[must_use]
     pub fn with_item(mut self, item: ThumbnailItem) -> Self {
         self.add_item(item);
@@ -324,7 +324,7 @@ impl ThumbnailStrip {
         self.active = active;
     }
 
-    /// [`Self::set_active`] for the builder chain.
+    /// Builder method for `set_active`.
     #[must_use]
     pub const fn with_active(mut self, active: usize) -> Self {
         self.set_active(active);
@@ -337,7 +337,7 @@ impl ThumbnailStrip {
         self.thumb_height = height.max(1.0);
     }
 
-    /// [`Self::set_thumb_size`] for the builder chain.
+    /// Builder method for `set_thumb_size`.
     #[must_use]
     pub const fn with_thumb_size(mut self, width: f32, height: f32) -> Self {
         self.set_thumb_size(width, height);
@@ -349,7 +349,7 @@ impl ThumbnailStrip {
         self.layout = layout;
     }
 
-    /// [`Self::set_layout`] for the builder chain.
+    /// Builder method for `set_layout`.
     #[must_use]
     pub const fn with_layout(mut self, layout: ThumbnailStripLayout) -> Self {
         self.set_layout(layout);
@@ -361,7 +361,7 @@ impl ThumbnailStrip {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -377,7 +377,7 @@ impl ThumbnailStrip {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<ThumbnailStripOnEventCallback>>(
         mut self,
@@ -393,7 +393,7 @@ impl ThumbnailStrip {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

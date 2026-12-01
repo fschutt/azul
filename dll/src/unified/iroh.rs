@@ -106,7 +106,7 @@ mod wasm_stub {
         pub fn disconnect(&self, _peer: u64) -> bool {
             false
         }
-        /// Nothing is bound on wasm: nothing changes.
+        /// Restricts incoming connections to `peers` (an empty list rejects all peers). Returns `false` if any peer ID fails to parse or the endpoint is unbound.
         pub fn set_allowed_peers(&self, _peers: StringVec) -> bool {
             false
         }

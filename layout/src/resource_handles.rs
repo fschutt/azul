@@ -38,18 +38,7 @@ pub struct FontCacheSnapshot {
 }
 
 impl FontCacheSnapshot {
-    /// Snapshot for use inside a LAYOUT callback: builds family resolution +
-    /// fallback chains over the system font cache the callback exposes, and
-    /// the app's registered fonts the window draws with - the faces the app
-    /// ships (`AppConfig::add_font`) and the ones it registered while it
-    /// runs - which the callback's info carries: the snapshot measures with
-    /// the faces the screen does. No per-window embedded fonts exist yet at
-    /// layout time, so nothing is lost versus
-    /// `CallbackInfo::get_font_cache_clone` - this is the off-thread-pagination
-    /// input an app can hand to `Pdf::compute_pagination` without ever seeing
-    /// the internal manager. A host that has no registered fonts to hand over
-    /// (a web page) gets a snapshot with registered fonts of its own: only
-    /// the faces azul bundles.
+    /// Creates a `FontCacheSnapshot` from `LayoutCallbackInfo` using the window's active system and registered fonts (suitable for off-thread pagination).
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn from_layout_info(info: &azul_core::callbacks::LayoutCallbackInfo) -> Self {
@@ -266,11 +255,7 @@ impl PaginationSnapshot {
         }
     }
 
-    /// Root-to-node child-index DOM path of break `index` - where inserting a
-    /// break node BEFORE the addressed node reproduces this page boundary
-    /// structurally (consumable by `DomSplit::at_path`). EMPTY when out of
-    /// range, when the break has no block at/after it, or when the snapshot
-    /// was computed by a path without structural mapping.
+    /// Returns the DOM child-index path to the node immediately following page break `index` (usable with `DomSplit::at_path`), or empty if out of range or unmapped.
     #[must_use]
     pub fn break_path(&self, index: usize) -> azul_css::corety::U32Vec {
         self.as_analysis()
@@ -279,14 +264,7 @@ impl PaginationSnapshot {
             .map_or_else(azul_css::corety::U32Vec::new, Into::into)
     }
 
-    /// Root-to-node child-index DOM path of the block break `index` SPLITS:
-    /// the block the break lands in, when the break falls between two of
-    /// its lines (a paragraph taller than the space left on the page). Its
-    /// next page starts inside that block, at
-    /// [`Self::break_line_start_run`] / [`Self::break_line_start_byte`].
-    /// EMPTY when the break falls between blocks (then [`Self::break_path`]
-    /// names the block the next page starts with), out of range, or without
-    /// structural mapping.
+    /// Returns the DOM child-index path of the block split by page break `index` (pair with `break_line_start_run` / `break_line_start_byte`), or empty if between blocks (`break_path`).
     #[must_use]
     pub fn break_line_path(&self, index: usize) -> azul_css::corety::U32Vec {
         self.as_analysis()
@@ -295,7 +273,7 @@ impl PaginationSnapshot {
             .map_or_else(azul_css::corety::U32Vec::new, Into::into)
     }
 
-    /// The text run (of the block [`Self::break_line_path`] names) the first
+    /// The text run (of the block `break_line_path` names) the first
     /// line of break `index`'s next page starts in. `None` when the break
     /// splits no block.
     #[must_use]
@@ -307,7 +285,7 @@ impl PaginationSnapshot {
             .into()
     }
 
-    /// The byte (in [`Self::break_line_start_run`]) the first line of break
+    /// The byte (in `break_line_start_run`) the first line of break
     /// `index`'s next page starts at. `None` when the break splits no block.
     #[must_use]
     pub fn break_line_start_byte(&self, index: usize) -> azul_css::corety::OptionU32 {
@@ -318,13 +296,8 @@ impl PaginationSnapshot {
             .into()
     }
 
-    /// Root-to-node child-index DOM path of the TEXT node the first line of
-    /// break `index`'s next page begins in, when the break splits a block
-    /// ([`Self::break_line_path`] names the block, this the text node inside
-    /// it). With [`Self::break_line_text_byte`] it says where to cut the
-    /// DOM's own text: the page view of an editor renders the block from
-    /// there. EMPTY when the break splits no block or its line starts in
-    /// generated content.
+    /// Returns the DOM child-index path to the text node where page break `index` splits a block (`break_line_path` names the enclosing block).
+    /// Empty if the break falls between blocks, is out of range, or lacks structural mapping.
     #[must_use]
     pub fn break_line_text_path(&self, index: usize) -> azul_css::corety::U32Vec {
         self.as_analysis()
@@ -333,10 +306,7 @@ impl PaginationSnapshot {
             .map_or_else(azul_css::corety::U32Vec::new, |t| t.path.clone().into())
     }
 
-    /// The byte of the text node [`Self::break_line_text_path`] names that
-    /// the first line of break `index`'s next page begins at: its first
-    /// letter, counted in the DOM's text (whitespace as written, not as the
-    /// line layout collapsed it). `None` when the break splits no block.
+    /// Returns the byte offset inside the text node named by `break_line_text_path` where page break `index` begins, or `None` if not inside text.
     #[must_use]
     pub fn break_line_text_byte(&self, index: usize) -> azul_css::corety::OptionU32 {
         self.as_analysis()
@@ -398,8 +368,7 @@ impl PaginationSnapshot {
             .is_some_and(|b| matches!(b.kind, crate::solver3::page_breaks::BreakKind::Avoided(..)))
     }
 
-    /// Which page a document-space Y lands on ("what page is this node on?"
-    /// - the editor query that needs NO page to be materialized).
+    /// Returns the zero-based page index containing document Y coordinate `y`.
     #[must_use]
     pub fn page_of_y(&self, y: f32) -> usize {
         self.as_info().map_or(0, |i| {

@@ -77,7 +77,7 @@ impl PimShell {
         self.todo_bar = OptionDom::Some(todo_bar);
     }
 
-    /// [`Self::set_todo_bar`] for the builder chain.
+    /// Builder method for `set_todo_bar`.
     #[must_use]
     pub fn with_todo_bar(mut self, todo_bar: Dom) -> Self {
         self.set_todo_bar(todo_bar);
@@ -89,7 +89,7 @@ impl PimShell {
         self.list_label = label;
     }
 
-    /// [`Self::set_list_label`] for the builder chain.
+    /// Builder method for `set_list_label`.
     #[must_use]
     pub fn with_list_label(mut self, label: AzString) -> Self {
         self.set_list_label(label);
@@ -101,7 +101,7 @@ impl PimShell {
         self.navigation_ratio = ratio;
     }
 
-    /// [`Self::set_navigation_ratio`] for the builder chain.
+    /// Builder method for `set_navigation_ratio`.
     #[must_use]
     pub const fn with_navigation_ratio(mut self, ratio: f32) -> Self {
         self.set_navigation_ratio(ratio);
@@ -113,7 +113,7 @@ impl PimShell {
         self.list_ratio = ratio;
     }
 
-    /// [`Self::set_list_ratio`] for the builder chain.
+    /// Builder method for `set_list_ratio`.
     #[must_use]
     pub const fn with_list_ratio(mut self, ratio: f32) -> Self {
         self.set_list_ratio(ratio);
@@ -128,7 +128,7 @@ impl PimShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: navigation | list | reading, the
+    /// The `OfficeShell` this shell is: navigation | list | reading, the
     /// To-Do bar at the right.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

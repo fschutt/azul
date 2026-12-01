@@ -347,11 +347,7 @@ pub struct Xml {
 }
 
 impl Xml {
-    /// Parses real-world HTML the way a browser builds its tree - never
-    /// fails (unquoted attributes, `<br>` without a slash, implied end tags,
-    /// stray end tags, Word / Outlook markup, the HTML named references; see
-    /// [`html`]). A fragment is a document: `<html>`, `<head>` and `<body>`
-    /// are implied. The strict XML loaders stay strict.
+    /// Parses HTML markup leniently like a browser (handling unquoted attributes, void tags, implied end tags, and named entities), wrapping fragments in `<html>` / `<body>`.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value
     pub fn create_from_html(html: AzString) -> Self {
@@ -360,17 +356,7 @@ impl Xml {
         }
     }
 
-    /// Scan the XML/HTML document for external resource URLs.
-    ///
-    /// This function traverses the entire document tree and extracts URLs from:
-    /// - `<img src="...">` - Images
-    /// - `<link href="...">` - Stylesheets, icons, fonts
-    /// - `<script src="...">` - Scripts
-    /// - `<video src="...">`, `<source src="...">` - Video
-    /// - `<audio src="...">` - Audio
-    /// - `<a href="...">` - Links (classified as Unknown)
-    /// - CSS `url()` in style attributes
-    /// - `<style>` blocks with @import or `url()`
+    /// Traverses the parsed XML/HTML tree and extracts external resource URLs from media tags, links, scripts, stylesheets, and CSS `url()` rules.
     #[must_use]
     pub fn scan_external_resources(&self) -> ExternalResourceVec {
         let mut resources = Vec::new();

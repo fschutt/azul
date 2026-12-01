@@ -164,7 +164,7 @@ impl GaugeBand {
         }
     }
 
-    /// The band in its own colour instead of its kind's.
+    /// The band in its own color instead of its kind's.
     #[must_use]
     pub const fn with_color(mut self, color: ChartColor) -> Self {
         self.color = OptionChartColor::Some(color);
@@ -285,7 +285,7 @@ impl Gauge {
         self.value = value;
     }
 
-    /// [`Self::set_value`] for the builder chain.
+    /// Builder method for `set_value`.
     #[must_use]
     pub const fn with_value(mut self, value: f64) -> Self {
         self.set_value(value);
@@ -298,7 +298,7 @@ impl Gauge {
         self.max = max;
     }
 
-    /// [`Self::set_range`] for the builder chain.
+    /// Builder method for `set_range`.
     #[must_use]
     pub const fn with_range(mut self, min: f64, max: f64) -> Self {
         self.set_range(min, max);
@@ -310,7 +310,7 @@ impl Gauge {
         self.kind = kind;
     }
 
-    /// [`Self::set_kind`] for the builder chain.
+    /// Builder method for `set_kind`.
     #[must_use]
     pub const fn with_kind(mut self, kind: GaugeKind) -> Self {
         self.set_kind(kind);
@@ -322,7 +322,7 @@ impl Gauge {
         self.bands = bands;
     }
 
-    /// [`Self::set_bands`] for the builder chain.
+    /// Builder method for `set_bands`.
     #[must_use]
     pub fn with_bands(mut self, bands: GaugeBandVec) -> Self {
         self.set_bands(bands);
@@ -336,7 +336,7 @@ impl Gauge {
         self.bands = GaugeBandVec::from_vec(v);
     }
 
-    /// [`Self::add_band`] for the builder chain.
+    /// Builder method for `add_band`.
     #[must_use]
     pub fn with_band(mut self, band: GaugeBand) -> Self {
         self.add_band(band);
@@ -348,7 +348,7 @@ impl Gauge {
         self.label = label;
     }
 
-    /// [`Self::set_label`] for the builder chain.
+    /// Builder method for `set_label`.
     #[must_use]
     pub fn with_label(mut self, label: AzString) -> Self {
         self.set_label(label);
@@ -360,19 +360,19 @@ impl Gauge {
         self.value_text = OptionString::Some(text);
     }
 
-    /// [`Self::set_value_text`] for the builder chain.
+    /// Builder method for `set_value_text`.
     #[must_use]
     pub fn with_value_text(mut self, text: AzString) -> Self {
         self.set_value_text(text);
         self
     }
 
-    /// The unit written after the value ("%", " GB").
+    /// Sets the unit suffix appended after the numeric value (for example `"%"` or `" GB"`).
     pub fn set_unit(&mut self, unit: AzString) {
         self.unit = unit;
     }
 
-    /// [`Self::set_unit`] for the builder chain.
+    /// Builder method for `set_unit`.
     #[must_use]
     pub fn with_unit(mut self, unit: AzString) -> Self {
         self.set_unit(unit);
@@ -380,12 +380,12 @@ impl Gauge {
     }
 
     /// The diameter (radial) or width (linear) in px, at least
-    /// [`MIN_SIZE`].
+    /// `MIN_SIZE`.
     pub const fn set_size(&mut self, size: f32) {
         self.size = size;
     }
 
-    /// [`Self::set_size`] for the builder chain.
+    /// Builder method for `set_size`.
     #[must_use]
     pub const fn with_size(mut self, size: f32) -> Self {
         self.set_size(size);
@@ -397,19 +397,19 @@ impl Gauge {
         self.thickness = thickness;
     }
 
-    /// [`Self::set_thickness`] for the builder chain.
+    /// Builder method for `set_thickness`.
     #[must_use]
     pub const fn with_thickness(mut self, thickness: f32) -> Self {
         self.set_thickness(thickness);
         self
     }
 
-    /// The value's colour outside every band (default: the theme's accent).
+    /// The value's color outside every band (default: the theme's accent).
     pub const fn set_accent(&mut self, accent: ChartColor) {
         self.accent = OptionChartColor::Some(accent);
     }
 
-    /// [`Self::set_accent`] for the builder chain.
+    /// Builder method for `set_accent`.
     #[must_use]
     pub const fn with_accent(mut self, accent: ChartColor) -> Self {
         self.set_accent(accent);
@@ -421,7 +421,7 @@ impl Gauge {
         self.show_bands = show_bands;
     }
 
-    /// [`Self::set_show_bands`] for the builder chain.
+    /// Builder method for `set_show_bands`.
     #[must_use]
     pub const fn with_show_bands(mut self, show_bands: bool) -> Self {
         self.set_show_bands(show_bands);
@@ -434,7 +434,7 @@ impl Gauge {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -523,8 +523,7 @@ pub(crate) fn band_span(band: &GaugeBand, min: f64, max: f64) -> Option<(f32, f3
 }
 
 impl Gauge {
-    /// The text that shows as the value: the app's, or the value written
-    /// with its unit ("73%", "1,234.5 GB").
+    /// Returns the formatted display string combining the current value and its unit.
     #[must_use]
     pub fn shown_value(&self) -> AzString {
         match self.value_text.as_ref() {
@@ -700,9 +699,7 @@ impl Gauge {
         info
     }
 
-    /// Renders the gauge: a dial or a ring (one SVG user space, an arc per
-    /// node) or a bar, in the theme's skin - pinned, or both skins merged to
-    /// follow the app theme.
+    /// Builds the gauge DOM (dial, ring, or bar) styled for the active theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks::skins_of};

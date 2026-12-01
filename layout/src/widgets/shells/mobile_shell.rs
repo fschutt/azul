@@ -176,7 +176,7 @@ impl ShellBottomTab {
         self.badge = badge;
     }
 
-    /// [`Self::set_badge`] for the builder chain.
+    /// Builder method for `set_badge`.
     #[must_use]
     pub fn with_badge(mut self, badge: AzString) -> Self {
         self.set_badge(badge);
@@ -240,7 +240,7 @@ impl MobileShell {
         self.pages = DomVec::from_vec(v);
     }
 
-    /// [`Self::add_page`] for the builder chain.
+    /// Builder method for `add_page`.
     #[must_use]
     pub fn with_page(mut self, page: Dom) -> Self {
         self.add_page(page);
@@ -252,7 +252,7 @@ impl MobileShell {
         self.pages = pages;
     }
 
-    /// [`Self::set_pages`] for the builder chain.
+    /// Builder method for `set_pages`.
     #[must_use]
     pub fn with_pages(mut self, pages: DomVec) -> Self {
         self.set_pages(pages);
@@ -264,7 +264,7 @@ impl MobileShell {
         self.actions = OptionDom::Some(actions);
     }
 
-    /// [`Self::set_actions`] for the builder chain.
+    /// Builder method for `set_actions`.
     #[must_use]
     pub fn with_actions(mut self, actions: Dom) -> Self {
         self.set_actions(actions);
@@ -276,7 +276,7 @@ impl MobileShell {
         self.fab = OptionDom::Some(fab);
     }
 
-    /// [`Self::set_fab`] for the builder chain.
+    /// Builder method for `set_fab`.
     #[must_use]
     pub fn with_fab(mut self, fab: Dom) -> Self {
         self.set_fab(fab);
@@ -290,7 +290,7 @@ impl MobileShell {
         self.tabs = ShellBottomTabVec::from_vec(v);
     }
 
-    /// [`Self::add_tab`] for the builder chain.
+    /// Builder method for `add_tab`.
     #[must_use]
     pub fn with_tab(mut self, tab: ShellBottomTab) -> Self {
         self.add_tab(tab);
@@ -302,7 +302,7 @@ impl MobileShell {
         self.tabs = tabs;
     }
 
-    /// [`Self::set_tabs`] for the builder chain.
+    /// Builder method for `set_tabs`.
     #[must_use]
     pub fn with_tabs(mut self, tabs: ShellBottomTabVec) -> Self {
         self.set_tabs(tabs);
@@ -314,7 +314,7 @@ impl MobileShell {
         self.active_tab = index;
     }
 
-    /// [`Self::set_active_tab`] for the builder chain.
+    /// Builder method for `set_active_tab`.
     #[must_use]
     pub const fn with_active_tab(mut self, index: usize) -> Self {
         self.set_active_tab(index);
@@ -326,7 +326,7 @@ impl MobileShell {
         self.top_inset = inset;
     }
 
-    /// [`Self::set_top_inset`] for the builder chain.
+    /// Builder method for `set_top_inset`.
     #[must_use]
     pub const fn with_top_inset(mut self, inset: f32) -> Self {
         self.set_top_inset(inset);
@@ -338,7 +338,7 @@ impl MobileShell {
         self.show_back = show;
     }
 
-    /// [`Self::set_back`] for the builder chain.
+    /// Builder method for `set_back`.
     #[must_use]
     pub const fn with_back(mut self, show: bool) -> Self {
         self.set_back(show);
@@ -354,7 +354,7 @@ impl MobileShell {
         .into();
     }
 
-    /// [`Self::set_on_back`] for the builder chain.
+    /// Builder method for `set_on_back`.
     #[must_use]
     pub fn with_on_back<C: Into<ButtonOnClickCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_back(data, callback);
@@ -370,7 +370,7 @@ impl MobileShell {
         .into();
     }
 
-    /// [`Self::set_on_tab`] for the builder chain.
+    /// Builder method for `set_on_tab`.
     #[must_use]
     pub fn with_on_tab<C: Into<MobileShellOnTabCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_tab(data, callback);
@@ -382,7 +382,7 @@ impl MobileShell {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

@@ -268,7 +268,7 @@ impl ToolbarItem {
         self.show_label = show_label;
     }
 
-    /// [`Self::set_show_label`] for the builder chain.
+    /// Builder method for `set_show_label`.
     #[must_use]
     pub const fn with_show_label(mut self, show_label: bool) -> Self {
         self.set_show_label(show_label);
@@ -280,7 +280,7 @@ impl ToolbarItem {
         self.tooltip = tooltip;
     }
 
-    /// [`Self::set_tooltip`] for the builder chain.
+    /// Builder method for `set_tooltip`.
     #[must_use]
     pub fn with_tooltip(mut self, tooltip: AzString) -> Self {
         self.set_tooltip(tooltip);
@@ -292,7 +292,7 @@ impl ToolbarItem {
         self.disabled_reason = reason;
     }
 
-    /// [`Self::set_disabled`] for the builder chain.
+    /// Builder method for `set_disabled`.
     #[must_use]
     pub fn with_disabled(mut self, reason: AzString) -> Self {
         self.set_disabled(reason);
@@ -304,7 +304,7 @@ impl ToolbarItem {
         self.pressed = pressed;
     }
 
-    /// [`Self::set_pressed`] for the builder chain.
+    /// Builder method for `set_pressed`.
     #[must_use]
     pub const fn with_pressed(mut self, pressed: bool) -> Self {
         self.set_pressed(pressed);
@@ -316,7 +316,7 @@ impl ToolbarItem {
         self.never_overflow = never_overflow;
     }
 
-    /// [`Self::set_never_overflow`] for the builder chain.
+    /// Builder method for `set_never_overflow`.
     #[must_use]
     pub const fn with_never_overflow(mut self, never_overflow: bool) -> Self {
         self.set_never_overflow(never_overflow);
@@ -487,7 +487,7 @@ impl Toolbar {
         self.measured_widths = widths;
     }
 
-    /// [`Self::set_measured_widths`] for the builder chain.
+    /// Builder method for `set_measured_widths`.
     #[must_use]
     pub fn with_measured_widths(mut self, widths: U32Vec) -> Self {
         self.set_measured_widths(widths);
@@ -502,7 +502,7 @@ impl Toolbar {
         self.items = ToolbarItemVec::from_vec(items);
     }
 
-    /// [`Self::add_item`] for the builder chain.
+    /// Builder method for `add_item`.
     #[must_use]
     pub fn with_item(mut self, item: ToolbarItem) -> Self {
         self.add_item(item);
@@ -514,7 +514,7 @@ impl Toolbar {
         self.items = items;
     }
 
-    /// [`Self::set_items`] for the builder chain.
+    /// Builder method for `set_items`.
     #[must_use]
     pub fn with_items(mut self, items: ToolbarItemVec) -> Self {
         self.set_items(items);
@@ -526,7 +526,7 @@ impl Toolbar {
         self.available_width = if width.is_finite() { width.max(0.0) } else { 0.0 };
     }
 
-    /// [`Self::set_available_width`] for the builder chain.
+    /// Builder method for `set_available_width`.
     #[must_use]
     pub const fn with_available_width(mut self, width: f32) -> Self {
         self.set_available_width(width);
@@ -541,7 +541,7 @@ impl Toolbar {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<ToolbarOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -553,7 +553,7 @@ impl Toolbar {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

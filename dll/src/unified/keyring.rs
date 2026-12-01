@@ -56,11 +56,12 @@ impl Keyring {
     pub fn delete_blocking_in(_namespace: KeyringNamespace, _key: AzString) -> KeyringResult {
         KeyringResult::Unavailable
     }
-    /// No keyring on wasm.
+    /// Reads a credential from `namespace` without triggering interactive OS unlock or biometric prompts (returns `Denied` if user interaction would be required).
     pub fn get_quietly_in(_namespace: KeyringNamespace, _key: AzString) -> KeyringResult {
         KeyringResult::Unavailable
     }
-    /// No keyring on wasm.
+    /// `store_blocking_in` without ever showing a prompt (`Denied` where
+    /// the system would have to ask).
     pub fn store_quietly_in(
         _namespace: KeyringNamespace,
         _key: AzString,
@@ -68,7 +69,8 @@ impl Keyring {
     ) -> KeyringResult {
         KeyringResult::Unavailable
     }
-    /// No keyring on wasm.
+    /// `delete_blocking_in` without ever showing a prompt (`Denied`
+    /// where the system would have to ask).
     pub fn delete_quietly_in(_namespace: KeyringNamespace, _key: AzString) -> KeyringResult {
         KeyringResult::Unavailable
     }

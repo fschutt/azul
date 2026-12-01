@@ -748,7 +748,7 @@ impl Json {
         }
     }
 
-    /// Access a nested value using a JSON Pointer (RFC 6901).
+    /// Queries a nested value using an RFC 6901 JSON Pointer (such as `/users/0/name`), returning `Json::null()` if the path is missing.
     #[must_use]
     pub fn jq(&self, path: &str) -> Self {
         match self.value_type {
@@ -772,7 +772,7 @@ impl Json {
         }
     }
 
-    /// Access nested values using a JSON Pointer with wildcard support.
+    /// Queries all values matching an RFC 6901 JSON Pointer with `*` wildcards over arrays and objects.
     #[must_use]
     pub fn jq_all(&self, path: &str) -> JsonVec {
         let result = match self.value_type {

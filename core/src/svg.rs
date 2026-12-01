@@ -766,8 +766,7 @@ impl SvgMultiPolygon {
         winding != 0
     }
 
-    /// Creates a new `SvgMultiPolygon` from a vector of paths (rings)
-    /// NOTE: If a ring represents a hole, simply reverse the order of points
+    /// Creates an `SvgMultiPolygon` from a list of ring paths. Reverse a ring's point order to represent a hole.
     #[inline]
     #[must_use]
     pub const fn create(rings: SvgPathVec) -> Self {

@@ -151,9 +151,7 @@ impl ScreenCaptureWidget {
         self
     }
 
-    /// Register a consumer of the captured frames (see
-    /// `CameraWidget::add_consumer` - identical semantics: one capture at
-    /// the covering size, one cut per consumer, same-id replaces).
+    /// Registers a frame consumer with its own output dimensions and callback (replacing any existing consumer with the same ID).
     pub fn add_consumer(&mut self, consumer: FrameConsumer) {
         let mut all: Vec<FrameConsumer> = self.consumers.as_ref().to_vec();
         all.retain(|c| c.id != consumer.id);
@@ -161,7 +159,7 @@ impl ScreenCaptureWidget {
         self.consumers = all.into();
     }
 
-    /// Builder form of [`add_consumer`](Self::add_consumer).
+    /// Builder form of `add_consumer`.
     #[must_use]
     pub fn with_consumer(mut self, consumer: FrameConsumer) -> Self {
         self.add_consumer(consumer);
@@ -182,7 +180,7 @@ impl ScreenCaptureWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_consumer_frame`](Self::set_on_consumer_frame).
+    /// Builder form of `set_on_consumer_frame`.
     #[must_use]
     pub fn with_on_consumer_frame<C: Into<OnConsumerFrameCallback>>(
         mut self,
@@ -193,9 +191,7 @@ impl ScreenCaptureWidget {
         self
     }
 
-    /// Set a hook invoked with every captured frame - for live effects, saving
-    /// frames into your data model, or sending them over the network
-    /// (azul-meet).
+    /// Sets a callback invoked with each captured frame.
     pub fn set_on_frame<C: Into<OnVideoFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnVideoFrame {
             refany: data,
@@ -204,7 +200,7 @@ impl ScreenCaptureWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_frame`](Self::set_on_frame).
+    /// Builder form of `set_on_frame`.
     #[must_use]
     pub fn with_on_frame<C: Into<OnVideoFrameCallback>>(
         mut self,

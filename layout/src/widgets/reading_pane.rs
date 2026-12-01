@@ -315,7 +315,7 @@ impl ReadingPane {
         self.date = date;
     }
 
-    /// [`Self::set_date`] for the builder chain.
+    /// Builder method for `set_date`.
     #[must_use]
     pub fn with_date(mut self, date: AzString) -> Self {
         self.set_date(date);
@@ -327,7 +327,7 @@ impl ReadingPane {
         self.fields = fields;
     }
 
-    /// [`Self::set_fields`] for the builder chain.
+    /// Builder method for `set_fields`.
     #[must_use]
     pub fn with_fields(mut self, fields: StringPairVec) -> Self {
         self.set_fields(fields);
@@ -340,7 +340,7 @@ impl ReadingPane {
             .push(azul_core::window::AzStringPair::create(key, value));
     }
 
-    /// [`Self::add_field`] for the builder chain.
+    /// Builder method for `add_field`.
     #[must_use]
     pub fn with_field(mut self, key: AzString, value: AzString) -> Self {
         self.add_field(key, value);
@@ -352,7 +352,7 @@ impl ReadingPane {
         self.attachments = attachments;
     }
 
-    /// [`Self::set_attachments`] for the builder chain.
+    /// Builder method for `set_attachments`.
     #[must_use]
     pub fn with_attachments(mut self, attachments: StringVec) -> Self {
         self.set_attachments(attachments);
@@ -364,7 +364,7 @@ impl ReadingPane {
         self.info_bar = OptionInfoBar::Some(info_bar);
     }
 
-    /// [`Self::set_info_bar`] for the builder chain.
+    /// Builder method for `set_info_bar`.
     #[must_use]
     pub fn with_info_bar(mut self, info_bar: InfoBar) -> Self {
         self.set_info_bar(info_bar);
@@ -376,7 +376,7 @@ impl ReadingPane {
         self.body = OptionDom::Some(body);
     }
 
-    /// [`Self::set_body`] for the builder chain.
+    /// Builder method for `set_body`.
     #[must_use]
     pub fn with_body(mut self, body: Dom) -> Self {
         self.set_body(body);
@@ -389,7 +389,7 @@ impl ReadingPane {
         self.people_line = line;
     }
 
-    /// [`Self::set_people`] for the builder chain.
+    /// Builder method for `set_people`.
     #[must_use]
     pub fn with_people(mut self, people: StringVec, line: AzString) -> Self {
         self.set_people(people, line);
@@ -401,7 +401,7 @@ impl ReadingPane {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -413,7 +413,7 @@ impl ReadingPane {
         self.on_link = OptionReadingPaneOnEvent::Some(ReadingPaneOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_link`] for the builder chain.
+    /// Builder method for `set_on_link`.
     #[must_use]
     pub fn with_on_link<C: Into<ReadingPaneOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_link(data, cb);
@@ -429,7 +429,7 @@ impl ReadingPane {
         self.on_load_images = OptionReadingPaneOnEvent::Some(ReadingPaneOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_load_images`] for the builder chain.
+    /// Builder method for `set_on_load_images`.
     #[must_use]
     pub fn with_on_load_images<C: Into<ReadingPaneOnEventCallback>>(
         mut self,
@@ -449,7 +449,7 @@ impl ReadingPane {
         self.on_attachment = OptionReadingPaneOnEvent::Some(ReadingPaneOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_attachment`] for the builder chain.
+    /// Builder method for `set_on_attachment`.
     #[must_use]
     pub fn with_on_attachment<C: Into<ReadingPaneOnEventCallback>>(
         mut self,
@@ -468,10 +468,7 @@ impl ReadingPane {
         s
     }
 
-    /// The pane's DOM. The look comes from the theme module
-    /// (`themes::flat::reading_pane` / `themes::flora::reading_pane`);
-    /// `None` carries both looks, each in its `@theme(<name>)` block, and
-    /// the app theme picks.
+    /// Builds the reading pane DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

@@ -895,12 +895,7 @@ fn validity_of(state: &TextInputState) -> ValidityState {
 }
 
 impl TextInputState {
-    /// Which constraints the current value fails, HTML's rules: the syntax
-    /// its [`TextInputKind`] demands (`type=email`, `type=url`) and the
-    /// `pattern`, which must match the WHOLE value. An empty value is exempt
-    /// from both. A password is checked against its real text, never its
-    /// mask. The widget keeps [`Self::validity`] up to date with this; call it
-    /// directly on a state you built yourself.
+    /// Evaluates HTML `email`/`url` type syntax and whole-string `pattern` constraints (ignoring empty values and password masking).
     #[must_use]
     pub fn compute_validity(&self) -> ValidityState {
         let mut validity = ValidityState::valid();
@@ -927,8 +922,7 @@ impl TextInputState {
         validity
     }
 
-    /// Can this field's value be invalid at all? Only a typed field
-    /// (`email`, `url`) or one with a `pattern` has a constraint to fail.
+    /// Returns whether this field enforces validation constraints (`email`, `url`, or a non-empty `pattern`).
     #[must_use]
     pub const fn is_constrained(&self) -> bool {
         matches!(self.kind, TextInputKind::Email | TextInputKind::Url) || self.pattern.is_some()
@@ -1034,7 +1028,7 @@ impl TextInput {
             .set_secret(matches!(kind, TextInputKind::Password));
     }
 
-    /// [`Self::set_kind`] for the builder chain.
+    /// Builder method for `set_kind`.
     #[must_use]
     pub const fn with_kind(mut self, kind: TextInputKind) -> Self {
         self.set_kind(kind);
@@ -1042,25 +1036,24 @@ impl TextInput {
     }
 
     /// HTML `pattern`: the whole value must match `pattern` (see
-    /// [`TextInputState::pattern`]).
+    /// `TextInputState::pattern`).
     pub fn set_pattern(&mut self, pattern: AzString) {
         self.text_input_state.inner.pattern = Some(pattern).into();
     }
 
-    /// [`Self::set_pattern`] for the builder chain.
+    /// Builder method for `set_pattern`.
     #[must_use]
     pub fn with_pattern(mut self, pattern: AzString) -> Self {
         self.set_pattern(pattern);
         self
     }
 
-    /// The name this field's value is submitted under in a
-    /// [`crate::widgets::form::Form`].
+    /// Sets the form submission field name used inside a `Form`.
     pub fn set_name(&mut self, name: AzString) {
         self.name = Some(name).into();
     }
 
-    /// [`Self::set_name`] for the builder chain.
+    /// Builder method for `set_name`.
     #[must_use]
     pub fn with_name(mut self, name: AzString) -> Self {
         self.set_name(name);
@@ -1085,13 +1078,12 @@ impl TextInput {
         );
     }
 
-    /// Pick the widget theme. Unset (`None`), the widget follows the app
-    /// theme (`AppConfig::with_theme`, flat by default).
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -1677,11 +1669,7 @@ pub(crate) fn replace_engine_line(info: &mut CallbackInfo, container: DomNodeId,
 }
 
 impl TextInput {
-    /// Sets the text of the field hosted at `container` from a callback, as the
-    /// app: it supersedes what the user typed there (a chat field emptied after
-    /// Send, a search box filled from a suggestion). Re-rendering the field
-    /// with `with_text` alone does not: the user's typing outranks the DOM
-    /// until the DOM catches up. A password field shows its mask.
+    /// Replaces the live text of the input hosted at `container` from a callback, overwriting user input.
     pub fn set_text_in(info: &mut CallbackInfo, container: DomNodeId, text: AzString) {
         let password = info
             .get_node_attribute(container, "type")

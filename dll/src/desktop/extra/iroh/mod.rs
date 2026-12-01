@@ -183,9 +183,7 @@ impl IrohEndpoint {
         AzString::from_const_str("")
     }
 
-    /// Dials the endpoint in `ticket`, or a bare endpoint id. The outcome arrives as `PeerConnected` or `Error`.
-    ///
-    /// Returns false, and queues the `Error` event, when the ticket cannot be dialed at all.
+    /// Dials the peer identified by `ticket` or endpoint ID; queues `PeerConnected` or `Error` events and returns `false` if dialing cannot start.
     pub fn connect(&self, ticket: AzString) -> bool {
         #[cfg(az_iroh_engine)]
         let result = match self.engine() {
@@ -206,7 +204,7 @@ impl IrohEndpoint {
         }
     }
 
-    /// Sends `data` to the endpoint `endpoint_id` (an id or a ticket), dialed at `addresses` (`ip:port`, no discovery needed) and through `relay_url` (empty: none), on a new bidirectional stream of this endpoint's protocol, and returns what the peer writes until it finishes its side (at most `max_frame_bytes`). With `half_close` this side is finished right after `data` (a peer that reads the request to its end); without, it stays open until the answer ended (an HTTP/1.1 server). One connection per peer serves every request; it is not a peer of `recv`. Blocks up to `timeout_secs`: call it from a thread, never from a UI callback.
+    /// Sends `data` over a bidirectional stream to `endpoint_id` (using `addresses` and optional `relay_url`) and returns the peer's response. Blocking: call from a background thread.
     pub fn request(
         &self,
         endpoint_id: AzString,
@@ -277,7 +275,7 @@ impl IrohEndpoint {
         false
     }
 
-    /// Sends the frames of `track`, to every peer, at `priority` from the next frame on. Higher goes first when the link cannot carry everything; frames start at 0, messages at 1, so an audio track set to 2 outranks video sent as messages. False when not bound.
+    /// Sets send priority for `track` across connected peers (higher values take precedence; returns `false` if unbound).
     pub fn set_track_priority(&self, track: u32, priority: i32) -> bool {
         #[cfg(az_iroh_engine)]
         if let Some(engine) = self.engine() {

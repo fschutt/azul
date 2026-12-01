@@ -251,17 +251,14 @@ impl CloseGuard {
         self.dirty = dirty;
     }
 
-    /// [`Self::set_dirty`] for the builder chain.
+    /// Builder method for `set_dirty`.
     #[must_use]
     pub const fn with_dirty(mut self, dirty: bool) -> Self {
         self.set_dirty(dirty);
         self
     }
 
-    /// The callback asked when a close is requested: does the document have
-    /// unsaved work NOW? It decides instead of [`Self::set_dirty`], so an
-    /// app that saves and closes in one callback is not held by the state
-    /// its DOM was built with.
+    /// Sets a callback evaluated on window close to check dynamically whether unsaved changes exist (takes precedence over `set_dirty`).
     pub fn set_dirty_check<C: Into<CloseGuardDirtyCheckCallback>>(
         &mut self,
         data: RefAny,
@@ -274,7 +271,7 @@ impl CloseGuard {
         .into();
     }
 
-    /// [`Self::set_dirty_check`] for the builder chain.
+    /// Builder method for `set_dirty_check`.
     #[must_use]
     pub fn with_dirty_check<C: Into<CloseGuardDirtyCheckCallback>>(
         mut self,
@@ -290,7 +287,7 @@ impl CloseGuard {
         self.asking = asking;
     }
 
-    /// [`Self::set_asking`] for the builder chain.
+    /// Builder method for `set_asking`.
     #[must_use]
     pub const fn with_asking(mut self, asking: bool) -> Self {
         self.set_asking(asking);
@@ -302,7 +299,7 @@ impl CloseGuard {
         self.title = title;
     }
 
-    /// [`Self::set_title`] for the builder chain.
+    /// Builder method for `set_title`.
     #[must_use]
     pub fn with_title(mut self, title: AzString) -> Self {
         self.set_title(title);
@@ -315,7 +312,7 @@ impl CloseGuard {
         self.text = text;
     }
 
-    /// [`Self::set_question`] for the builder chain.
+    /// Builder method for `set_question`.
     #[must_use]
     pub fn with_question(mut self, question: AzString, text: AzString) -> Self {
         self.set_question(question, text);
@@ -329,7 +326,7 @@ impl CloseGuard {
         self.cancel_label = cancel;
     }
 
-    /// [`Self::set_labels`] for the builder chain.
+    /// Builder method for `set_labels`.
     #[must_use]
     pub fn with_labels(mut self, save: AzString, discard: AzString, cancel: AzString) -> Self {
         self.set_labels(save, discard, cancel);
@@ -345,7 +342,7 @@ impl CloseGuard {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<CloseGuardOnEventCallback>>(
         mut self,
@@ -362,7 +359,7 @@ impl CloseGuard {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

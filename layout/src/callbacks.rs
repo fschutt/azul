@@ -1622,10 +1622,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Get the callable for FFI language bindings (Python, etc.)
-    ///
-    /// Returns the cloned `OptionRefAny` if a callable was set, or None if this
-    /// is a native Rust callback.
+    /// Returns the callable context `RefAny` for FFI bindings, or `None` for native Rust callbacks.
     #[must_use]
     pub fn get_ctx(&self) -> OptionRefAny {
         unsafe { (*self.ref_data).ctx.borrow().clone() }
@@ -1694,22 +1691,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::StopE2eJson { handle });
     }
 
-    /// #28 (a): update a `VirtualView`'s VIRTUAL geometry (scrollbar math)
-    /// WITHOUT re-invoking its callback or re-laying-out its child DOM -
-    /// see [`CallbackChange::UpdateVirtualView`]. `node_id` addresses the
-    /// `VirtualView` node in its parent DOM. Intended for streaming
-    /// corrections: a background exact-pagination writeback fixes the
-    /// scrollbar's total extent live while the UI keeps its materialized
-    /// window untouched.
-    ///
-    /// It is also the cheap way to PAN a view: `materialized` is where the
-    /// rendered window sits (its `origin` is the pan, its `size` the extent that
-    /// was rendered), and moving it shifts the view's picture - a GPU window
-    /// scrolls the child's pipeline by the new offset, a CPU window re-points the
-    /// view's display-list item - with no callback, no layout and no new list for
-    /// the renderer, however many items the host has. Render the view again
-    /// (`trigger_virtual_view_rerender`) once the picture is about to leave the
-    /// margin the last render drew.
+    /// Updates a `VirtualView`'s `materialized` and/or `virtual_rect` bounds (`Some` updates, `None` preserves) without re-invoking its callback or re-laying out its child DOM.
     pub fn update_virtual_view(
         &mut self,
         node_id: DomNodeId,
@@ -1734,7 +1716,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::UndoAppState);
     }
 
-    /// Redo a previously undone app-state change; relayouts all windows.
+    /// Re-applies an undone application state change and re-runs layout across all windows.
     pub fn redo_app_state(&mut self) {
         self.push_change(CallbackChange::RedoAppState);
     }
@@ -1763,13 +1745,7 @@ impl CallbackInfo {
         unsafe { core::mem::take(&mut *self.changes) }
     }
 
-    /// Check if pending changes require relayout before the next step.
-    ///
-    /// Returns true for `ModifyWindowState` (resize) and `ScrollTo` (scroll),
-    /// which both need the event loop to re-run layout so that subsequent
-    /// operations (like `take_screenshot`) see updated content.
-    ///
-    /// Used by the E2E test runner to detect when it needs to yield.
+    /// Returns whether queued callback changes require running a layout pass before continuing.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn has_pending_relayout_change(&self) -> bool {
@@ -1838,13 +1814,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Checks for updates ASYNCHRONOUSLY: spawns a background thread that
-    /// reads `AppConfig.updates` (manifest URL, current version, mode),
-    /// applies the install-kind backstops (package-managed binaries never
-    /// self-update) and the anti-downgrade/suspend policy, optionally STAGES
-    /// the artifact (`options.download_automatically` - staging is not
-    /// installing), and invokes `callback(data, info, check)` on the main
-    /// thread with the result. Returns the thread's id.
+    /// Checks `AppConfig::updates` asynchronously on a background thread and invokes `callback` on the main thread, returning the thread ID.
     #[cfg(feature = "updater")]
     pub fn check_for_updates(
         &mut self,
@@ -1862,11 +1832,7 @@ impl CallbackInfo {
         thread_id
     }
 
-    /// Records an app-defined COUNTER metric with free-form labels (pass an
-    /// empty vec for none). Labels are sanitized and capped (6 keys, 64-char
-    /// values); every distinct combination counts against the global series
-    /// ceiling. No-op unless the `telemetry` feature is on and the user's
-    /// consent tier collects metrics.
+    /// Records a named telemetry counter metric with optional key/value labels (no-op unless telemetry is enabled and consented).
     #[cfg(feature = "std")]
     pub fn record_counter(
         &mut self,
@@ -1889,8 +1855,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Records an app-defined HISTOGRAM observation with free-form labels
-    /// (same sanitization/caps as [`Self::record_counter`]).
+    /// Records a named telemetry histogram observation with optional key/value labels.
     #[cfg(feature = "std")]
     pub fn record_histogram(
         &mut self,
@@ -1913,8 +1878,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Sets an app-defined GAUGE with free-form labels (same
-    /// sanitization/caps as [`Self::record_counter`]).
+    /// Records a named telemetry gauge value with optional key/value labels.
     #[cfg(feature = "std")]
     pub fn record_gauge(
         &mut self,
@@ -1937,14 +1901,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Opens one of the built-in system dialogs (always CPU-rendered - a
-    /// dialog reporting a problem must not depend on the GPU working):
-    ///
-    /// * `ReportProblem`: captures a screenshot of THIS window, then opens the report dialog
-    ///   (message + optional screenshot/system info → `AppConfig.report_problem` mailbox, or disk
-    ///   without one).
-    /// * `UpdateVersion`: opens the update dialog and starts the async check (manifest + changelog;
-    ///   install only after consent, and only where the install kind permits self-update).
+    /// Opens a built-in system dialog (`ReportProblem` or `UpdateVersion`).
     #[cfg(all(feature = "std", feature = "widgets", feature = "text_layout"))]
     pub fn invoke_system_dialog(&mut self, dialog: azul_core::window::SysDialogType) {
         match dialog {
@@ -2007,34 +1964,23 @@ impl CallbackInfo {
         }
     }
 
-    /// Asks a background thread to stop (applied after the callback returns). The
-    /// worker is sent `TerminateThread`, and the window keeps listening to it: the
-    /// write-backs it sends while it winds down still run, so it can report what it
-    /// did ("stopped after 40 messages"). It leaves the window once it has finished.
-    /// Nothing waits for it on the UI thread, also when it sits in a blocking call;
-    /// one that has not finished two seconds later is detached.
+    /// Signals background worker `thread_id` to stop after this callback returns without blocking the UI thread.
     pub fn stop_thread(&mut self, thread_id: ThreadId) {
         self.push_change(CallbackChange::StopThread { thread_id });
     }
 
     /// Removes a thread from this window (applied after the callback returns): the
-    /// same as [`Self::stop_thread`], so its last write-backs still arrive.
+    /// same as `stop_thread`, so its last write-backs still arrive.
     pub fn remove_thread(&mut self, thread_id: ThreadId) {
         self.stop_thread(thread_id);
     }
 
-    /// Stop event propagation (applied after callback returns)
-    ///
-    /// W3C `stopPropagation()`: remaining handlers on the *current* node
-    /// still fire, but no handlers on ancestor/descendant nodes are called.
+    /// Stops the current event from propagating to parent or child nodes after remaining handlers on the current node run.
     pub fn stop_propagation(&mut self) {
         self.push_change(CallbackChange::StopPropagation);
     }
 
-    /// Stop event propagation immediately (applied after callback returns)
-    ///
-    /// W3C `stopImmediatePropagation()`: no further handlers fire,
-    /// not even remaining handlers registered on the same node.
+    /// Stops event propagation immediately after the callback returns, skipping even remaining handlers on the current node.
     pub fn stop_immediate_propagation(&mut self) {
         self.push_change(CallbackChange::StopImmediatePropagation);
     }
@@ -2044,10 +1990,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::SetFocusTarget { target });
     }
 
-    /// Set the focus of pointer / keyboard SEAT `seat_id` (9b-ii-a-i-d): a
-    /// second seat has its own focused node, so two people can edit two
-    /// fields of one window. `Next` / `Previous` walk from that seat's
-    /// current focus. Seat 0 is the primary and behaves as `set_focus`.
+    /// Sets keyboard focus for input seat `seat_id` to `target` (seat `0` matches `set_focus`).
     pub fn set_focus_for_seat(&mut self, seat_id: u64, target: FocusTarget) {
         if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
             self.set_focus(target);
@@ -2066,11 +2009,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::SetLocale { locale });
     }
 
-    /// The message `message_id` of the app's Fluent resources (`AppConfig::fluent_locales`) in
-    /// this window's active locale - the one [`Self::set_locale`] chose, else the system's -
-    /// with `args`: what the layout pass does for an `AzString::tr` text of the DOM, for text
-    /// that is no DOM (a notification's title and body, a native dialog's words). The message
-    /// id itself when no resource has the message, or the app registered none.
+    /// Looks up and formats Fluent message `message_id` with `args` in the window's active locale (returns `message_id` if missing).
     #[must_use]
     pub fn translate(
         &self,
@@ -2091,26 +2030,12 @@ impl CallbackInfo {
         message_id
     }
 
-    /// Switch the app's light / dark MODE: `Some(mode)` pins EVERY window of
-    /// the app to light or dark, whatever the desktop says; `None` ("system")
-    /// follows the desktop again, at once and through every later change of
-    /// it. Not the app theme ([`Self::set_theme`]).
-    ///
-    /// Applied after the callback returns, to every open window and to every
-    /// window opened afterwards. It is a restyle - colours only, the DOM is
-    /// kept, `layout()` does not run - unless a window's `layout()` read the
-    /// mode (`LayoutCallbackInfo::get_mode`), in which case that window's
-    /// `layout()` runs again (`RelayoutReason::ModeChange`). The `AZ_THEME`
-    /// environment pin still wins. The startup value is `AppConfig::mode`.
+    /// Sets the app's color scheme (`Some(DarkLightMode)` or `None` to follow the system), applied across all windows after the callback returns (see `set_theme` for structural themes).
     pub fn set_mode(&mut self, mode: azul_core::window::OptionDarkLightMode) {
         self.push_change(CallbackChange::SetMode { mode });
     }
 
-    /// The app's mode CHOICE: `None` = follows the desktop ("system"),
-    /// `Some(mode)` = pinned light or dark. Not what the window shows - that
-    /// is [`Self::get_resolved_mode`]; an app showing "System (dark)" needs
-    /// both. A `set_mode` in the same callback is not visible here yet (it
-    /// applies when the callback returns).
+    /// Returns the app's configured light/dark preference (`None` follows system; see `get_resolved_mode` for the active window appearance).
     #[must_use]
     pub const fn get_mode(&self) -> azul_core::window::OptionDarkLightMode {
         self.get_layout_window().mode
@@ -2125,23 +2050,12 @@ impl CallbackInfo {
             .window_mode_for(self.get_current_window_state().mode)
     }
 
-    /// Switch the app's THEME to `name` (`"flat"`, `"flora"`, ...): the
-    /// `@theme(<name>)` blocks every widget carries apply, the other themes'
-    /// go inert. Not the light / dark mode ([`Self::set_mode`]).
-    ///
-    /// Applied after the callback returns, to EVERY window, as a DOM
-    /// RECREATION - each window's `layout()` runs again with
-    /// `RelayoutReason::ThemeChange` - never a restyle: a theme may change
-    /// a widget's structure (flora wraps nodes flat does not). Windows opened
-    /// afterwards start in it. Switching to the theme already shown does
-    /// nothing. The startup value is `AppConfig::theme`.
+    /// Switches the active UI theme (`"flat"`, `"flora"`, etc.) across all windows, triggering a DOM rebuild (`RelayoutReason::ThemeChange`). See `set_mode` for light/dark mode.
     pub fn set_theme(&mut self, name: AzString) {
         self.push_change(CallbackChange::SetTheme { theme: name });
     }
 
-    /// The app theme this window's DOM is built under. A `set_theme` in the
-    /// same callback is not visible here yet (it applies when the callback
-    /// returns). In `layout()`: `LayoutCallbackInfo::get_theme`.
+    /// Returns the theme name used to build the current DOM (`LayoutCallbackInfo::get_theme` inside `layout()`).
     #[must_use]
     pub fn get_theme(&self) -> AzString {
         self.get_layout_window().app_theme.clone()
@@ -2167,21 +2081,14 @@ impl CallbackInfo {
     // is painted right now. To move the focus to an answer, pass it to
     // `set_focus(FocusTarget::Id(..))`.
 
-    /// css-nav-1 `element.getSpatialNavigationContainer()`: the nearest
-    /// ANCESTOR of `node_id` that is a spatial navigation container (a scroll
-    /// container, or `spatial-navigation-contain: contain`) - never the node
-    /// itself - or its DOM's root node (the document) when there is none.
-    /// `None` only for a node that does not exist.
+    /// Returns the nearest ancestor scroll or spatial-navigation container of `node_id` (falling back to its DOM root, or `None` if missing).
     #[must_use]
     pub fn get_spatial_navigation_container(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         self.get_layout_window()
             .get_spatial_navigation_container(node_id)
     }
 
-    /// css-nav-1 `element.focusableAreas({ mode })`: the focusable
-    /// descendants of `node_id` in document order (the Tab pool: tabindex -1
-    /// excluded). `FocusableAreaSearchMode::Visible` keeps only the ones at
-    /// least partly on screen - inside every scrollport above them.
+    /// Returns focusable descendants of `node_id` in document order (excluding `tabindex="-1"`), filtered by `mode`.
     #[must_use]
     pub fn get_focusable_areas(
         &self,
@@ -2193,12 +2100,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// css-nav-1 `element.spatialNavigationSearch(dir, options)`: the node an
-    /// arrow in `direction` would pick from `node_id`, among
-    /// `options.candidates` (or the visible focusable areas of the container)
-    /// inside `options.container` (or the node's nearest container), by that
-    /// container's `spatial-navigation-function`. It does not climb out of the
-    /// container and never scrolls; `None` when nothing lies that way.
+    /// Finds the next focusable candidate from `node_id` in `direction` within `options.container` without scrolling.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // by value: the C API passes the options struct
     pub fn spatial_navigation_search(
@@ -2221,31 +2123,12 @@ impl CallbackInfo {
         self.push_change(CallbackChange::CloseWindow);
     }
 
-    /// Switch to a different route (applied after callback returns).
-    ///
-    /// On desktop: swaps the layout callback and triggers `RefreshDom`.
-    /// On web: also calls `history.pushState()`.
-    ///
-    /// # C API
-    /// ```c
-    /// AzStringPair params[] = { { AzString_fromConstStr("id"), AzString_fromConstStr("42") } };
-    /// AzCallbackInfo_switchRoute(&info, AzString_fromConstStr("/user/:id"),
-    ///     AzStringPairVec_copyFromPtr(params, 1));
-    /// ```
+    /// Navigates to `pattern` with `params` after the callback returns, updating browser history on web and triggering a DOM refresh.
     pub fn switch_route(&mut self, pattern: AzString, params: azul_core::window::StringPairVec) {
         self.push_change(CallbackChange::SwitchRoute { pattern, params });
     }
 
-    /// Get the current active route pattern (e.g. `"/user/:id"`).
-    ///
-    /// `"/"` when the app configured no routes - an app without routing is on
-    /// the default route. Matches `LayoutCallbackInfo::get_route_pattern`, so
-    /// the same branch works in both callbacks.
-    ///
-    /// # C API
-    /// ```c
-    /// AzString pattern = AzCallbackInfo_getRoutePattern(&info);
-    /// ```
+    /// Returns the active route pattern (such as `"/user/:id"`), or an empty string if no route is active.
     #[must_use]
     pub fn get_route_pattern(&self) -> AzString {
         match &self.get_current_window_state().active_route {
@@ -2276,15 +2159,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Set a route parameter value and trigger re-render.
-    ///
-    /// This modifies the active route's params in-place and triggers a DOM refresh.
-    /// On web, this also updates the URL via `history.replaceState()`.
-    ///
-    /// # C API
-    /// ```c
-    /// AzCallbackInfo_setRouteParam(&info, AzString_fromConstStr("id"), AzString_fromConstStr("99"));
-    /// ```
+    /// Updates route parameter `key` to `value` and triggers a DOM refresh (updates browser history URL on web).
     pub fn set_route_param(&mut self, key: AzString, value: AzString) {
         let ws = self.get_current_window_state();
         let pattern = match &ws.active_route {
@@ -2312,13 +2187,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ModifyWindowState { state });
     }
 
-    /// Vetoes the window close this pass is processing: called from a
-    /// `WindowEventFilter::CloseRequested` callback, the window stays open
-    /// (unsaved work, a "Save changes?" question - see
-    /// `widgets::close_guard::CloseGuard`). Every backend reads a cleared
-    /// `flags.close_requested` after the pass as "stay open"; this clears it
-    /// on the window state the callback queued last (or the current one), so
-    /// what the callback changed before it is kept. Call it last.
+    /// Cancels a pending window close when called from a `CloseRequested` callback.
     pub fn prevent_window_close(&mut self) {
         let mut state = self
             .last_queued_window_state()
@@ -2361,64 +2230,23 @@ impl CallbackInfo {
         self.push_change(CallbackChange::BeginInteractiveMove);
     }
 
-    /// Lock the pointer to this window: confine it and hide it, so motion is
-    /// reported as unbounded RELATIVE deltas instead of an absolute position
-    /// that stops at the screen edge.
-    ///
-    /// This is what `MouseState.is_cursor_locked` means, and what
-    /// `RawMouseMotion` delivery is gated on. Pass `false` to release.
-    ///
-    /// The request can be REFUSED: on X11 another client may already hold the
-    /// pointer, and a platform with no pointer-lock concept cannot take one at
-    /// all. Read `MouseState.is_cursor_locked` back to learn whether the lock
-    /// is actually held; it stores what the platform granted, not what was
-    /// asked for.
+    /// Requests locking and hiding the pointer (`true`) to report unbounded relative motion deltas, or releases it (`false`).
+    /// Read `MouseState::is_cursor_locked` to check whether the platform granted the lock.
     pub fn set_pointer_lock(&mut self, locked: bool) {
         self.push_change(CallbackChange::SetPointerLock { locked });
     }
 
-    /// TAKE OVER THE SYSTEM AUDIO, or give it back (9h-i-a-i-d-i; USER RULING
-    /// 2026-09-03: a runtime call around playback, not a config flag).
-    ///
-    /// On iOS this activates the shared `AVAudioSession` with the playback
-    /// category, which is what makes the lock-screen and remote controls
-    /// deliver anything - and what interrupts other apps' audio, which is
-    /// why it is done when playback STARTS and undone (`false`, notifying
-    /// others so their audio resumes) when it stops. On Android it requests
-    /// audio focus for media. Desktop mixers share, so there the call is a
-    /// no-op that reports `Granted`.
-    ///
-    /// The answer, and every later change - a call interrupting, a prompt
-    /// ducking, focus regained or lost for good - arrives as a
-    /// `SystemAudioChange` event (`ApplicationEventFilter::SystemAudioChange`)
-    /// and stays readable through `get_system_audio_change`.
+    /// Acquires (`true`) or releases (`false`) exclusive OS media playback audio focus; status changes arrive as `SystemAudioChange` events.
     pub fn set_system_audio_takeover(&mut self, active: bool) {
         self.push_change(CallbackChange::SetSystemAudioTakeover { active });
     }
 
-    /// Bring this window - and the app - to the front, taking the keyboard
-    /// focus. The natural answer to a global hotkey that summons the app.
-    ///
-    /// A REQUEST, which each platform answers by its own focus-stealing
-    /// policy: macOS activates the app and orders the window front; Windows
-    /// allows it only while this process may take the foreground, which it
-    /// may right after one of its global hotkeys fired (the press counts as
-    /// input to this process); X11 asks the window manager
-    /// (`_NET_ACTIVE_WINDOW`); Wayland refuses by design (`xdg_activation`
-    /// needs an input serial this request cannot have). A refusal is logged.
+    /// Requests the OS window manager to bring this window and application to the foreground.
     pub fn raise_window(&mut self) {
         self.push_change(CallbackChange::RaiseWindow);
     }
 
-    /// Where `hotkey` stands NOW, app-wide: `Active`, `Pending` (the desktop
-    /// has not answered yet - Wayland), `Failed` with the reason, or
-    /// `NotRegistered`. Live, unlike `LayoutCallbackInfo::
-    /// get_global_hotkey_status`, which reads the snapshot its pass began
-    /// with.
-    ///
-    /// Global hotkeys are declared from state in `layout()`
-    /// (`LayoutCallbackInfo::add_global_hotkey`); an event callback changes
-    /// the state and returns `Update::RefreshDom`.
+    /// Returns the live registration status (`Active`, `Pending`, `Failed`, or `NotRegistered`) of `hotkey`.
     #[must_use]
     pub fn get_global_hotkey_status(
         &self,
@@ -2439,9 +2267,7 @@ impl CallbackInfo {
         window.shared().snapshot_for(window.source())
     }
 
-    /// The press being delivered - which accelerator, pressed or released,
-    /// when - while a global hotkey's own callback runs, so one callback can
-    /// serve several accelerators. `None` in every other callback.
+    /// Returns the triggered `GlobalHotkeyEvent` when invoked from a global hotkey callback, or `None` otherwise.
     #[must_use]
     pub fn get_global_hotkey_event(&self) -> azul_core::global_hotkey::OptionGlobalHotkeyEvent {
         self.get_layout_window()
@@ -2451,52 +2277,24 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Ask the OS for `hotkey` again although it failed (another app held
-    /// it, the Wayland dialog was declined): failures are sticky - never
-    /// re-asked by an ordinary relayout - until this. Applied after the
-    /// callback returns; a `layout()` that reads the status runs again when
-    /// the answer arrives.
+    /// Retries registering `hotkey` with the OS after a previous registration failure.
     pub fn retry_global_hotkey(&mut self, hotkey: azul_core::global_hotkey::GlobalHotkey) {
         self.push_change(CallbackChange::RetryGlobalHotkey { hotkey });
     }
 
-    /// Queue multiple window state changes to be applied in sequence.
-    /// Each state triggers a separate event processing cycle, which is needed
-    /// for simulating clicks where mouse down and mouse up must be separate events.
+    /// Queues a sequence of `FullWindowState` updates, each processed as its own event cycle.
     pub fn queue_window_state_sequence(&mut self, states: FullWindowStateVec) {
         self.push_change(CallbackChange::QueueWindowStateSequence {
             states: states.into_library_owned_vec(),
         });
     }
 
-    /// Change the text content of a node (applied after callback returns)
-    ///
-    /// This method was previously called `set_string_contents` in older API versions.
-    ///
-    /// # Arguments
-    /// * `node_id` - The text node to modify (`DomNodeId` containing both DOM and node IDs)
-    /// * `text` - The new text content
+    /// Changes the text content of `node_id` after the callback returns.
     pub fn change_node_text(&mut self, node_id: DomNodeId, text: AzString) {
         self.push_change(CallbackChange::ChangeNodeText { node_id, text });
     }
 
-    /// Emit a WARNING from inside a callback or a widget.
-    ///
-    /// Goes to the same place every engine lint goes: the installed diagnostic
-    /// sink (stderr by default, so it shows in a terminal), the in-process ring
-    /// that `assert_stderr` reads in e2e, and - once
-    /// `telemetry::install_diagnostics_bridge()` is called - the OTLP pipeline
-    /// behind Loki and Grafana, tagged with the running e2e scenario.
-    ///
-    /// Use it where a widget can SEE that it has been used wrongly and the
-    /// engine cannot: a slider handed min > max, a list told to select an index
-    /// it does not have, a control the app never named. One call, and the
-    /// message reaches a developer's console, a test assertion, and a
-    /// dashboard.
-    ///
-    /// ```ignore
-    /// info.warn(format!("Slider: min ({min}) > max ({max}); clamping"));
-    /// ```
+    /// Emits a diagnostic warning message to the configured log and telemetry sinks.
     pub fn warn(&mut self, message: impl Into<AzString>) {
         // `Into<AzString>` rather than `Into<String>`: this crosses the FFI,
         // where the argument arrives as an AzString, and a Rust caller can
@@ -2504,7 +2302,7 @@ impl CallbackInfo {
         azul_core::diagnostics::emit(alloc::format!("[azul][warn] {}", message.into().as_str()));
     }
 
-    /// Emit an informational message. Same destinations as [`CallbackInfo::warn`];
+    /// Emit an informational message. Same destinations as `CallbackInfo::warn`;
     /// use it for things worth seeing in a trace but not worth alarming anyone.
     pub fn log(&mut self, level: azul_core::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
@@ -2520,21 +2318,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Update a node's accessibility STATE and/or VALUE without rebuilding.
-    ///
-    /// Use it wherever a control changes what it announces but not its
-    /// structure - a toggle flipping checked, a section expanding, a slider
-    /// moving. Publishing only at build time leaves the accessibility tree
-    /// describing a state the widget left behind, and a screen-reader user has
-    /// no way to notice.
-    ///
-    /// ```ignore
-    /// info.set_accessibility_state(
-    ///     node,
-    ///     vec![if open { AccessibilityState::Expanded }
-    ///          else     { AccessibilityState::Collapsed }],
-    /// );
-    /// ```
+    /// Updates a node's accessibility states or values in place without rebuilding the DOM.
     pub fn set_accessibility_state(
         &mut self,
         node_id: DomNodeId,
@@ -2543,8 +2327,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ChangeNodeAccessibilityState { node_id, states });
     }
 
-    /// Update a node's accessibility VALUE without rebuilding - a slider's
-    /// position, a progress bar's percentage, a field's contents.
+    /// Updates a node's accessibility value string in place without rebuilding the DOM.
     pub fn set_accessibility_value(&mut self, node_id: DomNodeId, value: AzString) {
         self.push_change(CallbackChange::ChangeNodeAccessibilityValue { node_id, value });
     }
@@ -2566,14 +2349,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Change the image of a node that differs from its previous image only
-    /// inside `dirty_rect` (in image pixels: origin + size).
-    ///
-    /// A canvas that repaints a brush dab keeps one image node and replaces
-    /// its image per pointer move; with the rect, the GPU renderer uploads
-    /// only those pixels instead of the whole image (a 2000x1500 canvas is
-    /// 12 MB per upload). Rects of several changes before a frame add up. An
-    /// image of another size or format is uploaded whole, whatever the rect.
+    /// Updates the image of `(dom_id, node_id)` and restricts GPU texture upload to `dirty_rect` in pixel coordinates when dimensions and format match.
     pub fn change_node_image_rect(
         &mut self,
         dom_id: DomId,
@@ -2590,32 +2366,12 @@ impl CallbackInfo {
         });
     }
 
-    /// Re-render an image callback (for resize/animation updates)
-    ///
-    /// This triggers re-invocation of the `RenderImageCallback` associated with the node.
-    /// Useful for:
-    /// - Responding to window resize (image needs to match new size)
-    /// - Animation frames (update OpenGL texture each frame)
-    /// - Interactive content (user input changes rendering)
+    /// Schedules the `RenderImageCallback` on `(dom_id, node_id)` to re-render.
     pub fn update_image_callback(&mut self, dom_id: DomId, node_id: NodeId) {
         self.push_change(CallbackChange::UpdateImageCallback { dom_id, node_id });
     }
 
-    /// Re-render ALL image callbacks across all DOMs (applied after callback returns)
-    ///
-    /// This is the most efficient way to update animated GL textures.
-    /// Unlike returning `Update::RefreshDom`, this triggers only:
-    /// - Re-invocation of all `RenderImageCallback` functions
-    /// - GL texture swap in `WebRender`
-    ///
-    /// It does NOT trigger:
-    /// - DOM rebuild (no `layout()` callback)
-    /// - Display list resubmission (`WebRender` reuses existing scene)
-    /// - Relayout
-    ///
-    /// Ideal for timer callbacks that animate OpenGL content once per frame
-    /// (`LayoutWindow::frame_interval`: the refresh rate of the window's
-    /// monitor).
+    /// Re-renders all image callbacks across all DOMs after the callback returns without rebuilding DOMs or display lists.
     pub fn update_all_image_callbacks(&mut self) {
         self.push_change(CallbackChange::UpdateAllImageCallbacks);
     }
@@ -2639,14 +2395,7 @@ impl CallbackInfo {
         self.get_layout_window().material_light
     }
 
-    /// Move the app's ONE light (`AppConfig::light` at startup): the sun at
-    /// an azimuth and elevation, or a point light over the desktop. Every
-    /// window adopts it at its next frame - its materials, their bevels and
-    /// the cursor's sheen, the metals' reflection and the box-shadows and
-    /// pressed text that follow the light (`--azul-follow-light`) - and a
-    /// window opened later starts with it. A window that set its own light
-    /// (`set_material_light`) keeps that one. The light the app already has
-    /// does nothing.
+    /// Updates the application's shared `Light` source across all windows that do not specify a per-window `set_material_light`.
     pub fn set_app_light(&mut self, light: azul_core::light::Light) {
         self.push_change(CallbackChange::SetAppLight { light });
     }
@@ -2658,57 +2407,17 @@ impl CallbackInfo {
         azul_core::light::app_light()
     }
 
-    /// Trigger re-rendering of a `VirtualView` (applied after callback returns)
-    ///
-    /// This forces the `VirtualView` to call its layout callback with reason `DomRecreated`
-    /// and submit a new display list to `WebRender`. The `VirtualView`'s pipeline will be updated
-    /// without affecting other parts of the window.
-    ///
-    /// Useful for:
-    /// - Live preview panes (update when source code changes)
-    /// - Dynamic content that needs manual refresh
-    /// - Editor previews (re-parse and display new DOM)
+    /// Schedules a `VirtualView` at `(dom_id, node_id)` to re-run its layout callback after this callback returns without relayouting the parent DOM.
     pub fn trigger_virtual_view_rerender(&mut self, dom_id: DomId, node_id: NodeId) {
         self.push_change(CallbackChange::UpdateVirtualView { dom_id, node_id });
     }
 
-    /// Re-render EVERY `VirtualView` on the existing DOM - no node id required.
-    ///
-    /// Use from a callback that mutated a dataset shared with a `VirtualView`'s
-    /// `refany` (the two are clones of one `RefAny`, so they point at the same
-    /// underlying data). The canonical case is a background thread writeback:
-    /// e.g. the `MapWidget`'s tile-fetch worker decodes a tile, writes it into
-    /// the shared `MapTileCache`, then calls this so the pure `VirtualView`
-    /// content callback re-reads the cache and rebuilds its child DOM in place -
-    /// WITHOUT a `RefreshDom` (which would rebuild the DOM and orphan the
-    /// worker's clone of the cache).
+    /// Schedules every `VirtualView` in the current window to re-run its callback in place without rebuilding the parent DOM.
     pub fn trigger_all_virtual_view_rerender(&mut self) {
         self.push_change(CallbackChange::UpdateAllVirtualViews);
     }
 
-    /// Swap the icon a `Dom::create_icon_view` node renders, without a full
-    /// `layout()`.
-    ///
-    /// The counterpart of "change this node's text" for icons - and it cannot
-    /// BE that, twice over. An icon is not one node (it resolves to a subtree,
-    /// and an SVG icon is a tree of paths), and by the time a callback runs the
-    /// DOM it would edit has already been built, so rewriting the spec in the
-    /// tree would change nothing until the next full rebuild. So the icon lives
-    /// in a `VirtualView`: this rewrites the spec the view owns and queues a
-    /// re-render of THAT view. The engine re-invokes one callback, re-cascades
-    /// one small nested DOM in place, and damages the icon's box. No `layout()`,
-    /// no DOM diff, no app-data round trip.
-    ///
-    /// `node_id` is the view node itself - typically found with
-    /// [`get_node_id_by_marker`](Self::get_node_id_by_marker). Returns `false`,
-    /// changing nothing, when it does not name a live icon view: no layout
-    /// result, no dataset, or a dataset belonging to some other widget - and
-    /// also when the view already renders `spec`, since re-rendering an
-    /// unchanged glyph would damage its box for nothing.
-    ///
-    /// The new spec is a fallback chain like any other
-    /// (`"system:titlebar-close,close"`); it is resolved at render time, so a
-    /// name that no pack provides simply renders as the resolver's placeholder.
+    /// Updates the icon spec rendered by a `Dom::create_icon_view` node (`node_id`) without rebuilding the parent layout; returns `false` if invalid or unchanged.
     pub fn set_icon(&mut self, node_id: DomNodeId, spec: AzString) -> bool {
         let Some(mut dataset) = self.get_dataset(node_id) else {
             return false;
@@ -2733,12 +2442,7 @@ impl CallbackInfo {
         true
     }
 
-    /// Declare the current scroll gesture finished, so `ScrollEnd` fires.
-    ///
-    /// Called by the scroll-physics timer when it runs dry. Routed as a
-    /// `CallbackChange` rather than touching the manager directly because a
-    /// timer callback holds only its own downcast state - the change queue is
-    /// the seam that reaches `LayoutWindow` from inside a callback.
+    /// Marks the active scroll gesture as completed and emits `ScrollEnd`.
     pub fn settle_scroll_gesture(&mut self) {
         self.push_change(CallbackChange::SettleScrollGesture);
     }
@@ -2807,9 +2511,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Tell azul how long the media is, once the app knows (metadata, or a
-    /// decoder header parse). `0.0` means unknown, and an unknown duration
-    /// means playback can never reach an end, so `Ended` never fires.
+    /// Sets the media duration in seconds for `node` (`0.0` means unknown; `Ended` only fires when duration is known).
     pub fn media_set_duration(&mut self, node: DomNodeId, duration_s: f32) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2817,13 +2519,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Advance the media clock by `dt_s` seconds.
-    ///
-    /// The app owns the clock: nothing in azul decodes on a schedule, so
-    /// there is no honest engine-side tick to drive playback from. Call this
-    /// from a `Timer` or from the decoder thread's write-back. Raises a
-    /// throttled `TimeUpdate` (one per 250 ms of media time) and exactly one
-    /// `Ended` on reaching a known duration.
+    /// Advances the media playback clock for `node` by `dt_s` seconds, emitting throttled `TimeUpdate` events and `Ended` at the known duration.
     pub fn media_advance(&mut self, node: DomNodeId, dt_s: f32) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2872,12 +2568,7 @@ impl CallbackInfo {
         });
     }
 
-    /// What the `<webview>` this callback runs at reported: the URL a
-    /// `WebViewNavigationRequested` asks about and whether it is a server
-    /// redirect (`prevent_default` cancels it - how a sign-in callback
-    /// catches the redirect that carries its code), the page a load
-    /// finished or failed on and why, the new title. The payload of the
-    /// view's last event; `None` at a node that is no web view.
+    /// Returns the latest `<webview>` event payload when running inside a webview callback, or `None`.
     #[must_use]
     pub fn get_webview_event(&self) -> azul_core::webview::OptionWebViewEvent {
         self.get_layout_window()
@@ -2909,15 +2600,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Everything about `node`'s playback in one call - the primary read
-    /// API, so a callback handling `Play` / `TimeUpdate` / `VolumeChange`
-    /// can ask the engine what the state IS instead of shadowing every
-    /// value it set. The six media events carry no payload; this is where
-    /// the payload lives.
-    ///
-    /// `None` for a node no transport call has ever named: "this is not a
-    /// media node" is a real answer, and it is not the same as a default
-    /// state.
+    /// Returns the current `PlaybackState` for media node `node`, or `None` if `node` has no media state.
     #[must_use]
     pub fn get_media_state(&self, node: DomNodeId) -> azul_core::media_player::OptionPlaybackState {
         match self.get_layout_window().media_player_manager.state(node) {
@@ -2928,7 +2611,7 @@ impl CallbackInfo {
 
     /// Whether `node` is currently playing. `false` for a node no transport
     /// call has ever named. The scalar shortcut for
-    /// [`CallbackInfo::get_media_state`].
+    /// `CallbackInfo::get_media_state`.
     #[must_use]
     pub fn is_media_playing(&self, node: DomNodeId) -> bool {
         self.get_layout_window()
@@ -2975,9 +2658,7 @@ impl CallbackInfo {
 
     // Dom Tree Navigation
 
-    /// Find a node by ID attribute in the layout tree
-    ///
-    /// Returns the `NodeId` of the first node with the given ID attribute, or None if not found.
+    /// Finds the first node in `dom_id` with HTML `id` attribute `id`, or returns `None` if absent.
     #[must_use]
     pub fn get_node_id_by_id_attribute(&self, dom_id: DomId, id: &str) -> Option<NodeId> {
         let layout_window = self.get_layout_window();
@@ -3054,10 +2735,7 @@ impl CallbackInfo {
         node.last_child_id()
     }
 
-    /// Get all direct children of the given node
-    ///
-    /// Returns an empty vector if the node has no children.
-    /// Uses the contiguous node layout for efficient iteration.
+    /// Returns all direct child node IDs of `(dom_id, node_id)` (non-recursive).
     #[must_use]
     pub fn get_all_children_nodes(&self, dom_id: DomId, node_id: NodeId) -> NodeHierarchyItemIdVec {
         let layout_window = self.get_layout_window();
@@ -3090,9 +2768,7 @@ impl CallbackInfo {
         NodeHierarchyItemIdVec::from(children)
     }
 
-    /// Get the number of direct children of the given node
-    ///
-    /// Uses the contiguous node layout for efficient counting.
+    /// Returns the number of direct children of `(dom_id, node_id)`.
     #[must_use]
     pub fn get_children_count(&self, dom_id: DomId, node_id: NodeId) -> usize {
         let layout_window = self.get_layout_window();
@@ -3146,17 +2822,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Set a single CSS property on a node (convenience method for widgets)
-    ///
-    /// This is a helper method that wraps `change_node_css_properties` for the common case
-    /// of setting a single property. It uses the hit node's DOM ID automatically.
-    ///
-    /// # Arguments
-    /// * `node_id` - The node to set the property on (uses hit node's DOM ID)
-    /// * `property` - The CSS property to set
-    /// # Panics
-    ///
-    /// Panics if `node_id.node` is None; the target must reference a concrete node.
+    /// Sets a single CSS property override on `node_id` after the callback returns.
     pub fn set_css_property(&mut self, node_id: DomNodeId, property: CssProperty) {
         let dom_id = node_id.dom;
         let internal_node_id = node_id
@@ -3166,34 +2832,7 @@ impl CallbackInfo {
         self.change_node_css_properties(dom_id, internal_node_id, vec![property].into());
     }
 
-    /// Replace `node_id`'s inline style - the stylesheet the node stores,
-    /// as `NodeData::set_style` sets it at build time - with `style`
-    /// (applied after the callback returns). A `node_id` without a node is
-    /// ignored.
-    ///
-    /// Every rule of `style` applies to the node itself, under its
-    /// conditions (dark / light mode, `:hover`, `:focus`, `@os`, ...): the
-    /// node resolves like a node BUILT with `style`. As at build time, rule
-    /// selectors are not matched: `:hover` and the other pseudo-states are
-    /// rule conditions, as `CssPropertyWithConditions::on_hover` and its
-    /// siblings build them. A declaration list becomes a stylesheet with
-    /// `Css::from(CssPropertyWithConditionsVec)`.
-    ///
-    /// The live restyle for a state a widget owns (the selected segment, the
-    /// current page, a picked day): write the node's style for the new state
-    /// exactly as a rebuild would build it, dark twins and `:hover` / `:focus`
-    /// rules included.
-    ///
-    /// Why not a DOM refresh: a self-contained widget keeps that state in its
-    /// own dataset, not in the app's model. `Update::RefreshDom` re-runs the
-    /// APP's layout callback, which rebuilds the widget from the app's data
-    /// and loses the state.
-    ///
-    /// Why not [`Self::set_css_property`]: it pins one VALUE as a user
-    /// override, which outranks every declaration - a colour baked for light
-    /// mode stays light after a switch to dark, and outranks the node's hover
-    /// and focus rules. This pins nothing: the cascade re-resolves the new
-    /// rules on every mode switch and state change, like any built style.
+    /// Replaces the inline `Css` stylesheet stored on `node_id` after the callback returns, re-evaluating cascade rules including dark mode and pseudo-classes.
     pub fn set_node_style(&mut self, node_id: DomNodeId, style: azul_css::css::Css) {
         let Some(internal_node_id) = node_id.node.into_crate_internal() else {
             return;
@@ -3205,12 +2844,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Quickly override CSS properties on a node for animation or other
-    /// transient visual changes. Writes go through
-    /// `CssPropertyCache::user_overridden_properties`, which is consulted at
-    /// higher priority than the static cascade, so this does not invalidate
-    /// the styled DOM's CSS rules. Pass `CssProperty::Initial` for a given
-    /// property type to remove any prior override for that type.
+    /// Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (`CssProperty::Initial` clears a prior override).
     pub fn override_node_css_properties(
         &mut self,
         dom_id: DomId,
@@ -3224,11 +2858,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Convenience wrapper for `override_node_css_properties` that targets a
-    /// single property on the hit node's DOM (typical for animation callbacks).
-    /// # Panics
-    ///
-    /// Panics if `node_id.node` is None; the target must reference a concrete node.
+    /// Overrides a single CSS `property` on `node_id` after the callback returns (panics if `node_id.node` is `None`).
     pub fn override_css_property(&mut self, node_id: DomNodeId, property: CssProperty) {
         let dom_id = node_id.dom;
         let internal_node_id = node_id
@@ -3253,16 +2883,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Scroll a node toward a target offset with the critically-damped
-    /// spring the scroll physics already uses for momentum and rubber-band
-    /// (AZUL-STILL-TODO B8/I27): the position GLIDES to the target instead
-    /// of jumping, and a retarget mid-flight keeps the current velocity.
-    /// One mechanism shared by scroll-to-caret, scroll-to-page and
-    /// find-result navigation.
-    ///
-    /// The input lands in the shared scroll queue; the platform shell
-    /// starts the physics timer when it sees pending input (the same path
-    /// wheel momentum takes).
+    /// Smoothly scrolls `(dom_id, node_id)` to `target` using scroll spring physics, preserving velocity if retargeted mid-scroll.
     pub fn scroll_to_animated(&mut self, dom_id: DomId, node_id: NodeId, target: LogicalPosition) {
         use crate::managers::scroll_state::{ScrollInput, ScrollInputDevice, ScrollInputSource};
         let now = self.get_current_time();
@@ -3294,21 +2915,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Scroll a node into view (W3C scrollIntoView API)
-    ///
-    /// Scrolls the element into the visible area of its scroll container.
-    /// This is the recommended way to programmatically scroll elements into view.
-    ///
-    /// # Arguments
-    ///
-    /// * `node_id` - The node to scroll into view
-    /// * `options` - Scroll alignment and animation options
-    ///
-    /// # Note
-    ///
-    /// This uses the transactional change system - the scroll is queued and applied
-    /// after the callback returns. The actual scroll adjustments are calculated
-    /// during change processing.
+    /// Scrolls `node_id` into the visible viewport of its enclosing scroll container after the callback returns.
     pub fn scroll_node_into_view(
         &mut self,
         node_id: DomNodeId,
@@ -3317,10 +2924,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ScrollIntoView { node_id, options });
     }
 
-    /// Record a structural document edit programmatically (the bold/italic
-    /// toolbar path - keyboard defaults record through the default-action
-    /// layer instead). Applied after the callback returns; azul never applies
-    /// it to the `StyledDom`.
+    /// Records a structural `DocumentChangeset` programmatically (applied after the callback returns).
     pub fn record_document_edit(
         &mut self,
         changeset: crate::managers::changeset::DocumentChangeset,
@@ -3335,9 +2939,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::MarkDocumentEditApplied { id });
     }
 
-    /// The handshake carrying the applier's INVERSE operation (from
-    /// `document_edit::AppliedEdit::inverse`) - makes the edit structurally
-    /// undoable (Ctrl+Z re-records the inverse through the same loop).
+    /// Confirms document edit `id` was applied and attaches its `inverse` operation so it can be undone.
     pub fn mark_document_edit_applied_with_inverse(
         &mut self,
         id: u64,
@@ -3346,8 +2948,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::MarkDocumentEditAppliedWithInverse { id, inverse });
     }
 
-    /// Undo the newest structural edit: a NEW changeset (the inverse) is
-    /// recorded for the app to apply - nothing mutates here.
+    /// Produces the inverse `DocumentChangeset` for the most recent structural edit without mutating the tree directly.
     pub fn undo_structural_edit(&mut self) {
         self.push_change(CallbackChange::UndoStructuralEdit);
     }
@@ -3367,26 +2968,13 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Every character-level edit the app has NOT yet folded into its own
-    /// model: the block element, its text content as the user now sees it
-    /// (typing, IME commits, deletions, pastes), the revision, and `runs` -
-    /// the inline formats of that text over the element's own style (bold
-    /// typed after Ctrl+B at a caret, a pasted bold, typing into formatted
-    /// text). Fold them in - replacing the block's runs from `runs` keeps
-    /// every format - then ack the highest revision with
-    /// [`Self::mark_text_revision_synced`]; the engine drops converged
-    /// overlay entries at the next layout tail. The character-path
-    /// counterpart of `get_document_edit_clone`.
+    /// Returns revision-stamped text edits on editable nodes not yet acknowledged via `mark_text_revision_synced`.
     #[must_use]
     pub fn get_unsynced_text_edits(&self) -> azul_core::selection::DocumentTextEditVec {
         self.get_layout_window().unsynced_text_edits().into()
     }
 
-    /// The formats the text typed next at the caret in `node`'s editing
-    /// host takes, over the block's own style - the caret's PENDING format:
-    /// the run under the caret's, with a format toggled at the caret
-    /// (Ctrl/Cmd+B / I / U, [`Self::toggle_text_format`]) on top. What a
-    /// toolbar shows as pressed. `None` without one caret in the host.
+    /// Returns the active formatting attributes for newly typed text at the caret inside `node` (combining run style with `toggle_text_format`), or `None`.
     #[must_use]
     pub fn get_typing_formats(&self, node: DomNodeId) -> azul_core::events::OptionTextFormatSet {
         self.get_layout_window().typing_formats(node).into()
@@ -3399,20 +2987,13 @@ impl CallbackInfo {
         self.push_change(CallbackChange::MarkTextRevisionSynced { revision });
     }
 
-    /// The current TEXT revision stamp (compare with the values from
-    /// [`Self::get_unsynced_text_edits`]); `0` = no character edits yet.
+    /// Returns the monotonic text-edit revision counter (`0` if no character edits have occurred).
     #[must_use]
     pub const fn get_document_text_revision(&self) -> u64 {
         self.get_layout_window().document_text_revision()
     }
 
-    /// The current selection as byte spans over node TEXT CONTENT — the
-    /// same string [`Self::get_node_text_content`] returns for each span's
-    /// node. Spans are normalized (`start_byte <= end_byte`), in LOGICAL
-    /// byte order (drag direction and bidi visual order do not change
-    /// them), and cut only on grapheme-cluster boundaries. A cross-block
-    /// selection yields one span per affected block, in document order; a
-    /// caret with no selection yields none.
+    /// Returns normalized logical byte spans covering the current text selection (empty when only a caret is present).
     #[must_use]
     pub fn get_document_selection(&self) -> azul_core::selection::DocumentSelectionSpanVec {
         self.get_layout_window().document_selection_spans().into()
@@ -3426,12 +3007,7 @@ impl CallbackInfo {
         self.get_layout_window().document_caret().into()
     }
 
-    /// Child-index path from `ancestor` down to `node` — the same path
-    /// vocabulary `DocumentChangeset` resume points and pagination
-    /// serializers speak. Empty when `node == ancestor`; `None` when `node`
-    /// is not inside `ancestor` (or in another dom). Lets an app map any
-    /// engine node (a selection span's, a text edit's) onto its own model
-    /// indices without walking siblings by hand.
+    /// Returns the child-index path from `ancestor` down to `node` (empty if equal, `None` if `node` is not a descendant).
     #[must_use]
     pub fn get_node_child_index_path(
         &self,
@@ -3469,13 +3045,7 @@ impl CallbackInfo {
 
     // Text Input / Changeset Api
 
-    /// Get the current text changeset being processed (if any)
-    ///
-    /// This allows callbacks to inspect what text input is about to be applied.
-    /// Returns None if no text input is currently being processed.
-    ///
-    /// Use `set_text_changeset()` to modify the text that will be inserted,
-    /// and `prevent_default()` to block the text input entirely.
+    /// Returns the pending text edit changeset during a text input callback, or `None`.
     #[must_use]
     pub const fn get_text_changeset(&self) -> Option<&PendingTextEdit> {
         self.get_layout_window()
@@ -3483,52 +3053,19 @@ impl CallbackInfo {
             .get_pending_changeset()
     }
 
-    /// Set/override the text changeset for the current text input operation
-    ///
-    /// This allows you to modify what text will be inserted during text input events.
-    /// Typically used in combination with `prevent_default()` to transform user input.
-    ///
-    /// # Arguments
-    /// * `changeset` - The modified text changeset to apply
+    /// Replaces the pending text edit changeset for the current text input event.
     pub fn set_text_changeset(&mut self, changeset: PendingTextEdit) {
         self.push_change(CallbackChange::SetTextChangeset { changeset });
     }
 
-    /// Create a synthetic text input event
-    ///
-    /// This simulates receiving text input from the OS. Use this to programmatically
-    /// insert text into contenteditable elements, for example from the debug server
-    /// or from accessibility APIs.
-    ///
-    /// The text input flow will:
-    /// 1. Record the text in `TextInputManager` (creating a `PendingTextEdit`)
-    /// 2. Generate synthetic `TextInput` events
-    /// 3. Invoke user callbacks (which can intercept/reject via preventDefault)
-    /// 4. Apply the changeset if not rejected
-    /// 5. Mark dirty nodes for re-render
-    ///
-    /// # Arguments
-    /// * `text` - The text to insert at the current cursor position
+    /// Dispatches synthetic text input of `text` to the currently focused editable element.
     pub fn create_text_input(&mut self, text: AzString) {
         self.push_change(CallbackChange::CreateTextInput { text });
     }
 
     // DOM Mutation Api (for Debug API)
 
-    /// Insert a new child node into the DOM tree (applied after callback returns)
-    ///
-    /// Creates a new node with the given type string and appends it as a child
-    /// of the specified parent node. The `node_type_str` can be:
-    /// - A tag name: "div", "p", "span", "button", etc.
-    /// - Text content: "text:Hello World"
-    ///
-    /// # Arguments
-    /// * `dom_id` - The DOM to modify
-    /// * `parent_node_id` - The parent node to insert under
-    /// * `node_type_str` - The node type (tag name or "text:content")
-    /// * `position` - Optional child index (None = append at end)
-    /// * `classes` - CSS classes for the new node
-    /// * `id` - Optional ID for the new node
+    /// Inserts a new child node (tag name or `"text:..."`) under `(dom_id, parent_node_id)` at `position` (`None` appends) after the callback returns.
     pub fn insert_child_node(
         &mut self,
         dom_id: DomId,
@@ -3548,27 +3085,12 @@ impl CallbackInfo {
         });
     }
 
-    /// Delete a node from the DOM tree (applied after callback returns)
-    ///
-    /// Tombstones the node by setting it to an empty anonymous Div and
-    /// unlinking it from the hierarchy. This preserves node ID stability
-    /// (other node IDs don't shift).
-    ///
-    /// # Arguments
-    /// * `dom_id` - The DOM containing the node
-    /// * `node_id` - The node to delete
+    /// Removes `(dom_id, node_id)` from the DOM after the callback returns while keeping sibling node IDs stable.
     pub fn delete_node(&mut self, dom_id: DomId, node_id: NodeId) {
         self.push_change(CallbackChange::DeleteNode { dom_id, node_id });
     }
 
-    /// Set the IDs and classes on an existing node (applied after callback returns)
-    ///
-    /// Replaces the current IDs and classes of a node with the given set.
-    ///
-    /// # Arguments
-    /// * `dom_id` - The DOM containing the node
-    /// * `node_id` - The node to modify
-    /// * `ids_and_classes` - The new set of IDs and classes
+    /// Replaces the IDs and CSS classes on `(dom_id, node_id)` after the callback returns.
     pub fn set_node_ids_and_classes(
         &mut self,
         dom_id: DomId,
@@ -3582,16 +3104,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Move a node into or out of the Tab order (applied after the callback
-    /// returns).
-    ///
-    /// `TabIndex::Auto` makes `node_id` a tab stop; `TabIndex::NoKeyboardFocus`
-    /// takes it out of sequential navigation while it stays focusable by click
-    /// and through [`Self::set_focus`]. A composite widget uses the pair to keep
-    /// its ROVING tab stop on the active item: the whole group is one stop, and
-    /// the arrow key that moves the active item moves the stop with it.
-    ///
-    /// A `DomNodeId` that names no node is ignored.
+    /// Updates `node_id`'s `TabIndex` after the callback returns (`TabIndex::NoKeyboardFocus` excludes it from Tab order while remaining programmatically focusable).
     pub fn set_tab_index(&mut self, node_id: DomNodeId, tab_index: azul_core::dom::TabIndex) {
         let Some(internal) = node_id.node.into_crate_internal() else {
             return;
@@ -3603,22 +3116,12 @@ impl CallbackInfo {
         });
     }
 
-    /// Prevent the default text input from being applied
-    ///
-    /// When called in a `TextInput` callback, prevents the typed text from being inserted.
-    /// Useful for custom validation, filtering, or text transformation.
+    /// Prevents the engine's default action for the current event (such as inserting typed text, following a link, or closing a dialog).
     pub fn prevent_default(&mut self) {
         self.push_change(CallbackChange::PreventDefault);
     }
 
-    /// Whether THIS callback has called [`Self::prevent_default`] so far.
-    ///
-    /// A widget that runs an application callback on its own `CallbackInfo`
-    /// reads this afterwards to learn whether the application cancelled the
-    /// widget's default: the dialog's `cancel` event is the case it exists
-    /// for (HTML: `event.preventDefault()` in a `cancel` handler keeps the
-    /// dialog open). Only this callback's own changes are visible; an
-    /// earlier handler on the propagation path has its own change set.
+    /// Returns whether `prevent_default` has been called within the current callback.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn is_default_prevented(&self) -> bool {
@@ -3646,27 +3149,17 @@ impl CallbackInfo {
 
     // Cursor Blinking Api (for system timer control)
 
-    /// Set cursor visibility state
-    ///
-    /// This is primarily used internally by the cursor blink timer callback.
-    /// User code typically doesn't need to call this directly.
+    /// Sets the text caret blink visibility state.
     pub fn set_cursor_visibility(&mut self, visible: bool) {
         self.push_change(CallbackChange::SetCursorVisibility { visible });
     }
 
-    /// Reset cursor blink state on user input
-    ///
-    /// This makes the cursor visible and records the current time, so the blink
-    /// timer knows to keep the cursor solid for a while before blinking.
-    /// Called automatically on keyboard input, but can be called manually.
+    /// Resets the caret blink timer so the cursor stays visible immediately after input.
     pub fn reset_cursor_blink(&mut self) {
         self.push_change(CallbackChange::ResetCursorBlink);
     }
 
-    /// Start the cursor blink timer
-    ///
-    /// Called automatically when focus lands on a contenteditable element.
-    /// The timer will toggle cursor visibility at ~530ms intervals.
+    /// Starts the caret blink timer for the active editable element (~530 ms interval).
     pub fn start_cursor_blink_timer(&mut self) {
         self.push_change(CallbackChange::StartCursorBlinkTimer);
     }
@@ -3678,22 +3171,12 @@ impl CallbackInfo {
         self.push_change(CallbackChange::StopCursorBlinkTimer);
     }
 
-    /// Scroll the active cursor into view
-    ///
-    /// This scrolls the focused text element's cursor into the visible area
-    /// of any scrollable ancestor. Called automatically after text input.
+    /// Scrolls the focused text element's caret into the visible area of its scrollable ancestors.
     pub fn scroll_active_cursor_into_view(&mut self) {
         self.push_change(CallbackChange::ScrollActiveCursorIntoView);
     }
 
-    /// Open a menu (context menu or dropdown)
-    ///
-    /// The menu will be displayed either as a native menu or a fallback DOM-based menu
-    /// depending on the window's `use_native_context_menus` flag.
-    /// Uses the position specified in the menu itself.
-    ///
-    /// # Arguments
-    /// * `menu` - The menu to display
+    /// Displays `menu` as a native or DOM popup menu using the position configured on `menu`.
     pub fn open_menu(&mut self, menu: Menu) {
         self.push_change(CallbackChange::OpenMenu {
             menu,
@@ -3702,32 +3185,12 @@ impl CallbackInfo {
         });
     }
 
-    /// Open (or close) the `<transient-window>` at `node` regardless of its
-    /// `open` attribute. The popup appears after this callback's layout pass;
-    /// it stays open across rebuilds until closed here, by the attribute
-    /// going false, or by the user dismissing it (outside click / Escape -
-    /// which also fires `ComponentEventFilter::Dismissed` on the node).
-    ///
-    /// `node` must be in THIS window's dom: a popup's own callbacks cannot
-    /// reach into the parent's manager this way - close from inside a popup
-    /// is the dismiss path.
+    /// Opens or closes the `<transient-window>` at `node` in this window after the next layout pass (`ComponentEventFilter::Dismissed` fires on dismissal).
     pub fn set_transient_window_open(&mut self, node: DomNodeId, open: bool) {
         self.push_change(CallbackChange::SetTransientWindowOpen { node, open });
     }
 
-    /// Whether the `<transient-window>` at `node` is open in THIS window:
-    /// shown (as a popup, a torn-off toplevel or docked inline), or held
-    /// open by a `set_transient_window_open(node, true)` the next layout
-    /// pass will show - and not held closed by a dismissal.
-    ///
-    /// A widget that toggles its popup asks this instead of keeping an
-    /// "open" flag of its own: such a flag lives in a callback payload the
-    /// app's rebuild re-mints, and misses the closes it did not cause (an
-    /// outside press, Escape), which is how the demo's popover could no
-    /// longer be closed (2026-09-28).
-    ///
-    /// `false` for a node of another dom: a popup's own callbacks cannot see
-    /// the parent's popups.
+    /// Returns whether `<transient-window>` node `node` is currently open or queued to open in this window.
     #[must_use]
     pub fn is_transient_window_open(&self, node: DomNodeId) -> bool {
         if node.dom != DomId::ROOT_ID {
@@ -3744,22 +3207,12 @@ impl CallbackInfo {
             || manager.open_windows().iter().any(|w| w.source_node == n)
     }
 
-    /// Tear the open `<transient-window>` at `node` off into a free toplevel
-    /// (`torn = true`, placed where the popup is) or dock it back onto its
-    /// anchor (`false`). Needs `tearoff` on the node; a plain popup ignores
-    /// it. The same thing the user's drag of the window's
-    /// `-azul-app-region: drag` strip does, and it fires the same
-    /// `ComponentEventFilter::TornOff` / `Docked` on the node.
+    /// Detaches an open `<transient-window>` at `node` into a standalone window (`torn = true`) or re-docks it (`false`), firing `TornOff` / `Docked`.
     pub fn set_transient_window_torn(&mut self, node: DomNodeId, torn: bool) {
         self.push_change(CallbackChange::SetTransientWindowTorn { node, torn });
     }
 
-    /// The drop zone the `tearoff="zone:..."` window at `node` is docked
-    /// onto, if any - the node matching the zone selector that the user
-    /// last dropped it on. `None` while it sits in its own parent (or is
-    /// torn off / not open). Informational: with `dock="inline"` the engine
-    /// already lays the panel out inside that zone; an app reads this in a
-    /// `Docked` handler to persist its workspace layout.
+    /// Returns the drop zone node ID where `<transient-window>` node `node` is currently docked, or `None` if undocked or closed.
     #[must_use]
     #[allow(unused_qualifications)]
     pub fn get_transient_window_zone(&self, node: DomNodeId) -> azul_core::dom::OptionDomNodeId {
@@ -3785,20 +3238,13 @@ impl CallbackInfo {
             })
     }
 
-    /// Let the user pick a colour from the screen with the platform
-    /// eyedropper: macOS's system sampler; elsewhere a screenshot shown in
-    /// a fullscreen loupe window (Wayland asks the user's permission through
-    /// the desktop portal first - the screen is not readable there without
-    /// it). Asynchronous: when the user picks or cancels, every callback in
-    /// THIS window registered for `WindowEventFilter::ScreenColorPicked`
-    /// runs and reads the answer with [`Self::get_picked_screen_color`].
+    /// Starts an interactive screen color picker; notifies `WindowEventFilter::ScreenColorPicked` handlers on completion (read via `get_picked_screen_color`).
     pub fn pick_screen_color(&mut self) {
         self.push_change(CallbackChange::PickScreenColor);
     }
 
-    /// The outcome of the most recent [`Self::pick_screen_color`] in this
-    /// window: the colour under the pointer when the user clicked, or
-    /// `None` if they cancelled (or no pick has completed yet).
+    /// The outcome of the most recent `pick_screen_color` in this window: the color under the
+    /// pointer when the user clicked, or `None` if they cancelled (or no pick has completed yet).
     #[must_use]
     pub const fn get_picked_screen_color(&self) -> azul_css::props::basic::color::OptionColorU {
         match self.get_layout_window().eyedropper_manager.last_result() {
@@ -3807,13 +3253,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Capture the pointer for `node`: until the mouse button is released,
-    /// `MouseOver` and `MouseUp` are delivered to `node` even when the cursor
-    /// has left it - a drag that must follow the mouse (a slider thumb, a
-    /// colour plane) calls this from its `MouseDown` handler.
-    /// `get_cursor_relative_to_node` keeps reading against the node's rect
-    /// while captured, so coordinates may run outside `[0, size]`.
-    /// Released automatically on mouse-up, or by [`Self::release_pointer_capture`].
+    /// Captures mouse move and release events for `node` until the mouse button is released.
     pub fn capture_pointer(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::CapturePointer {
             node,
@@ -3826,11 +3266,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ReleasePointerCapture);
     }
 
-    /// Open a menu at a specific position
-    ///
-    /// # Arguments
-    /// * `menu` - The menu to display
-    /// * `position` - The position where the menu should appear (overrides menu's position)
+    /// Opens `menu` at window coordinates `position`, overriding `menu`'s configured position.
     pub fn open_menu_at(&mut self, menu: Menu, position: LogicalPosition) {
         self.push_change(CallbackChange::OpenMenu {
             menu,
@@ -3841,21 +3277,7 @@ impl CallbackInfo {
 
     // Tooltip Api
 
-    /// Show a tooltip at the current cursor position
-    ///
-    /// Displays a simple text tooltip just below the mouse cursor, or above it
-    /// where the screen has no room below. Long text wraps; the tooltip is kept
-    /// on the screen the cursor is on.
-    ///
-    /// Platform implementations:
-    /// - **Windows**: the native `TOOLTIPS_CLASS` control, which draws and wraps the text
-    /// - **macOS**: a borderless panel whose wrapping text field measures the text
-    /// - **X11**: an override-redirect window showing the text azul draws
-    /// - **Wayland**: an `xdg_popup` the compositor keeps on screen, showing the text azul
-    ///   draws
-    ///
-    /// # Arguments
-    /// * `text` - The tooltip text to display
+    /// Displays a wrapping text tooltip near the mouse cursor, flipping above the cursor if needed to stay on screen.
     pub fn show_tooltip(&mut self, text: AzString) {
         // Below the pointer, as the platforms' own tooltips open: the box the
         // tooltip must not cover is the pointer's hot spot and the cursor
@@ -3871,15 +3293,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ShowTooltip { text, anchor });
     }
 
-    /// Show a tooltip at a specific position
-    ///
-    /// The tooltip's top-left corner is put at `position`; where the screen has
-    /// no room there, it opens to the left of or above the position instead,
-    /// on the same screen. Shown the same way as [`Self::show_tooltip`].
-    ///
-    /// # Arguments
-    /// * `text` - The tooltip text to display
-    /// * `position` - The position where the tooltip should appear (in window coordinates)
+    /// Displays a tooltip with `text` at window coordinates `position`, flipping left or above if needed to stay on screen (see `show_tooltip`).
     pub fn show_tooltip_at(&mut self, text: AzString, position: LogicalPosition) {
         self.push_change(CallbackChange::ShowTooltip {
             text,
@@ -3893,22 +3307,14 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ShowTooltip { text, anchor });
     }
 
-    /// Hide the currently displayed tooltip
+    /// Hides any currently visible tooltip.
     pub fn hide_tooltip(&mut self) {
         self.push_change(CallbackChange::HideTooltip);
     }
 
     // Text Editing Api (transactional)
 
-    /// Insert text at the current cursor position in a text node
-    ///
-    /// This operation is transactional - the text will be inserted after the callback returns.
-    /// If there's a selection, it will be replaced with the inserted text.
-    ///
-    /// # Arguments
-    /// * `dom_id` - The DOM containing the text node
-    /// * `node_id` - The node to insert text into
-    /// * `text` - The text to insert
+    /// Inserts `text` at the caret position (or replaces the selection) in `(dom_id, node_id)` after the callback returns.
     pub fn insert_text(&mut self, dom_id: DomId, node_id: NodeId, text: AzString) {
         self.push_change(CallbackChange::InsertText {
             dom_id,
@@ -3917,12 +3323,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Move the text cursor to a specific position
-    ///
-    /// # Arguments
-    /// * `dom_id` - The DOM containing the text node
-    /// * `node_id` - The node containing the cursor
-    /// * `cursor` - The new cursor position
+    /// Moves the text caret in `(dom_id, node_id)` to `cursor` after the callback returns.
     pub fn move_cursor(&mut self, dom_id: DomId, node_id: NodeId, cursor: TextCursor) {
         self.push_change(CallbackChange::MoveCursor {
             dom_id,
@@ -3931,12 +3332,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Set the text selection range
-    ///
-    /// # Arguments
-    /// * `dom_id` - The DOM containing the text node
-    /// * `node_id` - The node containing the selection
-    /// * `selection` - The new selection (can be a cursor or range)
+    /// Sets the cursor or selection range on `(dom_id, node_id)` after the callback returns.
     pub fn set_selection(&mut self, dom_id: DomId, node_id: NodeId, selection: Selection) {
         self.push_change(CallbackChange::SetSelection {
             dom_id,
@@ -3945,29 +3341,12 @@ impl CallbackInfo {
         });
     }
 
-    /// Toggle `format` at the caret of the editing session in the editor
-    /// `host` - what Ctrl/Cmd+B, I and U do, for an editor's toolbar button.
-    ///
-    /// On a collapsed caret the next typed text takes the format (the
-    /// editor's typing style); moving the caret drops it. A selection is the
-    /// app's to format in its own model (`get_document_selection` names its
-    /// spans). Applied after the callback returns.
+    /// Toggles `format` at the active caret in editing `host` (or records typing formatting for the next inserted text).
     pub fn toggle_text_format(&mut self, host: DomNodeId, format: azul_core::events::TextFormat) {
         self.push_change(CallbackChange::ToggleTextFormat { host, format });
     }
 
-    /// Replace the content of the editing host `host` from code: call this,
-    /// then return `Update::RefreshDom` with the host's new content (a mail
-    /// app quoting the original into the reply, inserting a signature,
-    /// switching between plain and rich, clearing the body after Send).
-    ///
-    /// The DOM rendered next is the truth: typing the app never synced
-    /// (`get_unsynced_text_edits`) is dropped instead of painting over it,
-    /// the host's undo history and a pending structural edit
-    /// (`get_document_edit_clone`) go with the old content, and the caret
-    /// lands at the end of the new content (`caret_at_end`) or at its start.
-    /// HTML's `innerHTML = ..` on a contenteditable. Applied after the
-    /// callback returns.
+    /// Clears an editing host's unsynced text buffer and undo history before replacing its DOM content via `Update::RefreshDom` (placing the caret at the end if `caret_at_end` is `true`).
     pub fn reset_editor_content(&mut self, host: DomNodeId, caret_at_end: bool) {
         self.push_change(CallbackChange::ResetEditorContent { host, caret_at_end });
     }
@@ -4042,10 +3421,7 @@ impl CallbackInfo {
         true // Actual removal happens deferred; assume success
     }
 
-    /// Get all selections for the given DOM (read-only).
-    ///
-    /// Returns a Vec of `IdentifiedSelection` from the `MultiCursorState`, or empty
-    /// if no multi-cursor state exists.
+    /// Returns all active cursor and range selections in `dom_id`.
     #[must_use]
     pub fn get_multi_cursor_selections(
         &self,
@@ -4083,18 +3459,7 @@ impl CallbackInfo {
             .map_or(0, azul_core::selection::MultiCursorState::len)
     }
 
-    /// Open a menu positioned relative to a specific DOM node
-    ///
-    /// This is useful for dropdowns, combo boxes, and context menus that should appear
-    /// near a specific UI element. The menu will be positioned below the node by default.
-    ///
-    /// # Arguments
-    /// * `menu` - The menu to display
-    /// * `node_id` - The DOM node to position the menu relative to
-    ///
-    /// # Returns
-    /// * `true` if the menu was queued for opening
-    /// * `false` if the node doesn't exist or has no layout information
+    /// Opens `menu` anchored relative to `node_id` (below the node by default). Returns `false` if the node is missing or unlaid out.
     pub fn open_menu_for_node(&mut self, menu: Menu, node_id: DomNodeId) -> bool {
         // Position the menu at the hit node's bottom-left. Prefer the display-list
         // hit-test bounds: they always carry the node's final rendered rect for an
@@ -4117,17 +3482,7 @@ impl CallbackInfo {
         })
     }
 
-    /// Open a menu positioned relative to the currently hit node
-    ///
-    /// Convenience method for opening a menu at the element that triggered the callback.
-    /// Equivalent to `open_menu_for_node(menu, info.get_hit_node())`.
-    ///
-    /// # Arguments
-    /// * `menu` - The menu to display
-    ///
-    /// # Returns
-    /// * `true` if the menu was queued for opening
-    /// * `false` if no node is currently hit or it has no layout information
+    /// Opens `menu` anchored relative to the node that triggered this callback (`false` if unavailable).
     pub fn open_menu_for_hit_node(&mut self, menu: Menu) -> bool {
         let hit_node = self.get_hit_node();
         self.open_menu_for_node(menu, hit_node)
@@ -4144,14 +3499,7 @@ impl CallbackInfo {
         unsafe { (*self.ref_data).layout_window }
     }
 
-    /// #28: "what WOULD the page breaks be for this content at this page
-    /// size?" - a SPECULATIVE pagination query answered from the window's
-    /// live caches (shaping shared read-only, nothing committed, nothing
-    /// polluted). The result is bbox-level only: break positions, page
-    /// count, total content height. See [`LayoutWindow::query_pagination`]
-    /// for the cache-fork mechanics. Intended for app-side lazy pagination:
-    /// lay out a monitor-height prefix eagerly, estimate the page count,
-    /// then correct asynchronously with this query.
+    /// Speculatively computes pagination bounds and break positions for `styled_dom` at `page_size` using the window's live caches without committing layout changes.
     #[must_use]
     pub fn query_pagination(
         &self,
@@ -4183,10 +3531,7 @@ impl CallbackInfo {
         self.get_layout_window().get_node_position(node_id)
     }
 
-    /// Whether some of the node shows in the window right now: the window
-    /// is not minimized, and the node's box meets the window and every box
-    /// that clips or scrolls it. What an app culls by - a video tile nobody
-    /// can see needs no stream.
+    /// Returns whether `node_id` is currently visible within a non-minimized window after ancestor clipping and scrolling.
     #[must_use]
     pub fn is_node_visible(&self, node_id: DomNodeId) -> bool {
         match node_id.node.into_crate_internal() {
@@ -4198,12 +3543,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Current animation MOMENTUM of a node: the velocity (logical px/s) of
-    /// its in-flight presence/move animation. `None` while nothing animates
-    /// the node. Springs carry velocity across retargets by design, so this
-    /// is the value a custom animation function reads to hand motion off
-    /// smoothly (or to reverse it: push the negation back via
-    /// [`Self::set_animation_momentum`]).
+    /// Returns the current velocity in logical px/s of `node_id`'s in-flight animation, or `None` if idle.
     #[must_use]
     pub fn get_animation_momentum(&self, node_id: DomNodeId) -> Option<LogicalPosition> {
         let lw = self.get_layout_window();
@@ -4219,9 +3559,7 @@ impl CallbackInfo {
         ))
     }
 
-    /// Queue a momentum write for after this callback returns: kick the
-    /// node's in-flight animation with `velocity` (logical px/s), or start an
-    /// identity-anchored spring carrying it when nothing is animating.
+    /// Sets the velocity in logical px/s for `node_id`'s presence/move spring animation after the callback returns.
     pub fn set_animation_momentum(&mut self, node_id: DomNodeId, velocity: LogicalPosition) {
         self.push_change(CallbackChange::SetAnimationMomentum {
             node: node_id,
@@ -4230,19 +3568,13 @@ impl CallbackInfo {
         });
     }
 
-    /// Get the hit test bounds of a node from the display list
-    ///
-    /// This is more reliable than `get_node_rect` because the display list
-    /// always contains the correct final rendered positions.
+    /// Returns the rendered hit-test bounds of `node_id` from the display list, or `None`.
     #[must_use]
     pub fn get_node_hit_test_bounds(&self, node_id: DomNodeId) -> Option<LogicalRect> {
         self.get_layout_window().get_node_hit_test_bounds(node_id)
     }
 
-    /// Get the bounding rectangle of a node (position + size)
-    ///
-    /// This is particularly useful for menu positioning, where you need
-    /// to know where a UI element is to popup a menu relative to it.
+    /// Returns the bounding rectangle of `node_id` in window coordinates, or `None` if unavailable.
     #[must_use]
     pub fn get_node_rect(&self, node_id: DomNodeId) -> Option<LogicalRect> {
         let position = self.get_node_position(node_id)?;
@@ -4250,10 +3582,7 @@ impl CallbackInfo {
         Some(LogicalRect::new(position, size))
     }
 
-    /// Get the bounding rectangle of the hit node
-    ///
-    /// Convenience method that combines `get_hit_node()` and `get_node_rect()`.
-    /// Useful for menu positioning based on the clicked element.
+    /// Returns the bounding rectangle of the hit node in window coordinates, or `None` if unavailable.
     #[must_use]
     pub fn get_hit_node_rect(&self) -> Option<LogicalRect> {
         let hit_node = self.get_hit_node();
@@ -4524,10 +3853,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Get the tag name of a node (e.g., "div", "p", "span")
-    ///
-    /// Returns the HTML tag name as a string for the given node.
-    /// For text nodes, returns "text". For image nodes, returns "img".
+    /// Returns the HTML tag name (such as `"div"` or `"input"`) of `node_id`, or `None` if missing.
     #[must_use]
     pub fn get_node_tag_name(&self, node_id: DomNodeId) -> Option<AzString> {
         let layout_window = self.get_layout_window();
@@ -4540,15 +3866,7 @@ impl CallbackInfo {
         Some(tag.to_string().into())
     }
 
-    /// Get an attribute value from a node by attribute name
-    ///
-    /// # Arguments
-    /// * `node_id` - The node to query
-    /// * `attr_name` - The attribute name (e.g., "id", "class", "href", "data-custom",
-    ///   "aria-label")
-    ///
-    /// Returns the attribute value if found, None otherwise.
-    /// This searches the strongly-typed `AttributeVec` on the node.
+    /// Returns the value of HTML/ARIA/data attribute `attr_name` on `node_id`, or `None` if absent.
     #[must_use]
     pub fn get_node_attribute(&self, node_id: DomNodeId, attr_name: &str) -> Option<AzString> {
         let layout_window = self.get_layout_window();
@@ -4583,7 +3901,7 @@ impl CallbackInfo {
         StringVec::from(classes)
     }
 
-    /// Get the ID attribute of a node (if it has one)
+    /// Returns the `id` attribute of `node_id`, or `None` if unset.
     #[must_use]
     pub fn get_node_id(&self, node_id: DomNodeId) -> Option<AzString> {
         let layout_window = self.get_layout_window();
@@ -4699,12 +4017,7 @@ impl CallbackInfo {
         self.get_current_window_state().mouse_state
     }
 
-    /// The state of pointer seat `seat_id` (9b-ii): a second, independent
-    /// cursor on a multi-seat desktop (an X11 MPX master pointer). `None` for
-    /// a seat this window has never seen. [`Self::get_current_mouse_state`]
-    /// is the PRIMARY seat by definition, so a callback handed a mouse event
-    /// with a non-zero seat id reads that cursor's position and buttons here
-    /// - the primary's would be a different cursor's.
+    /// Returns the mouse state for pointer seat `seat_id` (see `get_current_mouse_state` for the primary seat), or `None` if unseen.
     #[must_use]
     pub fn get_pointer_seat_state(&self, seat_id: u64) -> azul_core::window::OptionMouseState {
         self.get_current_window_state()
@@ -4920,46 +4233,21 @@ impl CallbackInfo {
     // - IcuTime::now(), IcuTime::now_utc(), IcuTime::new(hour, minute, second)
     // - IcuDateTime::now(), IcuDateTime::now_utc(), IcuDateTime::from_timestamp(secs)
 
-    /// Get the ICU localizer cache for internationalized formatting.
-    ///
-    /// The cache stores localizers for multiple locales. Each locale's formatter
-    /// is lazily created on first use and cached for subsequent calls.
+    /// Returns the shared `IcuLocalizerHandle` cache for locale-aware formatting.
     #[cfg(feature = "icu")]
     #[must_use]
     pub const fn get_icu_localizer(&self) -> &IcuLocalizerHandle {
         unsafe { &(*self.ref_data).icu_localizer }
     }
 
-    /// Format an integer with locale-appropriate grouping separators.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string (e.g., "en-US", "de-DE", "ja-JP")
-    /// * `value` - The integer to format
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// info.format_integer("en-US", 1234567) // -> "1,234,567"
-    /// info.format_integer("de-DE", 1234567) // -> "1.234.567"
-    /// info.format_integer("fr-FR", 1234567) // -> "1 234 567"
-    /// ```
+    /// Formats `value` as an integer with grouping separators for BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_integer(&self, locale: &str, value: i64) -> AzString {
         self.get_icu_localizer().format_integer(locale, value)
     }
 
-    /// Format a decimal number with locale-appropriate separators.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `integer_part` - The full integer value (e.g., 123456 for 1234.56)
-    /// * `decimal_places` - Number of decimal places (e.g., 2 for 1234.56)
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// info.format_decimal("en-US", 123456, 2) // -> "1,234.56"
-    /// info.format_decimal("de-DE", 123456, 2) // -> "1.234,56"
-    /// ```
+    /// Formats `integer_part` scaled by `10^(-decimal_places)` with grouping and decimal separators for BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_decimal(&self, locale: &str, integer_part: i64, decimal_places: i16) -> AzString {
@@ -4967,37 +4255,14 @@ impl CallbackInfo {
             .format_decimal(locale, integer_part, decimal_places)
     }
 
-    /// Get the plural category for a number (cardinal: "1 item", "2 items").
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `value` - The number to get the plural category for
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// info.get_plural_category("en", 1)  // -> PluralCategory::One
-    /// info.get_plural_category("en", 2)  // -> PluralCategory::Other
-    /// info.get_plural_category("pl", 2)  // -> PluralCategory::Few
-    /// info.get_plural_category("pl", 5)  // -> PluralCategory::Many
-    /// ```
+    /// Returns the CLDR cardinal `PluralCategory` for `value` in BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn get_plural_category(&self, locale: &str, value: i64) -> PluralCategory {
         self.get_icu_localizer().get_plural_category(locale, value)
     }
 
-    /// Select the appropriate string based on plural rules.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `value` - The number to pluralize
-    /// * `zero`, `one`, `two`, `few`, `many`, `other` - Strings for each category
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// info.pluralize("en", count, "no items", "1 item", "2 items", "{} items", "{} items", "{} items")
-    /// info.pluralize("pl", count, "brak", "1 element", "2 elementy", "{} elementy", "{} elementów", "{} elementów")
-    /// ```
+    /// Selects a localized string for `value` using CLDR plural rules in BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn pluralize(
@@ -5015,18 +4280,7 @@ impl CallbackInfo {
             .pluralize(locale, value, zero, one, two, few, many, other)
     }
 
-    /// Format a list of items with locale-appropriate conjunctions.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `items` - The items to format as a list
-    /// * `list_type` - And, Or, or Unit list type
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// info.format_list("en-US", &items, ListType::And) // -> "A, B, and C"
-    /// info.format_list("es-ES", &items, ListType::And) // -> "A, B y C"
-    /// ```
+    /// Formats `items` into a localized list string (using `And`, `Or`, or `Unit` conjunctions) for BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_list(&self, locale: &str, items: StringVec, list_type: ListType) -> AzString {
@@ -5034,38 +4288,14 @@ impl CallbackInfo {
             .format_list(locale, items.as_ref(), list_type)
     }
 
-    /// Format a date according to the specified locale.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `date` - The date to format (use `IcuDate::now()` or `IcuDate::new()`)
-    /// * `length` - Short, Medium, or Long format
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// let today = IcuDate::now();
-    /// info.format_date("en-US", today, FormatLength::Medium) // -> "Jan 15, 2025"
-    /// info.format_date("de-DE", today, FormatLength::Medium) // -> "15.01.2025"
-    /// ```
+    /// Formats `date` according to `length` in BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_date(&self, locale: &str, date: IcuDate, length: FormatLength) -> IcuResult {
         self.get_icu_localizer().format_date(locale, date, length)
     }
 
-    /// Format a time according to the specified locale.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `time` - The time to format (use `IcuTime::now()` or `IcuTime::new()`)
-    /// * `include_seconds` - Whether to include seconds in the output
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// let now = IcuTime::now();
-    /// info.format_time("en-US", now, false) // -> "4:30 PM"
-    /// info.format_time("de-DE", now, false) // -> "16:30"
-    /// ```
+    /// Formats `time` for BCP 47 `locale`, optionally including seconds.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_time(&self, locale: &str, time: IcuTime, include_seconds: bool) -> IcuResult {
@@ -5073,12 +4303,7 @@ impl CallbackInfo {
             .format_time(locale, time, include_seconds)
     }
 
-    /// Format a date and time according to the specified locale.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `datetime` - The date and time to format (use `IcuDateTime::now()`)
-    /// * `length` - Short, Medium, or Long format
+    /// Formats `datetime` at `length` for BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_datetime(
@@ -5091,41 +4316,14 @@ impl CallbackInfo {
             .format_datetime(locale, datetime, length)
     }
 
-    /// Compare two strings according to locale-specific collation rules.
-    ///
-    /// Returns -1 if a < b, 0 if a == b, 1 if a > b.
-    /// This is useful for locale-aware sorting where "Ä" should sort with "A" in German.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `a` - First string to compare
-    /// * `b` - Second string to compare
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// info.compare_strings("de-DE", "Äpfel", "Banane") // -> -1 (Ä sorts with A)
-    /// info.compare_strings("sv-SE", "Äpple", "Öl")     // -> -1 (Swedish: Ä before Ö)
-    /// ```
+    /// Compares `a` and `b` using locale-specific collation in BCP 47 `locale`, returning `-1`, `0`, or `1`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn compare_strings(&self, locale: &str, a: &str, b: &str) -> i32 {
         self.get_icu_localizer().compare_strings(locale, a, b)
     }
 
-    /// Sort a list of strings using locale-aware collation.
-    ///
-    /// This properly handles accented characters, case sensitivity, and
-    /// language-specific sorting rules.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `strings` - The strings to sort
-    ///
-    /// # Example
-    /// ```rust,ignore
-    /// let sorted = info.sort_strings("de-DE", &["Österreich", "Andorra", "Ägypten"]);
-    /// // Result: ["Ägypten", "Andorra", "Österreich"] (Ä sorts with A, Ö with O)
-    /// ```
+    /// Sorts `strings` using locale-aware collation rules in BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn sort_strings(&self, locale: &str, strings: StringVec) -> IcuStringVec {
@@ -5133,15 +4331,7 @@ impl CallbackInfo {
             .sort_strings(locale, strings.as_ref())
     }
 
-    /// Check if two strings are equal according to locale collation rules.
-    ///
-    /// This may return `true` for strings that differ in case or accents,
-    /// depending on the collation strength.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string
-    /// * `a` - First string to compare
-    /// * `b` - Second string to compare
+    /// Compares `a` and `b` for equality according to collation rules in BCP 47 `locale`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn strings_equal(&self, locale: &str, a: &str, b: &str) -> bool {
@@ -5163,23 +4353,7 @@ impl CallbackInfo {
 
     // Css Property Access
 
-    /// Get the computed CSS property for a specific DOM node
-    ///
-    /// This queries the CSS property cache and returns the resolved property value
-    /// for the given node, taking into account:
-    /// - User overrides (from callbacks)
-    /// - Node state (:hover, :active, :focus)
-    /// - CSS rules from stylesheets
-    /// - Cascaded properties from parents
-    /// - Inline styles
-    ///
-    /// # Arguments
-    /// * `node_id` - The DOM node to query
-    /// * `property_type` - The CSS property type to retrieve
-    ///
-    /// # Returns
-    /// * `Some(CssProperty)` if the property is set on this node
-    /// * `None` if the property is not set (will use default value)
+    /// Returns the resolved CSS property value for `property_type` on `node_id`, or `None` if unset.
     #[must_use]
     pub fn get_computed_css_property(
         &self,
@@ -5291,19 +4465,7 @@ impl CallbackInfo {
         })
     }
 
-    /// Snapshot of the window's font resolution state (shared parsed-font
-    /// pool, resolved fallback chains, embedded/in-memory fonts) as an ABI
-    /// handle ([`crate::resource_handles::FontCacheSnapshot`]).
-    ///
-    /// Consumers lay text out with EXACTLY the fonts the screen resolved -
-    /// same fallback chains, no re-discovery, no re-parse from disk.
-    ///
-    /// Fonts embedded DIRECTLY in the DOM (`FontStack::Ref`, e.g. icon
-    /// fonts) are covered twice over: the window's layout already interned
-    /// them into the manager's `embedded_fonts` (shared by this snapshot),
-    /// and the DOM clone carries the `FontRef` handles anyway. The snapshot
-    /// is what preserves the INDIRECT state: family-name resolution,
-    /// fallback chains and the parsed system faces backing them.
+    /// Returns a reference-counted `FontCacheSnapshot` of the window's resolved fonts.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn get_font_cache_clone(&self) -> crate::resource_handles::FontCacheSnapshot {
@@ -5312,14 +4474,7 @@ impl CallbackInfo {
         )
     }
 
-    /// Clone of the CURRENT fully-styled root DOM - CSS cascade already
-    /// applied, exactly what is on screen right now.
-    ///
-    /// This is the parity input for typed exporters: hand it to
-    /// `Pdf::from_styled_dom_with_resources` together with
-    /// [`get_font_cache_clone`](Self::get_font_cache_clone) /
-    /// [`get_image_cache_clone`](Self::get_image_cache_clone) and the PDF
-    /// lays out the same styled content with the same resources.
+    /// Returns a clone of the current fully styled root `StyledDom`.
     #[must_use]
     pub fn get_styled_dom_clone(&self) -> StyledDom {
         // Overlay-merged (A5.3): un-committed text edits are spliced in, so an
@@ -5330,19 +4485,7 @@ impl CallbackInfo {
             .unwrap_or_else(|| StyledDom::create_from_dom(azul_core::dom::Dom::create_div()))
     }
 
-    /// Reconstruct a plain [`Dom`](azul_core::dom::Dom) from a subtree of the
-    /// running UI, cloning each node's `NodeData` (refcounted handles inside,
-    /// so images/callbacks are shared, not copied). The cascade's retained
-    /// author CSS is re-attached to the returned root, so re-styling the
-    /// reconstruction reproduces the on-screen cascade.
-    ///
-    /// Returns `None` if the node does not exist. For a NON-root subtree the
-    /// attached stylesheets are an approximation (selectors that depended on
-    /// ancestors outside the subtree may match differently); when exact
-    /// parity matters, use
-    /// [`get_styled_dom_clone`](Self::get_styled_dom_clone) instead. This
-    /// getter is for re-composing a subtree into a new document (e.g.
-    /// wrapping it in a print layout).
+    /// Reconstructs an owned `Dom` subtree rooted at `node_id` with its retained CSS attached (prefer `get_styled_dom_clone` for exact cascade parity).
     #[must_use]
     pub fn get_dom_subtree(&self, node_id: DomNodeId) -> azul_core::dom::OptionDom {
         let lw = self.get_layout_window();
@@ -5361,17 +4504,7 @@ impl CallbackInfo {
         azul_core::dom::OptionDom::Some(merged.reconstruct_dom_subtree(Some(nid)))
     }
 
-    /// Enumerate every font the layout engine currently has loaded in its font
-    /// cache.
-    ///
-    /// Returns one [`LoadedFont`](azul_core::resources::LoadedFont) descriptor
-    /// per loaded face. The `font_hash` field of each descriptor is identical
-    /// to the `font_hash` carried by `DisplayListItem::Text` glyph runs, so a
-    /// callback can correlate a loaded font with the text that uses it and then
-    /// pull the raw bytes via [`get_loaded_font_bytes`](Self::get_loaded_font_bytes).
-    ///
-    /// The list includes fallback faces that were resolved during layout, not
-    /// just the families named in the source CSS.
+    /// Returns metadata for all fonts currently loaded in the layout cache (including resolved fallbacks), matching `font_hash` on text glyph runs.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn get_loaded_fonts(&self) -> LoadedFontVec {
@@ -5402,15 +4535,7 @@ impl CallbackInfo {
         out.into()
     }
 
-    /// Retrieve the raw source bytes (TTF / OTF / TTC, etc.) for a loaded font,
-    /// looked up by the `font_hash` returned from
-    /// [`get_loaded_fonts`](Self::get_loaded_fonts) (or carried on a
-    /// `DisplayListItem::Text` glyph run).
-    ///
-    /// Returns `None` if no loaded font matches `font_hash`, or if the matching
-    /// font did not retain its source bytes (e.g. a test-only font; production
-    /// fonts loaded from disk retain an mmap-backed handle and always succeed).
-    /// The returned bytes can be embedded directly into a generated document.
+    /// Returns the raw font file bytes (TTF, OTF, or TTC) for `font_hash` from `get_loaded_fonts`, or `None` if unavailable.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn get_loaded_font_bytes(&self, font_hash: u64) -> OptionU8Vec {
@@ -5430,12 +4555,7 @@ impl CallbackInfo {
 
     // Text into pixels
 
-    /// `text` set in `style` as a straight-alpha RGBA8 image as big as its
-    /// lines' boxes ([`crate::cpurender::text_image_with`]), with the fonts
-    /// THIS window already found: no second scan of the system fonts, as
-    /// `RawImage::from_text` makes on its first call on a thread (a photo
-    /// editor's text tool calls this from its key handler). `None`: no text,
-    /// no usable size, no font.
+    /// Renders `text` in `style` into an RGBA8 `RawImage` using the current window's font cache, returning `None` if empty or invalid.
     #[cfg(all(feature = "cpurender", feature = "std", feature = "text_layout", feature = "font_loading"))]
     #[must_use]
     pub fn text_image(
@@ -5476,9 +4596,7 @@ impl CallbackInfo {
     /// }
     /// ```
     #[cfg(feature = "cpurender")]
-    /// # Errors
-    ///
-    /// Returns an error message if the screenshot cannot be captured or encoded.
+    /// Captures a CPU-rendered PNG screenshot of `dom_id` without window decorations.
     pub fn take_screenshot(&self, dom_id: DomId) -> Result<Vec<u8>, AzString> {
         self.render_screenshot(dom_id)?
             .encode_png()
@@ -5692,9 +4810,7 @@ impl CallbackInfo {
     /// * `Ok(Vec<u8>)` - PNG-encoded image data
     /// * `Err(String)` - Error message if screenshot failed
     #[cfg(feature = "std")]
-    /// # Errors
-    ///
-    /// Returns an error message if the screenshot cannot be captured or encoded.
+    /// Captures a native OS screenshot and returns its PNG bytes.
     pub fn take_native_screenshot_bytes(&self) -> Result<Vec<u8>, AzString> {
         Err(AzString::from(
             "Native screenshot requires the NativeScreenshotExt trait from azul-dll crate. Import \
@@ -5711,9 +4827,7 @@ impl CallbackInfo {
     /// * `Ok(String)` - Base64 data URI string
     /// * `Err(String)` - Error message if screenshot failed
     #[cfg(feature = "std")]
-    /// # Errors
-    ///
-    /// Returns an error message if the screenshot cannot be captured or encoded.
+    /// Captures a native OS screenshot and returns it as a Base64 `data:image/png;base64,...` URI.
     pub fn take_native_screenshot_base64(&self) -> Result<AzString, AzString> {
         let png_bytes = self.take_native_screenshot_bytes()?;
         let base64_str = base64_encode(&png_bytes);
@@ -5731,9 +4845,7 @@ impl CallbackInfo {
     /// * `Ok(String)` - Base64 data URI string
     /// * `Err(String)` - Error message if rendering failed
     #[cfg(feature = "cpurender")]
-    /// # Errors
-    ///
-    /// Returns an error message if the screenshot cannot be captured or encoded.
+    /// Captures a CPU-rendered screenshot of `dom_id` (without window chrome) encoded as a Base64 PNG data URI.
     pub fn take_screenshot_base64(&self, dom_id: DomId) -> Result<AzString, AzString> {
         let png_bytes = self.take_screenshot(dom_id)?;
         let base64_str = base64_encode(&png_bytes);
@@ -5765,29 +4877,12 @@ impl CallbackInfo {
         unsafe { &(*self.ref_data).layout_window.gesture_drag_manager }
     }
 
-    /// Queue a platform-native gesture-recognizer result. Applied by
-    /// the event-loop after the callback returns, via
-    /// `CallbackChange::InjectNativeGesture` -> `GestureAndDragManager::
-    /// inject_native_gesture`. Used by the iOS / Android / macOS
-    /// platform backends from their gesture-recognizer callbacks and by
-    /// the e2e debug-server harness so JSON tests can drive every event
-    /// filter end-to-end.
+    /// Queues a `NativeGestureEvent` to be dispatched after this callback returns.
     pub fn inject_native_gesture(&mut self, gesture: crate::managers::gesture::NativeGestureEvent) {
         self.push_change(CallbackChange::InjectNativeGesture { gesture });
     }
 
-    /// Perform an accessibility action on a node, exactly as if assistive
-    /// technology had requested it.
-    ///
-    /// Applied after the callback returns, via
-    /// `CallbackChange::PerformAccessibilityAction` ->
-    /// `LayoutWindow::process_accessibility_action` -> dispatch of the synthetic
-    /// events the action maps to (e.g. `AccessibilityAction::Default` on a
-    /// button becomes a `MouseUp` on that button, so its `on_click` runs).
-    ///
-    /// This is the door the E2E `accessibility_action` op uses. Before it,
-    /// nothing outside a real screen reader could reach that code path, so
-    /// "activation invokes no callback" was unobservable from any test.
+    /// Dispatches an `AccessibilityAction` on `(dom_id, node_id)` after the callback returns.
     pub fn perform_accessibility_action(
         &mut self,
         dom_id: DomId,
@@ -5872,22 +4967,13 @@ impl CallbackInfo {
         self.get_gesture_drag_manager().get_pen_state()
     }
 
-    /// Get the current Wacom tablet-**pad** state (`ExpressKeys` + touch-ring),
-    /// or `None` if no pad backend has delivered one. (The pen's own wacom
-    /// features - eraser / barrel button / barrel roll / tilt / pressure -
-    /// are in [`CallbackInfo::get_pen_state`].) Kept live by the platform pad
-    /// backend (Wintab / libwacom+libinput / macOS tablet `NSEvent`s).
+    /// Returns the latest tablet pad button/ring state (`ExpressKeys`), or `None` if unavailable (use `get_pen_state` for stylus data).
     #[must_use]
     pub const fn get_tablet_pad(&self) -> Option<crate::managers::gesture::TabletPadState> {
         self.get_gesture_drag_manager().get_pad_state().copied()
     }
 
-    /// Enumerate the tablet input devices the platform backend found — name,
-    /// vendor, USB ids, kind (stylus / eraser / pad / touch), capabilities,
-    /// raw pressure range, physical size and device node where known. The
-    /// `xinput list` level of information: enough to tell the user WHICH
-    /// tablet is in use or to configure per-device mappings. Empty when no
-    /// tablet is attached (or the backend cannot enumerate).
+    /// Enumerates connected graphics tablet devices and their capabilities (empty if none or unsupported).
     #[must_use]
     pub fn get_tablet_devices(&self) -> crate::managers::gesture::TabletDeviceInfoVec {
         self.get_gesture_drag_manager()
@@ -5896,27 +4982,13 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Get the most recent geolocation fix, or `None` if no `GeolocationProbe`
-    /// is mounted or no platform backend has delivered a fix yet. The fix is
-    /// kept live by the platform backends (Android `FusedLocationProvider`,
-    /// iOS/macOS `CLLocationManager`) via the async fix channel that the
-    /// layout pass folds into the manager - so a callback can read the user's
-    /// position to, e.g., place a "you are here" marker on a map.
+    /// Returns the latest geolocation fix while a `GeolocationProbe` is mounted, or `None` if unavailable.
     #[must_use]
     pub const fn get_location_fix(&self) -> Option<azul_core::geolocation::LocationFix> {
         self.get_layout_window().geolocation_manager.latest_fix()
     }
 
-    /// Get the latest motion-sensor reading for `kind` (Accelerometer /
-    /// Gyroscope / Magnetometer), or `None` if no platform backend has
-    /// delivered one. Kept live by the sensor backends (iOS `CoreMotion`,
-    /// Android `SensorManager`) via the async channel the layout pass folds
-    /// into the manager - so a callback can drive tilt / shake / compass UI.
-    ///
-    /// Reading a sensor IS subscribing to it: the first read starts it (nothing starts at launch, and no
-    /// `SensorChanged` node is needed), and it keeps running while the app keeps reading (a read wants the kind
-    /// for the next three seconds); the engine stops it when the app stops, and on pause. The first read answers
-    /// `None` - the sensor has only just been asked to start - and the next ones carry samples.
+    /// Returns the latest platform motion-sensor reading for `kind` (accelerometer, gyroscope, or magnetometer), or `None` if unavailable.
     #[must_use]
     pub fn get_sensor_reading(
         &self,
@@ -5927,9 +4999,7 @@ impl CallbackInfo {
         window.sensor_manager.reading(kind)
     }
 
-    /// Whether the ENGINE flips scroll deltas (9b-ii-b-i-a):
-    /// `AppConfig::natural_scroll == Enabled` (or the `AZ_NATURAL_SCROLL`
-    /// override). The platform's own preference is `get_system_natural_scroll`.
+    /// Returns whether natural (inverted) scrolling is enabled (`AppConfig::natural_scroll` or `AZ_NATURAL_SCROLL`; see `get_system_natural_scroll` for OS preference).
     #[must_use]
     pub const fn get_natural_scroll(&self) -> bool {
         self.get_layout_window().scroll_manager.is_natural_scroll()
@@ -5953,11 +5023,7 @@ impl CallbackInfo {
         self.get_layout_window().gpu_provision
     }
 
-    /// The PLATFORM's natural-scrolling preference, if it reports one
-    /// (9b-ii-b-i-a): macOS's setting, the Windows precision touchpad's, a
-    /// Wayland compositor's `axis_relative_direction`. `false` also when the
-    /// platform says nothing - `has_system_natural_scroll` tells the two
-    /// apart. What `AppConfig::natural_scroll = System` loads.
+    /// Returns the platform's natural-scrolling preference (or `false` if unreported; check `has_system_natural_scroll` to distinguish).
     #[must_use]
     pub fn get_system_natural_scroll(&self) -> bool {
         self.get_layout_window()
@@ -5975,12 +5041,7 @@ impl CallbackInfo {
             .is_some()
     }
 
-    /// The proximity sensor's TYPED answer (8e-i-a-i, 8e-i-a-ii): `Near` /
-    /// `Far` from a binary sensor (iOS, Windows without ranging), a
-    /// `Distance` in the sensor's native unit from a ranging one. `None`
-    /// until a sensor has reported, or on a device without one. The raw
-    /// centimetres, where a platform reports them, stay readable through
-    /// `get_sensor_reading(SensorKind::Proximity)`.
+    /// Returns the proximity sensor reading (`Near`, `Far`, or `Distance`), or `None` if unavailable.
     #[must_use]
     pub fn get_proximity(&self) -> azul_core::sensors::OptionProximity {
         // Reading the proximity IS subscribing to it (see `get_sensor_reading`): the monitoring that blanks the
@@ -5995,11 +5056,7 @@ impl CallbackInfo {
         }
     }
 
-    /// The safe-area insets (notch / system-UI margins) for this window, in
-    /// logical px - lay out interactive content within them so it isn't hidden
-    /// by a notch / rounded corners / status bar. Zero where the platform or
-    /// window has no inset. Set by the platform shell (macOS `NSScreen` notch,
-    /// iOS `UIView.safeAreaInsets`, Android `WindowInsets`).
+    /// Returns the window's safe-area insets (notches, rounded corners, status bars) in logical pixels (`0` where absent).
     #[must_use]
     pub fn get_safe_area_insets(&self) -> azul_css::system::SafeAreaInsets {
         self.get_layout_window()
@@ -6028,13 +5085,7 @@ impl CallbackInfo {
         self.get_layout_window().system_gesture_insets
     }
 
-    /// Get the latest state of the gamepad `id` (button bitset + analog
-    /// axes), or `None` if no pad with that id has connected. Kept live by
-    /// the controller backend (gilrs / iOS `GCController` / Android
-    /// `InputDevice`) via the async channel the layout pass folds into the
-    /// manager - so a callback can drive movement / menu UI. For the common
-    /// single-controller case, [`CallbackInfo::get_primary_gamepad`] skips
-    /// the id bookkeeping.
+    /// Returns the current button and axis state of gamepad `id`, or `None` if disconnected (use `get_primary_gamepad` for single-controller apps).
     #[must_use]
     pub fn get_gamepad_state(
         &self,
@@ -6043,43 +5094,25 @@ impl CallbackInfo {
         self.get_layout_window().gamepad_manager.state(id)
     }
 
-    /// Get the first currently-connected gamepad, or `None` if none is
-    /// connected - the convenient single-controller accessor.
+    /// Returns the state of the first connected gamepad, or `None` if none is connected.
     #[must_use]
     pub fn get_primary_gamepad(&self) -> Option<azul_core::gamepad::GamepadState> {
         self.get_layout_window().gamepad_manager.primary()
     }
 
-    /// Get the most recent biometric-auth result, or `None` if no
-    /// `request_biometric_auth` has completed yet. Kept live by the
-    /// platform backends (iOS/macOS `LAContext`, Android `BiometricPrompt`,
-    /// Windows `UserConsentVerifier`) via the async result channel the
-    /// layout pass folds into the manager - so a callback can unlock a
-    /// vault / settings panel once the user authenticates.
+    /// Returns the latest completed `request_biometric_auth` result, or `None` if none has arrived yet.
     #[must_use]
     pub const fn get_biometric_result(&self) -> Option<azul_core::biometric::BiometricResult> {
         self.get_layout_window().biometric_manager.last_result()
     }
 
-    /// Get the device's biometric capability (sync probe): `Face`,
-    /// `Fingerprint`, `Iris`, or `NotAvailable`. Lets a callback decide
-    /// whether to even offer a biometric unlock before requesting one
-    /// (no OS prompt is shown - this just reads the cached probe).
+    /// Returns the device's available biometric authentication method (`Face`, `Fingerprint`, `Iris`, or `NotAvailable`) without showing a prompt.
     #[must_use]
     pub const fn get_biometric_kind(&self) -> azul_core::biometric::BiometricKind {
         self.get_layout_window().biometric_manager.availability()
     }
 
-    /// Request a biometric-auth prompt (Face ID / Touch ID / Android
-    /// `BiometricPrompt` / Windows Hello). Returns immediately - the OS
-    /// draws its own modal asynchronously; the outcome arrives on a later
-    /// frame and is read via [`CallbackInfo::get_biometric_result`]. Call
-    /// this from, e.g., an unlock button's `on_click`. The `prompt`
-    /// configures the reason text, cancel label, and whether the OS
-    /// passcode fallback is allowed. (No platform backend reports a real
-    /// outcome yet - the request currently resolves to
-    /// `BiometricResult::Unavailable`; the iOS/macOS/Android backends land
-    /// in a later tick.)
+    /// Shows an asynchronous OS biometric prompt configured by `prompt`; read the result later via `CallbackInfo::get_biometric_result`.
     pub fn request_biometric_auth(&mut self, prompt: azul_core::biometric::BiometricPrompt) {
         self.get_layout_window()
             .app_services
@@ -6088,20 +5121,12 @@ impl CallbackInfo {
             .push(prompt);
     }
 
-    /// Store `secret` under `key` in the OS keyring (Keychain / `KeyStore` /
-    /// libsecret / Credential Manager), in the app's own namespace (its app
-    /// id), readable while the device is unlocked (`KeyringProtection::DeviceUnlocked`):
-    /// never a sheet. Returns immediately; the outcome arrives via `get_keyring_result()` on a
-    /// later frame. For a secret behind the user's biometric or passcode use
-    /// [`Self::keyring_store_protected`].
-    ///
-    /// The secret is marked as one (`AzString::set_secret`): the request, the
-    /// backend's copy of it and every clone are zeroed when they are freed.
+    /// Asynchronously stores `secret` under `key` in the OS keyring in the application's namespace (readable while unlocked); outcome arrives via `get_keyring_result`. For biometric/passcode-guarded entries, use `keyring_store_protected`.
     pub fn keyring_store(&mut self, key: AzString, secret: AzString) {
         self.keyring_store_in(azul_core::keyring::KeyringNamespace::app(), key, secret);
     }
 
-    /// [`Self::keyring_store`] in `namespace`: the entries apps share (the
+    /// `keyring_store` in `namespace`: the entries apps share (the
     /// Azlin apps' `io.azlin.shared`) live in the namespace they all name.
     pub fn keyring_store_in(
         &mut self,
@@ -6163,15 +5188,12 @@ impl CallbackInfo {
         );
     }
 
-    /// Read the secret stored under `key` in the app's own namespace (its app id) without the
-    /// user: an unprotected item arrives as `Retrieved` via `get_keyring_result()` on a later
-    /// frame; a protected one answers `WouldPrompt` and NO sheet shows (the app explains, then
-    /// calls [`Self::keyring_unlock`] from the user's action).
+    /// Asynchronously reads the secret stored under `key` in the application's keyring namespace; outcome arrives via `get_keyring_result`.
     pub fn keyring_get(&mut self, key: AzString) {
         self.keyring_get_in(azul_core::keyring::KeyringNamespace::app(), key);
     }
 
-    /// [`Self::keyring_get`] in `namespace`.
+    /// `keyring_get` in `namespace`.
     pub fn keyring_get_in(&mut self, namespace: azul_core::keyring::KeyringNamespace, key: AzString) {
         self.get_layout_window().app_services.keyring.push_request_in(
             namespace,
@@ -6213,7 +5235,7 @@ impl CallbackInfo {
         self.keyring_delete_in(azul_core::keyring::KeyringNamespace::app(), key);
     }
 
-    /// [`Self::keyring_delete`] in `namespace`.
+    /// `keyring_delete` in `namespace`.
     pub fn keyring_delete_in(
         &mut self,
         namespace: azul_core::keyring::KeyringNamespace,
@@ -6225,10 +5247,7 @@ impl CallbackInfo {
         );
     }
 
-    /// Get the most recent keyring outcome, or `None` until the first op
-    /// completes. Read after a `keyring_store/get/delete` to observe the
-    /// result - e.g. the revealed secret from a `keyring_get`
-    /// (`KeyringResult::Retrieved`).
+    /// Returns the latest completed keyring operation result (`KeyringResult`), or `None` if none has completed yet.
     #[must_use]
     pub fn get_keyring_result(&self) -> Option<azul_core::keyring::KeyringResult> {
         self.get_layout_window()
@@ -6237,19 +5256,7 @@ impl CallbackInfo {
             .cloned()
     }
 
-    /// Show a native desktop notification: a banner in macOS's Notification
-    /// Center, a freedesktop notification on Linux, a balloon/toast from the
-    /// notification area on Windows.
-    ///
-    /// Returns immediately. Posting a notification whose id is still showing
-    /// replaces it. What the user then does with it - a click, a button, a
-    /// dismissal - or why it could not be shown arrives at the notification's
-    /// own callback (`Notification::with_callback`), which reads it with
-    /// [`CallbackInfo::get_notification_event`]. Whether this platform can
-    /// show one at all: `PlatformCapability::notifications()`.
-    ///
-    /// A post that cannot even be queued (hundreds outstanding) is not
-    /// dropped: it reports `Failed`, like any other failure.
+    /// Posts a native desktop notification immediately; events on it are delivered to `Notification::with_callback` and read via `get_notification_event`.
     pub fn post_notification(&mut self, notification: azul_core::notification::Notification) {
         use crate::managers::notification::{NotificationRequest, MAX_QUEUED_REQUESTS};
         let channels = &self.get_layout_window().app_services.notifications;
@@ -6266,16 +5273,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Ask the user for permission to show notifications - in context, from
-    /// the button that makes notifications worth having, rather than at the
-    /// first post (which asks implicitly where the platform prompts at all).
-    ///
-    /// Returns immediately. The answer arrives as a `PermissionChanged` event
-    /// and is read with `get_permission_status(Capability::Notifications)`.
-    /// macOS and iOS show their prompt once and answer from the stored choice
-    /// afterwards; Android 13+ asks for `POST_NOTIFICATIONS` (older Android
-    /// answers from the app's notification setting); Windows and Linux have no
-    /// prompt and answer whether notifications can be shown at all.
+    /// Requests OS permission to post notifications; results arrive via `PermissionChanged` and `get_permission_status(Capability::Notifications)`.
     pub fn request_notification_permission(&mut self) {
         self.get_layout_window()
             .app_services
@@ -6308,10 +5306,7 @@ impl CallbackInfo {
             .current_notification_event()
     }
 
-    /// Inside the tray's callback (`TrayIconData::with_callback`): which tray
-    /// event it runs for - a click on the icon (`Activate`), a middle click, a
-    /// scroll, a context-menu request, or a menu item that has no callback of
-    /// its own (with its command id). `None` in any other callback.
+    /// Returns the triggering `TrayEvent` when inside a tray callback, or `None` otherwise.
     #[must_use]
     pub fn get_tray_event(&self) -> Option<azul_core::tray::TrayEvent> {
         self.get_layout_window().app_services.tray.current_tray_event()
@@ -6347,12 +5342,7 @@ impl CallbackInfo {
             });
     }
 
-    /// Read the most recently observed permission state for `capability`
-    /// (Camera / Microphone / Geolocation / Sensors / Notifications / …) - e.g.
-    /// so a callback can check a capability is `Granted` before using it (show
-    /// a camera preview only once granted). Kept live by the platform
-    /// permission backend; a capability is subscribed by mounting its probe
-    /// node (`CameraProbe` / `GeolocationProbe` / …) into the DOM.
+    /// Returns the most recently observed `PermissionState` for `capability` (subscribed via probe nodes in the DOM).
     #[must_use]
     pub fn get_permission_status(
         &self,
@@ -6395,17 +5385,7 @@ impl CallbackInfo {
         }
     }
 
-    /// The IME composition (preedit) text currently being composed on the
-    /// focused node, if any.
-    ///
-    /// Read this from a `CompositionStart` / `CompositionUpdate` /
-    /// `CompositionEnd` callback to render composition yourself - a code
-    /// editor, a terminal, a chat box with inline candidates. On
-    /// `CompositionEnd` this is the COMMITTED string, matching W3C
-    /// `compositionend.data`, not the (already discarded) preedit.
-    ///
-    /// The built-in text widgets do not need this: the engine applies the
-    /// preedit to their text cache directly.
+    /// Returns the active IME composition string on the focused node (or the committed text during `CompositionEnd`), or `None`.
     #[must_use]
     pub fn get_composition_text(&self) -> Option<AzString> {
         let lw = self.get_layout_window();
@@ -6415,13 +5395,7 @@ impl CallbackInfo {
             .map(|t| AzString::from(t.clone()))
     }
 
-    /// Byte offsets of the composition caret/selection within the string from
-    /// [`Self::get_composition_text`], as `(begin, end)`. Equal values mean a
-    /// collapsed caret. `None` when no composition is active.
-    ///
-    /// Wayland reports these directly on `preedit_string`; Win32 derives them
-    /// from `GCS_CURSORPOS` and macOS from the `selectedRange` handed to
-    /// `setMarkedText:selectedRange:replacementRange:`.
+    /// Returns `(begin, end)` byte offsets of the caret or selection inside `get_composition_text`, or `None` when inactive.
     #[must_use]
     pub fn get_composition_cursor(&self) -> azul_core::events::OptionCompositionCursor {
         let lw = self.get_layout_window();
@@ -6446,15 +5420,7 @@ impl CallbackInfo {
             .is_some()
     }
 
-    /// What kind of device produced the pointer event being handled -
-    /// a mouse, a touchpad, a trackball, a pen. `Unknown` when the platform
-    /// does not classify, which is most of them today.
-    ///
-    /// Azul splits Mouse/Touch/Pen into separate FILTERS, so this is not how
-    /// you tell a finger from a mouse. What it answers is the distinction
-    /// WITHIN the pointer family that a filter cannot: whether a scroll came
-    /// from a wheel detent or a continuous trackpad drag, and therefore
-    /// whether a pinch gesture is even possible.
+    /// Returns the hardware device category (`Mouse`, `Touchpad`, `Trackball`, `Pen`, or `Unknown`) for the current pointer event.
     #[must_use]
     pub const fn get_pointer_source(&self) -> azul_core::events::PointerSource {
         self.get_current_mouse_state().pointer_source
@@ -6467,12 +5433,7 @@ impl CallbackInfo {
         self.get_current_mouse_state().pointer_device_id
     }
 
-    /// The most recent rotary-control rotation - a tablet pad dial, a Surface
-    /// Dial, a Wear crown. `None` until one reports.
-    ///
-    /// `delta_rad` is rotation SINCE THE LAST FRAME, not an angle: a dial has
-    /// no endstops, so there is no absolute position to read. Integrate it
-    /// into whatever value the dial controls.
+    /// Returns the latest rotary-dial input state (`delta_rad` is rotation since the previous frame), or `None` if none has reported.
     #[must_use]
     pub const fn get_dial_state(&self) -> Option<crate::managers::gesture::DialState> {
         self.get_gesture_drag_manager().get_dial_state()
@@ -6492,19 +5453,7 @@ impl CallbackInfo {
     /// which is exactly why applications expose a sensitivity setting rather
     /// than treating them as pixels.
     #[must_use]
-    /// What the platform's media controls asked for (9h-i-a-i-a, 9h-i-a-i-b)
-    /// - the payload of a `MediaControl` event, or the last one delivered. A
-    /// desktop scrubber, a lock-screen slider, `playerctl position` and the
-    /// desktop widget's volume slider all arrive here; the transport buttons
-    /// arrive as media KEYS instead, because they carry no value.
-    ///
-    /// `SeekRelative` is an offset in microseconds (negative = back),
-    /// `SeekAbsolute` a position to jump to - MPRIS says to ignore it when
-    /// `track_id` is not the current track - `OpenUri` carries the `uri` to
-    /// open and play, and `SetVolume` the `volume` to apply (`0.0`..`1.0`).
-    /// The app reports the result through `set_now_playing`: a position that
-    /// is not the continuation of the last one is announced back to the
-    /// desktop as a seek, and a changed `volume` as the new `Volume`.
+    /// Returns the latest platform media control request (`SeekRelative`, `SeekAbsolute`, `OpenUri`, or `SetVolume`), or `None` if none has been delivered.
     pub fn get_media_control_request(&self) -> azul_core::media_session::OptionMediaControlRequest {
         self.get_layout_window()
             .media_session_manager
@@ -6513,9 +5462,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// What the system last did with the audio the app took over
-    /// (9h-i-a-i-d-i) - the payload of a `SystemAudioChange` event, or the
-    /// last one delivered. `None` before any takeover.
+    /// Returns the payload of the latest `SystemAudioChange` event, or `None` if none occurred.
     #[must_use]
     pub fn get_system_audio_change(&self) -> azul_core::media_session::OptionSystemAudioChange {
         self.get_layout_window()
@@ -6524,9 +5471,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Whether the app currently holds (asked for and was not told it lost)
-    /// the system audio. `Lost` clears it; `Interrupted` and `Ducked` do
-    /// not - the takeover is still the app's, only paused by the system.
+    /// Returns whether the application currently holds the system audio focus session.
     #[must_use]
     pub const fn is_system_audio_active(&self) -> bool {
         self.get_layout_window()
@@ -6534,10 +5479,7 @@ impl CallbackInfo {
             .is_system_audio_active()
     }
 
-    /// What the system last did to the user's session - the payload of a
-    /// `SessionChange` event (`ApplicationEventFilter::SessionChange`): the
-    /// screen locked or unlocked, the machine is about to sleep or woke.
-    /// `None` before the first.
+    /// Returns the latest OS session state change (screen lock/unlock, sleep/wake), or `None` if none has occurred.
     #[must_use]
     pub fn get_session_change(&self) -> azul_core::events::OptionSessionChange {
         self.get_layout_window()
@@ -6559,35 +5501,13 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Why this control failed the last form validation.
-    ///
-    /// The payload of an `Invalid` event: the event says WHICH control was
-    /// rejected, and this says WHY. `ValidityState::is_valid` for a control
-    /// that passed, or that nothing has validated yet - an untouched field is
-    /// valid until a constraint check says otherwise, which is HTML's rule
-    /// too.
-    ///
-    /// A SET rather than one reason, because one field can be both too short
-    /// and out of range; read it with `ValidityState::has`.
-    ///
-    /// # Why this is not on the event
-    ///
-    /// `CallbackInfo` never sees the `SyntheticEvent` - it carries the hit
-    /// node and read-only access to the window - so an `EventData` variant
-    /// carrying this would have been an ABI addition no application could
-    /// observe. Parked in a manager and fetched here, like every other
-    /// payload an app can actually read.
+    /// Returns the validation constraint bitset explaining why the hit control failed its last form validation.
     #[must_use]
     pub fn get_validity_state(&self) -> azul_core::form::ValidityState {
         self.get_validity_state_of(self.get_hit_node())
     }
 
-    /// [`Self::get_validity_state`] for any control, not just this one.
-    ///
-    /// What a FORM-LEVEL handler needs: an `Invalid` listener on the form
-    /// itself runs for each failing child, and an app that wants to paint all
-    /// of them at once asks about each control by id rather than waiting to be
-    /// called for it.
+    /// Returns the validation `ValidityState` of any form control `node`.
     #[must_use]
     pub fn get_validity_state_of(&self, node: DomNodeId) -> azul_core::form::ValidityState {
         self.get_layout_window()
@@ -6601,23 +5521,13 @@ impl CallbackInfo {
         self.get_current_keyboard_state().modifiers
     }
 
-    /// Which lock keys are engaged - Caps, Num, Scroll.
-    ///
-    /// Not derivable from the pressed-key set: a lock is a TOGGLE, so it
-    /// stays on after the key is released and no key event describes it. This
-    /// is what a password field reads to warn that Caps Lock is on.
+    /// Returns the current toggle state of Caps Lock, Num Lock, and Scroll Lock.
     #[must_use]
     pub fn get_key_locks(&self) -> azul_core::window::KeyLocks {
         self.get_current_keyboard_state().locks
     }
 
-    /// The physical position of the currently pressed key, independent of
-    /// layout - `KeyW` is the key where W sits on US ANSI even when the
-    /// user's layout produces Z there.
-    ///
-    /// Use this for anything positional (game movement bindings); use
-    /// `get_current_keyboard_state().current_virtual_keycode` for anything
-    /// the user reads as a letter.
+    /// Returns the keyboard-layout-independent `PhysicalKey` currently pressed, or `None` (use `current_virtual_keycode` for character keys).
     #[must_use]
     pub fn get_physical_key(&self) -> Option<azul_core::window::PhysicalKey> {
         self.get_current_keyboard_state()
@@ -6632,19 +5542,7 @@ impl CallbackInfo {
         self.get_current_keyboard_state().is_repeat
     }
 
-    /// Input reports from HID devices azul does not model - flight sticks,
-    /// wheels, 6-DOF mice, pedals, Stream Decks.
-    ///
-    /// The bytes are exactly as the device sent them, because decoding needs
-    /// that device's report descriptor and a framework guessing at it would
-    /// be wrong more often than useful. This is the same trade `WebHID` makes.
-    ///
-    /// The HID devices are enumerated when something first uses them (a node that listens for `HidReport`, or this
-    /// call, or `get_hid_devices`): the first call answers what there is (nothing before the first enumeration) and
-    /// asks for it, and the reports come from the next event on.
-    ///
-    /// Returns an owned vec rather than a borrowed slice because this crosses
-    /// the C API, where a slice has no representation.
+    /// Returns raw input reports from attached HID devices.
     #[must_use]
     pub fn get_hid_reports(&self) -> azul_core::hid::HidReportVec {
         // Asking is the first use of the HID devices: they are enumerated from the next pass on.
@@ -6656,15 +5554,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// The HID devices the platform enumerated.
-    ///
-    /// The devices are enumerated when something first uses them (a node that listens for `HidReport`, or this call,
-    /// or `get_hid_reports`): opening every HID device of the machine takes a while, and an app that uses none of them
-    /// should not pay it at its first window. The first call therefore answers the list as it is (empty before the
-    /// first enumeration) and asks for the enumeration; the list is there from the next event on.
-    ///
-    /// Returns an owned vec rather than a borrowed slice because this crosses
-    /// the C API, where a slice has no representation.
+    /// Returns an owned list of HID devices enumerated by the platform.
     #[must_use]
     pub fn get_hid_devices(&self) -> azul_core::hid::HidDeviceVec {
         self.get_layout_window().app_services.hid.want();
@@ -6675,15 +5565,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Play a haptic pattern.
-    ///
-    /// Queued rather than played synchronously: callbacks run on the layout
-    /// thread and the platform actuator APIs want the event loop, the same
-    /// reason clipboard writes and menu opens are deferred.
-    ///
-    /// Repeated identical requests coalesce - a callback firing per frame
-    /// during a drag would otherwise make the device buzz continuously
-    /// instead of ticking once.
+    /// Queues a haptic feedback `pattern` on `target`, coalescing repeated identical requests per frame.
     pub fn play_haptic(
         &mut self,
         pattern: azul_core::haptics::HapticPattern,
@@ -6692,19 +5574,12 @@ impl CallbackInfo {
         self.play_haptic_request(azul_core::haptics::HapticRequest::new(pattern, target));
     }
 
-    /// Play a haptic pattern with an explicit strength and duration.
-    ///
-    /// The long form of [`Self::play_haptic`], for the two axes that only some
-    /// actuators have: `intensity` scales Android's composition primitives and
-    /// iOS's `impactOccurred(intensity:)` and IS the amplitude for gamepad
-    /// rumble, while `duration_ms` only means anything for a continuous motor.
-    /// Both are ignored by tap-style actuators such as a macOS trackpad, which
-    /// has no strength axis at all.
+    /// Queues a haptic feedback `HapticRequest` with explicit intensity and duration (for continuous motors and strength-capable actuators).
     pub fn play_haptic_request(&mut self, request: azul_core::haptics::HapticRequest) {
         self.push_change(CallbackChange::PlayHaptic { request });
     }
 
-    /// Play the system sound that stands for this MEANING.
+    /// Play the system sound that stands for this meaning.
     ///
     /// What plays is the platform's own sound for it, never a file of the app's: Android
     /// plays its `AudioManager` UI effects (`TabChange` and `Click` are the "Touch sounds" click)
@@ -6772,79 +5647,12 @@ impl CallbackInfo {
         StringVec::from(lines)
     }
 
-    /// Tell the system media session what this app is playing.
-    ///
-    /// This is what puts a title, an artist and a play/pause button in the
-    /// desktop's media widget: GNOME's and KDE's media applets, macOS's
-    /// Control Center and Now Playing widget. It is the app-facing half of the
-    /// media KEYS - on every platform the two are one object, and an app
-    /// becomes eligible to receive `Play`/`Next` precisely by declaring what it
-    /// is playing.
-    ///
-    /// Azul does not derive this: it has no playback state machine, and an app
-    /// playing audio through `rodio`, a system framework, or the network knows
-    /// what it is playing when the toolkit cannot see it.
-    ///
-    /// # Call it as often as you like
-    ///
-    /// A player is expected to call this every frame with an advancing
-    /// `position_ms`. That costs nothing: a change to the position ALONE is
-    /// stored but not announced, because the MPRIS spec forbids announcing
-    /// `Position` and because 60 D-Bus broadcasts a second would wake every
-    /// listening process on the desktop. Announcements happen when the track,
-    /// the state or the duration actually change.
-    ///
-    /// # It needs `AppConfig::expose_system_media_controls`
-    ///
-    /// Registering an app as a media player is visible - it appears in the
-    /// desktop's media controls - so it is opt-in, and publishing with the flag
-    /// off does nothing. That is the same flag that makes the media keys
-    /// arrive.
-    ///
-    /// Platforms with no media-session API yet (Windows, iOS, Android) ignore
-    /// this rather than failing, so one call site is correct everywhere.
+    /// Publishes playback metadata (`NowPlayingInfo`) to the OS media controls when `AppConfig::expose_system_media_controls` is enabled.
     pub fn set_now_playing(&mut self, info: azul_core::media_session::NowPlayingInfo) {
         self.push_change(CallbackChange::SetNowPlaying { info });
     }
 
-    /// Ask the platform to show or hide the on-screen keyboard.
-    ///
-    /// A REQUEST, not a setting: only the OS knows whether a keyboard is
-    /// actually up - a hardware keyboard suppresses it, and the user can
-    /// dismiss it at any time - so this records intent and the shell
-    /// reconciles. Desktop shells ignore it.
-    ///
-    /// # It OVERRIDES the focus default; it does not stand alone
-    ///
-    /// This doc used to claim that focusing a text field does NOT raise the
-    /// keyboard implicitly. THAT WAS NOT TRUE of the engine it described:
-    /// focusing an editable raises it on the mobile shells and always has,
-    /// which is why tapping a text field in an existing app works at all -
-    /// no app calls this. The contract the comment stated would have left
-    /// every mobile text field dead until each app opted in.
-    ///
-    /// The real contract is an OVERRIDE. This and the focus-driven raise write
-    /// ONE queue and the last writer wins, and a callback runs after the focus
-    /// change that triggered it - so an app that wants a focused field WITHOUT
-    /// a keyboard (restoring focus after a dialog closes, a programmatic focus
-    /// during startup - the cases the old comment named) calls this with
-    /// `false` from that callback and gets it.
-    /// Publish a remote participant's cursors and selections (U1).
-    ///
-    /// The injection point for a SHARED EDITING SESSION: a peer's caret
-    /// arrives over the network and this makes it the whole of what that peer
-    /// has selected in the focused editable. Their caret is painted in their
-    /// own colour - see [`Self::set_selection_owner_color`] - so several
-    /// people editing one document are visibly distinguishable.
-    ///
-    /// REPLACES rather than adds, because a remote participant's state is a
-    /// SNAPSHOT: accumulating would leave a stale caret behind every time a
-    /// message was missed.
-    ///
-    /// Does nothing for `SelectionOwner::LOCAL`, or when nothing is focused.
-    /// The local caret is the engine's, and letting an app overwrite it here
-    /// would put every text-editing invariant the engine maintains into the
-    /// app's hands.
+    /// Replaces the rendered cursors and selections for remote `owner` in the focused editable node (no-op for `SelectionOwner::LOCAL`; set colors via `set_selection_owner_color`).
     pub fn set_remote_selections(
         &mut self,
         owner: azul_core::selection::SelectionOwner,
@@ -6861,17 +5669,7 @@ impl CallbackInfo {
         });
     }
 
-    /// What colour a participant's caret is painted in (U1).
-    ///
-    /// Per OWNER, not per node, which is why this is an API rather than a CSS
-    /// property: `caret-color` answers "what colour is the caret in this
-    /// field", and a shared session needs "what colour is Alice" - a different
-    /// axis, and one no stylesheet can know because the participants are
-    /// decided at runtime.
-    ///
-    /// An owner with no colour registered falls back to the node's
-    /// `caret-color`, which is what the LOCAL caret always does - so a
-    /// single-user app is unaffected by any of this.
+    /// Sets the caret color used for a specific `SelectionOwner` in collaborative sessions (falls back to CSS `caret-color` when unset).
     pub fn set_selection_owner_color(
         &mut self,
         owner: azul_core::selection::SelectionOwner,
@@ -6883,7 +5681,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Drop a participant's colour, so their caret falls back to the node's
+    /// Drop a participant's color, so their caret falls back to the node's
     /// `caret-color` (U1).
     pub fn clear_selection_owner_color(&mut self, owner: azul_core::selection::SelectionOwner) {
         self.push_change(CallbackChange::SetSelectionOwnerColor {
@@ -6896,13 +5694,7 @@ impl CallbackInfo {
         self.push_change(CallbackChange::RequestSoftKeyboard { visible });
     }
 
-    /// How much of the window the on-screen keyboard currently covers, in
-    /// logical px from the bottom edge. `0.0` when no keyboard is up.
-    ///
-    /// Separate from `get_safe_area_insets().bottom`, which is the home
-    /// indicator or navigation bar and does not move. A layout that needs to
-    /// stay above the keyboard adds the two; one that wants to know why it
-    /// shrank needs them apart.
+    /// Returns the height in logical pixels covered by the on-screen keyboard at the bottom of the window (`0.0` when hidden).
     #[must_use]
     pub fn get_keyboard_inset(&self) -> f32 {
         use azul_css::props::basic::pixel::OptionPixelValue;
@@ -6916,17 +5708,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Intermediate touch samples the OS captured between this frame and the
-    /// last, oldest first.
-    ///
-    /// A digitizer samples much faster than the display refreshes - 120 or
-    /// 240 Hz against 60 - and only the newest position is delivered per
-    /// frame, which is what a button or a scroll view wants. A drawing app
-    /// wants all of them: a fast stroke rendered from one point per frame is
-    /// a polyline with visible corners, and the samples that would have
-    /// rounded it were captured and thrown away.
-    ///
-    /// Empty when the platform does not report them or nothing moved.
+    /// Returns intermediate high-rate touch samples captured since the previous frame, ordered oldest first.
     #[must_use]
     pub fn get_coalesced_touches(&self) -> azul_core::window::TouchPointVec {
         self.get_current_window_state()
@@ -6935,15 +5717,7 @@ impl CallbackInfo {
             .clone()
     }
 
-    /// Where the OS predicts the touch is about to go, oldest first.
-    ///
-    /// EXTRAPOLATIONS, not measurements - wrong whenever the user changes
-    /// direction. They exist to hide latency: a stroke drawn through them
-    /// appears to keep up with the finger, and the app discards and redraws
-    /// them next frame when real samples arrive.
-    ///
-    /// Never persist them. Committing a predicted point to a document means
-    /// committing a guess.
+    /// Returns OS-predicted future touch points for low-latency visual previews (never commit predicted points as real input).
     #[must_use]
     pub fn get_predicted_touches(&self) -> azul_core::window::TouchPointVec {
         self.get_current_window_state()
@@ -6959,25 +5733,13 @@ impl CallbackInfo {
         self.get_pen_state().map(|pen| pen.pressure)
     }
 
-    /// How far the pen is from the surface while hovering, normalized
-    /// 0.0-1.0 against the tool's own sensing range. `None` when no pen is
-    /// active.
-    ///
-    /// The scale is the DEVICE's, not millimetres - Wayland reports a 16-bit
-    /// fraction of maximum range and Win32 only reports in/out of range - so
-    /// compare it against itself over time (a brush preview that grows as the
-    /// pen approaches) rather than measuring with it. A touching pen reads
-    /// `0.0`, so check [`Self::is_pen_in_contact`] to tell "on the surface"
-    /// from "not reported".
+    /// Returns normalized stylus hover distance (`0.0` to `1.0` in device units) when hovering, or `None` if no pen is active (use `is_pen_in_contact` to check surface contact).
     #[must_use]
     pub fn get_pen_hover_distance(&self) -> Option<f32> {
         self.get_pen_state().map(|pen| pen.hover_distance)
     }
 
-    /// Which tool of the tablet is in use - stylus, eraser, airbrush, lens
-    /// and the rest of the `zwp_tablet_tool_v2` vocabulary. `None` when no pen
-    /// is active; `Unknown` when the platform does not classify, which is
-    /// every backend except Wayland today.
+    /// Returns the active tablet tool kind (stylus, eraser, etc.), `Unknown` if unclassified, or `None` if no pen is active.
     #[must_use]
     pub fn get_pen_tool_kind(&self) -> Option<crate::managers::gesture::TabletToolKind> {
         self.get_pen_state().map(|pen| pen.tool_kind)
@@ -7009,21 +5771,7 @@ impl CallbackInfo {
             .is_some_and(|pen| pen.barrel_button_pressed)
     }
 
-    /// The most recent input sample: where the pointer was, when, at what
-    /// pressure and tilt, and the contact size.
-    ///
-    /// This is the raw sample the gesture recogniser works from, one step
-    /// below the events - useful for a drawing surface that wants every
-    /// coalesced point, or for correlating a callback with the `event_id` that
-    /// caused it.
-    ///
-    /// `None` outside an input session, i.e. whenever no button or contact is
-    /// down: samples are recorded per press, not continuously.
-    ///
-    /// Returns an OWNED sample rather than a borrow because this crosses the C
-    /// API, where a reference into engine state has no representation and no
-    /// lifetime to protect it - the same reason `get_hid_reports` returns an
-    /// owned vec.
+    /// Returns the latest raw pointer/touch/pen sample during an active press, or `None` when no input is active.
     #[must_use]
     pub fn get_last_input_sample(&self) -> OptionInputSample {
         let manager = self.get_gesture_drag_manager();
@@ -7052,10 +5800,7 @@ impl CallbackInfo {
     // see the same data regardless of source, fulfilling Azul's
     // "superset of every platform" guarantee for gesture handlers.
 
-    /// Returns the dominant direction of the current swipe gesture, if any.
-    /// Detection uses the touch / pointer trajectory and a velocity
-    /// threshold; on iOS / Android the platform backend may override the
-    /// in-process detector with a native gesture-recognizer result.
+    /// Returns the dominant direction of the current swipe gesture, if detected.
     #[must_use]
     pub fn get_swipe_direction(&self) -> crate::managers::gesture::OptionGestureDirection {
         self.get_gesture_drag_manager()
@@ -7069,25 +5814,13 @@ impl CallbackInfo {
         self.get_gesture_drag_manager().detect_pinch().into()
     }
 
-    /// How long this window's frames take: the frames presented so far, the
-    /// time between the last two, the work of the last one (layout to
-    /// presentation) and its layout pass alone, in microseconds.
-    ///
-    /// What an app that adapts its own work to the frame rate reads - a map
-    /// that draws fewer tiles while frames are slow - without a profiler.
+    /// Returns frame presentation counts and layout/frame duration timings in microseconds.
     #[must_use]
     pub fn get_frame_timings(&self) -> crate::window::FrameTimings {
         self.get_layout_window().frame_timings()
     }
 
-    /// What the frames of this window did with the text halos the GPU backend
-    /// keeps as pictures ([`crate::window::TextHaloStats`]): how many the
-    /// last scan of the display lists drew, dropped, left for a later frame and
-    /// painted with a stand-in, what one frame uses and what is kept.
-    ///
-    /// What a frame recorder reads next to [`Self::get_frame_timings`]. The
-    /// halos are kept per window, by the window the callback runs for. All zero
-    /// on the CPU backend (it keeps its halos apart).
+    /// Returns GPU text-halo cache statistics for the current thread (all zeros on the CPU backend).
     #[must_use]
     pub fn get_text_halo_stats(&self) -> crate::window::TextHaloStats {
         self.get_layout_window().text_halo_stats()
@@ -7196,8 +5929,7 @@ impl CallbackInfo {
             .get_hovered_file()
     }
 
-    /// ALL files of the current drag hover (MWA-B7 - multi-file drags were
-    /// previously truncated to the first path before they reached callbacks).
+    /// Returns all file paths currently hovering over the window during a file drag.
     #[must_use]
     pub fn get_hovered_files(&self) -> StringVec {
         self.get_layout_window()
@@ -7207,11 +5939,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Get the currently dropped file (if a file was just dropped)
-    ///
-    /// This is a one-shot value that is cleared after event processing.
-    /// Returns None if no file was dropped this frame. (First file only -
-    /// use [`get_dropped_files`](Self::get_dropped_files) for the full list.)
+    /// Returns the path of a file dropped in the current frame (one-shot), or `None`.
     #[must_use]
     pub fn get_dropped_file(&self) -> Option<&AzString> {
         self.get_layout_window()
@@ -7219,7 +5947,7 @@ impl CallbackInfo {
             .get_dropped_file()
     }
 
-    /// ALL files of this frame's drop (MWA-B7; one-shot).
+    /// Returns all file paths dropped in the current frame (one-shot).
     #[must_use]
     pub fn get_dropped_files(&self) -> StringVec {
         self.get_layout_window()
@@ -7229,26 +5957,14 @@ impl CallbackInfo {
             .into()
     }
 
-    /// Measure a DOM headlessly: style + lay it out against `available`
-    /// constraints (this window's fonts / system style) without touching the
-    /// live layout. Returns the union of all node bounds - use a very tall
-    /// `available.height` (e.g. `1_000_000.0`) to get a DOM's natural height
-    /// at a given width. Primary use: sizing `VirtualView` items to compute
-    /// the virtual scroll extent. A full cold layout pass per call - cache
-    /// per item template.
+    /// Styles and lays out `dom` off-screen against `available` constraints without modifying the live tree, returning its bounding size (`LogicalSize::zero()` if unsupported).
     #[cfg(feature = "std")]
     #[must_use]
     pub fn measure_dom(&self, dom: azul_core::dom::Dom, available: LogicalSize) -> LogicalSize {
         self.get_layout_window().measure_dom(dom, available)
     }
 
-    /// Measure a DOM headlessly at the size its CONTENT asks for: as wide as
-    /// its max-content width (no wider than `bound`), and as tall as that
-    /// makes it. The natural-size counterpart of [`Self::measure_dom`],
-    /// whose block root stretches to the width it is given - so a label
-    /// measured that way reports the box, not the text. Use it to size a
-    /// popup, a tooltip, or a content-sized `VirtualView` before placing it.
-    /// Two cold layout passes per call.
+    /// Measures `dom` off-screen at its intrinsic content size bounded by `bound` (`LogicalSize::zero()` if unsupported).
     #[cfg(feature = "std")]
     #[must_use]
     pub fn measure_dom_shrink_to_fit(
@@ -7260,18 +5976,7 @@ impl CallbackInfo {
             .measure_dom_shrink_to_fit(dom, bound)
     }
 
-    /// Deepest node currently under the mouse pointer (MWA-B8). Anchor for
-    /// drag auto-scroll when there is no focused node - node drags and OS
-    /// file hovers scroll the container under the pointer, not the focused
-    /// text field.
-    ///
-    /// "Deepest" is the FRONT-MOST regular hit - the node the pointer events
-    /// themselves are targeted at (9g-ii-e-i), so the auto-scroll anchor and
-    /// the drop target are always the same node. This used to pick the
-    /// LARGEST `NodeId` of the FIRST hit DOM: a proxy for z-order that two
-    /// overlapping absolutely-positioned siblings break (the one on top can
-    /// have either id), and one that named a HOST node under a `VirtualView`
-    /// page rather than the page's own.
+    /// Returns the deepest node currently under the mouse pointer, or `None`.
     #[must_use]
     pub fn get_deepest_hovered_node(&self) -> Option<DomNodeId> {
         self.get_layout_window()
@@ -7359,20 +6064,7 @@ impl CallbackInfo {
         self.get_hover_manager().get_history(&InputPointId::Mouse)
     }
 
-    /// Every node under the pointer, FRONT TO BACK (9g-ii-e).
-    ///
-    /// The hit test itself is a `BTreeMap` of `DomId` to a `HitTest` that is
-    /// four more maps, which is why `get_current_hit_test` above cannot cross
-    /// the C ABI - it would need five map types nothing else uses. No
-    /// application wants that shape anyway; it wants the ANSWER, and this is
-    /// it.
-    ///
-    /// Ordered by z-depth rather than by node id, which is a real difference:
-    /// two overlapping absolutely-positioned nodes can have any id
-    /// relationship, and the one on top is the one the backend reported at the
-    /// lower depth.
-    ///
-    /// Only the REGULAR hits - a scrollbar is not the content beneath it.
+    /// Returns all regular hit nodes currently under the pointer, ordered front-to-back by z-depth.
     #[must_use]
     pub fn get_hovered_nodes(&self) -> azul_core::dom::DomNodeIdVec {
         self.get_current_hit_test()
@@ -7381,11 +6073,7 @@ impl CallbackInfo {
             .into()
     }
 
-    /// [`Self::get_hovered_nodes`] for a PAST frame - `0` is the current one.
-    ///
-    /// The history is what a gesture recogniser written in application code
-    /// needs, and it was unreachable for the same reason the current hit test
-    /// was. Empty for a frame that has aged out; the buffer holds five.
+    /// Returns the front-to-back hovered nodes from `frames_ago` frames back (`0` is current; buffered for the last 5 frames, empty if older).
     #[must_use]
     pub fn get_hovered_nodes_frames_ago(&self, frames_ago: usize) -> azul_core::dom::DomNodeIdVec {
         self.get_hit_test_frame(frames_ago)
@@ -7441,10 +6129,7 @@ impl CallbackInfo {
             })
     }
 
-    /// Get the MIME types available in the current drag data.
-    ///
-    /// W3C equivalent: `dataTransfer.types`
-    /// Returns an empty vec if no drag is active or no data is set.
+    /// Returns the MIME types advertised by the active drag operation (empty if no drag is active).
     #[must_use]
     pub fn get_drag_types(&self) -> StringVec {
         let lw = self.get_layout_window();
@@ -7463,10 +6148,7 @@ impl CallbackInfo {
         StringVec::from_const_slice(&[])
     }
 
-    /// Get drag data for a specific MIME type.
-    ///
-    /// W3C equivalent: `dataTransfer.getData(type)`
-    /// Returns None if no drag is active or the MIME type is not set.
+    /// Returns drag-and-drop payload bytes for `mime_type`, or `None` if absent.
     #[must_use]
     pub fn get_drag_data(&self, mime_type: &str) -> OptionU8Vec {
         let lw = self.get_layout_window();
@@ -7482,54 +6164,29 @@ impl CallbackInfo {
         OptionU8Vec::None
     }
 
-    /// Set drag data for a MIME type on the active drag operation.
-    ///
-    /// W3C equivalent: `dataTransfer.setData(type, data)`
-    /// Should be called from a `DragStart` callback to populate the drag data.
+    /// Attaches `data` under `mime_type` to the active drag operation (call from `DragStart`).
     pub fn set_drag_data(&mut self, mime_type: AzString, data: Vec<u8>) {
         self.push_change(CallbackChange::SetDragData { mime_type, data });
     }
 
-    /// Name the drag image of the current node drag: the node whose `id`
-    /// attribute is `id` follows the pointer, its border box at the pointer
-    /// plus `offset`, until the drag ends, and the dragged node stays where it
-    /// is. Moved through the GPU transform values: no relayout, no callback
-    /// per move.
-    ///
-    /// W3C equivalent: `dataTransfer.setDragImage(element, x, y)`, live: the
-    /// image is a DOM node the app renders (a ghost with the file's icon,
-    /// name and count, `position: fixed` at the top left), not a snapshot.
-    /// Call it from a `DragStart` callback; by id, because the ghost usually
-    /// appears with the rebuild the callback asks for. Keep the offset off
-    /// the pointer (positive), or the image is what the pointer is over.
+    /// Uses the DOM element with `id` as the live drag ghost following the pointer at `offset` until the drag ends (call from `DragStart`).
     pub fn set_drag_image(&mut self, id: AzString, offset: LogicalPosition) {
         self.push_change(CallbackChange::SetDragImage { id, offset });
     }
 
-    /// Accept the current drop operation on this node.
-    ///
-    /// W3C equivalent: calling `event.preventDefault()` in a `DragOver` handler.
-    /// This signals that the current drop target can accept the dragged data.
-    /// Must be called from a `DragOver` or `DragEnter` callback for the Drop event
-    /// to fire on this node.
+    /// Marks the current node as accepting the active drag-and-drop operation (call from `DragOver` or `DragEnter` so `Drop` fires).
     pub fn accept_drop(&mut self) {
         self.push_change(CallbackChange::AcceptDrop);
     }
 
-    /// Set the drop effect for the current drag operation.
-    ///
-    /// W3C equivalent: `dataTransfer.dropEffect = "move"|"copy"|"link"`
-    /// Should be called from a `DragOver` or `DragEnter` callback.
+    /// Sets the drag-and-drop `DropEffect` for the active drag operation (call from `DragOver` or `DragEnter`).
     pub fn set_drop_effect(&mut self, effect: azul_core::drag::DropEffect) {
         self.push_change(CallbackChange::SetDropEffect { effect });
     }
 
     // Scroll Manager Query Methods
 
-    /// Get the current scroll offset for the hit node (if it's scrollable)
-    ///
-    /// Convenience method that uses the `hit_dom_node` from this callback.
-    /// Use `get_scroll_offset_for_node` if you need to query a specific node.
+    /// Returns the current scroll offset of the hit node if scrollable (`get_scroll_offset_for_node` queries any node).
     #[must_use]
     pub fn get_scroll_offset(&self) -> Option<LogicalPosition> {
         self.get_scroll_offset_for_node(
@@ -7555,10 +6212,7 @@ impl CallbackInfo {
         self.get_scroll_manager().get_scroll_state(dom_id, node_id)
     }
 
-    /// Get a read-only snapshot of a scroll node's bounds and position.
-    ///
-    /// This is the recommended API for timer callbacks that need to compute
-    /// scroll physics. Returns container/content rects and max scroll bounds.
+    /// Returns container dimensions, content dimensions, and current scroll offset for `(dom_id, node_id)`.
     #[must_use]
     pub fn get_scroll_node_info(
         &self,
@@ -7586,16 +6240,7 @@ impl CallbackInfo {
         self.get_scroll_manager().pending_wheel_event
     }
 
-    /// Where the delta of the current `Scroll` callback lies in the fingers'
-    /// gesture: `Began` as the fingers start to scroll, `Changed` while they
-    /// move, `Ended` as they lift (usually a zero delta). `None` for a wheel
-    /// step, for a momentum delta (see [`Self::get_scroll_momentum_phase`]),
-    /// on a platform that reports no phase, and outside a scroll dispatch.
-    ///
-    /// What a widget that pans by the deltas starts and settles a pan at,
-    /// instead of guessing the end of a gesture from a pause in its deltas.
-    /// macOS reports it (`NSEvent.phase`); Wayland reports the end
-    /// (`axis_stop`).
+    /// Returns the finger gesture phase (`Began`, `Changed`, `Ended`, or `None`) of the current `Scroll` event (see `get_scroll_momentum_phase`).
     #[must_use]
     pub const fn get_scroll_phase(&self) -> azul_core::events::ScrollPhase {
         let manager = self.get_scroll_manager();
@@ -7606,11 +6251,7 @@ impl CallbackInfo {
         }
     }
 
-    /// Where the delta of the current `Scroll` callback lies in the OS's
-    /// momentum after the fingers lifted (macOS `NSEvent.momentumPhase`):
-    /// `Began` and `Changed` for the deltas the fingers did not make, `Ended`
-    /// when the momentum ran out or a finger stopped it. `None` while the
-    /// fingers scroll, for a wheel step and outside a scroll dispatch.
+    /// Returns the OS scroll-momentum phase (`Began`, `Changed`, `Ended`, or `None`) for the current `Scroll` event.
     #[must_use]
     pub const fn get_scroll_momentum_phase(&self) -> azul_core::events::ScrollPhase {
         let manager = self.get_scroll_manager();
@@ -7638,13 +6279,7 @@ impl CallbackInfo {
         })
     }
 
-    /// The closest scrollable STRICT ancestor of a node - `node_id` itself is
-    /// never the answer.
-    ///
-    /// This is the "chain outwards" question: which OTHER container takes over
-    /// when this one is exhausted (momentum hand-off), and whose scrolling
-    /// moves this one's box on screen. For "which scroll box does this node
-    /// live in?" use [`Self::find_scroll_target`], which may answer `node_id`.
+    /// Returns the closest scrollable ancestor of `(dom_id, node_id)`.
     #[must_use]
     pub fn find_scroll_parent(&self, dom_id: DomId, node_id: NodeId) -> Option<NodeId> {
         self.find_scroll_container(dom_id, node_id, Inclusivity::AncestorsOnly)
@@ -7657,10 +6292,7 @@ impl CallbackInfo {
     /// IFC root and the horizontal scroll box, so a strict-ancestor search
     /// skipped straight past the field and scrolled the page instead.
     #[must_use]
-    /// Returns the FFI node id, not the internal `NodeId`: `NodeId`'s own docs
-    /// name `NodeHierarchyItemId` as "the FFI wrapper type", and `NodeId`'s
-    /// field is private, so handing one to a binding would give it a value it
-    /// cannot construct or inspect.
+    /// Returns the nearest scrollable node for `(dom_id, node_id)` including itself, or `None` if not inside a scroll container.
     pub fn find_scroll_target(
         &self,
         dom_id: DomId,
@@ -7714,10 +6346,7 @@ impl CallbackInfo {
     // Changeset Inspection/Modification Methods
     // These methods allow callbacks to inspect pending operations and modify them before execution
 
-    /// Inspect a pending copy operation
-    ///
-    /// Returns the clipboard content that would be copied if the operation proceeds.
-    /// Use this to validate or transform clipboard content before copying.
+    /// Returns the clipboard content that would be copied from `target`'s active selection.
     #[must_use]
     pub fn inspect_copy_changeset(&self, target: DomNodeId) -> Option<ClipboardContent> {
         let layout_window = self.get_layout_window();
@@ -7725,20 +6354,14 @@ impl CallbackInfo {
         layout_window.get_selected_content_for_clipboard(dom_id)
     }
 
-    /// Inspect a pending cut operation
-    ///
-    /// Returns the clipboard content that would be cut (copied + deleted).
-    /// Use this to validate or transform content before cutting.
+    /// Returns the clipboard content that would be cut from `target`'s active selection.
     #[must_use]
     pub fn inspect_cut_changeset(&self, target: DomNodeId) -> Option<ClipboardContent> {
         // Cut uses same content extraction as copy
         self.inspect_copy_changeset(target)
     }
 
-    /// Inspect the current selection range that would be affected by paste
-    ///
-    /// Returns the selection range that will be replaced when pasting.
-    /// Returns None if no selection exists (paste will insert at cursor).
+    /// Returns the selection range in `target` that a paste would replace, or `None` if nothing is selected.
     #[must_use]
     pub fn inspect_paste_target_range(&self, _target: DomNodeId) -> Option<SelectionRange> {
         let layout_window = self.get_layout_window();
@@ -7768,15 +6391,7 @@ impl CallbackInfo {
             .map(SelectAllResult::from)
     }
 
-    /// Inspect what would be deleted by a backspace/delete operation
-    ///
-    /// Uses the pure functions from `text3::edit::inspect_delete()` to determine
-    /// what would be deleted without actually performing the deletion, in the
-    /// session's text block inside `target`.
-    ///
-    /// Returns (`range_to_delete`, `deleted_text`).
-    /// - forward=true: Delete key (delete character after cursor)
-    /// - forward=false: Backspace key (delete character before cursor)
+    /// Previews the range and text that a Delete (`forward = true`) or Backspace (`forward = false`) operation would remove in `target`.
     #[must_use]
     pub fn inspect_delete_changeset(
         &self,
@@ -7791,18 +6406,13 @@ impl CallbackInfo {
             .map(DeleteResult::from)
     }
 
-    /// Inspect a pending undo operation
-    ///
-    /// Returns the operation that would be undone, allowing inspection
-    /// of what state will be restored.
+    /// Returns the pending `UndoableOperation` that would be undone on `node_id`, or `None`.
     #[must_use]
     pub fn inspect_undo_operation(&self, node_id: NodeId) -> Option<&UndoableOperation> {
         self.get_undo_redo_manager().peek_undo(node_id)
     }
 
-    /// Inspect a pending redo operation
-    ///
-    /// Returns the operation that would be reapplied.
+    /// Returns the pending `UndoableOperation` that would be re-applied by a redo on `node_id`.
     #[must_use]
     pub fn inspect_redo_operation(&self, node_id: NodeId) -> Option<&UndoableOperation> {
         self.get_undo_redo_manager().peek_redo(node_id)
@@ -7828,10 +6438,7 @@ impl CallbackInfo {
             .is_some_and(super::managers::undo_redo::NodeUndoRedoStack::can_redo)
     }
 
-    /// Get the text that would be restored by undo for a specific node
-    ///
-    /// Returns the pre-state text content that would be restored if undo is performed.
-    /// Returns None if no undo operation is available.
+    /// Returns the text that undoing the latest edit on `node_id` would restore, or `None` if nothing can be undone.
     #[must_use]
     pub fn get_undo_text(&self, node_id: NodeId) -> Option<AzString> {
         self.get_undo_redo_manager()
@@ -7839,10 +6446,7 @@ impl CallbackInfo {
             .map(|op| op.pre_state.text_content.clone())
     }
 
-    /// Get the text that would be restored by redo for a specific node
-    ///
-    /// Returns the pre-state text content that would be restored if redo is performed.
-    /// Returns None if no redo operation is available.
+    /// Returns the text that redoing the latest undone edit on `node_id` would restore, or `None` if unavailable.
     #[must_use]
     pub fn get_redo_text(&self, node_id: NodeId) -> Option<AzString> {
         self.get_undo_redo_manager()
@@ -7852,16 +6456,7 @@ impl CallbackInfo {
 
     // Clipboard Helper Methods
 
-    /// Get clipboard content from system clipboard (available during paste operations)
-    ///
-    /// This returns content that was read from the system clipboard when Ctrl+V was pressed.
-    /// It's only available in `On::Paste` callbacks or similar clipboard-related callbacks.
-    ///
-    /// Use this to inspect what will be pasted before allowing or modifying the paste operation.
-    ///
-    /// # Returns
-    /// * `Some(&ClipboardContent)` - If paste is in progress and clipboard has content
-    /// * `None` - If no paste operation is active or clipboard is empty
+    /// Returns clipboard data during paste callbacks, or `None`.
     #[must_use]
     pub const fn get_clipboard_content(&self) -> Option<&ClipboardContent> {
         unsafe {
@@ -7872,52 +6467,28 @@ impl CallbackInfo {
         }
     }
 
-    /// What the system clipboard holds now, read outside a paste: a password
-    /// manager checking whether its copy is still there before it clears it,
-    /// a "Paste link" button. `None` when the clipboard holds nothing azul
-    /// reads (text, HTML, files, an image, a link), or on a platform without
-    /// one. Inside a paste, [`Self::get_clipboard_content`] is what is pasted.
+    /// Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `On::Paste`).
     #[must_use]
     pub fn get_system_clipboard(&self) -> crate::managers::selection::OptionClipboardContent {
         self.get_layout_window().app_services.clipboard.read().into()
     }
 
-    /// Override clipboard content for copy/cut operations
-    ///
-    /// This sets custom content that will be written to the system clipboard.
-    /// Use this in `On::Copy` or `On::Cut` callbacks to modify what gets copied.
-    ///
-    /// # Arguments
-    /// * `content` - The clipboard content to write to system clipboard
+    /// Sets custom clipboard content written when `On::Copy` or `On::Cut` completes.
     pub fn set_clipboard_content(&mut self, content: ClipboardContent) {
         self.set_copy_content(self.hit_dom_node, content);
     }
 
-    /// Put `content` on the system clipboard (a copy)
-    ///
-    /// The change is queued and written to the clipboard right after the
-    /// callback returns, whatever `prevent_default` says - from any callback
-    /// (a "Copy link" button's click too). In an `On::Copy` callback the
-    /// engine's own copy runs AFTER it unless the callback also calls
-    /// `prevent_default()`, and writes the current text selection (if there
-    /// is one) over this content: call both to replace what a Ctrl+C copies,
-    /// as with `clipboardData.setData` plus `preventDefault` on the web.
+    /// Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `On::Copy` to override default selection copying).
     pub fn set_copy_content(&mut self, target: DomNodeId, content: ClipboardContent) {
         self.push_change(CallbackChange::SetCopyContent { target, content });
     }
 
-    /// Set/modify the clipboard content before a cut operation
-    ///
-    /// Similar to `set_copy_content` but for cut operations.
-    /// The change is queued and will be applied after the callback returns.
+    /// Sets clipboard content to write when the queued cut operation completes.
     pub fn set_cut_content(&mut self, target: DomNodeId, content: ClipboardContent) {
         self.push_change(CallbackChange::SetCutContent { target, content });
     }
 
-    /// Override the selection range for select-all operation
-    ///
-    /// Use this to limit what gets selected (e.g., only select visible text).
-    /// The change is queued and will be applied after the callback returns.
+    /// Overrides the selection range applied by a select-all action in `target`.
     pub fn set_select_all_range(&mut self, target: DomNodeId, range: SelectionRange) {
         self.push_change(CallbackChange::SetSelectAllRange { target, range });
     }
@@ -7930,32 +6501,17 @@ impl CallbackInfo {
         self.push_change(CallbackChange::Paste { content });
     }
 
-    /// Paste what the system clipboard holds into the focused node after the
-    /// callback returns, as a user's Ctrl+V would: the focused node's `Paste`
-    /// callbacks run first (and may `prevent_default` it), then the engine's
-    /// paste. Set the focus first to choose where the text lands.
+    /// Pastes system clipboard content into the currently focused node after dispatching `On::Paste` callbacks.
     pub fn paste_from_clipboard(&mut self) {
         self.push_change(CallbackChange::PasteFromClipboard);
     }
 
-    /// Request a hit test update at a specific position
-    ///
-    /// This is used by the Debug API to update the hover manager's hit test
-    /// data after modifying the mouse position. This ensures that mouse event
-    /// callbacks can find the correct nodes under the cursor.
-    ///
-    /// The hit test is performed during the next frame update.
+    /// Schedules a hit-test refresh at `position` on the next frame update.
     pub fn request_hit_test_update(&mut self, position: LogicalPosition) {
         self.push_change(CallbackChange::RequestHitTestUpdate { position });
     }
 
-    /// Process a text selection click at a specific position
-    ///
-    /// This is used by the Debug API to trigger text selection directly,
-    /// bypassing the normal event pipeline which generates `PreCallbackSystemEvent::TextClick`.
-    ///
-    /// The selection processing is deferred until the `CallbackChange` is processed,
-    /// at which point the `LayoutWindow` can be mutably accessed.
+    /// Synthesizes a text selection click at `position` and `time_ms` for automated testing.
     pub fn process_text_selection_click(&mut self, position: LogicalPosition, time_ms: u64) {
         self.push_change(CallbackChange::ProcessTextSelectionClick { position, time_ms });
     }
@@ -8025,10 +6581,7 @@ impl CallbackInfo {
         ranges.into()
     }
 
-    /// Check if a specific node has an active selection
-    ///
-    /// This checks if the specific node (identified by `DomNodeId`) has a selection,
-    /// as opposed to `has_selection(DomId)` which checks the entire DOM.
+    /// Returns whether `target` currently has an active text selection (see `has_selection` to check an entire DOM).
     #[must_use]
     pub fn node_has_selection(&self, target: DomNodeId) -> bool {
         !self.get_node_selection_ranges(target).as_ref().is_empty()
@@ -8073,13 +6626,7 @@ impl CallbackInfo {
             .filter(|moved| *moved != cursor)
     }
 
-    /// Inspect where the cursor would move when pressing left arrow
-    ///
-    /// Returns the new cursor position that would result from moving left.
-    /// Returns None if the cursor is already at the start of the document.
-    ///
-    /// # Arguments
-    /// * `target` - The node containing the cursor
+    /// Returns the cursor position resulting from moving left in `target`, or `None` if already at the start.
     #[must_use]
     pub fn inspect_move_cursor_left(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -8089,10 +6636,7 @@ impl CallbackInfo {
         )
     }
 
-    /// Inspect where the cursor would move when pressing right arrow
-    ///
-    /// Returns the new cursor position that would result from moving right.
-    /// Returns None if the cursor is already at the end of the document.
+    /// Returns the cursor position resulting from moving right in `target`, or `None` if already at the end.
     #[must_use]
     pub fn inspect_move_cursor_right(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -8102,10 +6646,7 @@ impl CallbackInfo {
         )
     }
 
-    /// Inspect where the cursor would move when pressing up arrow
-    ///
-    /// Returns the new cursor position that would result from moving up one line.
-    /// Returns None if the cursor is already on the first line.
+    /// Returns the cursor position resulting from moving up one line in `target`, or `None` if already on the first line.
     #[must_use]
     pub fn inspect_move_cursor_up(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -8115,10 +6656,7 @@ impl CallbackInfo {
         )
     }
 
-    /// Inspect where the cursor would move when pressing down arrow
-    ///
-    /// Returns the new cursor position that would result from moving down one line.
-    /// Returns None if the cursor is already on the last line.
+    /// Returns the cursor position resulting from moving down one line in `target`, or `None` if already on the last line.
     #[must_use]
     pub fn inspect_move_cursor_down(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -8178,19 +6716,13 @@ impl CallbackInfo {
         )
     }
 
-    /// Inspect what text would be deleted by backspace (including Shift+Backspace)
-    ///
-    /// Returns (`range_to_delete`, `deleted_text`).
-    /// This is a convenience wrapper around `inspect_delete_changeset(target`, false).
+    /// Returns the range and text that pressing Backspace would remove in `target`.
     #[must_use]
     pub fn inspect_backspace(&self, target: DomNodeId) -> Option<DeleteResult> {
         self.inspect_delete_changeset(target, false)
     }
 
-    /// Inspect what text would be deleted by delete key
-    ///
-    /// Returns (`range_to_delete`, `deleted_text`).
-    /// This is a convenience wrapper around `inspect_delete_changeset(target`, true).
+    /// Returns the range and text that pressing Delete would remove in `target`.
     #[must_use]
     pub fn inspect_delete(&self, target: DomNodeId) -> Option<DeleteResult> {
         self.inspect_delete_changeset(target, true)
@@ -8199,11 +6731,7 @@ impl CallbackInfo {
     // Cursor Movement Override Methods
     // These methods queue cursor movement operations to be applied after the callback
 
-    /// Move cursor left (arrow left key)
-    ///
-    /// # Arguments
-    /// * `target` - The node containing the cursor
-    /// * `extend_selection` - If true, extends selection (Shift+Left); if false, moves cursor
+    /// Moves the text cursor left in `target` (extending the selection when `extend_selection` is `true`).
     pub fn move_cursor_left(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorLeft {
             dom_id: target.dom,
@@ -8275,10 +6803,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Delete text backward (backspace or Shift+Backspace)
-    ///
-    /// Queues a backspace operation to be applied after the callback.
-    /// Use `inspect_backspace()` to see what would be deleted.
+    /// Queues a backward character deletion (Backspace) on `target` after the callback returns.
     pub fn delete_backward(&mut self, target: DomNodeId) {
         self.push_change(CallbackChange::DeleteBackward {
             dom_id: target.dom,
@@ -8286,10 +6811,7 @@ impl CallbackInfo {
         });
     }
 
-    /// Delete text forward (delete key)
-    ///
-    /// Queues a delete operation to be applied after the callback.
-    /// Use `inspect_delete()` to see what would be deleted.
+    /// Queues a forward character deletion (Delete) on `target` after the callback returns.
     pub fn delete_forward(&mut self, target: DomNodeId) {
         self.push_change(CallbackChange::DeleteForward {
             dom_id: target.dom,
@@ -8526,12 +7048,7 @@ pub struct RenderImageCallbackInfo {
 }
 
 impl RenderImageCallbackInfo {
-    /// Report a diagnostic from inside this callback.
-    ///
-    /// The same sink `CallbackInfo::log` writes to, so a binding's callback
-    /// boundary can report a failure here instead of only to stderr - which
-    /// is what makes a failing render-image callback visible to the app's log
-    /// pipeline rather than only to whoever is watching the terminal.
+    /// Writes a diagnostic log entry at `level` to the application log sink.
     pub fn log(&mut self, level: azul_core::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
             azul_core::resources::AppLogLevel::Off => "off",

@@ -332,7 +332,7 @@ pub struct IconModeColors {
 }
 
 impl IconModeColors {
-    /// The same colour in both modes.
+    /// The same color in both modes.
     #[must_use]
     pub const fn same(color: ColorU) -> Self {
         Self {
@@ -341,7 +341,7 @@ impl IconModeColors {
         }
     }
 
-    /// The colour for the given mode.
+    /// The color for the given mode.
     #[must_use]
     pub const fn for_mode(&self, dark: bool) -> ColorU {
         if dark {
@@ -436,7 +436,7 @@ impl IconMeta {
         }
     }
 
-    /// Is the artwork an alpha mask a colour can be flooded through?
+    /// Returns whether this icon is a monochrome alpha mask that can be tinted with text color.
     #[must_use]
     pub const fn is_mask_artwork(&self) -> bool {
         self.monochrome || matches!(self.recolor, IconRecolor::Mask)

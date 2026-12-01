@@ -136,7 +136,7 @@ impl ShortcutRecorder {
         self.has_hotkey = true;
     }
 
-    /// [`Self::set_hotkey`] for the builder chain.
+    /// Builder method for `set_hotkey`.
     #[must_use]
     pub const fn with_hotkey(mut self, hotkey: GlobalHotkey) -> Self {
         self.set_hotkey(hotkey);
@@ -153,7 +153,7 @@ impl ShortcutRecorder {
         self.recording = recording;
     }
 
-    /// [`Self::set_recording`] for the builder chain.
+    /// Builder method for `set_recording`.
     #[must_use]
     pub const fn with_recording(mut self, recording: bool) -> Self {
         self.set_recording(recording);
@@ -166,7 +166,7 @@ impl ShortcutRecorder {
         self.prompt = prompt;
     }
 
-    /// [`Self::set_texts`] for the builder chain.
+    /// Builder method for `set_texts`.
     #[must_use]
     pub fn with_texts(mut self, placeholder: AzString, prompt: AzString) -> Self {
         self.set_texts(placeholder, prompt);
@@ -178,7 +178,7 @@ impl ShortcutRecorder {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -198,7 +198,7 @@ impl ShortcutRecorder {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<ShortcutRecorderOnEventCallback>>(
         mut self,
@@ -214,7 +214,7 @@ impl ShortcutRecorder {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

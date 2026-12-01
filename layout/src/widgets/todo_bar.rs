@@ -342,7 +342,7 @@ impl ToDoBar {
         self.today = OptionDatePickerState::Some(DatePickerState { year, month, day });
     }
 
-    /// [`Self::set_today`] for the builder chain.
+    /// Builder method for `set_today`.
     #[must_use]
     pub const fn with_today(mut self, year: u32, month: u32, day: u32) -> Self {
         self.set_today(year, month, day);
@@ -354,7 +354,7 @@ impl ToDoBar {
         self.week_start = week_start;
     }
 
-    /// [`Self::set_week_start`] for the builder chain.
+    /// Builder method for `set_week_start`.
     #[must_use]
     pub const fn with_week_start(mut self, week_start: DatePickerWeekStart) -> Self {
         self.set_week_start(week_start);
@@ -366,7 +366,7 @@ impl ToDoBar {
         self.appointments = appointments;
     }
 
-    /// [`Self::set_appointments`] for the builder chain.
+    /// Builder method for `set_appointments`.
     #[must_use]
     pub fn with_appointments(mut self, appointments: StringVec) -> Self {
         self.set_appointments(appointments);
@@ -378,7 +378,7 @@ impl ToDoBar {
         self.appointments_empty = text;
     }
 
-    /// [`Self::set_appointments_empty`] for the builder chain.
+    /// Builder method for `set_appointments_empty`.
     #[must_use]
     pub fn with_appointments_empty(mut self, text: AzString) -> Self {
         self.set_appointments_empty(text);
@@ -391,7 +391,7 @@ impl ToDoBar {
         self.task_text = text;
     }
 
-    /// [`Self::set_task_line`] for the builder chain.
+    /// Builder method for `set_task_line`.
     #[must_use]
     pub fn with_task_line(mut self, placeholder: AzString, text: AzString) -> Self {
         self.set_task_line(placeholder, text);
@@ -403,7 +403,7 @@ impl ToDoBar {
         self.tasks = tasks;
     }
 
-    /// [`Self::set_tasks`] for the builder chain.
+    /// Builder method for `set_tasks`.
     #[must_use]
     pub fn with_tasks(mut self, tasks: ToDoTaskVec) -> Self {
         self.set_tasks(tasks);
@@ -415,7 +415,7 @@ impl ToDoBar {
         self.accessibility_name = OptionString::Some(name);
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -427,7 +427,7 @@ impl ToDoBar {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -439,7 +439,7 @@ impl ToDoBar {
         self.on_pick = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_pick`] for the builder chain.
+    /// Builder method for `set_on_pick`.
     #[must_use]
     pub fn with_on_pick<C: Into<ToDoBarOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_pick(data, cb);
@@ -451,7 +451,7 @@ impl ToDoBar {
         self.on_task = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_task`] for the builder chain.
+    /// Builder method for `set_on_task`.
     #[must_use]
     pub fn with_on_task<C: Into<ToDoBarOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_task(data, cb);
@@ -463,7 +463,7 @@ impl ToDoBar {
         self.on_appointment = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_appointment`] for the builder chain.
+    /// Builder method for `set_on_appointment`.
     #[must_use]
     pub fn with_on_appointment<C: Into<ToDoBarOnEventCallback>>(
         mut self,
@@ -482,10 +482,7 @@ impl ToDoBar {
         s
     }
 
-    /// The bar's DOM. The look comes from the theme module
-    /// (`themes::flat::todo_bar` / `themes::flora::todo_bar`); `None`
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks.
+    /// Builds the to-do bar DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

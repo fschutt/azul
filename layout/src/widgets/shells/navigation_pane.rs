@@ -214,7 +214,7 @@ impl ShellNavigationGroup {
         self.count = OptionUsize::Some(count);
     }
 
-    /// [`Self::set_count`] for the builder chain.
+    /// Builder method for `set_count`.
     #[must_use]
     pub const fn with_count(mut self, count: usize) -> Self {
         self.set_count(count);
@@ -226,7 +226,7 @@ impl ShellNavigationGroup {
         self.is_open = open;
     }
 
-    /// [`Self::set_open`] for the builder chain.
+    /// Builder method for `set_open`.
     #[must_use]
     pub const fn with_open(mut self, open: bool) -> Self {
         self.set_open(open);
@@ -282,7 +282,7 @@ impl ShellNavigationModule {
         self.badge = badge;
     }
 
-    /// [`Self::set_badge`] for the builder chain.
+    /// Builder method for `set_badge`.
     #[must_use]
     pub fn with_badge(mut self, badge: AzString) -> Self {
         self.set_badge(badge);
@@ -339,12 +339,12 @@ impl ShellNavigationPane {
     }
 
     /// Every group is its tree, headed by the tree's root (see
-    /// [`Self::trees_only`]).
+    /// `trees_only`).
     pub const fn set_trees_only(&mut self, trees_only: bool) {
         self.trees_only = trees_only;
     }
 
-    /// [`Self::set_trees_only`] for the builder chain.
+    /// Builder method for `set_trees_only`.
     #[must_use]
     pub const fn with_trees_only(mut self, trees_only: bool) -> Self {
         self.set_trees_only(trees_only);
@@ -356,7 +356,7 @@ impl ShellNavigationPane {
         self.header = OptionDom::Some(header);
     }
 
-    /// [`Self::set_header`] for the builder chain.
+    /// Builder method for `set_header`.
     #[must_use]
     pub fn with_header(mut self, header: Dom) -> Self {
         self.set_header(header);
@@ -370,7 +370,7 @@ impl ShellNavigationPane {
         self.groups = ShellNavigationGroupVec::from_vec(v);
     }
 
-    /// [`Self::add_group`] for the builder chain.
+    /// Builder method for `add_group`.
     #[must_use]
     pub fn with_group(mut self, group: ShellNavigationGroup) -> Self {
         self.add_group(group);
@@ -382,7 +382,7 @@ impl ShellNavigationPane {
         self.groups = groups;
     }
 
-    /// [`Self::set_groups`] for the builder chain.
+    /// Builder method for `set_groups`.
     #[must_use]
     pub fn with_groups(mut self, groups: ShellNavigationGroupVec) -> Self {
         self.set_groups(groups);
@@ -396,7 +396,7 @@ impl ShellNavigationPane {
         self.modules = ShellNavigationModuleVec::from_vec(v);
     }
 
-    /// [`Self::add_module`] for the builder chain.
+    /// Builder method for `add_module`.
     #[must_use]
     pub fn with_module(mut self, module: ShellNavigationModule) -> Self {
         self.add_module(module);
@@ -408,7 +408,7 @@ impl ShellNavigationPane {
         self.modules = modules;
     }
 
-    /// [`Self::set_modules`] for the builder chain.
+    /// Builder method for `set_modules`.
     #[must_use]
     pub fn with_modules(mut self, modules: ShellNavigationModuleVec) -> Self {
         self.set_modules(modules);
@@ -420,7 +420,7 @@ impl ShellNavigationPane {
         self.active_module = index;
     }
 
-    /// [`Self::set_active_module`] for the builder chain.
+    /// Builder method for `set_active_module`.
     #[must_use]
     pub const fn with_active_module(mut self, index: usize) -> Self {
         self.set_active_module(index);
@@ -432,7 +432,7 @@ impl ShellNavigationPane {
         self.label = label;
     }
 
-    /// [`Self::set_label`] for the builder chain.
+    /// Builder method for `set_label`.
     #[must_use]
     pub fn with_label(mut self, label: AzString) -> Self {
         self.set_label(label);
@@ -444,7 +444,7 @@ impl ShellNavigationPane {
         self.collapsed = collapsed;
     }
 
-    /// [`Self::set_collapsed`] for the builder chain.
+    /// Builder method for `set_collapsed`.
     #[must_use]
     pub const fn with_collapsed(mut self, collapsed: bool) -> Self {
         self.set_collapsed(collapsed);
@@ -464,7 +464,7 @@ impl ShellNavigationPane {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<ShellNavigationPaneOnEventCallback>>(
         mut self,
@@ -480,7 +480,7 @@ impl ShellNavigationPane {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

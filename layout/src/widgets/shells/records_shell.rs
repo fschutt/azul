@@ -78,7 +78,7 @@ impl RecordsShell {
         self.cards = OptionDom::Some(cards);
     }
 
-    /// [`Self::set_cards`] for the builder chain.
+    /// Builder method for `set_cards`.
     #[must_use]
     pub fn with_cards(mut self, cards: Dom) -> Self {
         self.set_cards(cards);
@@ -90,7 +90,7 @@ impl RecordsShell {
         self.form = OptionDom::Some(form);
     }
 
-    /// [`Self::set_form`] for the builder chain.
+    /// Builder method for `set_form`.
     #[must_use]
     pub fn with_form(mut self, form: Dom) -> Self {
         self.set_form(form);
@@ -102,7 +102,7 @@ impl RecordsShell {
         self.table_ratio = ratio;
     }
 
-    /// [`Self::set_table_ratio`] for the builder chain.
+    /// Builder method for `set_table_ratio`.
     #[must_use]
     pub const fn with_table_ratio(mut self, ratio: f32) -> Self {
         self.set_table_ratio(ratio);
@@ -117,7 +117,7 @@ impl RecordsShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: the tab row as the ribbon row,
+    /// The `OfficeShell` this shell is: the tab row as the ribbon row,
     /// cards over the table as the main pane, the form beside it.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

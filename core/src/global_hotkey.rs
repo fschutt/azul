@@ -117,7 +117,7 @@ impl HotkeyModifiers {
         }
     }
 
-    /// [`Self::primary_for`] for the host this process runs on.
+    /// `primary_for` for the host this process runs on.
     #[must_use]
     pub fn primary() -> Self {
         Self::primary_for(crate::window::mac_shortcut_conventions())
@@ -623,11 +623,7 @@ impl GlobalHotkeysCallbackInfo {
         }
     }
 
-    /// Declare that, in the current app state, `hotkey` is a system-wide
-    /// hotkey running `callback` with `data` - app-level, owned by no window.
-    /// Same rules as `LayoutCallbackInfo::add_global_hotkey`: the WHOLE
-    /// wanted set, the last duplicate wins, an unchanged accelerator is not
-    /// touched at the OS.
+    /// Registers an app-level system-wide `hotkey` for the current state (unchanged accelerators are kept active across updates).
     pub fn add_global_hotkey<C: Into<CoreCallback>>(
         &self,
         hotkey: GlobalHotkey,
@@ -641,7 +637,7 @@ impl GlobalHotkeysCallbackInfo {
         ));
     }
 
-    /// [`Self::add_global_hotkey`] with the text the desktop shows for it.
+    /// `add_global_hotkey` with the text the desktop shows for it.
     pub fn add_global_hotkey_with_description<C: Into<CoreCallback>>(
         &self,
         hotkey: GlobalHotkey,
@@ -657,8 +653,7 @@ impl GlobalHotkeysCallbackInfo {
         });
     }
 
-    /// Where `hotkey` stood when this call began. RECORDED: a later status
-    /// change runs the callback once more.
+    /// Returns the registration status of `hotkey` and subscribes this callback to future status changes.
     #[must_use]
     pub fn get_global_hotkey_status(&self, hotkey: GlobalHotkey) -> GlobalHotkeyStatus {
         record_status_read();
@@ -670,8 +665,7 @@ impl GlobalHotkeysCallbackInfo {
         status_in(snapshot.as_ref(), &hotkey)
     }
 
-    /// Every accelerator the app currently wants, holds or failed to get.
-    /// RECORDED like [`Self::get_global_hotkey_status`].
+    /// Returns all active or failed app global hotkeys and subscribes this callback to status updates.
     #[must_use]
     pub fn get_global_hotkeys(&self) -> GlobalHotkeyInfoVec {
         record_status_read();
@@ -704,19 +698,13 @@ fn invalid(why: String) -> GlobalHotkeyError {
 }
 
 impl GlobalHotkey {
-    /// A combination from its parts. Not validated - see [`Self::validate`].
+    /// A combination from its parts. Not validated - see `validate`.
     #[must_use]
     pub const fn create(modifiers: HotkeyModifiers, key: VirtualKeyCode) -> Self {
         Self { modifiers, key }
     }
 
-    /// Is this combination the key event `keyboard` describes? The key that
-    /// just went down is this hotkey's key and EXACTLY its modifiers are
-    /// held (left and right alike), so `Ctrl+S` does not fire on
-    /// `Ctrl+Shift+S`. With it an app keeps one table of combinations -
-    /// parsed with [`Self::parse`] (`CmdOrCtrl` is the host's primary
-    /// modifier), shown with [`Self::to_display_string`] - and runs its
-    /// window key handler through the same table.
+    /// Returns whether `keyboard` matches this hotkey's key and exact modifier set (see `parse` and `to_display_string`).
     #[must_use]
     pub fn matches(&self, keyboard: &crate::window::KeyboardState) -> bool {
         keyboard.current_virtual_keycode.into_option() == Some(self.key)
@@ -729,13 +717,7 @@ impl GlobalHotkey {
                 }
     }
 
-    /// Parse an accelerator string for the host platform, e.g.
-    /// `"Cmd+Shift+K"`, `"Ctrl+Alt+K"`, `"CmdOrCtrl+Shift+Space"`, `"F13"`.
-    ///
-    /// See [`Self::parse_for`] for the grammar.
-    ///
-    /// # Errors
-    /// [`GlobalHotkeyError::InvalidAccelerator`] with the reason.
+    /// Parses a keyboard shortcut string (such as `"CmdOrCtrl+Shift+Space"` or `"F13"`) for the host platform (see `parse_for`).
     pub fn parse(accelerator: &str) -> Result<Self, GlobalHotkeyError> {
         Self::parse_for(accelerator, crate::window::mac_shortcut_conventions())
     }
@@ -807,10 +789,7 @@ impl GlobalHotkey {
         Ok(hotkey)
     }
 
-    /// Convert a menu-style [`VirtualKeyCodeCombo`] for the host platform.
-    ///
-    /// # Errors
-    /// See [`Self::from_combo_for`].
+    /// Converts a `VirtualKeyCodeCombo` into a platform `GlobalHotkey` (see `from_combo_for`).
     pub fn from_combo(combo: &VirtualKeyCodeCombo) -> Result<Self, GlobalHotkeyError> {
         Self::from_combo_for(combo, crate::window::mac_shortcut_conventions())
     }

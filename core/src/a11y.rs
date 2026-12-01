@@ -61,7 +61,7 @@ pub struct AccessibilityInfo {
 }
 
 impl AccessibilityInfo {
-    /// Creates an `AccessibilityInfo` with a name and a role.
+    /// Creates an `AccessibilityInfo` with `name` and `role`, leaving all other fields at default.
     #[must_use]
     pub fn named(name: impl Into<AzString>, role: AccessibilityRole) -> Self {
         Self {
@@ -126,7 +126,7 @@ impl AccessibilityInfo {
         }
     }
 
-    /// [`AccessibilityInfo::assign`] as a builder: returns the merged value.
+    /// `AccessibilityInfo::assign` as a builder: returns the merged value.
     #[must_use]
     pub fn assigned(mut self, patch: Self) -> Self {
         self.assign(patch);

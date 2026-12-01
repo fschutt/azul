@@ -167,8 +167,7 @@ impl FormData {
             .into()
     }
 
-    /// EVERY value submitted under `name`, in document order
-    /// (HTML's `FormData.getAll`).
+    /// Returns all submitted values for field `name` in document order.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
     pub fn get_all(&self, name: AzString) -> StringVec {
@@ -305,7 +304,7 @@ impl Form {
         self.children = children;
     }
 
-    /// [`Self::set_children`] for the builder chain.
+    /// Builder method for `set_children`.
     #[must_use]
     pub fn with_children(mut self, children: DomVec) -> Self {
         self.set_children(children);
@@ -331,7 +330,7 @@ impl Form {
         .into();
     }
 
-    /// [`Self::set_on_submit`] for the builder chain.
+    /// Builder method for `set_on_submit`.
     #[must_use]
     pub fn with_on_submit<C: Into<FormOnSubmitCallback>>(
         mut self,
@@ -351,7 +350,7 @@ impl Form {
         .into();
     }
 
-    /// [`Self::set_on_reset`] for the builder chain.
+    /// Builder method for `set_on_reset`.
     #[must_use]
     pub fn with_on_reset<C: Into<FormOnResetCallback>>(
         mut self,
@@ -367,7 +366,7 @@ impl Form {
         self.container_style = OptionCssPropertyWithConditionsVec::Some(style);
     }
 
-    /// [`Self::set_container_style`] for the builder chain.
+    /// Builder method for `set_container_style`.
     #[must_use]
     pub fn with_container_style(mut self, style: CssPropertyWithConditionsVec) -> Self {
         self.set_container_style(style);
@@ -386,7 +385,7 @@ impl Form {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -1264,7 +1263,7 @@ impl HiddenInput {
         self.value = value;
     }
 
-    /// [`Self::set_value`] for the builder chain.
+    /// Builder method for `set_value`.
     #[must_use]
     pub fn with_value(mut self, value: AzString) -> Self {
         self.set_value(value);
@@ -1276,7 +1275,7 @@ impl HiddenInput {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);

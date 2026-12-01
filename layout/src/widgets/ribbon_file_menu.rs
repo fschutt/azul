@@ -302,7 +302,7 @@ impl RibbonFileMenuCommand {
         self.description = description;
     }
 
-    /// [`Self::set_description`] for the builder chain.
+    /// Builder method for `set_description`.
     #[must_use]
     pub fn with_description(mut self, description: AzString) -> Self {
         self.set_description(description);
@@ -315,7 +315,7 @@ impl RibbonFileMenuCommand {
         self.disabled_reason = reason;
     }
 
-    /// [`Self::set_disabled`] for the builder chain.
+    /// Builder method for `set_disabled`.
     #[must_use]
     pub fn with_disabled(mut self, reason: AzString) -> Self {
         self.set_disabled(reason);
@@ -328,12 +328,12 @@ impl RibbonFileMenuCommand {
         !self.disabled_reason.as_str().is_empty()
     }
 
-    /// Appends a sub-command (see [`Self::children`]).
+    /// Appends a sub-command (see `children`).
     pub fn add_child(&mut self, child: Self) {
         self.children.push(child);
     }
 
-    /// [`Self::add_child`] for the builder chain.
+    /// Builder method for `add_child`.
     #[must_use]
     pub fn with_child(mut self, child: Self) -> Self {
         self.add_child(child);
@@ -345,7 +345,7 @@ impl RibbonFileMenuCommand {
         self.separator_before = separator_before;
     }
 
-    /// [`Self::set_separator_before`] for the builder chain.
+    /// Builder method for `set_separator_before`.
     #[must_use]
     pub const fn with_separator_before(mut self, separator_before: bool) -> Self {
         self.set_separator_before(separator_before);
@@ -370,12 +370,12 @@ impl RibbonFileMenuPlace {
         }
     }
 
-    /// Where the place is (see [`Self::detail`]).
+    /// Where the place is (see `detail`).
     pub fn set_detail(&mut self, detail: AzString) {
         self.detail = detail;
     }
 
-    /// [`Self::set_detail`] for the builder chain.
+    /// Builder method for `set_detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: AzString) -> Self {
         self.set_detail(detail);
@@ -387,7 +387,7 @@ impl RibbonFileMenuPlace {
         self.pinned = pinned;
     }
 
-    /// [`Self::set_pinned`] for the builder chain.
+    /// Builder method for `set_pinned`.
     #[must_use]
     pub const fn with_pinned(mut self, pinned: bool) -> Self {
         self.set_pinned(pinned);
@@ -419,7 +419,7 @@ impl RibbonFileMenu {
         self.commands.push(command);
     }
 
-    /// [`Self::add_command`] for the builder chain.
+    /// Builder method for `add_command`.
     #[must_use]
     pub fn with_command(mut self, command: RibbonFileMenuCommand) -> Self {
         self.add_command(command);
@@ -432,7 +432,7 @@ impl RibbonFileMenu {
         self.places = places;
     }
 
-    /// [`Self::set_places`] for the builder chain.
+    /// Builder method for `set_places`.
     #[must_use]
     pub fn with_places(mut self, title: AzString, places: RibbonFileMenuPlaceVec) -> Self {
         self.set_places(title, places);
@@ -448,7 +448,7 @@ impl RibbonFileMenu {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<RibbonFileMenuOnEventCallback>>(
         mut self,
@@ -464,7 +464,7 @@ impl RibbonFileMenu {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -479,11 +479,7 @@ impl RibbonFileMenu {
         m
     }
 
-    /// The menu's DOM: the `<transient-window>` holding the panel, closed -
-    /// hand it to `RibbonAppButton::with_menu`, whose button opens it. The
-    /// look comes from the theme module (`themes::flat::ribbon_file_menu` /
-    /// `themes::flora::ribbon_file_menu`); `None` carries both looks, each
-    /// in its `@theme(<name>)` block, and the app theme picks.
+    /// Builds the ribbon file menu DOM inside a closed `<transient-window>` for `RibbonAppButton::with_menu`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

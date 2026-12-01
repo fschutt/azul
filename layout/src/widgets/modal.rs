@@ -154,7 +154,7 @@ impl Modal {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -252,14 +252,8 @@ impl Modal {
         s
     }
 
-    /// Renders the modal: a `__azul-native-modal` wrapper holding the modal's
-    /// `<transient-window>` (a dialog window of its own), whose child is the
-    /// `__azul-native-modal-panel`.
-    ///
-    /// Rendering goes through the theme modules (as `Button::dom` does):
-    /// each hands [`Self::build`] its skin. Unpinned (`theme: None`), the
-    /// modal follows the APP theme: built in the look of the theme its DOM is
-    /// built for.
+    /// Renders the modal into a `Dom` subtree with the `__azul-native-modal`
+    /// class (the backdrop).
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

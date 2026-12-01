@@ -209,10 +209,7 @@ pub struct Titlebar {
 }
 
 impl Titlebar {
-    /// Create a titlebar with compile-time platform defaults.
-    ///
-    /// Use [`Titlebar::from_system_style`] when you have a
-    /// `SystemStyle` available for pixel-perfect metrics.
+    /// Creates a titlebar using compile-time platform defaults (use `Titlebar::from_system_style` for system-matched metrics).
     #[inline]
     #[must_use]
     pub fn new(title: AzString) -> Self {
@@ -248,7 +245,7 @@ impl Titlebar {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -293,7 +290,7 @@ impl Titlebar {
         s
     }
 
-    /// Create from a live [`SystemStyle`] (for title-only mode, padding
+    /// Create from a live `SystemStyle` (for title-only mode, padding
     /// reserves space for OS-drawn buttons).
     #[must_use]
     pub fn from_system_style(title: AzString, system_style: &SystemStyle) -> Self {
@@ -372,8 +369,7 @@ impl Titlebar {
         }
     }
 
-    /// Create from [`SystemStyle`] for **full CSD** mode (no padding - the
-    /// buttons are rendered as DOM children).
+    /// Creates a full client-side-decorated titlebar from `SystemStyle` (window control buttons are rendered inside the DOM).
     #[must_use]
     pub fn from_system_style_csd(title: AzString, system_style: &SystemStyle) -> Self {
         let tm = &system_style.metrics.titlebar;
@@ -419,7 +415,7 @@ impl Titlebar {
         self.background_color = color;
     }
 
-    /// The bar with its own background colour.
+    /// The bar with its own background color.
     #[inline]
     #[must_use]
     pub const fn with_background(mut self, color: ColorU) -> Self {
@@ -451,7 +447,7 @@ impl Titlebar {
         self
     }
 
-    /// The line's colour while the window is unfocused (`:backdrop`).
+    /// The line's color while the window is unfocused (`:backdrop`).
     #[inline]
     #[must_use]
     pub const fn with_border_bottom_inactive(mut self, color: ColorU) -> Self {
@@ -748,10 +744,7 @@ impl Titlebar {
         CssPropertyWithConditionsVec::from_vec(props)
     }
 
-    /// Title-only DOM (for `NoTitleAutoInject`).
-    ///
-    /// The OS draws the native window-control buttons; this just renders
-    /// a centred title with drag support.
+    /// Builds a title-only draggable titlebar DOM leaving native OS window buttons intact.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {
@@ -762,10 +755,7 @@ impl Titlebar {
         )
     }
 
-    /// Full-CSD DOM with close / minimize / maximize buttons.
-    ///
-    /// Each button is a div with a `MouseDown` callback that calls
-    /// `modify_window_state()` - no special hooks needed.
+    /// Builds a full client-side-decorated titlebar DOM with interactive close, minimize, and maximize buttons.
     #[must_use]
     pub fn dom_with_buttons(
         self,
@@ -1004,12 +994,7 @@ impl TabsInTitlebar {
         Self { top, left, right }
     }
 
-    /// This platform's offsets, with no `SystemStyle` to ask (compile-time
-    /// defaults, as [`Titlebar::new`]): an 8px grab strip above the tabs,
-    /// and the window controls' width on the side where they sit over the
-    /// strip - the traffic lights' 78px before the first tab on macOS, the
-    /// software controls after the last one on Linux; nothing on Windows,
-    /// whose caption stays above the window's content.
+    /// Returns compile-time default titlebar tab-strip insets when no `SystemStyle` is available (use `from_system_style` when possible).
     #[must_use]
     pub const fn platform() -> Self {
         let controls = if DEFAULT_CONTROLS_OVER_CONTENT {
@@ -1029,12 +1014,7 @@ impl TabsInTitlebar {
         }
     }
 
-    /// This platform's offsets for a row of tab buttons that IS the title
-    /// bar (`TabStyle::Pills`): no grab strip above (the row is the title
-    /// bar's 28px, the window controls centred in it), and where the
-    /// controls sit before the first tab the buttons start
-    /// [`BUTTON_ROW_LEAD`] in - 14px after macOS's three traffic lights;
-    /// Linux's controls after the last tab keep their room.
+    /// Returns titlebar insets for a 28px pill-tab row placed directly in the window titlebar.
     #[must_use]
     pub const fn button_row() -> Self {
         let platform = Self::platform();
@@ -1050,10 +1030,7 @@ impl TabsInTitlebar {
         }
     }
 
-    /// The platform's offsets from a live [`SystemStyle`]: the controls' own
-    /// width and side ([`TitlebarMetrics`]), the titlebar's horizontal
-    /// padding beside them and the safe area (a camera housing) on both
-    /// sides.
+    /// Computes titlebar tab-strip insets from `SystemStyle` window controls (`TitlebarMetrics`) and display safe areas.
     #[must_use]
     pub fn from_system_style(system_style: &SystemStyle) -> Self {
         let tm = &system_style.metrics.titlebar;
@@ -1083,17 +1060,7 @@ impl TabsInTitlebar {
         }
     }
 
-    /// Where macOS's traffic lights go to sit on this strip's tab row, for
-    /// the window's `MacWindowOptions::traffic_light_position` (the close
-    /// button's top-left, from the window's top-left): centred on the row
-    /// vertically - the row is `row_height` tall, [`Self::top`] below the
-    /// window's top - and in the [`Self::left`] space before the first tab
-    /// horizontally. `AppKit` leaves them at its own y (the middle of a 28pt
-    /// bar), above the middle of any taller tab row.
-    ///
-    /// The geometry is `AppKit`'s (macOS 11 - 15): 14 x 16pt button frames,
-    /// 20pt apart. Only macOS draws traffic lights; elsewhere the position
-    /// is unused.
+    /// Computes `MacWindowOptions::traffic_light_position` centered vertically on a tab row of `row_height` (unused outside macOS).
     #[must_use]
     pub fn traffic_light_position(&self, row_height: f32) -> azul_core::geom::LogicalPosition {
         const BUTTON_WIDTH: f32 = 14.0;

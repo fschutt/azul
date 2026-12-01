@@ -60,7 +60,7 @@ impl TrustRoots {
         }
     }
 
-    /// The public web PKI, whatever the app set.
+    /// Returns the default public web certificate authorities.
     #[must_use]
     pub const fn public_roots() -> Self {
         Self {
@@ -78,9 +78,7 @@ impl TrustRoots {
         }
     }
 
-    /// The public web PKI without the roots in `pems` (PEM text): the usual hardening when a
-    /// public authority has lost the trust of the browsers before the compiled-in roots
-    /// caught up.
+    /// Returns the public certificate authorities excluding any roots listed in `pems`.
     #[must_use]
     pub const fn public_roots_except(pems: StringVec) -> Self {
         Self {
@@ -102,9 +100,7 @@ impl TrustRoots {
         matches!(self.resolved().roots, TrustRootSet::Pinned(_))
     }
 
-    /// Whether a connection made now trusts the public roots as they are: no pinned set, no
-    /// distrusted root. A TLS client that brings its own fixed root store (a database driver)
-    /// can follow only this set, and refuses to connect over TLS under any other.
+    /// Returns whether connections currently trust only the unmodified public certificate authorities.
     #[must_use]
     pub fn is_public_roots(&self) -> bool {
         let resolved = self.resolved();
@@ -130,10 +126,7 @@ impl TrustRoots {
 }
 
 impl TrustRoots {
-    /// The root certificates a connection made now trusts, PEM (one certificate each): for a
-    /// TLS client of the app's own (an IMAP or SMTP client, another language's TLS library),
-    /// so it trusts exactly what azul's clients trust. Fails when an entry does not parse, or
-    /// in a build without TLS (web: the browser's roots apply).
+    /// Exports the active trusted root certificates as PEM strings.
     #[must_use]
     pub fn get_certificates_pem(&self) -> ResultStringVecString {
         #[cfg(all(feature = "tls-roots", not(target_arch = "wasm32")))]

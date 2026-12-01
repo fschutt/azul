@@ -2959,11 +2959,7 @@ impl CssPropertyWithConditions {
                 .all(|c| matches!(c, DynamicSelector::PseudoState(_)))
     }
 
-    /// Check if this property affects layout (width, height, margin, etc.)
-    ///
-    /// Returns `true` for layout-affecting properties like width, height, margin, padding,
-    /// font-size, etc. Returns `false` for paint-only properties like color, background,
-    /// box-shadow, opacity, transform, etc.
+    /// Returns whether this property affects layout geometry (width, height, margin, etc.).
     #[must_use]
     pub const fn is_layout_affecting(&self) -> bool {
         self.property.get_type().can_trigger_relayout()

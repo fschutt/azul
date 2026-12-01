@@ -195,7 +195,7 @@ impl SeekBar {
         self.chapter_titles = titles;
     }
 
-    /// [`Self::set_chapter_titles`] for the builder chain.
+    /// Builder method for `set_chapter_titles`.
     #[must_use]
     pub fn with_chapter_titles(mut self, titles: StringVec) -> Self {
         self.set_chapter_titles(titles);
@@ -207,7 +207,7 @@ impl SeekBar {
         self.thumbnails = thumbnails;
     }
 
-    /// [`Self::set_thumbnails`] for the builder chain.
+    /// Builder method for `set_thumbnails`.
     #[must_use]
     pub fn with_thumbnails(mut self, thumbnails: SeekThumbnailVec) -> Self {
         self.set_thumbnails(thumbnails);
@@ -219,7 +219,7 @@ impl SeekBar {
         self.buffered_s = buffered_s;
     }
 
-    /// [`Self::set_buffered`] for the builder chain.
+    /// Builder method for `set_buffered`.
     #[must_use]
     pub const fn with_buffered(mut self, buffered_s: f64) -> Self {
         self.set_buffered(buffered_s);
@@ -231,7 +231,7 @@ impl SeekBar {
         self.chapters = chapters;
     }
 
-    /// [`Self::set_chapters`] for the builder chain.
+    /// Builder method for `set_chapters`.
     #[must_use]
     pub fn with_chapters(mut self, chapters: F32Vec) -> Self {
         self.set_chapters(chapters);
@@ -243,7 +243,7 @@ impl SeekBar {
         self.show_times = show;
     }
 
-    /// [`Self::set_show_times`] for the builder chain.
+    /// Builder method for `set_show_times`.
     #[must_use]
     pub const fn with_show_times(mut self, show: bool) -> Self {
         self.set_show_times(show);
@@ -259,7 +259,7 @@ impl SeekBar {
         .into();
     }
 
-    /// [`Self::set_on_seek`] for the builder chain.
+    /// Builder method for `set_on_seek`.
     #[must_use]
     pub fn with_on_seek<C: Into<SeekBarOnSeekCallback>>(
         mut self,
@@ -282,14 +282,14 @@ impl SeekBar {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
-    /// `seconds` as a media clock ("1:12", "1:02:11", "--:--"): [`media_time`] for the API, the
+    /// `seconds` as a media clock ("1:12", "1:02:11", "--:--"): `media_time` for the API, the
     /// one format for an app's lists of durations too.
     #[must_use]
     pub fn media_time(seconds: f64) -> AzString {
@@ -316,9 +316,7 @@ impl SeekBar {
         }
     }
 
-    /// Moves a built bar (its root `node`) to `position_s` in place: the played fill, the thumb,
-    /// the time label and the accessibility value - no rebuild (a player ticks it a few times a
-    /// second). Skipped while the user drags it. False when `node` is not a seek bar's root.
+    /// Updates a mounted `SeekBar` at `node` to `position_s` seconds in place (skipped while dragging; `false` if invalid).
     pub fn update_position(info: &mut CallbackInfo, node: DomNodeId, position_s: f64) -> bool {
         let Some(first) = info.get_first_child(node) else {
             return false;

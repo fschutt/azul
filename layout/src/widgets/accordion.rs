@@ -179,7 +179,7 @@ impl AccordionSection {
         self.count = OptionUsize::Some(count);
     }
 
-    /// [`Self::set_count`] for the builder chain.
+    /// Builder method for `set_count`.
     #[must_use]
     pub const fn with_count(mut self, count: usize) -> Self {
         self.set_count(count);
@@ -614,25 +614,24 @@ impl Accordion {
     }
 
     /// How the sections are drawn: one bordered panel or borderless groups
-    /// (see [`AccordionVariant`]).
+    /// (see `AccordionVariant`).
     pub const fn set_variant(&mut self, variant: AccordionVariant) {
         self.variant = variant;
     }
 
-    /// [`Self::set_variant`] for the builder chain.
+    /// Builder method for `set_variant`.
     #[must_use]
     pub const fn with_variant(mut self, variant: AccordionVariant) -> Self {
         self.set_variant(variant);
         self
     }
 
-    /// Pin the widget theme: the accordion keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -673,10 +672,7 @@ impl Accordion {
         s
     }
 
-    /// Renders the accordion into a [`Dom`] subtree. The look comes from the
-    /// theme module (`themes::flat::accordion` / `themes::flora::accordion`);
-    /// `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Renders the accordion into a `Dom` subtree.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

@@ -2700,8 +2700,7 @@ impl AnimationTiming {
         }
     }
 
-    /// Eased progress for raw linear `t` — the one-call way for a native
-    /// animation function to honour the timing the CSS requested.
+    /// Evaluates the easing curve at normalized linear progress `t`.
     #[must_use]
     pub fn evaluate(self, t: f32) -> f32 {
         self.to_interpolation().evaluate(f64::from(t))

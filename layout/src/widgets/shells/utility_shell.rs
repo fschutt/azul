@@ -91,7 +91,7 @@ impl UtilityShell {
         self.title_row = OptionDom::Some(title_row);
     }
 
-    /// [`Self::set_title_row`] for the builder chain.
+    /// Builder method for `set_title_row`.
     #[must_use]
     pub fn with_title_row(mut self, title_row: Dom) -> Self {
         self.set_title_row(title_row);
@@ -103,7 +103,7 @@ impl UtilityShell {
         self.modes = OptionDom::Some(modes);
     }
 
-    /// [`Self::set_modes`] for the builder chain.
+    /// Builder method for `set_modes`.
     #[must_use]
     pub fn with_modes(mut self, modes: Dom) -> Self {
         self.set_modes(modes);
@@ -115,7 +115,7 @@ impl UtilityShell {
         self.label = label;
     }
 
-    /// [`Self::set_label`] for the builder chain.
+    /// Builder method for `set_label`.
     #[must_use]
     pub fn with_label(mut self, label: AzString) -> Self {
         self.set_label(label);
@@ -128,7 +128,7 @@ impl UtilityShell {
         self.min_height = height;
     }
 
-    /// [`Self::set_min_size`] for the builder chain.
+    /// Builder method for `set_min_size`.
     #[must_use]
     pub const fn with_min_size(mut self, width: f32, height: f32) -> Self {
         self.set_min_size(width, height);
@@ -140,7 +140,7 @@ impl UtilityShell {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -155,7 +155,7 @@ impl UtilityShell {
         s
     }
 
-    /// The shell's DOM: root [title row?, modes?, main content].
+    /// Builds the utility shell DOM (`[title row, modes, main content]`).
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

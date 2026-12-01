@@ -252,14 +252,13 @@ impl Breadcrumb {
         }
     }
 
-    /// Pin the widget theme: the breadcrumb keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -315,7 +314,7 @@ impl Breadcrumb {
 
     /// The segment menus: every crumb, the current page too, is followed by
     /// a chevron that reports the crumb's index (see
-    /// [`BreadcrumbStateWrapper::on_segment_menu`]).
+    /// `BreadcrumbStateWrapper::on_segment_menu`).
     #[inline]
     pub fn set_on_segment_menu<C: Into<BreadcrumbOnNavigateCallback>>(
         &mut self,
@@ -329,7 +328,7 @@ impl Breadcrumb {
         .into();
     }
 
-    /// [`Self::set_on_segment_menu`] for the builder chain.
+    /// Builder method for `set_on_segment_menu`.
     #[inline]
     #[must_use]
     pub fn with_on_segment_menu<C: Into<BreadcrumbOnNavigateCallback>>(

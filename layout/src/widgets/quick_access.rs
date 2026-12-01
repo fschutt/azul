@@ -175,19 +175,7 @@ impl QuickAccessTheme {
         }
     }
 
-    /// Extracts a band palette from the OS theme.
-    ///
-    /// The quick-access band IS the window's titlebar in an app that draws its
-    /// own chrome, so it reads the OS TITLEBAR colours first
-    /// (`SystemMetrics::titlebar`, which every desktop keeps separately from
-    /// the window background and which is what the user compares against the
-    /// native window next to it) and falls back to the general palette, then
-    /// to this field's own Office-2013 value. Same discipline as
-    /// [`super::ribbon::RibbonTheme::from_system`]: one system colour per
-    /// field, no colour arithmetic, so the FFI-observable behaviour stays
-    /// trivial to reason about.
-    ///
-    /// Takes the style by value (FFI constructor convention).
+    /// Builds a `QuickAccessTheme` palette from `SystemStyle`, checking titlebar colors first and falling back to Office 2013 values.
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -563,7 +551,7 @@ impl QuickAccessStyle {
         Self::from_theme(QuickAccessTheme::from_system(style))
     }
 
-    /// Derives every part style from the given palette.
+    /// Derives every part style from the given palette. Pair with `QuickAccessTheme.from_system` to take the desktop's neutrals and then re-assert an app's own brand colors.
     #[must_use]
     pub const fn from_theme(theme: QuickAccessTheme) -> Self {
         Self {
@@ -581,7 +569,7 @@ impl QuickAccessStyle {
     }
 
     /// The `bar_style` this bundle renders with: the caller's override if there is
-    /// one, else derived from [`Self::theme`].
+    /// one, else derived from `theme`.
     #[must_use]
     pub fn resolved_bar_style(&self) -> CssPropertyWithConditionsVec {
         self.bar_style
@@ -858,14 +846,14 @@ impl QuickAccessBar {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
         self
     }
 
-    /// Sets the safe-area inset above the band - see [`Self::top_inset`].
+    /// Sets the safe-area inset above the band - see `top_inset`.
     #[must_use]
     pub const fn with_top_inset(mut self, top_inset: f32) -> Self {
         self.top_inset = top_inset;

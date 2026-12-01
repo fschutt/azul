@@ -362,7 +362,7 @@ impl PlatformCapability {
     }
 
     /// Checks whether geolocation is available on this platform (geoclue D-Bus on Linux,
-    /// CoreLocation on macOS/iOS, COM Location API on Windows, LocationManager on Android).
+    /// CoreLocation on macOS/iOS, Windows Location API, and LocationManager on Android).
     pub fn geolocation() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             cap(
@@ -454,7 +454,7 @@ impl PlatformCapability {
         scheduling_of(std::env::consts::OS, Self::notifications())
     }
 
-    /// Checks whether hardware video codec support is available (currently unimplemented on all platforms).
+    /// Checks whether hardware video codec support is available and reports the active backend.
     pub fn video_codec() -> PlatformCapability {
         use crate::desktop::extra::video_codec;
         // The engine, proven: on Android a codec of the device is really created and named, so

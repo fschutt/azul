@@ -78,7 +78,7 @@ impl DeveloperShell {
         self.panel = OptionDom::Some(panel);
     }
 
-    /// [`Self::set_panel`] for the builder chain.
+    /// Builder method for `set_panel`.
     #[must_use]
     pub fn with_panel(mut self, panel: Dom) -> Self {
         self.set_panel(panel);
@@ -90,7 +90,7 @@ impl DeveloperShell {
         self.side_bar_ratio = ratio;
     }
 
-    /// [`Self::set_side_bar_ratio`] for the builder chain.
+    /// Builder method for `set_side_bar_ratio`.
     #[must_use]
     pub const fn with_side_bar_ratio(mut self, ratio: f32) -> Self {
         self.set_side_bar_ratio(ratio);
@@ -102,7 +102,7 @@ impl DeveloperShell {
         self.panel_ratio = ratio;
     }
 
-    /// [`Self::set_panel_ratio`] for the builder chain.
+    /// Builder method for `set_panel_ratio`.
     #[must_use]
     pub const fn with_panel_ratio(mut self, ratio: f32) -> Self {
         self.set_panel_ratio(ratio);
@@ -117,7 +117,7 @@ impl DeveloperShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: the activity bar rail, side bar |
+    /// The `OfficeShell` this shell is: the activity bar rail, side bar |
     /// editor, the panel under the row.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

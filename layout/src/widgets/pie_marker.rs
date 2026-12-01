@@ -220,7 +220,7 @@ impl PieMarker {
         self.label = label;
     }
 
-    /// [`Self::set_label`] for the builder chain.
+    /// Builder method for `set_label`.
     #[must_use]
     pub fn with_label(mut self, label: AzString) -> Self {
         self.set_label(label);
@@ -249,7 +249,7 @@ impl PieMarker {
         .into();
     }
 
-    /// [`Self::set_on_click`] for the builder chain.
+    /// Builder method for `set_on_click`.
     #[must_use]
     pub fn with_on_click<C: Into<ButtonOnClickCallback>>(mut self, data: RefAny, on_click: C) -> Self {
         self.set_on_click(data, on_click);

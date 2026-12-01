@@ -222,15 +222,7 @@ impl BackstageTheme {
         }
     }
 
-    /// Extracts a backstage palette from the OS theme.
-    ///
-    /// The nav column is an ACCENT-FILLED band and the pane behind it is the
-    /// window surface, so those two system colours carry the whole screen. A
-    /// colour the platform does not report falls back to that field's own
-    /// Office-2013 value, never to another derived value; same discipline as
-    /// [`super::ribbon::RibbonTheme::from_system`], no colour arithmetic.
-    ///
-    /// Takes the style by value (FFI constructor convention).
+    /// Builds a `BackstageTheme` palette from `SystemStyle`, falling back to Office 2013 values for unreported platform colors.
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -254,10 +246,7 @@ impl BackstageTheme {
 }
 
 impl BackstageTheme {
-    /// The Office 2010 palette, the flat theme's File page and the default:
-    /// a silver-blue navigation column in dark text beside white paper, the
-    /// yellow hover, the orange selection. Page-neutral (`is_office_2010`):
-    /// it goes dark with the window.
+    /// Returns the default Office 2010 palette for the flat backstage theme.
     #[must_use]
     pub const fn office_2010() -> Self {
         Self {
@@ -667,8 +656,7 @@ impl BackstageStyle {
         Self::from_theme(BackstageTheme::office_2013())
     }
 
-    /// The Office 2010 look (see [`BackstageTheme::office_2010`]) - the
-    /// default, the flat theme's File page.
+    /// Returns the default Office 2010 flat-theme `BackstageStyle` (see `BackstageTheme::office_2010`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self::from_theme(BackstageTheme::office_2010())
@@ -682,7 +670,7 @@ impl BackstageStyle {
         Self::from_theme(BackstageTheme::from_system(style))
     }
 
-    /// Derives every part style from the given palette.
+    /// Derives every part style from the given palette. Pair with `BackstageTheme.from_system` to take the desktop's neutrals and then re-assert an app's own brand colors.
     #[must_use]
     pub const fn from_theme(theme: BackstageTheme) -> Self {
         Self {
@@ -700,7 +688,7 @@ impl BackstageStyle {
     }
 
     /// The `root_style` this bundle renders with: the caller's override if there is
-    /// one, else derived from [`Self::theme`].
+    /// one, else derived from `theme`.
     #[must_use]
     pub fn resolved_root_style(&self) -> CssPropertyWithConditionsVec {
         self.root_style
@@ -1075,14 +1063,12 @@ impl Backstage {
         self
     }
 
-    /// Pick the widget theme: the backstage and its back button keep this
-    /// look whatever the app theme is. Unset (`None`), the backstage follows
-    /// the app theme (`AppConfig::with_theme`, flat by default).
+    /// Pins the widget theme for the backstage view (follows the app theme when unset).
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

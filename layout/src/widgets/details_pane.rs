@@ -174,7 +174,7 @@ impl DetailsPane {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -186,7 +186,7 @@ impl DetailsPane {
         self.subtitle = subtitle;
     }
 
-    /// [`Self::set_subtitle`] for the builder chain.
+    /// Builder method for `set_subtitle`.
     #[must_use]
     pub fn with_subtitle(mut self, subtitle: AzString) -> Self {
         self.set_subtitle(subtitle);
@@ -198,7 +198,7 @@ impl DetailsPane {
         self.properties = properties;
     }
 
-    /// [`Self::set_properties`] for the builder chain.
+    /// Builder method for `set_properties`.
     #[must_use]
     pub fn with_properties(mut self, properties: StringPairVec) -> Self {
         self.set_properties(properties);
@@ -211,7 +211,7 @@ impl DetailsPane {
             .push(azul_core::window::AzStringPair::create(key, value));
     }
 
-    /// [`Self::add_property`] for the builder chain.
+    /// Builder method for `add_property`.
     #[must_use]
     pub fn with_property(mut self, key: AzString, value: AzString) -> Self {
         self.add_property(key, value);
@@ -223,7 +223,7 @@ impl DetailsPane {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -238,10 +238,7 @@ impl DetailsPane {
         s
     }
 
-    /// The pane's DOM. The look comes from the theme module
-    /// (`themes::flat::details_pane` / `themes::flora::details_pane`);
-    /// `None` carries both looks, each in its `@theme(<name>)` block, and the
-    /// app theme picks.
+    /// Builds the details pane DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

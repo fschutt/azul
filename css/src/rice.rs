@@ -946,8 +946,7 @@ impl RiceStatus {
         self.files.iter().map(|f| f.live_rules).sum()
     }
 
-    /// Does any applied file cascade above `base`? (What the support policy
-    /// is about.)
+    /// Returns whether any loaded theme rule overrides the base system style.
     #[must_use]
     pub fn is_beyond_base(&self) -> bool {
         self.files.iter().any(|f| {

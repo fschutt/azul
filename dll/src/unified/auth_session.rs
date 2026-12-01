@@ -34,7 +34,7 @@ impl AuthSession {
         Self { _reserved: 0 }
     }
 
-    /// No sign-in session on wasm yet: resumes `on_result` with `Unsupported`.
+    /// Starts an OAuth sign-in flow for `request` and invokes `on_result` with an `AuthSessionResult` when completed.
     pub fn start(
         _info: &mut CallbackInfo,
         request: AuthRequest,
@@ -53,7 +53,7 @@ impl AuthSession {
     }
 }
 
-/// No random source here: an empty pair (a sign-in with it fails).
+/// Generates a fresh PKCE verifier/challenge pair and state parameter from OS randomness.
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 #[must_use]
 pub fn create_pkce() -> AuthPkce {

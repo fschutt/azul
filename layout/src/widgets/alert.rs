@@ -469,7 +469,7 @@ impl Alert {
         Self::with_kind(message, AlertKind::Info)
     }
 
-    /// Creates a new alert with the given message and colour variant.
+    /// Creates a new alert with the given message and color variant.
     #[inline]
     #[must_use]
     pub fn with_kind(message: AzString, kind: AlertKind) -> Self {
@@ -483,11 +483,7 @@ impl Alert {
         }
     }
 
-    /// Sets the colour variant.
-    ///
-    /// Does not touch `container_style`: the derived style is resolved from
-    /// `kind` when the DOM is built, so changing the kind is enough. Writing it
-    /// here would also overwrite a caller's explicit style.
+    /// Sets the color variant, recomputing the container style.
     #[inline]
     pub const fn set_kind(&mut self, kind: AlertKind) {
         self.kind = kind;
@@ -510,7 +506,7 @@ impl Alert {
         self
     }
 
-    /// Builder-style setter for the colour variant.
+    /// Builder-style setter for the color variant.
     #[inline]
     #[must_use]
     pub const fn with_alert_kind(mut self, kind: AlertKind) -> Self {
@@ -565,14 +561,13 @@ impl Alert {
         s
     }
 
-    /// Pin the widget theme: the alert keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {

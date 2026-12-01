@@ -576,18 +576,7 @@ impl TextChangeset {
 /// `rasterize_svg_clip_to_r8`.
 #[cfg(all(feature = "text_layout", feature = "xml"))]
 impl DocumentChangeset {
-    /// Apply this changeset to an app-model [`Dom`](azul_core::dom::Dom) -
-    /// the Path-2 helper [`crate::document_edit::apply_document_operation`]
-    /// as a method, so API consumers reach it without free-function plumbing.
-    ///
-    /// `host_path` is the root-to-host child-index path (empty = the model
-    /// root hosts the blocks). On success the returned
-    /// [`AppliedEdit`](crate::document_edit::AppliedEdit) carries the resume
-    /// point and the INVERSE operation to hand back to
-    /// `CallbackInfo::mark_document_edit_applied_with_inverse`.
-    ///
-    /// # Errors
-    /// The tree is left unchanged on error (host/target not found).
+    /// Applies this structural changeset to `model` at `host_path`, returning the resume point and inverse operation (leaves `model` unchanged on error).
     pub fn apply_to_dom(
         &self,
         model: &mut azul_core::dom::Dom,

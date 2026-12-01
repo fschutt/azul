@@ -256,7 +256,7 @@ impl TreeViewNode {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -268,7 +268,7 @@ impl TreeViewNode {
         self.badge = badge;
     }
 
-    /// [`Self::set_badge`] for the builder chain.
+    /// Builder method for `set_badge`.
     #[must_use]
     pub fn with_badge(mut self, badge: AzString) -> Self {
         self.set_badge(badge);
@@ -276,12 +276,12 @@ impl TreeViewNode {
     }
 
     /// Mark the node as having children that are not loaded yet (see
-    /// [`Self::has_unloaded_children`]).
+    /// `has_unloaded_children`).
     pub const fn set_unloaded_children(&mut self, unloaded: bool) {
         self.has_unloaded_children = unloaded;
     }
 
-    /// [`Self::set_unloaded_children`] for the builder chain.
+    /// Builder method for `set_unloaded_children`.
     #[must_use]
     pub const fn with_unloaded_children(mut self, unloaded: bool) -> Self {
         self.set_unloaded_children(unloaded);
@@ -380,7 +380,7 @@ impl TreeView {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);

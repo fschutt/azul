@@ -79,7 +79,7 @@ impl ShellEmptyState {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -91,7 +91,7 @@ impl ShellEmptyState {
         self.detail = detail;
     }
 
-    /// [`Self::set_detail`] for the builder chain.
+    /// Builder method for `set_detail`.
     #[must_use]
     pub fn with_detail(mut self, detail: AzString) -> Self {
         self.set_detail(detail);
@@ -103,7 +103,7 @@ impl ShellEmptyState {
         self.action_label = label;
     }
 
-    /// [`Self::set_action_label`] for the builder chain.
+    /// Builder method for `set_action_label`.
     #[must_use]
     pub fn with_action_label(mut self, label: AzString) -> Self {
         self.set_action_label(label);
@@ -119,7 +119,7 @@ impl ShellEmptyState {
         .into();
     }
 
-    /// [`Self::set_on_action`] for the builder chain.
+    /// Builder method for `set_on_action`.
     #[must_use]
     pub fn with_on_action<C: Into<ButtonOnClickCallback>>(
         mut self,
@@ -135,7 +135,7 @@ impl ShellEmptyState {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -150,7 +150,7 @@ impl ShellEmptyState {
         s
     }
 
-    /// The block's DOM: root [icon?, title, detail?, action?].
+    /// Builds the empty-state DOM subtree (`[icon, title, detail, action]`).
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

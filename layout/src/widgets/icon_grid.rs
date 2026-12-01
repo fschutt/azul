@@ -182,7 +182,7 @@ impl IconGridItem {
         self.image = OptionImageRef::Some(image);
     }
 
-    /// [`Self::set_image`] for the builder chain.
+    /// Builder method for `set_image`.
     #[must_use]
     pub fn with_image(mut self, image: ImageRef) -> Self {
         self.set_image(image);
@@ -194,20 +194,19 @@ impl IconGridItem {
         self.badge = badge;
     }
 
-    /// [`Self::set_badge`] for the builder chain.
+    /// Builder method for `set_badge`.
     #[must_use]
     pub fn with_badge(mut self, badge: AzString) -> Self {
         self.set_badge(badge);
         self
     }
 
-    /// The accessible name (when the label is not enough: "Holiday.jpg,
-    /// photo, 3 MB").
+    /// Sets an explicit accessible name when the visible label alone is insufficient (for example, `"Holiday.jpg, photo, 3 MB"`).
     pub fn set_name(&mut self, name: AzString) {
         self.name = name;
     }
 
-    /// [`Self::set_name`] for the builder chain.
+    /// Builder method for `set_name`.
     #[must_use]
     pub fn with_name(mut self, name: AzString) -> Self {
         self.set_name(name);
@@ -219,20 +218,20 @@ impl IconGridItem {
         self.lines = lines;
     }
 
-    /// [`Self::set_lines`] for the builder chain.
+    /// Builder method for `set_lines`.
     #[must_use]
     pub fn with_lines(mut self, lines: StringVec) -> Self {
         self.set_lines(lines);
         self
     }
 
-    /// The colour of the tile the glyph sits on while there is no
+    /// The color of the tile the glyph sits on while there is no
     /// thumbnail.
     pub const fn set_placeholder(&mut self, color: ColorU) {
         self.placeholder = OptionColorU::Some(color);
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub const fn with_placeholder(mut self, color: ColorU) -> Self {
         self.set_placeholder(color);
@@ -371,7 +370,7 @@ impl IconGridView {
         self.selection = selection;
     }
 
-    /// [`Self::set_selection`] for the builder chain.
+    /// Builder method for `set_selection`.
     #[must_use]
     pub fn with_selection(mut self, selection: ListSelection) -> Self {
         self.set_selection(selection);
@@ -383,7 +382,7 @@ impl IconGridView {
         self.top_row = top_row;
     }
 
-    /// [`Self::set_top_row`] for the builder chain.
+    /// Builder method for `set_top_row`.
     #[must_use]
     pub const fn with_top_row(mut self, top_row: usize) -> Self {
         self.set_top_row(top_row);
@@ -591,7 +590,7 @@ pub struct IconGrid {
 impl IconGrid {
     /// A grid of `count` items in a `width` x `height` px viewport: 96 x
     /// 104 px cells with 48 px icons, nothing selected, no data until
-    /// [`Self::with_data_source`].
+    /// `with_data_source`.
     #[must_use]
     pub fn create(count: usize, width: f32, height: f32) -> Self {
         Self {
@@ -616,7 +615,7 @@ impl IconGrid {
         self.groups = groups;
     }
 
-    /// [`Self::set_groups`] for the builder chain.
+    /// Builder method for `set_groups`.
     #[must_use]
     pub fn with_groups(mut self, groups: IconGridGroupVec) -> Self {
         self.set_groups(groups);
@@ -628,7 +627,7 @@ impl IconGrid {
         self.view = view;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub fn with_view(mut self, view: IconGridView) -> Self {
         self.set_view(view);
@@ -643,7 +642,7 @@ impl IconGrid {
         });
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
     #[must_use]
     pub fn with_data_source<C: Into<IconGridDataSourceCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_data_source(data, callback);
@@ -658,7 +657,7 @@ impl IconGrid {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<IconGridOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -670,7 +669,7 @@ impl IconGrid {
         self.count = count;
     }
 
-    /// [`Self::set_count`] for the builder chain.
+    /// Builder method for `set_count`.
     #[must_use]
     pub const fn with_count(mut self, count: usize) -> Self {
         self.set_count(count);
@@ -683,7 +682,7 @@ impl IconGrid {
         self.viewport_height = height.max(0.0);
     }
 
-    /// [`Self::set_viewport`] for the builder chain.
+    /// Builder method for `set_viewport`.
     #[must_use]
     pub const fn with_viewport(mut self, width: f32, height: f32) -> Self {
         self.set_viewport(width, height);
@@ -697,7 +696,7 @@ impl IconGrid {
         self.icon_size = icon_size.max(1.0);
     }
 
-    /// [`Self::set_cell_size`] for the builder chain.
+    /// Builder method for `set_cell_size`.
     #[must_use]
     pub const fn with_cell_size(mut self, width: f32, height: f32, icon_size: f32) -> Self {
         self.set_cell_size(width, height, icon_size);
@@ -709,7 +708,7 @@ impl IconGrid {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -721,7 +720,7 @@ impl IconGrid {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -733,7 +732,7 @@ impl IconGrid {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

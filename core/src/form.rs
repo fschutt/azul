@@ -78,13 +78,13 @@ impl ValidityState {
         Self { flags: 0 }
     }
 
-    /// Did this control fail `reason`?
+    /// Returns whether validation failed with `reason`.
     #[must_use]
     pub const fn has(self, reason: ValidityReason) -> bool {
         self.flags & reason.bit() != 0
     }
 
-    /// Did it pass everything?
+    /// Returns `true` if no validation constraints failed.
     #[must_use]
     pub const fn is_valid(self) -> bool {
         self.flags == 0

@@ -271,15 +271,8 @@ impl SystemLanguage {
         }
     }
 
-    /// The language an OS locale name stands for, with its right-to-left-ness
-    /// taken from `known` (the app's `LocalizationConfig::known_languages`).
-    ///
-    /// The name is normalized to a BCP 47 tag first: POSIX `_` becomes `-`,
-    /// and an encoding or modifier suffix (`de_DE.UTF-8`, `en_US@rg=dezzzz`)
-    /// is dropped. Then an exact, case-insensitive match in `known` wins
-    /// outright; failing that, the first known language with the same primary
-    /// language subtag lends its `is_rtl` (`ar-DZ` is RTL because `ar-SA`
-    /// is); failing that, the language is taken as left-to-right.
+    /// Resolves an OS locale name to a `SystemLanguage`, normalizing to a BCP 47 tag and determining text direction from `known`.
+    /// Falls back from an exact match to a matching primary language subtag, and defaults to left-to-right.
     #[must_use]
     pub fn resolve(os_locale: &str, known: &[Self]) -> Self {
         let tag = os_locale
@@ -1090,7 +1083,7 @@ impl TitlebarMetrics {
         }
     }
 
-    /// Linux GNOME-style titlebar (buttons on right by default)
+    /// Returns default titlebar metrics for Linux GNOME.
     #[must_use]
     pub fn linux_gnome() -> Self {
         Self {
@@ -2464,11 +2457,7 @@ impl SystemStyle {
         }
     }
 
-    /// Returns a platform-appropriate default system style.
-    ///
-    /// This returns hard-coded defaults based on the target OS. For actual
-    /// runtime detection of the user's theme, colors, and fonts, use the
-    /// platform discovery in `azul-dll` (called automatically by `App::create()`).
+    /// Detects the platform's system UI style and optional application overrides (returns a static OS baseline when built without I/O support).
     #[must_use]
     pub fn detect() -> Self {
         Self::default_for_platform()
@@ -2516,11 +2505,7 @@ impl SystemStyle {
         Self::detect()
     }
 
-    /// Create a CSS stylesheet for CSD (Client-Side Decorations) titlebar
-    ///
-    /// This generates CSS rules for the CSD titlebar using system colors,
-    /// fonts, and metrics to match the native platform look. Returned rules
-    /// carry `rule_priority::SYSTEM`.
+    /// Generates a CSS stylesheet for client-side window titlebars using the platform's colors, fonts, and metrics.
     #[cfg(feature = "parser")]
     #[must_use]
     pub fn create_csd_stylesheet(&self) -> Css {

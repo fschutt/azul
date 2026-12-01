@@ -544,7 +544,7 @@ impl SplitPane {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -574,7 +574,7 @@ impl SplitPane {
         self.split_pane_state.inner.fixed_size = px;
     }
 
-    /// [`Self::set_fixed_first`] for the builder chain.
+    /// Builder method for `set_fixed_first`.
     #[inline]
     #[must_use]
     pub const fn with_fixed_first(mut self, px: f32) -> Self {
@@ -590,7 +590,7 @@ impl SplitPane {
         self.split_pane_state.inner.fixed_size = px;
     }
 
-    /// [`Self::set_fixed_second`] for the builder chain.
+    /// Builder method for `set_fixed_second`.
     #[inline]
     #[must_use]
     pub const fn with_fixed_second(mut self, px: f32) -> Self {

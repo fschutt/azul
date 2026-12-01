@@ -212,7 +212,7 @@ impl VideoWidget {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -220,11 +220,7 @@ impl VideoWidget {
         self
     }
 
-    /// Set a hook fired whenever the video's pipeline reports a
-    /// [`VideoStatus`]: loading, the first frame on screen (held as a poster
-    /// or playing), the position about four times a second while it plays,
-    /// the end, or a failure with a message for the user. This is where an
-    /// app drives its play button, its time display and its error text.
+    /// Sets a callback invoked on `VideoStatus` changes (loading, playback position, end of stream, or error).
     pub fn set_on_status<C: Into<OnVideoStatusCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_status = Some(OnVideoStatus {
             refany: data,
@@ -233,7 +229,7 @@ impl VideoWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_status`](Self::set_on_status).
+    /// Builder form of `set_on_status`.
     #[must_use]
     pub fn with_on_status<C: Into<OnVideoStatusCallback>>(
         mut self,
@@ -244,13 +240,7 @@ impl VideoWidget {
         self
     }
 
-    /// Set a hook fired when the widget is mounted. It receives the widget's
-    /// current [`VideoSetup`] and returns the one to use: this is where an app
-    /// hands the decoder a shared `HttpClient` or `ThreadPool`. Without a hook
-    /// the decoder downloads over its own connection on its own thread.
-    ///
-    /// The decoder runs for as long as the video plays, so a pool keeps one
-    /// worker busy per playing video.
+    /// Sets a callback invoked when mounted to customize its `VideoSetup` (for example, to supply a shared `HttpClient` or `ThreadPool`).
     pub fn set_on_mount<C: Into<VideoMountCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_mount = Some(VideoMount {
             refany: data,
@@ -259,16 +249,14 @@ impl VideoWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_mount`](Self::set_on_mount).
+    /// Builder form of `set_on_mount`.
     #[must_use]
     pub fn with_on_mount<C: Into<VideoMountCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_mount(data, callback);
         self
     }
 
-    /// Set a hook invoked with every decoded frame - for live effects, saving
-    /// frames into your data model, or sending them over the network
-    /// (azul-meet).
+    /// Sets a callback invoked with each decoded video frame.
     pub fn set_on_frame<C: Into<OnVideoFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnVideoFrame {
             refany: data,
@@ -277,7 +265,7 @@ impl VideoWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_frame`](Self::set_on_frame).
+    /// Builder form of `set_on_frame`.
     #[must_use]
     pub fn with_on_frame<C: Into<OnVideoFrameCallback>>(
         mut self,
@@ -288,31 +276,14 @@ impl VideoWidget {
         self
     }
 
-    /// Replay a list of already-decoded frames instead of the built-in test
-    /// pattern: `frames` is a [`RefAny`] holding a `Vec<VideoFrame>`. The
-    /// background worker cycles them through the shared GL presenter (the same
-    /// `present_frame` path the camera/screencap widgets use), so callers that
-    /// decode a clip up front (e.g. `decode_mp4_h264_bytes`) get real pixels on
-    /// screen. The `RefAny` must carry a `Vec<VideoFrame>`, else playback is
-    /// skipped and the test pattern shows instead.
+    /// Plays pre-decoded frames (`RefAny` wrapping `Vec<VideoFrame>`) instead of streaming from a source (falls back to test pattern on type mismatch).
     #[must_use]
     pub fn with_frames(mut self, frames: RefAny) -> Self {
         self.frames = Some(frames).into();
         self
     }
 
-    /// Build the widget's DOM: an `<img>` a background thread keeps fed.
-    ///
-    /// Replays pre-decoded [`with_frames`](Self::with_frames) if given. Otherwise
-    /// the widget streams `config.source` through the decode worker the runtime
-    /// registered ([`register_video_decoder`]), installed when the widget mounts;
-    /// without one it shows the built-in test pattern. Pools for the decoder come
-    /// from the `on_mount` hook, never from here: building the `Dom` only
-    /// describes the UI.
-    ///
-    /// Rendering goes through the theme modules (as `Button::dom` does).
-    /// Unpinned (`theme: None`), the widget follows the APP theme: built in
-    /// the look of the theme its DOM is built for.
+    /// Builds the video widget DOM rendering either `with_frames` or decoded `config.source` frames.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

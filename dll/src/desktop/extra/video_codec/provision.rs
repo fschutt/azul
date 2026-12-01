@@ -1011,10 +1011,7 @@ impl VideoStartupCheck {
         }
     }
 
-    /// Apply whatever [`run`](Self::run) found — repair an unbootable kernel
-    /// first (the urgent one), then install the GPU driver — via the consent +
-    /// pkexec path. **Side-effecting**; call only after the user has seen
-    /// `detail` and consented.
+    /// Applies the driver or boot repairs identified by `run` after user consent, using elevated privileges.
     pub fn remediate() -> VideoProvisionOutcome {
         Self::remediate_with_progress(&mut |_, _, _| {})
     }

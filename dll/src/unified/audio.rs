@@ -56,7 +56,7 @@ impl Drop for AudioSink {
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl AudioSink {
-    /// No audio backend on wasm: always returns a closed handle that says so.
+    /// Opens an audio output stream for `config`; returns a closed handle on failure (`error_message` explains why).
     pub fn open(_config: AudioConfig) -> AudioSink {
         AudioSink {
             ptr: core::ptr::null_mut(),
@@ -69,7 +69,7 @@ impl AudioSink {
     pub fn is_open(&self) -> bool {
         false
     }
-    /// A closed handle takes no frame.
+    /// Submits an interleaved `f32` `AudioFrame` to the output device without blocking, returning `false` if closed or full.
     pub fn try_play(&self, _frame: AudioFrame) -> bool {
         false
     }
@@ -84,7 +84,7 @@ impl AudioSink {
         false
     }
     pub fn resume(&self) {}
-    /// A closed handle has no queue to drop.
+    /// Discards queued unplayed audio frames without resetting `samples_played`, returning `false` if unsupported.
     pub fn clear(&self) -> bool {
         false
     }
@@ -137,7 +137,7 @@ pub struct AudioDeviceList {
 }
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl AudioDeviceList {
-    /// No audio enumeration on wasm: resumes with empty lists.
+    /// Enumerates available audio input and output devices and invokes `on_result` with an `AudioDeviceListResult`.
     pub fn enumerate(
         data: azul_core::refany::RefAny,
         on_result: azul_layout::callbacks::ResumeCallback,

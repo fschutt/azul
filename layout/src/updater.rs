@@ -3218,10 +3218,7 @@ pub fn apply_update(artifact: &VerifiedArtifact, target: &Path) -> Result<(), St
 // machine: the manager draws it once and passes it into every check, so one
 // computer sits in the same cohort for every program it runs.
 
-/// [`check_for_updates_blocking`] for another program: its state is loaded
-/// from and saved to `state_dir`, and `rollout_bucket` (the machine's cohort,
-/// 0-99) replaces whatever cohort that folder held. Blocking: run it on a
-/// `Thread`.
+/// Checks `manifest_url` for updates to an application, persisting rollout state in `state_dir`. Blocking: call from a background thread.
 #[cfg(feature = "http")]
 #[must_use]
 pub fn check_program_for_updates(
@@ -3240,18 +3237,7 @@ pub fn check_program_for_updates(
     result
 }
 
-/// [`download_and_verify`] for another program, as the C API calls it: the root key is TEXT
-/// because that is what crosses the C boundary, and it is parsed HERE - an empty or unreadable
-/// one is an error, never "no check" ([`UpdatePolicy::from_text`]); `allow_unsigned` is the
-/// program's explicit choice of the digest pin alone. `app` is the program's key (`azwriter`):
-/// the release statement has to be for it. The artifact lands in `staging_dir`, the accepted key
-/// generation and the highest verified version in `state_dir`. Returns the proof of what was
-/// staged. Blocking: run it on a `Thread`.
-///
-/// # Errors
-///
-/// Returns a description on a missing or unreadable root key, transport, digest or
-/// signature-chain failure; nothing refused stays staged.
+/// Downloads, signature-verifies, and stages an update for `app` into `staging_dir` while persisting state in `state_dir`. Blocking: call from a background thread.
 #[cfg(feature = "http")]
 #[cfg(not(any(target_os = "ios", target_os = "android", feature = "store_app")))]
 pub fn stage_program_update(
@@ -3329,13 +3315,7 @@ pub fn stage_program_update_with(
     Err(STORE_REFUSAL.to_owned())
 }
 
-/// Checks a staged file once more right before it is installed: what the policy demands (the
-/// signature chain, or the digest pin). A file on disk is not trusted across runs - it may have
-/// changed since it was staged. The root key is TEXT as for [`stage_program_update`].
-///
-/// # Errors
-///
-/// Returns a description of the failing check; the caller must not install the file.
+/// Re-verifies a staged update file against its signature chain or digest pin before installation. Blocking: call from a background thread.
 pub fn verify_staged_program_update(
     path: &Path,
     release: &ReleaseInfo,
@@ -3421,10 +3401,7 @@ impl From<Result<VerifiedArtifact, String>> for UpdateStageResult {
     }
 }
 
-/// Whether unattended update work may run at `now_unix` under the maintenance
-/// window `rule` (the shared config's RRULE subset, in UTC; empty: any time).
-/// A manager staging other programs passes the window its own config names;
-/// [`within_shared_maintenance_window`] reads the running program's.
+/// Returns whether `now_unix` falls inside the UTC maintenance schedule `rule` (empty allows any time).
 #[must_use]
 pub fn within_maintenance_window(rule: &str, now_unix: u64) -> bool {
     if rule.trim().is_empty() {

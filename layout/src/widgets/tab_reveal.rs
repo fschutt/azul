@@ -439,7 +439,7 @@ struct RevealTimer {
 }
 
 impl TabReveal {
-    /// A strip following `behaviour`, its content on the first tab: closed,
+    /// A strip following `behavior`, its content on the first tab: closed,
     /// unless it is always open.
     #[must_use]
     pub fn create(behaviour: TabClickBehaviour) -> Self {
@@ -453,7 +453,7 @@ impl TabReveal {
         }
     }
 
-    /// The behaviour the strip follows.
+    /// The behavior the strip follows.
     #[must_use]
     pub fn get_behaviour(&self) -> TabClickBehaviour {
         self.machine()

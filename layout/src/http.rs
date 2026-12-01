@@ -705,19 +705,8 @@ impl HttpRequestConfig {
         self
     }
 
-    /// HTTP GET request using this configuration, resuming `on_result` with
-    /// an [`HttpGetResult`].
-    ///
-    /// Never blocks the calling activation: on desktop the transfer runs on a
-    /// worker thread and the callback runs on the first frame after the answer
-    /// arrives (under an armed e2e mock store the canned answer resumes right
-    /// after the current activation); on web `fetch()` runs and the callback
-    /// runs on a later task. `data` is handed back untouched.
-    ///
-    /// On web CORS applies and cannot be escaped: a target that does not
-    /// send `Access-Control-Allow-Origin` fails with `HttpError::Other`
-    /// naming CORS. Chromium 142+ additionally prompts for Local Network
-    /// Access on loopback / LAN targets.
+    /// Sends an HTTP GET request using this configuration and invokes `on_result` with an `HttpGetResult`.
+    /// On web builds, requests are subject to browser CORS rules.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn http_get(
@@ -762,11 +751,8 @@ impl HttpRequestConfig {
         ResultHttpResponseHttpError::Err(HttpError::other("http feature not enabled".into()))
     }
 
-    /// HTTP request with an arbitrary verb and an optional body, using this
-    /// configuration, resuming `on_result` with an [`HttpGetResult`]. An
-    /// EMPTY `body` sends no body (GET/HEAD semantics); `content_type` is
-    /// only applied when a body is present. Same contract as
-    /// [`Self::http_get`].
+    /// Sends an HTTP request using this configuration and invokes `on_result` with an `HttpGetResult`.
+    /// An empty `body` sends no request body, and `content_type` is only applied when a body is present.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn http_request(
@@ -790,15 +776,7 @@ impl HttpRequestConfig {
         )
     }
 
-    /// HTTP request with an arbitrary verb and an optional body, answered on
-    /// the calling thread: it blocks until the answer arrived (or the
-    /// timeouts ended it). For worker threads, whose answer then never depends
-    /// on the UI thread's pump. An EMPTY `body` sends no body; `content_type`
-    /// is only applied when a body is present.
-    ///
-    /// The thread that runs the app's event loop never waits here: a debug
-    /// build panics, a release build answers `HttpError::Other` at once
-    /// (a UI callback uses `http_request`, whose answer comes on a later frame).
+    /// Sends a synchronous HTTP request on the calling thread and returns `HttpResponse` or `HttpError` (for worker threads only; fails on the UI event-loop thread).
     #[must_use]
     pub fn http_request_blocking(
         &self,
@@ -853,8 +831,7 @@ impl HttpRequestConfig {
         ResultHttpResponseHttpError::Err(HttpError::other("http feature not enabled".into()))
     }
 
-    /// HTTP POST with a body, using this configuration, resuming `on_result`
-    /// with an [`HttpGetResult`]. Same contract as [`Self::http_get`].
+    /// Sends an HTTP POST request with `body` using this configuration and invokes `on_result` with an `HttpGetResult`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn http_post(
@@ -958,14 +935,7 @@ impl HttpRequestConfig {
         ResultU8VecHttpError::Err(HttpError::other("http feature not enabled".into()))
     }
 
-    /// Check whether a URL is reachable (a HEAD request answered with a 2xx
-    /// status), using this configuration's timeout and TLS settings, and
-    /// resume `on_result` with an [`HttpReachableResult`]. Same contract as
-    /// [`Self::http_get`].
-    ///
-    /// On web, opaque `no-cors` answers make "reachable" approximate: a
-    /// server that answers at all counts as reachable even when its status
-    /// cannot be read.
+    /// Checks whether `url` responds with a 2xx status to an HTTP HEAD request and invokes `on_result` with an `HttpReachableResult`.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn is_url_reachable(

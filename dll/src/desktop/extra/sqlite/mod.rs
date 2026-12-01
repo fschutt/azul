@@ -406,10 +406,7 @@ impl Db {
         Some(f(&mut guard))
     }
 
-    /// Open (or create) the local store described by `config` and resume
-    /// `on_open` with a `DbOpenResult`. Local-only unless the config names a
-    /// `backup_sync_url`; the stores declared in the schema are created
-    /// (idempotently) before the callback runs.
+    /// Opens or creates the local database described by `config` and invokes `on_open` with a `DbOpenResult`.
     pub fn open(config: DbConfig, data: RefAny, on_open: ResumeCallback) -> RequestId {
         let result = match Self::open_blocking(config) {
             Ok(db) => ResultDbDbError::Ok(db),
@@ -496,8 +493,7 @@ impl Db {
         self.with_state(|s| !s.closed).unwrap_or(false)
     }
 
-    /// Read `key` from `store`, resuming `on_result` with a `DbValueResult`
-    /// (`value: None` when the key is absent).
+    /// Reads `key` from `store` and invokes `on_result` with a `DbValueResult` (`value` is `None` if absent).
     pub fn get(
         &self,
         store: AzString,
@@ -539,10 +535,7 @@ impl Db {
         .unwrap_or_else(|| value_error("the database is not open"))
     }
 
-    /// Write `value` under `key` in `store`. Fire-and-forget: the row lands in
-    /// the local store immediately (read-your-writes) and is marked dirty in
-    /// the oplog until the next successful push. Returns `false` for an
-    /// invalid store / key or a closed handle.
+    /// Writes `value` under `key` in `store` locally and queues it for sync. Returns `false` if the store, key, or handle is invalid.
     pub fn set(&self, store: AzString, key: DbValue, value: DbValue) -> bool {
         if !valid_store(store.as_str()) || key.is_null() {
             return false;
@@ -615,9 +608,7 @@ impl Db {
         ok
     }
 
-    /// The rows of `store` whose key falls in `range`, in key order, at most
-    /// `limit` of them (`0` = no limit), resuming `on_result` with a
-    /// `DbRowsResult` whose grid has the two columns `key` and `value`.
+    /// Iterates up to `limit` rows (`0` for unlimited) in `store` within `range` in key order, invoking `on_result` with a `DbRowsResult`.
     pub fn iterate(
         &self,
         store: AzString,
@@ -658,9 +649,7 @@ impl Db {
         .unwrap_or_else(|| rows_error("the database is not open"))
     }
 
-    /// The rows of `store` whose `index` key falls in `range`, in index-key
-    /// order, at most `limit` (`0` = no limit); same result shape as
-    /// [`Self::iterate`].
+    /// Queries up to `limit` rows (`0` for unlimited) in `store` whose secondary `index` key falls within `range`, invoking `on_result` with a `DbRowsResult`.
     pub fn query_index(
         &self,
         store: AzString,
@@ -708,10 +697,7 @@ impl Db {
         .unwrap_or_else(|| rows_error("the database is not open"))
     }
 
-    /// Extend the local working set to cover `scope` and deliver a
-    /// `DbChangeResult` to `on_change` for every change inside it, local or
-    /// pulled, until the handle is closed. The returned id identifies the
-    /// subscription.
+    /// Subscribes to local and synced changes within `scope`, invoking `on_change` with a `DbChangeResult` until the handle closes.
     pub fn subscribe(&self, scope: DbScope, data: RefAny, on_change: ResumeCallback) -> RequestId {
         let id = RequestId::unique();
         self.with_state(|s| {
@@ -725,10 +711,7 @@ impl Db {
         id
     }
 
-    /// Explicit sync point: push every dirty row to the backup endpoint, then
-    /// refresh the given (or the configured) scope from it, resuming
-    /// `on_result` with a `DbSyncStatusResult`. Offline leaves the writes
-    /// queued and reports `Queued`; it is not an error.
+    /// Pushes pending local writes to the remote sync endpoint, refreshes `scope`, and invokes `on_result` with a `DbSyncStatusResult`.
     pub fn sync_now(
         &self,
         scope: OptionDbScope,

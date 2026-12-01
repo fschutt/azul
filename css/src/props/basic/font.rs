@@ -794,11 +794,7 @@ impl fmt::Debug for FontRef {
 }
 
 impl FontRef {
-    /// Create a new `FontRef` from parsed font data
-    ///
-    /// # Arguments
-    /// * `parsed` - Pointer to parsed font data (e.g., `Arc::into_raw(Arc::new(ParsedFont))`)
-    /// * `destructor` - Function to clean up the parsed data
+    /// Creates a `FontRef` from a parsed font pointer and cleanup destructor callback.
     pub fn new(parsed: *const c_void, destructor: FontRefDestructorCallbackType) -> Self {
         Self {
             parsed,

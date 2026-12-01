@@ -275,7 +275,7 @@ impl ReferencePicker {
         self.items = items;
     }
 
-    /// [`Self::set_items`] for the builder chain.
+    /// Builder method for `set_items`.
     #[must_use]
     pub fn with_items(mut self, items: ReferencePickerItemVec) -> Self {
         self.set_items(items);
@@ -287,7 +287,7 @@ impl ReferencePicker {
         self.query = query;
     }
 
-    /// [`Self::set_query`] for the builder chain.
+    /// Builder method for `set_query`.
     #[must_use]
     pub fn with_query(mut self, query: AzString) -> Self {
         self.set_query(query);
@@ -299,7 +299,7 @@ impl ReferencePicker {
         self.placeholder = placeholder;
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -311,7 +311,7 @@ impl ReferencePicker {
         self.create_label = OptionString::Some(label);
     }
 
-    /// [`Self::set_create_label`] for the builder chain.
+    /// Builder method for `set_create_label`.
     #[must_use]
     pub fn with_create_label(mut self, label: AzString) -> Self {
         self.set_create_label(label);
@@ -323,7 +323,7 @@ impl ReferencePicker {
         self.selected = OptionU64::Some(id);
     }
 
-    /// [`Self::set_selected`] for the builder chain.
+    /// Builder method for `set_selected`.
     #[must_use]
     pub const fn with_selected(mut self, id: u64) -> Self {
         self.set_selected(id);
@@ -335,7 +335,7 @@ impl ReferencePicker {
         self.max_rows = max_rows;
     }
 
-    /// [`Self::set_max_rows`] for the builder chain.
+    /// Builder method for `set_max_rows`.
     #[must_use]
     pub const fn with_max_rows(mut self, max_rows: usize) -> Self {
         self.set_max_rows(max_rows);
@@ -347,7 +347,7 @@ impl ReferencePicker {
         self.debounce_ms = debounce_ms;
     }
 
-    /// [`Self::set_debounce_ms`] for the builder chain.
+    /// Builder method for `set_debounce_ms`.
     #[must_use]
     pub const fn with_debounce_ms(mut self, debounce_ms: u32) -> Self {
         self.set_debounce_ms(debounce_ms);
@@ -359,7 +359,7 @@ impl ReferencePicker {
         self.filter = filter;
     }
 
-    /// [`Self::set_filter`] for the builder chain.
+    /// Builder method for `set_filter`.
     #[must_use]
     pub const fn with_filter(mut self, filter: ReferencePickerFilter) -> Self {
         self.set_filter(filter);
@@ -371,7 +371,7 @@ impl ReferencePicker {
         self.loading = loading;
     }
 
-    /// [`Self::set_loading`] for the builder chain.
+    /// Builder method for `set_loading`.
     #[must_use]
     pub const fn with_loading(mut self, loading: bool) -> Self {
         self.set_loading(loading);
@@ -387,7 +387,7 @@ impl ReferencePicker {
         self.on_event = Some(ReferencePickerOnEvent::create(data, callback)).into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<ReferencePickerOnEventCallback>>(
         mut self,
@@ -403,7 +403,7 @@ impl ReferencePicker {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -526,10 +526,7 @@ pub(crate) struct ReferenceShared {
 }
 
 impl ReferencePicker {
-    /// Renders the picker: a combobox listing the records found (each with
-    /// its detail line), the "create" row, the status line; the field holds
-    /// the query or the picked record's label. Its look is the combobox's
-    /// (flat / flora, following the app theme unless pinned).
+    /// Builds the reference-picker combobox DOM styled for the active theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         let items = self.items.as_slice();

@@ -218,7 +218,7 @@ pub struct MapMarker {
 
 impl MapMarker {
     /// A marker `id` showing `icon` on `position`, the icon's top-left corner
-    /// on the place (see [`Self::with_anchor`]).
+    /// on the place (see `with_anchor`).
     #[must_use]
     pub const fn create(id: u64, position: MapLatLon, icon: Dom) -> Self {
         Self {

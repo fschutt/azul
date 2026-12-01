@@ -682,7 +682,7 @@ impl SummaryList {
         self.total_rows = total_rows;
     }
 
-    /// [`Self::set_window`] for the builder chain.
+    /// Builder method for `set_window`.
     #[must_use]
     pub const fn with_window(mut self, first_row: usize, total_rows: usize) -> Self {
         self.set_window(first_row, total_rows);
@@ -694,7 +694,7 @@ impl SummaryList {
         self.row_height = row_height;
     }
 
-    /// [`Self::set_row_height`] for the builder chain.
+    /// Builder method for `set_row_height`.
     #[must_use]
     pub const fn with_row_height(mut self, row_height: usize) -> Self {
         self.set_row_height(row_height);
@@ -706,7 +706,7 @@ impl SummaryList {
         self.mark = mark;
     }
 
-    /// [`Self::set_mark`] for the builder chain.
+    /// Builder method for `set_mark`.
     #[must_use]
     pub const fn with_mark(mut self, mark: SummaryListMark) -> Self {
         self.set_mark(mark);
@@ -719,7 +719,7 @@ impl SummaryList {
         self.scope = active;
     }
 
-    /// [`Self::set_scopes`] for the builder chain.
+    /// Builder method for `set_scopes`.
     #[must_use]
     pub fn with_scopes(mut self, scopes: StringVec, active: usize) -> Self {
         self.set_scopes(scopes, active);
@@ -731,7 +731,7 @@ impl SummaryList {
         self.search = search;
     }
 
-    /// [`Self::set_search`] for the builder chain.
+    /// Builder method for `set_search`.
     #[must_use]
     pub fn with_search(mut self, search: AzString) -> Self {
         self.set_search(search);
@@ -743,7 +743,7 @@ impl SummaryList {
         self.search_placeholder = placeholder;
     }
 
-    /// [`Self::set_search_placeholder`] for the builder chain.
+    /// Builder method for `set_search_placeholder`.
     #[must_use]
     pub fn with_search_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_search_placeholder(placeholder);
@@ -757,7 +757,7 @@ impl SummaryList {
         self.sort_descending = descending;
     }
 
-    /// [`Self::set_sort`] for the builder chain.
+    /// Builder method for `set_sort`.
     #[must_use]
     pub fn with_sort(mut self, label: AzString, field: AzString, descending: bool) -> Self {
         self.set_sort(label, field, descending);
@@ -769,7 +769,7 @@ impl SummaryList {
         self.sort_direction_label = label;
     }
 
-    /// [`Self::set_sort_direction_label`] for the builder chain.
+    /// Builder method for `set_sort_direction_label`.
     #[must_use]
     pub fn with_sort_direction_label(mut self, label: AzString) -> Self {
         self.set_sort_direction_label(label);
@@ -781,7 +781,7 @@ impl SummaryList {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -793,7 +793,7 @@ impl SummaryList {
         self.on_select = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_select`] for the builder chain.
+    /// Builder method for `set_on_select`.
     #[must_use]
     pub fn with_on_select<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -809,7 +809,7 @@ impl SummaryList {
         self.on_open = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_open`] for the builder chain.
+    /// Builder method for `set_on_open`.
     #[must_use]
     pub fn with_on_open<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -825,7 +825,7 @@ impl SummaryList {
         self.on_flag = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_flag`] for the builder chain.
+    /// Builder method for `set_on_flag`.
     #[must_use]
     pub fn with_on_flag<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -841,7 +841,7 @@ impl SummaryList {
         self.on_delete = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_delete`] for the builder chain.
+    /// Builder method for `set_on_delete`.
     #[must_use]
     pub fn with_on_delete<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -857,7 +857,7 @@ impl SummaryList {
         self.on_sort = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_sort`] for the builder chain.
+    /// Builder method for `set_on_sort`.
     #[must_use]
     pub fn with_on_sort<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -873,7 +873,7 @@ impl SummaryList {
         self.on_search = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_search`] for the builder chain.
+    /// Builder method for `set_on_search`.
     #[must_use]
     pub fn with_on_search<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -889,7 +889,7 @@ impl SummaryList {
         self.on_scope = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_scope`] for the builder chain.
+    /// Builder method for `set_on_scope`.
     #[must_use]
     pub fn with_on_scope<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -905,7 +905,7 @@ impl SummaryList {
         self.on_scroll = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_scroll`] for the builder chain.
+    /// Builder method for `set_on_scroll`.
     #[must_use]
     pub fn with_on_scroll<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -940,10 +940,7 @@ impl SummaryList {
         s
     }
 
-    /// The list's DOM. The look comes from the theme module
-    /// (`themes::flat::summary_list` / `themes::flora::summary_list`);
-    /// `None` carries both looks, each in its `@theme(<name>)` block, and
-    /// the app theme picks.
+    /// Builds the summary list DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

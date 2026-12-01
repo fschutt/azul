@@ -1055,32 +1055,13 @@ impl NodeGraph {
         Ok(())
     }
 
-    /// The graph as DOM: every node and every connection, whatever the size of
-    /// the box it is shown in. A graph of a few hundred nodes should use
-    /// [`Self::dom_in_view`]: each node is a hundred DOM nodes and more, and
-    /// all of them are laid out and painted whether they are on screen or not.
+    /// Builds the full `NodeGraph` DOM eagerly (prefer `dom_in_view` for large graphs with hundreds of nodes).
     #[must_use]
     pub fn dom(self) -> Dom {
         self.dom_in_view(LogicalSize::zero())
     }
 
-    /// The graph as DOM, for a box of `view_size` (logical px, the size of the
-    /// area the graph is shown in): only the nodes and connections that touch
-    /// the box, or lie within half its width and height of it, become DOM -
-    /// a graph of 270 nodes in a 1230 x 700 window is the 16 to 31 nodes it
-    /// shows plus a margin, not 41 000 DOM nodes (2.5 s of layout, and a 38 000-item
-    /// display list translated again after every frame). A node that has no DOM
-    /// stays in the graph (`NodeGraph::nodes` is untouched, and the callbacks
-    /// get all of them); it gets its DOM when the graph is built again with an
-    /// `offset` that brings it near the box - so the widget asks the app to
-    /// build the graph again when a pan ends that brought a node or connection
-    /// without DOM near the box (`on_node_graph_dragged` only tells the app the
-    /// amount; a pan among the nodes that have their DOM asks for nothing), and
-    /// a pan within the margin shows the nodes that were just off screen
-    /// without waiting for that.
-    ///
-    /// A `view_size` that is not positive and finite (`0 x 0`) shows
-    /// everything, as [`Self::dom`] does.
+    /// Builds the `NodeGraph` DOM culled to nodes and connections within or near `view_size` (falls back to full `dom` if `view_size` is non-positive).
     #[must_use]
     pub fn dom_in_view(self, view_size: LogicalSize) -> Dom {
         self.dom_in_view_as(view_size, pan_mode())

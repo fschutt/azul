@@ -139,9 +139,7 @@ impl Default for MsgBox {
 }
 
 impl MsgBox {
-    /// Returns a zero-initialised namespace handle. The struct itself carries
-    /// no state — instances exist only so the FFI layer can hang static
-    /// methods off the type.
+    /// Returns a zero-initialized handle. The struct only exists so the FFI layer can hang static methods off it.
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
@@ -225,8 +223,7 @@ impl Default for ColorPickerDialog {
 }
 
 impl ColorPickerDialog {
-    /// Returns a zero-initialised namespace handle. Static-only — the struct
-    /// is just a hook for the FFI layer.
+    /// Returns a zero-initialized handle. The struct only exists so the FFI layer can hang static methods off it.
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
@@ -797,8 +794,7 @@ impl Default for FileDialog {
 }
 
 impl FileDialog {
-    /// Returns a zero-initialised namespace handle. Static-only — the struct
-    /// is just a hook for the FFI layer.
+    /// Returns a zero-initialized handle. The struct only exists so the FFI layer can hang static methods off it.
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }

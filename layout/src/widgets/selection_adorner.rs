@@ -508,7 +508,7 @@ impl SelectionAdorner {
         self.items = items;
     }
 
-    /// [`Self::set_items`] for the builder chain.
+    /// Builder method for `set_items`.
     #[must_use]
     pub fn with_items(mut self, items: AdornerItemVec) -> Self {
         self.set_items(items);
@@ -523,7 +523,7 @@ impl SelectionAdorner {
         self.items = AdornerItemVec::from_vec(items);
     }
 
-    /// [`Self::add_item`] for the builder chain.
+    /// Builder method for `add_item`.
     #[must_use]
     pub fn with_item(mut self, item: AdornerItem) -> Self {
         self.add_item(item);
@@ -535,7 +535,7 @@ impl SelectionAdorner {
         self.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     }
 
-    /// [`Self::set_scale`] for the builder chain.
+    /// Builder method for `set_scale`.
     #[must_use]
     pub fn with_scale(mut self, scale: f32) -> Self {
         self.set_scale(scale);
@@ -547,7 +547,7 @@ impl SelectionAdorner {
         self.guides = guides;
     }
 
-    /// [`Self::set_guides`] for the builder chain.
+    /// Builder method for `set_guides`.
     #[must_use]
     pub fn with_guides(mut self, guides: AdornerGuideVec) -> Self {
         self.set_guides(guides);
@@ -559,7 +559,7 @@ impl SelectionAdorner {
         self.marquee = OptionAdornerFrame::Some(marquee);
     }
 
-    /// [`Self::set_marquee`] for the builder chain.
+    /// Builder method for `set_marquee`.
     #[must_use]
     pub const fn with_marquee(mut self, marquee: AdornerFrame) -> Self {
         self.set_marquee(marquee);
@@ -571,7 +571,7 @@ impl SelectionAdorner {
         self.editing = OptionUsize::Some(index);
     }
 
-    /// [`Self::set_editing`] for the builder chain.
+    /// Builder method for `set_editing`.
     #[must_use]
     pub const fn with_editing(mut self, index: usize) -> Self {
         self.set_editing(index);
@@ -583,7 +583,7 @@ impl SelectionAdorner {
         self.snap = snap;
     }
 
-    /// [`Self::set_snap`] for the builder chain.
+    /// Builder method for `set_snap`.
     #[must_use]
     pub const fn with_snap(mut self, snap: bool) -> Self {
         self.set_snap(snap);
@@ -595,7 +595,7 @@ impl SelectionAdorner {
         self.snap_distance = px.max(0.0);
     }
 
-    /// [`Self::set_snap_distance`] for the builder chain.
+    /// Builder method for `set_snap_distance`.
     #[must_use]
     pub const fn with_snap_distance(mut self, px: f32) -> Self {
         self.set_snap_distance(px);
@@ -607,7 +607,7 @@ impl SelectionAdorner {
         self.nudge = units.max(0.0);
     }
 
-    /// [`Self::set_nudge`] for the builder chain.
+    /// Builder method for `set_nudge`.
     #[must_use]
     pub const fn with_nudge(mut self, units: f32) -> Self {
         self.set_nudge(units);
@@ -619,7 +619,7 @@ impl SelectionAdorner {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -635,7 +635,7 @@ impl SelectionAdorner {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<SelectionAdornerOnEventCallback>>(
         mut self,
@@ -651,7 +651,7 @@ impl SelectionAdorner {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

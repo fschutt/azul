@@ -101,9 +101,7 @@ impl TrayIconImage {
         })
     }
 
-    /// The icon's pixels as ARGB32 in **network (big-endian) byte order**, the
-    /// wire format `org.kde.StatusNotifierItem`'s `IconPixmap` (`a(iiay)`)
-    /// requires. Nothing else uses this layout, so it is computed on demand.
+    /// Converts image pixels to big-endian ARGB32 byte order for `StatusNotifierItem` icon payloads.
     #[must_use]
     pub fn to_argb32_be(&self) -> U8Vec {
         let src = self.rgba.as_ref();
@@ -361,16 +359,14 @@ impl TrayIconData {
         }
     }
 
-    /// Use an icon from the icon registry, by the same spec an `<icon>` node
-    /// takes  -  `"settings"`, `"mypack:logo"`, or a fallback list. Preferred:
-    /// it renders at whatever size each platform asks for.
+    /// Uses a registered icon by spec (`"settings"`, `"mypack:logo"`, or a fallback list), rendering at the platform's requested size.
     #[must_use]
     pub fn with_named_icon(mut self, spec: AzString) -> Self {
         self.icon = TrayIconSource::Named(spec);
         self
     }
 
-    /// Use an explicit RGBA bitmap. Prefer [`Self::with_named_icon`] unless the
+    /// Use an explicit RGBA bitmap. Prefer `with_named_icon` unless the
     /// icon genuinely is not in a pack.
     #[must_use]
     pub fn with_icon(mut self, icon: TrayIconImage) -> Self {
@@ -390,9 +386,7 @@ impl TrayIconData {
         self
     }
 
-    /// Call `callback` with `data` for every tray event no menu item's own
-    /// callback handles - above all a plain click on the icon. Inside it,
-    /// `CallbackInfo::get_tray_event` says which event it runs for.
+    /// Sets the callback invoked with `data` for tray icon clicks and unhandled events (inspect via `CallbackInfo::get_tray_event`).
     #[must_use]
     pub fn with_callback<I: Into<CoreCallback>>(mut self, data: RefAny, callback: I) -> Self {
         self.callback = OptionCoreMenuCallback::Some(CoreMenuCallback {
@@ -402,15 +396,7 @@ impl TrayIconData {
         self
     }
 
-    /// The icon closest to `target_px`, preferring the smallest one that is at
-    /// least `target_px` (upscaling a small icon looks far worse than
-    /// downscaling a large one  -  this is why Windows' own `LoadIconMetric`
-    /// scales down from a larger frame rather than up).
-    /// Only meaningful for [`TrayIconSource::Rgba`]; a `Named` icon is
-    /// rasterized at the exact size instead, so it never needs picking.
-    ///
-    /// Returns an owned `OptionTrayIconImage` rather than `Option<&_>` because
-    /// a borrow cannot cross the C ABI. The clone is one `U8Vec` bump.
+    /// Selects the `Rgba` tray icon image closest to `target_px` (preferring the smallest size >= `target_px`, or `None` for named icons).
     #[must_use]
     pub fn best_icon(&self, target_px: u32) -> OptionTrayIconImage {
         let TrayIconSource::Rgba(ref icons) = self.icon else {

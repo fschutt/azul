@@ -221,14 +221,7 @@ const DEFAULT_SVG_ICON_SIZE: f32 = 24.0;
 #[cfg_attr(not(feature = "cpurender"), allow(dead_code))] // only the rasteriser reads it
 const SVG_ICON_OVERSAMPLE: f32 = 2.0;
 
-/// The metadata an SVG document implies when its registration states none:
-/// a document that paints in `currentColor` follows the text colour
-/// ([`IconRecolor::CurrentColor`]), and is `monochrome` when EVERY paint is
-/// `currentColor` or `none`; anything else is full-colour artwork, never
-/// recoloured ([`IconMeta::for_image`]).
-///
-/// This reads the author's own statement (`currentColor`) - it does not
-/// guess from the kind of icon.
+/// Infers `IconMeta` from an SVG document: tints via `currentColor` when present and marks monochrome if all paints are `currentColor` or `none`; otherwise preserves full color.
 #[must_use]
 pub fn default_svg_icon_meta(svg: &[u8]) -> IconMeta {
     let mentions_current_color = svg

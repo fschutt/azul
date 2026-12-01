@@ -579,15 +579,7 @@ impl Thread {
         }
     }
 
-    /// Creates a new thread that will execute the given callback function.
-    ///
-    /// # Arguments
-    /// * `thread_initialize_data` - Data passed to the callback when the thread starts
-    /// * `writeback_data` - Data that will be passed back when writeback messages are received
-    /// * `callback` - The callback to execute in the background thread
-    ///
-    /// # Returns
-    /// A new Thread handle that can be added to the event loop with `CallbackInfo::add_thread`
+    /// Creates a background worker thread executing `callback` with initial data and writeback state.
     pub fn create<C: Into<ThreadCallback>>(
         thread_initialize_data: RefAny,
         writeback_data: RefAny,
@@ -596,17 +588,14 @@ impl Thread {
         create_thread_libstd(thread_initialize_data, writeback_data, callback.into())
     }
 
-    /// Whether this worker gets a `ThreadSendMsg::Tick` every frame. Off by default:
-    /// a worker that only reports what it did needs no pulse, and a window keeps
-    /// its frame poll running only for the workers that asked for one (a worker
-    /// that paces itself by the frames, a game loop's).
+    /// Controls whether this worker receives a `ThreadSendMsg::Tick` message on each rendered frame (disabled by default).
     #[must_use]
     pub fn with_frame_ticks(mut self, ticks: bool) -> Self {
         self.set_frame_ticks(ticks);
         self
     }
 
-    /// [`Self::with_frame_ticks`] on a thread that exists.
+    /// `with_frame_ticks` on a thread that exists.
     pub fn set_frame_ticks(&mut self, ticks: bool) {
         #[cfg(feature = "std")]
         if let Ok(mut inner) = self.ptr.lock() {
@@ -616,7 +605,7 @@ impl Thread {
         let _ = ticks;
     }
 
-    /// Whether this worker asked for a `Tick` every frame ([`Self::with_frame_ticks`]).
+    /// Whether this worker asked for a `Tick` every frame (`with_frame_ticks`).
     #[must_use]
     pub fn wants_frame_ticks(&self) -> bool {
         #[cfg(feature = "std")]
@@ -1291,7 +1280,7 @@ impl ThreadPool {
         }
     }
 
-    /// Like [`Thread::create`], but the body runs on one of this pool's workers
+    /// Like `Thread::create`, but the body runs on one of this pool's workers
     /// instead of a new OS thread. Hand the result to `CallbackInfo::add_thread`
     /// exactly like any other `Thread`.
     #[must_use]

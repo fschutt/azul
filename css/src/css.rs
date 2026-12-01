@@ -209,20 +209,8 @@ impl Css {
         css
     }
 
-    /// Parse inline-style CSS (bare properties, pseudo blocks, @-rule blocks)
-    /// and return a `Css` whose rules carry `rule_priority::INLINE`.
-    ///
-    /// Wraps the input in `* { ... }` so the main CSS parser can handle bare
-    /// properties at the top level. Pseudo and at-rule blocks like
-    /// `:hover { color: red; }` or `@os(linux) { font-size: 14px; }` work
-    /// directly via CSS nesting.
-    ///
-    /// The result is a node's OWN style (`NodeData::set_css`, `with_style`,
-    /// `CallbackInfo::set_node_style`), which the cascade reads by its
-    /// conditions and never selector-matches: a `:hover { .. }` block
-    /// becomes a rule under a `:hover` CONDITION
-    /// ([`CssRuleBlock::lower_node_pseudo_states`]). For a stylesheet the
-    /// cascade selector-matches, see [`Self::parse_scoped`].
+    /// Parses inline CSS declarations, pseudo-class blocks, and `@`-rule blocks into a `Css` value.
+    /// Rules are evaluated against the node's own conditions (`NodeData::set_css`); use `parse_scoped` for selector matching over a subtree.
     #[cfg(feature = "parser")]
     #[must_use]
     pub fn parse_inline(style: &str) -> Self {
@@ -250,11 +238,7 @@ impl Css {
         css
     }
 
-    /// Parse the same text as [`Self::parse_inline`] into a SCOPED
-    /// stylesheet (`Dom::set_css`): wrapped in `* { ... }`, every rule at
-    /// `rule_priority::INLINE`, and every rule kept in selector form - a
-    /// `:hover { .. }` block stays `*:hover` - for the cascade to
-    /// selector-match against the owner's subtree.
+    /// Parses inline CSS declarations, pseudo-classes, and `@`-rules into a scoped stylesheet (`Dom::set_css`) matched across the owner's subtree.
     #[cfg(feature = "parser")]
     #[must_use]
     pub fn parse_scoped(style: &str) -> Self {

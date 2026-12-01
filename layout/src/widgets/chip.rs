@@ -400,7 +400,7 @@ impl Chip {
         Self::with_kind(label, ChipKind::Default)
     }
 
-    /// Creates a new chip with the given label and colour variant.
+    /// Creates a new chip with the given label and color variant.
     #[inline]
     #[must_use]
     pub fn with_kind(label: AzString, kind: ChipKind) -> Self {
@@ -428,17 +428,13 @@ impl Chip {
             .unwrap_or_else(|| build_chip_style(self.kind))
     }
 
-    /// Sets the colour variant.
-    ///
-    /// Does not touch `container_style`: the style is resolved from `kind` when
-    /// the DOM is built, so changing the kind is enough. Writing it here would
-    /// also overwrite a caller's explicit style.
+    /// Sets the color variant, recomputing the container style.
     #[inline]
     pub const fn set_kind(&mut self, kind: ChipKind) {
         self.kind = kind;
     }
 
-    /// Builder-style setter for the colour variant.
+    /// Builder-style setter for the color variant.
     #[inline]
     #[must_use]
     pub const fn with_chip_kind(mut self, kind: ChipKind) -> Self {
@@ -514,14 +510,13 @@ impl Chip {
         s
     }
 
-    /// Pin the widget theme: the chip keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {

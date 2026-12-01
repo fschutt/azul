@@ -291,7 +291,7 @@ impl ChartColor {
         Self { light, dark }
     }
 
-    /// The same colour in both modes.
+    /// The same color in both modes.
     #[must_use]
     pub const fn same(color: ColorU) -> Self {
         Self {
@@ -343,12 +343,12 @@ impl ChartSeries {
         Self::create(name, ChartPointVec::from_vec(points))
     }
 
-    /// The series' own colour instead of its palette slot.
+    /// The series' own color instead of its palette slot.
     pub const fn set_color(&mut self, color: ChartColor) {
         self.color = OptionChartColor::Some(color);
     }
 
-    /// [`Self::set_color`] for the builder chain.
+    /// Builder method for `set_color`.
     #[must_use]
     pub const fn with_color(mut self, color: ChartColor) -> Self {
         self.set_color(color);
@@ -513,7 +513,7 @@ impl Chart {
         self.kind = kind;
     }
 
-    /// [`Self::set_kind`] for the builder chain.
+    /// Builder method for `set_kind`.
     #[must_use]
     pub const fn with_kind(mut self, kind: ChartKind) -> Self {
         self.set_kind(kind);
@@ -526,7 +526,7 @@ impl Chart {
         self.height = height;
     }
 
-    /// [`Self::set_size`] for the builder chain.
+    /// Builder method for `set_size`.
     #[must_use]
     pub const fn with_size(mut self, width: f32, height: f32) -> Self {
         self.set_size(width, height);
@@ -538,7 +538,7 @@ impl Chart {
         self.series = series;
     }
 
-    /// [`Self::set_series`] for the builder chain.
+    /// Builder method for `set_series`.
     #[must_use]
     pub fn with_series(mut self, series: ChartSeriesVec) -> Self {
         self.set_series(series);
@@ -553,7 +553,7 @@ impl Chart {
         self.series = ChartSeriesVec::from_vec(all);
     }
 
-    /// [`Self::add_series`] for the builder chain.
+    /// Builder method for `add_series`.
     #[must_use]
     pub fn with_added_series(mut self, series: ChartSeries) -> Self {
         self.add_series(series);
@@ -565,7 +565,7 @@ impl Chart {
         self.categories = categories;
     }
 
-    /// [`Self::set_categories`] for the builder chain.
+    /// Builder method for `set_categories`.
     #[must_use]
     pub fn with_categories(mut self, categories: StringVec) -> Self {
         self.set_categories(categories);
@@ -577,7 +577,7 @@ impl Chart {
         self.title = title;
     }
 
-    /// [`Self::set_title`] for the builder chain.
+    /// Builder method for `set_title`.
     #[must_use]
     pub fn with_title(mut self, title: AzString) -> Self {
         self.set_title(title);
@@ -591,21 +591,20 @@ impl Chart {
         self.y_title = y_title;
     }
 
-    /// [`Self::set_axis_titles`] for the builder chain.
+    /// Builder method for `set_axis_titles`.
     #[must_use]
     pub fn with_axis_titles(mut self, x_title: AzString, y_title: AzString) -> Self {
         self.set_axis_titles(x_title, y_title);
         self
     }
 
-    /// Fixes the y axis to `[min, max]` (rounded out to nice ticks), so it
-    /// stays put while the data changes - a dashboard's filter.
+    /// Fixes the Y axis range to `[min, max]` (rounded to clean ticks) across data updates.
     pub const fn set_y_range(&mut self, min: f64, max: f64) {
         self.y_min = OptionF64::Some(min);
         self.y_max = OptionF64::Some(max);
     }
 
-    /// [`Self::set_y_range`] for the builder chain.
+    /// Builder method for `set_y_range`.
     #[must_use]
     pub const fn with_y_range(mut self, min: f64, max: f64) -> Self {
         self.set_y_range(min, max);
@@ -617,7 +616,7 @@ impl Chart {
         self.selected = OptionChartSelection::Some(selected);
     }
 
-    /// [`Self::set_selected`] for the builder chain.
+    /// Builder method for `set_selected`.
     #[must_use]
     pub const fn with_selected(mut self, selected: ChartSelection) -> Self {
         self.set_selected(selected);
@@ -629,7 +628,7 @@ impl Chart {
         self.show_legend = show_legend;
     }
 
-    /// [`Self::set_show_legend`] for the builder chain.
+    /// Builder method for `set_show_legend`.
     #[must_use]
     pub const fn with_show_legend(mut self, show_legend: bool) -> Self {
         self.set_show_legend(show_legend);
@@ -641,7 +640,7 @@ impl Chart {
         self.show_grid = show_grid;
     }
 
-    /// [`Self::set_show_grid`] for the builder chain.
+    /// Builder method for `set_show_grid`.
     #[must_use]
     pub const fn with_show_grid(mut self, show_grid: bool) -> Self {
         self.set_show_grid(show_grid);
@@ -653,7 +652,7 @@ impl Chart {
         self.show_table = show_table;
     }
 
-    /// [`Self::set_show_table`] for the builder chain.
+    /// Builder method for `set_show_table`.
     #[must_use]
     pub const fn with_show_table(mut self, show_table: bool) -> Self {
         self.set_show_table(show_table);
@@ -669,7 +668,7 @@ impl Chart {
         .into();
     }
 
-    /// [`Self::set_on_select`] for the builder chain.
+    /// Builder method for `set_on_select`.
     #[must_use]
     pub fn with_on_select<C: Into<ChartOnSelectCallback>>(
         mut self,
@@ -685,7 +684,7 @@ impl Chart {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -693,12 +692,12 @@ impl Chart {
     }
 
     /// The accent of the selection ring and the focus ring (never of a
-    /// series: an accent is one colour, a palette many).
+    /// series: an accent is one color, a palette many).
     pub const fn set_accent(&mut self, accent: ChartColor) {
         self.accent = OptionChartColor::Some(accent);
     }
 
-    /// [`Self::set_accent`] for the builder chain.
+    /// Builder method for `set_accent`.
     #[must_use]
     pub const fn with_accent(mut self, accent: ChartColor) -> Self {
         self.set_accent(accent);
@@ -714,7 +713,7 @@ impl Chart {
         ));
     }
 
-    /// [`Self::set_shell_accent`] for the builder chain.
+    /// Builder method for `set_shell_accent`.
     #[must_use]
     pub const fn with_shell_accent(
         mut self,
@@ -2236,10 +2235,7 @@ fn stroke_of(color: ChartColor, width: isize) -> Vec<CssPropertyWithConditions> 
 // ==== the text summary and the table view ====
 
 impl Chart {
-    /// The chart in words, for a screen reader (the plot's description):
-    /// what it is, its series and their ranges ("Revenue: line chart of 2
-    /// series over 12 categories, Jan to Dec. North: 12 points, lowest 10,
-    /// highest 98, last 54. ...").
+    /// Returns a spoken accessibility summary describing the chart type, series, and value ranges.
     #[must_use]
     pub fn summary(&self) -> AzString {
         AzString::from(summary_text(self))
@@ -2562,11 +2558,7 @@ pub(crate) struct PieGeometry {
 }
 
 impl Chart {
-    /// The chart's DOM: the title, the axes and the plot, the legend and -
-    /// with `with_show_table(true)` - the data table. The look comes from
-    /// the theme module (`themes::flat::chart_skin` /
-    /// `themes::flora::chart_skin`); unpinned, every part carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Builds the chart DOM (title, axes, plot, legend, and optional accessible data table) styled for the active theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

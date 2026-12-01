@@ -111,7 +111,7 @@ impl TextRasterStyle {
         }
     }
 
-    /// Wraps the lines in `max_width` image pixels ([`Self::max_width`]).
+    /// Wraps the lines in `max_width` image pixels (`max_width`).
     #[must_use]
     pub const fn with_max_width(mut self, max_width: f32) -> Self {
         self.max_width = max_width;

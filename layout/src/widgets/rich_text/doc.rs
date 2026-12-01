@@ -181,9 +181,7 @@ impl RichFont {
         (self.half_points > 0).then(|| f32::from(self.half_points) / 2.0)
     }
 
-    /// The font's declarations as a `style` attribute writes them, sizes in
-    /// points (`font-family: 'EB Garamond', serif; font-size: 10.5pt`);
-    /// empty for the editor's own font. Markdown and HTML carry fonts so.
+    /// Formats this font's CSS declarations for an HTML `style` attribute in points (empty for the editor default).
     #[must_use]
     pub fn style_attr(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
@@ -717,14 +715,14 @@ impl RichBlock {
     }
 
     /// A paragraph of plain `text` (the API constructor of
-    /// [`Self::paragraph`]: a reply's header line, a forward's fields).
+    /// `paragraph`: a reply's header line, a forward's fields).
     #[must_use]
     pub fn create_paragraph(text: AzString) -> Self {
         Self::paragraph(text.as_str())
     }
 
     /// A block of `kind` holding plain `text` (the API constructor of
-    /// [`Self::text`]).
+    /// `text`).
     #[must_use]
     pub fn create_text(kind: RichBlockKind, text: AzString) -> Self {
         Self::text(kind, text.as_str())
@@ -762,7 +760,7 @@ impl RichBlock {
     }
 
     /// The block's text, every run in order (the API form of
-    /// [`Self::flat`]).
+    /// `flat`).
     #[must_use]
     pub fn get_text(&self) -> AzString {
         AzString::from(self.flat())
@@ -1107,7 +1105,7 @@ impl RichTextDoc {
         }
     }
 
-    /// `blocks`, normalized ([`Self::normalize`]).
+    /// `blocks`, normalized (`normalize`).
     #[must_use]
     pub fn create_from_blocks(blocks: RichBlockVec) -> Self {
         let mut doc = Self { blocks };
@@ -1155,11 +1153,7 @@ impl RichTextDoc {
         self.blocks = RichBlockVec::from_vec(blocks);
     }
 
-    /// The canonical form: at least one block; runs merged; a block without
-    /// text without runs; a code block one plain run; headings 1..=6. A list
-    /// item keeps its level whatever comes before it (a Word paragraph or a
-    /// slide's point sets its own level; the HTML and Markdown writers nest
-    /// what their formats can).
+    /// Normalizes document blocks, merges adjacent runs, enforces valid heading levels (`1..=6`), and clamps list nesting steps.
     pub fn normalize(&mut self) {
         let mut blocks = self.take_blocks();
         if blocks.is_empty() {

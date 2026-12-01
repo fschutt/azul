@@ -211,7 +211,7 @@ fn build_container_style(size: isize) -> CssPropertyWithConditionsVec {
 }
 
 impl Spinner {
-    /// Creates a new spinner with the default size (32px) and the native ink.
+    /// Creates a new spinner with the default size (24px) and accent color.
     #[inline]
     #[must_use]
     pub const fn create() -> Self {
@@ -219,7 +219,7 @@ impl Spinner {
     }
 
     /// Creates a new spinner with the given diameter (logical px) and the
-    /// native ink.
+    /// default colors.
     #[inline]
     #[must_use]
     pub const fn with_size(size: isize) -> Self {
@@ -259,14 +259,13 @@ impl Spinner {
         self
     }
 
-    /// Sets the indicator's ink (the spokes, or the ring's arc), in both the
-    /// light and the dark theme.
+    /// Sets the active-arc color, recomputing the style.
     #[inline]
     pub const fn set_color(&mut self, color: ColorU) {
         self.color = OptionColorU::Some(color);
     }
 
-    /// Builder-style setter for the indicator's ink.
+    /// Builder-style setter for the active-arc color.
     #[inline]
     #[must_use]
     pub const fn with_color(mut self, color: ColorU) -> Self {
@@ -274,13 +273,13 @@ impl Spinner {
         self
     }
 
-    /// Sets the ring's track colour (drawn under the arc).
+    /// Sets the inactive "track" color, recomputing the style.
     #[inline]
     pub const fn set_track_color(&mut self, track_color: ColorU) {
         self.track_color = OptionColorU::Some(track_color);
     }
 
-    /// Builder-style setter for the ring's track colour.
+    /// Builder-style setter for the inactive "track" color.
     #[inline]
     #[must_use]
     pub const fn with_track_color(mut self, track_color: ColorU) -> Self {
@@ -302,14 +301,13 @@ impl Spinner {
         self
     }
 
-    /// Pick the widget theme. Unset (`None`), the spinner follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {

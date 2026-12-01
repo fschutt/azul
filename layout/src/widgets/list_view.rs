@@ -460,15 +460,14 @@ impl ListView {
         self.sorted_by = sorted_by;
     }
 
-    /// Builder form of [`Self::set_selected_row`].
+    /// Builder form of `set_selected_row`.
     #[must_use]
     pub const fn with_selected_row(mut self, selected_row: OptionUsize) -> Self {
         self.set_selected_row(selected_row);
         self
     }
 
-    /// Which row is selected: the row Tab lands on (the list is one Tab stop).
-    /// `None` - or an index past the last row - puts the stop on the first row.
+    /// Sets the selected row index that holds the list's single Tab stop (defaults to the first row when `None` or out of range).
     pub const fn set_selected_row(&mut self, selected_row: OptionUsize) {
         self.selected_row = selected_row;
     }
@@ -479,7 +478,7 @@ impl ListView {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -560,7 +559,7 @@ impl ListView {
         .into();
     }
 
-    /// Builder form of [`Self::set_on_lazy_load_scroll`].
+    /// Builder form of `set_on_lazy_load_scroll`.
     #[must_use]
     pub fn with_on_lazy_load_scroll<C: Into<ListViewOnLazyLoadScrollCallback>>(
         mut self,
@@ -571,11 +570,7 @@ impl ListView {
         self
     }
 
-    /// The lazy-load hook: hears every SETTLED scroll of the row box (the
-    /// `ListViewState` it gets carries the live scroll position and the
-    /// box's size, so `visible_row_range` tells which rows came into view
-    /// and the app loads them and rebuilds). A settled gesture, not the
-    /// wheel: the list never takes the wheel from the page.
+    /// Sets a callback invoked when scrolling settles so the application can load rows entering `visible_row_range`.
     pub fn set_on_lazy_load_scroll<C: Into<ListViewOnLazyLoadScrollCallback>>(
         &mut self,
         refany: RefAny,

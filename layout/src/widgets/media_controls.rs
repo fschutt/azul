@@ -180,7 +180,7 @@ impl MediaControls {
         self.size = size;
     }
 
-    /// [`Self::set_size`] for the builder chain.
+    /// Builder method for `set_size`.
     #[must_use]
     pub const fn with_size(mut self, size: MediaControlsSize) -> Self {
         self.set_size(size);
@@ -192,7 +192,7 @@ impl MediaControls {
         self.volume = volume;
     }
 
-    /// [`Self::set_volume`] for the builder chain.
+    /// Builder method for `set_volume`.
     #[must_use]
     pub const fn with_volume(mut self, volume: f32) -> Self {
         self.set_volume(volume);
@@ -206,7 +206,7 @@ impl MediaControls {
         self.repeat = repeat;
     }
 
-    /// [`Self::set_shuffle_repeat`] for the builder chain.
+    /// Builder method for `set_shuffle_repeat`.
     #[must_use]
     pub const fn with_shuffle_repeat(mut self, shuffle: bool, repeat: MediaRepeat) -> Self {
         self.set_shuffle_repeat(shuffle, repeat);
@@ -218,7 +218,7 @@ impl MediaControls {
         self.show_skip = show;
     }
 
-    /// [`Self::set_show_skip`] for the builder chain.
+    /// Builder method for `set_show_skip`.
     #[must_use]
     pub const fn with_show_skip(mut self, show: bool) -> Self {
         self.set_show_skip(show);
@@ -238,7 +238,7 @@ impl MediaControls {
         .into();
     }
 
-    /// [`Self::set_on_action`] for the builder chain.
+    /// Builder method for `set_on_action`.
     #[must_use]
     pub fn with_on_action<C: Into<MediaControlsOnActionCallback>>(
         mut self,
@@ -261,7 +261,7 @@ impl MediaControls {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

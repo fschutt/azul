@@ -126,7 +126,7 @@ impl FileInput {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -233,13 +233,12 @@ impl FileInput {
         }
     }
 
-    /// The selected files (the first is `path`) - what a `multiple` input
-    /// shows after a pick of several.
+    /// Sets the selected file paths for a multi-file input (the first entry updates `path`).
     pub fn set_paths(&mut self, paths: StringVec) {
         self.file_input_state.inner = FileInputState::create_with_paths(paths);
     }
 
-    /// [`Self::set_paths`] for the builder chain.
+    /// Builder method for `set_paths`.
     #[must_use]
     pub fn with_paths(mut self, paths: StringVec) -> Self {
         self.set_paths(paths);
@@ -247,12 +246,12 @@ impl FileInput {
     }
 
     /// HTML `accept`: the kinds of file the dialog offers (see
-    /// [`FileInputStateWrapper::accept`]).
+    /// `FileInputStateWrapper::accept`).
     pub fn set_accept(&mut self, accept: StringVec) {
         self.file_input_state.accept = accept;
     }
 
-    /// [`Self::set_accept`] for the builder chain.
+    /// Builder method for `set_accept`.
     #[must_use]
     pub fn with_accept(mut self, accept: StringVec) -> Self {
         self.set_accept(accept);
@@ -264,7 +263,7 @@ impl FileInput {
         self.file_input_state.multiple = multiple;
     }
 
-    /// [`Self::set_multiple`] for the builder chain.
+    /// Builder method for `set_multiple`.
     #[must_use]
     pub const fn with_multiple(mut self, multiple: bool) -> Self {
         self.set_multiple(multiple);

@@ -513,14 +513,7 @@ impl FluentLocalizerHandle {
         }
     }
 
-    /// Add a Fluent resource (FTL content) for a specific locale.
-    ///
-    /// # Arguments
-    /// * `locale` - BCP 47 locale string (e.g., "en-US", "de-DE")
-    /// * `source` - FTL content (Fluent Translation List)
-    ///
-    /// # Returns
-    /// `true` if the resource was successfully added, `false` if there were errors.
+    /// Adds a Fluent (FTL) translation resource for `locale`, returning `true` on success.
     #[must_use]
     pub fn add_resource(&self, locale: &str, source: &str) -> bool {
         // Validate locale against the known languages list (if non-empty)
@@ -664,7 +657,7 @@ impl FluentLocalizerHandle {
         }
     }
 
-    /// Load translations from a ZIP archive (auto-detect locale from filename).
+    /// Loads `.fluent` translation files (`{locale}.fluent` or `{locale}/{filename}.fluent`) from a ZIP archive.
     #[must_use]
     pub fn load_from_zip(&self, data: &[u8]) -> FluentZipLoadResult {
         self.load_from_zip_with_locale(data, None)
@@ -1035,10 +1028,7 @@ pub fn fluent_localizer_of(
 // Syntax Checking
 // ============================================================================
 
-/// Check the syntax of a Fluent (FTL) string.
-///
-/// Returns `Ok` if the syntax is valid, or a list of error strings.
-/// Each error string has the format "line:column: message".
+/// Validates Fluent (FTL) syntax in `source`, returning line/column errors if invalid.
 #[must_use]
 pub fn check_fluent_syntax(source: &str) -> FluentSyntaxCheckResult {
     match parser::parse(source) {
@@ -1057,7 +1047,7 @@ pub fn check_fluent_syntax(source: &str) -> FluentSyntaxCheckResult {
     }
 }
 
-/// Check the syntax of a Fluent file from bytes.
+/// Validates Fluent (FTL) syntax from raw bytes, returning errors if invalid.
 #[must_use]
 pub fn check_fluent_syntax_bytes(data: &[u8]) -> FluentSyntaxCheckResult {
     match std::str::from_utf8(data) {

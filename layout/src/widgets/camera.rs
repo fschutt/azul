@@ -158,14 +158,7 @@ impl CameraWidget {
         }
     }
 
-    /// Register a consumer of the captured frames: every frame is cut to
-    /// `consumer`'s size (off the main thread) and handed to the
-    /// `on_consumer_frame` hook with `consumer.id`. The camera is opened at
-    /// the smallest size covering every consumer and the tile, so "client
-    /// Bob wants 500x200 while the local preview is 100x200" captures ONE
-    /// 500x200 frame and samples it twice - nothing larger is captured, and
-    /// nothing larger than asked is sent. A consumer with a zero size or the
-    /// reserved preview id 0 is ignored.
+    /// Registers a frame consumer sized independently from the preview (the camera captures at the smallest size covering all consumers; ID `0` and zero sizes are ignored).
     pub fn add_consumer(&mut self, consumer: FrameConsumer) {
         let mut all: Vec<FrameConsumer> = self.consumers.as_ref().to_vec();
         all.retain(|c| c.id != consumer.id);
@@ -173,7 +166,7 @@ impl CameraWidget {
         self.consumers = all.into();
     }
 
-    /// Builder form of [`add_consumer`](Self::add_consumer).
+    /// Builder form of `add_consumer`.
     #[must_use]
     pub fn with_consumer(mut self, consumer: FrameConsumer) -> Self {
         self.add_consumer(consumer);
@@ -194,7 +187,7 @@ impl CameraWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_consumer_frame`](Self::set_on_consumer_frame).
+    /// Builder form of `set_on_consumer_frame`.
     #[must_use]
     pub fn with_on_consumer_frame<C: Into<OnConsumerFrameCallback>>(
         mut self,
@@ -205,9 +198,7 @@ impl CameraWidget {
         self
     }
 
-    /// Set a hook invoked with every captured frame - for live effects, saving
-    /// frames into your data model, or sending them over the network
-    /// (azul-meet).
+    /// Sets a callback invoked with each captured camera frame.
     pub fn set_on_frame<C: Into<OnVideoFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnVideoFrame {
             refany: data,
@@ -216,7 +207,7 @@ impl CameraWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_frame`](Self::set_on_frame).
+    /// Builder form of `set_on_frame`.
     #[must_use]
     pub fn with_on_frame<C: Into<OnVideoFrameCallback>>(
         mut self,

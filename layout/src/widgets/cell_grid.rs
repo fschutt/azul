@@ -775,8 +775,7 @@ impl CellGrid {
         }
     }
 
-    /// The column letters of column `index` (0-based): "A" .. "Z", "AA",
-    /// .. "XFD" - what the header shows and an A1 reference spells.
+    /// Converts a zero-based column index to its spreadsheet column label (`"A"`..`"Z"`, `"AA"`..`"XFD"`).
     #[must_use]
     pub fn column_label(index: u32) -> AzString {
         AzString::from(column_letters(index))
@@ -803,7 +802,7 @@ impl CellGrid {
         self.view = view;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub fn with_view(mut self, view: CellGridView) -> Self {
         self.set_view(view);
@@ -815,7 +814,7 @@ impl CellGrid {
         self.id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -827,7 +826,7 @@ impl CellGrid {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -839,7 +838,7 @@ impl CellGrid {
         self.column_widths = widths;
     }
 
-    /// [`Self::set_column_widths`] for the builder chain.
+    /// Builder method for `set_column_widths`.
     #[must_use]
     pub fn with_column_widths(mut self, widths: CellGridSizeVec) -> Self {
         self.set_column_widths(widths);
@@ -851,19 +850,19 @@ impl CellGrid {
         self.row_heights = heights;
     }
 
-    /// [`Self::set_row_heights`] for the builder chain.
+    /// Builder method for `set_row_heights`.
     #[must_use]
     pub fn with_row_heights(mut self, heights: CellGridSizeVec) -> Self {
         self.set_row_heights(heights);
         self
     }
 
-    /// Sets the merged ranges (see [`Self::merges`]).
+    /// Sets the merged ranges (see `merges`).
     pub fn set_merges(&mut self, merges: CellGridRangeVec) {
         self.merges = merges;
     }
 
-    /// [`Self::set_merges`] for the builder chain.
+    /// Builder method for `set_merges`.
     #[must_use]
     pub fn with_merges(mut self, merges: CellGridRangeVec) -> Self {
         self.set_merges(merges);
@@ -885,7 +884,7 @@ impl CellGrid {
         .into();
     }
 
-    /// [`Self::set_data_source`] for the builder chain.
+    /// Builder method for `set_data_source`.
     #[must_use]
     pub fn with_data_source<C: Into<CellGridDataSourceCallback>>(
         mut self,
@@ -905,7 +904,7 @@ impl CellGrid {
         .into();
     }
 
-    /// [`Self::set_style_source`] for the builder chain.
+    /// Builder method for `set_style_source`.
     #[must_use]
     pub fn with_style_source<C: Into<CellGridStyleSourceCallback>>(
         mut self,
@@ -925,7 +924,7 @@ impl CellGrid {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<CellGridOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_event(data, cb);
@@ -938,7 +937,7 @@ impl CellGrid {
         self.viewport_height = height;
     }
 
-    /// [`Self::set_viewport`] for the builder chain.
+    /// Builder method for `set_viewport`.
     #[must_use]
     pub const fn with_viewport(mut self, width: f32, height: f32) -> Self {
         self.set_viewport(width, height);
@@ -951,7 +950,7 @@ impl CellGrid {
         self.default_row_height = row_height;
     }
 
-    /// [`Self::set_default_sizes`] for the builder chain.
+    /// Builder method for `set_default_sizes`.
     #[must_use]
     pub const fn with_default_sizes(mut self, column_width: f32, row_height: f32) -> Self {
         self.set_default_sizes(column_width, row_height);
@@ -965,7 +964,7 @@ impl CellGrid {
         self.header_height = height;
     }
 
-    /// [`Self::set_header_sizes`] for the builder chain.
+    /// Builder method for `set_header_sizes`.
     #[must_use]
     pub const fn with_header_sizes(mut self, width: f32, height: f32) -> Self {
         self.set_header_sizes(width, height);
@@ -977,7 +976,7 @@ impl CellGrid {
         self.zoom = zoom;
     }
 
-    /// [`Self::set_zoom`] for the builder chain.
+    /// Builder method for `set_zoom`.
     #[must_use]
     pub const fn with_zoom(mut self, zoom: f32) -> Self {
         self.set_zoom(zoom);
@@ -989,7 +988,7 @@ impl CellGrid {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -1002,7 +1001,7 @@ impl CellGrid {
         self.content_columns = columns;
     }
 
-    /// [`Self::set_content_extent`] for the builder chain.
+    /// Builder method for `set_content_extent`.
     #[must_use]
     pub const fn with_content_extent(mut self, rows: u32, columns: u32) -> Self {
         self.set_content_extent(rows, columns);
@@ -1015,7 +1014,7 @@ impl CellGrid {
         self.frozen_columns = columns;
     }
 
-    /// [`Self::set_frozen`] for the builder chain.
+    /// Builder method for `set_frozen`.
     #[must_use]
     pub const fn with_frozen(mut self, rows: u32, columns: u32) -> Self {
         self.set_frozen(rows, columns);
@@ -1027,7 +1026,7 @@ impl CellGrid {
         self.theme = Some(theme).into();
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -1039,7 +1038,7 @@ impl CellGrid {
         self.show_headers = show;
     }
 
-    /// [`Self::set_show_headers`] for the builder chain.
+    /// Builder method for `set_show_headers`.
     #[must_use]
     pub const fn with_show_headers(mut self, show: bool) -> Self {
         self.set_show_headers(show);
@@ -1051,7 +1050,7 @@ impl CellGrid {
         self.show_grid_lines = show;
     }
 
-    /// [`Self::set_show_grid_lines`] for the builder chain.
+    /// Builder method for `set_show_grid_lines`.
     #[must_use]
     pub const fn with_show_grid_lines(mut self, show: bool) -> Self {
         self.set_show_grid_lines(show);
@@ -1063,7 +1062,7 @@ impl CellGrid {
         self.fill_handle = show;
     }
 
-    /// [`Self::set_fill_handle`] for the builder chain.
+    /// Builder method for `set_fill_handle`.
     #[must_use]
     pub const fn with_fill_handle(mut self, show: bool) -> Self {
         self.set_fill_handle(show);
@@ -1075,7 +1074,7 @@ impl CellGrid {
         self.read_only = read_only;
     }
 
-    /// [`Self::set_read_only`] for the builder chain.
+    /// Builder method for `set_read_only`.
     #[must_use]
     pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.set_read_only(read_only);
@@ -1090,10 +1089,7 @@ impl CellGrid {
         s
     }
 
-    /// The grid's DOM. The data and style callbacks are asked ONCE for the
-    /// cells in view; the look comes from the theme module
-    /// (`themes::flat::cell_grid` / `themes::flora::cell_grid`), `None`
-    /// carrying both looks, each in its `@theme(<name>)` block.
+    /// Builds the virtualized cell grid DOM, querying data and style callbacks once per visible cell.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

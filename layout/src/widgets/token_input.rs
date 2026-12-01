@@ -144,7 +144,7 @@ impl TokenInputState {
         self.text = text;
     }
 
-    /// [`Self::set_text`] for the builder chain.
+    /// Builder method for `set_text`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
@@ -156,7 +156,7 @@ impl TokenInputState {
         self.active = OptionUsize::Some(active);
     }
 
-    /// [`Self::set_active`] for the builder chain.
+    /// Builder method for `set_active`.
     #[must_use]
     pub const fn with_active(mut self, active: usize) -> Self {
         self.set_active(active);
@@ -358,7 +358,7 @@ impl TokenInput {
         self.state = state;
     }
 
-    /// [`Self::set_state`] for the builder chain.
+    /// Builder method for `set_state`.
     #[must_use]
     pub fn with_state(mut self, state: TokenInputState) -> Self {
         self.set_state(state);
@@ -370,7 +370,7 @@ impl TokenInput {
         self.state.text = text;
     }
 
-    /// [`Self::set_text`] for the builder chain.
+    /// Builder method for `set_text`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
@@ -382,7 +382,7 @@ impl TokenInput {
         self.suggestions = suggestions;
     }
 
-    /// [`Self::set_suggestions`] for the builder chain.
+    /// Builder method for `set_suggestions`.
     #[must_use]
     pub fn with_suggestions(mut self, suggestions: StringVec) -> Self {
         self.set_suggestions(suggestions);
@@ -394,7 +394,7 @@ impl TokenInput {
         self.placeholder = placeholder;
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -406,7 +406,7 @@ impl TokenInput {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -421,7 +421,7 @@ impl TokenInput {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<TokenInputOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -436,7 +436,7 @@ impl TokenInput {
         });
     }
 
-    /// [`Self::set_on_validate`] for the builder chain.
+    /// Builder method for `set_on_validate`.
     #[must_use]
     pub fn with_on_validate<C: Into<TokenInputOnValidateCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_validate(data, callback);
@@ -448,7 +448,7 @@ impl TokenInput {
         self.max_suggestions = max;
     }
 
-    /// [`Self::set_max_suggestions`] for the builder chain.
+    /// Builder method for `set_max_suggestions`.
     #[must_use]
     pub const fn with_max_suggestions(mut self, max: usize) -> Self {
         self.set_max_suggestions(max);
@@ -460,7 +460,7 @@ impl TokenInput {
         self.allow_duplicates = allow;
     }
 
-    /// [`Self::set_allow_duplicates`] for the builder chain.
+    /// Builder method for `set_allow_duplicates`.
     #[must_use]
     pub const fn with_allow_duplicates(mut self, allow: bool) -> Self {
         self.set_allow_duplicates(allow);
@@ -472,7 +472,7 @@ impl TokenInput {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

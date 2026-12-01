@@ -198,23 +198,14 @@ pub struct TextLayout {
 impl_option!(TextLayout, OptionTextLayout, copy = false, [Debug, Clone, PartialEq]);
 
 impl TextLayout {
-    /// `text` laid out in `fonts` (a stack, best first) with `options`: each grapheme cluster in
-    /// the first font of the stack that has all of its characters, else in the one that misses
-    /// the fewest (white space in the font of the run it is in); the bidi algorithm over the
-    /// whole text; each run shaped in its font; the lines broken at spaces to fit
-    /// `options.max_width` and put in visual order. None without a font, or when the text cannot
-    /// be shaped (a shaper panic is caught here: the call never unwinds).
+    /// Shapes and wraps `text` across font fallback chain `fonts` using `options`, applying Unicode bidirectional reordering and line breaking.
+    /// Returns `None` if `fonts` is empty or shaping fails.
     #[must_use]
     pub fn create(text: AzString, fonts: FontRefVec, options: TextLayoutOptions) -> OptionTextLayout {
         layout_text(text.as_str(), fonts.as_ref(), &options).into()
     }
 
-    /// The order in which the pieces of a one-line text are seen from left to right
-    /// ([`super::cache::visual_order_of_pieces`]): `starts` are the pieces' byte offsets into
-    /// `text`, ascending; the answer holds indices into `starts`. A text set piece by piece -
-    /// the words of a label along a curve, each placed on its own - lies in this order: the
-    /// words of an Arabic name from the last to the first, the Arabic part of a Latin name
-    /// reversed in its place.
+    /// Returns indices into `starts` ordered left-to-right visually after applying the Unicode bidirectional algorithm over `text`.
     #[must_use]
     pub fn visual_order_of_pieces(text: AzString, starts: U32Vec, direction: TextLayoutDirection) -> U32Vec {
         let starts: Vec<usize> = starts.as_ref().iter().map(|s| *s as usize).collect();

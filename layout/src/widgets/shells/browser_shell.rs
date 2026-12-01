@@ -107,12 +107,12 @@ impl BrowserShell {
         }
     }
 
-    /// The tree keeps `px` while the window resizes (see [`Self::tree_width`]).
+    /// The tree keeps `px` while the window resizes (see `tree_width`).
     pub const fn set_tree_width(&mut self, px: f32) {
         self.tree_width = px;
     }
 
-    /// [`Self::set_tree_width`] for the builder chain.
+    /// Builder method for `set_tree_width`.
     #[must_use]
     pub const fn with_tree_width(mut self, px: f32) -> Self {
         self.set_tree_width(px);
@@ -120,12 +120,12 @@ impl BrowserShell {
     }
 
     /// The preview pane keeps `px` while the window resizes (see
-    /// [`Self::preview_width`]).
+    /// `preview_width`).
     pub const fn set_preview_width(&mut self, px: f32) {
         self.preview_width = px;
     }
 
-    /// [`Self::set_preview_width`] for the builder chain.
+    /// Builder method for `set_preview_width`.
     #[must_use]
     pub const fn with_preview_width(mut self, px: f32) -> Self {
         self.set_preview_width(px);
@@ -137,7 +137,7 @@ impl BrowserShell {
         self.ribbon = OptionDom::Some(ribbon);
     }
 
-    /// [`Self::set_ribbon`] for the builder chain.
+    /// Builder method for `set_ribbon`.
     #[must_use]
     pub fn with_ribbon(mut self, ribbon: Dom) -> Self {
         self.set_ribbon(ribbon);
@@ -149,7 +149,7 @@ impl BrowserShell {
         self.preview = OptionDom::Some(preview);
     }
 
-    /// [`Self::set_preview`] for the builder chain.
+    /// Builder method for `set_preview`.
     #[must_use]
     pub fn with_preview(mut self, preview: Dom) -> Self {
         self.set_preview(preview);
@@ -161,7 +161,7 @@ impl BrowserShell {
         self.details = OptionDom::Some(details);
     }
 
-    /// [`Self::set_details`] for the builder chain.
+    /// Builder method for `set_details`.
     #[must_use]
     pub fn with_details(mut self, details: Dom) -> Self {
         self.set_details(details);
@@ -173,7 +173,7 @@ impl BrowserShell {
         self.tree_visible = visible;
     }
 
-    /// [`Self::set_tree_visible`] for the builder chain.
+    /// Builder method for `set_tree_visible`.
     #[must_use]
     pub const fn with_tree_visible(mut self, visible: bool) -> Self {
         self.set_tree_visible(visible);
@@ -185,7 +185,7 @@ impl BrowserShell {
         self.tree_ratio = ratio;
     }
 
-    /// [`Self::set_tree_ratio`] for the builder chain.
+    /// Builder method for `set_tree_ratio`.
     #[must_use]
     pub const fn with_tree_ratio(mut self, ratio: f32) -> Self {
         self.set_tree_ratio(ratio);
@@ -197,7 +197,7 @@ impl BrowserShell {
         self.content_ratio = ratio;
     }
 
-    /// [`Self::set_content_ratio`] for the builder chain.
+    /// Builder method for `set_content_ratio`.
     #[must_use]
     pub const fn with_content_ratio(mut self, ratio: f32) -> Self {
         self.set_content_ratio(ratio);
@@ -209,7 +209,7 @@ impl BrowserShell {
         self.details_ratio = ratio;
     }
 
-    /// [`Self::set_details_ratio`] for the builder chain.
+    /// Builder method for `set_details_ratio`.
     #[must_use]
     pub const fn with_details_ratio(mut self, ratio: f32) -> Self {
         self.set_details_ratio(ratio);
@@ -224,7 +224,7 @@ impl BrowserShell {
         s
     }
 
-    /// The [`OfficeShell`] this shell is: the ribbon over the address bar,
+    /// The `OfficeShell` this shell is: the ribbon over the address bar,
     /// tree | content | preview, the details pane under the row.
     #[must_use]
     pub fn office_shell(self) -> OfficeShell {

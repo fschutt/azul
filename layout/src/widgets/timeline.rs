@@ -252,7 +252,7 @@ impl TimelineClip {
         self
     }
 
-    /// The colour family.
+    /// The color family.
     #[must_use]
     pub const fn with_tint(mut self, tint: TimelineClipTint) -> Self {
         self.tint = tint;
@@ -350,7 +350,7 @@ impl TimelineTrack {
         self.clips = TimelineClipVec::from_vec(clips);
     }
 
-    /// [`Self::add_clip`] for the builder chain.
+    /// Builder method for `add_clip`.
     #[must_use]
     pub fn with_clip(mut self, clip: TimelineClip) -> Self {
         self.add_clip(clip);
@@ -581,7 +581,7 @@ impl Timeline {
         self.playhead = playhead;
     }
 
-    /// [`Self::set_playhead`] for the builder chain.
+    /// Builder method for `set_playhead`.
     #[must_use]
     pub const fn with_playhead(mut self, playhead: f64) -> Self {
         self.set_playhead(playhead);
@@ -594,7 +594,7 @@ impl Timeline {
         self.pixels_per_second = pixels_per_second;
     }
 
-    /// [`Self::set_view`] for the builder chain.
+    /// Builder method for `set_view`.
     #[must_use]
     pub const fn with_view(mut self, view_start: f64, pixels_per_second: f32) -> Self {
         self.set_view(view_start, pixels_per_second);
@@ -606,7 +606,7 @@ impl Timeline {
         self.view_width = view_width;
     }
 
-    /// [`Self::set_view_width`] for the builder chain.
+    /// Builder method for `set_view_width`.
     #[must_use]
     pub const fn with_view_width(mut self, view_width: f32) -> Self {
         self.set_view_width(view_width);
@@ -618,7 +618,7 @@ impl Timeline {
         self.fps = fps;
     }
 
-    /// [`Self::set_fps`] for the builder chain.
+    /// Builder method for `set_fps`.
     #[must_use]
     pub const fn with_fps(mut self, fps: f32) -> Self {
         self.set_fps(fps);
@@ -630,7 +630,7 @@ impl Timeline {
         self.header_width = header_width;
     }
 
-    /// [`Self::set_header_width`] for the builder chain.
+    /// Builder method for `set_header_width`.
     #[must_use]
     pub const fn with_header_width(mut self, header_width: f32) -> Self {
         self.set_header_width(header_width);
@@ -642,7 +642,7 @@ impl Timeline {
         self.snapping = snapping;
     }
 
-    /// [`Self::set_snapping`] for the builder chain.
+    /// Builder method for `set_snapping`.
     #[must_use]
     pub const fn with_snapping(mut self, snapping: bool) -> Self {
         self.set_snapping(snapping);
@@ -654,7 +654,7 @@ impl Timeline {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -670,7 +670,7 @@ impl Timeline {
         .into();
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// Builder method for `set_on_event`.
     #[must_use]
     pub fn with_on_event<C: Into<TimelineOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -682,7 +682,7 @@ impl Timeline {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -717,10 +717,7 @@ impl Timeline {
         time_at(x, self.view_start, self.pixels_per_second)
     }
 
-    /// The timeline's DOM. The look comes from the theme module
-    /// (`themes::flat::timeline` / `themes::flora::timeline`); `None`
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks.
+    /// Builds the timeline DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

@@ -681,14 +681,8 @@ impl ColorU {
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
-    /// Calculate the contrast ratio between this color and another.
-    /// Returns a value between 1.0 (no contrast) and 21.0 (max contrast).
-    ///
-    /// WCAG 2.1 requirements:
-    /// - AA normal text: >= 4.5:1
-    /// - AA large text: >= 3.0:1
-    /// - AAA normal text: >= 7.0:1
-    /// - AAA large text: >= 4.5:1
+    /// Computes the WCAG 2.1 contrast ratio between this color and `other` (ranging from `1.0` to `21.0`).
+    /// WCAG thresholds: 4.5:1 (AA normal), 3.0:1 (AA large), 7.0:1 (AAA normal), and 4.5:1 (AAA large).
     #[must_use]
     pub fn contrast_ratio(&self, other: &Self) -> f32 {
         let l1 = self.relative_luminance();
@@ -793,16 +787,7 @@ impl ColorU {
         result
     }
 
-    /// Calculate the APCA (Accessible Perceptual Contrast Algorithm) contrast.
-    /// This is a newer algorithm that may replace WCAG contrast in future standards.
-    /// Returns a value between -108 (white on black) and 106 (black on white).
-    ///
-    /// **Note:** This is an approximation — it reuses the WCAG piecewise sRGB
-    /// linearization and BT.709 luminance coefficients rather than the APCA-specific
-    /// TRC exponents and coefficients from the full 0.0.98G specification.
-    ///
-    /// The sign indicates polarity (negative = light text on dark bg).
-    /// For most purposes, use the absolute value.
+    /// Computes the APCA perceptual contrast against `background`, returning roughly `-108` (white on black) to `106` (black on white).
     #[must_use]
     pub fn apca_contrast(&self, background: &Self) -> f32 {
         // APCA 0.0.98G constants
@@ -932,8 +917,8 @@ impl ColorU {
             .map_or_else(|| self.to_hash(), |system| String::from(system.as_css_str()))
     }
 
-    /// The colour as CSS writes it, lower case: `#rrggbb`, or `#rrggbbaa`
-    /// when it is not fully opaque. [`Self::parse_hex`] reads it back.
+    /// The color as CSS writes it, lower case: `#rrggbb`, or `#rrggbbaa`
+    /// when it is not fully opaque. `parse_hex` reads it back.
     #[must_use]
     pub fn to_hex(&self) -> String {
         if self.a == Self::ALPHA_OPAQUE {
@@ -943,9 +928,7 @@ impl ColorU {
         }
     }
 
-    /// Reads a hex colour: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` - the
-    /// `#` optional, any case, surrounding whitespace ignored; a missing
-    /// alpha is opaque. `None` for any other text.
+    /// Parses a hex color string (`#rgb`, `#rgba`, `#rrggbb`, or `#rrggbbaa`, with optional `#`), returning `None` if invalid.
     #[must_use]
     #[allow(clippy::many_single_char_names)] // r, g, b, a: the channels
     pub fn parse_hex(text: &str) -> Option<Self> {
@@ -978,10 +961,7 @@ impl ColorU {
         Some(Self { r, g, b, a })
     }
 
-    /// Reads any CSS colour value - a keyword (`red`), a hex colour
-    /// (`#f53`), `rgb(..)`, `hsl(..)`, ... `None` when the text is no
-    /// colour; api.json's `ColorU::from_str` answers black instead, so a
-    /// caller cannot tell `"black"` from a typo.
+    /// Parses any CSS color value (keyword, hex, `rgb(...)`, `hsl(...)`, etc.), returning `None` if the input is invalid.
     #[cfg(feature = "parser")]
     #[must_use]
     pub fn parse_css(text: &str) -> Option<Self> {
@@ -1332,7 +1312,7 @@ impl ColorU {
         Self::rgb(176, 42, 55)
     }
 
-    /// Warning button color (yellow) - used for warnings, uses BLACK text
+    /// Returns the warning yellow button background color (designed for dark text).
     #[must_use]
     pub const fn bootstrap_warning() -> Self {
         Self::rgb(255, 193, 7)
@@ -1912,25 +1892,7 @@ impl SystemColorRef {
             .find(|r| r.as_css_str().strip_prefix("system:") == Some(name))
     }
 
-    /// This reference packed into a [`ColorU`], for the colour properties
-    /// whose value type holds a bare `ColorU`: `color`, `border-*-color`,
-    /// `caret-color`, the `-azul-selection-*` colours, `scrollbar-color`,
-    /// `box-shadow` / `text-shadow` / `drop-shadow()`, `flood()` and
-    /// `column-rule-color`.
-    ///
-    /// Those value types are `repr(C)` types around `ColorU` that the
-    /// whole engine and the C API read, so they cannot hold a
-    /// `SystemColorRef`. A `system:` keyword therefore travels through the
-    /// cascade (and inheritance) as this reserved colour and is resolved
-    /// where the COMPUTED colour is read - the layout getters resolve every
-    /// colour-valued property through
-    /// [`crate::dynamic_selector::ResolveSystemColors`] against the
-    /// cascade's own context, so the keyword follows the theme the cascade
-    /// evaluated.
-    ///
-    /// The token is fully transparent: a reader that never resolves it
-    /// paints nothing rather than a wrong colour, and no VISIBLE colour a
-    /// stylesheet can name is ever mistaken for a keyword.
+    /// Returns a placeholder color token resolved at render time to this system color by the active theme.
     #[must_use]
     pub const fn to_color_token(self) -> ColorU {
         ColorU {

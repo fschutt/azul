@@ -592,12 +592,7 @@ pub enum MeasureDomMode {
 }
 
 impl VirtualViewCallbackInfo {
-    /// Report a diagnostic from inside this callback.
-    ///
-    /// The same sink `CallbackInfo::log` writes to, so a binding's callback
-    /// boundary can report a failure here instead of only to stderr - which
-    /// is what makes a failing virtual-view callback visible to the app's log
-    /// pipeline rather than only to whoever is watching the terminal.
+    /// Writes a diagnostic log entry at `level` to the application log sink.
     pub fn log(&mut self, level: crate::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
             crate::resources::AppLogLevel::Off => "off",
@@ -658,18 +653,7 @@ impl VirtualViewCallbackInfo {
         self.measure_dom_ctx = ctx;
     }
 
-    /// Measure a DOM headlessly: style + lay it out against `available`
-    /// constraints using the host window's fonts and system style, without
-    /// touching the live layout. Returns the union of all node bounds.
-    ///
-    /// Use a very tall `available.height` (e.g. `1_000_000.0`) to obtain a
-    /// DOM's natural height at a fixed width - the building block for
-    /// virtual-scroll sizing: measure one (or a few) item template(s), then
-    /// `virtual_scroll_size.height = item_height * item_count` and render
-    /// only the visible window of items. Each call is a full cold layout
-    /// pass, so cache measured sizes per item template.
-    ///
-    /// Returns `LogicalSize::zero()` when no measure hook was injected.
+    /// Styles and lays out `dom` off-screen against `available` constraints without touching the live tree (`LogicalSize::zero()` if unsupported).
     #[must_use]
     pub fn measure_dom(&self, dom: Dom, available: LogicalSize) -> LogicalSize {
         if self.measure_dom_fn.is_null() {
@@ -687,19 +671,7 @@ impl VirtualViewCallbackInfo {
         )
     }
 
-    /// Measure a DOM headlessly at the size its CONTENT asks for: as wide as
-    /// its max-content width (no wider than `bound`), and as tall as that
-    /// makes it. The natural-size counterpart of [`Self::measure_dom`],
-    /// whose block root stretches to whatever width it is given - so a
-    /// label measured that way reports the box, not the text.
-    ///
-    /// This is what a content-sized view returns as its `materialized`
-    /// rect: a text label, a badge, a popup panel. Pass a generous `bound`
-    /// (a few thousand pixels) for "unconstrained"; the view is then laid
-    /// out at the size it reports (a `VirtualView` with `width: auto` is
-    /// sized by what it returns).
-    ///
-    /// Returns `LogicalSize::zero()` when no measure hook was injected.
+    /// Measures `dom` off-screen at its intrinsic content size bounded by `bound` (`LogicalSize::zero()` if unsupported).
     #[must_use]
     pub fn measure_dom_shrink_to_fit(&self, dom: Dom, bound: LogicalSize) -> LogicalSize {
         if self.measure_dom_fn.is_null() {
@@ -803,14 +775,7 @@ impl Default for VirtualViewReturn {
 }
 
 impl VirtualViewReturn {
-    /// Creates a new `VirtualViewReturn` with updated DOM content.
-    ///
-    /// Use this when the callback has rendered new content to display.
-    ///
-    /// # Arguments
-    /// - `dom` - The new DOM to render
-    /// - `materialized` - what you rendered, and where it sits in the document
-    /// - `virtual_rect` - how big the document is (scrollbar sizing)
+    /// Creates a `VirtualViewReturn` with `dom`, materialized region `materialized`, and total virtual bounds `virtual_rect`.
     #[must_use]
     pub const fn with_dom(dom: Dom, materialized: LogicalRect, virtual_rect: LogicalRect) -> Self {
         Self {
@@ -820,15 +785,7 @@ impl VirtualViewReturn {
         }
     }
 
-    /// Creates a return value that keeps the current DOM unchanged.
-    ///
-    /// Use this when the callback determines that the existing content
-    /// is sufficient (e.g., already rendered ahead of scroll position).
-    /// This is an optimization to avoid rebuilding the DOM unnecessarily.
-    ///
-    /// # Arguments
-    /// - `materialized` - the window currently rendered, and where it sits
-    /// - `virtual_rect` - how big the document is (scrollbar sizing)
+    /// Returns a `VirtualViewReturn` keeping the existing DOM unchanged while updating `materialized` and `virtual_rect` bounds.
     #[must_use]
     pub const fn keep_current(materialized: LogicalRect, virtual_rect: LogicalRect) -> Self {
         Self {
@@ -1679,12 +1636,7 @@ impl core::fmt::Debug for LayoutCallbackInfo {
 }
 
 impl LayoutCallbackInfo {
-    /// The window's active locale (BCP 47): the one the app chose with
-    /// `CallbackInfo::set_locale`, else the system language.
-    ///
-    /// Reading it declares that the returned DOM depends on the locale, so a
-    /// locale change re-runs this callback instead of only re-translating the
-    /// DOM's `AzString::tr` strings in place.
+    /// Returns the active BCP 47 locale and subscribes this layout callback to re-run when the locale changes.
     #[must_use]
     pub fn get_locale(&self) -> &AzString {
         unsafe {
@@ -1693,11 +1645,7 @@ impl LayoutCallbackInfo {
         }
     }
 
-    /// Is the active locale written right-to-left?
-    ///
-    /// Reading it declares that the returned DOM depends on the text
-    /// direction (a mirrored layout, say), so a locale change that flips the
-    /// direction re-runs this callback.
+    /// Returns whether the active locale uses right-to-left text direction and subscribes this layout callback to direction changes.
     #[must_use]
     pub fn is_rtl(&self) -> bool {
         unsafe {
@@ -1706,12 +1654,7 @@ impl LayoutCallbackInfo {
         }
     }
 
-    /// Report a diagnostic from inside this callback.
-    ///
-    /// The same sink `CallbackInfo::log` writes to, so a binding's callback
-    /// boundary can report a failure here instead of only to stderr - which
-    /// is what makes a failing layout callback visible to the app's log
-    /// pipeline rather than only to whoever is watching the terminal.
+    /// Writes a diagnostic log entry at `level` to the application log sink.
     pub fn log(&mut self, level: crate::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
             crate::resources::AppLogLevel::Off => "off",
@@ -1768,50 +1711,19 @@ impl LayoutCallbackInfo {
         self.relayout_reason
     }
 
-    /// The id of the window this `layout()` builds: its
-    /// `FullWindowState::window_id`, the name the app gave it in its
-    /// `WindowCreateOptions` (empty when it gave none).
-    ///
-    /// One layout callback can serve several windows of one kind - two event
-    /// editors, each opened with its own id (`"editor-<event id>"`) - and
-    /// tells them apart here, where it decides which document to build.
+    /// Returns the `window_id` identifier configured in `WindowCreateOptions` (empty if unset).
     #[must_use]
     pub fn get_window_id(&self) -> AzString {
         unsafe { (*self.ref_data).window_id.clone() }
     }
 
-    /// Is the window's LOGICAL viewport wider than `width_px`?
-    ///
-    /// The structural-breakpoint helper: branch on this in `layout()` to
-    /// return an entirely different DOM per form factor
-    /// (`ribbon.dom_desktop()` vs `ribbon.dom_mobile()`), instead of
-    /// emitting both trees and toggling visibility with `@media` rules.
-    ///
-    /// CONTRACT: the framework re-invokes `layout()` on every window resize
-    /// (`RelayoutReason::Resize` - the regenerate path never takes the
-    /// layout-equivalence shortcut when the window size changed), so the
-    /// answer cannot go stale: crossing the breakpoint in either direction
-    /// re-runs `layout()` and the callback returns the other tree. If a
-    /// future optimization ever skips DOM regeneration on resize, it must
-    /// register the thresholds queried here and force a rebuild when one is
-    /// crossed - grep for this comment.
+    /// Returns whether the window's logical viewport width exceeds `width_px` (layout callbacks re-run automatically when window size changes).
     #[must_use]
     pub fn viewport_bigger_than(&self, width_px: f32) -> bool {
         self.window_size.dimensions.width > width_px
     }
 
-    /// Safe-area insets in logical px: system bars, notch / cutout, and the
-    /// on-screen keyboard.
-    ///
-    /// The same values `CallbackInfo::get_safe_area_insets` returns, made
-    /// reachable from `layout()`. They were only available from EVENT
-    /// callbacks, which is the wrong half: an app could read the notch from a
-    /// click handler but not from the function that decides where to draw.
-    ///
-    /// `keyboard` is kept separate from `bottom` deliberately. The bar is
-    /// fixed and the keyboard moves, so a layout that must stay above the IME
-    /// adds them, and one that only wants to avoid the home indicator does
-    /// not.
+    /// Returns safe-area insets (system bars, notches, and on-screen keyboard) in logical pixels for layout positioning.
     #[must_use]
     pub const fn get_safe_area_insets(&self) -> azul_css::system::SafeAreaInsets {
         // SAFETY: same contract as `get_monitors` above — `ref_data` is set
@@ -1845,23 +1757,7 @@ impl LayoutCallbackInfo {
         }
     }
 
-    /// Declare that, in the state this layout is built from, `hotkey` is a
-    /// SYSTEM-WIDE hotkey - pressed while any app has the keyboard focus -
-    /// running `callback` with `data`. The shape of `Dom::with_callback`,
-    /// with the accelerator in the event filter's place.
-    ///
-    /// Declarations are the WHOLE wanted set: an accelerator this call does
-    /// not declare (and no other window and no `AppConfig` declares) is
-    /// released after the pass. Re-declaring an accelerator with a new
-    /// callback or data swaps them without touching the OS, so declaring on
-    /// every `layout()` costs nothing. Declaring the same accelerator twice
-    /// in one pass: the last declaration wins.
-    ///
-    /// ```ignore
-    /// if state.summon_enabled {
-    ///     info.add_global_hotkey(summon_key(), data.clone(), on_summon);
-    /// }
-    /// ```
+    /// Declares a system-wide `hotkey` for this layout pass, releasing any previously declared hotkeys omitted from the pass.
     pub fn add_global_hotkey<C: Into<CoreCallback>>(
         &self,
         hotkey: crate::global_hotkey::GlobalHotkey,
@@ -1873,7 +1769,7 @@ impl LayoutCallbackInfo {
         );
     }
 
-    /// [`Self::add_global_hotkey`] with the text the desktop shows for it:
+    /// `add_global_hotkey` with the text the desktop shows for it:
     /// the Wayland portal asks the user with it and lists it in the
     /// desktop's shortcut settings.
     pub fn add_global_hotkey_with_description<C: Into<CoreCallback>>(
@@ -1891,13 +1787,7 @@ impl LayoutCallbackInfo {
         });
     }
 
-    /// Where `hotkey` stood when this pass began: `Active`, `Pending` (the
-    /// desktop has not answered yet - Wayland), `Failed` with the reason, or
-    /// `NotRegistered`.
-    ///
-    /// RECORDED: when a status changes later (the grab answered, the user
-    /// approved or declined, another app took it), this window's `layout()`
-    /// runs once more so it can show it.
+    /// Returns `hotkey`'s registration status and subscribes this layout callback to status updates.
     #[must_use]
     pub fn get_global_hotkey_status(
         &self,
@@ -1909,10 +1799,7 @@ impl LayoutCallbackInfo {
         crate::global_hotkey::status_in(snapshot.as_ref(), &hotkey)
     }
 
-    /// Every accelerator the app currently wants, holds or failed to get,
-    /// with its status, the trigger the desktop shows and its owner (this
-    /// window, another window, the app, or nobody). RECORDED like
-    /// [`Self::get_global_hotkey_status`].
+    /// Returns all registered global hotkeys with their current status and owner, and subscribes this callback to status updates.
     #[must_use]
     pub fn get_global_hotkeys(&self) -> crate::global_hotkey::GlobalHotkeyInfoVec {
         crate::global_hotkey::record_status_read();
@@ -1920,97 +1807,35 @@ impl LayoutCallbackInfo {
         unsafe { (*self.ref_data).global_hotkeys.clone() }
     }
 
-    /// Declare that the DOM this callback returns depends on `dep`.
-    ///
-    /// THE seam between "the OS appearance changed" and "this app's DOM is
-    /// now wrong". A light / dark switch, an accent-colour change, a UI-font resize
-    /// all arrive as the same kind of event, and the engine has no way to see
-    /// which of them can change what `layout()` builds — only the callback
-    /// knows.
-    ///
-    /// Declare narrowly and a change outside what you declared costs a
-    /// RESTYLE (the cascade re-resolves `system-*` colours and `@theme`
-    /// conditions against the new style, warm layout caches intact) instead
-    /// of a full `Update::RefreshDom` (re-invoke `layout()`, rebuild the
-    /// `StyledDom`, re-cascade, re-shape every run of text).
-    ///
-    /// ```ignore
-    /// // "I mirror light/dark and nothing else": switching between two
-    /// // light palettes cannot change my DOM.
-    /// info.depends_on_system_style(SystemStyleDependency::Theme);
-    /// let dark = info.get_mode() == DarkLightMode::Dark;
-    ///
-    /// // "I paint my own buttons from the OS palette": ANY palette move
-    /// // invalidates my DOM, light-to-light included.
-    /// info.depends_on_system_style(SystemStyleDependency::Colors);
-    /// ```
-    ///
-    /// Declarations UNION over the whole callback, widgets included, and the
-    /// union is conservative: one widget calling
-    /// [`Self::get_system_style`] declares [`SystemStyleDependency::Everything`]
-    /// for the entire tree, because a whole-struct read is opaque.
-    ///
-    /// Declaring NOTHING is not "depends on nothing" — an undeclared callback
-    /// is rebuilt on every system-style change, exactly as before this API
-    /// existed. Reading the `theme` field directly (`info.theme`) declares
-    /// nothing either: the engine cannot see a field read, the same way it
-    /// cannot see `info.window_size` being used to branch the DOM.
+    /// Declares that the DOM built by this layout callback depends on `dep` so unrelated system style changes only trigger a restyle instead of a full DOM rebuild.
+    /// Calling this narrows tracking; callbacks that never call it are rebuilt on every system-style change.
     #[allow(clippy::unused_self)] // C-ABI-shaped method: receiver kept for API symmetry
     pub fn depends_on_system_style(&self, dep: SystemStyleDependency) {
         record_style_dependency(dep);
     }
 
-    /// The window's light / dark MODE, declaring
-    /// [`SystemStyleDependency::Theme`].
-    ///
-    /// The tracked way to read what the `theme` field also holds. Use this
-    /// and a change that leaves the mode alone - a new accent colour, a
-    /// different light palette - will not rebuild the DOM.
-    ///
-    /// It is what the window SHOWS: the desktop's mode, or the app's mode
-    /// pin (`AppConfig::mode`, `CallbackInfo::set_mode`). Reading it is also
-    /// what makes a mode switch re-run this callback
-    /// (`RelayoutReason::ModeChange`); a callback that never reads it is
-    /// only re-styled. Not the app theme ([`Self::get_theme`]).
+    /// Returns the window's effective light/dark mode and subscribes this layout callback to re-run on mode changes (see `get_theme` for theme names).
     #[must_use]
     pub fn get_mode(&self) -> DarkLightMode {
         self.depends_on_system_style(SystemStyleDependency::Theme);
         self.mode
     }
 
-    /// The APP THEME this `layout()` builds for (`"flat"`, `"flora"`, ...;
-    /// `AppConfig::with_theme`, `CallbackInfo::set_theme`) - separate from
-    /// the light / dark mode [`Self::get_mode`] returns.
-    ///
-    /// Branch the DOM's STRUCTURE on it; its CSS needs no branch, because
-    /// `@theme(<name>)` blocks select themselves. Declares nothing: a theme
-    /// switch always re-runs `layout()` (`RelayoutReason::ThemeChange`).
-    /// A widget's `dom()`, which has no info, reads the same value through
-    /// `azul_core::app_theme::current_theme`.
+    /// Returns the active UI theme name (`"flat"`, `"flora"`, etc.; distinct from `get_mode` for light/dark polarity).
     #[allow(clippy::unused_self)] // C-ABI-shaped method: receiver kept for API symmetry
     #[must_use]
     pub fn get_theme(&self) -> AzString {
         crate::app_theme::current_theme()
     }
 
-    /// Get a clone of the system style Arc.
-    ///
-    /// Declares [`SystemStyleDependency::Everything`]: handing out the whole
-    /// struct makes the read opaque, so the honest answer is that any part of
-    /// it may have reached the DOM. A callback that only wants the palette or
-    /// the fonts should say so with [`Self::depends_on_system_style`] and
-    /// reach for [`Self::get_system_style_untracked`].
+    /// Returns the window's `SystemStyle` and registers a dependency on all system style changes (use `depends_on_system_style` + `get_system_style_untracked` to narrow).
     #[must_use]
     pub fn get_system_style(&self) -> Arc<SystemStyle> {
         self.depends_on_system_style(SystemStyleDependency::Everything);
         self.get_system_style_untracked()
     }
 
-    /// The system style WITHOUT declaring a dependency on all of it.
-    ///
-    /// For a callback that has already declared what it actually reads, and
-    /// for engine-internal readers (CSD, menus) whose output is rebuilt by
-    /// the engine itself rather than by the app's `layout()`.
+    /// Returns `SystemStyle` without automatically adding `SystemStyleDependency::Everything` (pair with explicit `depends_on_system_style` calls).
     #[must_use]
     pub fn get_system_style_untracked(&self) -> Arc<SystemStyle> {
         unsafe { (*self.ref_data).system_style.clone() }
@@ -2024,13 +1849,7 @@ impl LayoutCallbackInfo {
         unsafe { (*self.ref_data).monitors.clone() }
     }
 
-    /// #28 (d): the LARGEST monitor size in physical px — the safe upper
-    /// bound for "how much content could possibly be visible at once" when
-    /// the window's own monitor is not yet known at first layout. Apps use
-    /// it to bound how much content the first `layout()` builds (e.g. at
-    /// most monitor-height text lines, or monitor-width × monitor-height
-    /// characters for a single unbroken line), so opening a huge file never
-    /// builds an unbounded DOM. `None` when no monitor info is available.
+    /// Returns the largest connected monitor size in physical pixels to bound initial virtualized layouts, or `None` if unavailable.
     #[must_use]
     pub fn get_max_monitor_size(&self) -> azul_css::props::basic::OptionLayoutSize {
         let monitors = unsafe { &(*self.ref_data).monitors };
@@ -2142,17 +1961,7 @@ impl LayoutCallbackInfo {
         self.get_active_route()?.get_param(key)
     }
 
-    /// The pattern of the route this layout callback is rendering, e.g.
-    /// `"/user/:id"`.
-    ///
-    /// `"/"` when the app configured no routes: an app without routing is on
-    /// the default route, so a callback that branches on the pattern always
-    /// has one string to branch on rather than an empty one.
-    ///
-    /// # C API
-    /// ```c
-    /// AzString pattern = AzLayoutCallbackInfo_getRoutePattern(&info);
-    /// ```
+    /// Returns the active route pattern (such as `"/user/:id"`, defaulting to `"/"` when no routes are configured).
     #[must_use]
     pub fn get_route_pattern(&self) -> AzString {
         self.get_active_route().map_or_else(
@@ -2161,15 +1970,7 @@ impl LayoutCallbackInfo {
         )
     }
 
-    /// A route parameter by key, empty when the parameter or the route is
-    /// absent. The owned-key, owned-return form the FFI needs;
-    /// [`Self::get_route_param`] is the borrowing Rust one.
-    ///
-    /// # C API
-    /// ```c
-    /// AzString id = AzLayoutCallbackInfo_getRouteParamOrEmpty(&info,
-    ///     AzString_fromConstStr("id"));
-    /// ```
+    /// Returns the value of route parameter `key` (for example `"id"` in `/user/:id`), or an empty string if missing.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
     pub fn get_route_param_or_empty(&self, key: AzString) -> AzString {
@@ -2213,8 +2014,7 @@ impl LayoutCallbackInfo {
         answer
     }
 
-    /// Returns true if the window width is less than the given pixel value.
-    /// Recorded — see the note above these helpers.
+    /// Returns whether the window width is narrower than `px` logical pixels.
     #[must_use]
     pub fn window_width_less_than(&self, px: f32) -> bool {
         let answer = self.window_size.dimensions.width < px;

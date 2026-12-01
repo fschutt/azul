@@ -264,14 +264,13 @@ impl ColorInput {
         }
     }
 
-    /// Pin the widget theme: the input keeps this look whatever the app
-    /// theme is. Unset (`None`), it follows the app theme.
+    /// Sets the widget theme (uses the default UI theme when unset).
     #[inline]
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -327,14 +326,7 @@ impl ColorInput {
         s
     }
 
-    /// Converts this `ColorInput` into a styled [`Dom`]: the swatch, with the
-    /// picker popup attached as its (closed) transient child. The popup node
-    /// has no child: the picker's panel is built when the engine shows the
-    /// popup ([`picker_content`], A3-solver-34), so an input whose picker is
-    /// closed is two nodes, not its panel's fifty. The look comes
-    /// from the theme module (`themes::flat::color_input` /
-    /// `themes::flora::color_input`); `None` carries both
-    /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    /// Converts this `ColorInput` into a styled `Dom` node with a click callback.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

@@ -231,7 +231,7 @@ impl_vec_mut!(ShellPane, ShellPaneVec);
 
 impl ShellPane {
     /// A visible, flexible region pane with `id`, named by its id until
-    /// [`Self::with_label`].
+    /// `with_label`.
     #[must_use]
     pub fn create(id: AzString, content: Dom) -> Self {
         Self {
@@ -251,7 +251,7 @@ impl ShellPane {
         self.label = label;
     }
 
-    /// [`Self::set_label`] for the builder chain.
+    /// Builder method for `set_label`.
     #[must_use]
     pub fn with_label(mut self, label: AzString) -> Self {
         self.set_label(label);
@@ -263,43 +263,43 @@ impl ShellPane {
         self.kind = kind;
     }
 
-    /// [`Self::set_kind`] for the builder chain.
+    /// Builder method for `set_kind`.
     #[must_use]
     pub const fn with_kind(mut self, kind: ShellPaneKind) -> Self {
         self.set_kind(kind);
         self
     }
 
-    /// The pane's share of its splitter (see [`Self::ratio`]).
+    /// The pane's share of its splitter (see `ratio`).
     pub const fn set_ratio(&mut self, ratio: f32) {
         self.ratio = ratio;
     }
 
-    /// [`Self::set_ratio`] for the builder chain.
+    /// Builder method for `set_ratio`.
     #[must_use]
     pub const fn with_ratio(mut self, ratio: f32) -> Self {
         self.set_ratio(ratio);
         self
     }
 
-    /// A fixed width: the pane becomes a rail (see [`Self::width`]).
+    /// Sets a fixed rail width for the pane (see `width`).
     pub const fn set_width(&mut self, width: f32) {
         self.width = width;
     }
 
-    /// The size the pane keeps on its splitter (see [`Self::size`]).
+    /// The size the pane keeps on its splitter (see `size`).
     pub const fn set_size(&mut self, size: f32) {
         self.size = size;
     }
 
-    /// [`Self::set_size`] for the builder chain.
+    /// Builder method for `set_size`.
     #[must_use]
     pub const fn with_size(mut self, size: f32) -> Self {
         self.set_size(size);
         self
     }
 
-    /// [`Self::set_width`] for the builder chain.
+    /// Builder method for `set_width`.
     #[must_use]
     pub const fn with_width(mut self, width: f32) -> Self {
         self.set_width(width);
@@ -311,7 +311,7 @@ impl ShellPane {
         self.visible = visible;
     }
 
-    /// [`Self::set_visible`] for the builder chain.
+    /// Builder method for `set_visible`.
     #[must_use]
     pub const fn with_visible(mut self, visible: bool) -> Self {
         self.set_visible(visible);
@@ -400,7 +400,7 @@ impl OfficeShell {
         self.title_row = OptionDom::Some(title_row);
     }
 
-    /// [`Self::set_title_row`] for the builder chain.
+    /// Builder method for `set_title_row`.
     #[must_use]
     pub fn with_title_row(mut self, title_row: Dom) -> Self {
         self.set_title_row(title_row);
@@ -412,7 +412,7 @@ impl OfficeShell {
         self.ribbon = OptionDom::Some(ribbon);
     }
 
-    /// [`Self::set_ribbon`] for the builder chain.
+    /// Builder method for `set_ribbon`.
     #[must_use]
     pub fn with_ribbon(mut self, ribbon: Dom) -> Self {
         self.set_ribbon(ribbon);
@@ -424,7 +424,7 @@ impl OfficeShell {
         self.backstage = OptionDom::Some(backstage);
     }
 
-    /// [`Self::set_backstage`] for the builder chain.
+    /// Builder method for `set_backstage`.
     #[must_use]
     pub fn with_backstage(mut self, backstage: Dom) -> Self {
         self.set_backstage(backstage);
@@ -438,7 +438,7 @@ impl OfficeShell {
         self.panes = ShellPaneVec::from_vec(panes);
     }
 
-    /// [`Self::add_pane`] for the builder chain.
+    /// Builder method for `add_pane`.
     #[must_use]
     pub fn with_pane(mut self, pane: ShellPane) -> Self {
         self.add_pane(pane);
@@ -450,7 +450,7 @@ impl OfficeShell {
         self.panes = panes;
     }
 
-    /// [`Self::set_panes`] for the builder chain.
+    /// Builder method for `set_panes`.
     #[must_use]
     pub fn with_panes(mut self, panes: ShellPaneVec) -> Self {
         self.set_panes(panes);
@@ -462,7 +462,7 @@ impl OfficeShell {
         self.bottom = OptionShellPane::Some(bottom);
     }
 
-    /// [`Self::set_bottom`] for the builder chain.
+    /// Builder method for `set_bottom`.
     #[must_use]
     pub fn with_bottom(mut self, bottom: ShellPane) -> Self {
         self.set_bottom(bottom);
@@ -474,7 +474,7 @@ impl OfficeShell {
         self.right_bar = OptionDom::Some(right_bar);
     }
 
-    /// [`Self::set_right_bar`] for the builder chain.
+    /// Builder method for `set_right_bar`.
     #[must_use]
     pub fn with_right_bar(mut self, right_bar: Dom) -> Self {
         self.set_right_bar(right_bar);
@@ -486,7 +486,7 @@ impl OfficeShell {
         self.right_bar_label = label;
     }
 
-    /// [`Self::set_right_bar_label`] for the builder chain.
+    /// Builder method for `set_right_bar_label`.
     #[must_use]
     pub fn with_right_bar_label(mut self, label: AzString) -> Self {
         self.set_right_bar_label(label);
@@ -498,7 +498,7 @@ impl OfficeShell {
         self.status_bar = OptionDom::Some(status_bar);
     }
 
-    /// [`Self::set_status_bar`] for the builder chain.
+    /// Builder method for `set_status_bar`.
     #[must_use]
     pub fn with_status_bar(mut self, status_bar: Dom) -> Self {
         self.set_status_bar(status_bar);
@@ -518,7 +518,7 @@ impl OfficeShell {
         .into();
     }
 
-    /// [`Self::set_on_pane_focus`] for the builder chain.
+    /// Builder method for `set_on_pane_focus`.
     #[must_use]
     pub fn with_on_pane_focus<C: Into<ShellOnPaneFocusCallback>>(
         mut self,
@@ -542,7 +542,7 @@ impl OfficeShell {
         .into();
     }
 
-    /// [`Self::set_on_pane_resize`] for the builder chain.
+    /// Builder method for `set_on_pane_resize`.
     #[must_use]
     pub fn with_on_pane_resize<C: Into<ShellOnPaneResizeCallback>>(
         mut self,
@@ -558,7 +558,7 @@ impl OfficeShell {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -595,10 +595,7 @@ impl OfficeShell {
         ids
     }
 
-    /// The shell's DOM. The look comes from the theme module
-    /// (`themes::flat::shell_look` / `themes::flora::shell_look`); `None`
-    /// carries both looks, each in its `@theme(<name>)` block, built ONCE
-    /// from the merged look so the app's content is never cloned.
+    /// Builds the office shell DOM with themed chrome and content.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

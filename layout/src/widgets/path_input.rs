@@ -130,7 +130,7 @@ impl PathInput {
         self.placeholder = placeholder;
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -142,7 +142,7 @@ impl PathInput {
         self.browse_label = label;
     }
 
-    /// [`Self::set_browse_label`] for the builder chain.
+    /// Builder method for `set_browse_label`.
     #[must_use]
     pub fn with_browse_label(mut self, label: AzString) -> Self {
         self.set_browse_label(label);
@@ -154,7 +154,7 @@ impl PathInput {
         self.dialog_title = title;
     }
 
-    /// [`Self::set_dialog_title`] for the builder chain.
+    /// Builder method for `set_dialog_title`.
     #[must_use]
     pub fn with_dialog_title(mut self, title: AzString) -> Self {
         self.set_dialog_title(title);
@@ -166,7 +166,7 @@ impl PathInput {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -178,7 +178,7 @@ impl PathInput {
         self.directory = directory;
     }
 
-    /// [`Self::set_directory`] for the builder chain.
+    /// Builder method for `set_directory`.
     #[must_use]
     pub const fn with_directory(mut self, directory: bool) -> Self {
         self.set_directory(directory);
@@ -194,7 +194,7 @@ impl PathInput {
         .into();
     }
 
-    /// [`Self::set_on_change`] for the builder chain.
+    /// Builder method for `set_on_change`.
     #[must_use]
     pub fn with_on_change<C: Into<PathInputOnChangeCallback>>(
         mut self,
@@ -210,7 +210,7 @@ impl PathInput {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);

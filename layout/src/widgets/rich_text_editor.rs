@@ -481,13 +481,13 @@ impl RichTextEditor {
         }
     }
 
-    /// The editing host's DOM id (default [`DEFAULT_HOST_ID`]; unique in
+    /// The editing host's DOM id (default `DEFAULT_HOST_ID`; unique in
     /// its window).
     pub fn set_id(&mut self, id: AzString) {
         self.state.host_id = id;
     }
 
-    /// [`Self::set_id`] for the builder chain.
+    /// Builder method for `set_id`.
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
         self.set_id(id);
@@ -499,7 +499,7 @@ impl RichTextEditor {
         self.accessibility_name = name;
     }
 
-    /// [`Self::set_accessibility_name`] for the builder chain.
+    /// Builder method for `set_accessibility_name`.
     #[must_use]
     pub fn with_accessibility_name(mut self, name: AzString) -> Self {
         self.set_accessibility_name(name);
@@ -511,7 +511,7 @@ impl RichTextEditor {
         self.images.push(RichImageSource { src, image });
     }
 
-    /// [`Self::add_image`] for the builder chain.
+    /// Builder method for `add_image`.
     #[must_use]
     pub fn with_image(mut self, src: AzString, image: ImageRef) -> Self {
         self.add_image(src, image);
@@ -530,7 +530,7 @@ impl RichTextEditor {
         });
     }
 
-    /// [`Self::set_on_change`] for the builder chain.
+    /// Builder method for `set_on_change`.
     #[must_use]
     pub fn with_on_change<C: Into<RichTextEditorOnChangeCallback>>(
         mut self,
@@ -550,7 +550,7 @@ impl RichTextEditor {
         });
     }
 
-    /// [`Self::set_on_link`] for the builder chain.
+    /// Builder method for `set_on_link`.
     #[must_use]
     pub fn with_on_link<C: Into<RichTextEditorOnLinkCallback>>(
         mut self,
@@ -566,7 +566,7 @@ impl RichTextEditor {
         self.font_size = px;
     }
 
-    /// [`Self::set_font_size`] for the builder chain.
+    /// Builder method for `set_font_size`.
     #[must_use]
     pub const fn with_font_size(mut self, px: f32) -> Self {
         self.set_font_size(px);
@@ -578,7 +578,7 @@ impl RichTextEditor {
         self.body_points = points;
     }
 
-    /// [`Self::set_body_points`] for the builder chain.
+    /// Builder method for `set_body_points`.
     #[must_use]
     pub const fn with_body_points(mut self, points: f32) -> Self {
         self.set_body_points(points);
@@ -590,7 +590,7 @@ impl RichTextEditor {
         self.paragraph_spacing = px;
     }
 
-    /// [`Self::set_paragraph_spacing`] for the builder chain.
+    /// Builder method for `set_paragraph_spacing`.
     #[must_use]
     pub const fn with_paragraph_spacing(mut self, px: f32) -> Self {
         self.set_paragraph_spacing(px);
@@ -603,7 +603,7 @@ impl RichTextEditor {
         self.line_height = factor;
     }
 
-    /// [`Self::set_line_height`] for the builder chain.
+    /// Builder method for `set_line_height`.
     #[must_use]
     pub const fn with_line_height(mut self, factor: f32) -> Self {
         self.set_line_height(factor);
@@ -615,7 +615,7 @@ impl RichTextEditor {
         self.toolbar = toolbar;
     }
 
-    /// [`Self::set_toolbar`] for the builder chain.
+    /// Builder method for `set_toolbar`.
     #[must_use]
     pub const fn with_toolbar(mut self, toolbar: RichTextToolbar) -> Self {
         self.set_toolbar(toolbar);
@@ -627,7 +627,7 @@ impl RichTextEditor {
         self.markdown_shortcuts = on;
     }
 
-    /// [`Self::set_markdown_shortcuts`] for the builder chain.
+    /// Builder method for `set_markdown_shortcuts`.
     #[must_use]
     pub const fn with_markdown_shortcuts(mut self, on: bool) -> Self {
         self.set_markdown_shortcuts(on);
@@ -639,7 +639,7 @@ impl RichTextEditor {
         self.read_only = read_only;
     }
 
-    /// [`Self::set_read_only`] for the builder chain.
+    /// Builder method for `set_read_only`.
     #[must_use]
     pub const fn with_read_only(mut self, read_only: bool) -> Self {
         self.set_read_only(read_only);
@@ -651,7 +651,7 @@ impl RichTextEditor {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -784,10 +784,7 @@ pub(crate) fn build_chrome(chrome: RichTextEditorChrome, look: &RichTextEditorLo
 }
 
 impl RichTextEditor {
-    /// The editor's DOM: the frame (the theme's: `themes::flat::
-    /// rich_text_editor` / `themes::flora::rich_text_editor`; unpinned, both
-    /// in their `@theme` blocks), the toolbar, and the editing host with the
-    /// document, built once.
+    /// Builds the rich text editor DOM with toolbar and editable document host.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
@@ -840,15 +837,7 @@ impl RichTextEditor {
         host_dom(&self, data.as_ref(), None)
     }
 
-    /// The editing hosts of pages `first_page..first_page + page_count` of
-    /// a paginated document (`AzWriter`'s A4 sheets). `page_starts` holds the
-    /// first block of every page, in order (page `k` is the blocks from
-    /// `page_starts[k]` to the next page's first). A page's blocks are named
-    /// by their index in the whole document (`<host id>-<index>`), its host
-    /// `<host id>-page-<first block>`. The pages share ONE editor state:
-    /// typing, structural edits and commands on any page land in the one
-    /// document and its one history. No frame and no toolbar (the app draws
-    /// the sheets and the ribbon).
+    /// Builds editing host DOMs for pages `first_page..first_page + page_count` partitioned at block indices `page_starts`, sharing one editor state and undo history.
     #[must_use]
     pub fn page_doms(
         self,
@@ -866,12 +855,7 @@ impl RichTextEditor {
         self.page_doms_at(starts, first_page, page_count)
     }
 
-    /// [`Self::page_doms`] with pages that may start inside a block
-    /// (`page_starts`, one per page, in order): a page starting at byte `b`
-    /// of a block shows the block's text from `b`, the page before ends
-    /// with the text up to `b`. Both parts are the one block of the
-    /// document: typing, a caret, a selection and an edit in either part
-    /// land at their place in the whole block.
+    /// Builds paginated editing host DOMs split at byte positions `page_starts`, sharing one editor state and undo history across all pages.
     #[must_use]
     pub fn page_doms_at(
         self,
@@ -1580,7 +1564,7 @@ fn toolbar_buttons(editor: &RichTextEditor, data: &RefAny) -> Vec<Dom> {
 
 impl RichTextEditorState {
     /// The state of an editor showing `doc` (an empty history, the host id
-    /// [`DEFAULT_HOST_ID`]).
+    /// `DEFAULT_HOST_ID`).
     #[must_use]
     pub fn create(doc: RichTextDoc) -> Self {
         let mut doc = doc;
@@ -1602,10 +1586,7 @@ impl RichTextEditorState {
         self.doc.clone()
     }
 
-    /// Shows another document (another note was opened, a draft was
-    /// loaded): the history starts over. Call
-    /// `CallbackInfo::reset_editor_content` for a live editor (or use
-    /// [`Self::replace_doc`]).
+    /// Replaces the editor document and resets undo history (for a live editor callback, use `replace_doc` or `CallbackInfo::reset_editor_content`).
     pub fn set_doc(&mut self, doc: RichTextDoc) {
         let mut doc = doc;
         doc.normalize();
@@ -1617,9 +1598,7 @@ impl RichTextEditorState {
         self.revision += 1;
     }
 
-    /// Replaces the document of a LIVE editor from a callback as one undoable
-    /// step (a signature inserted, a template applied): the engine drops the
-    /// old content's editing state. Returns `RefreshDom`.
+    /// Replaces the live editor's document as a single undoable step and returns `Update::RefreshDom`.
     pub fn replace_doc(&mut self, mut info: CallbackInfo, doc: RichTextDoc) -> Update {
         let host = self.host_node(&info);
         let _ = self.sync_text(&mut info, false);
@@ -1639,9 +1618,7 @@ impl RichTextEditorState {
         self.formats_at(self.caret_block, self.caret_byte)
     }
 
-    /// The font text typed at the caret takes: the typing style's when one
-    /// was set there, else the run before the caret's (a ribbon's font and
-    /// size boxes). An empty family or a size of 0 is the editor's own.
+    /// Returns the active font at the caret (from pending typing style or preceding run; empty family or `0` size indicates editor default).
     #[must_use]
     pub fn current_font(&self) -> RichFont {
         self.font_at(self.caret_block, self.caret_byte)
@@ -1691,9 +1668,7 @@ impl RichTextEditorState {
     }
 
     /// The editing host in the window `info` runs in (looked up by
-    /// [`Self::host_id`]), if the editor is there. A paged editor
-    /// ([`RichTextEditor::page_doms`]) has one host per page: the page the
-    /// callback runs on, else the page the caret is in.
+    /// `host_id`), if the editor is there.
     #[must_use]
     pub fn host_node(&self, info: &CallbackInfo) -> Option<DomNodeId> {
         let id = self.host_id.as_str();
@@ -1719,16 +1694,12 @@ impl RichTextEditorState {
         }
     }
 
-    /// Folds what was typed and not reported yet into the document - call
-    /// it before reading [`Self::doc`] in a callback that is not the
-    /// editor's (Send, Save). Returns whether the document changed.
+    /// Flushes pending typed edits into `doc` (call before reading `doc` from external callbacks) and returns whether the document changed.
     pub fn sync(&mut self, mut info: CallbackInfo) -> bool {
         self.sync_text(&mut info, false).0
     }
 
-    /// The selection in the editor now, as spans of block text (empty for a
-    /// caret) - for an app that acts on it after its own UI takes the focus:
-    /// [`Self::set_link_on`].
+    /// Returns the editor's active text selection spans (empty for a caret), suitable for toolbar commands such as `set_link_on`.
     #[must_use]
     pub fn get_selection(&self, info: CallbackInfo) -> RichTextSpanVec {
         let spans: Vec<RichTextSpan> = selection_in(&info, self.host_id.as_str())
@@ -1738,10 +1709,7 @@ impl RichTextEditorState {
         RichTextSpanVec::from_vec(spans)
     }
 
-    /// Links `spans` (taken earlier with [`Self::get_selection`]) to `url`,
-    /// or unlinks them when `url` is empty; with no span the address goes in
-    /// at the caret as its own linked text. Returns `RefreshDom` when the
-    /// document changed.
+    /// Applies link `url` to `spans` (or inserts a linked URL at the caret if `spans` is empty; empty `url` removes links) and returns `Update::RefreshDom` on change.
     pub fn set_link_on(
         &mut self,
         mut info: CallbackInfo,

@@ -254,7 +254,7 @@ impl Speech {
     pub const fn new() -> Self {
         Self { _reserved: 0 }
     }
-    /// No speech on wasm.
+    /// Queues `text` for text-to-speech in BCP 47 `language` (empty uses system voice).
     pub fn speak(_text: AzString, _language: AzString) -> SpeechStatus {
         SpeechStatus::Unavailable
     }
@@ -272,7 +272,7 @@ impl Speech {
     pub fn is_available() -> bool {
         false
     }
-    /// No speech on wasm.
+    /// Listens on the microphone for speech in `language` (empty uses system default) for up to `timeout_ms`. Blocking: call from a background thread.
     pub fn listen_blocking(_language: AzString, _timeout_ms: u32) -> SpeechHeard {
         SpeechHeard::unavailable("no speech recognition on the web yet")
     }

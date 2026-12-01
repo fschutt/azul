@@ -1156,10 +1156,7 @@ pub struct DomSplit {
 }
 
 impl DomSplit {
-    /// [`split_dom_at_path`] for API consumers (the tuple return does not
-    /// cross the ABI): split `dom` at the root-to-node child-index `path` -
-    /// the same paths [`crate::solver3::paged_layout::StructuralBreak`]
-    /// carries and `PaginationSnapshot::break_path` hands out.
+    /// Splits `dom` at child-index `path` (such as a path from `PaginationSnapshot::break_path`).
     #[must_use]
     pub fn at_path(dom: &Dom, path: azul_css::corety::U32Vec) -> Self {
         let (head, tail) = split_dom_at_path(dom, path.as_ref());

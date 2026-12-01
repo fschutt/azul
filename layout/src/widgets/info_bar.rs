@@ -138,7 +138,7 @@ impl InfoBar {
         self.icon = icon;
     }
 
-    /// [`Self::set_icon`] for the builder chain.
+    /// Builder method for `set_icon`.
     #[must_use]
     pub fn with_icon(mut self, icon: AzString) -> Self {
         self.set_icon(icon);
@@ -150,19 +150,19 @@ impl InfoBar {
         self.action = action;
     }
 
-    /// [`Self::set_action`] for the builder chain.
+    /// Builder method for `set_action`.
     #[must_use]
     pub fn with_action(mut self, action: AzString) -> Self {
         self.set_action(action);
         self
     }
 
-    /// The strip's colour (the alert palette).
+    /// The strip's color (the alert palette).
     pub const fn set_kind(&mut self, kind: AlertKind) {
         self.kind = kind;
     }
 
-    /// [`Self::set_kind`] for the builder chain.
+    /// Builder method for `set_kind`.
     #[must_use]
     pub const fn with_kind(mut self, kind: AlertKind) -> Self {
         self.set_kind(kind);
@@ -178,7 +178,7 @@ impl InfoBar {
         .into();
     }
 
-    /// [`Self::set_on_action`] for the builder chain.
+    /// Builder method for `set_on_action`.
     #[must_use]
     pub fn with_on_action<C: Into<ButtonOnClickCallback>>(
         mut self,
@@ -194,7 +194,7 @@ impl InfoBar {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
         self.set_theme(theme);
@@ -209,10 +209,7 @@ impl InfoBar {
         s
     }
 
-    /// The strip's DOM. The look comes from the theme module
-    /// (`themes::flat::info_bar` / `themes::flora::info_bar`); `None`
-    /// carries both looks, each in its `@theme(<name>)` block, and the app
-    /// theme picks.
+    /// Builds the info bar DOM styled for the configured or active app theme.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

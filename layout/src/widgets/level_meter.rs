@@ -120,7 +120,7 @@ pub struct LevelMeter {
 }
 
 impl LevelMeter {
-    /// A horizontal meter at `level` percent (see [`rms_percent`] / [`peak_percent`]).
+    /// A horizontal meter at `level` percent (see `rms_percent` / `peak_percent`).
     #[must_use]
     pub const fn create(level: f32) -> Self {
         Self {
@@ -136,7 +136,7 @@ impl LevelMeter {
         self.level = level;
     }
 
-    /// [`Self::set_level`] for the builder chain.
+    /// Builder method for `set_level`.
     #[must_use]
     pub const fn with_level(mut self, level: f32) -> Self {
         self.set_level(level);
@@ -148,7 +148,7 @@ impl LevelMeter {
         self.orientation = orientation;
     }
 
-    /// [`Self::set_orientation`] for the builder chain.
+    /// Builder method for `set_orientation`.
     #[must_use]
     pub const fn with_orientation(mut self, orientation: LevelMeterOrientation) -> Self {
         self.set_orientation(orientation);
@@ -167,7 +167,7 @@ impl LevelMeter {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
@@ -194,9 +194,7 @@ impl LevelMeter {
         }
     }
 
-    /// Moves the meter built at `node` (the root of its `dom()`) to `level` percent in place: the
-    /// three segments resize and the accessibility value follows, without a rebuild. False when
-    /// `node` is not a meter's root.
+    /// Updates a mounted `LevelMeter` at `node` to `level` percent in place without rebuilding the parent DOM (`false` if invalid).
     pub fn update_level(info: &mut CallbackInfo, node: DomNodeId, level: f32) -> bool {
         let Some(mut data) = info.get_dataset(node) else {
             return false;
@@ -227,14 +225,14 @@ impl LevelMeter {
         true
     }
 
-    /// The level of an audio frame's samples ([`rms_percent`]), for the API.
+    /// The level of an audio frame's samples (`rms_percent`), for the API.
     #[must_use]
     pub fn level_of(frame: azul_core::audio::AudioFrame) -> f32 {
         rms_percent(frame.samples.as_ref())
     }
 
     /// A peak magnitude (`0.0..=1.0`, e.g. `AudioPlayerState::peak_left`) as a level
-    /// ([`peak_percent`]), for the API.
+    /// (`peak_percent`), for the API.
     #[must_use]
     pub fn peak_level(peak: f32) -> f32 {
         peak_percent(peak)

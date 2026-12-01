@@ -1010,31 +1010,12 @@ impl VideoEncoder {
         !self.ptr.is_null()
     }
 
-    /// Submit one `VideoFrame` (NV12, BGRA8 or RGBA8) for encoding.
-    /// `force_keyframe` requests an IDR. The frame is handed to the
-    /// encoder's own thread and this returns at once: `true` if the frame
-    /// was taken, `false` when the encoder is not open or still has three
-    /// frames to work through (a realtime encoder that falls behind drops
-    /// frames rather than queue latency). The
-    /// encoded chunks (Annex-B for H.264/H.265) come out of
-    /// [`recv_packet`](Self::recv_packet), in frame order, once encoded -
-    /// later than this call; [`flush`](Self::flush) waits for them.
-    /// Hardware and browser (WebCodecs) encoders are output-callback shaped,
-    /// so submit and poll are separate steps on every target.
+    /// Submits an RGBA `VideoFrame` for encoding (requesting an IDR keyframe when `force_keyframe` is `true`); retrieve encoded chunks via `recv_packet`.
     pub fn encode(&self, frame: VideoFrame, force_keyframe: bool) -> bool {
         self.submit(frame, force_keyframe, None)
     }
 
-    /// Submit one `VideoFrame` stamped with its own presentation time,
-    /// `timestamp_us` microseconds from the start of the stream - what an
-    /// EXPORT does: it renders frames far faster than they play, and the
-    /// rate control spends bits by the time between the stamps, so a frame
-    /// [`encode`](Self::encode) stamps with the wall clock would get a
-    /// fraction of the bitrate. Stamps must rise; one encoder takes one kind
-    /// of stamp. Otherwise as [`encode`](Self::encode), except that it WAITS
-    /// for room when the encoder thread is behind: an export must not lose a
-    /// frame, and it has no deadline to drop one for. `false` only when the
-    /// encoder is not open (or its thread is gone).
+    /// Submits a `VideoFrame` with explicit presentation timestamp `timestamp_us` (in microseconds from stream start) and optional keyframe flag.
     pub fn encode_at(&self, frame: VideoFrame, timestamp_us: u64, force_keyframe: bool) -> bool {
         self.submit(
             frame,
@@ -1043,11 +1024,7 @@ impl VideoEncoder {
         )
     }
 
-    /// Spend `kbps` kilobits a second from the next frame the encoder takes
-    /// on - what a call does when its network gets slower or faster (the
-    /// app's rate controller reads the path statistics). The stream goes on:
-    /// no new session, no forced keyframe, no frame lost. False when the
-    /// encoder is not open.
+    /// Updates target encoder bitrate to `kbps` from the next frame without resetting the stream (`false` if closed).
     pub fn set_bitrate(&self, kbps: u32) -> bool {
         match unsafe { (self.ptr as *const EncoderInner).as_ref() } {
             Some(inner) => {
@@ -1090,10 +1067,7 @@ impl VideoEncoder {
         }
     }
 
-    /// Wait until every frame handed to [`encode`](Self::encode) so far is
-    /// encoded, so [`recv_packet`](Self::recv_packet) gives back all of their
-    /// packets (end of stream, a probe, a test). Blocks the caller for as
-    /// long as that takes (one hardware encode per queued frame).
+    /// Blocks until all frames submitted to `encode` have been encoded and can be read via `recv_packet`.
     pub fn flush(&self) {
         if let Some(inner) = unsafe { (self.ptr as *const EncoderInner).as_ref() } {
             let _ = inner.thread.wait_idle(EncodeJob::Flush);
@@ -1113,7 +1087,7 @@ impl VideoEncoder {
         unsafe { (self.ptr as *const EncoderInner).as_ref() }.is_some_and(|inner| inner.hardware)
     }
 
-    /// Frames submitted to [`encode`](Self::encode) so far (stub progress).
+    /// Frames submitted to `encode` so far (stub progress).
     pub fn frames_encoded(&self) -> u64 {
         unsafe { (self.ptr as *const EncoderInner).as_ref() }
             .map(|i| i.frames_encoded)
@@ -1270,13 +1244,7 @@ impl ScreenRecorder {
             .unwrap_or(0)
     }
 
-    /// Finish the recording and resume `on_result` with a
-    /// [`ScreenRecordingResult`]: closes the encoder's input so it finalizes
-    /// the MP4, waits for it, and releases the handle. Finalizing is
-    /// asynchronous by nature (MediaRecorder's `dataavailable` on web, the
-    /// gstreamer exit here), which is why the answer is delivered as a
-    /// resume rather than returned. Same contract as every request function:
-    /// the callback never runs re-entrantly inside the requesting activation.
+    /// Finalizes the recording, closes the encoder, and invokes `on_result` with a `ScreenRecordingResult`.
     pub fn finish(
         &mut self,
         data: azul_core::refany::RefAny,
@@ -1447,14 +1415,7 @@ impl VideoDecoder {
         }
     }
 
-    /// Submit one encoded chunk (Annex-B H.264). Returns `true` if the chunk
-    /// was taken (the decoder is open and not 512 chunks behind: a codec that
-    /// stalled refuses chunks instead of queueing them for ever). It is decoded on the decoder's own
-    /// thread; the frames come out of [`recv_frame`](Self::recv_frame) once
-    /// decoded - later than this call, and decode is pipelined and B-frame
-    /// reordered, so one chunk can yield zero or several frames. The same
-    /// output-callback shape as WebCodecs, so submit and poll are separate
-    /// steps on every target.
+    /// Submits an encoded Annex-B H.264 chunk to the decoder and returns `true` if accepted; retrieve output frames with `recv_frame`.
     pub fn decode(&self, data: U8Vec) -> bool {
         let Some(inner) = (unsafe { (self.ptr as *mut DecoderInner).as_mut() }) else {
             return false;
@@ -1463,24 +1424,14 @@ impl VideoDecoder {
         inner.submit(DecodeJob::Chunk(data))
     }
 
-    /// Hand decoded frames out in `format`: an NV12 variant (the decoder's
-    /// own 4:2:0 - no conversion; a tile shows it through the GPU's YUV
-    /// shader or the CPU rasterizer's fused convert), BGRA8, or RGBA8 (the
-    /// default). Applies from the next picture. Backends that cannot give
-    /// the format hand out RGBA8; every frame says its format
-    /// (`VideoFrame::format`).
+    /// Sets the output pixel format for decoded frames (`NV12`, `BGRA8`, or `RGBA8`), taking effect at the next keyframe (falls back to `RGBA8` if unsupported).
     pub fn set_output_format(&self, format: azul_core::resources::RawImageFormat) {
         if let Some(inner) = unsafe { (self.ptr as *mut DecoderInner).as_mut() } {
             let _ = inner.submit(DecodeJob::Format(format));
         }
     }
 
-    /// Hand decoded frames out at `width` x `height` (`0 x 0`: the stream's
-    /// own size) - the size of the tile that shows them, so a 720p stream in
-    /// a small tile is scaled once, by the decoder (on the GPU with
-    /// VideoToolbox), instead of by the renderer on every paint. Applies
-    /// from the next picture. Backends that cannot scale hand out the
-    /// stream's size.
+    /// Requests decoded frames scaled to `width` x `height` (`0` x `0` keeps the stream size). Applies from the next keyframe when scaling is supported.
     pub fn set_output_size(&self, width: u32, height: u32) {
         if let Some(inner) = unsafe { (self.ptr as *mut DecoderInner).as_mut() } {
             let _ = inner.submit(DecodeJob::Size(width, height));

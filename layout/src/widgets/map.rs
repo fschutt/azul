@@ -256,10 +256,7 @@ impl MapTheme {
         )
     }
 
-    /// The credit line the design rendered under `window_theme` asks for (CC
-    /// BY 4.0 for the `OpenFreeMap` designs, Apache-2.0 for Google's night
-    /// sample); empty for the authored looks and `Custom`. Both halves are
-    /// appended to the layer's attribution by [`MapTileLayer::with_theme`].
+    /// Returns the map license attribution string required for `window_theme` (empty for custom or authored themes).
     #[must_use]
     pub fn credit(self, window_theme: DarkLightMode) -> AzString {
         AzString::from(
@@ -314,9 +311,7 @@ impl MapLook {
 }
 
 impl MapTileLayer {
-    /// Pick a theme. Appends the licence credit of BOTH its halves (where a
-    /// design has one) to the attribution, so an app that shows `attribution`
-    /// complies with CC BY whichever way the window is themed.
+    /// Selects a `MapTheme` and appends its required light/dark license attributions to the layer credit.
     #[must_use]
     pub fn with_theme(mut self, theme: MapTheme) -> Self {
         self.theme = theme;
@@ -519,7 +514,7 @@ impl MapWidget {
         self
     }
 
-    /// Pick a look for the tile layer (see [`MapTheme`]); `System` follows
+    /// Pick a look for the tile layer (see `MapTheme`); `System` follows
     /// the window's light / dark theme.
     #[must_use]
     pub fn with_theme(mut self, theme: MapTheme) -> Self {
@@ -527,9 +522,7 @@ impl MapWidget {
         self
     }
 
-    /// Tilt the camera: 0 looks straight down, [`MAX_PITCH_DEG`] is the
-    /// steepest 3D view (clamped). Rendered as a perspective transform on
-    /// the tile canvas; right-drag vertically changes it at runtime.
+    /// Sets the map camera tilt in degrees (`0` is top-down, clamped to `MAX_PITCH_DEG`).
     #[must_use]
     pub fn with_pitch(mut self, pitch_deg: f32) -> Self {
         self.viewport.pitch_deg = clamp_pitch(pitch_deg);
@@ -565,7 +558,7 @@ impl MapWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_viewport_changed`](Self::set_on_viewport_changed).
+    /// Builder form of `set_on_viewport_changed`.
     #[must_use]
     pub fn with_on_viewport_changed<C: Into<MapViewportChangedCallback>>(
         mut self,
@@ -586,7 +579,7 @@ impl MapWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_pin_tap`](Self::set_on_pin_tap).
+    /// Builder form of `set_on_pin_tap`.
     #[must_use]
     pub fn with_on_pin_tap<C: Into<MapPinTapCallback>>(
         mut self,
@@ -603,7 +596,7 @@ impl MapWidget {
         self.overlays = overlays;
     }
 
-    /// Builder form of [`set_overlays`](Self::set_overlays).
+    /// Builder form of `set_overlays`.
     #[must_use]
     pub fn with_overlays(mut self, overlays: MapOverlayVec) -> Self {
         self.set_overlays(overlays);
@@ -627,7 +620,7 @@ impl MapWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_marker_tap`](Self::set_on_marker_tap).
+    /// Builder form of `set_on_marker_tap`.
     #[must_use]
     pub fn with_on_marker_tap<C: Into<MapMarkerTapCallback>>(
         mut self,
@@ -638,13 +631,7 @@ impl MapWidget {
         self
     }
 
-    /// Set a hook fired when the map is mounted. It receives the map's current
-    /// [`MapSetup`] and returns the one to use: this is where an app hands the
-    /// map a shared `HttpClient` or `ThreadPool`. Without a hook every tile
-    /// opens its own connection on its own thread.
-    ///
-    /// Runs again if the map is mounted again, e.g. after moving to another
-    /// parent, so return the setup unchanged when there is nothing to change.
+    /// Sets a callback invoked when the map mounts to customize its `MapSetup` (for example, to supply a shared `HttpClient` or `ThreadPool`).
     pub fn set_on_mount<C: Into<MapMountCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_mount = Some(MapMount {
             refany: data,
@@ -653,20 +640,14 @@ impl MapWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_mount`](Self::set_on_mount).
+    /// Builder form of `set_on_mount`.
     #[must_use]
     pub fn with_on_mount<C: Into<MapMountCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_mount(data, callback);
         self
     }
 
-    /// Project a screen pixel `px` (relative to the map node's top-left, in a
-    /// node of size `container`) to a lat/lon on the map at `viewport`: back
-    /// through the camera's turn and tilt onto the ground, then the exact
-    /// Web-Mercator inverse. Inverse of [`px_at_latlon`](Self::px_at_latlon).
-    /// Exposed so apps don't reimplement the projection (e.g. to drop a pin
-    /// where the user tapped). A pixel above a tilted map's horizon reads as
-    /// the flat map's.
+    /// Projects container pixel `px` to geographic `(lat, lon)` under `viewport` using Web Mercator inverse math (inverse of `px_at_latlon`).
     #[must_use]
     pub fn latlon_at_px(
         viewport: MapViewport,
@@ -696,11 +677,7 @@ impl MapWidget {
         }
     }
 
-    /// Inverse of [`latlon_at_px`](Self::latlon_at_px): where `coord` lands in
-    /// container pixels at `viewport` - on the tile grid by the exact
-    /// Web-Mercator projection (the nearest of its copies around the world),
-    /// then through the camera's turn and tilt. A place behind the eye of a
-    /// tilted map reads as the flat map's pixel.
+    /// Projects geographic `coord` to container pixel coordinates under `viewport` (inverse of `latlon_at_px`).
     #[allow(clippy::cast_possible_truncation)] // bounded layout/render numeric cast
     #[must_use]
     pub fn px_at_latlon(
@@ -715,12 +692,7 @@ impl MapWidget {
         azul_core::geom::LogicalPosition::new(x as f32, y as f32)
     }
 
-    /// Moves the map built at `node` (the root of its `dom()`) to `viewport` in place: the
-    /// map's own view is drawn again and the tiles the new camera needs are fetched, but the
-    /// app's DOM is not rebuilt. A navigation follows the car with it. The zoom stays inside
-    /// the layer's range, the tilt and the turn are clamped as a drag would; the
-    /// `on_viewport_changed` hook does not fire, the app asked for the move. False when
-    /// `node` is not a map's root.
+    /// Moves the mounted map at `node` to `viewport` in place, clamping zoom/tilt/bearing without rebuilding the parent DOM (`false` if invalid).
     pub fn update_camera(info: &mut CallbackInfo, node: azul_core::dom::DomNodeId, viewport: MapViewport) -> bool {
         let Some(mut data) = info.get_dataset(node) else {
             return false;
@@ -728,10 +700,7 @@ impl MapWidget {
         move_camera(&mut data, info, viewport)
     }
 
-    /// Replaces the lines, areas and markers of the map built at `node` (the root of its
-    /// `dom()`) in place: the map's view is drawn again with them, the app's DOM is not
-    /// rebuilt. The parts of lines that did not change are not cut again. False when `node`
-    /// is not a map's root.
+    /// Replaces lines, polygons, and markers on a mounted map at `node` in place without rebuilding the parent DOM (`false` if `node` is not a map root).
     pub fn update_overlays(info: &mut CallbackInfo, node: azul_core::dom::DomNodeId, overlays: MapOverlayVec) -> bool {
         let Some(mut data) = info.get_dataset(node) else {
             return false;
@@ -739,22 +708,8 @@ impl MapWidget {
         replace_overlays(&mut data, info, overlays)
     }
 
-    /// Construct the rendered `Dom`. The returned `Dom` is a single
-    /// `<div>` with:
-    /// - A `MapTileCache` `RefAny` dataset (initialised from this widget's `viewport` + `layer`).
-    /// - A `DatasetMergeCallback` so the cache survives relayout.
-    /// - A `VirtualView` child that re-renders the visible-tile grid on bounds change.
-    /// - Mouse-down / mouse-move / mouse-up callbacks that pan the viewport while a drag is active
-    ///   (the widget owns the pan state via `MapTileCache::drag_anchor`, so user code doesn't have
-    ///   to wire anything).
-    /// - Pinch callbacks that zoom in / out.
-    ///
-    /// Tiles are fetched by the framework's built-in worker, which the map
-    /// installs when it mounts (see [`register_map_tile_fetcher`]; the dll
-    /// registers it, with the MVT / Mercator dependencies this crate does not
-    /// carry). Without a registered worker the grid renders placeholders.
-    /// Pools and limits for those fetches come from the `on_mount` hook, never
-    /// from here: building the `Dom` only describes the UI.
+    /// Builds the interactive map DOM with a `VirtualView` tile grid, mouse pan and pinch-zoom handlers, and a retained `MapTileCache`.
+    /// Configure shared `HttpClient` or `ThreadPool` resources in `set_on_mount`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use azul_core::dom::{ComponentEventFilter, EventFilter, HoverEventFilter};
@@ -2128,9 +2083,7 @@ impl MapSetup {
         self
     }
 
-    /// Keep the downloaded tiles in `dir` across restarts, at most
-    /// `max_bytes` of them (0 = 256 MB): a pan back or a restart shows them
-    /// without a download, as long as the tile server says they are fresh
+    /// Caches downloaded map tiles in `dir` up to `max_bytes` (`0` uses 256 MB).
     #[must_use]
     pub fn with_disk_cache(mut self, dir: AzString, max_bytes: u64) -> Self {
         self.disk_cache_dir = dir;
@@ -2138,10 +2091,7 @@ impl MapSetup {
         self
     }
 
-    /// Ship `tile` with the map: `bytes` are the tile as the layer's server
-    /// serves it. The map never downloads it and keeps it drawn under every
-    /// tile that has not arrived - the world tiles make a first start
-    /// without a network show the world
+    /// Bundles an offline fallback tile for `tile` used immediately before network fetches complete.
     #[must_use]
     pub fn with_seed_tile(mut self, tile: MapTileId, bytes: azul_css::U8Vec) -> Self {
         self.seed_tiles.push(MapSeedTile { tile, bytes });

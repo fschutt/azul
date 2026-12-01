@@ -122,9 +122,7 @@ impl MicrophoneWidget {
         }
     }
 
-    /// Set a hook invoked with every captured audio chunk - for saving,
-    /// effects, or sending over the network (azul-meet). The backreference DI
-    /// pattern (see `architecture.md`).
+    /// Sets a callback invoked with each captured audio chunk.
     pub fn set_on_frame<C: Into<OnAudioFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnAudioFrame {
             refany: data,
@@ -133,7 +131,7 @@ impl MicrophoneWidget {
         .into();
     }
 
-    /// Builder form of [`set_on_frame`](Self::set_on_frame).
+    /// Builder form of `set_on_frame`.
     #[must_use]
     pub fn with_on_frame<C: Into<OnAudioFrameCallback>>(
         mut self,
@@ -144,9 +142,7 @@ impl MicrophoneWidget {
         self
     }
 
-    /// Build the widget's DOM: a single invisible node, fed by a background
-    /// capture thread started on mount. Place it anywhere in your tree - the
-    /// capture lives as long as the node is mounted (unmount stops it).
+    /// Builds an invisible mount node that runs background microphone capture while present in the DOM.
     #[must_use]
     pub fn dom(self) -> Dom {
         let state = MicrophoneWidgetState {

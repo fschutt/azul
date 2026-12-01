@@ -657,23 +657,14 @@ impl NodeHierarchyItemId {
     /// Represents `None` (no node). Encoded as `inner = 0`.
     pub const NONE: Self = Self { inner: 0 };
 
-    /// Creates an `NodeHierarchyItemId` from a raw 1-based encoded value.
-    ///
-    /// # Warning
-    ///
-    /// The value must use 1-based encoding (0 = None, n = NodeId(n-1)).
-    /// Prefer using [`NodeHierarchyItemId::from_crate_internal`] instead.
+    /// Creates a `NodeHierarchyItemId` from a raw 1-based encoded index (`0` means none).
     #[inline]
     #[must_use]
     pub const fn from_raw(value: usize) -> Self {
         Self { inner: value }
     }
 
-    /// Returns the raw 1-based encoded value.
-    ///
-    /// # Warning
-    ///
-    /// The returned value uses 1-based encoding. Do NOT use as an array index!
+    /// Returns the raw 1-based encoded value (`0` means none; do not use directly as a zero-based array index).
     #[inline]
     #[must_use]
     pub const fn into_raw(&self) -> usize {
@@ -1783,16 +1774,7 @@ impl StyledDom {
         self.sync_backdrop_state();
     }
 
-    /// Creates a `StyledDom` from a recursive Dom tree with deferred CSS.
-    ///
-    /// This is the Phase 7.2 entry point: the layout callback returns a recursive
-    /// `Dom` with `css: Vec<Css>` on each node. This function:
-    ///
-    /// 1. Collects all CSS objects from the recursive tree
-    /// 2. Flattens the Dom into contiguous arrays (`CompactDom`)
-    /// 3. Merges all CSS objects and runs a single cascade pass
-    /// 4. Runs `apply_ua_css` -> `compute_inherited_values` -> `build_compact_cache`
-    /// 5. Generates anonymous table elements
+    /// Flattens `dom`, merges its CSS stylesheets, resolves the cascade and UA defaults, and returns a styled `StyledDom`.
     #[must_use]
     pub fn create_from_dom(dom: Dom) -> Self {
         Self::create_from_dom_with_context(dom, None)

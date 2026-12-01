@@ -368,7 +368,7 @@ impl ToastStack {
         self.toasts = ToastVec::from_vec(toasts);
     }
 
-    /// [`Self::add_toast`] for the builder chain.
+    /// Builder method for `add_toast`.
     #[must_use]
     pub fn with_toast(mut self, toast: Toast) -> Self {
         self.add_toast(toast);
@@ -380,7 +380,7 @@ impl ToastStack {
         self.max_visible = max_visible;
     }
 
-    /// [`Self::set_max_visible`] for the builder chain.
+    /// Builder method for `set_max_visible`.
     #[must_use]
     pub const fn with_max_visible(mut self, max_visible: usize) -> Self {
         self.set_max_visible(max_visible);
@@ -392,7 +392,7 @@ impl ToastStack {
         self.bottom_inset = px;
     }
 
-    /// [`Self::set_bottom_inset`] for the builder chain.
+    /// Builder method for `set_bottom_inset`.
     #[must_use]
     pub const fn with_bottom_inset(mut self, px: u32) -> Self {
         self.set_bottom_inset(px);
@@ -827,7 +827,7 @@ impl Toast {
         Self::with_kind(message, ToastKind::Info)
     }
 
-    /// Creates a new toast with the given message and colour variant.
+    /// Creates a new toast with the given message and color variant.
     #[inline]
     #[must_use]
     pub fn with_kind(message: AzString, kind: ToastKind) -> Self {
@@ -861,7 +861,7 @@ impl Toast {
         });
     }
 
-    /// [`Self::set_action`] for the builder chain.
+    /// Builder method for `set_action`.
     #[inline]
     #[must_use]
     pub fn with_action<C: Into<ToastOnDismissCallback>>(
@@ -881,7 +881,7 @@ impl Toast {
         self.auto_dismiss_ms = ms;
     }
 
-    /// [`Self::set_auto_dismiss`] for the builder chain.
+    /// Builder method for `set_auto_dismiss`.
     #[inline]
     #[must_use]
     pub const fn with_auto_dismiss(mut self, ms: u32) -> Self {
@@ -896,7 +896,7 @@ impl Toast {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -918,17 +918,13 @@ impl Toast {
         })
     }
 
-    /// Sets the colour variant.
-    ///
-    /// Does not touch `container_style`: the style is resolved from `kind` when
-    /// the DOM is built, so changing the kind is enough. Writing it here would
-    /// also overwrite a caller's explicit style.
+    /// Sets the color variant, recomputing the container style.
     #[inline]
     pub const fn set_kind(&mut self, kind: ToastKind) {
         self.kind = kind;
     }
 
-    /// Builder-style setter for the colour variant.
+    /// Builder-style setter for the color variant.
     #[inline]
     #[must_use]
     pub const fn with_toast_kind(mut self, kind: ToastKind) -> Self {

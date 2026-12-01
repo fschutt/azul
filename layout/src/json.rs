@@ -139,7 +139,7 @@ pub fn refany_serialize_to_json(refany: &RefAny) -> OptionJson {
     }
 }
 
-/// Deserialize JSON into a `RefAny` using the provided deserialize function.
+/// Deserializes this `Json` value into a `RefAny` using a function pointer obtained from `RefAny::get_deserialize_fn`.
 #[cfg(feature = "json")]
 #[must_use]
 pub fn json_deserialize_to_refany(json: Json, deserialize_fn: usize) -> ResultRefAnyString {

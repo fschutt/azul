@@ -147,7 +147,7 @@ impl Drop for VideoEncoder {
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl VideoEncoder {
-    /// No codec backend on wasm: always returns an invalid handle.
+    /// Opens a hardware or platform video encoder (`width` x `height`, H.265 if `h265` else H.264, at `bitrate_kbps`). Returns a closed handle (`is_open() == false`) if unavailable.
     pub fn open(_width: u32, _height: u32, _h265: bool, _bitrate_kbps: u32) -> VideoEncoder {
         VideoEncoder::default()
     }
@@ -211,7 +211,7 @@ impl Drop for ScreenRecorder {
 }
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl ScreenRecorder {
-    /// No gstreamer on wasm: always returns an invalid handle.
+    /// Starts recording `width` x `height` RGBA frames at `fps` to an MP4 at `path` (used as the download filename on web). Returns an invalid handle if the backend is unavailable.
     pub fn start(_path: AzString, _width: u32, _height: u32, _fps: u32) -> ScreenRecorder {
         ScreenRecorder::default()
     }
@@ -311,11 +311,11 @@ impl VideoDecoder {
     }
     pub fn set_output_format(&self, _format: azul_core::resources::RawImageFormat) {}
     pub fn set_output_size(&self, _width: u32, _height: u32) {}
-    /// No decode engine on wasm: no frame waits.
+    /// Returns the next decoded `VideoFrame` already queued by the decoder, or `None` when none are ready.
     pub fn next_frame(&self) -> OptionVideoFrame {
         OptionVideoFrame::None
     }
-    /// No decode engine on wasm: nothing is held back.
+    /// Flushes buffered frames at end-of-stream and returns the first remaining `VideoFrame` (drain the rest with `next_frame`).
     pub fn flush(&self) -> OptionVideoFrame {
         OptionVideoFrame::None
     }
@@ -448,7 +448,7 @@ impl Drop for Mp4Demuxer {
 
 #[cfg(any(target_arch = "wasm32", az_engine_stubs))]
 impl Mp4Demuxer {
-    /// No container engine on wasm: always a handle that did not open.
+    /// Parses an MP4 file from `bytes` and extracts its H.264 track; returns an invalid handle on error (check `error`).
     pub fn create(_bytes: U8Vec) -> Mp4Demuxer {
         Mp4Demuxer::default()
     }

@@ -714,12 +714,12 @@ impl ComboBox {
     }
 
     /// A second line under each option (`details[i]` under item `i`; see
-    /// [`ComboBoxStateWrapper::item_details`]).
+    /// `ComboBoxStateWrapper::item_details`).
     pub fn set_item_details(&mut self, details: StringVec) {
         self.combo_state.item_details = details;
     }
 
-    /// [`Self::set_item_details`] for the builder chain.
+    /// Builder method for `set_item_details`.
     #[must_use]
     pub fn with_item_details(mut self, details: StringVec) -> Self {
         self.set_item_details(details);
@@ -727,12 +727,12 @@ impl ComboBox {
     }
 
     /// A line at the end of the list that is not an option (see
-    /// [`Self::status`]).
+    /// `status`).
     pub fn set_status(&mut self, status: AzString) {
         self.status = OptionString::Some(status);
     }
 
-    /// [`Self::set_status`] for the builder chain.
+    /// Builder method for `set_status`.
     #[must_use]
     pub fn with_status(mut self, status: AzString) -> Self {
         self.set_status(status);
@@ -740,12 +740,12 @@ impl ComboBox {
     }
 
     /// Typing opens the closed list (see
-    /// [`ComboBoxStateWrapper::open_on_type`]).
+    /// `ComboBoxStateWrapper::open_on_type`).
     pub const fn set_open_on_type(&mut self, open_on_type: bool) {
         self.combo_state.open_on_type = open_on_type;
     }
 
-    /// [`Self::set_open_on_type`] for the builder chain.
+    /// Builder method for `set_open_on_type`.
     #[must_use]
     pub const fn with_open_on_type(mut self, open_on_type: bool) -> Self {
         self.set_open_on_type(open_on_type);
@@ -765,7 +765,7 @@ impl ComboBox {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
@@ -950,13 +950,8 @@ impl ComboBox {
         s
     }
 
-    /// Renders the combobox into a [`Dom`] subtree with the `__azul-native-combobox`
+    /// Renders the combobox into a `Dom` subtree with the `__azul-native-combobox`
     /// class.
-    ///
-    /// Rendering goes through the theme modules (as `Button::dom` does): each
-    /// hands [`Self::build`] its skin. Unpinned (`theme: None`), the combobox
-    /// follows the APP theme: built in the look of the theme its DOM is
-    /// built for.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

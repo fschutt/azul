@@ -290,10 +290,7 @@ impl MoneyLocale {
         self
     }
 
-    /// The locale of a BCP 47 tag (`de-DE`, `fr`, `pt_BR`, `en-US`): the
-    /// common locales' separators and currency position; English for a tag
-    /// it does not know. For the platform's exact answer use
-    /// [`Self::from_sample`] with a number the app's localizer formatted.
+    /// Returns number formatting separators and currency placement for a BCP 47 tag (falling back to English if unknown; prefer `from_sample` for exact OS formatting).
     #[must_use]
     pub fn from_tag(tag: AzString) -> Self {
         let tag = tag.as_str().trim().to_ascii_lowercase().replace('_', "-");
@@ -341,13 +338,7 @@ impl MoneyLocale {
         }
     }
 
-    /// The separators read off `sample`, the number 1234567.89 as a
-    /// localizer writes it (`"1,234,567.89"`, `"1.234.567,89"`,
-    /// `"1 234 567,89"`, `"1'234'567.89"`): the decimal point is the
-    /// separator before the last two digits, the grouping separator the
-    /// first one before it. The currency goes after the amount in a locale
-    /// with a decimal comma, before it otherwise. English when the sample
-    /// has no decimal point.
+    /// Infers decimal separator, grouping separator, and currency placement from a formatted sample of `1234567.89`.
     #[must_use]
     pub fn from_sample(sample: AzString) -> Self {
         // The separators: every run of non-digits BETWEEN two digits (a sign
@@ -1124,7 +1115,7 @@ pub(crate) struct MoneyInputData {
 
 impl MoneyInput {
     /// A money input holding `amount` minor units of `currency` (written in
-    /// English until [`Self::with_locale`]).
+    /// English until `with_locale`).
     #[must_use]
     pub fn create(amount: i64, currency: MoneyCurrency) -> Self {
         let mut m = Self::create_empty(currency);
@@ -1158,7 +1149,7 @@ impl MoneyInput {
         self.money_state.inner.amount = amount;
     }
 
-    /// [`Self::set_amount`] for the builder chain.
+    /// Builder method for `set_amount`.
     #[must_use]
     pub const fn with_amount(mut self, amount: OptionI64) -> Self {
         self.set_amount(amount);
@@ -1170,7 +1161,7 @@ impl MoneyInput {
         self.locale = locale;
     }
 
-    /// [`Self::set_locale`] for the builder chain.
+    /// Builder method for `set_locale`.
     #[must_use]
     pub const fn with_locale(mut self, locale: MoneyLocale) -> Self {
         self.set_locale(locale);
@@ -1183,7 +1174,7 @@ impl MoneyInput {
         self.money_state.inner.min = OptionI64::Some(min);
     }
 
-    /// [`Self::set_min`] for the builder chain.
+    /// Builder method for `set_min`.
     #[must_use]
     pub const fn with_min(mut self, min: i64) -> Self {
         self.set_min(min);
@@ -1196,7 +1187,7 @@ impl MoneyInput {
         self.money_state.inner.max = OptionI64::Some(max);
     }
 
-    /// [`Self::set_max`] for the builder chain.
+    /// Builder method for `set_max`.
     #[must_use]
     pub const fn with_max(mut self, max: i64) -> Self {
         self.set_max(max);
@@ -1208,7 +1199,7 @@ impl MoneyInput {
         self.money_state.inner.allow_negative = allow_negative;
     }
 
-    /// [`Self::set_allow_negative`] for the builder chain.
+    /// Builder method for `set_allow_negative`.
     #[must_use]
     pub const fn with_allow_negative(mut self, allow_negative: bool) -> Self {
         self.set_allow_negative(allow_negative);
@@ -1220,7 +1211,7 @@ impl MoneyInput {
         self.text_input.set_placeholder(placeholder);
     }
 
-    /// [`Self::set_placeholder`] for the builder chain.
+    /// Builder method for `set_placeholder`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
@@ -1232,7 +1223,7 @@ impl MoneyInput {
         self.show_currency = show_currency;
     }
 
-    /// [`Self::set_show_currency`] for the builder chain.
+    /// Builder method for `set_show_currency`.
     #[must_use]
     pub const fn with_show_currency(mut self, show_currency: bool) -> Self {
         self.set_show_currency(show_currency);
@@ -1248,7 +1239,7 @@ impl MoneyInput {
         self.money_state.on_change = Some(MoneyInputOnChange::create(data, callback)).into();
     }
 
-    /// [`Self::set_on_change`] for the builder chain.
+    /// Builder method for `set_on_change`.
     #[must_use]
     pub fn with_on_change<C: Into<MoneyInputOnChangeCallback>>(
         mut self,
@@ -1268,7 +1259,7 @@ impl MoneyInput {
         self.money_state.on_commit = Some(MoneyInputOnCommit::create(data, callback)).into();
     }
 
-    /// [`Self::set_on_commit`] for the builder chain.
+    /// Builder method for `set_on_commit`.
     #[must_use]
     pub fn with_on_commit<C: Into<MoneyInputOnCommitCallback>>(
         mut self,
@@ -1284,7 +1275,7 @@ impl MoneyInput {
         self.theme = OptionUiTheme::Some(theme);
     }
 
-    /// [`Self::set_theme`] for the builder chain.
+    /// Builder method for `set_theme`.
     #[must_use]
     pub const fn with_theme(mut self, theme: UiTheme) -> Self {
         self.set_theme(theme);
