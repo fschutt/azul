@@ -1,14 +1,8 @@
-//! The DOM-fragment LOWERING (`azul_core::codegen::dom::lower_xml_fragment`,
-//! `lower_xml_fragment_app`): a builder subtree, a component template or a
-//! page body → the codegen IR (`azul_css::codegen::ir`) that every binding
-//! language's printer turns into source. Needs azul-core's `codegen` feature.
+//! Tests for lowering DOM fragments (`azul_core::codegen::dom::lower_xml_fragment`,
+//! `lower_xml_fragment_app`) into language-independent codegen IR (`azul_css::codegen::ir`).
 //!
-//! The printers are tested in ONE place, B2's golden harness
-//! (`css/tests/codegen_goldens.rs`, cases `dom_card` / `dom_library` /
-//! `dom_app` built in `css/tests/codegen_cases/mod.rs`). These tests pin
-//! that the lowering produces exactly those IR values from markup, and the
-//! lowering decisions (constructors, CSS, placeholders, whitespace) in IR
-//! terms, independent of any language.
+//! Requires the `codegen` feature. Language-specific printers are tested in
+//! `css/tests/codegen_goldens.rs`.
 
 use azul_core::{
     codegen::{
@@ -26,7 +20,7 @@ use azul_css::{
     AzString,
 };
 
-// ── tree helpers ──
+// Tree helpers
 
 fn node(tag: &str, attrs: &[(&str, &str)], children: Vec<XmlNodeChild>) -> XmlNode {
     XmlNode {
@@ -52,7 +46,7 @@ fn el(tag: &str, attrs: &[(&str, &str)], children: Vec<XmlNodeChild>) -> XmlNode
     XmlNodeChild::Element(node(tag, attrs, children))
 }
 
-// ── IR helpers (the same spelling as css/tests/codegen_cases) ──
+// IR helpers (matching css/tests/codegen_cases)
 
 fn dom(m: &str, args: Vec<Expr>) -> Expr {
     Expr::call("Dom", m, args)
@@ -74,7 +68,7 @@ fn ir(nodes: &[XmlNodeChild], css: &str, params: Option<&[FragmentParam]>) -> Ex
         .value
 }
 
-// ── the cases the printers are golden-tested with ──
+// Golden-tested IR cases
 
 #[test]
 fn a_converted_components_template_lowers_to_the_ir_the_printers_are_tested_with() {
@@ -181,12 +175,12 @@ fn a_page_body_lowers_to_an_app_whose_body_is_the_window() {
         })
     );
 
-    // Anything but a body goes INTO one.
+    // Non-body root elements are wrapped inside a body element.
     let p = lower_xml_fragment_app(&[el("p", &[], vec![txt("x")])], "", "T");
     assert!(!p.app.expect("an app").is_body);
 }
 
-// ── lowering decisions ──
+// Lowering decisions
 
 #[test]
 fn a_matching_stylesheet_rule_comes_before_the_style_attribute_in_with_css() {
@@ -305,7 +299,7 @@ fn inline_content_keeps_the_space_before_the_next_element() {
     );
 }
 
-// ── printing through B2's printers ──
+// Language printer integration tests
 
 #[test]
 fn every_language_prints_a_fragment_or_says_why_it_cannot() {

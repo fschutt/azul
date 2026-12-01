@@ -158,11 +158,8 @@ impl LogicalRect {
         let dx_right_edge = self.max_x() - other.x;
         let dy_top_edge = other.y - self.min_y();
         let dy_bottom_edge = self.max_y() - other.y;
-        // Edge semantics must match `contains`: left/top inclusive (`>= min`),
-        // right/bottom exclusive (`< max`). Previously all four edges were
-        // exclusive, so a point exactly on the left/top edge hit-tested as a
-        // miss even though `contains` reported it inside — dropping/duplicating
-        // hits on shared edges between adjacent rects.
+        // Edge semantics match `contains`: left/top inclusive (`>= min`),
+        // right/bottom exclusive (`< max`), avoiding shared-edge hit mismatches.
         if dx_left_edge >= 0.0 && dx_right_edge > 0.0 && dy_top_edge >= 0.0 && dy_bottom_edge > 0.0
         {
             Some(LogicalPosition::new(dx_left_edge, dy_top_edge))
@@ -197,10 +194,7 @@ use core::{
 use azul_css::props::layout::LayoutWritingMode;
 
 /// A 2D position in logical (DPI-independent) coordinates.
-// PartialEq is hand-implemented over `quantize()` (see below) so that equality
-// agrees with the quantized `Ord`/`Hash`. A derived field-wise `PartialEq`
-// compared raw f32, so `a == b` could be false while `a.cmp(b) == Equal`,
-// breaking `BTreeMap`/`HashMap` lookups keyed on these types.
+// Hand-implemented over `quantize()` so equality matches `Ord`/`Hash` for map lookups.
 #[derive(Default, Copy, Clone)]
 #[repr(C)]
 pub struct LogicalPosition {
@@ -283,17 +277,11 @@ const DECIMAL_MULTIPLIER: f32 = 1000.0;
 // intentional fixed-point quantization: the truncation IS the rounding step.
 #[allow(clippy::cast_possible_truncation)]
 fn quantize(value: f32) -> i64 {
-    // NaN has no meaningful position in a total order. Map it to a single fixed
-    // sentinel (`i64::MIN`) so all NaNs compare equal to each other and sort
-    // below every real value — and, critically, do NOT collide with `0.0`
-    // (the old `NaN as isize == 0` behaviour aliased NaN onto the origin).
+    // Map NaN to `i64::MIN` so all NaNs compare equal and sort below finite values without colliding with `0.0`.
     if value.is_nan() {
         return i64::MIN;
     }
-    // `f32 as i64` saturates on overflow (since Rust 1.45), so an out-of-range
-    // coordinate clamps to `i64::{MIN,MAX}` instead of wrapping. `isize` was
-    // only 32-bit on wasm32, so a large coordinate overflowed there — `i64` is
-    // wide enough on every target.
+    // `f32 as i64` saturates on overflow (clamping to `i64::{MIN, MAX}`) and avoids 32-bit `isize` overflow on wasm32.
     (value * DECIMAL_MULTIPLIER) as i64
 }
 
@@ -303,8 +291,7 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd]
 );
 
-// PartialOrd delegates to the quantized Ord (the derived field-wise PartialOrd
-// compared raw f32 and diverged from this quantized order — a latent bug).
+// Delegate `PartialOrd` to the quantized `Ord` so ordering matches `Ord`/`PartialEq`/`Hash`.
 impl PartialOrd for LogicalPosition {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -429,8 +416,7 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd]
 );
 
-// PartialOrd delegates to the quantized Ord (the derived field-wise PartialOrd
-// compared raw f32 and diverged from this quantized order — a latent bug).
+// Delegate `PartialOrd` to the quantized `Ord` so ordering matches `Ord`/`PartialEq`/`Hash`.
 impl PartialOrd for LogicalSize {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -686,13 +672,9 @@ impl PhysicalSize<u32> {
 
 /// Marker enum documenting which coordinate space a geometric value is in.
 ///
-/// This is for documentation and debugging purposes only — it does not enforce
-/// type safety at compile time. Use comments like `[CoordinateSpace::Window]`
-/// or `[CoordinateSpace::ScrollFrame]` in code to document coordinate contexts.
-///
-/// **Common bug pattern:** passing `Window`-space coordinates where
-/// `ScrollFrame`-space is expected (or vice versa). The scroll frame creates a
-/// new spatial node, so primitives must be offset by the frame origin.
+/// Used in comments (such as `[CoordinateSpace::Window]` or `[CoordinateSpace::ScrollFrame]`)
+/// rather than enforcing compile-time type safety; primitives inside a scroll frame must be
+/// offset by the frame origin.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum CoordinateSpace {
@@ -711,9 +693,7 @@ pub enum CoordinateSpace {
     ReferenceFrame,
 }
 
-// =============================================================================
-// Type-safe coordinate newtypes for API clarity
-// =============================================================================
+// Type-safe coordinate newtypes
 
 /// Screen coordinates in logical pixels relative to the primary monitor origin (falls back to window-local coordinates on Wayland).
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]

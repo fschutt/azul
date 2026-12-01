@@ -127,9 +127,8 @@ impl fmt::Debug for Refstr {
 impl Refstr {
     #[must_use]
     pub const fn as_str(&self) -> &str {
-        // AUDIT: `from_raw_parts`/`from_utf8_unchecked` are UB on a null ptr
-        // (even with len==0). FFI callers can hand us a null/empty Refstr, so
-        // return an empty `&str` instead of forming a slice over null.
+        // Guard against null/empty FFI `Refstr` before calling `from_raw_parts` /
+        // `from_utf8_unchecked` (UB on null even with `len == 0`).
         if self.ptr.is_null() || self.len == 0 {
             return "";
         }
@@ -171,7 +170,7 @@ impl fmt::Debug for RefstrVecRef {
 impl RefstrVecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[Refstr] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -222,14 +221,14 @@ impl From<&mut [GLint64]> for GLint64VecRefMut {
 impl GLint64VecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLint64] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLint64] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -271,14 +270,14 @@ impl From<&mut [GLfloat]> for GLfloatVecRefMut {
 impl GLfloatVecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLfloat] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLfloat] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -320,14 +319,14 @@ impl From<&mut [GLint]> for GLintVecRefMut {
 impl GLintVecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLint] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLint] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -369,7 +368,7 @@ impl From<&[GLuint]> for GLuintVecRef {
 impl GLuintVecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLuint] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -411,7 +410,7 @@ impl From<&[GLenum]> for GLenumVecRef {
 impl GLenumVecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLenum] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -447,7 +446,7 @@ impl From<&[u8]> for U8VecRef {
 impl U8VecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[u8] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -524,7 +523,7 @@ impl From<&[f32]> for F32VecRef {
 impl F32VecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[f32] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -566,7 +565,7 @@ impl From<&[i32]> for I32VecRef {
 impl I32VecRef {
     #[must_use]
     pub const fn as_slice(&self) -> &[i32] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -608,14 +607,14 @@ impl From<&mut [GLboolean]> for GLbooleanVecRefMut {
 impl GLbooleanVecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[GLboolean] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     const fn as_mut_slice(&mut self) -> &mut [GLboolean] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -657,7 +656,7 @@ impl From<&mut [u8]> for U8VecRefMut {
 impl U8VecRefMut {
     #[must_use]
     pub const fn as_slice(&self) -> &[u8] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &[];
         }
@@ -666,7 +665,7 @@ impl U8VecRefMut {
     /// The bytes, to write (a function of the API that fills or blends a buffer the caller
     /// lends it)
     pub const fn as_mut_slice(&mut self) -> &mut [u8] {
-        // AUDIT: `from_raw_parts` is UB on a null ptr; guard FFI null/empty.
+        // Guard FFI null/empty before calling `from_raw_parts` (UB on null).
         if self.ptr.is_null() || self.len == 0 {
             return &mut [];
         }
@@ -1162,12 +1161,10 @@ fn shader_with_glsl_version(src: &[u8], version_line: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Try to compile+link a vertex+fragment program at a specific GLSL `#version`.
-/// Returns the linked program id, or `None` (after cleanup) on ANY compile or
-/// link failure. This is how we PROVE a GL context is actually usable and which
-/// `#version` its driver accepts -- creating a context can succeed yet leave it
-/// unable to compile our shaders (broken driver, or a GLES context that rejects
-/// the desktop `#version 150`).
+/// Attempts to compile and link a vertex+fragment program at `version_line`.
+///
+/// Returns `None` after cleanup on any compile or link failure; used to verify which GLSL
+/// `#version` the active GL/GLES driver actually supports.
 #[cfg(feature = "std")]
 // OpenGL binding: gl::* enum constants passed to the gl API as GLint/GLenum.
 #[allow(clippy::cast_possible_wrap)]
@@ -1234,16 +1231,10 @@ const fn glsl_version_candidates(gl_type: GlType) -> &'static [&'static [u8]] {
 impl GlContextPtr {
     #[must_use]
     pub fn new(renderer_type: RendererType, gl_context: Rc<GenericGlContext>) -> Self {
-        // Only attempt the SVG/FXAA GL shaders for a real GPU. In Software/CPU
-        // mode nothing composites through them.
-        //
-        // PROVE the context is usable rather than trusting context creation: try
-        // compiling the SVG program at each candidate `#version` for this context
-        // type (desktop GL 1.50/3.30/1.40, or GLES 3.00/1.00) and use the first
-        // that compiles+links for ALL programs. A GLES GPU (mobile) rejects the
-        // desktop `#version 150`, and a broken driver rejects everything -- in the
-        // latter case all program IDs stay 0 and `is_gl_usable()` returns false so
-        // the window can fall back to CPU rendering.
+        // Skip SVG/FXAA GL shaders in Software/CPU mode where they are unused.
+        // Compile SVG shaders across candidate GLSL versions (desktop 1.50/3.30/1.40 or
+        // GLES 3.00/1.00) to verify driver shader compilation; on total failure all program
+        // IDs stay 0 so `is_gl_usable()` falls back to CPU rendering.
         #[cfg(feature = "std")]
         let (
             svg_program_id,
@@ -1354,10 +1345,8 @@ impl GlContextPtr {
     }
 }
 
-// This impl is the OpenGL API wrapper: every method mirrors a C/gleam GL call and
-// takes the C-ABI argument types (GlVoidPtrConst, *VecRef, …) BY VALUE to match that
-// ABI/FFI calling convention. Switching them to references would break the contract,
-// so needless_pass_by_value is allowed for the whole GL-binding impl.
+// OpenGL API wrapper: methods mirror C/gleam GL calls and take C-ABI types
+// (`GlVoidPtrConst`, `*VecRef`, etc.) by value to match the FFI convention.
 #[allow(clippy::needless_pass_by_value)]
 impl GlContextPtr {
     /// Returns whether the active context uses desktop OpenGL (`GlType::Gl`) or OpenGL ES (`GlType::Gles`).
@@ -1469,12 +1458,8 @@ impl GlContextPtr {
         format: GLenum,
         pixel_type: GLenum,
     ) -> U8Vec {
-        // gl-context-loader's own read_pixels sizes the buffer as
-        // width*height*bytes_per_component and OMITS the format's channel count, so a
-        // 2x3 RGBA/UNSIGNED_BYTE read allocates 6 bytes instead of 24 — a heap overflow
-        // once a real driver writes the pixels. Size it correctly from format + type and
-        // read into our own buffer. (Raw GL enum values so this doesn't depend on which
-        // constants the gl module happens to re-export.)
+        // `gl-context-loader::read_pixels` sizes its buffer without multiplying by channel count,
+        // so read into our own format/type-sized buffer (raw GL enum values avoid re-export gaps).
         let channels: usize = match format {
             // RED, ALPHA, LUMINANCE, DEPTH_COMPONENT, STENCIL_INDEX, RED_INTEGER
             0x1903 | 0x1906 | 0x1909 | 0x1902 | 0x1901 | 0x8D94 => 1,
@@ -3040,8 +3025,8 @@ impl Ord for GlContextPtr {
 /// Saved OpenGL state for save/restore around framebuffer operations.
 /// Used by `Texture::clear()` and `GlShader::draw()` to avoid corrupting
 /// the caller's GL state.
-// the `current_` prefix is intentional: each field holds the saved CURRENT GL
-// binding captured at save() to be restored in restore().
+// The `current_` prefix is intentional: each field stores the GL binding captured
+// in `save()` to be restored in `restore()`.
 #[allow(clippy::struct_field_names)]
 struct GlStateSave {
     current_multisample: [u8; 1],
@@ -3081,9 +3066,8 @@ impl GlStateSave {
             gl::VERTEX_ARRAY_BINDING,
             (&mut s.current_vertex_array_object[..]).into(),
         );
-        // The `*_BINDING` names: asking for `GL_FRAMEBUFFER` / `GL_TEXTURE_2D`
-        // is an error in a core profile and answers nothing, so the restore
-        // would bind 0 under whoever had something bound.
+        // Query `*_BINDING` instead of `GL_FRAMEBUFFER` / `GL_TEXTURE_2D` (the latter fails
+        // in core profiles and would leave the saved binding as 0 on restore).
         gl_context.get_integer_v(
             gl::RENDERBUFFER_BINDING,
             (&mut s.current_renderbuffers[..]).into(),
@@ -3176,11 +3160,10 @@ impl PaintState {
     }
 }
 
-/// AUDIT: RAII guard that deletes a transient framebuffer + renderbuffer on
-/// scope exit. Used by `Texture::clear` and `GlShader::draw` so that a panic
-/// mid-path (e.g. an `.unwrap()` on an empty gen-list, or any GL step that
-/// panics) can't leak the FBO/RBO. Ids of `0` are skipped (GL treats delete-0
-/// as a no-op anyway, but this keeps intent explicit).
+/// RAII guard that deletes a transient framebuffer + renderbuffer on scope exit.
+///
+/// Used by `Texture::clear` and `GlShader::draw` so panics mid-path cannot leak FBO/RBOs
+/// (zero IDs are skipped explicitly).
 struct FboRboGuard<'a> {
     gl_context: &'a GlContextPtr,
     framebuffer_id: GLuint,
@@ -3338,8 +3321,8 @@ impl Texture {
 
         let framebuffers = self.gl_context.gen_framebuffers(1);
         let framebuffer_id = *framebuffers.get(0).unwrap();
-        // AUDIT: register the FBO for cleanup BEFORE the next fallible step so a
-        // panic in `gen_renderbuffers().get(0).unwrap()` can't leak it.
+        // Register the FBO for cleanup before the next fallible step so a panic in
+        // `gen_renderbuffers().get(0).unwrap()` cannot leak it.
         let mut fbo_rbo_guard = FboRboGuard {
             gl_context: &self.gl_context,
             framebuffer_id,
@@ -3357,7 +3340,7 @@ impl Texture {
         self.gl_context.tex_image_2d(
             gl::TEXTURE_2D,
             0,
-            gl::RGBA as i32, // NOT RGBA8 - will generate INVALID_ENUM!
+            gl::RGBA as i32, // Use GL_RGBA (GL_RGBA8 causes INVALID_ENUM).
             self.size.width as i32,
             self.size.height as i32,
             0,
@@ -3412,9 +3395,8 @@ impl Texture {
         self.gl_context
             .clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT);
 
-        // AUDIT: FBO/RBO deletion is handled by `fbo_rbo_guard`'s Drop (which
-        // also runs on an unwinding panic), so we restore state and let the
-        // guard reclaim the GL objects at scope exit.
+        // FBO/RBO deletion runs in `fbo_rbo_guard::drop` (including on panic unwind); restore
+        // state before dropping the guard.
         saved.restore(&self.gl_context);
         drop(fbo_rbo_guard);
     }
@@ -3528,7 +3510,7 @@ impl Texture {
         clippy::cast_precision_loss,
         clippy::cast_sign_loss
     )] // OpenGL/graphics binding: GL-bounded numeric casts to GL* types
-    #[allow(clippy::many_single_char_names)] // domain-standard colour/coordinate component names
+    #[allow(clippy::many_single_char_names)] // domain-standard color/coordinate component names
     pub fn paint_stroke(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, brush: Brush) {
         let gl = self.gl_context.clone();
         let prog = gl.get_brush_shader();
@@ -3539,9 +3521,8 @@ impl Texture {
             return;
         }
 
-        // The dabs of the stroke that can reach the texture (the CPU brush plans the same ones): a stroke that
-        // lies off it draws nothing and sets nothing up, one that crosses it draws the dabs in view and not the
-        // thousands along the rest of its length.
+        // Plan only the stroke dabs intersecting the texture (matching the CPU brush); off-texture
+        // strokes exit without allocating GL objects.
         let Some(dabs) = StrokeDabs::plan(
             x0,
             y0,
@@ -3573,10 +3554,8 @@ impl Texture {
             return;
         }
 
-        // What whoever drew before (WebRender between two frames, another canvas callback) had bound
-        // and set: put back at the end, as `clear` and `draw` do. A stroke that left its own
-        // framebuffer, program, vertex array, viewport and blend state behind drew every frame
-        // after it wrong: the window showed nothing but its background.
+        // Save and restore GL framebuffer, program, VAO, viewport, and blend state so callers
+        // (e.g. WebRender or another canvas callback) are unaffected.
         let before = PaintState::save(&gl);
 
         gl.bind_vertex_array(vao);
@@ -3592,8 +3571,8 @@ impl Texture {
         // A scissor the renderer left on would cut the dabs to its rectangle.
         gl.disable(gl::SCISSOR_TEST);
         gl.enable(gl::BLEND);
-        // The texture is composited as premultiplied alpha: the colour is multiplied by the dab's
-        // alpha (src alpha), the alpha is "over" (one, one minus src alpha).
+        // Composite as premultiplied alpha: color is scaled by dab alpha (src alpha) with "over"
+        // alpha blending (one, one minus src alpha).
         gl.blend_func_separate(
             gl::SRC_ALPHA,
             gl::ONE_MINUS_SRC_ALPHA,
@@ -3621,10 +3600,8 @@ impl Texture {
         let r = brush.radius;
         for i in dabs.indices() {
             let (px, py) = dabs.position(i);
-            // dab bbox -> NDC. The texture's y runs down as the rows of its memory do (row 0 is
-            // the top, as the SVG shader and the compositor read it): (0, 0) is the top-left like
-            // the CPU path. The picture a stroke made showed upside down in a window drawn by
-            // WebRender when y was flipped here.
+            // Map dab bbox to NDC with top-down y (row 0 at top) to match the SVG shader,
+            // CPU path, and WebRender compositor.
             let nx = |x: f32| (x / tw) * 2.0 - 1.0;
             let ny = |y: f32| (y / th) * 2.0 - 1.0;
             let (l, rr, tp, bt) = (nx(px - r), nx(px + r), ny(py - r), ny(py + r));
@@ -3679,8 +3656,8 @@ impl Texture {
         saved.restore(&gl);
         gl.delete_framebuffers((&[fbo][..]).into());
 
-        // The rows come in the order of the texture's memory: row 0 is the top (the order
-        // `paint_stroke` paints in and the compositor shows), so there is nothing to flip.
+        // Texture rows are already top-down (matching `paint_stroke` and the compositor),
+        // requiring no vertical flip.
         let bytes = pixels.into_library_owned_vec();
         RawImage {
             pixels: RawImageData::U8(bytes.into()),
@@ -3697,11 +3674,8 @@ impl_traits_for_gl_object!(Texture, texture_id);
 
 impl Drop for Texture {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop`. Without this guard a C-ABI
-        // double-drop (drop_in_place run twice on the same byte-copied struct)
-        // does a second `fetch_sub` on the already-freed refcount box (UAF) and
-        // a second `delete_textures`. The first drop clears `run_destructor`, so
-        // the second is a no-op.
+        // Mirror `GlContextPtr::drop`: clear `run_destructor` on first drop so a C-ABI double-drop
+        // cannot `fetch_sub` the freed refcount box (UAF) or call `delete_textures` twice.
         if !self.run_destructor {
             return;
         }
@@ -3916,8 +3890,8 @@ impl Clone for VertexArrayObject {
 
 impl Drop for VertexArrayObject {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop` — guard against a C-ABI double-drop
-        // freeing the refcount box twice (use-after-free) + double delete.
+        // Mirror `GlContextPtr::drop`: guard against a C-ABI double-drop freeing the refcount
+        // box twice (UAF) and double-deleting.
         if !self.run_destructor {
             return;
         }
@@ -3982,8 +3956,8 @@ impl Clone for VertexBuffer {
 
 impl Drop for VertexBuffer {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop` — guard against a C-ABI double-drop
-        // freeing the refcount box twice (use-after-free) + double delete.
+        // Mirror `GlContextPtr::drop`: guard against a C-ABI double-drop freeing the refcount
+        // box twice (UAF) and double-deleting.
         if !self.run_destructor {
             return;
         }
@@ -4242,9 +4216,7 @@ impl UniformType {
 pub struct GlShader {
     pub program_id: GLuint,
     pub gl_context: GlContextPtr,
-    /// AUDIT: guards against a double-drop deleting the same GL program twice
-    /// (`drop_in_place` run twice on a byte-copied struct). Set `true` on
-    /// construction; the first drop clears it so a second drop is a no-op.
+    /// Guards against a C-ABI double-drop deleting the same GL program twice; cleared on first drop.
     pub run_destructor: bool,
 }
 
@@ -4258,8 +4230,8 @@ impl_traits_for_gl_object!(GlShader, program_id);
 
 impl Drop for GlShader {
     fn drop(&mut self) {
-        // AUDIT: mirror `GlContextPtr::drop` — a C-ABI double-drop would call
-        // `delete_program` on the same id twice. The first drop clears the flag.
+        // Mirror `GlContextPtr::drop`: clear `run_destructor` on first drop so a C-ABI double-drop
+        // cannot call `delete_program` twice on the same ID.
         if !self.run_destructor {
             return;
         }
@@ -4489,9 +4461,8 @@ impl GlShader {
         // 1. Create the framebuffer
         let framebuffers = gl_context.gen_framebuffers(1);
         let framebuffer_id = *framebuffers.get(0).unwrap();
-        // AUDIT: register the FBO for cleanup BEFORE the next fallible step so a
-        // panic anywhere below (incl. `gen_renderbuffers().get(0).unwrap()`)
-        // can't leak the FBO/RBO. Guard's Drop runs on unwind too.
+        // Register the FBO for cleanup before the next fallible step so panics cannot leak
+        // FBO/RBOs (`Drop` also runs on unwind).
         let mut fbo_rbo_guard = FboRboGuard {
             gl_context,
             framebuffer_id,
@@ -4507,7 +4478,7 @@ impl GlShader {
         gl_context.tex_image_2d(
             gl::TEXTURE_2D,
             0,
-            gl::RGBA as i32, // NOT RGBA8 - will generate INVALID_ENUM!
+            gl::RGBA as i32, // Use GL_RGBA (GL_RGBA8 causes INVALID_ENUM).
             texture_size.width as i32,
             texture_size.height as i32,
             0,
@@ -4649,10 +4620,8 @@ impl GlShader {
             gl_context.disable(gl::PRIMITIVE_RESTART);
         }
 
-        // AUDIT: FBO/RBO deletion is handled by `fbo_rbo_guard`'s Drop (which
-        // also runs on an unwinding panic) — reclaim them explicitly here so
-        // the deletion order matches the original (delete before texture
-        // metadata writes / after state restore).
+        // Reclaim FBO/RBO explicitly after state restore and before texture metadata writes
+        // (`Drop` still cleans up on unwind).
         // Reset common GL state
         saved.restore(gl_context);
         drop(fbo_rbo_guard);

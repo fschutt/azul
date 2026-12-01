@@ -1,14 +1,8 @@
 //! Accessibility types for screen reader support.
 //!
-//! Key types:
-//! - [`AccessibilityInfo`] — full accessibility metadata for a UI element
-//! - [`SmallAriaInfo`] — lightweight alternative for common cases (label + role + description)
-//! - [`AccessibilityRole`] — element purpose (button, link, checkbox, etc.)
-//! - [`AccessibilityState`] — dynamic state (focused, checked, expanded, etc.)
-//! - [`AccessibilityAction`] — actions performable on an element (click, scroll, etc.)
-//!
-//! These types are consumed by `layout/src/managers/a11y.rs` and mapped to
-//! platform accessibility backends in `dll/src/desktop/shell2/`.
+//! Includes [`AccessibilityInfo`], [`SmallAriaInfo`], [`AccessibilityRole`],
+//! [`AccessibilityState`], and [`AccessibilityAction`], consumed by
+//! `layout/src/managers/a11y.rs` and platform backends in `dll/src/desktop/shell2/`.
 
 use alloc::vec::Vec;
 
@@ -75,7 +69,7 @@ impl AccessibilityInfo {
         }
     }
 
-    /// Creates an `AccessibilityInfo` labelled by another DOM node ID.
+    /// Creates an `AccessibilityInfo` labeled by another DOM node ID.
     #[must_use]
     pub fn labelled_by_node(label: crate::dom::DomNodeId, role: AccessibilityRole) -> Self {
         Self {

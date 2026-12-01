@@ -1,13 +1,8 @@
-// Tests for CSS property → RelayoutScope classification.
-//
-// Verifies that CssPropertyType::relayout_scope() returns the correct
-// RelayoutScope level for different property categories.
+// Tests for `CssPropertyType::relayout_scope()` classification.
 
 use azul_css::props::property::{CssPropertyType, RelayoutScope};
 
-// =========================================================================
-// FULL relayout properties
-// =========================================================================
+// Full relayout properties
 
 #[test]
 fn display_is_full_relayout() {
@@ -61,9 +56,7 @@ fn overflow_y_is_full_relayout() {
     );
 }
 
-// =========================================================================
-// SIZING ONLY properties (intrinsic size recompute)
-// =========================================================================
+// Sizing-only properties (intrinsic size recompute)
 
 #[test]
 fn width_is_sizing_relayout() {
@@ -128,9 +121,7 @@ fn flex_shrink_is_sizing_relayout() {
     assert!(scope >= RelayoutScope::SizingOnly);
 }
 
-// =========================================================================
-// IFC ONLY properties (text reshaping)
-// =========================================================================
+// IFC-only properties (text reshaping)
 
 #[test]
 fn font_size_is_ifc_only_for_ifc_member() {
@@ -186,9 +177,7 @@ fn text_align_is_ifc_only_for_ifc_member() {
     );
 }
 
-// =========================================================================
-// PAINT ONLY (None scope) — no layout needed
-// =========================================================================
+// Paint-only properties (None scope, no layout needed)
 
 #[test]
 fn text_color_is_none_scope() {
@@ -234,9 +223,7 @@ fn cursor_is_none_scope() {
     );
 }
 
-// =========================================================================
-// IFC MEMBER FLAG: test that flag changes scope for text properties
-// =========================================================================
+// IFC member flag impact on text property scope
 
 #[test]
 fn font_size_non_ifc_may_differ_from_ifc() {
@@ -250,9 +237,7 @@ fn font_size_non_ifc_may_differ_from_ifc() {
     let _ = scope_non_ifc;
 }
 
-// =========================================================================
-// ORDERING tests for RelayoutScope
-// =========================================================================
+// Ordering of RelayoutScope
 
 #[test]
 fn relayout_scope_ordering() {
@@ -274,9 +259,7 @@ fn relayout_scope_full_is_largest() {
     assert!(RelayoutScope::Full >= RelayoutScope::SizingOnly);
 }
 
-// =========================================================================
-// PROPERTY TYPE exhaustive tests: ensure no panics
-// =========================================================================
+// Exhaustive check across all CssPropertyType variants
 
 #[test]
 fn all_property_types_have_relayout_scope() {
@@ -346,9 +329,7 @@ fn all_property_types_have_relayout_scope() {
     }
 }
 
-// =========================================================================
-// INTEGRATION: classify_change_scope in ChangeAccumulator
-// =========================================================================
+// Integration: classify_change_scope in ChangeAccumulator
 
 #[test]
 fn change_accumulator_uses_correct_scope_for_text() {

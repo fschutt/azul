@@ -1,25 +1,7 @@
-//! The app's ONE light: where the light that shades every window comes from.
+//! Global application lighting model (`Light::Sun` and `Light::Point`) in desktop coordinates.
 //!
-//! Every 3D-looking thing in an app reads the same light, so all of them
-//! agree: the built-in materials (their grain, bevels and pillows), the
-//! cursor's sheen on them, the metals' reflection of the desktop, the
-//! box-shadows and the pressed text that opt in (`--azul-follow-light`).
-//! The light lives in DESKTOP space, not in a window: two windows side by
-//! side are lit as one scene, and with a point light moving a window changes
-//! its shading.
-//!
-//! Two kinds of light ([`Light`]):
-//!
-//! - the sun, far away: one direction for every point (`azimuth`, `elevation`). The default
-//!   is the sun at the top right, low (azimuth 45, elevation 36), like daylight through a
-//!   window.
-//! - a point light hanging over the screen at desktop point (`x`, `y`), `height` points in
-//!   front of it: the direction changes across the desktop.
-//!
-//! Directions are on the SCREEN: x to the right, y DOWN, z toward the
-//! viewer. The app sets the light once (`AppConfig::with_light`) and may move
-//! it later (`CallbackInfo::set_app_light`); the choice is process-global like
-//! the app theme's, so a window opened after a change starts with it.
+//! Configured via `AppConfig::with_light` and updated at runtime via `CallbackInfo::set_app_light`.
+//! Screen-space coordinates use `+x` right, `+y` down, and `+z` toward the viewer.
 
 /// The sun: a light so far away that it comes from one direction everywhere.
 #[repr(C)]
@@ -121,10 +103,8 @@ impl Light {
         }
     }
 
-    /// Which way a shadow falls at desktop point (`x`, `y`) and how long it is:
-    /// the unit direction on the screen pointing AWAY from the light, and a
-    /// length factor that grows as the light sinks (0.3 for a light straight
-    /// in front, up to 2.6 for a grazing one; 1 for a light 45 degrees high).
+    /// Returns the unit shadow direction pointing away from the light at desktop point (`x`, `y`)
+    /// and a length multiplier clamped to `0.3..=2.6` (`1.0` at 45 degrees elevation).
     #[must_use]
     pub fn shadow_at(&self, x: f32, y: f32) -> ShadowDirection {
         let l = self.direction_at(x, y);
@@ -144,11 +124,8 @@ impl Light {
         }
     }
 
-    /// A shadow offset written for a light from straight above (a shadow
-    /// falling down the screen, `0 4px` falls 4 px down), turned to fall away
-    /// from this light at desktop point `at`. With `stretch` it also grows
-    /// with the light's [`ShadowDirection::length`] - a box's shadow; without
-    /// it only turns - the 1 px highlight of pressed text.
+    /// Rotates a downward-facing shadow `offset` to point away from the light at desktop point `at`,
+    /// optionally scaling its magnitude by [`ShadowDirection::length`] when `stretch` is `true`.
     #[must_use]
     // `f32::mul_add` needs std; the crate builds without it.
     #[allow(clippy::suboptimal_flops)]
@@ -235,11 +212,8 @@ mod state {
         std::sync::RwLock::new((Light::DEFAULT, 0));
 
     std::thread_local! {
-        /// The light and the window origin of the display list being built on
-        /// this thread, while a [`super::LightScope`] is entered.
-        ///
-        /// Thread-scoped because the light-following shadows are read deep inside the display-list
-        /// build, which runs synchronously on the calling thread and passes no window down to them.
+        /// Thread-local active light and window origin while a [`super::LightScope`] is entered
+        /// during display-list construction.
         pub(super) static FRAME: core::cell::Cell<Option<(Light, [f32; 2])>> =
             const { core::cell::Cell::new(None) };
     }
@@ -289,11 +263,8 @@ pub fn app_light_with_generation() -> (Light, u64) {
     }
 }
 
-/// The light a display list being built on this thread is lit by, and
-/// where its window sits on the desktop (desktop points).
-///
-/// The entered [`LightScope`]'s, else the app's light at the desktop's
-/// origin. The light-following box-shadows and text-shadows read it.
+/// Returns the active [`Light`] and desktop window origin for the current thread's [`LightScope`],
+/// falling back to [`app_light()`] at `[0.0, 0.0]`.
 #[must_use]
 pub fn current_light_frame() -> (Light, [f32; 2]) {
     #[cfg(feature = "std")]
@@ -305,12 +276,8 @@ pub fn current_light_frame() -> (Light, [f32; 2]) {
     (app_light(), [0.0, 0.0])
 }
 
-/// While alive, [`current_light_frame`] answers this scope's light and
-/// window origin on this thread.
-///
-/// Dropping it restores the previous answer. The engine enters one around
-/// every display-list build of a window, with the window's light (the app's,
-/// or the window's own) and its place on the desktop.
+/// RAII guard that binds a window's [`Light`] and desktop origin for [`current_light_frame`]
+/// on the current thread, restoring the previous scope on drop.
 #[must_use = "the light applies only while the scope is alive"]
 #[derive(Debug)]
 pub struct LightScope {

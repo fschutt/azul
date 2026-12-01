@@ -1,17 +1,10 @@
-//! POD types for the motion-sensor surface
-//! (SUPER_PLAN_2 §1 feature 5 + research/03 §"Feature 5").
+//! POD types for motion and environmental sensors.
 //!
-//! The three raw sensors apps want — accelerometer, gyroscope,
-//! magnetometer — each delivered as an `(x, y, z)` triple in the sensor's
-//! natural unit. Defined here in `azul-core` so the manager + accessors
-//! cross the FFI without `azul-layout` being a dependency. The stateful
-//! side lives in `azul_layout::managers::sensors::SensorManager`.
+//! Defined in `azul-core` so readings cross FFI without depending on `azul-layout`; stateful
+//! tracking lives in `azul_layout::managers::sensors::SensorManager`.
 //!
-//! Coordinate frame (research/03 §coordinate-frame): right-handed,
-//! +X right, +Y up, +Z out of the screen toward the user, in the device's
-//! default-portrait frame (iOS keeps the device frame regardless of UI
-//! orientation; Android auto-rotates only fused sensors). v1 reports the
-//! raw device frame.
+//! Uses a right-handed default-portrait device coordinate frame: `+X` right, `+Y` up, `+Z` out
+//! of the screen toward the user.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -29,10 +22,7 @@ pub enum SensorKind {
     /// Geomagnetic field, in ** T** (iOS `magneticField`, Android
     /// `TYPE_MAGNETIC_FIELD`).
     Magnetometer,
-    // APPENDED at the end for ABI stability. The three above are the hard
-    // ones — they need real per-OS backends and have them. Most of what
-    // follows is DERIVED by the OS from those three, which is exactly why it
-    // is worth exposing rather than making every app redo the fusion badly.
+    // Appended for ABI stability; variants below are OS-derived or auxiliary sensors.
     /// Device orientation as a unit quaternion with the vector component in `x`/`y`/`z` (Android `TYPE_ROTATION_VECTOR`, iOS `CMAttitude.quaternion`).
     ///
     /// Fused by the OS from accelerometer, gyroscope, and magnetometer with drift correction.
@@ -68,15 +58,10 @@ pub enum SensorKind {
 }
 
 impl SensorKind {
-    /// How many kinds exist — the length of a slot array indexed by
-    /// [`Self::slot`].
+    /// Total number of sensor kinds (length of a slot array indexed by [`Self::slot`]).
     pub const COUNT: usize = 11;
 
-    /// Dense index for this kind, for a fixed-size slot array.
-    ///
-    /// An array rather than one named field per kind: the set grew from 3 to
-    /// 11 and would have needed a new field, two new match arms and a new
-    /// accessor each time. Indexing keeps adding a kind to one line.
+    /// Dense 0-based index for this kind in a fixed-size slot array.
     #[must_use]
     pub const fn slot(self) -> usize {
         match self {
@@ -198,9 +183,7 @@ impl ProximityDistance {
 /// - Ranging sensors return `Distance` in their native unit so the application can define its own distance threshold.
 #[repr(C, u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-// `Distance` carries a reading and the other two are bare tags; that asymmetry
-// is the point of the type (a ranging sensor reports a number, a binary sensor
-// reports near/far) and boxing an f32 to even the variants out would be worse.
+// `Distance` carries a reading while `Near`/`Far` are unit tags; keep inline without boxing.
 #[allow(variant_size_differences)]
 pub enum Proximity {
     /// Something is close - a phone at the ear, a hand over the sensor.

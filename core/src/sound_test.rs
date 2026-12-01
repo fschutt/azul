@@ -135,7 +135,7 @@ fn the_haptic_idiom_is_a_selection_for_the_toggles_and_the_notification_haptics_
     assert_eq!(SystemSound::Notification.haptic(), None);
 }
 
-// --- the table of Android -------------------------------------------------------------------
+// Android table
 
 #[test]
 fn the_whole_table_of_android() {
@@ -219,7 +219,7 @@ fn the_tab_change_of_a_pager_ticks_on_android_and_is_a_selection_on_ios() {
     }
 }
 
-// --- the table of iOS -----------------------------------------------------------------------
+// iOS table
 
 #[test]
 fn the_whole_table_of_ios_is_the_haptic_idiom_and_nothing_else() {
@@ -237,7 +237,7 @@ fn the_whole_table_of_ios_is_the_haptic_idiom_and_nothing_else() {
     }
 }
 
-// --- gating ----------------------------------------------------------------------------------
+// Gating
 
 #[test]
 fn the_apps_mute_silences_every_sound_and_a_haptic_too() {
@@ -493,7 +493,7 @@ fn every_sound_has_a_route_on_every_platform_and_a_label() {
     }
 }
 
-// --- the manager -----------------------------------------------------------------------------
+// Manager
 
 fn manager() -> SoundManager {
     SoundManager::new()
@@ -762,7 +762,7 @@ fn the_recording_is_bounded_and_the_numbering_goes_on() {
 fn the_queue_is_bounded_and_the_dropped_requests_are_counted_once() {
     let mut m = manager();
     for index in 0..(MAX_PENDING_SOUNDS + 5) {
-        // alternate so that the merge of equal neighbours does not hide the bound
+        // alternate so that the merge of equal neighbors does not hide the bound
         m.play(if index % 2 == 0 {
             SystemSound::Click
         } else {
@@ -853,7 +853,7 @@ fn a_helper_line_that_is_not_an_answer_is_a_failure_that_quotes_it() {
     }
 }
 
-// --- the desktops ----------------------------------------------------------------------------
+// Desktops
 
 #[test]
 fn macos_has_the_alert_sound_for_the_failures_and_the_beep_for_the_bell_and_nothing_else() {

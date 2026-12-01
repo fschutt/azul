@@ -1,48 +1,9 @@
-//! Text selection and cursor positioning for inline content.
+//! Bidi- and line-break-aware text cursors, multi-cursor editing, and selection ranges.
 //!
-//! This module provides data structures for managing text cursors and selection ranges
-//! in a bidirectional (Bidi) and line-breaking aware manner. It handles:
-//!
-//! - **Grapheme cluster identification**: Unicode-aware character boundaries
-//! - **Bidi support**: Cursor movement in mixed LTR/RTL text
-//! - **Stable positions**: Selection anchors survive layout changes
-//! - **Affinity tracking**: Cursor position at leading/trailing edges
-//! - **Multi-node selection**: Browser-style selection spanning multiple DOM nodes
-//!
-//! # Architecture
-//!
-//! Text positions are represented as:
-//! - `ContentIndex`: Logical position in the original inline content array
-//! - `GraphemeClusterId`: Stable identifier for a grapheme cluster (survives reordering)
-//! - `TextCursor`: Precise cursor location with leading/trailing affinity
-//! - `SelectionRange`: Start and end cursors defining a selection
-//!
-//! Multi-node selection uses an Anchor/Focus model (W3C Selection API):
-//! - `SelectionAnchor`: Fixed point where user started selection (mousedown)
-//! - `SelectionFocus`: Movable point where selection currently ends (drag position)
-//! - `TextSelection`: Complete selection state spanning potentially multiple IFC roots
-//!
-//! # Use Cases
-//!
-//! - Text editing: Insert/delete at cursor position
-//! - Selection rendering: Highlight selected text across multiple nodes
-//! - Keyboard navigation: Move cursor by grapheme/word/line
-//! - Mouse selection: Convert pixel coordinates to text positions
-//! - Drag selection: Extend selection across multiple DOM nodes
-//!
-//! # Examples
-//!
-//! ```rust,no_run
-//! use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
-//!
-//! let cursor = TextCursor {
-//!     cluster_id: GraphemeClusterId {
-//!         source_run: 0,
-//!         start_byte_in_run: 0,
-//!     },
-//!     affinity: CursorAffinity::Leading,
-//! };
-//! ```
+//! - [`ContentIndex`], [`GraphemeClusterId`], [`TextCursor`], and [`SelectionRange`]:
+//!   grapheme-cluster positions with leading/trailing affinity.
+//! - [`TextBlock`] and [`MultiCursorState`]: IFC-scoped local and peer cursor sets.
+//! - [`TextSelection`]: W3C Anchor/Focus selection state spanning multiple text blocks.
 
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -195,9 +156,7 @@ impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-// ============================================================================
-// MULTI-CURSOR SUPPORT (Sublime Text style)
-// ============================================================================
+// Multi-cursor support
 
 /// Process-unique, monotonic `u64` identifier for a cursor or selection in `MultiCursorState` (implements `Copy` for C API compatibility).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -297,10 +256,7 @@ pub struct SelectionOwner {
 }
 
 impl SelectionOwner {
-    /// The person at this machine.
-    ///
-    /// All-zero, so a `Default` selection is a local one and every existing
-    /// construction site keeps meaning what it meant.
+    /// Local user owner (all-zero default).
     pub const LOCAL: Self = Self { high: 0, low: 0 };
 
     #[must_use]
@@ -314,14 +270,12 @@ impl SelectionOwner {
         self.high == 0 && self.low == 0
     }
 
-    /// The `high` half every SEAT owner carries (9b-ii-a-i-d-ii-a). A random
-    /// (v4) peer UUID never has this exact high half, and it is non-zero so a
-    /// seat owner is never "local".
+    /// High 64-bit tag shared by all secondary seat owners, distinguishing them from
+    /// `LOCAL` and random v4 peer UUIDs.
     pub const SEAT_HIGH: u64 = 0x5EA7_0000_0000_0001;
 
-    /// The owner that stands for pointer / keyboard seat `seat_id`'s caret
-    /// (9b-ii-a-i-d-ii-a): a second person at this machine, drawn like a
-    /// peer caret in that seat's colour. Seat 0, the primary, is `LOCAL`.
+    /// Owner representing pointer/keyboard seat `seat_id` (`LOCAL` for primary seat 0;
+    /// secondary seats render in their seat color).
     #[must_use]
     pub const fn seat(seat_id: u64) -> Self {
         if seat_id == 0 {
@@ -350,30 +304,13 @@ impl SelectionOwner {
     }
 }
 
-// ============================================================================
-// TEXT BLOCKS - which inline formatting context a caret lives in
-// ============================================================================
+// Text blocks (inline formatting context identity)
 
-/// A TEXT BLOCK: one inline formatting context (IFC) of one DOM - the box
-/// whose inline layout a [`TextCursor`]'s `source_run` / `start_byte_in_run`
-/// index.
+/// Inline formatting context (IFC) owning a [`TextCursor`]'s `source_run` and `start_byte_in_run`.
 ///
-/// Every caret, range and selection end lives in exactly one text block, and
-/// this is the only thing that may say which. A bare `NodeId` used to: the
-/// same field held the IFC root when a click opened a session, the text LEAF
-/// when a focus did, the editing HOST for assistive technology, and every
-/// reader re-resolved it with its own rule (walk up to any box, walk up to an
-/// inline layout, walk down caret-first, exact match). Where two rules
-/// disagreed a keystroke vanished or a highlight went unpainted, and an
-/// ANONYMOUS block could not be named at all.
-///
-/// Minted only by the layout's resolver - `LayoutWindow::text_block_of`,
-/// which ends in `LayoutTree::text_block_at` - and by
-/// [`TextBlock::remap`] of one it minted. Never built from a node id by hand.
-///
-/// ORDER is document order within one DOM (the arena's `NodeId` order is
-/// pre-order): blocks compare by the first DOM node inside them, an anonymous
-/// block before an element that is its own first node.
+/// Minted by the layout resolver or [`TextBlock::remap`] (never constructed from a raw `NodeId`).
+/// Ordering follows pre-order DOM document order, with an anonymous block sorting before an
+/// element that is its own first node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextBlock {
     dom: DomId,
@@ -386,10 +323,9 @@ pub enum TextBlockKey {
     /// The element whose box establishes the inline formatting context: a
     /// paragraph, a list item, an `inline-block`, a flat editable.
     Element(NodeId),
-    /// The ANONYMOUS block box CSS 2 §9.2.1.1 wraps around a run of inline
-    /// content in a container that also holds blocks - "Item" in
-    /// `li > ["Item", ul]`. It has no element of its own, so it is named by
-    /// the element that holds it and the first DOM node of the run.
+    /// Anonymous block box (CSS 2 s9.2.1.1) wrapping inline content alongside block siblings
+    /// (for example `"Item"` in `li > ["Item", ul]`), identified by its container and first
+    /// DOM node in the run.
     Anonymous {
         /// The element whose box holds the anonymous block.
         parent: NodeId,
@@ -419,9 +355,8 @@ impl TextBlock {
         self.key
     }
 
-    /// The element that owns the block's inline layout - `None` for an
-    /// anonymous block, which has none. What an EDIT is keyed to: the text of
-    /// an anonymous block is its container's inline run, not a node's content.
+    /// Element owning the block's inline layout, or `None` for an anonymous block
+    /// (edits target the container's inline run rather than a single node's text).
     #[must_use]
     pub const fn element(&self) -> Option<NodeId> {
         match self.key {
@@ -430,11 +365,8 @@ impl TextBlock {
         }
     }
 
-    /// The element whose box holds the block: the block's own element, or the
-    /// container of an anonymous one. What the block's STYLE is read from
-    /// (`user-select`, `::selection`, editability) - an anonymous block has no
-    /// style of its own and takes its container's - and what an ancestor walk
-    /// (scroll container, focus scope, editing host) starts from.
+    /// Element holding the block (itself for elements, or the container for an anonymous block),
+    /// used for resolved style (`user-select`, `::selection`, editability) and ancestor walks.
     #[must_use]
     pub const fn container(&self) -> NodeId {
         match self.key {
@@ -503,8 +435,7 @@ impl Ord for TextBlock {
         self.dom
             .cmp(&other.dom)
             .then_with(|| self.first_node().cmp(&other.first_node()))
-            // An anonymous block starts BEFORE an element that is its first
-            // node (the element is inside it).
+            // An anonymous block starts before an element that is its first node.
             .then_with(|| other.is_anonymous().cmp(&self.is_anonymous()))
             .then_with(|| self.key.cmp(&other.key))
     }
@@ -516,42 +447,17 @@ impl PartialOrd for TextBlock {
     }
 }
 
-/// Multi-cursor state for a contenteditable element (Sublime Text style).
-///
-/// Replaces the split `CursorManager` + `SelectionManager` pattern for text editing.
-/// Supports multiple simultaneous cursors/selections, each with a stable ID.
+/// Multi-cursor state for a `contenteditable` element.
 ///
 /// ## Invariants
 ///
-/// - `selections` is sorted by owner, then by position, and non-overlapping within one owner.
-/// - The **primary** selection is identified by the stable `primary_id`, NOT by vector position:
-///   `merge_overlapping()` re-sorts `selections` by position, so "last index" is not the
-///   most-recently-added cursor.
-/// - After any mutation, `merge_overlapping()` is called to maintain invariants.
-///
-/// ## Who a selection belongs to (U3)
-///
-/// A selection is identified by an OWNER-SCOPED id: `(owner, id)`. The engine
-/// acts on the [`SelectionOwner::LOCAL`] set and on nothing else:
-///
-/// - the PRIMARY is always local - `get_primary` never answers with a peer's selection, and
-///   `primary_id` is re-pointed only at a local one;
-/// - the EDIT SET (`to_selections`, what typing / Backspace / paste apply to) is the local set, and
-///   `update_from_edit_result` writes back to it alone, leaving every peer's entry untouched;
-/// - a plain click (`set_single_cursor` / `set_single_range`) collapses the LOCAL set to one and
-///   keeps the peers in view;
-/// - cursor movement (`move_all_cursors*`) moves local carets only;
-/// - the platform's idea of "the selection" (`selectedTextRange`, the IME's marked range, the
-///   Android selection bridge) is the local primary.
-///
-/// Peers' selections are DISPLAY-ONLY SNAPSHOTS: they enter through
-/// `set_owner_selections`, leave through `remove_owner`, and are painted in
-/// their owner's colour. They are not shifted by a local edit either - the
-/// sync layer that carried the snapshot here is the one that knows how the
-/// edit moved the peer's caret, and it replaces the snapshot. Anything that
-/// walks `selections` directly and means "what is the user doing" must go
-/// through [`Self::local_selections`]; walking the whole list is right only
-/// for painting.
+/// - `selections` is sorted by `(owner, position)` and non-overlapping within each owner.
+/// - `primary_id` identifies the primary local selection (`merge_overlapping()` re-sorts
+///   entries by position, so vector order is not insertion order).
+/// - Mutations call `merge_overlapping()` to preserve sortedness and disjointness.
+/// - Only [`SelectionOwner::LOCAL`] selections are edited, moved, or reported as the
+///   primary/IME selection; remote owners' entries are display-only snapshots updated via
+///   `set_owner_selections`, `remove_owner`, and [`Self::shift_peers_across`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MultiCursorState {
     /// Sorted by position, non-overlapping. Primary is tracked via `primary_id`.
@@ -627,8 +533,7 @@ impl MultiCursorState {
         removed
     }
 
-    /// The LOCAL participant's selections - the ones the engine edits, moves
-    /// and reports (U3). Peers' snapshots are excluded.
+    /// Iterates over the local participant's selections, excluding peer snapshots.
     pub fn local_selections(&self) -> impl Iterator<Item = &IdentifiedSelection> {
         self.selections.iter().filter(|s| s.owner.is_local())
     }
@@ -638,22 +543,14 @@ impl MultiCursorState {
         self.selections.iter_mut().filter(|s| s.owner.is_local())
     }
 
-    /// How many carets the LOCAL user is typing into. This - not
-    /// [`Self::len`] - is the count a "one line per cursor" paste or a
-    /// "multi-cursor mode" decision wants; a peer's caret is not somewhere the
-    /// local user types.
+    /// Number of local cursors/selections (used for editing, unlike [`Self::len`]).
     #[must_use]
     pub fn local_len(&self) -> usize {
         self.local_selections().count()
     }
 
-    /// Get the primary selection (the most recently added/set, tracked by
-    /// `primary_id` — NOT the vector's last element, which position-sorting
-    /// reorders). Falls back to the last LOCAL selection if `primary_id` was
-    /// somehow lost - never to a peer's: the list is owner-sorted, so a plain
-    /// `last()` was a peer's entry whenever one existed, and everything that
-    /// reads "the selection" (IME, the platform selection, copy) would have
-    /// been answering with someone else's.
+    /// Returns the primary local selection tracked by `primary_id`, falling back to the
+    /// last local selection (never a peer snapshot).
     #[must_use]
     pub fn get_primary(&self) -> Option<&IdentifiedSelection> {
         let pid = self.primary_id;
@@ -676,11 +573,8 @@ impl MultiCursorState {
         self.local_selections_mut().last()
     }
 
-    /// Ensure `primary_id` names a LOCAL selection that still exists; if not,
-    /// adopt the last local one (best effort) so `get_primary` stays
-    /// meaningful. With no local selection left, `primary_id` is left dangling
-    /// on purpose and `get_primary` answers `None` - a peer's caret must not
-    /// become "the selection" because the local one went away.
+    /// Ensures `primary_id` names an existing local selection, adopting the last local one
+    /// if needed or leaving it unmatched when no local selections remain.
     fn ensure_primary_valid(&mut self) {
         let pid = self.primary_id;
         if !self
@@ -703,24 +597,15 @@ impl MultiCursorState {
         })
     }
 
-    /// The EDIT SET: the LOCAL selections, as a `Vec<Selection>` for
-    /// `edit_text()`. Peers' carets are excluded (U3) - with them included, a
-    /// local keystroke was applied at every peer's caret as well, because
-    /// multi-cursor editing inserts at every selection it is handed.
+    /// Returns the local selections as a `Vec<Selection>` for `edit_text()`, excluding peers.
     #[must_use]
     pub fn to_selections(&self) -> Vec<Selection> {
         self.local_selections().map(|s| s.selection).collect()
     }
 
-    /// Update the LOCAL selections from the result of `edit_text()`.
-    ///
-    /// Preserves existing local IDs where possible (by index among the local
-    /// entries), assigns new IDs for extras. Peers' entries are carried over
-    /// UNTOUCHED, owner and id included: rebuilding the whole list as local
-    /// used to absorb every peer into the local user after the first
-    /// keystroke. Their POSITIONS are then moved across the edit by
-    /// [`Self::shift_peers_across`] (U3-a), by the caller that knows the
-    /// text delta.
+    /// Updates local selections from the result of `edit_text()`, preserving existing local IDs
+    /// where possible and keeping peer entries untouched (call [`Self::shift_peers_across`] to
+    /// adjust peer positions for the text delta).
     pub fn update_from_edit_result(&mut self, new_selections: &[Selection]) {
         let old_ids: Vec<SelectionId> = self.local_selections().map(|s| s.id).collect();
         let peers: Vec<IdentifiedSelection> = self
@@ -738,36 +623,24 @@ impl MultiCursorState {
                 owner: SelectionOwner::LOCAL,
             });
         }
-        // Owner-sorted order: LOCAL is all-zero and sorts first, so the peers
-        // go back behind the rebuilt local set.
+        // Owner-sorted order: SelectionOwner::LOCAL is all-zero and sorts first.
         self.selections.extend(peers);
         // IDs are reassigned by index; make sure primary_id still resolves.
         self.ensure_primary_valid();
         // Don't merge here — edit_text already returns correct positions
     }
 
-    /// Move the PEERS' selections across a change to the text (U3-a).
+    /// Shifts peer selections across local text edits (`RunTextChange` values relative to the old
+    /// text) via [`RunTextChange::transform`].
     ///
-    /// `update_from_edit_result` carries peers over verbatim because the edit
-    /// result knows nothing about them; the caller that knows what the edit
-    /// did to the text - one `RunTextChange` per changed run, all relative to
-    /// the OLD text - applies it here, and a peer's caret moves with the text
-    /// it was anchored in, per the user's ruling (see
-    /// [`RunTextChange::transform`]). Local selections are not touched: the
-    /// edit result already placed them. A peer RANGE has both ends moved and
-    /// may collapse when the change spans it.
-    ///
-    /// The sync layer still owns the semantics of CONCURRENT edits; this is
-    /// only the local user's own change, which the peer will also receive.
+    /// Local selections are left unchanged; peer ranges transform both endpoints and collapse if
+    /// spanned by a change. Concurrent-edit semantics remain owned by the sync layer.
     pub fn shift_peers_across(&mut self, changes: &[RunTextChange]) {
         self.shift_across(changes, false);
     }
 
-    /// Move EVERY selection, the local ones included, across a change to the
-    /// text that nobody's edit placed them for (U3-b): the app's new
-    /// generation carried different text for the node - a remote
-    /// participant's edit applied through the app's model, an app-side
-    /// rewrite - and each caret keeps its logical anchor in it.
+    /// Shifts all selections (including local ones) across external text changes not produced by
+    /// local `edit_text()`, preserving each caret's logical anchor.
     pub fn shift_all_across(&mut self, changes: &[RunTextChange]) {
         self.shift_across(changes, true);
     }
@@ -843,8 +716,7 @@ impl MultiCursorState {
             .map_or_else(SelectionId::new, |primary| primary.id)
     }
 
-    /// Collapse the LOCAL selections to a single cursor (a plain click without
-    /// Ctrl). Peers' selections stay: a click is not a message to them.
+    /// Collapses local selections to a single cursor (leaving peer selections intact).
     pub fn set_single_cursor(&mut self, cursor: TextCursor) {
         let id = self.surviving_local_id();
         self.selections.retain(|s| !s.owner.is_local());
@@ -859,7 +731,7 @@ impl MultiCursorState {
         self.primary_id = id;
     }
 
-    /// Collapse the LOCAL selections to a single range. Peers stay, as above.
+    /// Collapses local selections to a single range, leaving peer selections intact.
     pub fn set_single_range(&mut self, range: SelectionRange) {
         let id = self.surviving_local_id();
         self.selections.retain(|s| !s.owner.is_local());
@@ -874,8 +746,7 @@ impl MultiCursorState {
         self.primary_id = id;
     }
 
-    /// Number of selections of EVERY owner - what is painted. For how many
-    /// carets the local user types into, see [`Self::local_len`].
+    /// Total number of selections across all owners (see [`Self::local_len`] for local-only count).
     #[must_use]
     pub const fn len(&self) -> usize {
         self.selections.len()
@@ -897,12 +768,8 @@ impl MultiCursorState {
         let primary = self.primary_id;
         let mut new_primary = primary;
 
-        // BY OWNER FIRST, then by position (U1). Two participants' cursors
-        // must never merge: in a shared editing session that would silently
-        // delete someone from the document - their caret absorbed into another
-        // person's and repainted in that person's colour. Sorting by owner
-        // groups each participant's selections so the adjacency check below
-        // only ever compares two of the same owner's.
+        // Sort by owner first, then position, so overlap merging never merges cursors
+        // belonging to different participants.
         self.selections.sort_by(|a, b| {
             a.owner.cmp(&b.owner).then_with(|| {
                 let pos_a = selection_start_pos(&a.selection);
@@ -918,7 +785,7 @@ impl MultiCursorState {
             if let Some(last) = merged.last_mut() {
                 let last_end = selection_end_pos(&last.selection);
                 let cur_start = selection_start_pos(&sel.selection);
-                // SAME OWNER ONLY - see the sort above.
+                // Merge within the same owner only (sorted above).
                 if last.owner == sel.owner && cur_start <= last_end {
                     // Overlap — merge into one range covering both
                     let new_start = selection_start_pos(&last.selection);
@@ -962,18 +829,9 @@ impl MultiCursorState {
         self.ensure_primary_valid();
     }
 
-    /// Replace everything ONE participant owns (U1).
+    /// Replaces all selections for a remote `owner` with a snapshot.
     ///
-    /// The injection point for a shared editing session: a peer's cursor
-    /// arrives over the network, and this makes it the whole of what that peer
-    /// has selected. Replacing rather than merging is deliberate - a remote
-    /// participant's state is a SNAPSHOT, and adding to it would leave stale
-    /// carets behind whenever a message was missed.
-    ///
-    /// Refuses to touch [`SelectionOwner::LOCAL`]: the local caret is the
-    /// engine's, and letting an app overwrite it through this door would make
-    /// every text-editing invariant the engine maintains someone else's
-    /// problem. Returns `false` in that case.
+    /// Returns `false` without modifying state if `owner` is [`SelectionOwner::LOCAL`].
     pub fn set_owner_selections(
         &mut self,
         owner: SelectionOwner,
@@ -990,10 +848,7 @@ impl MultiCursorState {
                 owner,
             });
         }
-        // NOT `merge_overlapping` here: that call is about keeping the LOCAL
-        // caret set sane after a movement, and a remote snapshot is already
-        // whatever the peer says it is. Merging it would also renumber ids the
-        // caller may be tracking.
+        // Skip `merge_overlapping`: remote snapshots are authoritative and merging would renumber IDs.
         self.ensure_primary_valid();
         true
     }
@@ -1021,15 +876,11 @@ impl MultiCursorState {
         out
     }
 
-    /// Move all cursors using a movement function. Merges collisions afterward.
+    /// Moves all local cursors using `move_fn` and merges resulting collisions.
     ///
-    /// `move_fn` takes a `TextCursor` and returns the new `TextCursor` after movement.
-    /// If `extend_selection` is true, the anchor stays and only the focus moves,
-    /// creating or extending a range.
-    ///
-    /// A bare (non-extending) move over an active range COLLAPSES to the range
-    /// boundary — the arrow-key rule. Use [`Self::move_all_cursors_with`] for
-    /// steps where that is wrong (Home/End, document jumps).
+    /// When `extend_selection` is `true`, the anchor stays fixed and only the focus moves.
+    /// Non-extending moves over an active range collapse to the range boundary (arrow-key rule);
+    /// use [`Self::move_all_cursors_with`] for jumps such as Home/End.
     pub fn move_all_cursors(
         &mut self,
         extend_selection: bool,
@@ -1038,23 +889,18 @@ impl MultiCursorState {
         self.move_all_cursors_with(extend_selection, true, move_fn);
     }
 
-    /// [`Self::move_all_cursors`], with control over what a bare move does to
-    /// an active range.
+    /// Variant of [`Self::move_all_cursors`] controlling whether non-extending moves over an
+    /// active selection collapse to the range boundary.
     ///
-    /// `collapse_range_to_boundary` is the arrow-key rule: Left/Right with a
-    /// selection put the caret on the selection's edge and go no further.
-    /// Every OTHER step — Home/End, Ctrl+Home/End, a visual line, a word — is a
-    /// MOVEMENT and must be performed: collapsing them to the nearest edge is
-    /// how pressing End with text selected used to leave the caret sitting at
-    /// the end of the selection instead of the end of the line.
+    /// Set `collapse_range_to_boundary` to `true` for Left/Right arrows and `false` for steps
+    /// such as Home/End, word, or visual-line navigation.
     pub fn move_all_cursors_with(
         &mut self,
         extend_selection: bool,
         collapse_range_to_boundary: bool,
         move_fn: impl Fn(&TextCursor) -> TextCursor,
     ) {
-        // LOCAL carets only (U3): an arrow key is the local user's, and moving
-        // a peer's caret with it would show the peer somewhere they are not.
+        // Move local carets only; peer carets track remote participants.
         for sel in self.selections.iter_mut().filter(|s| s.owner.is_local()) {
             match &sel.selection {
                 Selection::Cursor(c) => {
@@ -1082,14 +928,9 @@ impl MultiCursorState {
                             });
                         }
                     } else if collapse_range_to_boundary {
-                        // Bare arrow with an active selection collapses the caret
-                        // to the selection boundary in the arrow's direction WITHOUT
-                        // advancing a character (standard editor behavior). Running
-                        // move_fn on the focus and using that as the caret would step
-                        // one unit past the edge. We don't get the arrow direction
-                        // here, so probe it: apply move_fn to the focus and compare —
-                        // a forward move collapses to the max boundary, a backward
-                        // move to the min boundary.
+                        // Bare arrow over a selection collapses to the boundary in the arrow
+                        // direction without stepping past it. Probe `move_fn` on the focus to
+                        // infer forward (max boundary) vs. backward (min boundary).
                         let (lo, hi) = if r.start <= r.end {
                             (r.start, r.end)
                         } else {
@@ -1099,10 +940,7 @@ impl MultiCursorState {
                         let collapsed = if probe >= r.end { hi } else { lo };
                         sel.selection = Selection::Cursor(collapsed);
                     } else {
-                        // Home / End / Ctrl+Home / Ctrl+End / a visual line step:
-                        // the caret goes where the step points, measured from the
-                        // focus. The boundary collapse above would strand it on
-                        // the selection's edge instead.
+                        // Non-collapsing steps (Home/End, word, visual line) advance from focus.
                         sel.selection = Selection::Cursor(move_fn(&r.end));
                     }
                 }
@@ -1155,9 +993,7 @@ fn selection_end_pos(sel: &Selection) -> TextCursor {
     }
 }
 
-// ============================================================================
-// MULTI-NODE SELECTION (Browser-style Anchor/Focus model)
-// ============================================================================
+// Multi-node selection (W3C Anchor/Focus model)
 
 /// The anchor point of a text selection - where the user started selecting.
 ///
@@ -1213,28 +1049,14 @@ pub struct TextSelection {
     /// The focus point - where the selection currently ends (moves during drag).
     pub focus: SelectionFocus,
 
-    /// Map from text block to the `SelectionRange`s in it, iterating in
-    /// document order.
-    ///
-    /// Each `SelectionRange` contains the actual `TextCursor` positions for that
-    /// block, ready to be passed to `UnifiedLayout::get_selection_rects()`.
-    ///
-    /// A block carries SEVERAL ranges when a multi-cursor session selects
-    /// several occurrences in it (Ctrl+D); the ranges are disjoint and in
-    /// document order.
+    /// Document-ordered map from text block to disjoint `SelectionRange` entries for
+    /// `UnifiedLayout::get_selection_rects()` (blocks can hold multiple ranges under
+    /// multi-cursor selection).
     pub affected_blocks: BTreeMap<TextBlock, Vec<SelectionRange>>,
 
-    /// OTHER PARTICIPANTS' ranges on the same blocks, with whose they are
-    /// (U1-a).
+    /// Non-local participants' selection ranges per text block, paired with their [`SelectionOwner`].
     ///
-    /// Separate from `affected_blocks` rather than mixed into it, because the
-    /// two are painted differently and mean different things: that one is the
-    /// LOCAL user's selection and takes the node's `::selection` colour, while
-    /// these take their owner's. Mixing them made a remote participant's range
-    /// look like the local user's own, which is worse than not showing it.
-    ///
-    /// Empty for a single-user app, which is every app until one injects a
-    /// remote owner.
+    /// Rendered with each owner's color rather than `::selection`; empty in single-user sessions.
     pub remote_ranges: BTreeMap<TextBlock, Vec<(SelectionOwner, SelectionRange)>>,
 
     /// Indicates whether anchor comes before focus in document order.
@@ -1242,13 +1064,11 @@ pub struct TextSelection {
     pub is_forward: bool,
 }
 
-/// An edit that changed the RUN COUNT of a node's inline content (U3-a-i):
-/// a delete spanning two styled runs merged them, a styled paste split one.
+/// Run-index remapping for inline content edits that change run count (such as run splits or
+/// merges).
 ///
-/// The runs before `first` and the runs after the changed middle are the
-/// same in both generations (aligned by common prefix and suffix); a caret
-/// in the middle is mapped through the concatenated middle text, a caret
-/// after it keeps its byte and moves its run index by the count delta.
+/// Runs outside the changed middle keep their bytes and shift run index by the count delta;
+/// carets inside the changed middle map through the concatenated middle text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRemap {
     /// The first old run index that differs.
@@ -1365,10 +1185,8 @@ impl RunTextDiff {
     }
 }
 
-/// One contiguous change to a run's text (U3-a): bytes `start..end` of the
-/// OLD text were replaced by `inserted` bytes.
-///
-/// The shape every caret shift is computed from, whoever made the change.
+/// Contiguous edit to a single run's text where bytes `start..end` of the old text were
+/// replaced by `inserted` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RunTextChange {
     /// The run (`GraphemeClusterId::source_run`) whose text changed.
@@ -1383,16 +1201,11 @@ pub struct RunTextChange {
 }
 
 impl RunTextChange {
-    /// The smallest change between two versions of one run's text: the common
-    /// prefix and the common suffix are unchanged, what lies between was
-    /// replaced. `None` when the texts are identical.
+    /// Minimal contiguous diff between two versions of a run's text (`None` if identical),
+    /// trimmed by common prefix and suffix and aligned to UTF-8 char boundaries on both sides.
     ///
-    /// Byte-level, then backed off to char boundaries on BOTH sides so a
-    /// change never starts or ends inside a multi-byte character. When the
-    /// inserted text repeats its neighbour (`aa` -> `aaa`) the position is
-    /// ambiguous by nature; the prefix wins, which puts the change AFTER the
-    /// existing copy - the only carets that can tell the difference sit
-    /// between identical characters.
+    /// For ambiguous repeated-character inserts (`aa` -> `aaa`), common prefix takes precedence
+    /// so the change is placed after the existing copy.
     #[must_use]
     #[allow(clippy::cast_possible_truncation)] // run text is bounded far below u32
     pub fn between(run: u32, old: &str, new: &str) -> Option<Self> {
@@ -1426,14 +1239,11 @@ impl RunTextChange {
         })
     }
 
-    /// Where a caret that sat at `byte` of the OLD text sits in the new one.
+    /// Maps a `byte` offset in the old text to its position after this change.
     ///
-    /// The user's rule (2026-09-03): a caret is anchored at a LOGICAL
-    /// position, so a change entirely before it shifts it by the delta, a
-    /// change entirely after it leaves it alone, and a change that spans it
-    /// collapses it to the change's start - the only position that still
-    /// exists. A caret AT a pure insert's position counts as after it: it is
-    /// attached to the character that follows, and that character moved.
+    /// Offsets before the change stay fixed, offsets after shift by the length delta, and offsets
+    /// inside a replaced span collapse to `start`. At a pure insertion (`start == end`), a caret
+    /// at `start` shifts past the inserted bytes.
     #[must_use]
     pub const fn transform(&self, byte: u32) -> u32 {
         if byte < self.start {
@@ -1476,7 +1286,7 @@ impl TextSelection {
         self.anchor.block == self.focus.block && self.anchor.cursor == self.focus.cursor
     }
 
-    /// Get the FIRST selection range in `block`. Returns `None` if the block is
+    /// Get the first selection range in `block`. Returns `None` if the block is
     /// not part of the selection.
     ///
     /// A multi-range block has more; [`Self::ranges_for_block`] returns all of
@@ -1501,9 +1311,7 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq]
 );
 
-// ============================================================================
-// App-facing document coordinates (the CallbackInfo selection/sync API)
-// ============================================================================
+// App-facing document coordinates
 
 /// Grapheme-aligned logical byte offset (`text_byte`) within the flattened text content of `node`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

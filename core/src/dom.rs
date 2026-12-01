@@ -140,10 +140,7 @@ impl InputType {
 }
 
 /// 64-bit WebRender hit-test and scroll/clip item tag identifier.
-// The tag a node is hit-tested by: made from the node's own place in its DOM
-// (`CssPropertyCache::generate_tag_ids`: its index plus one; 0 is "no tag"), never from
-// a counter - a counter made the tag numbers an artifact of allocation order, and the
-// same UI rebuilt got other tags than the display list it reused.
+// Derived deterministically from node index + 1 (0 = no tag) so rebuilt UIs keep matching tags.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct TagId {
@@ -1143,13 +1140,7 @@ impl NodeType {
 
 /// Represents the CSS formatting context for an element
 #[derive(Clone, Copy, PartialEq, Eq)]
-// [g147f az-web-lift] `#[repr(C, u8)]` forces an explicit u8 discriminant at offset 0 instead of
-// letting Rust niche-pack the other variants' discriminants into the payload variants'
-// (Block{bool}/Float/OutOfFlow) invalid byte values. The remill lift mis-decodes that niche
-// encoding: `Block` (byte 0/1) reads correctly but `Inline` (a niche value) reads as garbage →
-// `match` falls to `_` → nested <div>text</div> dispatches to layout_bfc instead of layout_ifc and
-// its text never lays out (g147 root cause). Same fix pattern as the text3 enums
-// (InlineContent/LogicalItem/ShapedItem/FontStack/LayoutError). Harmless + correct for native.
+// Explicit u8 discriminant avoids niche packing that web-lift tooling can mis-decode.
 #[repr(C, u8)]
 // +spec:display-property:844893 - block-level box establishing a new formatting context (BFC)
 // modeled here
@@ -1232,11 +1223,7 @@ impl Default for FormattingContext {
 pub enum On {
     /// Mouse cursor is hovering over the element.
     MouseOver,
-    /// Mouse cursor is over the element and a button is pressed.
-    ///
-    /// NOT a click: a press is not an activation (the user can still release
-    /// elsewhere, and it never fires for keyboard or assistive-technology
-    /// activation). Use [`On::Click`] for "the user activated this".
+    /// Mouse cursor is over the element and a button is pressed (use [`On::Click`] for activation).
     MouseDown,
     /// (Specialization of `MouseDown`). Fires only if the left mouse button
     /// has been pressed while cursor was over the element.
@@ -1247,15 +1234,7 @@ pub enum On {
     /// (Specialization of `MouseDown`). Fires only if the right mouse button
     /// has been pressed while cursor was over the element.
     RightMouseDown,
-    /// The element was ACTIVATED: pressed and released on the same node (W3C
-    /// `click`), or activated from the keyboard (Enter / Space on a focused
-    /// element) or by an assistive technology's default action.
-    ///
-    /// THIS is what a "click handler" wants. `MouseUp` is the raw pointer
-    /// release: it fires for any button, it fires when the press began
-    /// elsewhere, and it never fires for a keyboard or screen-reader
-    /// activation - which is why activation handlers written against it were
-    /// unreachable from the keyboard (2026-09-01).
+    /// Element activation (W3C `click`, keyboard Enter/Space on focused elements, or assistive-technology action).
     Click,
     /// Mouse button has been released while cursor was over the element.
     MouseUp,
@@ -1309,23 +1288,13 @@ pub enum On {
     Increment,
     /// Decrement value (e.g., number input, slider)
     Decrement,
-    /// A structural document edit (split / merge / wrap / replace…) was
-    /// recorded on (or under) this element and awaits the app's
-    /// apply-and-ack (fires once per changeset; focus-scoped, bubbles to
-    /// the contenteditable root). APPENDED at the enum tail for ABI
-    /// stability.
+    /// Structural document edit (split/merge/wrap/replace) recorded on or under this element,
+    /// awaiting apply-and-ack (focus-scoped, bubbles to the contenteditable root).
     DocumentEdit,
-    /// The focused editable's text was COMMITTED (typing, IME, deletion,
-    /// paste, undo/redo) - the post-commit counterpart of `TextInput`, which
-    /// fires before the pending insertion is applied. Read the committed
-    /// text through `get_unsynced_text_edits`. APPENDED at the enum tail for
-    /// ABI stability.
+    /// Text in the focused editable element was committed (post-commit counterpart to `TextInput`;
+    /// read via `get_unsynced_text_edits`).
     TextChanged,
-    /// Mouse cursor MOVED while over the element. APPENDED at the end.
-    ///
-    /// W3C `mousemove`. [`On::MouseOver`] is the ENTRY event; this is the
-    /// one that fires continuously while the pointer travels across the
-    /// element.
+    /// Mouse cursor moved continuously while over the element (W3C `mousemove`; entry is [`On::MouseOver`]).
     MouseMove,
 }
 
@@ -1349,9 +1318,7 @@ impl crate::refany::RefAnyHolder for VirtualViewNode {
     }
 }
 
-/// What builds the content of a `<transient-window>` node when the engine
-/// shows the window (A3-solver-34): the callback and the data it is called
-/// with. See [`NodeData::set_transient_content`].
+/// Callback and payload that build `<transient-window>` content when shown (see [`NodeData::set_transient_content`]).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct TransientContentNode {
@@ -1569,11 +1536,8 @@ impl_vec_eq!(AttributeType, AttributeTypeVec);
 impl_vec_hash!(AttributeType, AttributeTypeVec);
 
 impl AttributeType {
-    /// The attribute, its text read by the input rule if it is one a person reads.
-    ///
-    /// A label, an alternative text, a title, a placeholder and a value are shown and spoken,
-    /// so they hold their characters as the input rule has them (`azul_css::input_chars`),
-    /// as every text a node is given does; names, ids, links and numbers stay as they are.
+    /// Normalizes human-readable attribute text (`label`, `alt`, `title`, `placeholder`, `value`)
+    /// via `azul_css::input_chars`, leaving identifiers, links, and numbers unchanged.
     fn with_ruled_text(self) -> Self {
         use azul_css::input_chars::normalize_input_az_string as ruled;
         match self {
@@ -1772,15 +1736,8 @@ azul_css::impl_vec_clone!(FluentArgKV, FluentArgKVVec, FluentArgKVVecDestructor)
 azul_css::impl_vec_partialeq!(FluentArgKV, FluentArgKVVec);
 
 impl FluentArgKVVec {
-    /// The Fluent arguments an XML element declares as
-    /// `data-l10n-<name>="value"` attributes, in attribute order.
-    ///
-    /// `data-l10n` itself (the message key) is not an argument. A value that
-    /// parses as `i32` becomes [`FluentArg::I32`], else a plain decimal
-    /// (digits, sign, point - no `NaN`, `inf` or exponent, which
-    /// `f32::from_str` would also accept) becomes [`FluentArg::F32`], else it
-    /// stays a [`FluentArg::String`]. Shared by every XML-to-DOM builder, so
-    /// the three of them cannot drift apart.
+    /// Extracts Fluent arguments from `data-l10n-<name>="value"` attributes in order, parsing
+    /// `i32`, finite decimal `f32`, or falling back to `FluentArg::String` (ignores `data-l10n`).
     pub fn from_l10n_attributes<'a, I>(attributes: I) -> Self
     where
         I: IntoIterator<Item = (&'a str, &'a str)>,
@@ -1844,15 +1801,9 @@ impl_option!(
     [Debug, PartialEq, Eq, PartialOrd, Ord]
 );
 
-// Manual equality/ordering (was derived) for ONE reason: an `extra` that is
-// identity-empty - it exists only to carry a MARKER - must compare equal to
-// no `extra` at all. Markers are minted fresh (UUID strings) every `layout()`
-// and are excluded from node identity wholesale (USER ruling 2026-08-29); the
-// `NodeDataExt` impls already skip the field, and this normalization covers
-// the marked-vs-never-extended pair.
+// Manual PartialEq/Ord treat a `NodeDataExt` carrying only a marker (or `l10n_key`) as equal to `None`.
 impl NodeData {
-    /// `extra` as it counts toward IDENTITY: `None` when absent or when the
-    /// ext carries nothing but a marker.
+    /// Returns `extra` for identity comparisons (`None` when absent or carrying only non-identity fields).
     fn identity_extra(&self) -> Option<&NodeDataExt> {
         self.extra.as_deref().filter(|e| !e.is_identity_empty())
     }
@@ -1875,13 +1826,7 @@ impl NodeData {
         self.extra.as_deref_mut()
     }
 }
-/// The double-drop guard. `NodeData` owns two `Box`es (`accessibility`,
-/// `extra`); the codegen FFI mirror (`AzNodeData`) is dropped by
-/// `drop_in_place` of this type FIRST and then by Rust's drop glue for its
-/// own fields when it is embedded by value in another wrapper — the same
-/// bytes twice. Taking each `Box` out before freeing it leaves `None`
-/// behind, so the second drop finds nothing; the `Vec` / `String` fields
-/// already gate themselves (`destructor == AlreadyDestroyed`).
+/// Clears owned `Box` fields on drop so repeated FFI `drop_in_place` + Rust drop glue cannot double-free.
 impl Drop for NodeData {
     fn drop(&mut self) {
         drop(self.accessibility.take());
@@ -1933,28 +1878,15 @@ impl Hash for NodeData {
         self.attributes().as_ref().hash(state);
         self.flags.hash(state);
 
-        // NOTE: callbacks are NOT hashed regularly, otherwise
-        // they'd cause inconsistencies because of the scroll callback
+        // Exclude callback internals that vary across frames (e.g. scroll callbacks) from structural hashing.
         for callback in self.callbacks.as_ref() {
             callback.event.hash(state);
             callback.callback.hash(state);
             callback.refany.get_type_id().hash(state);
         }
 
-        // Hash inline CSS properties (Static declarations only — same set the
-        // legacy `css_props` field hashed). Conditions are intentionally
-        // skipped to match the previous behaviour.
-        //
-        // WHICH properties the node declares, never in which ORDER: an
-        // imperative patch (`upsert_inline_css_property`, what
-        // `set_css_property` writes) moves its declaration to the end, and an
-        // order-sensitive hash made the patched node differ from a fresh build
-        // of the same widget - which then hashed exactly like an untouched
-        // twin elsewhere in the document, and `reconcile_dom` gave the rebuilt
-        // widget the twin's identity (AzWidgets: the clicked Switch matched a
-        // settings switch 7400 px down, slid in from there and lost its tween
-        // to it). A sum of per-property hashes is order-free and still counts
-        // a property declared twice.
+        // Hash static inline CSS property discriminants order-independently (ignoring conditions
+        // to match previous `css_props` hashing) so runtime property upserts preserve node identity.
         let mut inline_sum: u64 = 0;
         let mut inline_count: u64 = 0;
         for (prop, _conds) in self.style.iter_inline_properties() {
@@ -1985,13 +1917,7 @@ impl Hash for NodeData {
     }
 }
 
-/// Tracks which component rendered a DOM subtree.
-///
-/// When a component's `render_fn` returns a `StyledDom`, the framework stamps the
-/// root node(s) of the output with a `ComponentOrigin`. This enables:
-/// - The debugger to show a "Component Tree" alongside the DOM tree
-/// - Code generation roundtrips (rendered DOM → component invocations → code)
-/// - Clicking a DOM node to navigate to the component that produced it
+/// Tracks which component rendered a DOM subtree for debugger inspection and codegen roundtrips.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComponentOrigin {
     /// Qualified component name, e.g. "shadcn:card", "builtin:div"
@@ -2038,15 +1964,12 @@ impl Default for ComponentOrigin {
     }
 }
 
-/// SVG-specific data stored on a DOM node.
-///
-/// Each SVG element type stores its parsed attribute data here.
-/// Also used for raster image clip masks (legacy C API).
+/// SVG geometry data or raster image clip mask stored on a DOM node.
 #[derive(Debug, Clone, PartialOrd)]
 pub enum SvgNodeData {
-    /// Raster R8 image clip mask (legacy C API for chart.c style manual masks).
+    /// Raster R8 image clip mask.
     ImageClipMask(ImageMask),
-    /// `<path d="...">` — resolved path geometry.
+    /// `<path d="...">` resolved path geometry.
     Path(crate::svg::SvgMultiPolygon),
     /// `<circle cx="" cy="" r="">`.
     Circle { cx: f32, cy: f32, r: f32 },
@@ -2063,12 +1986,12 @@ pub enum SvgNodeData {
     Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 },
     /// `<line x1="" y1="" x2="" y2="">`.
     Line { x1: f32, y1: f32, x2: f32, y2: f32 },
-    /// `<polygon points="">` / `<polyline points="">` — parsed point list.
+    /// `<polygon points="">` / `<polyline points="">` parsed point list.
     PointsList {
         points: alloc::vec::Vec<azul_css::props::basic::SvgPoint>,
         closed: bool,
     },
-    /// `<svg viewBox="" width="" height="">` — viewport attributes.
+    /// `<svg viewBox="" width="" height="">` viewport attributes.
     ViewBox {
         min_x: f32,
         min_y: f32,
@@ -2099,10 +2022,7 @@ pub enum SvgNodeData {
     },
 }
 
-// PartialEq compares f32 fields by BIT PATTERN (to_bits), mirroring the Hash impl
-// below, so a NaN coordinate is equal to itself and Eq/Hash agree. A derived PartialEq
-// used raw float `==` (NaN != NaN), breaking Eq's reflexivity for e.g. a NaN Rect —
-// and NodeType embeds this type, so the break propagated.
+// Compare f32 fields by bit pattern (`to_bits`) to match `Hash` and keep `Eq` reflexive for NaN values.
 impl PartialEq for SvgNodeData {
     #[allow(clippy::match_same_arms, clippy::similar_names, clippy::too_many_lines)] // SVG coord names (cx/cy/fx/fy, min_x/min_y) are domain-standard; one arm per variant
     fn eq(&self, other: &Self) -> bool {
@@ -2425,9 +2345,7 @@ impl Hash for SvgNodeData {
     }
 }
 
-/// NOTE: NOT EXPOSED IN THE API! Stores extra,
-/// not commonly used information for the `NodeData`.
-/// This helps keep the primary `NodeData` struct smaller for common cases.
+/// Optional per-node metadata stored out-of-line to keep `NodeData` compact (internal, not exposed in FFI).
 #[repr(C)]
 #[derive(Debug, Default, Clone)]
 pub struct NodeDataExt {
@@ -2452,62 +2370,30 @@ pub struct NodeDataExt {
     /// this node across frames even if its position in the array changes.
     /// This is crucial for correct lifecycle events when lists are reordered.
     pub key: Option<u64>,
-    /// App-chosen marker string, resolvable to this node's `(DomId, NodeId)`
-    /// via `CallbackInfo::get_node_id_by_marker` - the clean way for one
-    /// widget's callback to find another widget without knowing its
-    /// internals. Unlike an `Id` attribute, a marker is invisible to CSS
-    /// matching.
+    /// Application-defined marker string resolvable to `(DomId, NodeId)` via
+    /// `CallbackInfo::get_node_id_by_marker` (excluded from CSS matching).
     pub marker: Option<AzString>,
     /// Callback to merge dataset state from a previous frame's node into the current node.
     /// This enables heavy resource preservation (video decoders, GL textures) across frames.
     pub dataset_merge_callback: Option<DatasetMergeCallback>,
-    /// Tracks which component rendered this DOM subtree.
-    /// Set by the framework during component rendering — the root node(s) of a
-    /// component's output DOM get stamped with the component's qualified name.
-    /// Enables the debugger to reconstruct the component invocation tree from the
-    /// flat rendered DOM, and enables code generation roundtrips.
+    /// Qualified component name stamped on rendered root nodes for debugger inspection and codegen.
     pub component_origin: Option<ComponentOrigin>,
-    /// COMPONENT-ATTACHED presence-animation functions, resolvable by NAME
-    /// from this node's `-azul-animation-in` / `-azul-animation-out` (after
-    /// stylesheet `@keyframes` — the web mechanism stays the only default
-    /// name source). This replaced the global `AppConfig` registry (USER
-    /// ruling 2026-08-17): a sidebar widget ships its fly-out next to its
-    /// own DOM, not in app-global state.
+    /// Component-attached presence-animation callbacks resolved by name from
+    /// `-azul-animation-in` / `-azul-animation-out` after stylesheet `@keyframes`.
     pub animation_callbacks: Vec<crate::resources::AnimationFunction>,
-    /// The Fluent message key this (text) node was translated from. The
-    /// translation pass replaces an `AzString::tr` key with its translation
-    /// and records the key here, so a later locale change can translate the
-    /// SAME node again in place, without rebuilding the DOM.
+    /// Fluent message key recorded during text translation so locale changes can re-translate in place.
     pub l10n_key: Option<AzString>,
-    /// The node is drawn as part of its parent, the way a browser draws a
-    /// control's `::before` / `::after`: it takes the parent's `:hover`,
-    /// `:active` and focus states whenever the parent's change (see
-    /// `StyledDom::restyle_nodes_state`). Without it a decoration built as a
-    /// child node (a tab's curved sides) keeps its resting face while the
-    /// control it belongs to is pressed, because a press activates only the
-    /// pressed node and its ancestors.
+    /// Mirrors parent `:hover`, `:active`, and focus states onto this child node during restyling.
     pub part_of_parent: bool,
-    /// The tree below this node in its FLAT form, on the root of a `Dom` a
-    /// [`DomBuilder`] made (`builder::FlatDom`): the `Dom`'s `children` are
-    /// empty and everything below the root is in here until something needs
-    /// the tree (`Dom::expand_flat`). Never on a node of a styled DOM: every
-    /// way to one expands it first.
+    /// Unexpanded flat subtree produced by [`DomBuilder`] (`builder::FlatDom`); expanded via
+    /// `Dom::expand_flat` before styling.
     pub flat: Option<Box<FlatDom>>,
 }
 
-// The MARKER is EXCLUDED from equality, ordering and hashing (USER ruling
-// 2026-08-29): markers are minted fresh - UUID strings - at every `layout()`
-// and exist only to be RESOLVED back to a node, never to describe it. Two
-// otherwise identical nodes must compare equal across rebuilds, or every
-// marked node would look "changed" to the DOM diff on every frame, defeating
-// reconciliation for exactly the widgets the fast path is for.
-//
-// `l10n_key` is excluded for a related reason: it only records where the
-// node's text CAME from; the text itself (the translation) is the node's
-// content and is compared as such.
+// `marker` and `l10n_key` are excluded from equality, ordering, and hashing so transient IDs
+// and translation provenance do not defeat DOM reconciliation.
 impl NodeDataExt {
-    /// Every field EXCEPT `marker` and `l10n_key`, as one comparable/hashable
-    /// tuple - the single place that decides what "same ext" means.
+    /// Comparable/hashable tuple of all identity-relevant fields (excluding `marker` and `l10n_key`).
     #[allow(clippy::type_complexity)]
     const fn cmp_key(
         &self,
@@ -2543,10 +2429,7 @@ impl NodeDataExt {
 }
 
 impl NodeDataExt {
-    /// `true` when every identity-relevant field (everything [`cmp_key`]
-    /// (`Self::cmp_key`) compares, i.e. everything but the marker) is at its
-    /// default - such an ext exists only to carry a marker, and
-    /// `NodeData::identity_extra` treats it as absent.
+    /// Returns `true` when all identity-relevant fields (`Self::cmp_key`) are at their defaults.
     fn is_identity_empty(&self) -> bool {
         self.attributes.as_ref().is_empty()
             && self.virtual_view.is_none()
@@ -3072,9 +2955,7 @@ impl NodeData {
                 return found;
             }
         }
-        // What the builder keeps as FLAGS (`Dom::with_contenteditable`,
-        // `Dom::with_tab_index`, which every text field and keyboard stop
-        // uses) answers too, as HTML spells it.
+        // Expose builder flags (`contenteditable`, `tabindex`) through attribute lookups as well.
         match name {
             "contenteditable" if self.is_contenteditable() => Some(AzString::from_const_str("true")),
             "tabindex" => self.get_tab_index().map(|tab| match tab {
@@ -3096,10 +2977,7 @@ impl NodeData {
             .attributes
     }
 
-    /// Sets the node's attributes, replacing any existing ones.
-    ///
-    /// The texts a person reads (a label, an alternative text, a title, a placeholder, a
-    /// value) hold their characters as the input rule has them (`azul_css::input_chars`).
+    /// Sets the node's attributes, normalizing human-readable text via `azul_css::input_chars`.
     #[inline]
     pub fn set_attributes(&mut self, attrs: AttributeTypeVec) {
         let attrs: Vec<AttributeType> = attrs
@@ -3238,10 +3116,7 @@ impl NodeData {
         nd
     }
 
-    // -- Accessibility-aware NodeData constructors --
-    // Each a11y-able element has two constructors: the canonical one takes a
-    // `SmallAriaInfo` so the caller must opt in to an accessible name, and the
-    // `*_no_a11y` variant is a deliberate escape hatch with a longer name.
+    // Accessibility-aware constructors require `SmallAriaInfo`, with `*_no_a11y` as explicit opt-out.
 
     fn with_attribute(mut self, attr: AttributeType) -> Self {
         let mut v = self.attributes().clone().into_library_owned_vec();
@@ -3587,11 +3462,7 @@ impl NodeData {
         matches!(self.node_type, NodeType::VirtualView)
     }
 
-    /// Whether this node is a replaced element the layout sizes from its own
-    /// box - an image, a `VirtualView` or a `<webview>`: no flow content, an
-    /// intrinsic size (its natural one, or 300x150), and a `width` / `height`
-    /// that apply even when it is inline. The one predicate the solver's
-    /// sizing paths share, so another kind of embedded view is one arm here.
+    /// Returns `true` for replaced nodes sized from their own box (image, `VirtualView`, `<webview>`).
     #[must_use]
     pub const fn is_sized_replaced_node(&self) -> bool {
         matches!(
@@ -3600,8 +3471,7 @@ impl NodeData {
         )
     }
 
-    // NOTE: Getters are used here in order to allow changing the memory allocator for the NodeData
-    // in the future (which is why the fields are all private).
+    // Fields are accessed via getters to allow swapping the backing layout.
 
     #[inline]
     #[must_use]
@@ -3659,13 +3529,7 @@ impl NodeData {
         self.extra.as_ref().and_then(|e| e.svg_data.as_ref())
     }
 
-    /// Is this node an image whose content is a null/placeholder image?
-    ///
-    /// Capture widgets (camera, screencapture, microphone level) build their
-    /// node with `ImageRef::null_image(...)` and fill it by writeback later, so
-    /// "placeholder" means "no frame yet" — see `diff::transfer_states`, which
-    /// uses this to keep the previous frame visible across a DOM rebuild
-    /// instead of flashing back to the placeholder.
+    /// Returns `true` if this node holds a null/placeholder `ImageRef` awaiting async capture writeback.
     #[must_use]
     pub fn image_is_placeholder(&self) -> bool {
         match &self.node_type {
@@ -3690,7 +3554,7 @@ impl NodeData {
         }
     }
 
-    /// Legacy accessor for raster clip mask. Returns `Some` only for `SvgNodeData::ImageClipMask`.
+    /// Returns the raster clip mask if `svg_data` is `SvgNodeData::ImageClipMask`.
     #[inline]
     #[must_use]
     pub fn get_image_clip_mask(&self) -> Option<&ImageMask> {
@@ -3736,18 +3600,13 @@ impl NodeData {
         self.flags.is_anonymous()
     }
 
-    /// Sets what the node is.
-    ///
-    /// A text holds its characters as the input rule has them (`azul_css::input_chars`), as
-    /// every text a node is given does.
+    /// Sets the node's type (text content is normalized via `azul_css::input_chars`).
     #[inline]
     pub fn set_node_type(&mut self, node_type: NodeType) {
         self.node_type = node_type_with_ruled_text(node_type);
     }
     #[inline]
-    /// The node's component-attached animation functions (empty for the
-    /// ~100% of nodes that have none — no `extra` allocation is made by
-    /// reading).
+    /// Returns component-attached animation callbacks without allocating `extra` if absent.
     #[must_use]
     pub fn animation_callbacks(&self) -> &[crate::resources::AnimationFunction] {
         self.extra
@@ -3807,10 +3666,7 @@ impl NodeData {
         self.extra.as_ref().and_then(|ext| ext.marker.as_ref())
     }
 
-    /// Whether this node is generated content: a `::before` or `::after`
-    /// the styling made for its parent from a `content` rule, or the
-    /// `::marker` of an inline list item - not a node the DOM was built with
-    /// (see `crate::generated_content`).
+    /// Returns `true` for CSS-generated nodes (`::before`, `::after`, `::marker`; see `crate::generated_content`).
     #[must_use]
     pub const fn is_generated_content(&self) -> bool {
         matches!(
@@ -3882,10 +3738,8 @@ impl NodeData {
         self
     }
 
-    /// Attach the arguments (`$name` → value) a localizable text is
-    /// formatted with. They apply to this node's own text when it is an
-    /// `AzString::tr` key, and otherwise to its direct text children - the
-    /// shape `Dom::create_p_with_text(AzString::tr(key))` builds.
+    /// Attaches Fluent formatting arguments (`$name` -> value) applied to this node's translation
+    /// key or its direct text children.
     pub fn set_fluent_args<I: Into<FluentArgKVVec>>(&mut self, args: I) {
         self.fluent_args = Some(Box::new(args.into()));
     }
@@ -3949,27 +3803,14 @@ impl NodeData {
     pub fn set_callbacks(&mut self, callbacks: CoreCallbackDataVec) {
         self.callbacks = callbacks;
     }
-    /// Legacy: replace this node's inline style with a flat list of property+conditions.
-    /// Each entry becomes a single-declaration rule at `rule_priority::INLINE`. Prefer
-    /// `set_style` (or `with_style` / `with_css(&str)`) for new code.
+    /// Replaces inline style with a flat list of property/condition pairs at `rule_priority::INLINE`
+    /// (prefer `set_style`, `with_style`, or `with_css` for new code).
     #[inline]
     pub fn set_css_props(&mut self, css_props: CssPropertyWithConditionsVec) {
         self.style = css_props.into();
     }
-    /// Upsert one runtime-patched CSS property into this node's inline style.
-    ///
-    /// Every UNCONDITIONAL inline declaration of the same property type is
-    /// removed (a patch replaces the property's resting value), then the new
-    /// value is appended as its own unconditional rule at
-    /// `rule_priority::INLINE`. Conditional declarations (`:hover` styles,
-    /// `@media` rules) are left untouched: a runtime patch changes the
-    /// property's base value, not the node's whole style.
-    ///
-    /// The content chokepoint used to `set_css_props(vec![patch])` here,
-    /// which REPLACED the entire inline style — a gallery panel patched to
-    /// `display: flex` lost its `position: absolute; top: ...` and flowed
-    /// into the row, off-window. Remove-then-append also keeps repeated
-    /// toggles from growing the style without bound.
+    /// Replaces any unconditional inline declarations of `prop`'s discriminant with `prop` at
+    /// `rule_priority::INLINE`, leaving conditional rules (`:hover`, `@media`) and other properties intact.
     pub fn upsert_inline_css_property(&mut self, prop: azul_css::props::property::CssProperty) {
         use azul_css::css::{rule_priority, CssDeclaration, CssPath, CssRuleBlock};
 
@@ -4125,16 +3966,8 @@ impl NodeData {
         self.extra.as_ref().and_then(|ext| ext.key)
     }
 
-    /// Takes over what made `original` THIS node in the app's tree - its
-    /// ids and classes, callbacks, tab stop, dataset, key, context menu and
-    /// accessibility info - for a node that REPLACES it (a resolved icon).
-    /// `self`'s own ids, classes and callbacks stay, after the original's;
-    /// the single-valued ones are taken where `self` has none.
-    ///
-    /// A resolver builds its replacement from the original's style alone, so
-    /// `Dom::create_icon("play").with_id(..).with_callback(Click, ..)` - an
-    /// icon button - lost its click, the id the E2E finds it by, the class
-    /// its CSS selects and its tab stop.
+    /// Transfers DOM identity (IDs, classes, callbacks, tab index, dataset, key, context menu, and
+    /// accessibility info) from `original` onto this replacement node without dropping `self`'s own.
     pub(crate) fn carry_identity_from(&mut self, original: &Self) {
         let mut ids_and_classes = original.get_ids_and_classes().into_library_owned_vec();
         for own in self.get_ids_and_classes().as_ref() {
@@ -4494,9 +4327,7 @@ impl NodeData {
         self.callbacks = callbacks;
         self
     }
-    /// Legacy: builder-form of `set_css_props`. Each `CssPropertyWithConditions`
-    /// becomes a single-declaration rule at `rule_priority::INLINE`.
-    /// Prefer `with_style(Css)` for new code.
+    /// Builder form of `set_css_props` (prefer `with_style` for new code).
     #[inline]
     #[must_use]
     pub fn with_css_props(mut self, css_props: CssPropertyWithConditionsVec) -> Self {
@@ -4609,40 +4440,14 @@ impl NodeData {
         }
     }
 
-    /// Like [`copy_special`], but MOVES the inline `style` and the `extra` (`NodeDataExt`)
-    /// box out of `self` into the returned copy instead of cloning them.
-    ///
-    /// Both the derived `Clone` for the `CssProperty` values inside `style` AND the derived
-    /// `Clone` for `Box<NodeDataExt>` (which transitively clones an `AttributeTypeVec` of
-    /// `AzString`s, menus, etc.) lower to indirect-jump jump tables that remill mis-lifts on
-    /// the web backend: the mis-lifted clone reads/writes wrong-sized data, which on the
-    /// stack clobbers the adjacent `style` temporary inside `copy_special` and produces a
-    /// "memory access out of bounds" later in the cascade (`StyledDom::create` → `restyle`'s
-    /// inheritance loop reads the corrupted `style`). Native builds are unaffected.
-    ///
-    /// `convert_dom_into_compact_dom` consumes the `Dom`, so moving these fields out is sound:
-    /// `copy_special` then clones an EMPTY style + `None` extra (no broken clone runs), and we
-    /// restore the moved-out values afterward. Mirrors the pre-existing `style`-only fix.
+    /// Like [`copy_special`], moving inline `style` and `extra` out of `self` instead of cloning
+    /// to avoid mis-lifted indirect clone jump tables on the web backend when consuming `Dom`.
     pub(crate) fn copy_special_moving_complex(&mut self) -> Self {
-        // WEB-LIFT (2026-06-03): `copy_special`'s `to_library_owned_nodetype()` RECONSTRUCTS the
-        // node_type (Text/Image arms clone the boxed AzString + rebuild the variant); the lifted
-        // sret store of that data-bearing variant DROPS the whole thing (disc 177->0 AND the box
-        // ptr -> styled_dom text node_type = all-zero, box LOST). Earlier attempts to fix this
-        // "trapped" — but that was the missing `-C target-feature=-lse` build flag (LSE atomics
-        // remill can't lift), NOT this code. With -lse + the fork remill, MOVE the node_type out
-        // bitwise instead of reconstructing it: transfers the ORIGINAL box (preserving disc + the
-        // AzString) with no clone. The Dom is consumed by convert_dom_into_compact_dom so moving is
-        // sound; self.node_type becomes Div (no heap) -> dropped trivially. ptr::write avoids
-        // dropping copy's placeholder Div (whose auto-Drop disc-match could mis-lift).
+        // Move `node_type`, `style`, and `extra` out bitwise so `copy_special` only clones trivial defaults.
         let taken_style = mem::take(&mut self.style);
         let taken_extra = self.extra.take();
         let taken_node_type = mem::replace(&mut self.node_type, NodeType::Div);
-        // The handlers, the accessibility info and the translation arguments
-        // move as well, the same way: `copy_special` then clones an empty
-        // list and two `None`s. Cloned, every handler's data was shared once
-        // more (its count raised) and released again when the consumed `Dom`
-        // was dropped, and the two boxes were copied whole: three clone and
-        // drop pairs per label of a map, 19,000 per render.
+        // Move callbacks, accessibility info, and fluent args to avoid redundant RefAny/Box clones.
         let taken_callbacks =
             mem::replace(&mut self.callbacks, CoreCallbackDataVec::from_const_slice(&[]));
         let taken_accessibility = self.accessibility.take();
@@ -4717,12 +4522,7 @@ impl NodeData {
             return true;
         }
 
-        // Check for click callback (most common case for Azul)
-        // In Azul, "click" is typically LeftMouseUp
-        // `Click` is the activation filter; MouseUp / LeftMouseUp stay
-        // recognised so a widget that still listens for a raw release (a
-        // drag-release, or code predating `On::Click`) is still activatable
-        // from the keyboard and from assistive technology.
+        // Recognize `Click` as well as legacy `MouseUp`/`LeftMouseUp` click handlers for activation.
         let has_click_callback = self.get_callbacks().iter().any(|cb| {
             matches!(
                 cb.event,
@@ -4813,11 +4613,8 @@ impl NodeData {
         )
     }
 
-    /// Returns the accessible label for this node.
-    ///
-    /// Priority: `aria-label` attribute > `alt` attribute > `title` attribute > None.
-    /// Does NOT include child text — the caller should collect that separately
-    /// using the DOM hierarchy.
+    /// Returns the accessible label for this node (`aria-label` > `alt` > `title` > `None`),
+    /// excluding child text.
     #[must_use]
     pub fn get_accessible_label(&self) -> Option<&str> {
         for attr in self.attributes().as_ref() {
@@ -4879,19 +4676,8 @@ impl NodeData {
         self.extra.as_ref()?.virtual_view.as_ref()
     }
 
-    /// States the VERSION of what this node's `VirtualView` shows: a number the app changes
-    /// whenever the view's callback would build another DOM (its data, its scroll window,
-    /// anything it reads).
-    ///
-    /// A rebuild of the DOM around the view (the layout callback ran again: a panel opened,
-    /// a selection changed) renders every view again by default - the engine cannot know
-    /// what a view's callback reads. A view whose node comes back with the same callback and
-    /// the SAME version is kept instead: its callback is not invoked, its document is not
-    /// styled, reconciled or laid out again and keeps its display list. Its box, the styles
-    /// it inherits from its host and a light / dark switch are still followed, and an
-    /// explicit re-render (`update_virtual_view`, `trigger_virtual_view_rerender`) or a
-    /// scroll past the rendered window renders it as before. A node without a version (the
-    /// default) is rendered again by every rebuild. Does nothing on a node that is no view.
+    /// Sets the `VirtualView` version for this node so unchanged callbacks/versions across DOM
+    /// rebuilds can reuse the cached display list instead of re-rendering (no-op on non-view nodes).
     #[inline]
     pub fn set_virtual_view_version(&mut self, version: u64) {
         if let Some(view) = self.get_virtual_view_node() {
@@ -5056,9 +4842,7 @@ impl_vec_clone!(DomNodeId, DomNodeIdVec, DomNodeIdVecDestructor);
 impl_vec_partialeq!(DomNodeId, DomNodeIdVec);
 impl_vec_partialord!(DomNodeId, DomNodeIdVec);
 
-// "A list of nodes, or none given" - the `candidates` of
-// `SpatialNavigationSearchOptions`, where an EMPTY list (find nothing) and NO
-// list (search the container) mean different things.
+// `OptionDomNodeIdVec` distinguishes an explicit empty list (`Some([])`) from `None` (search container).
 impl_option!(
     DomNodeIdVec,
     OptionDomNodeIdVec,
@@ -5086,18 +4870,8 @@ pub struct Dom {
     /// Ordered list of CSS stylesheets applied to this DOM subtree during styling (later entries take precedence).
     pub css: azul_css::css::CssVec,
     /// Cached descendant node count maintained by `fixup_children_estimated` for fast pre-allocation during styling and layout.
-    // Tracks the number of sub-children of the current children, so that
-    // the `Dom` can be converted into a `CompactDom`.
-    //
-    // AUDIT: this is a cached count that MUST equal the recursive
-    // `1-per-descendant` total of `children`. The builder methods
-    // (`add_child` / `set_children` / `with_child*` / `FromIterator`) keep it in
-    // sync, but `children` is a public field — mutating it directly desyncs this
-    // counter. A too-small value makes `convert_dom_into_compact_dom` under-allocate
-    // its arenas and panic on out-of-bounds writes. Call
-    // `fixup_children_estimated()` after any direct `children` mutation;
-    // `StyledDom::new` already does so as a safety net. Debug builds assert
-    // consistency in the builder methods (see `recompute_estimated_total_children`).
+    // Cached recursive descendant count kept in sync by builder methods; call `fixup_children_estimated()`
+    // after mutating `children` directly so arena pre-allocation remains accurate.
     pub estimated_total_children: usize,
 }
 
@@ -5135,12 +4909,10 @@ impl_vec_debug!(CssWithNodeId, CssWithNodeIdVec);
 impl_vec_partialord!(CssWithNodeId, CssWithNodeIdVec);
 impl_vec_partialeq!(CssWithNodeId, CssWithNodeIdVec);
 
-/// Arena-based DOM for bulk construction (e.g. XML/XHTML parsing).
-/// The hierarchy and node data are stored in two parallel flat vectors,
-/// skipping the tree→arena conversion step entirely.
+/// Arena-based DOM for bulk construction (e.g. XML/XHTML parsing), storing hierarchy and node
+/// data in parallel flat vectors to skip tree-to-arena conversion.
 ///
-/// Use `FastDom::into_dom()` to convert to a tree-based `Dom` if needed.
-/// `StyledDom::create_from_fast_dom()` consumes this directly without conversion.
+/// Use `FastDom::into_dom()` to convert to a tree `Dom`, or `StyledDom::create_from_fast_dom()`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct FastDom {
@@ -5206,11 +4978,7 @@ impl_vec_partialeq!(Dom, DomVec);
 impl_vec_eq!(Dom, DomVec);
 impl_vec_hash!(Dom, DomVec);
 
-/// An empty `<body>` DOM. Used as the safe fallback return value when a layout
-/// callback cannot produce a DOM (e.g. a foreign-language binding's trampoline
-/// raised, or an app-data downcast failed). `StyledDom` is the post-cascade
-/// CSSOM; layout callbacks return an un-cascaded `Dom`, so an empty body is the
-/// natural "nothing to show" default.
+/// Empty `<body>` DOM used as a fallback when a layout callback fails to produce a DOM.
 impl Default for Dom {
     fn default() -> Self {
         Self::create_body()
@@ -5218,7 +4986,7 @@ impl Default for Dom {
 }
 
 impl Dom {
-    // ----- DOM CONSTRUCTORS
+    // DOM constructors
 
     /// Creates an empty DOM with a given `NodeType`. Doesn't allocate until
     /// you add at least one child node.
@@ -5670,11 +5438,7 @@ impl Dom {
     /// A new `Dom` instance initialized via `create_icon` (for example `Dom::create_icon(...)`).
     #[inline]
     pub fn create_icon<S: Into<AzString>>(icon_name: S) -> Self {
-        // The empty text leaf is where icon resolution writes a font icon's
-        // glyph (the node itself becomes the inline `<span>` box around it):
-        // the arena is DFS-ordered, so the leaf has to exist from the start -
-        // see `icon::resolve_icons_in_styled_dom`. `<icon>name</icon>` in
-        // markup has its spec text in that place.
+        // Keep an empty text child as the glyph slot for DFS icon resolution (`resolve_icons_in_styled_dom`).
         Self::create_node(NodeType::Icon(BoxOrStatic::heap(icon_name.into())))
             .with_child(Self::create_text_do_not_use_without_block_level_wrapper(""))
     }
@@ -7238,19 +7002,8 @@ impl Dom {
         Self::create_node(NodeType::Hr)
     }
 
-    /// Creates THE canonical page-break element: a zero-size block with
-    /// `break-before: page`, carrying the `__azul-native-pagebreak` class.
-    ///
-    /// This is the one break element the pagination estimator and a screen
-    /// DOM treat identically (see `pagination_to_dom_breaks` in
-    /// azul-layout): an application materializes an estimated break by
-    /// inserting this node at the returned child-index path, and the layout
-    /// of the surrounding content does not move - the element is an empty
-    /// block with no margins, borders or padding, so sibling margins keep
-    /// collapsing through it exactly as they did without it.
-    ///
-    /// The XML pipeline's `<pagebreak/>` builtin renders the equivalent
-    /// element.
+    /// Creates the canonical zero-size page-break block (`break-before: page`, class
+    /// `__azul-native-pagebreak`) shared with pagination estimation and `<pagebreak/>`.
     #[must_use]
     pub fn create_page_break() -> Self {
         Self::create_node(NodeType::PageBreak)
@@ -8406,12 +8159,7 @@ impl Dom {
         s
     }
 
-    /// AUDIT: recompute the authoritative descendant count (1 per descendant)
-    /// from `children`, without mutating anything. Used by the debug-only
-    /// consistency assertions in the builder methods so a stale
-    /// `estimated_total_children` (from direct `children` mutation) is caught in
-    /// tests before it can under-allocate the arena in
-    /// `convert_dom_into_compact_dom`.
+    /// Recomputes the exact recursive descendant count from `children` for debug consistency checks.
     #[must_use]
     pub fn recompute_estimated_total_children(&self) -> usize {
         self.children
@@ -8432,12 +8180,7 @@ impl Dom {
         let mut child = child;
         child.expand_flat();
         self.expand_flat();
-        // AUDIT: cheap ONE-LEVEL consistency check (O(child.children), not the
-        // full O(subtree) recompute — `add_child` is a per-child hot path, so a
-        // recursive assert would make debug DOM construction O(n^2)). Assuming
-        // grandchildren are already consistent (they are when the tree is built
-        // bottom-up), this catches a direct mutation of `child.children` that
-        // skipped `fixup_children_estimated()`.
+        // One-level consistency check per child (avoids O(n^2) recursive debug assertions on `add_child`).
         debug_assert_eq!(
             child.estimated_total_children,
             child
@@ -8479,9 +8222,7 @@ impl Dom {
         if let Some(extra) = self.root.existing_extra_fields_mut() {
             extra.flat = None;
         }
-        // AUDIT: one-level check per child (see `add_child`) — verifies each
-        // child's own cached estimate is internally consistent before we trust
-        // it, without an O(subtree) recompute.
+        // One-level consistency check per child before summing cached estimates.
         debug_assert!(
             children.iter().all(|c| c.estimated_total_children
                 == c.children
@@ -8520,12 +8261,7 @@ impl Dom {
     /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub const fn node_count(&self) -> usize {
-        // `saturating_add`, not `+`. `estimated_total_children` is a PUBLIC
-        // field, so a caller can put `usize::MAX` in it. With `+` that is a
-        // panic in debug and a silent wrap to **0** in release — and 0 is the
-        // worst available answer, because it reads as "this DOM is empty" and
-        // every caller believes it. Saturating gives the same result for every
-        // sane value and a defined, obviously-wrong-way-up one otherwise.
+        // Saturate because `estimated_total_children` is public and wrapping to 0 would misreport an empty DOM.
         self.estimated_total_children.saturating_add(1)
     }
 
@@ -9097,16 +8833,7 @@ impl Dom {
     /// * `style` - Style string (for example `"Hello"`).
     #[cfg(feature = "css_parser")]
     pub fn set_css(&mut self, style: &str) {
-        // Unified, `@scope`-like model: a CSS string parses into a `Css` struct that is
-        // pushed onto THIS Dom subtree's `.css` vec, where the cascade selector-matches
-        // it against the subtree (`collect_css_from_dom` → `CssPropertyCache::restyle`).
-        // `with_css` is the single CSS entry point — there is no separate node-only inline
-        // path, and the old `with_component_css` is folded into this. A bare-declaration
-        // string (`color: red`) parses to `* { color: red }` and so applies to the whole
-        // subtree, exactly like attaching a `@scope { :scope { ... } }` block.
-        // `parse_scoped`, not `parse_inline`: this sheet is selector-matched, so a
-        // `:hover { .. }` block stays the selector `*:hover` (a node's OWN style
-        // turns it into a condition instead).
+        // Parse as a scoped stylesheet (`*:hover` stays selector-matched across this DOM subtree).
         self.add_component_css(azul_css::css::Css::parse_scoped(style));
     }
 

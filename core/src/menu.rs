@@ -1,14 +1,7 @@
-//! Menu system for context menus, dropdown menus, and application menus.
+//! Cross-platform model for context menus, dropdown menus, and application menus.
 //!
-//! This module provides a cross-platform menu abstraction modeled after the Windows API,
-//! supporting hierarchical menus with separators, icons, keyboard accelerators, and callbacks.
-//!
-//! # Core vs Layout Types
-//!
-//! This module uses `CoreMenuCallback` with `usize` placeholders instead of function pointers
-//! to avoid circular dependencies between `azul-core` and `azul-layout`. The actual function
-//! pointers are stored in `azul-layout` and converted via unsafe code with identical memory
-//! layout.
+//! Uses `usize` placeholders in [`CoreMenuCallback`] to avoid circular crate dependencies;
+//! `azul-layout` converts them to concrete function pointers with matching layout.
 
 extern crate alloc;
 
@@ -27,22 +20,16 @@ use crate::{
     },
 };
 
-/// Does `combo` describe the chord the keyboard is in, with `pressed` as the
-/// key that just went down?
+/// Returns `true` if `combo` matches `keyboard`'s held modifiers and `pressed` key.
 ///
-/// THE shared accelerator rule, used by every platform that dispatches menu
-/// accelerators itself (Windows, X11, Wayland, headless; macOS's menu bar
-/// uses `AppKit` key equivalents, its context menus this).
+/// Used by platforms that dispatch menu accelerators directly (Windows, X11, Wayland,
+/// headless, and macOS context menus; the macOS menu bar uses `AppKit` key equivalents).
 ///
-/// * The combo names its modifiers with the modifier keys (`LControl`, `LShift`, `LAlt`, `LWin`;
-///   the right-hand twins are equivalent) and exactly ONE non-modifier key, which must be
-///   `pressed`.
-/// * `LWin` / `RWin` mean the platform's PRIMARY shortcut modifier — Cmd on macOS, Ctrl everywhere
-///   else — so `[LWin, S]` is Cmd+S on a Mac and Ctrl+S on Windows/Linux from one definition (the
-///   MWA-A2 rule behind `KeyboardState::primary_down`). `LControl` stays the Control key on every
-///   platform.
-/// * The match is EXACT: `Ctrl+S` does not fire while Shift is also held, so `Ctrl+S` and
-///   `Ctrl+Shift+S` can coexist in one menu.
+/// - `combo` must contain modifier keys (`LControl`, `LShift`, `LAlt`, `LWin` or right-hand
+///   equivalents) and one non-modifier key matching `pressed`.
+/// - `LWin` / `RWin` represent the platform primary shortcut modifier (Cmd on macOS, Ctrl
+///   elsewhere, via `KeyboardState::primary_down`); `LControl` always means Control.
+/// - Matches are exact: extra held modifiers prevent a match.
 #[must_use]
 pub fn accelerator_matches(
     combo: &VirtualKeyCodeCombo,
@@ -80,7 +67,7 @@ pub fn accelerator_matches(
     if crate::window::mac_shortcut_conventions() {
         want_ctrl == keyboard.ctrl_down() && want_primary == keyboard.super_down()
     } else {
-        // Ctrl IS the primary modifier here; the Super/Windows key never
+        // Ctrl is the primary modifier here; the Super/Windows key never
         // takes part in an application chord.
         (want_ctrl || want_primary) == keyboard.ctrl_down() && !keyboard.super_down()
     }
@@ -131,9 +118,8 @@ impl_option!(
 );
 
 impl Menu {
-    /// The first enabled item anywhere in this menu whose accelerator
-    /// matches the chord the keyboard is in, `pressed` being the key that
-    /// just went down. Greyed / disabled items never match.
+    /// Returns the first enabled item in this menu whose accelerator matches `keyboard` and
+    /// `pressed` (excluding grayed and disabled items).
     #[must_use]
     pub fn find_accelerated_item<'a>(
         &'a self,
@@ -170,9 +156,7 @@ impl Menu {
         self
     }
 
-    /// Computes a 64-bit hash of this menu using the `HighwayHash` algorithm.
-    ///
-    /// This is used to detect changes in menu structure for caching and optimization.
+    /// Computes a 64-bit `HighwayHash` of the full menu, including callback data.
     #[must_use]
     pub fn get_hash(&self) -> u64 {
         use core::hash::Hasher;
@@ -181,15 +165,11 @@ impl Menu {
         hasher.finish()
     }
 
-    /// A hash of what a platform menu SHOWS: labels, shortcuts, states,
-    /// icons and the shape of the tree - not the data the callbacks carry.
+    /// Computes a 64-bit hash of the visible menu structure (labels, shortcuts, states, icons,
+    /// and tree shape), excluding callback `RefAny` data.
     ///
-    /// An app builds its menu bar again in every layout pass, usually with a
-    /// fresh `RefAny` per item, and that data's identity is part of
-    /// [`Self::get_hash`]. A shell that reinstalled its native menu whenever
-    /// that hash moved did so on every DOM rebuild, and the menu bar
-    /// flickered while a slider was dragged. Equal here means only the
-    /// callbacks changed: hand them over in place ([`Self::leaf_callbacks`]).
+    /// Shells compare this hash across DOM rebuilds to rebind [`Self::leaf_callbacks`] in place
+    /// instead of rebuilding native menus when only callback data changed.
     #[must_use]
     pub fn get_structure_hash(&self) -> u64 {
         use core::hash::Hasher;
@@ -210,15 +190,11 @@ impl Menu {
         leaves
     }
 
-    /// This menu's callbacks bound to the commands a native bar built from a
-    /// menu of the same structure already has: `ids` holds each leaf's
-    /// native id in [`Self::leaf_callbacks`] order, `None` for a leaf the bar
-    /// gave no command (Win32 numbers only the leaves with a callback).
+    /// Binds this menu's leaf callbacks to existing native menu command IDs.
     ///
-    /// `None` when the bar cannot take them in place and must be built
-    /// again: another number of leaves, or a leaf that gained a callback but
-    /// has no command to run it. Compare [`Self::get_structure_hash`] first:
-    /// equal leaves can still carry other labels.
+    /// `ids` must match [`Self::leaf_callbacks`] order, with `None` for leaves that have no
+    /// native command ID. Returns `None` if the leaf count differs or a leaf with a callback
+    /// lacks a command ID; callers must check [`Self::get_structure_hash`] first.
     #[must_use]
     pub fn rebind_leaf_callbacks<K: Copy>(
         &self,
@@ -467,14 +443,8 @@ impl_option!(
     [Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord]
 );
 
-// Core menu callback types (usize-based placeholders)
-//
-// Similar to CoreCallback, these use usize instead of function pointers
-// to avoid circular dependencies. Will be converted to real function
-// pointers in azul-layout.
-//
-// IMPORTANT: Memory layout must be identical to the real callback types!
-// Tests for this are in azul-layout/src/callbacks.rs
+// `CoreMenuCallback` stores `usize` placeholders for callback function pointers to avoid
+// circular dependencies; memory layout must match the real callback types in `azul-layout`.
 
 /// Menu callback storing a function pointer as a `usize` placeholder.
 ///
@@ -525,9 +495,8 @@ impl RefAnyHolder for Menu {
     }
 }
 
-/// Hands the `RefAny`s of every item of `items` to `visit`. The items are
-/// taken out and put back (moved when the menu owns them, copied when they
-/// are a static list), so nothing static is written.
+/// Visits every `RefAny` in `items` via a temporary owned vector so static slices are not
+/// mutated in place.
 fn for_each_item_refany(items: &mut MenuItemVec, visit: &mut dyn FnMut(&mut RefAny)) {
     if items.as_ref().is_empty() {
         return;

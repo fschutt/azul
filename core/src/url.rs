@@ -1,13 +1,7 @@
-//! URL types for the C API.
+//! C-compatible parsed URL types ([`Url`], [`UrlParseError`], [`ResultUrlUrlParseError`]).
 //!
-//! Provides a C-compatible, parsed-URL type. Key types: [`Url`],
-//! [`UrlParseError`], [`ResultUrlUrlParseError`].
-//!
-//! The POD type and the cheap accessors live here in `azul-core` (so consumers
-//! like `crate::video::VideoSource` can hold a typed `Url` without an
-//! `azul-layout` dependency). `Url::parse` / `Url::join`, which rely on the
-//! `url` crate, are gated behind the `url` feature; `azul_layout`'s `http`
-//! feature enables it. Re-exported as `azul_layout::url`.
+//! Core types live in `azul-core` without depending on `azul-layout`; `Url::parse` and
+//! `Url::join` require the `url` feature (enabled by `azul_layout`'s `http` feature).
 
 use alloc::string::String;
 #[cfg(not(feature = "std"))]
@@ -257,18 +251,10 @@ impl fmt::Display for Url {
     }
 }
 
-/// The program and arguments that hand `target` - a URL, or a file / folder
-/// path when `is_path` - to its default handler on `os`
-/// (`std::env::consts::OS`), or `None` where there is no opener.
+/// Return the platform program and arguments to open `target` (`is_path` selects file/folder opener).
 ///
-/// The target is always ONE argument and no shell runs in between. Windows
-/// used `cmd /C start <url>`: cmd re-parses the line, so an `&` (every URL
-/// with two query parameters) ended the command, and a quoted first argument
-/// became the window title. A URL goes to `rundll32 url.dll,FileProtocolHandler`
-/// (the shell's URL handler, no command-line parsing of the URL); a path goes
-/// to `explorer`, which opens a file in its default app and a folder in a
-/// window. Elsewhere `open` (macOS) and `xdg-open` (Linux and the BSDs) take
-/// both.
+/// Passes `target` as a single direct argument without shell interpolation: `rundll32` for URLs
+/// and `explorer` for paths on Windows, `open` on macOS, and `xdg-open` on Linux/BSD.
 #[cfg(feature = "std")]
 fn opener_command<'a>(
     target: &'a str,
@@ -285,7 +271,7 @@ fn opener_command<'a>(
         // iOS starts no process: the platform opens a URL (`UIApplication`), through the hook the shell provides. A
         // path has no file manager to be shown in.
         "ios" if !is_path => Some((IOS_OPEN_PROGRAM, alloc::vec![target])),
-        // Android starts no process either: the platform opens a link by starting an ACTIVITY, through the hook the shell provides.
+        // Android starts no process either: the platform opens a link by starting an activity through the shell hook.
         // A path has no file manager to be shown in.
         "android" if !is_path => Some((ANDROID_OPEN_PROGRAM, alloc::vec![target])),
         "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => {
@@ -295,14 +281,9 @@ fn opener_command<'a>(
     }
 }
 
-/// Starts [`opener_command`] for `os` through `spawn` (program, arguments; `true` once it
-/// started), unless `hooks` say this run opens nothing; `true` once it started.
+/// Launch [`opener_command`] for `os` via `spawn`, or return `true` immediately when `hooks.open_nothing` is set.
 ///
-/// A headless or scripted TEST run (`hooks.open_nothing`, [`crate::run_mode`]) starts nothing
-/// and answers `true`: there is no desktop to show a page or a file on, a test must never pop up
-/// the browser of the machine it runs on, and the test plays the browser while the app goes on as
-/// it would for its user. The keyring and the biometric prompt have stand-ins for the same
-/// reason. A shipped build has no such hook, so `spawn` is asked whatever its environment holds.
+/// Prevents headless or scripted test runs from launching external browsers while shipped builds always spawn.
 #[cfg(feature = "std")]
 fn open_with(
     hooks: &crate::run_mode::TestHooks,
@@ -321,10 +302,9 @@ fn open_with(
 #[cfg(feature = "std")]
 const IOS_OPEN_PROGRAM: &str = "ios:open-url";
 
-/// The iOS shell's opener (`UIApplication openURL:options:completionHandler:` on the main thread, which the shell
-/// provides: `dll/src/desktop/shell2/ios/open_url.rs`). `true` once the system was asked. The settings page of the app
-/// is the URL `app-settings:` (`UIApplicationOpenSettingsURLString`): what an app opens after the user refused a
-/// permission.
+/// iOS shell URL opener (`UIApplication openURL:options:completionHandler:` on the main thread, defined in `dll/src/desktop/shell2/ios/open_url.rs`).
+///
+/// Returns `true` when the system accepts the open request; `app-settings:` (`UIApplicationOpenSettingsURLString`) opens the app's settings page.
 #[cfg(all(feature = "std", target_os = "ios"))]
 extern "Rust" {
     fn azul_ios_open_url(url: &str) -> bool;
@@ -334,17 +314,15 @@ extern "Rust" {
 #[cfg(feature = "std")]
 const ANDROID_OPEN_PROGRAM: &str = "android:open-url";
 
-/// The Android shell's opener (`AzulUrl.open`: an `ACTION_VIEW` intent in a new task; `azul-settings:app` and
-/// `android-settings:app-details` are the app's own page in the system settings), which the shell provides:
-/// `dll/src/desktop/extra/url_opener.rs`. `true` once an activity was started. The settings page is where an app sends a
-/// person who refused a permission for good, since Android shows no dialog for it any more.
+/// Android shell URL opener (`AzulUrl.open` via an `ACTION_VIEW` intent, defined in `dll/src/desktop/extra/url_opener.rs`).
+///
+/// Returns `true` when an activity starts; `azul-settings:app` and `android-settings:app-details` open the app's settings page.
 #[cfg(all(feature = "std", target_os = "android"))]
 extern "Rust" {
     fn azul_android_open_url(url: &str) -> bool;
 }
 
-/// Spawns [`opener_command`] for this platform; `true` once it started ([`open_with`] of this
-/// process's hooks).
+/// Spawns [`opener_command`] for the current platform via [`open_with`], returning `true` on launch.
 #[cfg(feature = "std")]
 fn spawn_opener(target: &str, is_path: bool) -> bool {
     open_with(
@@ -382,7 +360,7 @@ mod opener_tests {
     use super::{open_with, opener_command};
     use crate::run_mode::TestHooks;
 
-    /// The hooks of a run whose environment is `pairs`.
+    /// Builds [`TestHooks`] from key-value environment pairs.
     fn hooks(pairs: &'static [(&'static str, &'static str)]) -> TestHooks {
         TestHooks::from_env(&|name| {
             pairs
@@ -392,7 +370,7 @@ mod opener_tests {
         })
     }
 
-    /// What `open_with` asked its spawner for, and what it answered.
+    /// Runs `open_with` with a recording spawner and returns `(opened, spawned_commands)`.
     fn opened(
         hooks: &TestHooks,
         target: &str,
@@ -411,8 +389,7 @@ mod opener_tests {
         (answer, asked)
     }
 
-    /// A headless or scripted run (an E2E test) starts no browser and no app: an app that
-    /// opens a payment page there must not pop it up on the machine running the test.
+    /// Verifies that headless and scripted E2E runs skip spawning an external opener.
     #[test]
     fn a_headless_or_scripted_run_starts_no_opener() {
         for pairs in [
@@ -432,10 +409,7 @@ mod opener_tests {
         }
     }
 
-    /// A run that is no test run opens for real, whatever its environment holds: `AZ_BACKEND`
-    /// is a windowing choice, and a shipped build has no hook (`test_hooks()` is none there,
-    /// whatever the variables say - `tests/run_mode_release.rs`). The opener is asked once, with
-    /// the URL as one argument, and its answer is the answer.
+    /// Verifies that non-test runs (and builds without test hooks) spawn the platform opener and return its result.
     #[test]
     fn a_run_without_the_hooks_starts_the_opener_and_reports_what_it_did() {
         for run in [
@@ -458,7 +432,7 @@ mod opener_tests {
         }
     }
 
-    /// A platform with no opener answers `false` without asking anyone, hooks or not.
+    /// Verifies that an unsupported platform returns `false` unless test hooks suppress spawning.
     #[test]
     fn a_platform_without_an_opener_answers_false_unless_the_run_is_a_test_run() {
         let (answer, asked) = opened(
@@ -479,10 +453,7 @@ mod opener_tests {
         assert!(answer && asked.is_empty());
     }
 
-    /// `cmd /C start <url>` re-parsed the line: an `&` (every URL with two
-    /// query parameters) ended the command there, and a quoted first
-    /// argument became the window title. The URL must reach the opener as
-    /// ONE argument that no shell parses again.
+    /// Verifies Windows passes URLs containing `&` as a single unparsed argument without shell splitting.
     #[test]
     fn the_windows_open_command_keeps_an_ampersand_url_whole() {
         let url = "https://example.com/search?q=a&lang=en";

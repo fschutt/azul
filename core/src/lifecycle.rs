@@ -1,13 +1,8 @@
-//! The life of the app, as the app hears of it: sent to the background, brought back, short of memory, about to end.
+//! Platform-agnostic application lifecycle event types.
 //!
-//! The data model only. The queue and the handler live in `azul-layout` (`managers::lifecycle`), the shells raise the
-//! events (`azul-dll`, `desktop/lifecycle`: Android's `onPause` / `onTrimMemory`, iOS's `applicationDidEnterBackground`
-//! and `applicationDidReceiveMemoryWarning`), and the app learns of them in the handler it installs with
-//! `CallbackInfo::set_lifecycle_handler`, which reads the event with `CallbackInfo::get_lifecycle_event`.
-//!
-//! A phone does not ask an app whether it may stop: after `Paused` the process may be ended without another word
-//! (Android kills a background process whenever it needs the memory). What a person would lose - the document, the
-//! drawing, the half-typed message - is written in the handler of `Paused`, not in `WillTerminate`.
+//! Queueing and callback dispatch live in `azul-layout`; platform shells emit events from OS
+//! lifecycle hooks (`onPause`, `applicationDidEnterBackground`, etc.). Persist critical state on
+//! `Paused`, since mobile OSes may terminate backgrounded processes without sending `WillTerminate`.
 
 /// An event of the app's life, as `CallbackInfo::get_lifecycle_event` reports it inside the lifecycle handler.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

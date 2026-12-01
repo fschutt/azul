@@ -1,5 +1,4 @@
-//! Unit tests of the lowering's decisions: the CSS matcher and the
-//! constructor an element gets (moved from `xml_test.rs` with the code).
+//! Unit tests for DOM codegen lowering, CSS matching, and constructor selection.
 
 #![allow(clippy::all, clippy::pedantic, clippy::nursery)]
 
@@ -14,7 +13,7 @@ use crate::{
     xml::XmlAttributeMap,
 };
 
-// ----------------------------------------------------------------- helpers
+// Helpers
 
 fn attrs(kv: &[(&str, &str)]) -> XmlAttributeMap {
     XmlAttributeMap::from(StringPairVec::from_vec(
@@ -56,9 +55,7 @@ fn s(v: &str) -> CtorArg {
     CtorArg::Str(v.to_string())
 }
 
-// ================================================================
 // cap_first / camel_to_snake
-// ================================================================
 
 #[test]
 fn cap_first_edge_inputs() {
@@ -99,9 +96,7 @@ fn camel_to_snake_edge_inputs() {
     assert_eq!(camel_to_snake(&"a".repeat(10_000)).len(), 10_000);
 }
 
-// ================================================================
 // safe_container_tag
-// ================================================================
 
 #[test]
 fn safe_container_tag_falls_back_to_div_for_arg_taking_widgets() {
@@ -117,12 +112,8 @@ fn safe_container_tag_falls_back_to_div_for_arg_taking_widgets() {
     assert_eq!(safe_container_tag(&"z".repeat(10_000)), "Div");
 }
 
-/// BUG (reported): `SAFE_CONTAINER_TAGS` is documented as holding the
-/// `NodeType`/`NodeTypeTag` **debug names**, and `safe_container_tag` compares
-/// against `format!("{:?}", tag_to_node_type(tag))`. But six entries are spelled
-/// with a different inner capitalization than the actual variant, so the
-/// comparison never matches and `<blockquote>`/`<figcaption>`/`<thead>`/`<tbody>`
-/// /`<tfoot>`/`<colgroup>` silently compile down to a plain `div`.
+/// Verifies `SAFE_CONTAINER_TAGS` entries match `format!("{:?}", tag_to_node_type(tag))`
+/// debug names so tags like `<blockquote>` and `<thead>` do not lower to plain `div`.
 #[test]
 fn safe_container_tag_matches_the_real_nodetype_debug_names() {
     for tag in [
@@ -143,10 +134,7 @@ fn safe_container_tag_matches_the_real_nodetype_debug_names() {
     }
 }
 
-// ================================================================
-// node_direct_text / node_aria_label / node_attr_or / node_attr_f32
-// first_caption_text
-// ================================================================
+// node_direct_text / node_aria_label / node_attr_or / node_attr_f32 / first_caption_text
 
 #[test]
 fn node_direct_text_trims_and_skips_elements() {
@@ -289,9 +277,7 @@ fn first_caption_text_edges() {
     );
 }
 
-// ================================================================
-// group_matches / CssMatcher  (numeric: indices)
-// ================================================================
+// group_matches / CssMatcher (numeric: indices)
 
 fn refs(v: &[CssPathSelector]) -> Vec<CssPathSelector> {
     v.to_vec()
@@ -463,9 +449,7 @@ fn get_css_blocks_and_inline_string_on_empty_css() {
     assert_eq!(css_blocks_to_inline_string(&[]), "");
 }
 
-// ================================================================
 // analyze_node_ctor / CtorArg / NodeCtor
-// ================================================================
 
 #[test]
 fn analyze_node_ctor_plain_for_unknown_and_empty_tags() {

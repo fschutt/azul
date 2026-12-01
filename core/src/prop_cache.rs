@@ -1,25 +1,9 @@
-//! CSS property cache for efficient style resolution and animation.
+//! Per-DOM CSS property cache for cascade resolution, inheritance, and runtime overrides.
 //!
-//! This module implements a cache layer between the raw CSS stylesheet and the rendered DOM.
-//! It resolves CSS properties for each node, handling:
-//!
-//! - **Cascade resolution**: Computes final values from CSS rules, inline styles, and inheritance
-//! - **Pseudo-class states**: Caches styles for `:hover`, `:active`, `:focus`, etc.
-//! - **Animation support**: Tracks animating properties for smooth interpolation
-//! - **Performance**: Avoids re-parsing and re-resolving unchanged properties
-//!
-//! # Architecture
-//!
-//! The cache is organized per-node and per-property-type. Each property has a dedicated
-//! getter method that:
-//!
-//! 1. Checks if the property is cached
-//! 2. If not, resolves it from CSS rules + inline styles
-//! 3. Caches the result for subsequent frames
-//!
-//! # Thread Safety
-//!
-//! Not thread-safe. Each window has its own cache instance.
+//! - [`CssPropertyCache`] stores matched rules (`css_props`), inherited/UA entries
+//!   (`cascaded_props`), deduplicated inheritable values (`computed_values`), and the
+//!   compact layout cache (`compact_cache`), with incremental recascade and splice support.
+//! - Not thread-safe; each window/DOM owns its cache instance.
 
 extern crate alloc;
 
@@ -45,13 +29,11 @@ pub struct CssPropertyWithOrigin {
     pub origin: CssPropertyOrigin,
 }
 
-/// What the root of a HOSTED DOM - a `VirtualView`'s content - inherits from
-/// the node that hosts it.
+/// Computed inheritable property values inherited by a hosted DOM root (such as a
+/// `VirtualView`'s content) from its host node, sorted by [`CssPropertyType`].
 ///
-/// The host's value of every inheritable property it has one for, sorted by
-/// type ([`CssPropertyCache::inherited_from_host`], built by
-/// [`CssPropertyCache::inherited_values_for_hosted_dom`]). Empty for a document
-/// of its own.
+/// Built by [`CssPropertyCache::inherited_values_for_hosted_dom`] and empty for standalone
+/// documents.
 pub type InheritedFromHost = Vec<(CssPropertyType, CssPropertyWithOrigin)>;
 
 use azul_css::{
@@ -148,12 +130,10 @@ use crate::{
 #[cfg(test)]
 use crate::id::NodeDataContainer;
 
-/// How often each property type was looked up through [`CssPropertyCache::get_property`].
+/// Per-property lookup counters for [`CssPropertyCache::get_property`] recorded under
+/// `AZ_PROFILE=cascade` and drained via [`CssPropertyCache::drain_css_prop_counts`].
 ///
-/// A cascade walk is counted only under `AZ_PROFILE=cascade`: the narrow diagnostic that says which
-/// properties drove the cascade walks of a layout pass. It is no part of what the cache is: two
-/// caches that differ in nothing else are equal. [`CssPropertyCache::drain_css_prop_counts`] hands
-/// the counts out.
+/// Excluded from `PartialEq` so diagnostics do not affect cache equality.
 #[derive(Debug, Default)]
 pub struct PropWalks {
     #[cfg(feature = "std")]
@@ -383,49 +363,31 @@ macro_rules! match_property_value {
     };
 }
 
-/// A CSS property tagged with its pseudo-state and property type.
-///
-/// Replaces the per-pseudo-state `BTreeMap` approach: instead of 6 `BTreeMaps`
-/// per node (Normal/Hover/Active/Focus/Dragging/DragOver), we store one Vec
-/// per node and tag each property with its state. Lookups use `.iter().find()`.
+/// CSS property tagged with its pseudo-state, property type, rule priority, and UA origin.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StatefulCssProperty {
     pub state: azul_css::dynamic_selector::PseudoStateType,
     pub prop_type: CssPropertyType,
     pub property: CssProperty,
-    /// `true` when this entry was pushed by [`CssPropertyCache::apply_ua_css`]
-    /// (a user-agent default), `false` for everything the author cascade and
-    /// the inheritance walk produced.
+    /// `true` when pushed by [`CssPropertyCache::apply_ua_css`] (user-agent default),
+    /// `false` for author cascade and inherited entries.
     ///
-    /// The UA defaults are answered from the window's THEME (`<hr>` rule,
-    /// native button borders, the root text colour), so a theme flip has to
-    /// replace them. `apply_ua_css` guards duplicates with a per-node bitset
-    /// built from the entries already present — which made a second
-    /// application a no-op: the stale light entry marked the bit, the dark
-    /// twin was skipped, and the flip never reached `cascaded_props`. The
-    /// origin tag is what lets a re-application strip exactly its own
-    /// previous entries first (and nothing else).
+    /// Allows [`CssPropertyCache::apply_ua_css`] to strip and re-evaluate previous themed
+    /// UA defaults when the theme changes without disturbing author or inherited entries.
     pub ua_origin: bool,
-    /// The `rule_priority` of the rule that declared this value: a value for
-    /// one state beats one for a stronger state, or the resting value beats
-    /// a state's, only from a higher priority (a rice at `priority: app`
-    /// over the app's `:hover` rule); at equal priority the stronger state
-    /// wins. `rule_priority::PRESENTATIONAL` for a presentational hint,
-    /// [`ENGINE_PRIORITY`] for what the engine decides itself, and 0 for
-    /// what the node inherited and for a UA default, which are never
-    /// compared this way.
+    /// `rule_priority` of the declaring rule.
+    ///
+    /// Higher priority beats stronger pseudo-states (such as a `priority: app` rule over an
+    /// author `:hover` rule); at equal priority, the stronger pseudo-state wins. Uses
+    /// `rule_priority::PRESENTATIONAL` for attribute hints, [`ENGINE_PRIORITY`] for engine
+    /// rules, and `0` for inherited/UA defaults.
     pub priority: u8,
 }
 
-/// Where the declaration that won a property's cascade sits, comparable
-/// across two properties: the stronger rank is the one the cascade would
-/// have taken had both declared the same property.
+/// Comparable cascade rank of a winning property declaration.
 ///
-/// By its source first (a runtime override, then the `::placeholder`'s own
-/// values, then what the node declares, then a `*` rule, then what it
-/// inherited or the UA default), then by `rule_priority`, then by the
-/// strength of the state it was declared for, then - for the node's own
-/// declarations - by their order (the later one wins).
+/// Ordered by source (runtime override, `::placeholder`, node declaration, `*` rule,
+/// inherited/UA default), then `rule_priority`, pseudo-state strength, and declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CascadeRank {
     source: u8,
@@ -461,9 +423,8 @@ impl CascadeRank {
     }
 }
 
-/// The [`StatefulCssProperty::priority`] of what the engine decides itself
-/// (a generated node whose `content` makes nothing has no box): above every
-/// rule and the node's own style.
+/// Highest [`StatefulCssProperty::priority`] reserved for engine decisions (such as hiding
+/// generated nodes whose `content` produces no box), outranking all author and inline rules.
 pub const ENGINE_PRIORITY: u8 = u8::MAX;
 
 /// One bit per `CssPropertyType` (fewer than 256 variants): "this node has
@@ -490,23 +451,16 @@ const fn prop_type_bit_test(bits: &PropTypeBits, prop_type: CssPropertyType) -> 
     }
 }
 
-// =============================================================================
-// FlatVecVec: Cache-friendly replacement for Vec<Vec<T>>
-// =============================================================================
+// FlatVecVec: flat per-node storage replacing Vec<Vec<T>>
 
-/// A flat, cache-friendly replacement for `Vec<Vec<T>>`.
+/// Flat two-phase replacement for `Vec<Vec<T>>`.
 ///
-/// During the **build phase**, items are pushed into per-node inner Vecs
-/// (same as before). After building is complete, `flatten()` compacts all
-/// inner Vecs into a single contiguous `Vec<T>` with a `(start, len)` offset
-/// table per node. All subsequent reads use the flat layout, eliminating
-/// N heap allocations and pointer chasing.
-///
-/// ## Lifecycle
+/// Items are pushed into per-node vectors during the build phase, then compacted by
+/// `sort_each_and_flatten` into a single contiguous `Vec<T>` with `(start, len)` offsets.
 ///
 /// ```text
-/// new(n) → push_to(idx, item)* → sort_each_and_flatten(key_fn) → get_slice(idx)*
-///          ── build phase ──       ── transition ──                ── read phase ──
+/// new(n) -> push_to(idx, item)* -> sort_each_and_flatten(key_fn) -> get_slice(idx)*
+///           -- build phase --      -- transition --                 -- read phase --
 /// ```
 #[derive(Debug, Clone)]
 pub struct FlatVecVec<T> {
@@ -584,12 +538,11 @@ impl<T> FlatVecVec<T> {
         }
     }
 
-    /// Gives the nodes of `rows` the runs they come with and leaves every other node's run
-    /// where it lies: what a cascade over a few nodes of a DOM writes
-    /// ([`CssPropertyCache::recascade_nodes`]). In the read phase a row is appended to the flat
-    /// storage and its node pointed at it; the run the node had stays in the storage until
-    /// more than half of it is such runs, then the storage is compacted (`dedup_runs`). In
-    /// the build phase the node's inner `Vec` is replaced. A node outside the store is skipped.
+    /// Replaces the stored runs for nodes in `rows` while leaving other nodes intact (used by
+    /// [`CssPropertyCache::recascade_nodes`]).
+    ///
+    /// In read phase, new rows append to flat storage and trigger `dedup_runs` compaction once
+    /// dead entries exceed half of `data`; out-of-range node indices are skipped.
     pub fn replace_rows(&mut self, rows: impl Iterator<Item = (usize, Vec<T>)>)
     where
         T: Clone + PartialEq + core::hash::Hash,
@@ -621,17 +574,11 @@ impl<T> FlatVecVec<T> {
         }
     }
 
-    /// The store of ANOTHER ARENA: node `n` of it has the run node `source[n]` has here, and
-    /// an empty run where `source[n]` is `None` or names no node of this store. What a
-    /// rebuild that changed the tree starts its cascade from
-    /// ([`CssPropertyCache::spliced`]): the nodes that are what they were keep their runs
-    /// under their new numbers.
+    /// Remaps flattened runs to a new arena via `source[new_idx] -> Option<old_idx>` (used by
+    /// [`CssPropertyCache::spliced`]); returns `None` while still in build phase.
     ///
-    /// No run is copied node by node: the flat storage is cloned once (it holds each distinct
-    /// run once, `dedup_runs`) and the new nodes point into it, as the nodes of one rule set
-    /// share a run here. The runs no new node points at stay in the storage until they are
-    /// more than half of it, then it is compacted - the rule of [`Self::replace_rows`].
-    /// `None` in the build phase: there are no runs to point at.
+    /// Clones flat storage once and repoints surviving nodes' offsets, compacting via
+    /// `dedup_runs` if dead entries exceed half of `data`.
     #[must_use]
     pub fn gathered(&self, source: &[Option<NodeId>]) -> Option<Self>
     where
@@ -744,34 +691,11 @@ impl<T> FlatVecVec<T> {
         }
     }
 
-    /// Collapse IDENTICAL per-node runs so nodes with the same property set
-    /// share ONE copy of it.
+    /// Deduplicates identical per-node slices in `data` so matching nodes share one `(start, len)`
+    /// range (safe because `FlatVecVec` exposes no `&mut` slice access).
     ///
-    /// A stylesheet's declarations repeat across every node they match, and the
-    /// flat store held a private copy for each: on the 50k-node XHTML bench,
-    /// `css_props` was 165 120 entries carrying EIGHT distinct values, at 144
-    /// bytes per entry — 23.8 MB of the same handful of properties written out
-    /// over and over.
-    ///
-    /// Nothing is dropped and no API changes: `get_slice` still returns a real
-    /// contiguous slice, several nodes simply point at the same range. That is
-    /// sound because no caller can obtain a `&mut` to a node's run — the store
-    /// is rebuilt wholesale by `sort_each_and_flatten` / `retain`, never patched
-    /// in place.
-    ///
-    /// The run table is CAPPED: distinct runs are few in practice (a
-    /// stylesheet has far fewer rule combinations than nodes), and beyond the
-    /// cap new runs are stored without being recorded.
-    ///
-    /// A node's run is looked for in two steps, neither of which reads the
-    /// table: the run the node before it had (nodes of one rule set come one
-    /// after the other: the labels of a text style), then the recorded runs
-    /// filed under a key of the run's length and its first and last entry.
-    /// The table used to be read from its start for every node: nodes x
-    /// distinct runs when the rule sets alternate (the cells of a table with
-    /// a class per column, a list whose rows cycle through styles). Which run
-    /// is found does not depend on the order they are tried in: a run is
-    /// recorded once, so the one that equals is the same.
+    /// Checks the previous node's run first, then buckets keyed by `(len, first, last)`, capping
+    /// recorded runs at `MAX_RUNS`.
     // the sequence reads in the order the work happens: an `if` expression would hide the early path
     #[allow(clippy::useless_let_if_seq)]
     fn dedup_runs(&mut self)
@@ -963,14 +887,11 @@ impl<T> FlatVecVec<T> {
         self.dedup_runs();
     }
 
-    /// Return to build phase from read (flattened) phase, preserving all data, so
-    /// `push_to` / `build_mut` work again. No-op if already in build phase.
+    /// Converts read (flattened) storage back into per-node build vectors (no-op if already in
+    /// build phase).
     ///
-    /// The build → flatten → read progression is otherwise one-way, but `restyle()`
-    /// legitimately runs more than once on the same cache (`StyledDom::create` does one
-    /// internal pass, then the public API may do more), and building the compact cache
-    /// flattens these vecs in between. Without re-entering build phase, the next
-    /// restyle's `push_to` / `build_mut` would index an emptied `build` and panic.
+    /// Needed because `restyle()` can run multiple times on a cache after compact-cache
+    /// construction has flattened these vectors.
     pub fn ensure_build_phase(&mut self)
     where
         T: Clone,
@@ -1077,48 +998,21 @@ impl<'a, T> Iterator for FlatVecVecIter<'a, T> {
 
 impl<T> ExactSizeIterator for FlatVecVecIter<'_, T> {}
 
-/// The slow path's inherited-value store, TRANSPOSED: one copy of each distinct
-/// value plus the nodes that resolve to it.
+/// Transposed store of resolved inheritable property values, keeping one copy per distinct
+/// `(CssPropertyType, CssPropertyWithOrigin)` paired with a sorted `Vec<u32>` of node IDs.
 ///
-/// The per-node shape (`Vec<Vec<(CssPropertyType, CssPropertyWithOrigin)>>`)
-/// paid for the VALUE once per node, and `CssProperty` is a 136-byte enum held
-/// inline. Inherited values are shared down a subtree by definition, so that is
-/// the worst possible layout for them: on the 50k-node XHTML bench the store
-/// held 53 476 entries carrying just EIGHT distinct values — `cursor` alone was
-/// 29 391 entries of one value, re-paid in every descendant of the node that
-/// set it.
-///
-/// Transposed, the same content is 215 KB instead of 8.1 MB (38x). The lookup
-/// stays cheap because the bucket count is tiny: a linear scan over ~6 property
-/// types beats hashing, and the node list is sorted (nodes are cascaded in
-/// increasing index order, so it is built by `push`) for a binary search.
-///
-/// INVARIANT: every bucket's `prop_type.is_inheritable()` is true — this store
-/// is only ever written through [`CssPropertyCache::store_if_changed`], which
-/// filters. Non-inherited properties live in `cascaded_props` / `css_props` /
-/// the compact cache.
+/// Invariant: only `prop_type.is_inheritable()` entries are stored here (enforced by
+/// [`CssPropertyCache::store_if_changed`]); node lists remain sorted ascending for binary search.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InheritedValues {
     buckets: Vec<InheritedBucket>,
-    /// Node count this store was sized for; `Vec<Vec<_>>::len()` used to answer
-    /// this and several callers (and tests) still ask.
+    /// Number of DOM nodes this store is sized for.
     node_count: usize,
-    /// The buckets by the hash of their (type, value) ([`Self::bucket_hash`]),
-    /// in the order they were made: where a value's bucket is looked for
-    /// ([`Self::bucket_of`]). A map view has a bucket per text style and
-    /// inherited property; reading all of them for every value of every
-    /// node was nodes times distinct values.
+    /// Bucket indices grouped by `(type, value)` hash ([`Self::bucket_hash`]) for [`Self::bucket_of`].
     by_hash: alloc::collections::BTreeMap<u64, Vec<u32>>,
-    /// The buckets of each property type, in the order they were made: what
-    /// [`Self::get`] searches. It used to pass over every bucket of the
-    /// store to find the ones of its type - 150 to 200 buckets on a map with
-    /// 26 text styles, for a property (`user-select`, `direction`) that has
-    /// one or two.
+    /// Bucket indices grouped by [`CssPropertyType`], searched in insertion order by [`Self::get`].
     by_type: alloc::collections::BTreeMap<CssPropertyType, Vec<u32>>,
-    /// How many buckets this store looked at to read or place values (`values_for`: all of
-    /// them; placing a value: its parent's, else the ones under its hash): what the size sweep
-    /// of the tests reads to say the inheritance pass does not look at every distinct value of
-    /// the DOM for every node.
+    /// Number of bucket probes performed during reads and placements (used by scaling tests).
     pub(crate) bucket_reads: WorkCount,
     /// How many buckets [`Self::get`] searched.
     pub(crate) get_reads: WorkCount,
@@ -1198,17 +1092,14 @@ impl InheritedValues {
         self.node_count == 0
     }
 
-    /// Number of distinct (type, value) buckets — the figure the scan cost is
-    /// linear in. Exposed for the memory/coverage tests.
+    /// Number of distinct `(type, value)` buckets (scan cost is linear in this count).
     #[must_use]
     pub const fn bucket_count(&self) -> usize {
         self.buckets.len()
     }
 
-    /// Every distinct `(type, value)` of the store with the nodes that resolve to it
-    /// (ascending): the store as it lies. For a reader that compares the values of many
-    /// nodes of two stores: [`Self::values_for`] reads every bucket for ONE node, so asking
-    /// it per node is nodes times distinct values.
+    /// Iterates over every distinct `(type, value)` bucket and its sorted slice of node indices
+    /// (avoids O(nodes * buckets) per-node scans when comparing whole stores).
     pub fn buckets(
         &self,
     ) -> impl Iterator<Item = (CssPropertyType, &CssPropertyWithOrigin, &[u32])> + '_ {
@@ -1217,8 +1108,7 @@ impl InheritedValues {
             .map(|b| (b.prop_type, &b.value, b.nodes.as_slice()))
     }
 
-    /// Total (node, property) pairs — what the old per-node vecs would have
-    /// stored one entry each for.
+    /// Total `(node, property)` entries represented across all buckets.
     #[must_use]
     pub fn entry_count(&self) -> usize {
         self.buckets.iter().map(|b| b.nodes.len()).sum()
@@ -1235,11 +1125,8 @@ impl InheritedValues {
         self.by_type.clear();
     }
 
-    /// The resolved value of `prop_type` for `node`, if any.
-    ///
-    /// Over the buckets of the type, in the order they were made (the first
-    /// that holds the node, as the scan of all buckets found it), then
-    /// binary over the node list.
+    /// Returns the resolved value of `prop_type` for `node` by checking buckets of that type
+    /// with binary search on each node list.
     #[must_use]
     pub fn get(&self, node: usize, prop_type: CssPropertyType) -> Option<&CssPropertyWithOrigin> {
         let n = u32::try_from(node).ok()?;
@@ -1254,8 +1141,7 @@ impl InheritedValues {
             .map(|b| &b.value)
     }
 
-    /// Every (type, value) this node resolved to, ascending by type — the shape
-    /// the per-node `Vec` used to hand out.
+    /// Returns all resolved `(type, value)` entries for `node`, sorted ascending by type.
     #[must_use]
     pub fn values_for(&self, node: usize) -> Vec<(CssPropertyType, CssPropertyWithOrigin)> {
         let Ok(n) = u32::try_from(node) else {
@@ -1272,19 +1158,8 @@ impl InheritedValues {
         out
     }
 
-    /// `values_for`, as an `Option` that is `None` when the node resolved to
-    /// nothing — the shape `Vec<Vec<_>>::get` had, so `if let Some(..)` call
-    /// sites keep their structure.
-    ///
-    /// `None` iff `node` is outside the store; a node that exists but resolved
-    /// no inherited properties yields `Some(vec![])`.
-    ///
-    /// This used to key off emptiness (`(!v.is_empty()).then_some(v)`), which
-    /// made "this node has nothing" and "there is no such node"
-    /// indistinguishable. That was harmless while every node held a value, but
-    /// the store now keeps only properties a reader can actually reach, so a
-    /// plain `<div>` with no inherited CSS legitimately has none - and the
-    /// caller could no longer tell that from an out-of-range index.
+    /// Returns [`Self::values_for`] as an `Option`: `None` iff `node >= self.node_count`, or
+    /// `Some(vec![])` when an in-bounds node has no resolved inheritable properties.
     #[must_use]
     pub fn values_for_opt(
         &self,
@@ -1301,15 +1176,8 @@ impl InheritedValues {
         drop(self.set_node_near(node, entries, None));
     }
 
-    /// [`Self::set_node`], answering the bucket each entry went to (in the
-    /// order of `entries`), and looking for an entry's bucket first where
-    /// `near` has its type: `near` is another node's entries (ascending by
-    /// type) with the buckets they went to - the node's parent's. A value a
-    /// node inherits unchanged is in its parent's bucket, so most entries
-    /// are placed without reading the other buckets; an entry `near` does
-    /// not place is found by its hash ([`Self::bucket_of`]). A (type, value)
-    /// has one bucket, so both ways find the same one - the one a scan of
-    /// all buckets from the first found.
+    /// Like [`Self::set_node`], returning the assigned bucket indices and checking `near` (the
+    /// parent node's entries and bucket indices) before falling back to [`Self::bucket_of`].
     pub fn set_node_near(
         &mut self,
         node: usize,
@@ -1350,10 +1218,8 @@ impl InheritedValues {
         placed
     }
 
-    /// Takes the nodes `gone` names (`gone[node]`) out of every value's node list: what a
-    /// cascade over a few nodes of a DOM does before it places their new values
-    /// ([`Self::place_node`]). The lists stay ascending; a value no node holds any more keeps
-    /// its (empty) bucket, which no lookup finds a node in.
+    /// Removes nodes marked in `gone` from all bucket node lists before [`Self::place_node`],
+    /// preserving ascending order and bucket indices.
     pub fn remove_nodes(&mut self, gone: &[bool]) {
         for bucket in &mut self.buckets {
             bucket
@@ -1362,10 +1228,8 @@ impl InheritedValues {
         }
     }
 
-    /// [`Self::set_node_near`] for a node that is placed out of turn - a node of a DOM whose
-    /// other nodes keep their values: its index goes into each value's node list at its
-    /// place, so the lists stay ascending and every lookup (a binary search) still finds the
-    /// nodes behind it. The node must hold no value yet ([`Self::remove_nodes`]).
+    /// Inserts `node`'s entries into sorted bucket node lists at their binary-search position
+    /// (used for incremental recascade after [`Self::remove_nodes`]).
     pub fn place_node(
         &mut self,
         node: usize,
@@ -1405,12 +1269,8 @@ impl InheritedValues {
         placed
     }
 
-    /// The store of ANOTHER ARENA of `node_count` nodes: old node `o` is new node
-    /// `new_of_old[o]` there, and an old node without a new one (`None`, or past the end of
-    /// `new_of_old`) holds no value in it ([`CssPropertyCache::spliced`]). Every value keeps
-    /// its bucket and the bucket its index, so the two indexes of the buckets stand as they
-    /// are; a bucket whose nodes all went is empty, which no lookup finds a node in. The
-    /// node lists are sorted again: the new numbers need not come in the order of the old.
+    /// Remaps bucket node lists into a new arena of `node_count` nodes via `new_of_old[old]`
+    /// (used by [`CssPropertyCache::spliced`]), preserving bucket indices and re-sorting lists.
     #[must_use]
     pub fn remapped(&self, new_of_old: &[Option<usize>], node_count: usize) -> Self {
         let buckets = self
@@ -1479,28 +1339,11 @@ impl InheritedValues {
     }
 }
 
-// NOTE: To avoid large memory allocations, this is a "cache" that stores all the CSS properties
-// found in the DOM. This cache exists on a per-DOM basis, so it scales independent of how many
-// nodes are in the DOM.
-//
-// If each node would carry its own CSS properties, that would unnecessarily consume memory
-// because most nodes use the default properties or override only one or two properties.
-//
-// The cache can compute the property of any node at any given time, given the current node
-// state (hover, active, focused, normal). This way we don't have to duplicate the CSS properties
-// onto every single node and exchange them when the style changes. Two caches can be appended
-// to each other by simply merging their NodeIds.
-/// Whether the document a [`CssPropertyCache`] styles is being laid out on PAGED media with
-/// footnotes in it (`float: footnote`, CSS Generated Content for Paged Media).
+/// Presentation flag indicating paged-media layout with footnotes (`float: footnote`).
 ///
-/// The layout pass says so before it reads any style, and the readers of `position` and `float`
-/// treat a footnote as the out-of-flow box it is there and as `float: none` everywhere else.
-///
-/// It is a fact about the presentation, not about the cascade, and it is
-/// the layout that knows it - through a shared reference to the document.
-/// Hence the atomic, and why two caches compare equal whatever it says. A
-/// document must not be laid out on paged and on continuous media at the
-/// same time from two threads: the one flag would be right for one of them.
+/// Set by the layout pass before reading styles; excluded from `PartialEq` so presentation
+/// mode does not alter cache equality. Callers must not lay out the same document concurrently
+/// in paged and continuous media.
 #[derive(Debug, Default)]
 pub struct PagedFootnotes(core::sync::atomic::AtomicBool);
 
@@ -1553,70 +1396,32 @@ pub struct CssPropertyCache {
 
     // properties that were overridden in callbacks (not specific to any node state)
     pub user_overridden_properties: Vec<Vec<(CssPropertyType, CssProperty)>>,
-    /// Some node has, or had, a runtime override of `color` in
-    /// [`Self::user_overridden_properties`]. That is the one override a
-    /// node's DESCENDANTS take through inheritance while the precomputed
-    /// tables cannot see it, so a reader of the used colour walks to the
-    /// root for it (`inherited_color_override` in the layout crate) - once
-    /// ANY override exists, were it only a bound `transform`, unless this
-    /// says no node ever had one of `color`. Raised by every writer of the
-    /// table (`StyledDom::set_user_property_override_fast`,
-    /// `StyledDom::migrate_user_overrides_from`, [`Self::append`]) and never
-    /// lowered: `false` means there is none.
+    /// Sticky flag raised whenever any node receives a runtime `color` override in
+    /// [`Self::user_overridden_properties`].
+    ///
+    /// Lets color readers skip ancestor walks when `false` (no runtime `color` override exists).
     pub text_color_override_seen: bool,
-    /// Another styled DOM was appended to this one
-    /// (`StyledDom::append_child`) and the inheritance tables and the
-    /// compact cache have not been rebuilt for the composed tree since
-    /// (`StyledDom::recompute_inheritance_and_compact_cache`): what the
-    /// appended subtree inherits and its compact entries are still the ones
-    /// of its own, isolated cascade. A DOM that came out of one cascade has
-    /// both right and this `false`.
+    /// `true` after `StyledDom::append_child` until inheritance tables and `compact_cache`
+    /// are recomputed for the composed tree via `recompute_inheritance_and_compact_cache`.
     pub composed_since_recompute: bool,
-    /// The window's dynamic-selector context (viewport size, theme, OS,
-    /// media type...), provided by the layout funnel before the first
-    /// layout. `None` = context UNKNOWN (a freshly created `StyledDom` that no
-    /// window has adopted yet): non-pseudo-state conditions then evaluate to
-    /// "does not apply", which is the same behaviour they always had before
-    /// contexts were wired through. Pseudo-state conditions never depend on
-    /// this field.
+    /// Window dynamic-selector context (viewport, theme, OS, media type), or `None` before a
+    /// window adopts the `StyledDom` (when `None`, non-pseudo conditions do not match;
+    /// pseudo-state conditions do not depend on this field).
     pub dynamic_context: Option<Box<DynamicSelectorContext>>,
 
-    /// Whether [`Self::apply_ua_css`] has run on this cache at least once.
+    /// `true` once [`Self::apply_ua_css`] has run on this cache.
     ///
-    /// Read by the re-application path: the UA defaults it pushed last time
-    /// were answered under the context of THAT time (the theme, above all),
-    /// so a second application first strips every `ua_origin` entry and
-    /// re-answers them. Also what the paint-time fallbacks assert against: a
-    /// cache the UA pass has run on carries the inherited text colour in its
-    /// resolved style, so a reader falling back to a constant is a bug there
-    /// and merely "no cascade yet" here.
+    /// Tells re-application to strip prior `ua_origin` entries under the previous theme, and
+    /// marks caches expected to carry resolved root text color.
     pub ua_applied: bool,
 
-    /// The CASCADE GENERATION: bumped by everything that changes what a node's
-    /// resolved style answers — a restyle, a UA/inheritance re-cascade, a
-    /// compact-cache rebuild, a context change (`set_dynamic_selector_context`),
-    /// a user override written through `restyle_user_property`, a DOM merge.
+    /// Monotonic cascade generation counter, incremented on restyle, UA/inheritance recompute,
+    /// compact-cache rebuild, dynamic context change, `restyle_user_property`, or DOM merge.
     ///
-    /// Caches that serve PAINTED output key on it (the display-list cache via
-    /// `dl_input_fingerprint`, the per-pass `StyleCache`, the DL patch gate):
-    /// colour is deliberately excluded from the relayout hash, so without this
-    /// two cascades of one DOM under two themes (or before/after a `color`
-    /// override) hashed identically and the cache served the other one's
-    /// list. One monotonic counter replaces the three compensations that grew
-    /// for that (`paint_defaults_fingerprint`, the `last_dynamic_context`
-    /// equality gate, `reset_incremental` on a style change) — theme-chain
-    /// analysis 2026-09-12, R4/I5.
-    ///
-    /// Custom properties ride it too (design §9.1 pitfall 11): every
-    /// `var()` is resolved by the restyle, under the context, so a variable
-    /// that follows the mode or a rice edit is a new generation like any
-    /// other cascade input - no per-variable cache key to forget.
-    ///
-    /// NOT bumped by `set_user_property_override_fast`: that is the per-tick
-    /// animation channel, whose caller patches the display list with the
-    /// interpolated pixels itself; bumping there would miss the DL cache on
-    /// every tick of every transition. Only equality is ever compared, so
-    /// wrapping is fine.
+    /// Display-list and style caches key on equality of this counter (including theme-only and
+    /// `var()` changes excluded from relayout hashes). Intentionally not bumped by
+    /// `set_user_property_override_fast` so per-tick animations can patch display lists without
+    /// invalidating the cache.
     pub cascade_epoch: u64,
 
     // non-default CSS properties that were cascaded from the parent,
@@ -1628,13 +1433,11 @@ pub struct CssPropertyCache {
     // unified across all pseudo-states.
     pub css_props: FlatVecVec<StatefulCssProperty>,
 
-    /// Pre-resolved INHERITABLE properties, sorted per node and keyed by
-    /// `CssPropertyType`.
+    /// Pre-resolved inheritable properties stored in transposed [`InheritedValues`] buckets.
     ///
-    /// INVARIANT: every entry's `prop_type.is_inheritable()` is true — enforced
-    /// at the single write site, `store_if_changed`. Non-inherited properties
-    /// live in `cascaded_props` / `css_props` / the compact cache; storing them
-    /// here too made this 80% unreachable duplicate (see `store_if_changed`).
+    /// Invariant: only `prop_type.is_inheritable()` properties are inserted (enforced in
+    /// `store_if_changed`); non-inherited properties live in `cascaded_props` / `css_props` /
+    /// `compact_cache`.
     pub computed_values: InheritedValues,
 
     // Compact layout cache: three-tier numeric encoding for O(1) layout lookups.
@@ -1658,82 +1461,48 @@ pub struct CssPropertyCache {
     pub resolved_inline:
         alloc::collections::BTreeMap<usize, crate::custom_property_cascade::ResolvedInline>,
 
-    /// Whether the last restyle's variables depend on the window context
-    /// beyond the author rules' own conditions: a node's own definition under
-    /// a condition. `StyledDom::set_dynamic_selector_context` re-runs the
-    /// cascade then, even with an empty author stylesheet - as it does for a
-    /// node's own `env()` ([`Self::env_readers`]).
+    /// `true` if any node's custom-property definition has non-pseudo conditions, requiring
+    /// `StyledDom::set_dynamic_selector_context` to re-run the cascade even when author CSS is empty.
     pub variables_depend_on_context: bool,
 
-    /// Per-node resolved font-size, in pixels, for the `Normal`
-    /// pseudo-state. Populated lazily on first call to
-    /// [`crate::styled_dom::StyledDom::resolved_font_size_px`] via a
-    /// single bottom-up DOM walk; subsequent reads are O(1) Vec
-    /// index by `NodeId::index()`.
+    /// Lazily populated per-node resolved `font-size` in pixels for the `Normal` pseudo-state.
     ///
-    /// Motivation: `get_font_size` is called ~730× per node per
-    /// layout pass (see `AZ_PROP_COUNT=1` report — 329 629
-    /// cascade walks on excel.html alone). Each resolution
-    /// recursively reads the parent's font-size (for `em`) plus
-    /// the root's font-size (for `rem`), multiplying the walk
-    /// count. Caching the pre-resolved pixel value collapses that
-    /// to a single `Vec<f32>` indexed lookup.
+    /// Computed once by [`crate::styled_dom::StyledDom::resolved_font_size_px`] for O(1)
+    /// indexed reads across layout lookups.
     pub resolved_font_sizes_px: crate::sync::OnceLock<Vec<f32>>,
-    /// Per-node EFFECTIVE `zoom` (the product of `zoom` on the node and on
-    /// every ancestor) for the `Normal` pseudo-state, filled lazily by the
-    /// layout (`solver3::getters::get_effective_zoom`) in one top-down walk.
-    /// EMPTY when no node declares a zoom other than 1 - every lookup is
-    /// then 1.0 without an index. Cleared with the font sizes.
+    /// Lazily populated per-node cumulative `zoom` factor for the `Normal` pseudo-state.
+    ///
+    /// Empty when all nodes have effective zoom `1.0`; cleared alongside `resolved_font_sizes_px`.
     pub resolved_zooms: crate::sync::OnceLock<Vec<f32>>,
 
-    /// What the ROOT of this DOM inherits from OUTSIDE it: the computed
-    /// inheritable values of the node that hosts the DOM - a `VirtualView`'s
-    /// host ([`Self::inherited_values_for_hosted_dom`]), sorted by type, each
-    /// `CssPropertyOrigin::Inherited`. EMPTY for a document of its own (the
-    /// layout callback's DOM, a popup, a measured DOM with no host).
+    /// Computed inheritable values inherited by node `0` from an enclosing host element (such
+    /// as a `VirtualView` host), sorted by [`CssPropertyType`]; empty for standalone documents.
     ///
-    /// A view is a virtualized part of the SAME document, not an iframe: its
-    /// root inherits from its host as any element inherits from its parent
-    /// (CSS Cascade 4 s7). Every cascade stage reads it where it reads a
-    /// parent: the inheritance walk of [`Self::restyle`] (the root's
-    /// `cascaded_props`, so a text node's UA I-beam yields to a host's
-    /// `cursor` as to a parent's), [`Self::compute_inherited_values`] (the
-    /// root's parent values) and the compact builder (the root's parent
-    /// slots). The document-wide UA defaults of the root
-    /// (`ua_css::get_ua_root_property_themed`, the text colour) stand in
-    /// for what a document root inherits from nothing, so they yield to a
-    /// type the host supplies (`takes_root_ua_default`). The DOM's
-    /// own declarations beat all of it, as they beat what any element
-    /// inherits. Set before the first cascade
-    /// (`StyledDom::create_from_dom_inheriting`) or re-seeded with a restyle
-    /// (`StyledDom::set_inherited_from_host`) when the host's values move.
+    /// Consulted as node `0`'s parent values across [`Self::restyle`], [`Self::compute_inherited_values`],
+    /// and the compact cache, overriding document-root UA defaults for supplied property types
+    /// (`takes_root_ua_default`) while still yielding to the DOM's own declarations.
     pub inherited_from_host: Vec<(CssPropertyType, CssPropertyWithOrigin)>,
 
-    /// The states the last restyle's rules name LEFT of their subject
-    /// (`.btn:hover .ink`), one `style::state_bit` each. Such a rule holds by
-    /// the state its anchor was in when the cascade ran, so a state change
-    /// re-runs the cascade - only for a state set here, which keeps every
-    /// other hover or focus change free (`StyledDom::restyle_nodes_state`).
-    /// A DOM merge takes the union: the merged retained stylesheet holds
-    /// both halves' rules (`append`).
+    /// Bitmask (`style::state_bit`) of pseudo-states referenced left of the subject in
+    /// retained stylesheet rules (for example `.btn:hover .ink`).
+    ///
+    /// Allows `StyledDom::restyle_nodes_state` to skip cascade re-runs for unrelated state
+    /// transitions; merged by union on [`Self::append`].
     pub left_state_mask: u32,
 
-    /// Per node (sparse): the `(state, property)` pairs a stylesheet rule
-    /// ABOVE `rule_priority::INLINE` set for it (a rice at `widgets`, a
-    /// `force` sheet). The node's own declarations of such a property lose
-    /// to that rule, as a higher cascade origin wins; [`Self::inline_properties`]
-    /// leaves them out, so every reader of inline style agrees. A rule for
-    /// the resting state overrules the property's inline declarations of
-    /// every state, a rule for a state only that state's.
+    /// Sparse map of `(state, property)` pairs per node overruled by stylesheet rules above
+    /// `rule_priority::INLINE` (for example a `widgets`-priority rice or force stylesheet).
+    ///
+    /// [`Self::inline_properties`] omits overruled entries; a resting-state override suppresses
+    /// inline declarations in all states, while a stateful override suppresses only that state.
     pub inline_overruled:
         alloc::collections::BTreeMap<usize, Vec<(azul_css::dynamic_selector::PseudoStateType, CssPropertyType)>>,
 
-    /// Per node and property (sparse): the value a CSS-wide keyword the node declares stands
-    /// for, where that is not the property's initial value as every reader takes a keyword -
-    /// the parent's value for `inherit` (and `unset` of a property that inherits), the user
-    /// agent's for `revert`, `inline` for `display: initial`. [`Self::get_property_slow`]
-    /// answers it in the keyword's place and the compact cache encodes it. Built in pre-order
-    /// by [`Self::compute_inherited_values`]; empty for a DOM without such keywords.
+    /// Sparse resolved values for non-initial CSS-wide keywords (`inherit`, inheritable `unset`,
+    /// `revert`, `display: initial`) keyed by `(node_index, state, prop_type)`.
+    ///
+    /// Populated in pre-order by [`Self::compute_inherited_values`] and consulted by
+    /// [`Self::get_property_slow`] and the compact cache.
     pub css_wide_values: alloc::collections::BTreeMap<
         (usize, CssPropertyType, azul_css::css::CssWideKeyword),
         CssProperty,
@@ -1758,14 +1527,8 @@ pub struct CssPropertyCache {
     pub(crate) prop_walks: PropWalks,
 }
 
-/// The nodes whose style reads the window's environment.
-///
-/// That is an `env()` or a `system:` length, which the cascade resolves
-/// against the window's context. A new value changes what such a node
-/// computes while its declarations, its data and its states stay the same,
-/// so nothing the layout compares sees it: the window hands these nodes to
-/// the layout as restyled (`LayoutWindow`'s css dirt) when the environment
-/// moves.
+/// Tracks nodes whose styles read window environment values (`env()` or `system:` lengths)
+/// so layout invalidation marks them dirty when the environment changes.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct EnvReaders {
     /// Each node with the widest relayout a new value of its properties asks
@@ -1812,13 +1575,8 @@ impl EnvReaders {
     }
 }
 
-/// Heap-size breakdown of a `CssPropertyCache`, produced by
-/// [`CssPropertyCache::memory_breakdown`]. All values in bytes.
-///
-/// Primarily a diagnostic — the numbers are capacity-based and
-/// don't chase into property-variant payloads (e.g. the `Vec`
-/// inside a `FontFamily(...)`). Intended for "which subfield is
-/// eating RSS" triage, not for precise accounting.
+/// Capacity-based heap-size breakdown (in bytes) of a `CssPropertyCache`, produced by
+/// [`CssPropertyCache::memory_breakdown`] for RSS triage (excludes nested property payloads).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CssPropertyCacheBreakdown {
     pub node_count: usize,
@@ -1846,19 +1604,10 @@ impl CssPropertyCacheBreakdown {
 }
 
 impl CssPropertyCache {
-    /// Approximate heap bytes retained by this cache, broken out by
-    /// subfield. Used by `StyledDom::memory_breakdown` + the
-    /// `AZ_PROFILE=memory` reporter. Sums capacity × element size
-    /// for each Vec and adds a coarse allowance for the inner Vec
-    /// headers inside `computed_values`.
+    /// Approximate heap bytes retained by each subfield of this cache.
     ///
-    /// This is a measurement helper, not a tight bound — it doesn't
-    /// chase into the `CssProperty` enum variants that carry their
-    /// own `Vec`/`String` allocations (notably `FontFamily` →
-    /// `StyleFontFamilyVec` → `Vec<StyleFontFamily>`), so the real
-    /// heap footprint for a property-rich DOM can be 2-3× these
-    /// numbers. Still useful for spotting gross duplication between
-    /// the pre-compact and compact caches.
+    /// Sums `capacity * size_of::<T>()` without recursing into nested property payloads
+    /// (such as `FontFamily` -> `StyleFontFamilyVec`).
     pub fn memory_breakdown(&self) -> CssPropertyCacheBreakdown {
         let stateful_sz = size_of::<StatefulCssProperty>();
         let computed_entry_sz = size_of::<(CssPropertyType, CssPropertyWithOrigin)>();
@@ -1907,11 +1656,11 @@ impl CssPropertyCache {
         }
     }
 
-    /// Drop Normal-state properties that have compact encodings from
-    /// `css_props` and `cascaded_props`. After `build_compact_cache_with_inheritance`,
-    /// these are redundant — the compact cache is the source of truth for layout.
-    /// Non-Normal entries (hover/active/focus) and non-compact properties
-    /// (background, box-shadow, transform, etc.) are kept for `get_property_slow`.
+    /// Drops Normal-state compact-encoded properties from `cascaded_props` after
+    /// `build_compact_cache_with_inheritance`.
+    ///
+    /// Retains pseudo-state entries, non-compact properties (background, shadow, transform),
+    /// and sentinel pixel lengths needed by `get_property_slow`.
     pub fn prune_compact_normal_props(&mut self) {
         use azul_css::dynamic_selector::PseudoStateType;
 
@@ -1952,59 +1701,13 @@ impl CssPropertyCache {
             }
         }
 
-        // The compact cache stores SENTINEL for pixel-valued properties whose inner
-        // value is Exact with a non-px metric (vh, vw, %, em, rem, calc(), ...).
-        // Those need the slow `css_props` walk at layout time because the compact
-        // cache has nothing usable. We must keep them here or the slow path falls
-        // back to UA CSS and silently clobbers the author's rule.
+        // Keep pixel properties with non-px metrics (vh, vw, %, em, rem, calc()): the compact
+        // cache stores a sentinel for them, so layout falls back to `get_property_slow`.
         let keep = survives_the_prune;
-        // css_props is STILL NOT PRUNED, but not for the reason recorded here
-        // before. That reason — "regenerate_layout rebuilds the compact cache
-        // from css_props every frame" (#8: white-space:pre-wrap collapsing) —
-        // is FALSE, and the measurement is in the module docs of
-        // `StyledDom::cascade_trace`: a 252-pass scenario produced ONE rebuild
-        // and 251 context offers that early-returned unchanged. The rebuild
-        // fires once per distinct dynamic context, not per frame, and
-        // `css_props` is exactly re-derivable from `retained_author_css`, so
-        // re-deriving it around a rebuild is affordable.
-        //
-        // The REAL blocker is the reader set. `css_props` is also read directly
-        // by `transient::extract_subtree_as_dom`, which copies a node's matched
-        // author rules — ALL pseudo-states — into the extracted DOM's inline
-        // style; pruning drops the Normal compact-encoded ones and a scoped
-        // `with_css` width vanishes from the extracted subtree
-        // (`resolved_style_travels_with_the_extracted_subtree` catches it).
-        // `get_property_slow` cannot stand in: it answers one (node, type) at a
-        // time and cannot enumerate a node's pseudo-state rules.
-        //
-        // And the compact cache cannot back-fill what would be dropped:
-        // `FontFamily` has a compact encoding but is stored as a u64 HASH, so a
-        // pruned family is unrecoverable for any reader not going through
-        // `computed_values`.
-        //
-        // So the prerequisite is not incremental recompute — it is giving
-        // extraction a source that survives the prune (its own retained view,
-        // or a lossless `CssPropertyType -> CssProperty` bridge over the compact
-        // cache, which does not exist today).
-        //
-        // MEASURED (`AZ_CASCADE_TRACE=1`, e2e scenario of a click plus 250
-        // keystrokes, 252 layout passes):
-        //
-        //     253 cascade decisions | 1 compact rebuild | 251 context offers
-        //     that early-returned unchanged
-        //
-        // The rebuild is gated behind `set_dynamic_selector_context`, which
-        // returns immediately when the context is equal — so it fires ONCE per
-        // distinct dynamic context (viewport size, theme, focus), i.e. once at
-        // startup, and again per size during a resize. Not per frame.
-        //
-        // What makes the prune SOUND is not the rarity, though — it is that
-        // `css_props` is written only by `restyle()`, wholly from
-        // `retained_author_css`, so it is exactly re-derivable. Every rebuild
-        // site now runs `restyle_retained()` first (see
-        // `StyledDom::set_dynamic_selector_context` and its siblings), which
-        // repopulates `css_props` before the rebuild reads it. #8 cannot recur:
-        // the rebuild never sees a pruned store.
+        // `css_props` is kept unpruned because `transient::extract_subtree_as_dom` enumerates
+        // all matched author rules across pseudo-states (including compact-encoded properties
+        // and `FontFamily`, which the compact cache stores only as a u64 hash). Compact rebuilds
+        // call `restyle_retained()` first so they always see full `css_props`.
         if !self.cascaded_props.is_flattened() {
             self.cascaded_props
                 .sort_each_and_flatten(|p| (p.state, p.prop_type));
@@ -2069,10 +1772,9 @@ impl CssPropertyCache {
     }
 }
 
-/// Whether [`CssPropertyCache::prune_compact_normal_props`] keeps the inherited entry `p`:
-/// every entry of a state, every property the compact cache has no encoding for, and a
-/// compact-encoded resting one only when the compact cache could not hold its value (a
-/// length that is not px: the slow path still has to find it).
+/// Returns whether [`CssPropertyCache::prune_compact_normal_props`] must keep `p`: true for
+/// non-Normal states, non-compact properties, and compact properties whose value needs the
+/// slow path (non-px lengths).
 fn survives_the_prune(p: &StatefulCssProperty) -> bool {
     use azul_css::dynamic_selector::PseudoStateType;
     if p.state != PseudoStateType::Normal {
@@ -2109,17 +1811,11 @@ fn inline_is_overruled(
         .any(|(s, t)| *t == ty && (*s == PseudoStateType::Normal || *s == state))
 }
 
-/// Drops from one node's stylesheet values (`css_props`, still in its build
-/// phase) what can never show:
+/// Removes shadowed entries from one node's build-phase `css_props` slice:
 ///
-/// - a value for a state whose rule has a lower priority than the node's
-///   resting value of the same property: priority ranks above the state (a
-///   rice at `priority: app` keeps its colour under the pointer), so the
-///   resting value wins in that state too. `::placeholder` is a
-///   pseudo-element the host's rules do not reach, so its values stay.
-/// - a presentational hint the `*` rules of the global bucket (`global`, the
-///   highest priority each sets a property at) outrank: a hint is the
-///   weakest author declaration (`<table bgcolor>` under `* { background }`).
+/// - Stateful values with lower `rule_priority` than the node's resting value of the same
+///   property (priority outranks pseudo-states; `::placeholder` entries are exempt).
+/// - Presentational hints outranked by global `*` rules (`global` max priority per property).
 fn drop_outranked_values(
     entries: &mut Vec<StatefulCssProperty>,
     global: &[(CssPropertyType, u8)],
@@ -2162,15 +1858,11 @@ pub(crate) const fn star_selects(node: &NodeData) -> bool {
     !node.is_text_node() && !node.is_generated_content()
 }
 
-/// Returns true if `prop`'s value cannot be fully represented in the compact
-/// cache and therefore needs to survive `prune_compact_normal_props` so the
-/// slow `css_props` walk can still find it at layout time.
+/// Returns `true` if `prop` cannot be losslessly stored in the compact cache and must
+/// survive `prune_compact_normal_props` for `get_property_slow`.
 ///
-/// Pixel-valued properties (margin, padding, width, height, ...) are the only
-/// case: `Exact(pv)` with `pv.metric != Px` (vh, vw, %, em, rem, ...) encodes
-/// to the compact cache's SENTINEL slot, which loses the value. All other
-/// compact-encoded types (tier1 enums, colors, hashes, etc.) always round-trip
-/// through the compact encoding.
+/// Applies to pixel-valued properties whose `Exact(pv)` uses a non-px metric (`vh`, `vw`,
+/// `%`, `em`, `rem`, ...), which encode as a sentinel in the compact cache.
 fn property_needs_slow_path_after_compact(prop: &CssProperty) -> bool {
     use azul_css::{
         css::CssPropertyValue,
@@ -2252,55 +1944,32 @@ fn property_needs_slow_path_after_compact(prop: &CssProperty) -> bool {
     }
 }
 
-/// Clone a `CssProperty` WITHOUT going through its derived `Clone`. The derived clone
-/// is a ~179-arm `match self { V(x) => V(x.clone()) }` that LLVM lowers to an indirect
-/// HALFWORD jump table (`ldrh`-indexed). The web (remill→wasm) backend mis-lifts that
-/// table, so for HEAP/Vec-bearing variants (gradients, font-family, shadows, filters,
-/// transforms) the mis-dispatched clone reads wrong-sized data and the cascade traps
-/// with "memory access out of bounds" (restyle → inherit → clone). Here every
-/// heap-bearing variant is dispatched via single-variant `if let` — a direct
-/// discriminant compare, NO jump table — and each inner `v.clone()` is the value
-/// type's own clone, which lifts correctly. POD variants fall through to the derived
-/// clone: correct on native, and harmless on web (a mis-dispatched discriminant 0 is
-/// `CaretColor`, a `Copy` value with no heap pointer to deref). On native this function
-/// is byte-for-byte equivalent to `p.clone()`.
-/// Inheritable properties whose value must be inherited as the parent's already
-/// *resolved* value, NOT propagated as a raw declaration through `cascaded_props`.
+/// Returns `true` for inheritable properties that must inherit from the parent's resolved
+/// value rather than propagating raw declarations through `cascaded_props`.
 ///
-/// `font-size` is the case: a relative parent value (`1.5em`) propagated raw
-/// would be re-resolved against the already-resolved parent at every descendant
-/// (multiplicative error: 30px -> 45px -> 67.5px down a chain), and a parent
-/// whose own `cascaded` font-size is the *grandparent's* absolute value would
-/// skip the parent's own size entirely. Both consuming paths already inherit
-/// font-size correctly from the parent's resolved value — `inherit_from_parent`
-/// for `computed_values`, and the parent's resolved compact slot in
-/// `build_compact_cache_with_inheritance` — so font-size must not ride the raw
-/// propagation at all.
+/// Applies to `font-size`, which is inherited from the parent's computed value in both
+/// `inherit_from_parent` and `build_compact_cache_with_inheritance` so relative sizes
+/// (`1.5em`) are not re-evaluated at each descendant.
 fn is_resolved_parent_inherited(prop_type: CssPropertyType) -> bool {
     prop_type == CssPropertyType::FontSize
 }
 
-/// A declaration the descendants must NOT receive raw through
-/// `cascaded_props`, because it computes to a length against the font size
-/// of the element that declares it: `line-height` in `em` / `%` (CSS 2.2
-/// s10.8.1). They inherit the computed length through `computed_values`
-/// instead ([`CssPropertyCache::compute_inherited_values`]) - the raw `1.5em`
-/// would be re-resolved against each descendant's own font size. A number,
-/// `normal` and every other length are inherited as written. (`font-size`
-/// takes the same road for every value: [`is_resolved_parent_inherited`].)
+/// Returns `true` if `p` must inherit its computed value rather than its raw declaration
+/// (`em`/`%` `line-height` per CSS 2.2 s10.8.1, or relative `font-weight`).
 fn inherits_its_computed_length(p: &CssProperty) -> bool {
     match p {
         CssProperty::LineHeight(v) => v
             .get_property()
             .is_some_and(azul_css::props::style::StyleLineHeight::is_font_relative_length),
-        // `bolder` / `lighter` compute against the declaring element's
-        // PARENT (CSS Fonts 4 s2.2): the raw keyword re-applied at every
-        // descendant made the text inside a `<b>` bolder than the `<b>`.
+        // `bolder` / `lighter` compute against the parent weight (CSS Fonts 4 s2.2).
         CssProperty::FontWeight(v) => v.get_property().is_some_and(|w| w.is_relative()),
         _ => false,
     }
 }
 
+/// Clones a `CssProperty` while dispatching heap-bearing variants via individual `if let`
+/// checks instead of the derived `match` jump table (which remill->wasm mis-lifts on
+/// `ldrh`-indexed tables); POD variants fall through to `p.clone()`.
 fn clone_inheritable_property(p: &CssProperty) -> CssProperty {
     use azul_css::props::property::CssProperty;
     if let CssProperty::FontFamily(v) = p {
@@ -2370,14 +2039,10 @@ fn clone_inheritable_property(p: &CssProperty) -> CssProperty {
 }
 
 impl CssPropertyCache {
-    /// [`Self::restyle_cascade`], then the tag ids for hit-testing
-    /// ([`Self::generate_tag_ids`]).
+    /// Runs [`Self::restyle_cascade`] followed by [`Self::generate_tag_ids`].
     ///
-    /// A caller that builds the compact cache next wants the ids made AFTER
-    /// it (`generate_tag_ids` reads the compact cache for display and
-    /// overflow): it calls `restyle_cascade` and generates them once, then.
-    /// Both callers in `StyledDom` took the ids from here, dropped them and
-    /// generated them again: two walks of every node per styling.
+    /// Callers that subsequently build the compact cache should call `restyle_cascade`
+    /// directly and run `generate_tag_ids` once after compact-cache construction.
     #[must_use]
     pub fn restyle(
         &mut self,
@@ -2432,26 +2097,13 @@ impl CssPropertyCache {
         let css_is_empty = css.is_empty();
         crate::styled_dom::count_nodes_cascaded(node_data.len());
 
-        // Custom properties are CASCADE-level (design
-        // RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md §7.3): the rule
-        // matching below stages every `--name` definition on the nodes its
-        // rule matches and pushes a placeholder for every `var()` reference;
-        // the variable pass then resolves them under this context, before
-        // the inheritance walk copies values down.
+        // Custom properties resolve at cascade level: rule matching stages `--name` definitions
+        // and `var()` placeholders, then the variable pass resolves them before inheritance.
         let variables = needs_variable_pass(css, node_data.internal);
         let mut var_stage = VarStage::new(self.css_props.len(), variables);
 
-        // @-rule conditions (@media width/height, theme, OS...) gate whole
-        // rule BLOCKS. Evaluated here against the window's dynamic context —
-        // rules whose conditions do not hold are dropped from this cascade
-        // exactly as if absent, and `StyledDom::set_dynamic_selector_context`
-        // re-runs the cascade when the context changes and the author css
-        // has conditional rules. With NO context yet (a StyledDom no window
-        // has adopted), conditional rules do not apply - except the app
-        // theme's own `@theme(<name>)` blocks (`condition_holds`), the same
-        // rule inline conditional properties follow. (Until 2026-08-10
-        // these conditions were silently IGNORED: an author
-        // `@media (max-width: 720px)` block applied at every viewport.)
+        // Filter @-rule blocks against `dynamic_context` (without a window context, only
+        // matching `@theme(<name>)` blocks apply, matching inline condition behavior).
         let dyn_ctx = self.dynamic_context.clone();
         let no_context_theme = dyn_ctx.is_none().then(crate::app_theme::current_theme);
         let rule_applies = |conds: &azul_css::dynamic_selector::DynamicSelectorVec| -> bool {
@@ -2461,53 +2113,22 @@ impl CssPropertyCache {
                     condition_holds(dyn_ctx.as_deref(), no_context_theme.as_ref(), sel)
                 })
         };
-        // The THEME RANK of a rule or an inline declaration under the
-        // window's theme chain (`DynamicSelectorContext::cascade_rank`): the
-        // cascade orders by `(priority, rank, specificity, source order)`, a
-        // lower rank winning - so a live `@theme(xyz:pink)` block beats
-        // `@theme(xyz)` whatever their order. Without a context no theme
-        // block applies here, and every rank is the same.
+        // Theme rank under `DynamicSelectorContext::cascade_rank` (lower rank wins in
+        // `(priority, rank, specificity, source_order)`).
         let rank = |conds: &[DynamicSelector]| {
             rank_of(dyn_ctx.as_deref(), no_context_theme.as_ref(), conds)
         };
 
-        // Re-enter build phase before repopulating. restyle() is not
-        // single-shot: StyledDom::create runs one restyle internally, and building
-        // the compact cache flattens these vecs — so on a later restyle both are in
-        // read phase, where the old reset `build_iter_mut().clear()` silently
-        // iterated ZERO entries (flatten empties `build`). The push_to / build_mut
-        // below then indexed an emptied Vec and panicked.
-        //
-        // css_props is rebuilt from scratch each restyle (repopulated below,
-        // flattened at the end), so replace it with a fresh build-phase vec.
-        //
-        // cascaded_props is rebuilt from scratch TOO (2026-08-12): the old
-        // preserve-and-or_insert approach LEAKED properties of rules whose
-        // @-condition turned OFF — a color inherited under a min-width
-        // block survived in every descendant after crossing below it, so
-        // wide and narrow styling applied SIMULTANEOUSLY (the
-        // media_restyle_cost law pin caught it). Preservation is
-        // unnecessary: the inheritance walk is top-down (parents' fresh
-        // slices are written before children read them — the same
-        // ordering css_props relies on), so a fresh build-phase vec
-        // repopulates completely. The historical reason for preserving
-        // was a phase-bug in the old clear, not a data dependency.
-        //
-        // UNCONDITIONALLY, not only for a non-empty stylesheet: the
-        // inheritance walk below runs for every restyle and pushes into
-        // `cascaded_props` via `build_mut`, so a restyle with an EMPTY sheet
-        // on an already-built cache (a theme flip on an inline-styled DOM
-        // is exactly that) indexed the emptied build vec and panicked. The
-        // UA entries a previous `apply_ua_css` pushed go with the rest; the
-        // caller re-applies them.
+        // Replace `css_props` and `cascaded_props` unconditionally with fresh build-phase
+        // vectors on every restyle (even with an empty stylesheet): compact-cache construction
+        // flattens both stores, and rebuilding `cascaded_props` from scratch prevents stale
+        // inherited properties from surviving when `@media`/`@theme` conditions stop matching.
         let node_count = self.css_props.len();
         self.css_props = FlatVecVec::new(node_count);
         self.cascaded_props = FlatVecVec::new(node_count);
         self.ua_applied = false;
-        // Collect global-only rule declarations ONCE (not per-node).
-        // These are stored in self.global_css_props and applied during
-        // build_compact_cache_with_inheritance for each node, avoiding
-        // 50K × N clones into per-node css_props Vecs.
+        // Collect global-only `*` rule declarations once in `self.global_css_props` instead
+        // of cloning into every node's `css_props`.
         self.global_css_props.clear();
         self.left_state_mask = 0;
         self.inline_overruled.clear();
@@ -2521,10 +2142,8 @@ impl CssPropertyCache {
             every_state: false,
         };
 
-        // A node's presentational hints (its markup attributes' style,
-        // `rule_priority::PRESENTATIONAL`) come FIRST among its stylesheet
-        // properties: the last pushed wins, so every matched rule overrides
-        // them - and the inline style, read before the stylesheet, does too.
+        // Push presentational attribute hints (`rule_priority::PRESENTATIONAL`) first so
+        // matched stylesheet rules and inline styles override them.
         for (index, nd) in node_data.internal.iter().enumerate() {
             for rule in nd.style.rules.as_ref() {
                 let stateful = rule
@@ -2556,10 +2175,8 @@ impl CssPropertyCache {
             }
         }
 
-        // `:backdrop` is a WINDOW state (the window is not the active one):
-        // whether this DOM declares anything under it, in a stylesheet rule
-        // or inline, decides whether the inheritance walk below carries a
-        // backdrop tier at all. A DOM that never mentions it pays nothing.
+        // Only allocate a `:backdrop` inheritance tier when at least one rule or inline
+        // property references `:backdrop`.
         let mut any_backdrop = node_data.internal.iter().any(|nd| {
             nd.style.iter_inline_properties().any(|(_, conds)| {
                 conds.as_slice().iter().any(|c| {
@@ -2573,15 +2190,8 @@ impl CssPropertyCache {
         if !css_is_empty {
             css.sort_by_specificity();
 
-            // Separate CSS rules into "global only" (just `*`) vs "has specific selector".
-            // Global-only rules apply to ALL nodes — push directly into css_props
-            // without per-node selector matching (avoids m×n for these rules).
-            // Specific rules still go through matches_html_element per-node.
-            // A rule that defines or reads a custom property resolves PER
-            // NODE (each node sees its own variables), so it cannot ride the
-            // one-value-for-every-node global bucket. Nor can a rule above
-            // the inline declarations (a `widgets` rice): the bucket is read
-            // below them.
+            // Bare `*` rules without custom properties or above-inline priority go into the
+            // global bucket instead of per-node selector matching.
             let is_global_only = |rule: &CssRuleBlock| {
                 let selectors = rule.path.selectors.as_ref();
                 selectors.len() == 1
@@ -2593,13 +2203,8 @@ impl CssPropertyCache {
                         .iter()
                         .any(CssDeclaration::uses_custom_properties)
             };
-            // Every rule in cascade order (the theme rank on top of the
-            // context-free order); both lists below keep it, as they are
-            // applied in turn (last wins). The bucket is read below every
-            // rule matched node by node, so a `*` rule of a higher priority
-            // than one of those (a rice's at `priority: app` over the app's
-            // own rules) is matched node by node too, where its priority
-            // decides.
+            // Sort all rules in cascade order (last wins); higher-priority `*` rules stay in
+            // per-node matching because the global bucket evaluates below matched node rules.
             let mut all: Vec<&CssRuleBlock> = css.rules().collect();
             Css::sort_rules_in_cascade_order(&mut all, rank);
             let lowest_matched = all
@@ -2636,11 +2241,8 @@ impl CssPropertyCache {
 
             // Phase 2: Match specific rules per-node (only non-global rules)
             if !specific_rules.is_empty() {
-                // The passes, one per state a rule's subject can be in: a rule
-                // takes part in the pass of the interaction pseudo-class its
-                // path ends with, the resting pass takes every other rule. A
-                // node's entries come out pass by pass in this order, and rule
-                // by rule (cascade order) within a pass.
+                // Group rules by trailing subject pseudo-state (resting pass takes all others)
+                // and emit entries in pass order, preserving cascade order within each pass.
                 let passes: [(Option<CssPathPseudoSelector>, PseudoStateType); 11] = [
                     (None, PseudoStateType::Normal),
                     (Some(Hover), PseudoStateType::Hover),
@@ -2693,11 +2295,8 @@ impl CssPropertyCache {
                         mask | crate::style::left_state_bits(&rule.path)
                     });
 
-                // Each node is tried only against the rules that can match it
-                // (`SubjectRuleIndex`): the unscoped ones and those of the
-                // `with_css` scopes around it, not every widget's sheet on
-                // the page - and of the rules that name a class, only those
-                // of the classes it carries, not every class of a sheet.
+                // Filter candidate rules per node via `SubjectRuleIndex` (enclosing `with_css`
+                // scopes and matching class names).
                 let hierarchy = node_hierarchy.as_container();
                 let mut index = crate::style::SubjectRuleIndex::new(
                     specific_rules.iter().map(|rule| &rule.path),
@@ -2800,10 +2399,7 @@ impl CssPropertyCache {
             } // end if !specific_rules.is_empty()
         }
 
-        // The variable pass: every node's custom properties, then every
-        // `var()` / `env()` reference (the stylesheet placeholders above and
-        // the nodes' own declarations) resolved under this context - BEFORE
-        // the inheritance walk below copies resolved values to children.
+        // Resolve custom properties and `var()`/`env()` references before the inheritance walk.
         if variables {
             self.run_variable_pass(var_stage, node_data.internal, node_hierarchy, non_leaf_nodes);
         } else {
@@ -2812,17 +2408,13 @@ impl CssPropertyCache {
             self.variables_depend_on_context = false;
         }
 
-        // A `::before` / `::after` whose `content` makes nothing gets no box,
-        // nor a `::marker` whose host is no inline list item.
+        // Hide generated `::before`/`::after` without content and invalid `::marker` nodes.
         self.hide_contentless_generated_nodes(
             node_data.internal,
             node_hierarchy.as_container().internal,
         );
 
-        // A value for a state whose rule has a lower priority than the
-        // node's resting value never shows, nor a presentational hint a `*`
-        // rule outranks. Dropped here, they stay out of the lookups and out
-        // of what the node's children inherit.
+        // Drop outranked state entries and shadowed presentational hints before inheritance.
         let mut global: Vec<(CssPropertyType, u8)> = Vec::new();
         for (ty, priority) in &global_priorities {
             match global.iter_mut().find(|(t, _)| t == ty) {
@@ -2835,16 +2427,8 @@ impl CssPropertyCache {
             drop_outranked_values(entries, if star { &global } else { &[] });
         }
 
-        // What the ROOT inherits from OUTSIDE this DOM (`inherited_from_host`:
-        // a VirtualView's host) enters the walk where a parent's values would,
-        // as Normal-state entries of the root's `cascaded_props` - below the
-        // root's own declarations and its UA defaults (pushed after them, by
-        // `apply_ua_css`), handed on below like anything the root inherited.
-        // A text node's UA I-beam then yields to a host's `cursor` exactly as
-        // it yields to a parent's. `font-size` and a font-relative length go
-        // through `computed_values` and the compact cache instead, as they do
-        // from any parent (`is_resolved_parent_inherited`,
-        // `inherits_its_computed_length`).
+        // Seed node 0's `cascaded_props` from `inherited_from_host` (for hosted DOMs such
+        // as VirtualViews); `font-size` and font-relative lengths inherit via `computed_values`.
         if node_count > 0 && !self.inherited_from_host.is_empty() {
             let from_host: Vec<StatefulCssProperty> = self
                 .inherited_from_host
@@ -2891,33 +2475,11 @@ impl CssPropertyCache {
                 &all_states[..all_states.len() - 1]
             };
 
-            // 1. The parent's own inheritable declarations, per state.
-            //
-            // A declaration belongs to the pseudo-state named in its
-            // conditions (none = Normal), and its OTHER conditions — the
-            // theme, the viewport, the OS — must hold under the dynamic
-            // context, exactly as `apply_cascade_properties` decides for
-            // the node itself. Last match wins per property, the way inline
-            // declarations resolve everywhere else. This used to keep only
-            // declarations whose every condition was a pseudo-state, so a
-            // `dark_theme(color)` twin never qualified and the child got
-            // the light value as a cascaded declaration of ITS OWN — which
-            // `compute_inherited_values` then preferred over the twin it
-            // had just inherited from the parent. Every widget label under
-            // a dark window (the button's, the tree view's, the ribbon's)
-            // was dark-on-dark on a DOM cascaded under the window's
-            // context from the start; a DOM that had the context set
-            // afterwards was recascaded after the prune and came out
-            // right by accident.
-            //
-            // The parent's declarations are put in cascade order once for
-            // all states: ordering them is the costly part, and it does not
-            // depend on the state.
+            // 1. Parent's inheritable inline declarations, per state (evaluating non-pseudo
+            // conditions against `dynamic_context` and sorting once in cascade order so the
+            // winning theme/media variant propagates rather than an unconditional fallback).
             let mut inline_by_state: Vec<Vec<(CssPropertyType, CssProperty)>> = {
-                // The parent's own declarations AS RESOLVED (`var()`
-                // substituted), in cascade order (theme rank, then source
-                // order), so the last match below is the one that won on
-                // the parent.
+                // Parent's resolved inline declarations (`var()` substituted) in cascade order.
                 let mut parent_inline = Vec::new();
                 azul_css::css::inline_in_cascade_order(
                     self.inline_properties(&node_data[parent_id], parent_id.index()),
@@ -2967,19 +2529,9 @@ impl CssPropertyCache {
             for (state_index, &state) in states.iter().enumerate() {
                 let parent_inheritable_inline = core::mem::take(&mut inline_by_state[state_index]);
 
-                // 2. Inherit CSS stylesheet properties from parent for this pseudo-state.
-                //
-                // `css_props` is still in its BUILD phase here (it is sorted and
-                // deduplicated only after this walk), so the parent's slice lists
-                // every matching declaration in cascade order - `color: #101828`
-                // AND the `@media (prefers-color-scheme: dark) { color: .. }`
-                // twin after it. The child must inherit the one that WON on the
-                // parent, the LAST per property (what `sort_each_and_flatten`
-                // keeps for the parent itself); the `or_insert` below takes the
-                // first it is offered, so the list is deduplicated last-wins
-                // first. Taking the first one painted the text inside every
-                // light/dark pair in its light value (the demo's headings, dark
-                // on a dark page) while the element itself resolved right.
+                // 2. Parent's inheritable stylesheet properties for this pseudo-state.
+                // Because `css_props` is still in build phase (not yet deduplicated), deduplicate
+                // last-wins first so `or_insert` inherits the declaration that won on the parent.
                 let parent_inheritable_css: Vec<(CssPropertyType, CssProperty)> = if css_is_empty {
                     Vec::new()
                 } else {
@@ -3020,13 +2572,9 @@ impl CssPropertyCache {
                     continue;
                 }
 
-                // The parent's winning value per type: the first offered wins
-                // (inline, then stylesheet, then what it inherited itself). A
-                // winner that computes to a length against the PARENT's font
-                // size (`line-height: 1.5em`) is dropped - its children inherit
-                // the computed length through `computed_values` - and dropping
-                // the WINNER, not the entry, keeps a lower-priority value of the
-                // same type from standing in for it.
+                // Take the first winning declaration per type (inline -> stylesheet -> inherited),
+                // then drop font-relative winners (`line-height: 1.5em`, relative `font-weight`)
+                // after deduplication so lower-priority declarations do not replace them.
                 let mut offered: Vec<&(CssPropertyType, CssProperty)> = Vec::new();
                 for entry in parent_inheritable_inline
                     .iter()
@@ -3202,28 +2750,8 @@ impl CssPropertyCache {
                 }
 
                 if need_tag {
-                    // DETERMINISTIC tag: a pure function of node identity
-                    // (node index + 1; 0 stays "no tag"), NOT a global
-                    // counter. Tag values are namespaced by tag TYPE
-                    // (`TAG_TYPE_DOM_NODE` vs cursor/scrollbar/... — every
-                    // consumer matches `tag.1`) and resolved per-DOM, so
-                    // per-node determinism is all that is required.
-                    //
-                    // The old `TagId::unique()` counter made tag numbers an
-                    // ALLOCATION ORDER artifact: rebuilding the SAME UI (any
-                    // callback returning RefreshDom) produced a fresh tag
-                    // map, while the structural-identity display-list cache
-                    // (solver3 Step 1.1 — root subtree hash + viewport)
-                    // correctly reused the old display list. Map and display
-                    // list then disagreed about every tag, and each lookup
-                    // that crosses the two — `get_node_hit_test_bounds`, the
-                    // WebRender hit-test translation — silently resolved to
-                    // nothing: after a hash-identical rebuild, clicks aimed
-                    // by node stopped landing (the E2E `double_click` on the
-                    // ribbon tab was the visible case). With tags derived
-                    // from node identity, a structurally identical tree gets
-                    // identical tags, which is exactly the invariant the
-                    // display-list cache assumes.
+                    // Deterministic tag (`node_index + 1`; 0 means no tag) so structurally
+                    // identical DOM rebuilds produce identical tags for cached display lists.
                     Some(TagIdToNodeIdMapping {
                         tag_id: TagId::from_crate_internal(TagId {
                             inner: (node_idx as u64) + 1,
@@ -3515,13 +3043,9 @@ impl CssPropertyCache {
 #[derive(Debug, PartialEq, Clone)]
 pub struct CssPropertyCachePtr {
     /// Owned raw pointer to the underlying `CssPropertyCache`.
-    // `ManuallyDrop` so the owned `Box` is freed ONLY by our `Drop` (gated on
-    // `run_destructor`), never by drop-glue. The codegen Az wrapper (AzStyledDom)
-    // nests an AzCssPropertyCachePtr field whose own `Drop` re-runs
-    // `_delete` -> `drop_in_place::<CssPropertyCachePtr>` on the SAME bytes; with a
-    // bare `Box` the glue freed it a second time -> double free. Layout is
-    // unchanged (one pointer), so the AzCssPropertyCachePtr<->CssPropertyCachePtr
-    // FFI transmute stays valid. Matches the GlContextPtr / InstantPtr convention.
+    // `ManuallyDrop` ensures the `Box` is freed only by our `Drop` (gated on `run_destructor`),
+    // preventing double-free when nested `AzStyledDom` runs `_delete` on the same bytes;
+    // preserves pointer layout for FFI transmutes (matches `GlContextPtr` / `InstantPtr`).
     pub ptr: ManuallyDrop<Box<CssPropertyCache>>,
     /// Whether dropping this handle frees the underlying `CssPropertyCache`.
     pub run_destructor: bool,
@@ -3673,13 +3197,8 @@ impl CssPropertyCache {
         self.compact_cache = None;
     }
 
-    /// Takes `other`'s retained stylesheet into this one, for `append`
-    /// (`other`'s nodes are about to follow this cache's): its rules keep to
-    /// `other`'s nodes - their scopes move with the nodes, an unscoped rule
-    /// is scoped to them - and when this cache has rules of its own, its
-    /// unscoped ones are scoped to its own nodes, so neither sheet reaches
-    /// the other half. The rules anchored on a state left of their subject
-    /// keep their re-run (`left_state_mask`).
+    /// Merges `other`'s retained stylesheet into `self` during `append`, scoping each sheet's
+    /// unscoped rules to its own node range and uniting `left_state_mask`.
     fn adopt_stylesheet_of(&mut self, other: &mut Self) {
         use azul_css::css::CssPathSelector;
         let offset = self.node_count;
@@ -3771,10 +3290,10 @@ impl CssPropertyCache {
             .is_overflow_hidden()
     }
 
-    /// The node's USER OVERRIDE for a property, if any — the runtime layer a
-    /// transition writes. Public so the display-list builder's inheritance
-    /// walk can consult ancestors (the precomputed inherited tables cannot
-    /// see a runtime override on an ancestor).
+    /// Returns the runtime user override for `(node_id, prop_type)`, if set.
+    ///
+    /// Public so display-list inheritance walks can check ancestor runtime overrides not
+    /// reflected in precomputed inheritance tables.
     #[must_use]
     pub fn get_user_override(
         &self,
@@ -3787,18 +3306,11 @@ impl CssPropertyCache {
             .map(|idx| &v[idx].1)
     }
 
-    /// A node's own (inline) declarations as `(property, conditions)`, in
-    /// declaration order: the view every CASCADE reader of inline style uses
-    /// (the slow path, the compact builder, both inheritance passes, the
-    /// hit-test tagger).
+    /// Iterates a node's resolved inline declarations as `(property, conditions)` in
+    /// declaration order (excluding overruled entries and custom-property definitions).
     ///
-    /// `Static` values as declared; `var()` / `env()` references as the last
-    /// restyle resolved them under the window's context (their declared
-    /// fallback before the first restyle, or for a declaration added since);
-    /// custom-property definitions skipped - they set no property; and last,
-    /// the state variants of resting `var()` declarations (see
-    /// [`crate::custom_property_cascade`]). The DECLARED static view is
-    /// `Css::iter_inline_properties`.
+    /// Yields `var()`/`env()` values resolved by the last restyle (or declared fallbacks before
+    /// restyle) plus state variants from [`crate::custom_property_cascade`].
     pub fn inline_properties<'a>(
         &'a self,
         node_data: &'a NodeData,
@@ -3869,11 +3381,8 @@ impl CssPropertyCache {
         self.custom_property_envs.get(node.index(), state, name)
     }
 
-    /// Does this node DECLARE the property itself (inline style or a matched
-    /// stylesheet rule, any pseudo-state)? Inherited values do NOT count —
-    /// this is the "inheritance re-roots here" test for the ancestor-override
-    /// walk: below a node with its own `color`, an animated ancestor colour
-    /// must not leak through.
+    /// Returns `true` if `node_id` declares `prop_type` itself (inline or matched rule in any
+    /// pseudo-state, excluding inherited values) so ancestor runtime overrides stop here.
     #[must_use]
     pub fn has_own_declaration(
         &self,
@@ -3903,13 +3412,8 @@ impl CssPropertyCache {
         self.get_text_color(node_data, node_id, node_state)
             .and_then(|fs| fs.get_property().copied())
             .unwrap_or_else(|| {
-                // On a cascaded DOM the UA root text colour is in every
-                // node's resolved style (root: `cascaded_props`; below it:
-                // `computed_values`), so reaching this constant means a
-                // reader lost the cascade's answer — the theme-blind seed
-                // the theme-chain analysis (2026-09-12, R1) traced the
-                // black-on-dark family to. Legitimate only for a cache no UA
-                // pass has run on.
+                // Reaching this fallback on a cascaded DOM means the cascade lost the themed
+                // UA root text color; legitimate only before `apply_ua_css` has run.
                 debug_assert!(
                     !self.ua_applied,
                     "get_text_color_or_default: node {} has no `color` in its resolved style \
@@ -3997,15 +3501,8 @@ impl CssPropertyCache {
         node_state: &StyledNodeState,
         css_property_type: &CssPropertyType,
     ) -> Option<&'a CssProperty> {
-        // Counter of cascade walks, broken down by property type, in the cache that walked.
-        // Drain with `drain_css_prop_counts` when `AZ_PROFILE=cascade` is set to see which
-        // properties dominate the cold layout path.
-        //
-        // The flag is `profile::cascade_enabled`, installed ONCE at the start and only read
-        // there: this function fires 710k+ times per cold layout on excel.html, and
-        // `std::env::var_os` takes ~100 ns per call on macOS (env lock + hashmap lookup), so a
-        // per-call check added ~70 ms of pure noise to every single layout, whether or not the
-        // variable was set.
+        // Record per-property cascade counts when `AZ_PROFILE=cascade` is enabled (cached at
+        // startup via `profile::cascade_enabled` to avoid per-call `std::env::var_os` overhead).
         if crate::profile::cascade_enabled() {
             self.prop_walks.count(*css_property_type);
         }
@@ -4016,11 +3513,8 @@ impl CssPropertyCache {
         self.get_property_slow(node_data, node_id, node_state, css_property_type)
     }
 
-    /// Whether node `index` declares `ty` anywhere the cascade looks for a
-    /// declaration, in any state: a user override, its own style, a
-    /// stylesheet rule, what it inherited, or a `*` rule. `false` means
-    /// [`Self::get_property`] can only answer the computed value or the UA
-    /// default for it.
+    /// Returns whether node `index` has any override, inline, matched rule, inherited entry,
+    /// or global `*` declaration for `ty` in any state (`false` means only computed or UA).
     #[must_use]
     pub fn declares(&self, node_data: &NodeData, index: usize, ty: CssPropertyType) -> bool {
         self.user_overridden_properties
@@ -4032,11 +3526,8 @@ impl CssPropertyCache {
             || (star_selects(node_data) && self.global_css_props.iter().any(|p| p.get_type() == ty))
     }
 
-    /// [`Self::get_property`], answering a type the node declares nowhere
-    /// ([`Self::declares`]) straight from its computed value and the UA
-    /// default instead of walking every state tier: what a pass that reads
-    /// one type of every node of a tree (a rebuild reading each node's
-    /// `animation`) wants, where most nodes declare none.
+    /// Fast path for [`Self::get_property`] that jumps directly to computed/UA values when
+    /// [`Self::declares`] is `false`.
     #[allow(clippy::trivially_copy_pass_by_ref)] // the same signature as `get_property`
     #[must_use]
     pub fn get_property_if_declared<'a>(
@@ -4065,22 +3556,16 @@ impl CssPropertyCache {
         )
     }
 
-    /// Takes the per-property cascade-walk counts of this cache, populated by
-    /// [`Self::get_property`] when `AZ_PROFILE=cascade` is set in the environment.
-    ///
-    /// Returns `(property type, count)` pairs sorted by count descending. Layout-side
-    /// instrumentation calls this on the DOM it just laid out to print which properties drove
-    /// the most cascade walks.
+    /// Drains and returns `(CssPropertyType, count)` cascade-walk diagnostics sorted descending
+    /// (populated when `AZ_PROFILE=cascade` is set).
     #[must_use]
     pub fn drain_css_prop_counts(&self) -> Vec<(CssPropertyType, usize)> {
         self.prop_walks.drain()
     }
 
-    /// Full cascade resolution for any CSS property type.
-    /// Walks all cascade layers: user overrides → inline → stylesheet → cascaded → computed → UA.
-    /// Also used by restyle functions that need state-aware lookups.
-    /// A CSS-wide keyword that wins is answered by the value it stands for
-    /// ([`Self::css_wide_values`]).
+    /// Full slow-path cascade resolution across all layers:
+    /// user overrides -> inline -> stylesheet -> cascaded -> computed -> UA (resolving
+    /// CSS-wide keywords via [`Self::css_wide_values`]).
     #[allow(clippy::trivially_copy_pass_by_ref)] // uniform by-ref cascade-API convention (see find_in_stateful)
     pub(crate) fn get_property_slow<'a>(
         &'a self,
@@ -4097,9 +3582,8 @@ impl CssPropertyCache {
         )
     }
 
-    /// [`Self::get_property`] with the [`CascadeRank`] of the declaration that won: what two
-    /// properties that paint one thing compare (a `background-color` and the bottom colour of a
-    /// layer list).
+    /// Like [`Self::get_property`], also returning the winning [`CascadeRank`] (for comparing
+    /// competing declarations such as `background-color` vs. layered `background`).
     #[allow(clippy::trivially_copy_pass_by_ref)] // uniform by-ref cascade-API convention (see find_in_stateful)
     #[must_use]
     pub fn get_ranked_property<'a>(
@@ -4128,9 +3612,8 @@ impl CssPropertyCache {
         ))
     }
 
-    /// The value `declared`, a declaration of node `index`, stands for when it is a CSS-wide
-    /// keyword with a value of its own ([`Self::css_wide_values`]); `None` for any other
-    /// declaration, and for a keyword the readers take as the property's initial value.
+    /// Returns the resolved value from [`Self::css_wide_values`] when `declared` is a
+    /// non-initial CSS-wide keyword, or `None` otherwise.
     #[must_use]
     pub fn css_wide_value_of(&self, index: usize, declared: &CssProperty) -> Option<&CssProperty> {
         if self.css_wide_values.is_empty() {
@@ -4183,24 +3666,13 @@ impl CssPropertyCache {
         }
         use azul_css::dynamic_selector::{DynamicSelector, PseudoStateType};
 
-        // Helper: do these conditions identify a rule that applies in `state`
-        // under the window's dynamic context? Empty conditions = Normal-only.
-        // Otherwise EVERY condition must hold: a pseudo-state condition must
-        // equal `state`, and every other condition (viewport/@media, theme,
-        // OS, container...) is evaluated against the window-provided
-        // `dynamic_context`. With no context yet (a StyledDom no window has
-        // adopted), non-pseudo conditions do not apply - the exact behaviour
-        // they had before contexts were wired through, so creation-time
-        // styling is unchanged.
+        // Returns whether all conditions apply in `state` under `dynamic_context`
+        // (empty conditions = Normal-only; when `dynamic_context` is None, non-pseudo
+        // conditions evaluate against the creation-time theme only).
         let ctx = self.dynamic_context.as_deref();
         let no_context_theme = ctx.is_none().then(crate::app_theme::current_theme);
-        // `::placeholder` is a pseudo-ELEMENT, not a state of the host: only
-        // a declaration that names it styles the prompt. A declaration
-        // conditioned only on the mode or the app theme (every declaration
-        // of a widget that follows the app theme sits in an `@theme(..)`
-        // block) is the HOST's - it reaches the prompt through the Normal
-        // tier, where the prompt declares nothing - and must not outrank
-        // the prompt's own declaration by coming later in source order.
+        // `::placeholder` is a pseudo-element, not a host state: host declarations conditioned
+        // on theme/media fall through via Normal rather than matching the `::placeholder` tier.
         let matches_pseudo_state = |conds: &azul_css::dynamic_selector::DynamicSelectorVec,
                                     state: PseudoStateType|
          -> bool {
@@ -4223,12 +3695,7 @@ impl CssPropertyCache {
                 })
             }
         };
-        // Among the inline declarations that apply, the one of the LOWEST
-        // theme rank wins (`@theme(xyz:pink)` over `@theme(xyz)` over a
-        // declaration outside every block), the LAST in source order among
-        // equals - `Css::winning_inline_property`, the same order the compact
-        // builder applies them in. With no theme block in play that is the
-        // plain last match a widget's merged style relies on.
+        // Lowest theme rank wins among matching inline declarations, then last in source order.
         let rank = |conds: &[DynamicSelector]| rank_of(ctx, no_context_theme.as_ref(), conds);
 
         // First test if there is some user-defined override for the property
@@ -4238,37 +3705,11 @@ impl CssPropertyCache {
             }
         }
 
-        // The states the node is in, strongest first, and the Normal base
-        // layer last. Every state looks in the same places: PRIORITY 1 the
-        // node's inline declarations for it, PRIORITY 2 its stylesheet rules
-        // for it (and, at rest, the global `*` rules), PRIORITY 3 what it
-        // inherited for it. A declaration of a weaker state, or the resting
-        // one, wins over one already found only from a higher
-        // `rule_priority` (a rice at `priority: app` keeps its resting value
-        // under the pointer, and the node's own resting style beats an
-        // author's `:hover` rule); at equal priority the stronger state wins.
-        // What a state inherited counts only while nothing is declared yet.
-        //
-        // - `::placeholder` FIRST. It is a pseudo-ELEMENT: the flag is only
-        //   ever set for the ONE resolve the engine does to style the prompt
-        //   it paints inside an empty editable, and for that resolve the
-        //   pseudo-element's own declarations (`on_placeholder(..)`,
-        //   `.field::placeholder { .. }`) must outrank every state of the
-        //   host. Anything `::placeholder` does not declare keeps falling
-        //   through to the host's normal value, which is what makes an
-        //   unstyled prompt inherit the field's font.
-        // - `:focus-visible` > `:focus` (a ring declared for seen focus wins
-        //   over the plain focus face) > `:focus-within` (a frame's ring for
-        //   the focus inside it; on a focused node `:focus` says more) >
-        //   `:seat-focus` (a non-primary seat's focus) > `:active` >
-        //   `:dragging` > `:drag-over` (both above `:hover`) > `:hover`.
-        // - `:backdrop` (GTK: the window is not the active one). A WINDOW
-        //   state: `StyledDom::sync_backdrop_state` raises the node flag,
-        //   while the window is inactive, on exactly the nodes that declare
-        //   or inherit a `:backdrop` value. Below every interaction state, so
-        //   a control of an inactive window still shows its hover.
-        // - Normal always applies, as the base layer. Between its stylesheet
-        //   rules and what it inherited sit the global `*` rules.
+        // Evaluate active states strongest-first (`::placeholder` > `:focus-visible` > `:focus`
+        // > `:focus-within` > `:seat-focus` > `:active` > `:dragging` > `:drag-over` > `:hover`
+        // > `:backdrop` > `Normal`). Each tier checks: (1) inline, (2) stylesheet (and global
+        // `*` for `Normal`), (3) inherited. A weaker state only overrides a stronger state if
+        // it has strictly higher `rule_priority`; inherited entries apply only if undeclared.
         let index = node_id.index();
         let tiers = [
             (node_state.focus_visible, PseudoStateType::FocusVisible),
@@ -4288,10 +3729,7 @@ impl CssPropertyCache {
         // The node's own declaration for `state`.
         let own = |state: PseudoStateType| -> Option<&'a CssProperty> {
             if state == PseudoStateType::Backdrop {
-                // `:backdrop` reads the DECLARED static view, the last match
-                // winning (the titlebar's `background_inactive`) - not the
-                // resolved (`var()`), theme-ranked view every other state
-                // reads.
+                // `:backdrop` reads the declared static view (last match wins).
                 node_data
                     .style
                     .iter_inline_properties()
@@ -4330,21 +3768,16 @@ impl CssPropertyCache {
             }
             // The strongest state ranks highest.
             let strength = u8::try_from(tier_count - tier).unwrap_or(u8::MAX);
-            // PRIORITY 1: inline declarations.
+            // Priority 1: inline declarations.
             if let Some(p) = own(state) {
                 offer(&mut found, azul_css::css::rule_priority::INLINE, strength, p);
             }
-            // PRIORITY 2: stylesheet rules (`.x:hover { .. }`).
+            // Priority 2: stylesheet rules (`.x:hover { .. }`).
             if let Some(p) = Self::find_entry_in_stateful(sheet, state, css_property_type) {
                 offer(&mut found, p.priority, strength, &p.property);
             }
-            // PRIORITY 2b (Normal only): the global `*` rules (specificity
-            // 0,0,0), collected once during restyle for every element. They
-            // rank below every rule matched node by node (`restyle` keeps
-            // only those in the bucket) and above inheritance and the UA
-            // defaults. Collected in cascade order (priority, theme rank,
-            // source order), so the LAST of a property wins - as the compact
-            // builder, which applies them in turn, has it.
+            // Priority 2b (Normal only): global `*` rules collected in cascade order (last wins),
+            // ranking below matched node rules and above inheritance/UA defaults.
             if state == PseudoStateType::Normal && found.is_none() && star_selects(node_data) {
                 if let Some(p) = self
                     .global_css_props
@@ -4355,21 +3788,12 @@ impl CssPropertyCache {
                     return Some((CascadeRank::GLOBAL_RULE, p));
                 }
             }
-            // PRIORITY 3: cascaded / inherited properties, while nothing is
-            // declared.
+            // Priority 3: cascaded/inherited properties when no declaration matched.
             if found.is_none() {
                 if let Some(entry) = Self::find_entry_in_stateful(inherited, state, css_property_type)
                 {
-                    // A resting COPY of the parent's value (not a UA default,
-                    // which is the node's own) where the inheritance pass
-                    // passed it over: the parent shows the property from a
-                    // state (`.row:hover { color }`, its own or one above
-                    // it), and the node holds what the parent shows, as an
-                    // inherited value (`apply_cascade_properties`). That is
-                    // the only way a node with such a copy holds the type
-                    // inherited: the pass applies every other copy as the
-                    // node's own. The row keeps the copy for the day the
-                    // state ends; until then the value is the inherited one.
+                    // Skip a resting inherited copy when the parent currently overrides this
+                    // type via a pseudo-state (handled by `computed_values` below).
                     if state == PseudoStateType::Normal
                         && !entry.ua_origin
                         && css_property_type.is_inheritable()
@@ -4401,13 +3825,8 @@ impl CssPropertyCache {
             }
         }
 
-        // User-agent stylesheet fallback (lowest precedence): the SAME themed
-        // table `apply_ua_css` and the compact builder consume. On a cascaded
-        // DOM every answer here is already in `cascaded_props` /
-        // `computed_values` above (the root's document-wide defaults
-        // included), so this is reached for caches no UA pass has run on and
-        // for the properties the cascade prunes back out
-        // (`prune_compact_normal_props`).
+        // User-agent stylesheet fallback (lowest precedence), matching `apply_ua_css` and the
+        // compact cache; reached for un-cascaded caches or pruned compact properties.
         crate::ua_css::get_ua_default(
             node_data,
             takes_root_ua_default(
@@ -4421,13 +3840,8 @@ impl CssPropertyCache {
         .map(|p| (CascadeRank::INHERITED, p))
     }
 
-    /// Get a CSS property using `DynamicSelectorContext` for evaluation.
-    ///
-    /// This is the new API that supports @media queries, @container queries,
-    /// OS-specific styles, and all pseudo-states via `CssPropertyWithConditions`.
-    ///
-    /// The evaluation follows "last wins" semantics - properties are evaluated
-    /// in reverse order and the first matching property wins.
+    /// Evaluates a CSS property using `DynamicSelectorContext` (`@media`, `@container`, OS,
+    /// and pseudo-state conditions) with last-wins inline precedence.
     #[allow(clippy::trivially_copy_pass_by_ref)] // uniform by-ref cascade-API convention (see
                                                  // find_in_stateful)
     pub(crate) fn get_property_with_context<'a>(
@@ -4448,12 +3862,8 @@ impl CssPropertyCache {
             }
         }
 
-        // Check inline CSS properties with DynamicSelectorContext evaluation:
-        // among the declarations whose every condition holds, the lowest
-        // theme rank wins, the LAST in source order among equals
-        // (`azul_css::css::winning_inline_in`), over the node's inline style
-        // as the cascade resolved it (`var()` substituted) - replacing the
-        // old Focus > Active > Hover > Normal priority chain.
+        // Evaluate resolved inline declarations under `DynamicSelectorContext` (lowest theme
+        // rank, then last in source order via `winning_inline_in`).
         if let Some(prop) = azul_css::css::winning_inline_in(
             self.inline_properties(node_data, node_id.index()),
             *css_property_type,
@@ -4504,8 +3914,7 @@ impl CssPropertyCache {
         new_context: &DynamicSelectorContext,
     ) -> bool {
         for rule in node_data.style.rules.as_ref() {
-            // Skip rules that set nothing layout-affecting (a custom-property
-            // definition can feed a layout property below it: it counts).
+            // Skip rules with no layout-affecting properties (custom-property definitions count).
             if !rule
                 .declarations
                 .as_ref()
@@ -6261,31 +5670,12 @@ impl CssPropertyCache {
         }
     }
 
-    /// Applies user-agent (UA) CSS properties to the cascade before inheritance.
+    /// Applies themed user-agent (UA) defaults to `cascaded_props` and leaves it sorted and
+    /// flattened.
     ///
-    /// UA CSS has the lowest priority in the cascade, so it should only be applied
-    /// if the node doesn't already have the property from inline styles or author CSS.
-    ///
-    /// This is critical for text nodes: UA CSS properties (like font-weight: bold for H1)
-    /// must be in the cascade maps so they can be inherited by child text nodes.
-    ///
-    /// Uses a bitset per node to avoid O(n²) scanning of property vecs.
-    ///
-    /// Idempotent under a context change: the defaults are answered from
-    /// [`Self::dynamic_context`] (the theme picks the `<hr>` rule, the native
-    /// button border, the root text colour), and a second call — a theme
-    /// flip on a retained DOM — first removes the entries the previous call
-    /// pushed (`StatefulCssProperty::ua_origin`) and answers them again.
-    /// Leaves `cascaded_props` sorted and flattened.
-    ///
-    /// A UA default is a DECLARED value (CSS Cascade 4: the user-agent
-    /// origin), so on an ELEMENT it beats what the element would inherit: a
-    /// link under `<td style="color:#333">` is `#0000EE`, `<code>` under
-    /// `font-family: serif` is monospace. Only a TEXT node lets what it
-    /// inherited win over its own row (its I-beam cursor yields to a
-    /// button's pointer). Without the tree, the descendants of such an
-    /// element keep the stale value the inheritance walk handed them; the
-    /// cascade calls [`Self::apply_ua_css_in_tree`].
+    /// Strips any previous `ua_origin` entries first so re-application under a theme change is
+    /// idempotent. On elements, UA defaults outrank inherited values; on text nodes, inherited
+    /// values win (call [`Self::apply_ua_css_in_tree`] when parent-child cleanup is needed).
     pub fn apply_ua_css(&mut self, node_data: &[NodeData]) {
         self.apply_ua_css_inner(node_data, None);
     }
@@ -6321,16 +5711,9 @@ impl CssPropertyCache {
         let prop_set = self.normal_props_present(node_data);
         let ctx = self.dynamic_context.as_deref();
 
-        // Apply UA CSS: only insert for property types not yet set (bitset
-        // check = O(1)). The ONE list both cascade passes walk (the compact
-        // builder reads the same const): a UA property present in one pass
-        // but not the other made the two readers disagree about a node's
-        // computed value. The document root additionally carries the
-        // document-wide defaults (the inherited text colour) — themed, and
-        // IN the cascade from here on, so `computed_values` inherits it down
-        // to every text node and no paint-time reader has to guess it. A
-        // HOSTED root (`inherited_from_host`) inherits its host's value
-        // instead, for every type the host supplies.
+        // Insert themed UA defaults from `UA_PROPERTY_TYPES` (shared with the compact cache)
+        // where not yet set; node 0 also receives document-root defaults unless supplied by
+        // `inherited_from_host`.
         for (node_index, node) in node_data.iter().enumerate() {
             let present = &prop_set[node_index];
             for prop_type in crate::ua_css::UA_PROPERTY_TYPES {
@@ -6344,11 +5727,8 @@ impl CssPropertyCache {
                 else {
                     continue;
                 };
-                // No bitset write needed: `UA_PROPERTY_TYPES` has no
-                // duplicates (pinned by `one_themed_ua_table` tests), so one
-                // node sees each type once. On an element this may sit beside
-                // the value the inheritance walk handed it: pushed LAST, the
-                // UA default is the one `sort_cascaded_props` keeps.
+                // `UA_PROPERTY_TYPES` is unique, so no bitset update is needed; pushing last
+                // ensures `sort_cascaded_props` keeps the UA default over inherited copies.
                 self.cascaded_props.push_to(
                     node_index,
                     StatefulCssProperty {
@@ -6375,17 +5755,8 @@ impl CssPropertyCache {
         self.cascade_epoch = self.cascade_epoch.wrapping_add(1);
     }
 
-    /// RE-APPLICATION of the UA pass: strip what the previous pass pushed
-    /// before answering again.
-    ///
-    /// The UA defaults depend on the context's theme, and the presence
-    /// bitset treats an existing entry of a type as "already set" — so
-    /// without this a theme flip found the stale light entry, skipped the
-    /// dark twin, and `cascaded_props` never moved (the non-idempotence the
-    /// theme-chain analysis of 2026-09-12 traces the whole black-text-on-dark
-    /// family back to). Only `ua_origin` entries go; everything the author
-    /// cascade and the inheritance walk produced stays, exactly as it was
-    /// when the first pass ran after them. A no-op before the first pass.
+    /// Removes entries previously pushed by `apply_ua_css` (`ua_origin == true`) so themed
+    /// UA defaults can be re-evaluated cleanly while preserving author and inherited entries.
     fn strip_ua_entries(&mut self) {
         if !self.ua_applied {
             return;
@@ -6399,28 +5770,12 @@ impl CssPropertyCache {
         }
     }
 
-    /// The inheritance walk of [`Self::restyle`] runs BEFORE the UA pass: it
-    /// handed every node a COPY of its parent's value as the parent stood
-    /// then. Where an element's UA default has since shadowed that value on
-    /// the element (a link's `color` under `<td style="color:#333">`,
-    /// `<code>`'s `font-family` under `font-family: serif`), the copies below
-    /// it are STALE: the text of the link painted the wrapper's grey.
+    /// Removes stale pre-UA inherited copies beneath elements whose UA defaults shadowed an
+    /// inherited value (for example `<a>` color or `<code>` font-family).
     ///
-    /// The stale copies are REMOVED, nothing is added: a node without a
-    /// cascaded entry inherits its parent's computed value
-    /// ([`Self::compute_inherited_values`], the compact builder alike), which
-    /// is the element's UA default - so the child INHERITS the colour and
-    /// never owns it (a UA `color` is on the root and inherited below; a
-    /// child that owned one would block an author colour above it). Only a
-    /// copy EQUAL to the shadowed value goes: a copy of something else (the
-    /// parent's live conditional inline declaration, which the walk resolves
-    /// and the bitset of declared types cannot see) is right and stays.
-    ///
-    /// One pre-order pass per inheritable UA type, the parent settled before
-    /// the child: `stale[p]` is the value the copies under `p` are stale
-    /// copies of, set where a UA push shadows the walk copy on `p` and
-    /// carried down through every node whose copy was removed; a node that
-    /// declares the type ends it (its children copied the declaration).
+    /// Descendants whose copy equals the shadowed value are cleared in pre-order so they
+    /// inherit the element's UA default via `computed_values`; nodes with their own declaration
+    /// or differing conditional inline copy end the propagation.
     fn hand_ua_defaults_down(
         &mut self,
         node_data: &[NodeData],
@@ -6493,21 +5848,9 @@ impl CssPropertyCache {
         }
     }
 
-    /// Per node, which property types already have a Normal-state value from
-    /// a layer that beats the UA sheet: author css (`css_props`), unconditional
-    /// inline declarations, the global `*` bucket - and, on a TEXT node only,
-    /// what it inherited (`cascaded_props`): a text node has no UA sheet of
-    /// its own in CSS, and its one row here (the I-beam cursor) must yield to
-    /// an inherited value (a button's pointer). On an ELEMENT the UA default
-    /// is a declared value and beats the inherited one.
-    ///
-    /// A `* { margin: 0 }` reset is author CSS and must beat UA defaults on
-    /// every ELEMENT (origin beats specificity), but it is stored once
-    /// globally rather than per node, so a per-node scan alone never saw it -
-    /// the UA body margin (8px) survived the classic reset and every page
-    /// using it rendered shifted against the browser reference. Text nodes
-    /// are exempt: `*` matches elements only (the compact builder makes the
-    /// same distinction), and UA defaults for text nodes must stay.
+    /// Returns per-node bitsets of `Normal`-state properties already set at higher precedence
+    /// than UA defaults (`css_props`, unconditional inline declarations, global `*` rules on
+    /// elements, and inherited `cascaded_props` on text nodes only).
     fn normal_props_present(&self, node_data: &[NodeData]) -> Vec<PropTypeBits> {
         use azul_css::dynamic_selector::PseudoStateType;
 
@@ -6523,9 +5866,8 @@ impl CssPropertyCache {
         prop_set
     }
 
-    /// Per node, which property types it DECLARES in the Normal state: author
-    /// css (`css_props`), an unconditional inline declaration, and - on an
-    /// element - the global `*` bucket. (What it inherited is not declared.)
+    /// Returns per-node bitsets of `Normal`-state properties declared on each node (`css_props`,
+    /// unconditional inline declarations, and global `*` rules on elements).
     fn declared_normal_props(&self, node_data: &[NodeData]) -> Vec<PropTypeBits> {
         use azul_css::dynamic_selector::PseudoStateType;
 
@@ -6568,14 +5910,8 @@ impl CssPropertyCache {
             .sort_each_and_flatten(|p| (p.state, p.prop_type));
     }
 
-    /// The inheritable values node `index` holds because of a state it is in
-    /// (`:hover`, `:focus`, ...) rather than at rest: for each inheritable
-    /// property it declares for some pseudo-state, the declaration that wins
-    /// for the states it is in. Empty for a node at rest, the common case.
-    ///
-    /// Inheritance is computed from the resting cascade; this is what a
-    /// node's children take from it on top, so a `.bar:hover { color: red }`
-    /// reaches the text inside the hovered bar as it does in a browser.
+    /// Returns inheritable property values active on `index` due to its pseudo-states
+    /// (`:hover`, `:focus`, ...), overlaid on resting inheritance for its children.
     #[must_use]
     pub fn state_inherited_values(
         &self,
@@ -6622,9 +5958,8 @@ impl CssPropertyCache {
 
     /// Compute inherited values for all nodes in the DOM tree.
     ///
-    /// Implements CSS inheritance: walk tree depth-first, apply cascade priority
-    /// (inherited → cascaded → css → inline → user), create dependency chains for
-    /// relative values. Call `apply_ua_css()` before this function.
+    /// Walks depth-first applying cascade priority (inherited -> cascaded -> css -> inline -> user)
+    /// and resolves font-relative units. Call `apply_ua_css()` before this function.
     // large but cohesive: one pass over one structure
     #[allow(clippy::too_many_lines)]
     // the sequence reads in the order the work happens: an `if` expression would hide the early path
@@ -6648,21 +5983,12 @@ impl CssPropertyCache {
         // The values a node in a state hands its children on top of its
         // resting ones (Step 5b): few nodes are in a state at a time.
         let mut state_overlays: Vec<(usize, Vec<CssProperty>)> = Vec::new();
-        // The inheritable types a node shows its children FROM A STATE: what
-        // it holds for a state of its own (`state_overlays`) and what came to
-        // it from a state above and it declares nothing against. A child's
-        // copy of the resting value does not win over those
-        // (`apply_cascade_properties`). Empty while no node in a state hands
-        // a value down.
+        // Inheritable property types propagated to children from an active pseudo-state
+        // (either own `state_overlays` or unshadowed ancestor state overlays).
         let mut from_a_state: alloc::collections::BTreeMap<usize, Vec<CssPropertyType>> =
             alloc::collections::BTreeMap::new();
-        // The nodes whose children the walk is in, outermost first: each
-        // with the values it stored (what `values_for` reads back for it)
-        // and the buckets they went to. The arena is in document order, so
-        // a node's parent is on top once the subtrees that ended before the
-        // node are popped. Reading the parent's values back from the store
-        // instead cost every node a probe of every distinct value of the
-        // DOM, and placing a node's values a comparison with each of them.
+        // Stack of open ancestor `(node_index, stored_values, bucket_indices)` in document
+        // order, avoiding full `InheritedValues::values_for` scans per child.
         let mut ancestors: Vec<(usize, Vec<(CssPropertyType, CssPropertyWithOrigin)>, Vec<u32>)> =
             Vec::new();
         node_hierarchy
@@ -6688,12 +6014,8 @@ impl CssPropertyCache {
                 // (Step 5b), which is what it hands down.
                 let overlay = parent_id
                     .and_then(|pid| state_overlays.iter().find(|(i, _)| *i == pid.index()));
-                // A copy of the parent's values only where they are not the
-                // stored ones on top of `ancestors`: under a state overlay,
-                // read back from the store, or a HOSTED root's - its parent
-                // values are its host's (`inherited_from_host`): it inherits
-                // them, and an `em` of its own resolves against the host's
-                // font size.
+                // Materialize parent values only when modified by a state overlay or supplied by
+                // `inherited_from_host` for a hosted root.
                 let parent_owned: Option<Vec<(CssPropertyType, CssPropertyWithOrigin)>> =
                     match parent_id {
                         Some(_) if parent_on_top && overlay.is_none() => None,
@@ -6977,17 +6299,10 @@ impl CssPropertyCache {
         }
     }
 
-    /// Apply all cascade properties in priority order
+    /// Applies cascade layers in priority order onto `ctx_node`.
     ///
-    /// `from_a_state`: the inheritable types the node's PARENT shows it from a state - its
-    /// own (`.row:hover { color }`) or one above it that it hands on. The node's inherited
-    /// row holds a COPY of what its parent holds AT REST for each such type (the walk of
-    /// the cascade copies resting values), and Step 2 takes a copy for a declaration of
-    /// the node's own: applied, it put the resting colour back over the hover colour the
-    /// node had just inherited, on every node below a hovered one whenever the pass ran
-    /// over rows that still held their resting copies (a cascade before its prune:
-    /// `recascade_nodes`, `restyle`). A copy of such a type is passed over; a UA default
-    /// (a link's colour) is the node's own declaration and applies as ever.
+    /// Types in `from_a_state` skip resting inherited copies in `cascaded_props` so a parent's
+    /// active state overlay is not overwritten by a pre-prune resting copy (UA defaults still apply).
     fn apply_cascade_properties(
         &self,
         ctx: &mut InheritanceContext,
@@ -7015,9 +6330,7 @@ impl CssPropertyCache {
             }
         }
 
-        // Step 2b: the global `*` rules, which rank above the UA sheet and below every rule
-        // matched node by node. An element's children inherit what they give it, as a text
-        // node (which `*` does not select) inherits its parent's colour.
+        // Step 2b: global `*` rules (above UA defaults, below per-node matched rules; elements only).
         if star_selects(&node_data[node_index]) {
             for p in &self.global_css_props {
                 Self::process_property(
@@ -7043,17 +6356,8 @@ impl CssPropertyCache {
             }
         }
 
-        // Step 4: Inline CSS properties.
-        //
-        // Conditional declarations take part in inheritance exactly when they
-        // apply to the node's RESTING style under the window's context — the
-        // same test `get_property` makes for the node's own value, minus every
-        // pseudo-state (hover/focus/active are runtime overlays, never an
-        // inherited default). Skipping every conditional declaration, as this
-        // did, made a container's `dark_theme(color: ..)` twin invisible to
-        // its children: the label under a dark-mode button inherited the light
-        // value and painted dark-on-dark. In cascade order (theme rank, then
-        // source order), last match wins, like the node's own resolution.
+        // Step 4: Inline declarations applying to the resting style under `dynamic_context`
+        // (pseudo-state conditions excluded), sorted in cascade order (last match wins).
         let dyn_ctx = self.dynamic_context.as_deref();
         let no_context_theme = dyn_ctx.is_none().then(crate::app_theme::current_theme);
         let mut in_order = Vec::new();
@@ -7090,18 +6394,10 @@ impl CssPropertyCache {
         }
     }
 
-    /// Check if a cascaded property should be applied.
+    /// Returns whether a cascaded (UA or selector) property should apply to `ctx`.
     ///
-    /// A cascaded (UA / author-selector) value applies unless the node has
-    /// already set its OWN value (`origin == Own`), which wins per the cascade.
-    /// An `Inherited` placeholder must NOT block it — including a relative
-    /// `font-size`: an earlier version skipped a cascaded relative font-size when
-    /// an inherited value existed, which silently dropped `<h1>`'s UA
-    /// `font-size: 2em` (and every heading), leaving headings at their parent's
-    /// size. That was wrong: `resolve_font_size_property` resolves the `em`
-    /// against the *parent's* font-size, not the inherited value, so there is no
-    /// double-scaling — the cascaded relative size must apply and overwrite the
-    /// inherited entry.
+    /// Applies unless an `Own` declaration is already present; `Inherited` placeholders
+    /// (including for relative `font-size`, which resolves against the parent) do not block it.
     fn should_apply_cascaded(
         computed: &[(CssPropertyType, CssPropertyWithOrigin)],
         prop_type: CssPropertyType,
@@ -7146,12 +6442,8 @@ impl CssPropertyCache {
         }
     }
 
-    /// A `line-height` in `em` / `%` computes to an absolute length against
-    /// the node's OWN font size (CSS 2.2 s10.8.1) - known only once every
-    /// cascade tier has run, so a `font-size` declared after it counts - and
-    /// that length is what the descendants inherit from here (the raw value
-    /// is kept out of their `cascaded_props`, see
-    /// `inherits_its_computed_length`).
+    /// Computes `em`/`%` `line-height` against the node's own resolved font size (CSS 2.2
+    /// s10.8.1) after all cascade tiers run so descendants inherit the computed length.
     fn compute_font_relative_line_height(ctx: &mut InheritanceContext) {
         use azul_css::{css::CssPropertyValue, props::basic::length::SizeMetric};
 
@@ -7186,10 +6478,8 @@ impl CssPropertyCache {
         );
     }
 
-    /// `font-weight: bolder` / `lighter` compute against the PARENT's
-    /// computed weight (CSS Fonts 4 s2.2, `StyleFontWeight::computed`); the
-    /// descendants inherit the resulting number. Any other weight is its own
-    /// computed value.
+    /// Resolves `font-weight: bolder` / `lighter` against the parent's computed weight
+    /// (CSS Fonts 4 s2.2) so descendants inherit the resulting numeric weight.
     fn resolve_font_weight_property(
         prop: &CssProperty,
         parent_computed: Option<&Vec<(CssPropertyType, CssPropertyWithOrigin)>>,
@@ -7312,31 +6602,9 @@ impl CssPropertyCache {
         })
     }
 
-    /// Store computed values if changed, returns true if values were updated
-    /// Store the node's resolved values — INHERITABLE ONLY.
-    ///
-    /// `computed_values` is documented as "pre-resolved INHERITED properties",
-    /// and every consumer treats it that way: `get_property_slow` consults it
-    /// only when `css_property_type.is_inheritable()`, `inherit_from_parent`
-    /// filters to inheritable before handing values down, and
-    /// `transient::extract_subtree_as_dom` filters again on the way out
-    /// ("non-inheritable entries must not travel"). But the cascade built the
-    /// FULL set here and stored it, so 80% of the store was entries no reader
-    /// could reach: on the 50k-node XHTML bench, 226 610 of 284 438 entries
-    /// were `display` (one per node), `margin-*`, `padding-*` and
-    /// `vertical-align` — none of them inheritable, none of them readable
-    /// through the `is_inheritable()` gate.
-    ///
-    /// Filtering here is safe for the cascade because the only parent value the
-    /// cascade reads back is `FontSize` (`process_property` →
-    /// `resolve_font_size_property`), which is itself inheritable. Non-inherited
-    /// properties are still answered by `cascaded_props` / `css_props` / the
-    /// compact cache, which is where the layout path reads them from anyway.
-    ///
-    /// `near` is the node's parent's stored values and their buckets, when
-    /// the caller has them ([`InheritedValues::set_node_near`]). Answers
-    /// whether the values differ from `previous`'s, the values stored
-    /// (ascending by type) and the bucket each went to.
+    /// Filters `ctx.computed_values` to inheritable properties, stores them via
+    /// [`InheritedValues::set_node_near`] using parent hint `near`, and returns
+    /// `(changed_vs_previous, stored_entries, bucket_indices)`.
     fn store_if_changed(
         &mut self,
         ctx: &InheritanceContext,
@@ -7364,8 +6632,7 @@ struct InheritanceContext {
     computed_values: Vec<(CssPropertyType, CssPropertyWithOrigin)>,
 }
 
-/// Whether `computed` (a node's values, ascending by type) holds `ty` as an INHERITED
-/// value: the node took it from its parent and declares nothing for it.
+/// Returns whether `computed` (sorted by type) holds `ty` with `CssPropertyOrigin::Inherited`.
 fn holds_inherited(
     computed: &[(CssPropertyType, CssPropertyWithOrigin)],
     ty: CssPropertyType,
@@ -7381,14 +6648,9 @@ impl CssPropertyCache {
         self.compact_cache = None;
     }
 
-    /// The inheritable types node `node` shows its children FROM A STATE, read from what
-    /// the cache holds for it and its ancestors (a node whose rows and values a cascade
-    /// over other nodes keeps, [`Self::recascade_nodes`]): what it holds for a state it is
-    /// in itself ([`Self::state_inherited_values`]), and what an ancestor in a state hands
-    /// down to it through nodes that declare nothing against it - each of them, `node`
-    /// included, holds the type as an inherited value. What the inheritance pass keeps per
-    /// node while it walks a whole DOM (`compute_inherited_values`), found again for one
-    /// node: a walk up its ancestors, which asks a node at rest nothing.
+    /// Computes the inheritable property types propagated to `node`'s children from active
+    /// pseudo-states (its own `state_inherited_values` plus unshadowed ancestor overlays),
+    /// used by [`Self::recascade_nodes`] for kept parent nodes.
     fn types_shown_from_a_state(
         &self,
         node_data: &[NodeData],
@@ -7433,46 +6695,14 @@ impl CssPropertyCache {
 }
 
 impl CssPropertyCache {
-    /// Runs the cascade for the nodes `dirty` names (`dirty[node]`) and leaves every other
-    /// node's rows as they are: its matched rules, what it inherited, its computed inherited
-    /// values and its compact entries. What a rebuild that changed a few nodes of a DOM where
-    /// they stand runs instead of [`Self::restyle_cascade`] and the passes that follow it
-    /// (`StyledDom::restyle_changed_nodes`).
+    /// Incrementally re-cascades nodes marked `dirty` (`dirty[node]`) and rebuilds compact
+    /// rows for `moved_in_place` (non-inherited inline style changes), leaving other nodes intact.
     ///
-    /// SOUND when `dirty` holds every node whose cascade inputs moved since the rows were
-    /// made, the tree, the sheets, the window's context and the nodes' states being what they
-    /// were (`StyledDom::nodes_reached_by_changes` for a change of nodes' own data). Then, for
-    /// a node that is not named, every stage below reads what it read before:
-    /// - its matched rules (`css_props`) are a function of the rules in cascade order, the
-    ///   node, its ancestors and the element siblings before it and before them, and the
-    ///   states of those nodes (`crate::style::matches_html_element_remembering`);
-    /// - what it inherited (`cascaded_props`) is a function of its parent's own style,
-    ///   matched rules and inherited row, of its own type (the UA defaults) and of the rows
-    ///   of its ancestors (the stale copies the UA pass removes);
-    /// - its computed inherited values and its compact entries are functions of its own rows
-    ///   and of its parent's values and entries.
-    ///   By induction from the root a node whose every ancestor is unnamed keeps every row.
-    ///
-    /// The named nodes' rows are made as the whole-DOM passes make them, pass by pass, from
-    /// copies of those passes' per-node steps. One thing has to be made again for nodes that
-    /// are NOT named: the inherited row of each ancestor of a named node as it stood BEFORE
-    /// the prune (`prune_compact_normal_props` drops the resting compact values from the kept
-    /// rows, and a child copies them from its parent's row). They are rebuilt from the root
-    /// down along those chains, used, and dropped: the ancestors keep the rows they have.
-    ///
-    /// `moved_in_place` (empty: none) names nodes that are NOT cascaded and whose own style
-    /// moved in a way no row but their compact entries holds - the values of their insets,
-    /// of an exact `transform` / `opacity` (`StyledDom::own_style_moved_in_place`): these
-    /// properties do not inherit, a node's own declarations are read from its node data and
-    /// not from the matched or inherited rows, and no selector reads a style. Their compact
-    /// entries are built again with the named nodes'; their children copy only inheritable
-    /// slots from them, which did not move, and keep their entries.
-    ///
-    /// Answers `false`, having changed nothing, where the whole cascade has to run instead:
-    /// a cache that is not complete (no compact cache, rows in their build phase, a composed
-    /// DOM), a custom property or `var()` anywhere (the variable pass resolves them DOM-wide),
-    /// a generated node among the named ones, `*` rules that are no longer the ones the rows
-    /// were made with, or more than half of the nodes named.
+    /// Rebuilds pre-prune inherited rows temporarily along ancestor chains of dirty nodes,
+    /// then updates `css_props`, `cascaded_props`, `computed_values`, and `compact_cache`.
+    /// Returns `false` without mutating state when a full cascade is required (incomplete/composed
+    /// cache, custom properties/`var()`, dirty generated nodes, changed global `*` rules, or
+    /// more than half of nodes dirty).
     #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // the passes of a cascade, in order
     // the names follow the cascade's own vocabulary
     #[allow(clippy::similar_names)]
@@ -7554,7 +6784,7 @@ impl CssPropertyCache {
             every_state: false,
         };
 
-        // ---- The matched rules of the named nodes (`restyle_cascade`, node by node) ----
+        // Matched rules of dirty nodes (`restyle_cascade`, node by node)
 
         let mut new_css: Vec<Vec<StatefulCssProperty>> = vec![Vec::new(); node_count];
         let mut new_overruled: alloc::collections::BTreeMap<
@@ -7605,9 +6835,7 @@ impl CssPropertyCache {
         });
 
         let mut global_priorities: Vec<(CssPropertyType, u8)> = Vec::new();
-        // The states the sheet's live rules name left of their subject, as the whole cascade
-        // finds them (`left_state_mask`): the sheet of a spliced cache is another sheet than
-        // the one its mask came with (`Self::spliced`); for a kept DOM this is what it holds.
+        // Recompute `left_state_mask` from live stylesheet rules (required after `Self::spliced`).
         let mut new_left_mask: u32 = 0;
         if !css_is_empty {
             css.sort_by_specificity();
@@ -7781,7 +7009,7 @@ impl CssPropertyCache {
             return false;
         }
 
-        // ---- Nothing below can fail: the rows are written ----
+        // All fallback checks passed; commit updated rows below.
         self.left_state_mask = new_left_mask;
         if named == 0 && !any_moved {
             return true;
@@ -7819,10 +7047,8 @@ impl CssPropertyCache {
                 .filter(|(index, _)| dirty[*index]),
         );
 
-        // ---- What the named nodes inherited (`restyle_cascade`'s walk, then the UA pass) ----
-        //
-        // `rebuild`: the named nodes and their ancestors. A row is built for each; only the
-        // named nodes' rows are kept.
+        // Inherited rows of dirty nodes (`restyle_cascade` walk + UA pass); ancestor chains are
+        // rebuilt temporarily and only dirty nodes' rows are retained.
         let mut rebuild = dirty.to_vec();
         for index in 0..node_count {
             if !dirty[index] {
@@ -8127,16 +7353,14 @@ impl CssPropertyCache {
         }
         self.cascaded_props.replace_rows(kept_rows.iter().cloned());
 
-        // ---- The computed inherited values of the named nodes (`compute_inherited_values`) ----
+        // Computed inherited values of dirty nodes (`compute_inherited_values`)
         self.computed_values.grow_to(node_count);
         self.computed_values.remove_nodes(dirty);
         self.css_wide_values
             .retain(|(node, _, _), _| !dirty.get(*node).copied().unwrap_or(false));
         let mut state_overlays: Vec<(usize, Vec<CssProperty>)> = Vec::new();
-        // The inheritable types a node shows its children from a state, as the whole pass
-        // keeps them (`compute_inherited_values`): written for a named node where the walk
-        // finds any, and for the KEPT parent of a named node read once from what the cache
-        // holds (`types_shown_from_a_state`; its entry may be empty).
+        // Active state-overlay types per node; populated for dirty nodes during the walk and
+        // queried once via `types_shown_from_a_state` for kept parents.
         let mut from_a_state: alloc::collections::BTreeMap<usize, Vec<CssPropertyType>> =
             alloc::collections::BTreeMap::new();
         let mut ancestors: Vec<(usize, Vec<(CssPropertyType, CssPropertyWithOrigin)>, Vec<u32>)> =
@@ -8291,7 +7515,7 @@ impl CssPropertyCache {
             }
         }
 
-        // ---- The compact entries of the named nodes ----
+        // Compact entries of dirty and in-place moved nodes
         let prev_font_hashes: Vec<u64> = self
             .compact_cache
             .as_ref()
@@ -8318,7 +7542,7 @@ impl CssPropertyCache {
         );
         self.compact_cache = Some(compact);
 
-        // ---- The prune of the named nodes' rows (`prune_compact_normal_props`) ----
+        // Prune dirty nodes' rows (`prune_compact_normal_props`)
         self.cascaded_props
             .replace_rows(kept_rows.into_iter().map(|(index, mut row)| {
                 row.retain(survives_the_prune);
@@ -8331,33 +7555,14 @@ impl CssPropertyCache {
         true
     }
 
-    /// This cascade re-indexed for ANOTHER ARENA: node `n` of it holds every per-node row
-    /// node `source[n]` holds here - its matched rules, what it inherited, its computed
-    /// inherited values, its compact entries, the properties a rule above the inline
-    /// priority overrules, the values its CSS-wide keywords stand for, its entry among the
-    /// readers of the environment - and a node with `source[n] == None` holds none. What a
-    /// rebuild that changed the TREE starts from (`StyledDom::cascade_reusing`): the nodes
-    /// that are what they were, under ancestors that are what they were, keep their rows
-    /// under their new numbers, and [`Self::recascade_nodes`] makes the rows of the others.
+    /// Re-indexes cached per-node cascade data onto a new DOM arena using `source[new_idx]`
+    /// (leaving `None` entries empty for [`Self::recascade_nodes`]).
     ///
-    /// The tables as they lie: the two flat stores share their runs ([`FlatVecVec::gathered`]:
-    /// the new nodes point at the runs the old ones pointed at), the inherited values are
-    /// transposed ([`InheritedValues::remapped`]: each value's node list is renumbered), the
-    /// compact cache is four vectors of rows and two side tables keyed by node, the rest are
-    /// maps keyed by node.
-    ///
-    /// What is NOT per node is carried as it is and may say more than a new cascade would,
-    /// never less: the flags the compact builder gathers DOM-wide (declared rare properties,
-    /// viewport thresholds, the font-family table: a reader takes a set flag as "ask the
-    /// cascade"), the environment flags, the `*` bucket (`recascade_nodes` compares it with
-    /// the new sheet's and refuses a difference) and the left-state mask (`recascade_nodes`
-    /// sets it for the new sheet). The retained sheet is left empty for the caller's; runtime
-    /// overrides are not carried (they follow a node's identity:
-    /// `StyledDom::migrate_user_overrides_from`); the lazily resolved font sizes start empty.
-    ///
-    /// `None` where this cascade is not one a node's rows can be taken from: it is not
-    /// complete (no compact cache, rows in their build phase, a composed DOM), it resolves
-    /// custom properties, or two new nodes name one old node.
+    /// Remaps `css_props`/`cascaded_props` (`FlatVecVec::gathered`), `computed_values`
+    /// (`InheritedValues::remapped`), `compact_cache`, `inline_overruled`, `css_wide_values`,
+    /// and `env_readers`. Retained stylesheet, user overrides, and lazy font-size caches are
+    /// left empty; returns `None` if the cache is incomplete/composed, uses custom properties,
+    /// or maps multiple new nodes to one old node.
     #[must_use]
     pub fn spliced(&self, source: &[Option<NodeId>]) -> Option<Self> {
         let old_count = self.node_count;
@@ -8463,8 +7668,8 @@ impl CssPropertyCache {
     }
 }
 
-/// One node's row as `FlatVecVec::sort_each_and_flatten` leaves it: sorted by (state,
-/// property type), entries of one key in the order they were pushed, the LAST of a key kept.
+/// Sorts one node's row by `(state, prop_type)` and deduplicates keeping the last entry,
+/// matching `FlatVecVec::sort_each_and_flatten`.
 fn sort_row_keeping_the_last(row: &mut Vec<StatefulCssProperty>) {
     row.sort_by_key(|p| (p.state, p.prop_type));
     let keys: Vec<(azul_css::dynamic_selector::PseudoStateType, CssPropertyType)> =
@@ -8501,11 +7706,8 @@ pub(crate) fn rank_of(
     )
 }
 
-/// Whether a non-pseudo condition holds for a `StyledDom`: against the
-/// window's context, or - for a `StyledDom` no window has adopted yet -
-/// only the app theme the DOM is built for
-/// ([`DynamicSelector::matches_without_context`]). The ONE rule the property
-/// cache and the compact cache share, so the two paths cannot disagree.
+/// Evaluates a non-pseudo `DynamicSelector` against `ctx` (or `no_context_theme` before
+/// window adoption), shared by both the property cache and compact cache.
 #[inline]
 pub(crate) fn condition_holds(
     ctx: Option<&DynamicSelectorContext>,
@@ -8531,13 +7733,6 @@ pub(crate) fn host_supplies(
             .is_ok()
 }
 
-/// Does node `node_index` take the DOCUMENT ROOT's UA default for
-/// `prop_type` (`ua_css::get_ua_root_property_themed`, the `is_root` of
-/// `ua_css::get_ua_default`)? The root - node 0 - does, unless its DOM is
-/// hosted and the host supplies that type: the document-wide default stands
-/// in for what a document's root inherits from nothing, and a hosted root
-/// inherits its host's value instead. The ONE rule the UA pass, the compact
-/// builder and the slow path's fallback share.
 #[inline]
 /// The length of a property that is one length (a font size, a padding, a margin, a min / max
 /// size, a spacing): what a font-relative length is computed from.
@@ -8563,10 +7758,8 @@ fn pixel_value_of(prop: &CssProperty) -> Option<azul_css::props::basic::pixel::P
     }
 }
 
-/// The initial value of `ty` where it is not what the readers take an `initial` keyword for
-/// (what a node declaring nothing gets): an element without a user agent rule is a block here,
-/// while the initial `display` is `inline`; a font size the readers do not know is the
-/// parent's, while the initial one is `medium`.
+/// Returns the CSS `initial` value for `ty` when it differs from the engine's undeclared
+/// fallback (`display: inline`, `font-size: medium`).
 fn initial_value_unlike_the_default(ty: CssPropertyType) -> Option<CssProperty> {
     match ty {
         CssPropertyType::Display => Some(CssProperty::Display(
@@ -8583,6 +7776,8 @@ fn initial_value_unlike_the_default(ty: CssPropertyType) -> Option<CssProperty> 
     }
 }
 
+/// Returns `true` when `node_index` (`0`) takes document-root UA defaults rather than
+/// inheriting from `inherited_from_host` (shared by the UA pass, compact cache, and slow path).
 pub(crate) fn takes_root_ua_default(
     node_index: usize,
     prop_type: CssPropertyType,
@@ -8592,27 +7787,12 @@ pub(crate) fn takes_root_ua_default(
 }
 
 impl CssPropertyCache {
-    /// What a DOM HOSTED at `node_id` - the content of a `VirtualView` - inherits
-    /// from it: the node's resting value of every inheritable property it has
-    /// one for, as a child inherits it (the computed value: CSS Cascade 4 s7),
-    /// ready for [`Self::inherited_from_host`].
+    /// Collects the host node's resting computed inheritable properties (sorted by type) to
+    /// seed [`Self::inherited_from_host`] for a hosted `VirtualView` DOM.
     ///
-    /// Read off `computed_values` - what the node's own children inherit:
-    /// its declarations (author rules, inline ones, runtime overrides), its
-    /// UA defaults and what it inherited itself, a `line-height` in `em` / `%`
-    /// already a length and a relative `font-weight` a number. The `*` rules
-    /// it matches are the one tier that store leaves out (the slow path and
-    /// the compact builder apply them on their own), so those types are
-    /// asked of the slow path. `font_size_px` is the node's computed font
-    /// size, resolved by the caller with the layout's own resolution. A type
-    /// the host has no value for is left out: the hosted root falls back to
-    /// the initial value then, as the host did.
-    ///
-    /// The host's RESTING style (its `:hover` or `:focus` do not reach into
-    /// the view: a restyle of the whole hosted DOM per pointer move is not
-    /// what a view is for). Cheap - a handful of bucket probes - because it
-    /// runs for every view on every layout pass (a kept view compares it
-    /// with what its DOM inherits).
+    /// Combines `computed_values` with matching global `*` properties (via slow path) and sets
+    /// `FontSize` to `font_size_px`, omitting unset properties so the hosted root falls back to
+    /// initial values.
     #[must_use]
     pub fn inherited_values_for_hosted_dom(
         &self,

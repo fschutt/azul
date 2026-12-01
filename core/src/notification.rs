@@ -1,39 +1,11 @@
-//! Native desktop notifications  -  platform-agnostic model.
+//! Platform-agnostic desktop notification types (`Notification`, `NotificationEvent`,
+//! `NotificationCallback`), queued by `azul_layout::managers::notification` and backed by OS
+//! implementations in `azul-dll`.
 //!
-//! The same three-layer split as the system tray ([`crate::tray`]):
-//!
-//! * this module is the DATA the backends agree on;
-//! * `azul_layout::managers::notification` holds the queues (a callback's request out to the
-//!   platform, the platform's event back in), the routing of an event to the notification it names,
-//!   and the headless recorder;
-//! * `azul-dll` (`desktop/notifications/`) is the OS plumbing: `UNUserNotificationCenter` on
-//!   macOS, `org.freedesktop.Notifications` over D-Bus on Linux, a `Shell_NotifyIconW` balloon on
-//!   Windows.
-//!
-//! # Why the API has this shape
-//!
-//! * **The APP names each notification.** macOS keys a request by a string identifier, a
-//!   freedesktop server hands back a `u32` it chose itself, and Windows shows one balloon per notify
-//!   icon. None of those survives as the app's handle, so [`Notification::id`] is a string the app
-//!   picks: posting the same id again REPLACES the notification, `withdraw` takes it, and every
-//!   [`NotificationEvent`] carries it.
-//! * **The result comes back to a callback the notification carries** - exactly how a tray menu
-//!   item carries its callback. The platform queues the event, the run loop routes it to the
-//!   notification's [`NotificationCallback`] and invokes that against a window, and
-//!   `CallbackInfo::get_notification_event` tells the callback what happened.
-//! * **Every event ends the notification.** A click, an action button, a dismissal and a failure
-//!   are each the LAST thing a notification reports: after any of them its callback is forgotten.
-//!   That is what keeps one click from arriving twice - a freedesktop server reports `ActionInvoked`
-//!   and then `NotificationClosed` for the same click.
-//! * **Posting can fail, and the failure is an event** ([`NotificationEventType::Failed`], with a
-//!   reason), not a silently missing banner. An unbundled macOS binary, a Linux session with no
-//!   notification server, a denied permission and a full request queue all end up there.
-//! * **A notification can outlive the process that posted it**, and its callback cannot. A tap
-//!   that cold-launches the app (the normal case on iOS and Android, a relaunch on macOS) names a
-//!   notification this process never posted. Such events - and those of a notification posted
-//!   without a callback - go to the APP-LEVEL handler, `AppConfig::notification_handler`, and the
-//!   one piece of app data that survives the restart is [`Notification::payload`], which comes
-//!   back as [`NotificationEvent::payload`].
+//! Apps identify notifications with [`Notification::id`] (re-posting replaces the active entry).
+//! Each notification's [`NotificationCallback`] is retired after its terminal event (click, action,
+//! dismissal, or [`NotificationEventType::Failed`]); events without a live callback (including
+//! cold-launch activations carrying [`Notification::payload`]) route to `AppConfig::notification_handler`.
 
 use azul_css::{AzString, OptionString, OptionU64};
 

@@ -1,14 +1,6 @@
-//! Media playback POD types - the state the six media events describe.
+//! Media playback POD state returned to callbacks via `CallbackInfo::get_media_state`.
 //!
-//! Stateful manager lives in `azul_layout::managers::media_player`; this is
-//! only the value a callback reads back through
-//! `CallbackInfo::get_media_state`.
-//!
-//! `EventType::{Play, Pause, Ended, TimeUpdate, VolumeChange, MediaError}`
-//! shipped with no player behind them - the unified layer has a decoder, an
-//! encoder and an audio sink, but no transport, no position, no duration and
-//! no volume - so the six events described a state machine that did not
-//! exist and dispatched to nothing. This struct is that state (11c).
+//! The stateful manager lives in `azul_layout::managers::media_player`.
 
 /// Current playback state of a media node (fields ordered by descending alignment for C-ABI
 /// layout checks).
@@ -66,10 +58,8 @@ impl PlaybackState {
     }
 }
 
-// FFI Option wrapper for `CallbackInfo::get_media_state(node) ->
-// Option<PlaybackState>` (mirrors `OptionSensorReading`). `None` means "this
-// node is not a media node", which is a different answer from a default
-// state and the app can act on the difference.
+// FFI Option wrapper for `CallbackInfo::get_media_state(node) -> Option<PlaybackState>`,
+// where `None` indicates the node is not a media node.
 impl_option!(
     PlaybackState,
     OptionPlaybackState,

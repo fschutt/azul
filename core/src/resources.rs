@@ -1,13 +1,6 @@
-//! Resource management types for the application.
+//! Application resource management (`AppConfig`, `ImageRef`, `RawImage`, `RendererResources`).
 //!
-//! This module contains the core types for managing application resources:
-//! - `AppConfig`: application-level configuration (logging, fonts, routes, components)
-//! - `ImageRef` / `ImageRefHash`: reference-counted decoded image handles
-//! - `FontKey` / `FontInstanceKey` / `ImageKey`: renderer-scoped resource keys
-//! - `RendererResources`: per-window font/image registry with frame-based GC
-//! - `RawImage`: CPU-side pixel data with format conversion to BGRA8
-//! - `build_add_font_resource_updates` / `build_add_image_resource_updates`: diff current frame
-//!   against registered resources and produce WebRender updates
+//! Manages font/image/texture keys, frame-based renderer GC, and CPU pixel conversion.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -449,7 +442,7 @@ impl CssMockEnvironment {
             if ctx.mode != mode {
                 // The palette belongs to the mode being replaced: drop it,
                 // so a `system:` keyword takes the mocked mode's defaults
-                // instead of the other mode's colours.
+                // instead of the other mode's colors.
                 ctx.system_colors = azul_css::system::SystemColors::default();
             }
             ctx.mode = mode;
@@ -608,9 +601,9 @@ impl_option!(
 /// Returns `Some(RouteMatch)` with extracted params on match, `None` otherwise.
 ///
 /// # Examples
-/// - pattern `"/user/:id"`, path `"/user/42"` → `Some(RouteMatch { params: [("id","42")] })`
-/// - pattern `"/"`, path `"/"` → `Some(RouteMatch { params: [] })`
-/// - pattern `"/about"`, path `"/settings"` → `None`
+/// - pattern `"/user/:id"`, path `"/user/42"` -> `Some(RouteMatch { params: [("id","42")] })`
+/// - pattern `"/"`, path `"/"` -> `Some(RouteMatch { params: [] })`
+/// - pattern `"/about"`, path `"/settings"` -> `None`
 #[allow(clippy::similar_names)] // domain-standard coordinate/control-point names
 #[must_use]
 pub fn match_route(pattern: &str, path: &str) -> Option<RouteMatch> {
@@ -706,16 +699,10 @@ impl Default for ZombieFrame {
     }
 }
 
-// TYPE-ERASED `extern "C"` entry point of a native presence animation:
-// stored as `usize` for the same reason as `crate::callbacks::CoreCallback` —
-// the REAL signature takes a `&mut TimerCallbackInfo` (full live-dom access,
-// USER ruling 2026-08-17), and that type lives in `azul-layout`, above this
-// crate. azul-layout defines the typed alias and casts on invocation:
+// Type-erased `extern "C"` entry point for a native presence animation, stored as `usize`
+// like `CoreCallback` because `TimerCallbackInfo` lives in `azul-layout`, which defines
 // `extern "C" fn(&mut RefAny, &mut TimerCallbackInfo, &ZombieAnimInfo) -> ZombieFrame`
-// (Erased alias removed: the PUBLIC `ZombieAnimCallbackType` name now
-// belongs to the GENERATED typed fn-pointer emitted from `ZombieAnimCallback`'s
-// callback_typedef in api.json — two same-name exports collided in codegen.
-// Internally the erasure is just `usize`.)
+// and casts on invocation (avoids colliding with the codegen `ZombieAnimCallbackType` alias).
 
 /// C-ABI wrapper over a `ZombieAnimCallbackType` (native presence-animation frame function)
 #[repr(C)]
@@ -775,10 +762,8 @@ impl crate::refany::RefAnyHolder for AnimationFunction {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct SystemAnimations {
-    // Field order: decreasing alignment (8-aligned callbacks/RefAny first,
-    // then the 4-aligned option/durations, bool last) — the autofix padding
-    // lint enforces this, and the api.json struct_fields order must match
-    // (the field-order lint enforces THAT).
+    // Ordered by decreasing alignment (8-byte callbacks/RefAny, 4-byte option/durations, bool)
+    // to avoid padding and match `api.json` `struct_fields` order.
     /// Callback computing the interpolated caret rectangle each frame from past/current rectangles and linear progress `t`.
     ///
     /// - Default: ease-out cubic lerp.
@@ -841,13 +826,8 @@ impl Default for SystemAnimations {
             ),
             selection_tween_data: RefAny::new(()),
             caret_scroll_glide: true,
-            // ON by default: keyboard focus MUST be visible, or Tab-navigating
-            // an app is indistinguishable from Tab doing nothing (device
-            // report, 2026-08-31 - focus and Enter/Space activation both
-            // worked, but nothing on screen said which control had focus).
-            // W3C/UA behaviour is to draw a focus indicator even with no
-            // author CSS. A short glide, like the caret tween; `disabled()`
-            // still zeroes it so e2e screenshots stay deterministic.
+            // Enabled by default so keyboard focus remains visible without author CSS;
+            // `disabled()` zeroes it for deterministic screenshots.
             focus_ring_duration_ms: 60,
         }
     }
@@ -899,11 +879,8 @@ impl Default for LocalizationConfig {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct AppConfig {
-    // Field order: decreasing alignment (the 8-aligned handles, vecs and
-    // strings first, then the 4-byte enums, the 2-aligned
-    // `remote_control`, the bools last), so this repr(C) struct carries no
-    // padding. The autofix padding lint enforces it, and the api.json
-    // struct_fields order must match (the field-order lint enforces THAT).
+    // Ordered by decreasing alignment (8-byte handles/vecs/strings, 4-byte enums,
+    // 2-byte `remote_control`, bools) to avoid padding and match `api.json` order.
     /// Icon provider for the application.
     /// Register icons here before calling `App::run()`.
     /// Each window will clone this provider (cheap, Arc-based).
@@ -1332,16 +1309,9 @@ impl AppConfig {
         self
     }
 
-    /// `AppConfig::create` of the C API and of the `azul` crate (api.json names this function).
+    /// Creates an `AppConfig` with default settings (reads no environment variables).
     ///
-    /// The config of `azul_core::resources::AppConfig::create`, which reads no environment, with the
-    /// default text anti-aliasing replaced by what `AZ_TEXT_AA` and the `AZ_LCD_*` variables of the
-    /// process environment ask for. An app that sets it afterwards decides for itself. It runs
-    /// before `App::create`, so it makes a reader of its own (`ProcessEnv::new`).
-    ///
-    /// # Returns
-    ///
-    /// A newly constructed `AppConfig` instance ready for configuration or use.
+    /// The `azul` / C-API wrapper applies `AZ_TEXT_AA` and `AZ_LCD_*` overrides on top of this.
     #[must_use]
     pub fn create() -> Self {
         let log_level = AppLogLevel::Error;
@@ -1365,12 +1335,11 @@ impl AppConfig {
             component_libraries: ComponentLibraryVec::from_const_slice(&[]),
             routes: RouteVec::from_const_slice(&[]),
             system_animations: SystemAnimations::default(),
-            // ON by default: a precision touchpad is how most Windows laptops
-            // pinch, and without this they cannot pinch at all.
+            // Enabled by default so precision touchpads on Windows can pinch-zoom.
             synthesize_pinch_from_ctrl_wheel: true,
-            // OFF (user ruling): the app enables it or asks for the system's.
+            // Disabled by default; apps opt in or query the system setting.
             natural_scroll: NaturalScroll::Disabled,
-            // OFF: publishing a media player is visible in the desktop UI.
+            // Disabled by default because publishing a media player surfaces in desktop UI.
             expose_system_media_controls: false,
             remote_control: RemoteControlConfig::default(),
             custom_e2e_op: crate::events::CustomE2eOpCallback::default(),
@@ -1401,12 +1370,9 @@ impl AppConfig {
             // React's rules.
             node_identity: crate::diff::NodeIdentityConfig::default(),
         };
-        // Dogfood: register the 52 built-in HTML elements via the
-        // same `add_component_library` API that users call.
-        // Annotated binding coerces the fn item to the fn-pointer type that
-        // `Into<RegisterComponentLibraryFn>` is implemented for (no `as` cast).
-        // The builtin elements render through the XML loader, which reads
-        // their CSS: without the CSS parser there are none.
+        // Register the 52 built-in HTML elements via `add_component_library` (coerces the fn item
+        // to the `Into<RegisterComponentLibraryFn>` fn-pointer type without an `as` cast;
+        // built-in elements render through the XML loader, which requires the CSS parser).
         #[cfg(feature = "css_parser")]
         {
             let register_builtin: crate::xml::RegisterComponentLibraryFnType =
@@ -1851,7 +1817,7 @@ impl RawImageFormat {
 ///
 /// The `width x height` Y plane, immediately followed by
 /// `chroma_width x chroma_height` interleaved Cb,Cr pairs (two bytes each). The
-/// chroma size rounds UP, so an odd last column or row still has a chroma
+/// chroma size rounds up, so an odd last column or row still has a chroma
 /// sample.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Nv12Layout {
@@ -1960,10 +1926,8 @@ impl YuvCoefficients {
         [clamp_u8(red), clamp_u8(green), clamp_u8(blue)]
     }
 
-    /// Row `row` of an NV12 image as straight RGBA8 (alpha 255) into `out`
-    /// (`layout.width * 4` bytes). `bytes` must hold both planes
-    /// (`layout.checked_total_len()`); a short buffer or row leaves `out`
-    /// untouched past what could be read.
+    /// Converts `row` of an NV12 image into straight RGBA8 (alpha 255) in `out`
+    /// (`layout.width * 4` bytes).
     pub fn row_to_rgba(&self, bytes: &[u8], layout: &Nv12Layout, row: usize, out: &mut [u8]) {
         let w = layout.width;
         let y_start = row.saturating_mul(w);
@@ -2006,12 +1970,8 @@ pub fn yuv_to_rgb(format: RawImageFormat, y: u8, cb: u8, cr: u8) -> [u8; 3] {
     YuvCoefficients::of(format).map_or([0, 0, 0], |c| c.to_rgb(y, cb, cr))
 }
 
-/// A whole tightly packed NV12 image as straight RGBA8 (alpha 255).
-///
-/// `None` when `format` is not NV12 or `bytes` is shorter than both planes
-/// (bytes past them are ignored: some decoders pad the buffer). The fallback
-/// for consumers that need RGB pixels (JPEG / PDF export); the display path
-/// never calls it (it converts only the rows it paints).
+/// Converts a tightly packed NV12 image to straight RGBA8 (alpha 255),
+/// returning `None` if `format` is not NV12 or `bytes` is shorter than both planes.
 #[must_use]
 pub fn nv12_to_rgba(
     bytes: &[u8],
@@ -2034,15 +1994,10 @@ pub fn nv12_to_rgba(
     Some(out)
 }
 
-/// A whole tightly packed RGBA8 or BGRA8 image (`src`, alpha ignored) as
-/// tightly packed NV12 in `dst`'s matrix and range.
+/// Converts a tightly packed RGBA8/BGRA8 image to tightly packed NV12 in `dst`'s
+/// matrix and range (inverse of [`nv12_to_rgba`]).
 ///
-/// It is what an H.264 encoder that takes only NV12 (Vulkan Video) is handed
-/// for a frame that is not NV12 already. Luma per pixel; each chroma pair from
-/// the average of its 2x2 block (fewer pixels at an odd last column / row).
-/// `None` when `src` is not RGBA8 / BGRA8, `dst` is not NV12, or `bytes` is
-/// shorter than the image. The inverse of [`nv12_to_rgba`] (same matrices, same
-/// ranges).
+/// Returns `None` on format mismatch or short input buffers.
 #[must_use]
 pub fn rgba_to_nv12(
     bytes: &[u8],
@@ -2092,7 +2047,7 @@ pub fn rgba_to_nv12(
 
 /// Fixed-point (16.16) RGB -> YCbCr coefficients of one NV12 format: the
 /// inverse of [`YuvCoefficients`] (same matrices, same ranges). Each chroma
-/// row sums to zero, so a grey stays at 128.
+/// row sums to zero, so a gray stays at 128.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 struct RgbToYuv {
     y: [i32; 3],
@@ -2176,10 +2131,8 @@ impl ImageKey {
         key: 0,
     };
 
-    /// A key no image will ever derive: drawn from the never-reused
-    /// `ImageRef` id counter that registered images take their keys from
-    /// (`image_ref_hash_to_image_key`). For a slot whose pixels are replaced
-    /// in place (a video tile's frames, the chroma plane of an NV12 image).
+    /// Allocates a unique slot `ImageKey` from the `ImageRef` ID counter for in-place
+    /// frame updates (video tiles, NV12 chroma planes).
     #[must_use]
     pub fn unique_image_slot(render_api_namespace: IdNamespace) -> Self {
         Self {
@@ -2219,8 +2172,7 @@ impl FontInstanceKey {
     }
 }
 
-// NOTE: This type should NOT be exposed in the API!
-// The only public functions are the constructors
+// Internal type: only the constructors should be exposed in the public API.
 #[derive(Debug)]
 pub enum DecodedImage {
     /// Image that has a reserved key, but no data, i.e it is not yet rendered
@@ -2236,7 +2188,7 @@ pub enum DecodedImage {
     Gl(Texture),
     // Image backed by CPU-rendered pixels
     Raw((ImageDescriptor, ImageData)),
-    // Same as `Texture`, but rendered AFTER the layout has been done
+    // Same as `Texture`, but rendered after layout completes
     Callback(CoreImageCallback),
     // YUVImage(...)
     // VulkanSurface(...)
@@ -2262,7 +2214,7 @@ pub struct ImageRef {
 }
 
 /// Never-reused source of [`ImageRef::id`]. Starts at 1 so `id == 0` can flag
-/// an un-initialised / raw-reconstructed handle.
+/// an uninitialized or raw-reconstructed handle.
 ///
 /// Process-wide: the `ImageRef` constructors are C-API entry points with no owner to ask, and an
 /// id must not repeat while any image of the process lives (it keys the renderer's image map).
@@ -2294,10 +2246,9 @@ pub struct ImageRefHash {
 }
 
 impl ImageRefHash {
-    /// What a renderer key "shows" while it is only the PLACE of a node's
-    /// picture to come (`RendererResources::image_key_map` of the slot key of
-    /// a node that shows a null image): no image has this id - the ids count
-    /// up from 1.
+    /// Sentinel `ImageRefHash` stored in a node's image slot before a real image is assigned.
+    ///
+    /// Valid image IDs start at 1, so `u64::MAX` never collides with a live image.
     pub const PLACE: Self = Self { inner: u64::MAX };
 }
 
@@ -2393,17 +2344,15 @@ impl ImageRef {
                 format: *format,
                 tag: tag.clone(),
             },
-            // NOTE: textures cannot be deep-copied yet (since the OpenGL calls for that
-            // are missing from the trait), so calling clone() on a GL texture will result in an
-            // empty image
+            // Textures cannot be deep-copied yet (OpenGL readback is not implemented),
+            // so cloning a GL texture yields a NullImage.
             DecodedImage::Gl(tex) => DecodedImage::NullImage {
                 width: tex.size.width as usize,
                 height: tex.size.height as usize,
                 format: tex.format,
                 tag: Vec::new(),
             },
-            // WARNING: the data may still be a U8Vec<'static> - the data may still not be
-            // actually cloned. The data only gets cloned on a write operation
+            // `U8Vec<'static>` is copy-on-write and only clones on write.
             DecodedImage::Raw((descriptor, data)) => DecodedImage::Raw((*descriptor, data.clone())),
             DecodedImage::Callback(cb) => DecodedImage::Callback(cb.clone()),
         };
@@ -2421,10 +2370,8 @@ impl ImageRef {
         matches!(self.get_data(), DecodedImage::NullImage { .. })
     }
 
-    /// The `src` a placeholder image carries: the XML loaders make `<img
-    /// src="..">` a [`DecodedImage::NullImage`] whose tag is the src's bytes
-    /// (the picture is the app's to supply, through the image cache under that
-    /// src). `None` for any other image, or a placeholder without a src.
+    /// Returns the `src` bytes stored in a [`DecodedImage::NullImage`] placeholder
+    /// (from `<img src="...">`), or `None` otherwise.
     #[must_use]
     pub fn source_tag(&self) -> Option<&str> {
         match self.get_data() {
@@ -2640,10 +2587,9 @@ impl ImageRef {
 unsafe impl Send for ImageRef {}
 unsafe impl Sync for ImageRef {}
 
-// Identity is the never-reused `id`, NOT the `data` pointer: two shallow
-// clones of one image share an `id` (equal); distinct images (incl. a
-// `deep_copy`) get distinct ids; a freed image's id is never handed to a
-// later image, so a reused heap address can't forge equality.
+// Identity is the never-reused `id`, not the `data` pointer: shallow clones share
+// an `id`, distinct images (including `deep_copy`) get distinct IDs, and retired IDs
+// are never reused so freed heap addresses cannot alias new images.
 impl PartialEq for ImageRef {
     fn eq(&self, rhs: &Self) -> bool {
         self.id == rhs.id
@@ -2709,11 +2655,8 @@ impl Drop for ImageRef {
 
 #[must_use]
 pub const fn image_ref_get_hash(ir: &ImageRef) -> ImageRefHash {
-    // The identity is the never-reused `id`, not the freeable `data` pointer
-    // (see the `id` field docs). This is what makes an ImageKey safe to
-    // DeleteImage: once an image is dropped its id is retired forever, so a
-    // future image that reuses the same heap address gets a *different* key
-    // and is registered/uploaded correctly instead of aliasing the stale one.
+    // Keyed by the never-reused `id` rather than `data` pointer so freed addresses
+    // never alias new images after `DeleteImage`.
     ImageRefHash { inner: ir.id }
 }
 
@@ -2721,7 +2664,7 @@ pub const fn image_ref_get_hash(ir: &ImageRef) -> ImageRefHash {
 ///
 /// `ImageKey.key` is a `u64` and `ImageRefHash.inner` is the `ImageRef` `id`
 /// (a `u64` counter) stored in a `usize`; on a 32-bit host that truncates the
-/// top 32 bits, which is fine — a run would need 4 billion live images for the
+/// top 32 bits, which is fine -- a run would need 4 billion live images for the
 /// low 32 bits to collide.
 #[must_use]
 pub const fn image_ref_hash_to_image_key(hash: ImageRefHash, namespace: IdNamespace) -> ImageKey {
@@ -2737,19 +2680,12 @@ pub fn font_ref_get_hash(fr: &FontRef) -> u64 {
     fr.get_hash()
 }
 
-/// Stores the resources for the application, such as fonts, images and cached
-/// texts, also clipboard strings
-///
-/// Images and fonts can be references across window contexts (not yet tested,
-/// but should work).
+/// User-managed cache of CSS-referenced images (`url("...")`).
 #[derive(Debug, Default)]
 pub struct ImageCache {
-    /// The `AzString` is the string used in the CSS, i.e. `url("my_image`") = "`my_image`" ->
-    /// ImageId(4)
+    /// Maps CSS image identifier strings (`url("my_image")`) to decoded images.
     ///
-    /// NOTE: This is the only map that is modifiable by the user and that has to be manually
-    /// managed all other maps are library-internal only and automatically delete their
-    /// resources once they aren't needed anymore
+    /// User-managed: all other resource maps are internal and garbage-collected automatically.
     pub image_id_map: OrderedMap<AzString, ImageRef>,
 }
 
@@ -2836,12 +2772,7 @@ impl RendererResourcesTrait for RendererResources {
     }
 }
 
-/// A background layer whose image is a render callback.
-///
-/// `builtin(leather)`, or `url(id)` naming a `RenderImageCallback`: the
-/// frames the callback draws for the layer belong to it. The engine draws
-/// the layer from its slot's latest frame and renders a new one only when
-/// what the frame is drawn from changes.
+/// Background layer slot backed by a render callback (`builtin(...)` or `url(id)`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BackgroundSlot {
     /// The DOM the layer is painted in.
@@ -2868,63 +2799,41 @@ pub enum ImageSlot {
     TextHalo(u64),
 }
 
-/// Renderer resources that manage font, image and font instance keys.
-/// `RendererResources` are local to each renderer / window, since the
-/// keys are not shared across renderers
+/// Per-renderer registry of active font, image, and font-instance keys.
 ///
-/// The resources are automatically managed, meaning that they each new frame
-/// (signified by `start_frame_gc` and `end_frame_gc`)
+/// Resources are garbage-collected per frame via `start_frame_gc` and `end_frame_gc`.
 #[derive(Default)]
 pub struct RendererResources {
     /// All image keys currently active in the `RenderApi`
     pub currently_registered_images: OrderedMap<ImageRefHash, ResolvedImage>,
     /// Reverse lookup: `ImageKey` -> `ImageRefHash` for display list translation
     pub image_key_map: OrderedMap<ImageKey, ImageRefHash>,
-    /// Image GC bookkeeping: last epoch (as `u32`) each registered image was
-    /// seen referenced by a display list. An image absent for more than
-    /// `IMAGE_GC_KEEP_EPOCHS` frames is `DeleteImage`d and evicted — this is
-    /// what stops the unbounded texture growth of a window that swaps images
-    /// every frame (video / capture / animated charts). Safe because
-    /// `ImageRefHash` is now a never-reused id, not a freeable pointer.
+    /// Last frame epoch in which each registered image was referenced by a display list.
+    ///
+    /// Images absent for more than `IMAGE_GC_KEEP_EPOCHS` frames are evicted via `DeleteImage`
+    /// (safe because `ImageRefHash` is a never-reused ID).
     pub image_last_seen_epoch: OrderedMap<ImageRefHash, u32>,
     /// All font keys currently active in the `RenderApi`
     pub currently_registered_fonts:
         OrderedMap<FontKey, (FontRef, OrderedMap<(Au, DpiScaleFactor), FontInstanceKey>)>,
-    /// Fonts registered on the last frame
-    ///
-    /// Fonts differ from images in that regard that we can't immediately
-    /// delete them on a new frame, instead we have to delete them on "current frame + 1"
-    /// This is because when the frame is being built, we do not know
-    /// whether the font will actually be successfully loaded
+    /// Fonts registered on the previous frame; deleted on the following frame once loading
+    /// status is known.
     pub last_frame_registered_fonts:
         OrderedMap<FontKey, OrderedMap<(Au, DpiScaleFactor), FontInstanceKey>>,
-    /// Map from the calculated families vec (`["Arial", "Helvetica"]`)
-    /// to the final loaded font that could be loaded
-    /// (in this case "Arial" on Windows and "Helvetica" on Mac,
-    /// because the fonts are loaded in fallback-order)
+    /// Maps resolved font-family lists (e.g. `["Arial", "Helvetica"]`) to the loaded font family.
     pub font_families_map: OrderedMap<StyleFontFamiliesHash, StyleFontFamilyHash>,
     /// Same as `AzString` -> `ImageId`, but for fonts, i.e. "Roboto" -> FontId(9)
     pub font_id_map: OrderedMap<StyleFontFamilyHash, FontKey>,
-    /// Direct mapping from font hash (from `FontRef`) to `FontKey`
-    /// TODO: This should become part of `SharedFontRegistry`
+    /// Direct mapping from font hash (`FontRef`) to `FontKey`.
     pub font_hash_map: OrderedMap<u64, FontKey>,
-    /// Font GC bookkeeping, as `image_last_seen_epoch` is for images: the
-    /// last epoch each registered font (by its hash) was drawn by a display
-    /// list. A font no display list drew for a few frames is deleted from the
-    /// renderer ([`Self::delete_font`]) - the fonts a document brought (the
-    /// pages of a PDF) go when its pages do.
+    /// Last frame epoch each registered font hash was drawn; unused fonts are evicted via [`Self::delete_font`].
     pub font_last_seen_epoch: OrderedMap<u64, u32>,
-    /// The image key of every picture that is REPLACED IN PLACE: a video
-    /// tile, whose frames arrive through `change_node_image`, and a
-    /// background layer's callback frame - both live in the content overlay.
-    /// One key per [`ImageSlot`] for as long as the slot shows frames, so a
-    /// new frame is `update_image` (pixels only: no new key, no display-list
-    /// or scene rebuild). Minted with [`ImageKey::unique_image_slot`], so no
-    /// image ever derives the same key.
+    /// Persistent `ImageKey` per [`ImageSlot`] for in-place updates (video frames, callback layers).
+    ///
+    /// Allocated via [`ImageKey::unique_image_slot`] so updates swap pixels without rebuilding display lists.
     pub image_slots: OrderedMap<ImageSlot, ImageKey>,
-    /// The Cb,Cr-plane key of every registered NV12 image, by its Y-plane
-    /// key: an NV12 image is TWO renderer images (an R8 luma plane and an RG8
-    /// chroma plane, views into one buffer).
+    /// Cb,Cr-plane key for each registered NV12 image keyed by its Y-plane key
+    /// (each NV12 image uses two renderer images sharing one buffer).
     pub nv12_chroma_keys: OrderedMap<ImageKey, ImageKey>,
 }
 
@@ -2947,17 +2856,9 @@ impl fmt::Debug for RendererResources {
 }
 
 impl RendererResources {
-    /// Whether the renderer shows the image `shown` of `node` through a key
-    /// that stays the node's own when `with` replaces it in place: the key of
-    /// the node's slot ([`Self::image_slots`]) shows it - or `shown` is a null
-    /// image and the slot's key is the place kept for the node's first picture
-    /// ([`ImageRefHash::PLACE`]) - and `with` is a picture the renderer is
-    /// handed under that key: pixels in memory or a GL texture (not a null
-    /// image, and not a callback, which is drawn first).
-    ///
-    /// Then a display list that paints the node names the same key before and
-    /// after the replacement: the list the renderer holds need not be sent
-    /// again, the new pixels reach it as an update of the key.
+    /// Returns `true` if `node`'s slot key currently displays `shown` (or [`ImageRefHash::PLACE`]
+    /// when `shown` is null) and `with` is a raw pixel buffer or GL texture that can update the
+    /// key in place without rebuilding the display list.
     #[must_use]
     pub fn node_image_is_replaced_in_place(
         &self,
@@ -2978,11 +2879,10 @@ impl RendererResources {
             })
     }
 
-    /// `key` no longer shows `frame` (its slot shows another one now). Two
-    /// slots may show one frame - the render cache hands identical surfaces
-    /// one image - each under its own key: the frame stays resolvable through
-    /// another key that still shows it, and is forgotten only when none does
-    /// (never `DeleteImage`d here: the slot keys live on).
+    /// Dissociates `frame` from `key` after its slot switches to another image.
+    ///
+    /// Keeps `frame` registered while any other slot key still displays it, and does not
+    /// emit `DeleteImage` since slot keys remain alive.
     pub fn release_frame(&mut self, key: ImageKey, frame: ImageRefHash) {
         let other = self
             .image_key_map
@@ -3071,10 +2971,8 @@ impl RendererResources {
         instances.get(&(font_size_au, dpi_scale)).copied()
     }
 
-    /// Forget the font registered for `font_hash`: evicted from every
-    /// table here, and the updates that delete it from the renderer - its
-    /// instances, then the font. Nothing when no font is registered for it.
-    /// The caller decides it is unused (the frame's font GC).
+    /// Removes `font_hash` from all tables and returns `ResourceUpdate`s to delete its
+    /// instances and font (empty if not registered).
     pub fn delete_font(&mut self, font_hash: u64) -> Vec<ResourceUpdate> {
         self.font_last_seen_epoch.remove(&font_hash);
         let Some(font_key) = self.font_hash_map.remove(&font_hash) else {
@@ -3170,24 +3068,9 @@ impl GlTextureCache {
         }
     }
 
-    /// Updates a given texture
+    /// Updates a texture in the `WebRender` external image cache and refreshes its stored descriptor.
     ///
-    /// This is called when a texture needs to be re-rendered (e.g., on resize or animation frame).
-    /// It updates the texture in the `WebRender` external image cache and updates the internal
-    /// descriptor to reflect the new size.
-    ///
-    /// # Arguments
-    ///
-    /// * `dom_id` - The DOM ID containing the texture
-    /// * `node_id` - The node ID of the image element
-    /// * `document_id` - The `WebRender` document ID
-    /// * `epoch` - The current frame epoch
-    /// * `new_texture` - The new texture to use
-    /// * `insert_into_active_gl_textures_fn` - Function to insert the texture into the cache
-    ///
-    /// # Returns
-    ///
-    /// The `ExternalImageId` if successful, None if the texture wasn't found in the cache
+    /// Returns the `ExternalImageId` if found in the cache, or `None` otherwise.
     pub fn update_texture(
         &mut self,
         dom_id: DomId,
@@ -3232,9 +3115,7 @@ macro_rules! unique_id {
     };
 }
 
-// NOTE: the property key is unique across transform, color and opacity properties.
-// Process-wide: the keys are made at dozens of sites of azul-layout and azul-dll with no shared
-// owner in reach, and a WebRender property binding is unique per document, not per DOM.
+// Unique across transform, color, and opacity properties per document.
 static PROPERTY_KEY_COUNTER: AtomicUsize = AtomicUsize::new(0);
 unique_id!(TransformKey, PROPERTY_KEY_COUNTER);
 unique_id!(ColorKey, PROPERTY_KEY_COUNTER);
@@ -3595,8 +3476,7 @@ impl RawImage {
     }
 }
 
-/// The work a brush does, counted in the units its time follows. This is the seam the tests read
-/// (`resources_brush_test.rs`): the library passes [`NoMeter`], which counts nothing and compiles away.
+/// Brush work counter for tests (`resources_brush_test.rs`); [`NoMeter`] is a zero-cost no-op.
 trait BrushMeter {
     /// A dab was stamped: its box was looked at.
     fn dab(&mut self);
@@ -3610,7 +3490,7 @@ trait BrushMeter {
     fn blend(&mut self);
 }
 
-/// The meter of the library: nothing is counted.
+/// No-op brush meter used in non-test builds.
 struct NoMeter;
 
 impl BrushMeter for NoMeter {
@@ -3631,27 +3511,24 @@ impl BrushMeter for NoMeter {
 struct Stamp {
     /// The radius in pixels: positive, not NaN.
     radius: f32,
-    /// A pixel is inside the disc when its squared distance from the centre (summed in `f64` from the `f32`
-    /// offsets) is at most this: the square of the radius plus half an ulp, which is as far as the distance, a
-    /// hypotenuse rounded to the nearest `f32`, still reads as not more than the radius.
+    /// Pixel is inside the disc when squared distance from center (summed in `f64`) is at most
+    /// `radius^2 + 0.5 ulp`, matching an `f32` hypotenuse rounded to nearest.
     outer2: f64,
-    /// Up to this squared distance the coverage is exactly 1 (the distance over the radius is at most the
-    /// hardness), so the pixel needs no distance: a hair under the exact square of `hardness * radius`, so
-    /// that rounding cannot send a pixel here that the exact test would give a coverage below 1.
+    /// Up to this squared distance coverage is 1 (a hair under `(hardness * radius)^2` so
+    /// rounding cannot misclassify a partial-coverage pixel as solid).
     core2: f64,
     profile: DabProfile,
-    /// The opacity of the brush: its `flow` times the alpha of its colour.
+    /// Brush opacity (`flow` times color alpha).
     flow: f32,
-    /// The three colour channels in the order of the image's bytes (red first in `RGBA8`, blue first in `BGRA8`).
+    /// Color channels in image byte order (`RGBA8` or `BGRA8`).
     color: [f32; 3],
-    /// The bytes a pixel becomes under a dab that covers it fully: the colour, opaque, in the image's byte order.
+    /// Opaque pixel bytes for a fully covered dab in image byte order.
     solid: [u8; 4],
 }
 
 impl Stamp {
-    /// The stamp of `brush` on an image of `width` x `height` pixels in `format`; `None` when nothing would be
-    /// painted whatever the dab: a radius that is not positive (or NaN), an empty image, a format other than
-    /// 8-bit `RGBA8` / `BGRA8`.
+    /// Builds a `Stamp` for `brush` on `width` x `height` in `format`, or `None` for
+    /// non-positive/NaN radius, empty size, or unsupported formats (requires `RGBA8`/`BGRA8`).
     #[allow(clippy::neg_cmp_op_on_partial_ord)] // `!(r > 0.0)` intentionally also rejects NaN (`r <= 0.0` would not)
     fn new(width: usize, height: usize, format: RawImageFormat, brush: Brush) -> Option<Self> {
         let radius = brush.radius;
@@ -3672,7 +3549,7 @@ impl Stamp {
             ([f32::from(r), f32::from(g), f32::from(b)], [r, g, b, 255])
         };
         let radius_wide = f64::from(radius);
-        // The next `f32` above the radius (NaN for an infinite one: then nothing is outside).
+        // Next `f32` above `radius` (NaN when infinite, so no pixel falls outside).
         let above = f64::from(f32::from_bits(radius.to_bits().wrapping_add(1)));
         let outer = f64::midpoint(radius_wide, above);
         let core = f64::from(profile.edge0) * radius_wide;
@@ -3712,9 +3589,7 @@ fn ceil_i32(x: f32) -> i32 {
     }
 }
 
-/// `v.round().clamp(0.0, 255.0) as u8` (NaN is 0) without a call into the math library: the whole part, which an
-/// `as` cast saturates into `0..=255` (NaN and the negatives are 0), and one more when the fraction is a half or
-/// more (a value above 255 stays 255).
+/// Rounds `v` to `u8` in `0..=255` (`NaN` maps to `0`) without calling `f32::round`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // image/graphics: bounded colour casts
 #[inline]
 fn to_byte(v: f32) -> u8 {
@@ -3722,7 +3597,7 @@ fn to_byte(v: f32) -> u8 {
     whole.saturating_add(u8::from(v - f32::from(whole) >= 0.5))
 }
 
-/// The pixel `px` under a dab of opacity `a` (below 1): the brush colour over it.
+/// Blends brush color over `px` with dab opacity `a` (< 1).
 #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target +fma; keep explicit a*b+c
 #[inline]
 fn composite(px: &mut [u8; 4], color: [f32; 3], a: f32) {
@@ -3733,12 +3608,11 @@ fn composite(px: &mut [u8; 4], color: [f32; 3], a: f32) {
     px[3] = to_byte((a + (f32::from(px[3]) / 255.0) * inv) * 255.0);
 }
 
-/// Stamps one dab centred at (`cx`, `cy`) into `buf`, the bytes of a `w` x `h` image: every pixel whose centre
-/// is within the radius gets the brush colour over it by the coverage of the soft edge.
+/// Stamps one dab centered at (`cx`, `cy`) into `buf` (`w` x `h`), blending the brush color
+/// over pixels within `radius` by soft-edge coverage.
 ///
-/// The box of the dab is walked row by row; a row the disc does not reach is skipped whole, a pixel outside the
-/// disc costs a comparison. A pixel in the hard core (coverage exactly 1) needs no distance, and only a pixel on
-/// the soft edge takes one square root (the old code took a `hypotf` call for every pixel of the box).
+/// Walks the dab bounding box row by row, skipping untouched rows, checking core pixels without
+/// square roots, and taking one `sqrt` only on soft-edge pixels.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
@@ -3808,11 +3682,10 @@ fn stamp_dab<M: BrushMeter>(buf: &mut [u8], w: i32, h: i32, cx: f32, cy: f32, s:
     }
 }
 
-/// The dabs of one stroke segment that are stamped. A stroke puts a dab every step along the segment, `n + 1`
-/// of them, the `i`-th at `i / n` of the way; only those whose box can touch the image stamp anything, so only
-/// those are walked: a segment far off the image, or a very long one that crosses it, costs what the part in view
-/// costs. The CPU brush ([`RawImage::paint_stroke`]) and the GPU brush ([`Texture::paint_stroke`]) walk the same
-/// dabs.
+/// Visible dabs along a stroke segment (`n + 1` steps).
+///
+/// Skips off-image dabs so CPU ([`RawImage::paint_stroke`]) and GPU ([`Texture::paint_stroke`])
+/// walk the exact same visible subset.
 #[derive(Clone, Copy)]
 pub(crate) struct StrokeDabs {
     x0: f32,
@@ -3829,9 +3702,8 @@ pub(crate) struct StrokeDabs {
 }
 
 impl StrokeDabs {
-    /// The dabs of the segment (`x0`,`y0`)->(`x1`,`y1`) for a brush of `radius` and `spacing` on a `w` x `h`
-    /// image (or texture); `None` when there are none: a segment with an endpoint that is not finite (or whose
-    /// length is not), or no dab that reaches the image.
+    /// Plans visible dabs along `(x0, y0) -> (x1, y1)` for `radius` and `spacing` on `w` x `h`,
+    /// returning `None` for non-finite inputs or when no dab intersects the image.
     #[allow(clippy::cast_possible_truncation)] // image/graphics: bounded dab count
     pub(crate) fn plan(
         x0: f32,
@@ -3867,7 +3739,7 @@ impl StrokeDabs {
         self.first..=self.last
     }
 
-    /// The centre of dab `i`.
+    /// Center of dab `i`.
     #[allow(clippy::cast_precision_loss)] // image/graphics: bounded dab count
     #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target +fma; keep explicit a*b+c
     pub(crate) fn position(&self, i: i32) -> (f32, f32) {
@@ -3879,13 +3751,8 @@ impl StrokeDabs {
     }
 }
 
-/// The first and the last dab of `0..=n` of a stroke from (`x0`,`y0`) by (`dx`,`dy`) whose box can touch a
-/// `w` x `h` image, `None` if none can.
-///
-/// A dab at `cx` reaches the image only if `ceil(cx + r) > 0` and `floor(cx - r) < w` (and the same along `y`:
-/// [`dab_reaches`]): the box [`stamp_dab`] scans is empty otherwise. The position of dab `i` moves in one direction with `i` (the
-/// same `f32` steps the stroke takes, so the rounding is the stroke's), so each of the four conditions holds on a
-/// run of dabs that begins at the first or ends at the last: found by halving, not by walking.
+/// Returns the first and last dab indices in `0..=n` along `(x0, y0) -> (x0 + dx, y0 + dy)`
+/// whose bounding boxes intersect `w` x `h`, or `None` if all dabs miss the image.
 #[allow(clippy::cast_precision_loss)] // image/graphics: bounded dab count
 #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target +fma; keep explicit a*b+c
 #[allow(clippy::many_single_char_names)] // domain-standard coordinate names
@@ -3915,7 +3782,7 @@ fn not_after(p: f32, r: f32, size: i32) -> bool {
     floor_i32(p - r) < size
 }
 
-/// Whether the box of a dab of radius `r` at (`cx`, `cy`) touches a `w` x `h` image: the dab stamps nothing when not.
+/// Returns `true` if a dab of radius `r` at (`cx`, `cy`) intersects a `w` x `h` image.
 fn dab_reaches(cx: f32, cy: f32, r: f32, w: i32, h: i32) -> bool {
     not_before(cx, r) && not_after(cx, r, w) && not_before(cy, r) && not_after(cy, r, h)
 }
@@ -4032,11 +3899,9 @@ impl RawImage {
         }
     }
 
-    /// Encodes a `RawImage` as BGRA8 bytes and premultiplies it if the alpha is not premultiplied
+    /// Converts a `RawImage` to BGRA8 (or native R8/NV12) and premultiplies alpha if needed.
     ///
-    /// Returns None if the width * height * BPP does not match
-    ///
-    /// TODO: autovectorization fails spectacularly, need to manually optimize!
+    /// Returns `None` if the buffer length does not match `width * height * bpp`.
     #[must_use]
     pub fn into_loaded_image_source(self) -> Option<(ImageData, ImageDescriptor)> {
         let Self {
@@ -4052,15 +3917,8 @@ impl RawImage {
         // None rather than panicking (debug) / wrapping to a bogus length (release).
         let expected_len = width.checked_mul(height)?;
 
-        // …and neither is one whose BYTE count overflows. Every `load_*` below
-        // scales this pixel count by its channel count (2, 3 or 4) to validate the
-        // input buffer, and allocates a 4-byte-per-pixel BGRA output buffer, so a
-        // pixel count that cannot survive `* 4` cannot describe a real image
-        // either. Without this guard those multiplies wrapped in release (an empty
-        // buffer then *validated* as a 2^31 x 2^31 image) and panicked in debug —
-        // and because the callers are `extern "C"` widget callbacks, that panic is
-        // a non-unwinding ABORT that `catch_unwind` cannot contain. One check here
-        // covers all 20 multiplication sites.
+        // Also reject pixel counts whose 4-BPP allocation or channel multiplication would overflow
+        // `usize` (wrapping in release or aborting across FFI widget callbacks on panic).
         expected_len.checked_mul(FOUR_BPP)?;
 
         let (bytes, data_format, is_opaque): (U8Vec, RawImageFormat, bool) = match data_format {
@@ -4136,8 +3994,7 @@ impl RawImage {
             stride: None.into(),
             flags: ImageDescriptorFlags {
                 is_opaque,
-                // A video frame is shown at (about) its own size: mipmaps
-                // would be generated per frame for nothing.
+                // Video frames display near native size; skip per-frame mipmap generation.
                 allow_mipmaps: !data_format.is_nv12(),
             },
         };
@@ -4155,7 +4012,7 @@ impl RawImage {
         Some(pixels)
     }
 
-    /// Keep R8 data as-is — `WebRender` supports R8 natively. This is important for
+    /// Keep R8 data as-is -- `WebRender` supports R8 natively. This is important for
     /// image mask clips which need the single-channel data (white=visible,
     /// black=clipped). Stays in `R8` format; never opaque.
     fn load_r8(pixels: RawImageData, expected_len: usize) -> Option<(U8Vec, bool)> {
@@ -4430,7 +4287,7 @@ impl RawImage {
         let mut is_opaque = true;
 
         let bytes: U8Vec = if premultiplied_alpha {
-            // DO NOT CLONE THE IMAGE HERE!
+            // Avoid cloning the image buffer here.
             let pixels = pixels.get_u8_vec()?;
 
             if pixels.len() != expected_len * FOUR_BPP {
@@ -4999,7 +4856,7 @@ pub enum ImageDirtyRect {
 }
 
 impl ImageDirtyRect {
-    /// `true` for a rect without area: nothing to upload.
+    /// Returns `true` when the rectangle has zero area.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         match self {
@@ -5008,9 +4865,8 @@ impl ImageDirtyRect {
         }
     }
 
-    /// The smallest region covering both: their bounding box, the whole image
-    /// when either is. An empty rect adds nothing (its position must not
-    /// stretch the box).
+    /// Returns the smallest region covering both rectangles (or `All` if either is `All`;
+    /// empty rectangles do not expand the bounds).
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {
         match (self, other) {
@@ -5287,14 +5143,10 @@ pub const fn image_ref_hash_to_external_image_id(hash: ImageRefHash) -> External
     ExternalImageId { inner: hash.inner }
 }
 
-/// Given the fonts of the current frame, returns `AddFont` and `AddFontInstance`s of
-/// which fonts / instances are currently not in the `current_registered_fonts` and
-/// need to be added.
+/// Returns `AddFont` and `AddFontInstance` updates for current-frame fonts not yet registered.
 ///
-/// Deleting fonts can only be done after the entire frame has finished drawing,
-/// otherwise (if removing fonts would happen after every DOM) we'd constantly
-/// add-and-remove fonts after every `VirtualViewCallback`, which would cause a lot of
-/// I/O waiting.
+/// Font deletion is deferred until the end of the full frame so `VirtualViewCallback` DOMs
+/// do not repeatedly tear down and reload shared fonts.
 #[cfg(feature = "system_fonts")]
 #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose parser/builder/dispatch (one
                                  // branch per input variant)
@@ -5378,8 +5230,7 @@ pub fn build_add_font_resource_updates(
 
         match im_font_id {
             ImmediateFontId::Resolved((font_family_hash, font_id)) => {
-                // nothing to do, font is already added,
-                // just insert the missing font instances
+                // Font already registered; insert missing font instances.
                 for font_size in font_sizes {
                     insert_font_instances!(*font_family_hash, *font_id, *font_size);
                 }
@@ -5458,21 +5309,10 @@ pub fn build_add_font_resource_updates(
     resource_updates
 }
 
-/// Given the images of the current frame, returns `AddImage`s of
-/// which image keys are currently not in the `current_registered_images` and
-/// need to be added.
+/// Returns `AddImage` updates for current-frame images not yet registered in `renderer_resources`.
 ///
-/// Returns Vec<(`ImageRefHash`, `AddImageMsg`)> where:
-/// - `ImageRefHash`: Stable hash of the `ImageRef` pointer
-/// - `AddImageMsg`: Message to add the image to `WebRender`
-///
-/// The `ImageKey` in `AddImageMsg` is generated directly from the `ImageRefHash` using
-/// `image_ref_hash_to_image_key()`, so no separate mapping table is needed.
-///
-/// Deleting images can only be done after the entire frame has finished drawing,
-/// otherwise (if removing images would happen after every DOM) we'd constantly
-/// add-and-remove images after every `VirtualViewCallback`, which would cause a lot of
-/// I/O waiting.
+/// Each `ImageKey` derives directly from `ImageRefHash` via `image_ref_hash_to_image_key()`.
+/// Image deletion is deferred until the end of the full frame to avoid churn across `VirtualViewCallback` DOMs.
 #[allow(unused_variables)]
 pub fn build_add_image_resource_updates(
     renderer_resources: &RendererResources,
@@ -5494,8 +5334,7 @@ pub fn build_add_image_resource_updates(
                 return None;
             }
 
-            // NOTE: The image_ref.clone() is a shallow clone,
-            // does not actually clone the data
+            // Shallow clone; pixel data is shared until mutated.
             match image_ref.get_data() {
                 DecodedImage::Gl(texture) => {
                     let descriptor = texture.get_descriptor();
@@ -5504,7 +5343,7 @@ pub fn build_add_image_resource_updates(
                     // produces the ImageKey, so the GL texture cache and WebRender
                     // agree on a single identifier for this texture.
                     let external_image_id = image_ref_hash_to_external_image_id(image_ref_hash);
-                    // NOTE: The texture is not really cloned here,
+                    // Shallow handle clone; texture storage is shared.
                     (insert_into_active_gl_textures)(
                         *document_id,
                         epoch,
@@ -5540,19 +5379,15 @@ pub fn build_add_image_resource_updates(
                         }),
                     ))
                 }
-                // NullImage has nothing to upload; texture callbacks are handled after
-                // layout is done.
+                // NullImage has no pixels to upload; callbacks run after layout.
                 DecodedImage::NullImage { .. } | DecodedImage::Callback(_) => None,
             }
         })
         .collect()
 }
 
-/// Submits the `AddFont`, `AddFontInstance` and `AddImage` resources to the `RenderApi`.
-///
-/// Extends `currently_registered_images` and `currently_registered_fonts` by the
-/// `last_frame_image_keys` and `last_frame_font_keys`, so that we don't lose track of
-/// what font and image keys are currently in the API.
+/// Appends `AddFont`, `AddFontInstance`, and `AddImage` updates to `all_resource_updates`
+/// and records newly registered keys in `renderer_resources`.
 #[allow(clippy::needless_pass_by_value)] // owned azul value taken by value (public API /
                                          // ownership-transfer convention)
 pub fn add_resources(
@@ -5596,7 +5431,7 @@ pub fn add_resources(
                     .entry(fk)
                     .or_insert_with(|| (font_ref.clone(), OrderedMap::default()));
 
-                // CRITICAL: Map font_hash to FontKey so we can look it up during rendering
+                // Map font_hash to FontKey for rendering lookup.
                 renderer_resources
                     .font_hash_map
                     .insert(font_ref.get_hash(), fk);

@@ -14,9 +14,7 @@ use azul_css::{
     OptionString,
 };
 
-// ============================================================================
-// JSON Value Type
-// ============================================================================
+// JSON value type
 
 /// A generic JSON value that can hold any JSON type
 #[derive(Debug, Clone, PartialEq)]
@@ -137,9 +135,7 @@ impl JsonKeyValue {
     }
 }
 
-// ============================================================================
 // FFI-safe collection types
-// ============================================================================
 
 /// Option type for JsonKeyValue
 impl_option!(
@@ -236,16 +232,13 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-// ============================================================================
 // Helpers
-// ============================================================================
 
 /// Try to losslessly convert an `f64` to `i64`.
 ///
 /// Returns `Some` only when `n` is an integer that fits in `i64` without
-/// overflow.  The upper bound uses `< 2^63` (not `<= i64::MAX as f64`)
-/// because `i64::MAX` cannot be represented exactly in `f64` — the cast
-/// rounds up to `2^63`, which would cause overflow on `n as i64`.
+/// overflow. The upper bound uses `< 2^63` (not `<= i64::MAX as f64`)
+/// because `i64::MAX` rounds up to `2^63` in `f64`, which overflows `n as i64`.
 #[allow(clippy::cast_possible_truncation)] // bounded DPI/dimension/number conversion
 fn f64_as_i64(n: f64) -> Option<i64> {
     if n.fract() == 0.0 && n >= -(2_f64.powi(63)) && n < 2_f64.powi(63) {
@@ -255,9 +248,7 @@ fn f64_as_i64(n: f64) -> Option<i64> {
     }
 }
 
-// ============================================================================
-// Non-serde methods on Json (pure data, no parsing)
-// ============================================================================
+// Non-serde methods on Json
 
 impl Json {
     /// Create a null JSON value
@@ -508,18 +499,12 @@ impl fmt::Display for Json {
     }
 }
 
-// ============================================================================
-// serde_json-dependent methods (gated behind "serde-json" feature)
-// ============================================================================
+// serde_json-dependent methods
 
 #[cfg(feature = "serde-json")]
 impl serde::Serialize for Json {
-    /// Serialize as the JSON value this represents, not as its repr(C) fields.
-    ///
-    /// Without this, a struct holding a `Json` field cannot derive
-    /// `Serialize` at all — and the obvious workaround, storing the payload
-    /// as a `String` of JSON, produces escaped JSON-inside-JSON that every
-    /// consumer has to parse twice and nothing validates.
+    /// Serializes as the represented JSON value rather than the `repr(C)` fields,
+    /// allowing structs containing `Json` to derive `Serialize` directly.
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         self.to_serde_value().serialize(s)
     }
@@ -963,14 +948,10 @@ impl Json {
         JsonVec::from_vec(result)
     }
 
-    /// Maximum JSON-Pointer component depth for [`jq_all`](Self::jq_all).
+    /// Maximum wildcard (`*`) recursion depth for [`jq_all`](Self::jq_all).
     ///
-    /// AUDIT 2026-07-08: `jq_all_recursive` recursed once per pointer component,
-    /// so an attacker-supplied pointer with tens of thousands of `/` segments
-    /// (e.g. `"/a".repeat(100_000)`) overflowed the stack. The single-child
-    /// descent is now iterative (unbounded, allocation-free); only the wildcard
-    /// (`*`) fan-out still recurses, and that recursion is capped here. 512 is far
-    /// deeper than any real document nesting while staying well inside the stack.
+    /// Single-child pointer descent is iterative; only wildcard fan-out recurses and
+    /// is capped at 512 to prevent stack overflow on pathological pointers.
     const JQ_MAX_WILDCARD_DEPTH: usize = 512;
 
     /// Recursive helper for `jq_all` that handles wildcards.

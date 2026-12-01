@@ -1,45 +1,9 @@
-//! System-wide ("global") hotkeys - the platform-agnostic model.
+//! Platform-agnostic model and thread-local declaration recorder for global hotkeys.
 //!
-//! A global hotkey is a key combination the OS delivers to THIS app even while
-//! another app has the keyboard focus: a launcher's summon key, a recorder's
-//! start/stop, a push-to-talk. The OS plumbing lives in `azul-dll`
-//! (`desktop/global_hotkey`), the App-owned manager that reconciles the grabs
-//! in `azul_layout::managers::global_hotkey`. This module only defines what
-//! the backends and the app agree on: the combination, what can go wrong, and
-//! the vocabulary an app DECLARES its hotkeys in.
-//!
-//! # Declared from state, not registered
-//!
-//! Hotkeys usually depend on app state (a setting, a mode, the shortcut the
-//! user recorded), so an app does not register and unregister them: it
-//! DECLARES the set it wants wherever it is handed an info -
-//! `LayoutCallbackInfo::add_global_hotkey` in `layout()` (the shape of
-//! `Dom::with_callback`, with the accelerator in the event filter's place),
-//! or `GlobalHotkeysCallbackInfo::add_global_hotkey` in the `AppConfig`'s
-//! callback for an app with no window. After every pass the engine makes the
-//! OS grabs equal the union of every declaration: it grabs what is new,
-//! releases what is gone, and swaps the callback of an accelerator that
-//! stayed WITHOUT touching the OS.
-//!
-//! # Identity is the accelerator
-//!
-//! Every OS keys a grab on the combination, so the engine does too: one grab
-//! per [`GlobalHotkey`] however many windows declare it, and exactly one
-//! callback per press (the most recently focused declaring window, then the
-//! oldest; a window's declaration shadows the app's).
-//!
-//! # One combination, normalised
-//!
-//! [`GlobalHotkey`] is four modifier flags plus ONE key. Left and right
-//! modifiers are the same modifier (no OS can grab "right Ctrl only"), the
-//! order in which an accelerator string names them is irrelevant, and equality
-//! is plain struct equality - which is what makes the accelerator usable as
-//! the identity at all.
-//!
-//! `meta` is the PHYSICAL Cmd / Windows / Super key. The menu convention that
-//! `LWin` in a [`VirtualKeyCodeCombo`] means "the platform's primary modifier"
-//! (Cmd on macOS, Ctrl elsewhere) is honoured by [`GlobalHotkey::from_combo`],
-//! and the accelerator parser has `CmdOrCtrl` for the same thing.
+//! - Apps declare desired hotkeys per pass via `LayoutCallbackInfo::add_global_hotkey` or
+//!   `GlobalHotkeysCallbackInfo::add_global_hotkey`; the manager reconciles OS grabs.
+//! - [`GlobalHotkey`] normalizes left/right modifiers into four flags plus one key so struct
+//!   equality identifies each grab (`LWin`/`CmdOrCtrl` maps to Cmd on macOS, Ctrl elsewhere).
 
 use alloc::{string::String, vec::Vec};
 use core::fmt;
@@ -115,9 +79,8 @@ impl HotkeyModifiers {
         }
     }
 
-    /// The platform's PRIMARY shortcut modifier: Cmd (`meta`) when `mac`,
-    /// Ctrl otherwise. The same rule `menu::accelerator_matches` applies to
-    /// `LWin` in a menu accelerator.
+    /// Returns the platform's primary shortcut modifier: `meta` (Cmd) when `mac` is `true`,
+    /// otherwise `ctrl` (matching `menu::accelerator_matches` for `LWin`).
     #[must_use]
     pub const fn primary_for(mac: bool) -> Self {
         if mac {
@@ -431,9 +394,7 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq, Hash]
 );
 
-// ---------------------------------------------------------------------------
-// The declaration recorder
-// ---------------------------------------------------------------------------
+// Declaration recorder
 
 /// More distinct global hotkeys than any real app declares; a callback
 /// exceeding this is generating them programmatically. The tail is dropped
@@ -453,13 +414,11 @@ pub struct RecordedGlobalHotkeys {
     pub overflowed: bool,
 }
 
-/// Thread-local recorder behind `LayoutCallbackInfo::add_global_hotkey` and
+/// Thread-local recorder backing `LayoutCallbackInfo::add_global_hotkey` and
 /// [`GlobalHotkeysCallbackInfo::add_global_hotkey`].
 ///
-/// A thread-local (rather than a field on the FFI-frozen, `Copy` info
-/// structs) for the reason the size-query and style-dependency recorders use
-/// one: the callback runs SYNCHRONOUSLY on the calling thread, and the engine
-/// drains what it declared right after it returns.
+/// Drained synchronously on the calling thread after the callback returns because the
+/// FFI-frozen `Copy` info structs cannot store declared lists.
 #[cfg(feature = "std")]
 mod recorder {
     use super::{GlobalHotkeyCallbackData, RecordedGlobalHotkeys, GLOBAL_HOTKEY_DECLARATION_CAP};
@@ -524,10 +483,9 @@ pub(crate) fn record_status_read() {
 #[cfg(not(feature = "std"))]
 pub(crate) fn record_status_read() {}
 
-/// Drain what was declared since the last drain on THIS thread.
+/// Drains global hotkeys declared on the current thread since the previous drain.
 ///
-/// Call right after a `layout()` / `AppConfig` hotkeys callback returns, on the
-/// same thread - and once right before it, to clear anything stale.
+/// Call immediately before and after invoking a `layout()` or `AppConfig` hotkeys callback.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn take_recorded_global_hotkeys() -> RecordedGlobalHotkeys {
@@ -540,9 +498,7 @@ pub fn take_recorded_global_hotkeys() -> RecordedGlobalHotkeys {
     RecordedGlobalHotkeys::default()
 }
 
-// ---------------------------------------------------------------------------
-// The AppConfig's derived set (apps with no window)
-// ---------------------------------------------------------------------------
+// AppConfig global hotkeys callback (apps without windows)
 
 /// Callback deriving app-level global hotkeys from application state via
 /// `GlobalHotkeysCallbackInfo::add_global_hotkey`.
@@ -813,32 +769,17 @@ impl GlobalHotkey {
         Self::parse_for(accelerator, crate::window::mac_shortcut_conventions())
     }
 
-    /// Parse an accelerator string as the given platform reads it.
+    /// Parses an accelerator string for the target platform (`mac`) and validates it via
+    /// [`Self::validate`].
     ///
-    /// Parts are separated by `+`, case and surrounding spaces are ignored,
-    /// and the order of the modifiers is irrelevant. Modifiers:
-    ///
-    /// - `Ctrl` / `Control`
-    /// - `Alt` / `Option` / `Opt`
-    /// - `Shift`
-    /// - `Cmd` / `Command` / `Super` / `Win` / `Meta` / `Logo` - the physical Cmd / Windows / Super
-    ///   key
-    /// - `CmdOrCtrl` / `CommandOrControl` / `Primary` - Cmd when `mac`, Ctrl otherwise
-    ///
-    /// plus exactly ONE key: a letter, a digit, `F1`..`F24`, `Space`, `Enter`,
-    /// `Tab`, `Escape`, `Backspace`, `Delete`, `Insert`, `Home`, `End`,
-    /// `PageUp`, `PageDown`, the arrows (`Left` / `ArrowLeft`, ...),
-    /// `PrintScreen`, `Pause`, `ScrollLock`, the punctuation names (`Minus`,
-    /// `Equals`, `Plus`, `Comma`, `Period`, `Slash`, `Backslash`, `Semicolon`,
-    /// `Apostrophe`, `Grave`, `BracketLeft`, `BracketRight`, or the character
-    /// itself), `Numpad0`..`Numpad9` and friends, and the media keys
-    /// (`MediaPlayPause`, `MediaStop`, `MediaNextTrack`, `MediaPrevTrack`,
-    /// `VolumeMute`, `VolumeUp`, `VolumeDown`).
-    ///
-    /// The result is validated ([`Self::validate`]).
+    /// Parts are `+`-separated (case-insensitive, order-independent modifiers):
+    /// - Modifiers: `Ctrl`/`Control`, `Alt`/`Option`/`Opt`, `Shift`, `Cmd`/`Command`/`Super`/`Win`/`Meta`/`Logo`,
+    ///   `CmdOrCtrl`/`CommandOrControl`/`Primary`.
+    /// - Key (exactly one): letters, digits, `F1`..`F24`, navigation/editing keys, punctuation,
+    ///   numpad keys, and media keys.
     ///
     /// # Errors
-    /// [`GlobalHotkeyError::InvalidAccelerator`] with the reason.
+    /// Returns [`GlobalHotkeyError::InvalidAccelerator`] if parsing or validation fails.
     pub fn parse_for(accelerator: &str, mac: bool) -> Result<Self, GlobalHotkeyError> {
         if accelerator.trim().is_empty() {
             return Err(invalid(String::from("the accelerator is empty")));
@@ -893,15 +834,14 @@ impl GlobalHotkey {
         Self::from_combo_for(combo, crate::window::mac_shortcut_conventions())
     }
 
-    /// Convert a menu-style [`VirtualKeyCodeCombo`], with the menu
-    /// accelerator's rules: `LControl`/`RControl`, `LShift`/`RShift` and
-    /// `LAlt`/`RAlt` are the modifiers (left and right are the same), `LWin` /
-    /// `RWin` mean the platform's PRIMARY modifier (Cmd when `mac`, Ctrl
-    /// otherwise) and every other code is the key - exactly one.
+    /// Converts a menu-style [`VirtualKeyCodeCombo`] into a [`GlobalHotkey`].
+    ///
+    /// Left/right modifiers collapse to a single flag, `LWin`/`RWin` map to the primary
+    /// shortcut modifier (`Cmd` if `mac`, else `Ctrl`), and remaining codes provide the single key.
     ///
     /// # Errors
-    /// [`GlobalHotkeyError::InvalidAccelerator`] for no key, two keys, or a
-    /// combination [`Self::validate`] rejects.
+    /// Returns [`GlobalHotkeyError::InvalidAccelerator`] if zero or multiple keys are present,
+    /// or if [`Self::validate`] rejects the combination.
     pub fn from_combo_for(
         combo: &VirtualKeyCodeCombo,
         mac: bool,
@@ -946,17 +886,14 @@ impl GlobalHotkey {
         Ok(hotkey)
     }
 
-    /// Is this a combination a global hotkey may use?
+    /// Validates that the key combination is safe and supported as a global hotkey.
     ///
-    /// - The key must not itself be a modifier or a lock key.
-    /// - The key must be one the platforms can name (see [`Self::parse_for`]).
-    /// - A key that TYPES something or moves a caret (letters, digits, punctuation, Space, Enter,
-    ///   Tab, Backspace, the arrows, ...) needs Ctrl, Alt or Cmd/Super: grabbing a bare or
-    ///   Shift-only `K` would swallow that key in every other application for as long as this app
-    ///   runs. Function keys, Print Screen, Pause, Scroll Lock and the media keys may stand alone.
+    /// - The key must be nameable across platforms and not a modifier or lock key.
+    /// - Keys that type characters or move the caret require Ctrl, Alt, or Meta (bare or
+    ///   Shift-only grabs are rejected; function, Print Screen, Pause, Scroll Lock, and media keys may stand alone).
     ///
     /// # Errors
-    /// [`GlobalHotkeyError::InvalidAccelerator`] with the reason.
+    /// Returns [`GlobalHotkeyError::InvalidAccelerator`] on an invalid combination.
     pub fn validate(&self) -> Result<(), GlobalHotkeyError> {
         if matches!(
             self.key,
@@ -1046,11 +983,8 @@ impl GlobalHotkey {
     }
 }
 
-/// Every key a global hotkey can use: `(key, display name, xkb keysym name)`.
-///
-/// ONE table on purpose: the parser, the display string, the X11 grab
-/// (`XStringToKeysym` of the third column) and the Wayland portal's trigger
-/// string all read it, so a key cannot be parseable and ungrabbable.
+/// Shared table of supported hotkey keys `(key, display name, xkb keysym name)` used by the
+/// parser, formatter, X11 grab, and Wayland portal trigger serializer.
 static NAMED_KEYS: &[(VirtualKeyCode, &str, &str)] = &[
     (K::A, "A", "a"),
     (K::B, "B", "b"),
@@ -1222,12 +1156,8 @@ pub fn key_display_name(key: VirtualKeyCode) -> Option<&'static str> {
         .map(|(_, display, _)| *display)
 }
 
-/// The xkb keysym NAME of `key` (`"k"`, `"F5"`, `"Page_Up"`,
-/// `"XF86AudioPlay"`), or `None` for a key a global hotkey cannot use.
-///
-/// The X11 backend turns it into a keysym with `XStringToKeysym` and a
-/// keycode with `XKeysymToKeycode`; the Wayland portal takes it verbatim in a
-/// shortcut's `preferred_trigger`.
+/// Returns the XKB keysym name for `key` (used by X11 `XStringToKeysym` and the Wayland
+/// portal's `preferred_trigger`), or `None` if unsupported.
 #[must_use]
 pub fn xkb_keysym_name(key: VirtualKeyCode) -> Option<&'static str> {
     NAMED_KEYS
@@ -1236,13 +1166,8 @@ pub fn xkb_keysym_name(key: VirtualKeyCode) -> Option<&'static str> {
         .map(|(_, _, xkb)| *xkb)
 }
 
-/// The `preferred_trigger` the xdg-desktop-portal `GlobalShortcuts` interface
-/// takes, in the XDG shortcuts format.
-///
-/// The modifiers `CTRL`, `ALT`, `SHIFT`, `LOGO` (in that order) and the xkb
-/// keysym name, joined by `+` - `"CTRL+ALT+k"`, `"SHIFT+LOGO+k"`, `"F13"`.
-///
-/// `None` for a key the portal cannot name.
+/// Formats this hotkey in XDG `GlobalShortcuts` `preferred_trigger` syntax
+/// (`CTRL`/`ALT`/`SHIFT`/`LOGO` plus XKB keysym joined by `+`), or `None` if unnamed.
 #[must_use]
 pub fn portal_trigger(hotkey: &GlobalHotkey) -> Option<String> {
     let name = xkb_keysym_name(hotkey.key)?;
@@ -1269,8 +1194,8 @@ pub fn portal_trigger(hotkey: &GlobalHotkey) -> Option<String> {
     Some(out)
 }
 
-/// Keys that may be grabbed without Ctrl / Alt / Cmd: they type nothing and
-/// move no caret, so owning them system-wide steals nothing from typing.
+/// Returns `true` for non-typing keys (function, media, Print Screen, Pause, Scroll Lock)
+/// that may be grabbed without Ctrl, Alt, or Meta.
 const fn may_stand_alone(key: VirtualKeyCode) -> bool {
     matches!(
         key,

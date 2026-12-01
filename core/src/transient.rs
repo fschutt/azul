@@ -1,31 +1,8 @@
-//! `<transient-window>`: a popup that is a REAL OS window, drawn from a subtree
-//! of the one DOM.
+//! `<transient-window>`: OS-level popup windows backed by a subtree of the parent DOM.
 //!
-//! A colour picker that opens below its swatch, a tooltip with a pointer
-//! arrow, a tear-off tool palette - each wants its own window surface (so it
-//! can escape the parent's bounds, carry a shadow, sit above everything) but
-//! NOT its own application: it needs the parent's state, callbacks and
-//! styling, and it must open and close by flipping one attribute.
-//!
-//! That is what this node type provides. While `open == false` the element
-//! contributes nothing to layout - its subtree is not laid out at all. When
-//! `open == true` the engine materialises the subtree as a transient window
-//! anchored to the node's PARENT, routes input on that surface back into the
-//! same `LayoutWindow`, and tears it down when `open` flips back.
-//!
-//! The app never touches a window. It toggles `open`.
-//!
-//! ## Why not the existing menu path
-//!
-//! Context menus already become real OS windows on every backend, but each
-//! one runs a SEPARATE application window with its own layout callback and a
-//! copied `RefAny`. That is why the Wayland menu renders white (its private
-//! `LayoutWindow` never receives a layout pass from the parent's loop) and why
-//! Escape / outside-click are reimplemented per backend and broken on some. A
-//! transient window owns a SURFACE but renders a subtree of the PARENT's DOM:
-//! one tree, one event loop, one dismiss implementation.
-//!
-//! Tear-off and window shapes build on this.
+//! When `open == false`, the element is excluded from layout; when `open == true`, its subtree is
+//! extracted into a transient surface anchored to its parent node, sharing `RefAny` state and
+//! routing events back through the same `LayoutWindow` and single-tree dismiss logic.
 
 use alloc::vec::Vec;
 
@@ -450,9 +427,7 @@ impl TransientDismiss {
 mod tests {
     use super::*;
 
-    /// The default must be CLOSED. A popup that is open by default would
-    /// materialise a window for every `<transient-window>` in the tree on
-    /// first layout.
+    /// Defaults to closed so `<transient-window>` elements do not open OS windows on initial layout.
     #[test]
     fn the_default_is_closed_and_anchored_below() {
         let c = TransientWindowConfig::default();
@@ -538,13 +513,8 @@ mod tests {
         assert!(!c.open);
     }
 
-    /// The config must not GROW `NodeType`.
-    ///
-    /// `NodeType` is 48 bytes today (measured 2026-08-22); the largest payload
-    /// sets that. This config rides inline, so it must fit under the existing
-    /// largest variant rather than under some round number - a first version
-    /// of this test said `<= 16` and failed at 28 bytes, which would have been
-    /// a false alarm about a struct that fits comfortably.
+    /// Ensures `TransientWindowConfig` stays smaller than `NodeType` so storing it inline
+    /// does not increase `NodeType`'s enum size.
     #[test]
     fn the_config_does_not_grow_node_type() {
         let cfg = core::mem::size_of::<TransientWindowConfig>();
@@ -557,33 +527,12 @@ mod tests {
     }
 }
 
-/// Rebuild the subtree under `root` as a standalone [`crate::dom::Dom`], for
-/// laying out as the root of a transient window.
+/// Rebuilds the subtree under `root` as a standalone [`crate::dom::Dom`] for a transient window.
 ///
-/// This is how a popup stays part of the ONE tree while owning its own
-/// surface. The node data is cloned - and `NodeData::clone` shares every
-/// `RefAny` by refcount, so a callback on the copy fires against the very same
-/// application state as the original. Nothing is re-parented, nothing is
-/// re-registered: the copy is a VIEW of the subtree that a second layout can
-/// consume, not a second widget.
-///
-/// `root` is the `<transient-window>` node itself. Its children become the
-/// popup's content; the transient node's own type is rewritten to a plain
-/// `Div` in the copy, because inside its own window it is just the container -
-/// leaving it as `TransientWindow` would make the popup's layout cut it out
-/// again (see `layout_tree::get_display_type`) and render nothing.
-///
-/// Returns `None` if `root` is not a `TransientWindow` or has no subtree to
-/// show, so a caller cannot open a window onto nothing.
-///
-/// A node that carries a content callback
-/// (`NodeData::set_transient_content`) is ASKED for its content here
-/// (A3-solver-34): the callback is called with the node's data and the `Dom`
-/// it returns becomes the last child of the window's root - after the node's
-/// own children, if it has any. The callback is not carried into the copy.
-/// Both callers go through this: the measure of a window about to open
-/// (`LayoutWindow::layout_transient_content`) and the shell's sync after
-/// every layout of the parent while the window is open.
+/// Clones node data (sharing every `RefAny` by refcount), rewrites the transient root to `Div` so
+/// layout does not hide it inside its own window, and appends any lazy content from
+/// `NodeData::set_transient_content` after existing children without forwarding the callback.
+/// Returns `None` if `root` is not a `TransientWindow` or has no subtree.
 #[must_use]
 pub fn extract_subtree_as_dom(
     styled_dom: &crate::styled_dom::StyledDom,
@@ -609,7 +558,7 @@ pub fn extract_subtree_as_dom(
     Some(dom)
 }
 
-/// A3-solver-34: the content callback of a transient node.
+/// Tests for the transient node content callback.
 #[cfg(test)]
 mod audit_a3_solver_tests {
     use alloc::{
@@ -658,13 +607,8 @@ mod audit_a3_solver_tests {
             .collect()
     }
 
-    /// A closed popup that builds its content when shown is ONE node of the
-    /// DOM around it; the window's content is what the callback returns for
-    /// the node's data, asked once per extraction, after the node's own
-    /// children. A node without a callback is its children, as before.
-    ///
-    /// Mutation: the call taken out of `extract_subtree_as_dom` leaves the
-    /// window empty (0 children, never asked).
+    /// Verifies that a transient node's content callback runs once per extraction and appends
+    /// after any static children, while nodes without a callback extract only their children.
     #[test]
     fn a_transient_node_is_asked_for_its_content_when_its_window_is_shown() {
         let data = RefAny::new(Panel {
@@ -718,7 +662,7 @@ mod audit_a3_solver_tests {
             vec![vec!["own-child".to_string()], vec!["lazy-panel".to_string()]]
         );
 
-        // No callback: the children alone, nothing asked.
+        // No callback: extract only the node's static children.
         let plain = Dom::create_from_data(NodeData::create_node(NodeType::TransientWindow(
             TransientWindowConfig::closed(),
         )))
@@ -729,14 +673,8 @@ mod audit_a3_solver_tests {
         assert_eq!(asked(&data), Some(3), "three extractions of nodes with a callback");
     }
 
-    /// The dataset merge of a rebuild repoints the content's data like every
-    /// other `RefAny` of the node: the callback is called with the state the
-    /// widget kept, not with the one the rebuild made (a colour picker would
-    /// be built closed, its hue forgotten). The node's table of fields has a
-    /// row for it.
-    ///
-    /// Mutation: the `TransientContent` arm of `NodeField::for_each_refany`
-    /// visiting nothing leaves the content's data unvisited (0 for 1).
+    /// Verifies that `NodeField::TransientContent` visits and carries the content callback's
+    /// `RefAny` across DOM rebuilds so widget state is preserved.
     #[test]
     fn the_data_of_a_transient_nodes_content_is_one_of_the_nodes_refanys() {
         use crate::refany::RefAnyHolder;
@@ -795,27 +733,12 @@ fn build_subtree(
     Some(dom)
 }
 
-/// Copies the style the PARENT tree's cascade resolved for `id` onto the
-/// extracted node as inline properties, so the copy looks exactly as the
-/// original did in place.
+/// Copies the parent cascade's resolved styles for `id` onto `data` as inline rules.
 ///
-/// A `Dom::with_css(..)` sheet is *scoped*: it lives on the `Dom` subtree it
-/// was attached to and is selector-matched into the property cache when the
-/// `StyledDom` is built, after which the sheet itself is gone. Cloning
-/// `NodeData` alone therefore loses every author rule - the popup would come
-/// up unstyled, block-stretched, in the UA defaults. The resolved result is
-/// still in the cache, per node and per pseudo-state, so that is what travels:
-///
-/// - every node gets its matched author properties (`css_props`), keeping the
-///   `:hover`/`:active`/`:focus` variants as conditional inline rules;
-/// - the ROOT additionally gets every inheritable property it computed - its ancestors stay behind
-///   in the parent tree, so `body { font-family }` or a panel's `color` would otherwise be cut off
-///   at the popup's edge. Inside the subtree, inheritance is re-derived from the root by the normal
-///   cascade.
-///
-/// Inline rules outrank author rules in the new cascade, which is the intent:
-/// these ARE the author's resolved values, nothing in the popup's own tree
-/// should re-match them differently.
+/// Scoped stylesheets are lost when cloning a subtree into its own `Dom`, so each node receives
+/// its matched author properties (preserving `:hover`/`:active`/`:focus` conditions) and the
+/// extracted root also receives all computed inheritable properties so ancestor styles carry
+/// across the window boundary.
 fn bake_resolved_style(
     styled_dom: &crate::styled_dom::StyledDom,
     id: crate::id::NodeId,
@@ -834,15 +757,9 @@ fn bake_resolved_style(
             vec![DynamicSelector::PseudoState(p.state)].into()
         },
     };
-    // Inherited first, so the node's own matched rules win on a clash (later
-    // inline rules outrank earlier ones at equal priority). `computed_values`
-    // holds the resolved Normal-state value of every property the node ends
-    // up with; the INHERITABLE ones are exactly "what the ancestors gave it"
-    // (font-size already resolved to px, so an `em` chain stays intact). The
-    // origin tag is not usable here - the UA sheet resolves `inherit` and
-    // re-stamps the result as the node's own. Non-inheritable entries must
-    // not travel: the transient node's own UA `position: absolute; top: 100%`
-    // would otherwise displace the popup's content inside its own window.
+    // Apply inherited properties before matched rules so own rules win on tie. Only
+    // inheritable properties from `computed_values` may cross the root boundary (for example,
+    // keeping resolved `px` font sizes while excluding non-inheritable positioning like `position: absolute`).
     if is_root {
         {
             // The store is inheritable-only by invariant, but the filter stays:
@@ -862,19 +779,9 @@ fn bake_resolved_style(
     }
 }
 
-/// Fits the root of a transient window's content into `cap`, the most room
-/// its window may take.
-///
-/// A root that does not scroll needs nothing: it is as
-/// big as its content, and the window, a viewport like a document's, scrolls
-/// what does not fit. A root that is its own scroll container on an axis
-/// (`overflow: auto | scroll`) scrolls only inside its box, so on that axis
-/// its border box is at most `cap` (its own `max-width` / `max-height` win
-/// when smaller); a box bigger than its window would leave its overflow out
-/// of reach.
-///
-/// The same cap goes in when the content is measured (the room on the
-/// screen) and when its window lays it out (the size it was measured at).
+/// Clamps the root box of a transient window's content to `cap` along any axis where the root
+/// is its own scroll container (`overflow: auto | scroll`), respecting smaller `max-width`/`max-height`
+/// values while leaving non-scrolling roots content-sized.
 pub fn fit_root_to(dom: &mut crate::dom::Dom, cap: LogicalSize) {
     use azul_css::props::{
         basic::pixel::PixelValue,

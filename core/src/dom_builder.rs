@@ -1,37 +1,9 @@
-//! A builder that makes a UI tree directly in its FLAT form.
+//! Arena-backed builder that constructs UI trees directly in flat representation.
 //!
-//! A [`Dom`] is a tree of heap nodes: every parent owns a `Vec<Dom>`, every node with a
-//! class owns a box for its rarely used fields and a vector of attributes, every inline
-//! property a rule with a vector of one declaration. A rebuild that changes nothing still
-//! builds, fingerprints and frees all of it.
-//!
-//! A [`DomBuilder`] takes the nodes in document order (`open`, the node's classes,
-//! properties and handlers, its children, `close`) and appends them to a handful of
-//! arenas that all nodes share:
-//!
-//! - one array of nodes and one of the hierarchy (parent, siblings, last child),
-//! - one string for every text, class and id,
-//! - one array each for the attributes, the inline properties, the handlers and the
-//!   datasets.
-//!
-//! Nothing is allocated per node: the arenas grow by doubling. As a node is closed its two
-//! fingerprint tiers are made ([`crate::diff::DomFingerprints`]: `structure`, `style`, and
-//! `subtree_len`), the same numbers [`crate::diff::fingerprint_dom`] computes for the same
-//! node of a `Dom`, so the early diff of a rebuild reads them instead of hashing the tree.
-//!
-//! What the arenas do not express (an accessibility declaration, a menu, SVG data, a
-//! virtual view, a localizable text, ...) is given as a whole [`NodeData`]
-//! ([`DomBuilder::open_node`], [`DomBuilder::node_data_mut`]): such a node costs what it
-//! costs in a `Dom`, the nodes around it stay flat.
-//!
-//! [`DomBuilder::finish`] hands the result back as a [`Dom`]: its `root` is the root node
-//! (a real `NodeData`), its `css` the root's sheets, and everything below the root rides
-//! in the root's flat payload ([`FlatDom`]). Such a `Dom` is returned from a layout
-//! callback or a `VirtualView` callback like any other. Every place that needs the tree
-//! expands it ([`Dom::expand_flat`]: `Dom::add_child`, `Dom::set_children`,
-//! `Dom::fixup_children_estimated`, and with it every way to a `StyledDom`); the places
-//! that know the flat form read it as it is ([`fingerprint_built_dom`],
-//! [`Dom::into_fast_dom`]).
+//! [`DomBuilder`] appends nodes, hierarchy links, strings, attributes, inline CSS properties,
+//! handlers, and datasets into shared arenas while computing per-node [`DomFingerprints`] on
+//! close. [`DomBuilder::finish`] returns a [`Dom`] carrying the [`FlatDom`] payload below its
+//! root, expanding lazily via [`Dom::expand_flat`] only when tree traversal is required.
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::{
@@ -58,7 +30,7 @@ use crate::{
     work_count::WorkCount,
 };
 
-/// The text a shared text node shows to a question about node TYPES alone.
+/// Empty text slice used when hashing or matching shared text nodes by node type.
 static EMPTY_TEXT: AzString = AzString::from_const_str("");
 
 /// An index into an arena, as the flat form stores it.
@@ -209,10 +181,7 @@ fn sheets_hash<'a, I: Iterator<Item = &'a Css>>(len: usize, sheets: I) -> u64 {
     h.finish()
 }
 
-/// A `NodeData` made of the parts a flat node holds, by the calls a `Dom` is built with:
-/// the attributes as `NodeData::add_class` / `add_id` / `Dom::with_attribute` leave them,
-/// one inline rule per property (`NodeData::add_css_property`), the handlers in order,
-/// the key and the dataset.
+/// Builds a [`NodeData`] from flat node fields, inline properties, event handlers, key, and dataset.
 fn node_of_parts(
     node_type: NodeType,
     flags: NodeFlags,
@@ -281,13 +250,10 @@ fn text_node_type(text: &str) -> NodeType {
     NodeType::Text(BoxOrStatic::heap(AzString::from_string(String::from(text))))
 }
 
-/// A UI tree in its flat form: what a [`DomBuilder`] makes and a [`Dom`] carries below its
-/// root (see the module's text).
+/// Flat UI tree produced by [`DomBuilder`] and carried inside a [`Dom`] until expansion.
 ///
-/// Node 0 is the root. Once the tree is carried by a `Dom` the root's data is the `Dom`'s
-/// `root` and its sheets are the `Dom`'s `css`: the entry of node 0 in here is a
-/// placeholder, and the fingerprints of node 0 are made from the `Dom` when they are asked
-/// for ([`Self::fingerprints_with_root`]).
+/// Node 0 is a root placeholder; when stored in a [`Dom`], the `Dom`'s own `root` and `css`
+/// apply instead, and root fingerprints are computed via [`Self::fingerprints_with_root`].
 #[derive(Debug, Clone)]
 pub struct FlatDom {
     nodes: Vec<FlatNode>,
@@ -447,12 +413,8 @@ impl FlatDom {
         ))
     }
 
-    /// The structure tier of the compact node `node`, whose type and flags `typed` holds:
-    /// `fingerprint_dom`'s `node_structure_hash` (and, with `text_shape`, its
-    /// `text_shape_hash`) of the `NodeData` the node stands for. The rows of the node's
-    /// table whose values the arenas hold are hashed from the arenas, as
-    /// `NodeField::hash_shape` hashes them from a `NodeData`; every other row is
-    /// `hash_shape`'s over `typed`, which holds none of them.
+    /// Computes the structure-tier hash (`node_structure_hash` and, if `text_shape` is set,
+    /// `text_shape_hash`) for a compact `FlatNode`, matching `NodeField::hash_shape`.
     fn compact_shape_hash(
         &self,
         node: &FlatNode,
@@ -632,13 +594,10 @@ impl FlatDom {
         values
     }
 
-    /// The fingerprints of the tree whose root is `root` with `root_sheets` attached, and
-    /// the values a kept DOM takes over from it: what `fingerprint_dom` answers for the
-    /// `Dom` the same calls build.
+    /// Computes tree fingerprints and carried values for a flat DOM with `root` and `root_sheets`,
+    /// matching `fingerprint_dom`.
     ///
-    /// One node is hashed, the root; the tiers of every other node were made as the node
-    /// was closed and are copied (28 bytes per node). The carried values are made here:
-    /// one node per node that has a handler, a dataset or an image callback.
+    /// Only the root node is hashed here; child node tiers are copied from precomputed close state (28 bytes per node).
     #[must_use]
     pub fn fingerprints_with_root(
         &self,
@@ -736,10 +695,8 @@ impl FlatDom {
         children_of(&mut drain, &subtree_len, 0)
     }
 
-    /// The tree as the two parallel arenas `StyledDom::create_from_fast_dom` takes, under
-    /// `root` with `root_css` attached. The sheets come in the order the tree path takes
-    /// them out of a `Dom` (`take_css_from_dom`: a node's descendants' first, then its
-    /// own), so the merged sheet is the same rule for rule.
+    /// Converts this flat DOM under `root` and `root_css` into parallel [`FastDom`] arenas
+    /// for `StyledDom::create_from_fast_dom`, preserving post-order stylesheet collection.
     fn into_fast_dom(self, root: NodeData, root_css: Vec<Css>) -> FastDom {
         let count = self.nodes.len().max(1);
         let (mut drain, hierarchy, subtree_len) = self.drain();
@@ -1427,7 +1384,7 @@ impl DomBuilder {
         self.state_mut().open_text(text);
     }
 
-    /// [`Self::open_text`] of a string slice: nothing is allocated for it.
+    /// [`Self::open_text`] taking a `&str` without allocating.
     pub fn open_text_str(&mut self, text: &str) {
         self.state_mut().open_text_str(text);
     }
@@ -1442,7 +1399,7 @@ impl DomBuilder {
         self.close();
     }
 
-    /// [`Self::add_text`] of a string slice: nothing is allocated for it.
+    /// [`Self::add_text`] taking a `&str` without allocating.
     pub fn add_text_str(&mut self, text: &str) {
         self.open_text_str(text);
         self.close();
@@ -1469,7 +1426,7 @@ impl DomBuilder {
         self.state_mut().add_class_str(class.as_str());
     }
 
-    /// [`Self::add_class`] of a string slice: nothing is allocated for it.
+    /// [`Self::add_class`] taking a `&str` without allocating.
     pub fn add_class_str(&mut self, class: &str) {
         self.state_mut().add_class_str(class);
     }
@@ -1485,7 +1442,7 @@ impl DomBuilder {
         self.state_mut().add_id_str(id.as_str());
     }
 
-    /// [`Self::add_id`] of a string slice: nothing is allocated for it.
+    /// [`Self::add_id`] taking a `&str` without allocating.
     pub fn add_id_str(&mut self, id: &str) {
         self.state_mut().add_id_str(id);
     }
@@ -1621,12 +1578,10 @@ impl Dom {
         self.root.extra_fields()?.flat.as_deref()
     }
 
-    /// Turns a `Dom` that carries its tree flat into the tree of `Dom`s the same calls
-    /// build with `Dom::with_child`; does nothing to any other `Dom`.
+    /// Expands a flat [`Dom`] payload into child `Dom` nodes, leaving tree-form `Dom`s unchanged.
     ///
-    /// Everything that walks a `Dom` as a tree needs this first. The builder methods
-    /// that take children (`add_child`, `set_children`, `collect`) and
-    /// `fixup_children_estimated`, which every way to a `StyledDom` begins with, call it.
+    /// Called automatically by child-mutating methods (`add_child`, `set_children`, `collect`)
+    /// and `fixup_children_estimated` before building a `StyledDom`.
     pub fn expand_flat(&mut self) {
         let Some(flat) = self
             .root
@@ -1678,13 +1633,11 @@ impl Dom {
             })
     }
 
-    /// The two parallel arenas of a `Dom` that carries its tree flat, for
-    /// `StyledDom::create_from_fast_dom`: no tree is built in between. `Err` hands back a
-    /// `Dom` that is a tree (or was given children of its own beside the carried ones).
+    /// Extracts the parallel [`FastDom`] arenas from a flat [`Dom`] without building an intermediate tree.
     ///
     /// # Errors
     ///
-    /// The `Dom` itself, unchanged, when it does not carry a flat form alone.
+    /// Returns the unmodified `Dom` if it is already expanded or has extra tree-form children.
     // the error hands the `Dom` back to the caller
     #[allow(clippy::result_large_err)]
     pub fn into_fast_dom(mut self) -> Result<FastDom, Self> {
@@ -1703,12 +1656,9 @@ impl Dom {
     }
 }
 
-/// [`crate::diff::fingerprint_dom`] for a `Dom` of either form: the fingerprints and the
-/// carried values of the tree `dom` stands for.
+/// Computes fingerprints and carried values for a [`Dom`] in either flat or tree form.
 ///
-/// A `Dom` that carries its tree flat answers from what its builder made: its root is
-/// hashed (the `Dom` holds it and may have changed it), no other node is. A tree is
-/// walked as before.
+/// Flat DOMs hash only the root and reuse precomputed child tiers; tree DOMs are walked normally.
 #[must_use]
 pub fn fingerprint_built_dom(dom: &Dom) -> (DomFingerprints, PreCascadeTransfers) {
     match dom.flat() {
@@ -1726,16 +1676,10 @@ pub fn fingerprint_built_dom(dom: &Dom) -> (DomFingerprints, PreCascadeTransfers
     }
 }
 
-/// [`fingerprint_built_dom`] for a rebuild that is compared with the build before, whose
-/// fingerprints are `prev`.
+/// Computes [`fingerprint_built_dom`] for a rebuild against `prev`, expanding flat `Dom`s on mismatch.
 ///
-/// The fingerprints and the carried values of `dom`, and `dom` as the rest of the rebuild needs it.
-///
-/// A flat `Dom` STAYS flat when it reads as the build before did (the same tree, every
-/// node's two tiers, the same sheets): such a rebuild keeps what it has, takes the
-/// carried values and drops the fresh DOM without reading a node of it. When anything
-/// differs the `Dom` becomes its tree here, because what follows walks one
-/// (`crate::diff::nodes_at` and the functions on it, the passes before styling).
+/// When a flat `Dom` matches `prev` (tree shape, node tiers, and stylesheets), it stays flat so
+/// the rebuild can transfer carried values and drop the fresh DOM without expanding it.
 pub fn fingerprint_built_dom_against(
     dom: &mut Dom,
     prev: Option<&DomFingerprints>,
@@ -1749,12 +1693,7 @@ pub fn fingerprint_built_dom_against(
 
 #[cfg(feature = "std")]
 std::thread_local! {
-    /// Flat trees that became trees of `Dom`s on this thread
-    /// ([`flat_expansions_on_this_thread`]).
-    ///
-    /// Thread-wide, not a field of an instance: the tests of azul-dll read it around a whole
-    /// rebuild, which expands (or leaves flat) DOMs that are dropped before the rebuild returns,
-    /// so no `Dom` or window outlives what it counts.
+    /// Per-thread count of flat DOMs expanded into `Dom` trees ([`flat_expansions_on_this_thread`]).
     static FLAT_EXPANSIONS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
@@ -1764,12 +1703,7 @@ fn count_flat_expansion() {
     FLAT_EXPANSIONS.with(|n| n.set(n.get() + 1));
 }
 
-/// How many `Dom`s that carried their tree flat this thread turned into trees of `Dom`s
-/// (`Dom::expand_flat` on a `Dom` that carried one; `Dom::into_fast_dom`, which goes to the arenas,
-/// is not one).
-///
-/// What a test reads to say that a rebuild read a builder-made DOM as it was handed over. Always 0
-/// without `std`.
+/// Returns how many flat `Dom`s this thread expanded via `Dom::expand_flat` (always `0` without `std`).
 #[must_use]
 pub fn flat_expansions_on_this_thread() -> usize {
     #[cfg(feature = "std")]
@@ -1784,18 +1718,12 @@ pub fn flat_expansions_on_this_thread() -> usize {
 
 #[cfg(feature = "std")]
 std::thread_local! {
-    /// What [`set_flat_widgets_on_this_thread`] forced, if anything.
-    ///
-    /// Thread-scoped because a widget's `dom()` takes no argument that could carry the choice,
-    /// and the test that sets it builds on this thread.
+    /// Per-thread override set by [`set_flat_widgets_on_this_thread`] for widget DOM construction.
     static FLAT_WIDGETS_ON_THIS_THREAD: core::cell::Cell<Option<bool>> =
         const { core::cell::Cell::new(None) };
 }
 
-/// Whether a widget that has both builds makes its DOM through [`DomBuilder`] (`AZ_FLAT_WIDGETS=1`,
-/// installed once per process: `DiagSettings::flat_widgets`).
-///
-/// Or as a tree of `Dom`s (the default, and the reference of the tests that compare the two).
+/// Returns `true` if widgets supporting both forms build via [`DomBuilder`] (`AZ_FLAT_WIDGETS=1`) rather than tree `Dom`s.
 #[must_use]
 pub fn flat_widgets_enabled() -> bool {
     #[cfg(feature = "std")]

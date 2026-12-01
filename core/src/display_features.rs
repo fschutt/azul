@@ -1,31 +1,9 @@
-//! What the display of a phone has built in and what the system draws over a window, in WINDOW
-//! coordinates: the cutouts (a punch-hole camera, a notch, the Dynamic Island), the rounded
-//! corners, the system bars, the fingerprint sensor under the glass.
+//! Hardware display features and system UI bounds in window coordinates (cutouts, rounded corners,
+//! system bars, and under-display fingerprint sensors).
 //!
-//! The safe-area insets (`azul_css::system::SafeAreaInsets`) say how much of each edge an app
-//! must keep clear. They are one number per side and MERGE the status bar, the navigation bar and
-//! the cutout: a punch hole in the middle of the top edge and the clock on its left are one
-//! `top`. This module has the SHAPES the insets are made of, so an app can draw into the gaps:
-//! a tab strip that takes the status bar's place and slides around the camera, a fingerprint
-//! symbol exactly over the sensor.
-//!
-//! Every coordinate is in logical px of the window (origin top left, as everywhere in azul), as
-//! the platform shell reports it after each rotation or change of the window. The shells write
-//! [`DisplayFeatures`] next to the insets; an app reads it from `CallbackInfo::get_display_features`
-//! or, while it builds the DOM, from `LayoutCallbackInfo::get_display_features`.
-//!
-//! Where the platform has no honest answer the type says so instead of guessing: a cutout the
-//! system did not measure is flagged `approximate`, a fingerprint sensor whose place the system
-//! does not tell has no `spot`, and a desktop window has none of it at all ([`DisplayFeatures::none`]).
-//!
-//! # The test hook
-//!
-//! `WindowFlags::display_preset` ([`DisplayPreset`]) makes ANY window - a desktop window, a headless
-//! window, a phone - behave as if it sat on the display of a Pixel 8 or of an iPhone: the insets
-//! and the features come from [`DisplayPreset::safe_area`] and [`DisplayFeatures::simulate`] for
-//! the window's current size, so a rotation or a resize of the window moves the simulated hole with
-//! it. Host tests and screenshots of a desktop window use it; `Off` (the default) leaves what the
-//! shell reports.
+//! Coordinates are in logical window pixels (origin top-left) and complement
+//! `azul_css::system::SafeAreaInsets`. `WindowFlags::display_preset` ([`DisplayPreset`]) simulates
+//! preset device geometries (e.g. Pixel or iPhone) for desktop and headless testing.
 
 use alloc::vec::Vec;
 
@@ -225,7 +203,7 @@ impl Default for DisplayFeatures {
 /// the cap is a broken report and is ignored.
 pub const MAX_CUTOUTS: usize = 16;
 
-/// A lane narrower than this many logical px is no lane (nothing fits in it).
+/// Minimum lane width in logical pixels; narrower gaps cannot fit content.
 pub const MIN_LANE_WIDTH: f32 = 1.0;
 
 impl DisplayFeatures {
@@ -245,15 +223,14 @@ impl DisplayFeatures {
         }
     }
 
-    /// Whether there is nothing at all.
+    /// Returns `true` if no display cutouts, corners, system bars, or sensor spots are present.
     #[must_use]
     pub fn is_none(&self) -> bool {
         *self == Self::none()
     }
 
-    /// The cutouts that stand in the horizontal band `top..bottom` (window coordinates): the ones
-    /// a row of content in that band has to go around. A report that is not a number is
-    /// skipped, and so is anything past [`MAX_CUTOUTS`].
+    /// Returns all cutouts intersecting the vertical band `top..bottom` (window coordinates),
+    /// skipping non-finite entries and capping at [`MAX_CUTOUTS`].
     #[must_use]
     pub fn cutouts_in_band(&self, top: f32, bottom: f32) -> Vec<DisplayCutout> {
         self.cutouts
@@ -277,11 +254,8 @@ impl DisplayFeatures {
             .collect()
     }
 
-    /// The free stretches of the band `top..bottom` between `left` and `right`: the band
-    /// minus every cutout in it, each cutout widened by `margin` on both sides. A row that
-    /// must not be drawn under the camera lays its content out in these lanes. Left to right,
-    /// disjoint, each at least [`MIN_LANE_WIDTH`] wide; one lane the whole band wide where no
-    /// cutout is in it.
+    /// Returns disjoint horizontal spans within `left..right` across `top..bottom` that avoid
+    /// cutouts widened by `margin`, sorted left-to-right and filtered to at least [`MIN_LANE_WIDTH`].
     #[must_use]
     pub fn free_lanes(
         &self,
@@ -457,9 +431,8 @@ impl DisplayPreset {
         !matches!(self, Self::Off)
     }
 
-    /// The safe-area insets of the simulated device for a window of `size`: what its shell would
-    /// report. A window wider than tall is the device turned on its side. `Off` has none (the
-    /// shell's own are used then). The keyboard inset is never part of a simulation.
+    /// Returns simulated [`SafeAreaInsets`] for a window of `size` (landscape when `width > height`),
+    /// excluding the keyboard inset; `Off` returns zero insets.
     #[must_use]
     pub fn safe_area(self, size: LogicalSize) -> SafeAreaInsets {
         let landscape = size.width > size.height;
@@ -483,9 +456,8 @@ impl DisplayPreset {
 }
 
 impl DisplayFeatures {
-    /// The features of the device `preset` names, for a window of `size` (logical px). A window
-    /// wider than tall is the device on its side: the hole moves to the left edge, as Android
-    /// and iOS turn it. Every cutout is flagged `approximate`. `Off` is [`Self::none`].
+    /// Returns simulated [`DisplayFeatures`] for `preset` and `size` (landscape moves cutouts to the
+    /// left edge); all simulated cutouts have `approximate: true`, and `Off` returns [`Self::none`].
     #[must_use]
     pub fn simulate(preset: DisplayPreset, size: LogicalSize) -> Self {
         match preset {

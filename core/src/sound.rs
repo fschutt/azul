@@ -1,46 +1,9 @@
-//! System sounds: the short sounds a platform plays for its own user interface, asked for by MEANING.
+//! Platform-agnostic system sound requests, routing, pacing, and recording.
 //!
-//! The app says WHAT happened ("the tab changed", "an error", "a notification arrived") with a
-//! [`SystemSound`]; the platform backend plays what the OS itself plays for that. Nothing is
-//! bundled: a sound the platform has no system route for answers [`SoundRoute::Silent`] with the
-//! reason `no-system-route`, which the recording and the log say out loud, never silently.
-//!
-//! It is the output twin of [`crate::haptics`] and follows its path exactly: `CallbackInfo`
-//! queues a request, the shell drains the queue at the end of the outermost event pass and of a
-//! timer turn, and the backend plays. What the haptics path does not have, and a sound needs, is a DECISION between the
-//! request and the OS call: which route the platform has for the sound, whether the app or an OS
-//! switch silences it, and whether a fling of events would stack the same sound. That decision is
-//! [`route`] (a pure function of the sound, the platform, the app's config and the OS's
-//! [`AudioMetrics`]) and [`SoundManager::process`] (the pacing), so every host can test them.
-//!
-//! # Two classes of sound
-//!
-//! | class | sounds | OS switch that silences it |
-//! |---|---|---|
-//! | [`SoundClass::InputFeedback`] | `Click`, `Tick`, `ToggleOn`, `TabChange`, `Back`, ... | Android "Touch sounds", GTK `input-feedback-sounds` |
-//! | [`SoundClass::Event`] | `Notification`, `Success`, `Error`, `CameraShutter`, ... | the ringer mode and Do Not Disturb, GTK `event-sounds` |
-//!
-//! # Platform routes (system routes only: no audio file is bundled)
-//!
-//! | sound | Android | iOS |
-//! |---|---|---|
-//! | `Click`, `ToggleOn`, `ToggleOff`, `TabChange`, `DropAccept` | `AudioManager.FX_KEY_CLICK` | selection haptic for the toggles and the tab change, none for the click |
-//! | `Tick` | `AudioManager.FX_FOCUS_NAVIGATION_DOWN` | selection haptic |
-//! | `Back` | `AudioManager.FX_BACK` (API 31, else `FX_KEY_CLICK`) | none |
-//! | `Notification`, `Success`, `Info`, `Question` | the user's notification sound, through `RingtoneManager` | success haptic for `Success` only |
-//! | `Warning`, `Error`, `Bell`, `DropReject` | `AudioManager.FX_KEYPRESS_INVALID` | warning or error haptic |
-//! | `CameraShutter`, `ScreenCapture` | `MediaActionSound.SHUTTER_CLICK` | none |
-//! | the rest | none | none |
-//!
-//! | sound | macOS | Windows |
-//! |---|---|---|
-//! | `Warning`, `Error`, `DropReject` | the user's alert sound (`AudioServicesPlayAlertSound`) | `MessageBeep` of the sound scheme: Exclamation (`Warning`), Critical Stop (`Error`, `DropReject`) |
-//! | `Bell` | `NSBeep` | `MessageBeep(MB_OK)`, the default beep |
-//! | `Info`, `Question` | none | `MessageBeep` of the scheme: Asterisk, Question |
-//! | the rest | none | none |
-//!
-//! Linux answers `none:no-system-route`: its route (libcanberra, the freedesktop sound theme)
-//! needs a player that owns a connection to the sound server, which belongs in the window.
+//! Callbacks queue [`SystemSound`] values via `CallbackInfo`; the shell drains them through
+//! [`SoundManager::process`] using [`route`] (pure routing over [`AudioMetrics`] and OS
+//! settings). No audio files are bundled: unrouted sounds resolve to [`SoundRoute::Silent`] with
+//! `no-system-route`, and Linux defers to the window's sound-server connection.
 
 use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 
@@ -248,11 +211,10 @@ impl SystemSound {
         self as usize
     }
 
-    /// The next-simplest sound to try when the platform has no route for this one.
+    /// Next-simpler fallback sound when the platform lacks a direct route.
     ///
-    /// The ladder follows MEANING, like [`HapticPattern::fallback`]: a drop that was refused
-    /// sounds like an error, a trash that was emptied like a delete. Every chain ends at a sound
-    /// whose fallback is `None`, and no chain loops.
+    /// Chains follow semantic meaning (for example `DropReject -> Error`, `TrashEmpty -> Delete`)
+    /// and terminate acyclically at `None`.
     #[must_use]
     pub const fn fallback(self) -> Option<Self> {
         match self {
@@ -453,7 +415,7 @@ impl SoundPlatform {
     }
 }
 
-/// Why nothing plays.
+/// Reason a sound request was silenced.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum Silence {
     /// The app muted its sounds ([`SoundConfig::enabled`] is `false`).
@@ -501,7 +463,7 @@ pub const MAX_SOUND_RECORDS: usize = 1024;
 /// What the platform does for one sound: the decision [`route`] makes.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum SoundRoute {
-    /// Nothing plays, for this reason.
+    /// Silenced for the given [`Silence`] reason.
     Silent(Silence),
     /// A sound effect of the platform's UI sound set, played by name: Android
     /// `AudioManager.playSoundEffect` with the `FX_*` constant `name`, or `fallback` where the
@@ -563,7 +525,7 @@ impl SoundRoute {
         }
     }
 
-    /// Whether nothing plays on this route.
+    /// Returns `true` if this route produces no sound.
     #[must_use]
     pub const fn is_silent(&self) -> bool {
         matches!(self, Self::Silent(_))
@@ -590,10 +552,7 @@ const fn desktop_effect(platform: SoundPlatform, name: &'static str) -> SoundRou
     }
 }
 
-/// macOS: the alert sound the user chose (System Settings > Sound > Alert sound, played on the
-/// alert device at the alert volume, or a flash of the screen when the user asked for that) and the
-/// system beep. A button does not click on a Mac, and the sounds the Finder and the Dock make have
-/// no documented ids, so nothing else has a route.
+/// macOS routes: alert sound (`AudioServicesPlayAlertSound`) and system beep (`NSBeep`); other sounds are silent.
 const fn macos_route(sound: SystemSound) -> SoundRoute {
     match sound {
         SystemSound::Warning | SystemSound::Error | SystemSound::DropReject => {
@@ -624,9 +583,7 @@ const fn macos_route(sound: SystemSound) -> SoundRoute {
     }
 }
 
-/// Windows: `MessageBeep` plays the sound the user's sound scheme has for the kind of message:
-/// Asterisk, Question, Exclamation, Critical Stop, or the default beep. The scheme is the user's,
-/// so "No Sounds" silences it, and nothing is written to the registry.
+/// Windows routes: maps supported sounds to `MessageBeep` user-scheme icons without modifying the registry.
 const fn windows_route(sound: SystemSound) -> SoundRoute {
     let kind = match sound {
         SystemSound::Info => "MB_ICONASTERISK",
@@ -666,8 +623,8 @@ const fn android_effect(name: &'static str, fallback: Option<&'static str>) -> S
     }
 }
 
-/// Android: the sound effects of `AudioManager`, the user's notification tone and the camera
-/// sounds. An effect is looked up by NAME at play time (the constants appeared across API levels).
+/// Android routes: maps sounds to `AudioManager` effect names (looked up at play time),
+/// notification ringtones, or camera shutter sounds.
 const fn android_route(sound: SystemSound) -> SoundRoute {
     match sound {
         SystemSound::Click
@@ -762,8 +719,7 @@ pub const fn route(
     if matches!(table, SoundRoute::Silent(_) | SoundRoute::Haptic(_)) {
         return table;
     }
-    // Android's `playSoundEffect` obeys "Touch sounds" for every id, also `FX_KEYPRESS_INVALID`,
-    // which stands for an error here: the switch that applies is the one of the MECHANISM.
+    // Android `playSoundEffect` obeys "Touch sounds" for all IDs, including `FX_KEYPRESS_INVALID`.
     let class = match table {
         SoundRoute::Effect {
             platform: SoundPlatform::Android,
@@ -793,18 +749,16 @@ pub enum SoundOutcome {
     Pending,
     /// The platform call was made and accepted.
     Played,
-    /// Not played on purpose, for this reason: `headless` (a headless run plays nothing),
-    /// `AZ_SOUNDS=off`, or a gate the platform call itself found (`os:touch-sounds-off`).
+    /// Intentionally skipped (for example `headless`, `AZ_SOUNDS=off`, or an OS gate such as `os:touch-sounds-off`).
     Skipped(String),
     /// The platform call failed; the text says how.
     Failed(String),
 }
 
 impl SoundOutcome {
-    /// The outcome a platform helper reports as ONE line of text: `played`, `skipped:<why>` or
-    /// `failed:<why>` (what [`SoundOutcome::label`] prints; the Android helper
-    /// `AzulSounds.java` answers with it). Any other line is a failure that quotes it, so a
-    /// helper that answers something unexpected is not taken for a sound that played.
+    /// Parses a single helper output line (`played`, `skipped:<why>`, or `failed:<why>`).
+    ///
+    /// Unrecognized lines return [`SoundOutcome::Failed`] quoting the line.
     #[must_use]
     pub fn from_helper_line(line: &str) -> Self {
         let line = line.trim();
@@ -850,7 +804,7 @@ pub struct SoundRecord {
 }
 
 impl SoundRecord {
-    /// Whether the route was handed to the platform (nothing suppressed it).
+    /// Returns `true` if the request was admitted without suppression.
     #[must_use]
     pub const fn was_admitted(&self) -> bool {
         self.suppressed_by.is_none()
@@ -1027,8 +981,8 @@ impl SoundManager {
         admitted
     }
 
-    /// Queue nothing and play nothing: decide what is queued and mark what would have played as
-    /// skipped for the reason `why`. What a headless run does, and a window with `AZ_SOUNDS=off`.
+    /// Drains pending requests and records admitted ones as skipped with `why` (used by
+    /// headless runs and `AZ_SOUNDS=off`).
     pub fn record_without_playing(
         &mut self,
         platform: SoundPlatform,

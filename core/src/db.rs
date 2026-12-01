@@ -1,15 +1,8 @@
-//! POD types for the SQL database surface (SUPER_PLAN_2 §4 P4.3).
+//! Engine-agnostic POD types for SQL queries and local-first key/value storage.
 //!
-//! Engine-agnostic: the public API is SQL strings plus typed value arrays,
-//! so the engine (bundled SQLite via `rusqlite`) stays fully hidden behind
-//! the `db-sqlite` feature in `azul-dll`. The handle type (`Db`, wrapping a
-//! `rusqlite::Connection`) lives in the dll — like `App` — because it
-//! carries an engine resource; these param/result *data* types live here in
-//! `azul-core` (no engine dep) so they're always present and codegen-able.
-//!
-//! Shape: `db.execute(sql, params: DbValueVec) -> rows_affected` and
-//! `db.query(sql, params) -> DbRows`. `DbValue` maps onto SQLite's five
-//! storage classes.
+//! Shared data shapes (`DbValue`, `DbValueVec`, `DbRows`, sync/schema config) live in
+//! `azul-core` without an engine dependency so they remain available for FFI codegen; the
+//! `Db` connection handle and SQLite/IndexedDB backends live in `azul-dll`.
 
 use alloc::vec::Vec;
 
@@ -142,17 +135,10 @@ impl DbRows {
     }
 }
 
-// ============================================================================
-// Local-first key/value store: configuration, schema, scope, sync, results
-// ============================================================================
+// Local-first key/value store: configuration, schema, scope, sync, and results.
 //
-// The portable `Db` surface is a key/value + index store with working-set
-// replication: the local store (turso-backed SQLite on desktop, IndexedDB on
-// web) holds a scoped working set, writes are queued in a row-level oplog,
-// and `sync_now` pushes dirty rows to an optional backup endpoint and pulls
-// the remote changes back. Raw SQL is not part of the API on any target.
-// These are the POD halves; the handle (`Db`) lives in the dll with the
-// engine.
+// Portable key/value + index store with working-set replication (SQLite on desktop,
+// IndexedDB on web) and a row-level oplog; the `Db` handle lives in `azul-dll`.
 
 /// How a sync conflict (the same key changed locally and remotely since the last
 /// sync) is resolved for a store.
@@ -478,15 +464,11 @@ impl_option!(
 /// Compares two values the way the store orders keys: Null < numbers < text
 /// < blobs, numbers by value, text and blobs bytewise.
 #[must_use]
-/// Order an integer against a real the way `SQLite` does
-/// (`sqlite3IntFloatCompare`), without first rounding the integer to `f64`.
+/// Orders an `i64` against an `f64` using SQLite (`sqlite3IntFloatCompare`) semantics
+/// without lossy integer-to-float rounding above 2^53.
 ///
-/// `i64 as f64` is exact only up to 2^53; above that, integers that differ
-/// round to the same double and would compare `Equal` — 9007199254740993 vs
-/// 9007199254740992.0, say — and the DB would treat two distinct keys as one.
-/// So: decide by the real's magnitude first (outside i64's range the answer
-/// needs no conversion), then compare the integer against the real's
-/// truncation, and only if THOSE are equal look at the real's fraction.
+/// Handles values outside `i64` range first, then compares the integer against the truncated
+/// float and breaks exact integer ties by the fractional part.
 fn compare_int_real(i: i64, r: f64) -> core::cmp::Ordering {
     use core::cmp::Ordering;
     // `total_cmp` semantics for NaN, matching the Real/Real arm: NaN sorts
@@ -953,7 +935,7 @@ impl core::fmt::Display for DbError {
     }
 }
 
-// ---- result structs delivered to `ResumeCallback`s ----------------------
+// Result structs delivered to `ResumeCallback`s.
 
 /// Result of `Db::get`: the value (`None` when absent) or an error message.
 #[repr(C)]

@@ -1,11 +1,7 @@
-//! A PDF's interactive form (AcroForm) as data: the fields `ParsedPdf`
-//! reads, the values and stamps it fills them with (azul-dll's
-//! `desktop/extra/pdf`, printpdf's `forms` underneath).
+//! Data model for PDF AcroForm fields, values, and stamps (`ParsedPdf` / `azul-dll` PDF module).
 //!
-//! Geometry is in PDF points with the page's TOP-LEFT as origin and y
-//! downwards - the page's SVG user space (`ParsedPdf::page_to_svg`), so a
-//! field's rect is where to put an input over the page at any zoom: multiply
-//! by the page's scale.
+//! Geometry uses PDF points with a top-left page origin and downward y axis (matching
+//! `ParsedPdf::page_to_svg`); multiply a field rectangle by the page scale for overlay placement.
 
 use azul_css::{AzString, StringVec};
 

@@ -1,10 +1,7 @@
-//! POD types for the geolocation surface. Defined here in `azul-core`
-//! so `NodeType::GeolocationProbe(GeolocationProbeConfig)` can carry the
-//! config without `azul-layout` having to be a `azul-core` dependency.
+//! Plain geolocation types shared with `azul_core::dom::NodeType::GeolocationProbe`.
 //!
-//! The stateful side (refcount, diff queue, latest-fix storage) lives
-//! in `azul_layout::managers::geolocation::GeolocationManager` and
-//! re-exports these types for the existing import paths.
+//! Kept in `azul-core` to avoid a dependency on `azul-layout`; stateful probe tracking,
+//! refcounting, and latest-fix storage live in `azul_layout::managers::geolocation::GeolocationManager`.
 
 /// GPS or network-located position fix modeled after W3C `GeolocationPosition`.
 ///
@@ -34,11 +31,7 @@ pub struct LocationFix {
     pub timestamp_ms: u64,
 }
 
-// FFI Option wrapper (mirrors OptionPenState). Lets `CallbackInfo::
-// get_location_fix() -> Option<LocationFix>` cross the C ABI once the
-// matching api.json type entry + getter are registered via the autofix
-// workflow. Unused internally today; this is the no-codegen prerequisite
-// for that exposure (see MOBILE_SESSION_LOG P3.1h).
+// FFI Option wrapper for `LocationFix` (mirrors `OptionPenState`) for future C ABI callbacks.
 impl_option!(
     LocationFix,
     OptionLocationFix,
@@ -111,10 +104,10 @@ impl Default for GeolocationProbeConfig {
     }
 }
 
-/// Canonical bit pattern for hashing / total-ordering / equality of an f32 config
-/// field: -0.0 and +0.0 collapse to the same value (they compare numerically
-/// equal), and every NaN maps to one canonical NaN (so a NaN is equal to — and
-/// hashes like — itself). Used by `PartialEq`, `Ord` and `Hash` so all three agree.
+/// Canonical bit pattern for hashing, total ordering, and equality of an `f32` config field.
+///
+/// Collapses `-0.0` and `+0.0` to the same representation and maps all `NaN` values to a single
+/// canonical bit pattern so `PartialEq`, `Ord`, and `Hash` agree.
 const fn canon_bits(f: f32) -> u32 {
     let bits = f.to_bits();
     if bits.trailing_zeros() >= 31 {
@@ -126,10 +119,8 @@ const fn canon_bits(f: f32) -> u32 {
     }
 }
 
-// PartialEq / Ord / Hash are hand-written to compare `max_accuracy_m` via
-// `canon_bits` so all three agree: a derived PartialEq's raw float `==` makes a
-// NaN unequal to itself, and raw `to_bits` makes -0.0 != +0.0 — either way
-// breaking the Eq/Hash/Ord contracts that NodeType (which embeds this) relies on.
+// Hand-written PartialEq / Ord / Hash compare `max_accuracy_m` via `canon_bits` so NaN equals
+// itself and -0.0 == +0.0, preserving the Eq/Hash/Ord contracts required by `NodeType`.
 impl PartialEq for GeolocationProbeConfig {
     fn eq(&self, other: &Self) -> bool {
         self.high_accuracy == other.high_accuracy

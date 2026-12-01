@@ -1,14 +1,5 @@
-//! Unified drag context for all drag operations.
-//!
-//! This module provides a single, coherent way to handle all drag operations:
-//! - Text selection drag
-//! - Scrollbar thumb drag
-//! - Node drag-and-drop
-//! - Window drag/resize
-//! - File drop from OS
-//!
-//! The `DragContext` struct tracks the current drag state and provides
-//! a unified interface for event processing.
+//! Unified drag context tracking active drag state across text selection,
+//! scrollbar thumbs, node drag-and-drop, window move/resize, and OS file drops.
 
 use alloc::vec::Vec;
 
@@ -21,10 +12,7 @@ use crate::{
     window::WindowPosition,
 };
 
-/// Type of the active drag operation.
-///
-/// This enum unifies all drag types into a single discriminated union,
-/// making it easy to handle different drag behaviors in one place.
+/// Discriminated union of active drag operation types.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum ActiveDragType {
@@ -66,9 +54,8 @@ pub struct TextSelectionDrag {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct ScrollbarThumbDrag {
-    /// DOM ID that `scroll_container_node` belongs to. Used to scope
-    /// `remap_node_ids` so a reconciliation of a *different* DOM can't remap
-    /// this drag's node id against an unrelated DOM's old→new map.
+    /// DOM ID that `scroll_container_node` belongs to, scoping `remap_node_ids`
+    /// so reconciling another DOM does not remap this node ID against its map.
     pub dom_id: DomId,
     /// The scroll container node being scrolled
     pub scroll_container_node: NodeId,
@@ -338,12 +325,7 @@ impl DragData {
     }
 }
 
-/// The unified drag context.
-///
-/// This struct wraps `ActiveDragType` and provides common metadata
-/// that applies to all drag operations.
-///
-/// Note: this type is Rust-only and not exposed through the C API.
+/// Rust-only drag state container wrapping [`ActiveDragType`] and shared metadata.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DragContext {
     /// The specific type of drag operation
@@ -645,10 +627,8 @@ impl DragContext {
 
         // Calculate the scrollable range
         let scrollable_range = drag.content_length_px - drag.viewport_length_px;
-        // The explicit `is_nan()` (equivalent to the old `!(x > 0.0)`) catches a NaN
-        // scrollable_range — from a NaN, or inf-minus-inf, content/viewport length —
-        // so it never reaches the `clamp(0.0, scrollable_range)` below, whose
-        // f32::clamp would panic (it asserts min <= max, and NaN fails every compare).
+        // Check `is_nan()` explicitly (for NaN or inf - inf lengths) so
+        // `f32::clamp` below never panics when asserting `min <= max`.
         if scrollable_range <= 0.0 || scrollable_range.is_nan() || drag.track_length_px <= 0.0 {
             return Some(drag.start_scroll_offset);
         }
@@ -673,8 +653,7 @@ impl DragContext {
         Some(new_offset.clamp(0.0, scrollable_range))
     }
 
-    /// Remap a drop target's `NodeId` using the old→new mapping.
-    /// Clears the target if the old `NodeId` was removed.
+    /// Remaps a drop target's `NodeId` using the old-to-new map, clearing it if removed.
     fn remap_drop_target(
         target: &mut OptionDomNodeId,
         dom_id: DomId,
@@ -698,11 +677,9 @@ impl DragContext {
         }
     }
 
-    /// Remap `NodeIds` stored in this drag context after DOM reconciliation.
+    /// Remaps stored `NodeId`s after DOM reconciliation using the old-to-new map.
     ///
-    /// When the DOM is regenerated during an active drag, `NodeIds` can change.
-    /// This updates all stored `NodeIds` using the old→new mapping.
-    /// Returns `false` if a critical `NodeId` was removed (drag should be cancelled).
+    /// Returns `false` if a required `NodeId` was removed and the drag should be canceled.
     pub fn remap_node_ids(
         &mut self,
         dom_id: DomId,
@@ -742,10 +719,8 @@ impl DragContext {
                 } else {
                     return false; // dragged node removed
                 }
-                // Drop target remap — both current AND previous, otherwise a
-                // stale `previous_drop_target` keeps a pre-reconciliation NodeId
-                // and later generates spurious DragEnter/DragLeave against a
-                // node that no longer exists (or a different node reusing the id).
+                // Remap both current and previous drop targets so stale pre-reconciliation
+                // IDs do not emit spurious DragEnter/DragLeave events.
                 Self::remap_drop_target(&mut drag.current_drop_target, dom_id, node_id_map);
                 Self::remap_drop_target(&mut drag.previous_drop_target, dom_id, node_id_map);
                 true

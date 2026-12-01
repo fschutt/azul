@@ -1,15 +1,7 @@
-//! POD types for the video-playback surface
-//! (SUPER_PLAN_2 §4 Priority 6 + research).
+//! POD types for video playback and frame consumers.
 //!
-//! Same "dumb widget" architecture as camera/screencap
-//! (`azul_layout::widgets::video::VideoWidget`): a background thread decodes
-//! the source (vk-video - GPU decode + HTTP-range fetch) and its writeback
-//! uploads each frame into the shared GL-texture `ImageRef` + recomposites.
-//! Defined here in `azul-core` so the config crosses the FFI without
-//! `azul-layout` (or vk-video) as a dependency.
-//!
-//! Unlike the camera/screencap configs this carries a `source` string, so
-//! it's `Clone` but not `Copy`.
+//! Kept in `azul-core` so configuration, status, and frame buffers cross FFI without
+//! depending on `azul-layout`.
 
 use azul_css::{AzString, U8Vec};
 
@@ -371,10 +363,7 @@ impl_option!(
     [Clone, Debug]
 );
 
-// FFI `Vec<VideoFrame>` wrapper — the list a batch decode (`DecodedVideo`,
-// `dll::desktop::extra::video_codec::pipeline`) hands back across the C ABI.
-// `VideoFrame` derives Debug + Clone + PartialEq, so mirror exactly those Vec
-// trait impls (no PartialOrd: `VideoFrame` isn't `PartialOrd`).
+// FFI `Vec<VideoFrame>` wrapper for batch-decoded frames (omits `PartialOrd` because `VideoFrame` is not `PartialOrd`).
 impl_vec!(
     VideoFrame,
     VideoFrameVec,

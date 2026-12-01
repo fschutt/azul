@@ -61,12 +61,8 @@ impl CascadeInfoVec {
     }
 }
 
-/// How much matching a cascade did.
-///
-/// The selector matches it tried, and the earlier siblings its general sibling combinators (`~`)
-/// looked at. A restyle's cost is the first, so tests read it to see which rules a node is tried
-/// against; the cache that cascades keeps one (`CssPropertyCache::match_work`). It is no part of
-/// what the cache is: two caches that differ in nothing else are equal.
+/// Counters tracking selector-matching work performed during a cascade
+/// (`CssPropertyCache::match_work`), excluded from cache equality.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MatchWork {
     /// How often [`matches_html_element_metered`] ran.
@@ -75,15 +71,11 @@ pub struct MatchWork {
     pub(crate) sibling_steps: WorkCount,
 }
 
-/// The interaction states selector matching reads for the compounds LEFT of
-/// a rule's subject: the `.btn:hover` of `.btn:hover .ink`.
+/// Interaction states read by selector matching for compounds left of a rule's subject
+/// (e.g. `.btn:hover` in `.btn:hover .ink`).
 ///
-/// The subject's own pseudo-classes are decided by the cascade pass: a rule
-/// ending in `:hover` is matched in the hover pass and stored under the hover
-/// state, and the lookup applies it whenever the node is hovered. An
-/// ancestor's or a sibling's state has no pass of its own, so such a rule
-/// holds by the state that node is in when the cascade runs, and a change of
-/// that state runs the cascade again (`StyledDom::restyle_nodes_state`).
+/// Subject pseudo-classes are handled per cascade pass, whereas ancestor/sibling states are
+/// evaluated from each node's current state during the cascade (`StyledDom::restyle_nodes_state`).
 #[derive(Debug, Clone, Copy)]
 pub struct AncestorStates<'a> {
     /// Every node's flags, by node index. A node past the end is in no state.
@@ -91,9 +83,8 @@ pub struct AncestorStates<'a> {
     /// Whether the window is not the active one. `:backdrop` names that
     /// window state, so it holds for every node then.
     pub window_inactive: bool,
-    /// Every interaction pseudo-class holds: what a rule COULD select in
-    /// some state. Generated content asks this when it decides which hosts
-    /// get a `::before` node at all.
+    /// Treats every interaction pseudo-class as active (used by generated content when
+    /// deciding which host nodes require a `::before` / `::after` node).
     pub every_state: bool,
 }
 
@@ -140,11 +131,8 @@ pub fn matches_html_element(
     )
 }
 
-/// [`matches_html_element`] with the states of the nodes the compounds left
-/// of the subject land on.
-///
-/// As in `.btn:hover .ink` or `.anchor:hover + .tip`: without states such a
-/// compound's interaction pseudo-class never holds.
+/// Like [`matches_html_element`], providing interaction states (`AncestorStates`) for
+/// compounds left of the subject (e.g. `.btn:hover .ink`).
 #[allow(clippy::needless_pass_by_value)] // owned azul value taken by value (public API / ownership-transfer convention)
 #[must_use]
 pub fn matches_html_element_in(
@@ -168,19 +156,10 @@ pub fn matches_html_element_in(
     )
 }
 
-/// What the matching of one cascade remembers about the general sibling combinator (`~`).
+/// Per-cascade memoization table for general sibling combinators (`~`).
 ///
-/// Per rule, per `~` of its path and per node, the nearest earlier sibling that matches the
-/// compound left of the `~` (`None`: there is none).
-///
-/// `.a ~ .b` asks, for every `.b`, for the nearest `.a` before it, and found
-/// it by walking back over the siblings: with one `.a` in front of 12,000
-/// `.b` that is 72 million steps. A sibling that does not match has the same
-/// answer as the node the walk started from, so every sibling a walk passed
-/// is given the answer, and the next walk stops at the first of them.
-///
-/// Valid for one set of rules and node states, i.e. one cascade pass; the
-/// caller names a rule by a number of its own.
+/// Caches the nearest matching earlier sibling per `(rule_id, combinator_idx, node_id)` so
+/// repeated sibling walks across non-matching elements stay O(n) rather than O(n^2).
 #[derive(Debug, Default)]
 pub struct GeneralSiblingMemo {
     nearest: alloc::collections::BTreeMap<(usize, usize, NodeId), Option<NodeId>>,
@@ -254,10 +233,8 @@ pub(crate) fn matches_html_element_metered(
     let Some((first_group, first_reason)) = groups.next() else {
         return false;
     };
-    // groups[0] is ALWAYS the subject (rightmost) group, so it is the "last content
-    // group" that an interactive pseudo (:hover/:focus/:active) attaches to — regardless
-    // of how many ancestor groups precede it. The old `groups.len() == 1` disabled
-    // :hover on the subject of every multi-group selector (e.g. `body > div:hover`).
+    // `groups[0]` is always the rightmost subject group where interactive pseudo-classes
+    // (`:hover`, `:focus`, `:active`) apply, even in multi-group selectors like `body > div:hover`.
     let is_last_content_group = true;
     if !selector_group_matches(
         first_group,
@@ -273,7 +250,7 @@ pub(crate) fn matches_html_element_metered(
     // Navigate from the target node upward/sideways through the DOM,
     // matching each remaining selector group with its combinator.
     let mut current_node = node_id;
-    // The combinator to a group's right comes from the PREVIOUS group's reason.
+    // The combinator to a group's right comes from the previous group's split reason.
     let mut combinator = first_reason;
 
     for (ordinal, (content_group, reason)) in groups.enumerate() {
@@ -282,11 +259,8 @@ pub(crate) fn matches_html_element_metered(
 
         match this_combinator {
             DirectChildren => {
-                // Parent must match directly (child combinator `>`) - or, for
-                // a generated node that stands IN PLACE of its host
-                // (`::footnote-call`, the sibling before its footnote), the
-                // host: the css parser writes every pseudo-element rule as
-                // `host > ::pseudo` (`crate::generated_content`).
+                // Child combinator `>`: match direct parent, or the host node for generated
+                // content (`host > ::pseudo` from `crate::generated_content`).
                 let parent = if matches!(
                     node_data[current_node].get_node_type(),
                     crate::dom::NodeType::FootnoteCall
@@ -426,20 +400,14 @@ fn find_non_anonymous_parent(
     None
 }
 
-/// Whether a node counts among its parent's element children for the
-/// structural pseudo-classes and the sibling combinators: not a text node
-/// and not generated content, which is no element of the document (a
-/// `ul::before` must not make the first `li` the second child).
+/// Returns `true` if `node_data` is an element sibling (excluding text and generated content,
+/// so e.g. `ul::before` does not shift `:first-child` on `li`).
 const fn is_element_sibling(node_data: &NodeData) -> bool {
     !node_data.is_text_node() && !node_data.is_generated_content()
 }
 
-/// Find the first previous sibling of a node that the `+`/`~` combinators can target:
-/// an element, skipping anonymous boxes AND non-element (text) nodes.
-///
-/// CSS sibling combinators operate on ELEMENTS (Selectors L4 §15.2), so an intervening
-/// text node must not block `.a + .b` from reaching the preceding element. Skipping only
-/// anonymous boxes left text siblings in the way.
+/// Returns the first preceding element sibling for `+`/`~` combinators, skipping
+/// anonymous, text, and generated-content nodes (Selectors Level 4 section 15.2).
 fn find_non_anonymous_prev_sibling(
     node_id: NodeId,
     node_hierarchy: &NodeDataContainerRef<'_, NodeHierarchyItem>,
@@ -455,18 +423,8 @@ fn find_non_anonymous_prev_sibling(
     None
 }
 
-/// A CSS group is a group of css selectors in a path that specify the rule that a
-/// certain node has to match, i.e. "div.main.foo" has to match three requirements:
-///
-/// - the node has to be of type div
-/// - the node has to have the class "main"
-/// - the node has to have the class "foo"
-///
-/// If any of these requirements are not met, the CSS block is discarded.
-///
-/// The `CssGroupIterator` splits the CSS path into semantic blocks, i.e.:
-///
-/// `"body > .foo.main > #baz"` will be split into `["body", ".foo.main", "#baz"]`
+/// Iterates over a `CssPath` in reverse (right-to-left) compound selector groups
+/// (for example, `"body > .foo.main > #baz"` yields `["#baz", ".foo.main", "body"]`).
 #[derive(Debug)]
 pub struct CssGroupIterator<'a> {
     pub css_path: &'a [CssPathSelector],
@@ -555,14 +513,11 @@ impl<'a> Iterator for CssGroupIterator<'a> {
     }
 }
 
-/// Every node's place among its parent's ELEMENT children
-/// ([`CascadeInfo`]), for the structural pseudo-classes.
+/// Computes each node's 1-based element index and sibling-last flags ([`CascadeInfo`])
+/// for structural pseudo-classes.
 ///
-/// `node_depths_sorted` lists the nodes that have children, a parent before
-/// its children (`NodeHierarchyRef::get_parents_sorted_by_depth`), and the
-/// sibling links of `node_hierarchy` must agree in both directions (a
-/// child's `previous_sibling` is the child before it), as every tree built
-/// from a `Dom` or a parser has them.
+/// Expects `node_depths_sorted` in parent-before-child order and consistent bidirectional
+/// sibling links in `node_hierarchy`.
 #[must_use]
 pub fn construct_html_cascade_tree(
     node_hierarchy: &NodeHierarchyRef<'_>,
@@ -594,16 +549,8 @@ pub(crate) fn construct_html_cascade_tree_metered(
     let mut elements_before: Vec<Option<u32>> = alloc::vec![None; node_hierarchy.len()];
 
     for (_depth, parent_id) in node_depths_sorted {
-        // Per CSS Selectors Level 4 §13: "Standalone text and other non-element
-        // nodes are not counted when calculating the position of an element in
-        // the list of children of its parent."
-        //
-        // We count only element siblings when computing index_in_parent: the
-        // node itself and the element siblings before it. The walk over its
-        // parent's children has counted the ones before it already; walking
-        // back from every node that has children made a parent of k such
-        // children cost k^2 / 2 steps (18 million for the 6,000 labels of a
-        // map view under one node).
+        // Selectors Level 4 section 13: count only element siblings for `index_in_parent`.
+        // Reuse the running count from the parent's child walk to stay O(n) rather than O(k^2).
         let counted_before = elements_before.get(parent_id.index()).copied().flatten();
         let element_index_in_parent = counted_before.map_or_else(|| parent_id
                 .preceding_siblings(node_hierarchy)
@@ -674,10 +621,8 @@ pub(crate) fn construct_html_cascade_tree_metered(
     NodeDataContainer { internal: nodes }
 }
 
-/// The class the SUBJECT of `path` (its rightmost compound) names, its first
-/// one: a node without that class cannot be the subject, whatever the rest
-/// of the path says ([`selector_group_matches`] asks every selector of the
-/// compound). `None` for a subject that names no class.
+/// Returns the first class name required by the rightmost subject compound of `path`,
+/// or `None` if the subject names no class.
 fn subject_class(path: &CssPath) -> Option<&str> {
     let (subject, _) = CssGroupIterator::new(path.selectors.as_ref()).next()?;
     subject.iter().find_map(|selector| match selector {
@@ -686,25 +631,11 @@ fn subject_class(path: &CssPath) -> Option<&str> {
     })
 }
 
-/// Which rules of a stylesheet a node can match: by where each rule's
-/// subject can be, and by the class it names.
+/// Pre-filters stylesheet rules per node by [`CssPathSelector::Root`] subtree scope and
+/// [`subject_class`] while preserving cascade declaration order.
 ///
-/// A rule scoped to a subtree (`Dom::with_css`, the leading
-/// [`CssPathSelector::Root`]) only matches inside that subtree, and a page of
-/// widgets carries one such sheet per widget instance: trying every node
-/// against every rule made a restyle cost nodes times rules. And one sheet
-/// on the root of a big subtree (`Dom::with_component_css`: a map view's
-/// label styles, one class per style) scopes every one of its rules to every
-/// node below it, which is nodes times rules again: a rule whose subject
-/// names a class ([`subject_class`]) can only match a node that carries the
-/// class. The index hands a node the rules of the scopes around it and of
-/// the unscoped sheets that name one of its classes or none, in rule order,
-/// so the cascade's "the last match wins" order is unchanged - the rules it
-/// leaves out are the ones the matcher refuses on the subject's scope or
-/// class.
-///
-/// The walk goes through the nodes in ascending order
-/// ([`Self::candidates_into`]), entering and leaving scopes as it goes.
+/// Call [`Self::candidates_into`] in ascending `NodeId` order so active subtree scopes can be
+/// entered and exited incrementally.
 pub(crate) struct SubjectRuleIndex<'a> {
     /// The rules that can match anywhere and whose subject names no class,
     /// ascending.
@@ -720,9 +651,8 @@ pub(crate) struct SubjectRuleIndex<'a> {
     /// `(last node, rule)` of the entered scoped rules without a class that
     /// the walk is still inside.
     active: Vec<(usize, usize)>,
-    /// `(last node, rule)` of the entered scoped rules by their class. A
-    /// class's list drops the scopes the walk has left when a node of the
-    /// class asks for it.
+    /// `(last_node, rule)` of active scoped rules keyed by class; expired scopes are pruned
+    /// when queried by a node carrying that class.
     active_by_class: alloc::collections::BTreeMap<&'a str, Vec<(usize, usize)>>,
 }
 
@@ -798,16 +728,8 @@ impl<'a> SubjectRuleIndex<'a> {
     }
 }
 
-/// The nodes a rule's subject can be, `(first, last)` inclusive, or `None`
-/// when it can be anywhere.
-///
-/// A `Root(range)` selector holds only for a node inside `range`. In the
-/// subject's own compound it bounds the subject itself. Further left, with
-/// only descendant and child combinators after it, it bounds an ancestor of
-/// the subject, so the subject lies in the subtree of the range's first node
-/// (a scope range is that node's subtree, or the node alone). A sibling
-/// combinator can lead out of the range, and a range that is not a subtree
-/// bounds nothing that is easy to state: such rules stay unscoped.
+/// Returns the inclusive `(first, last)` node range where `path`'s subject can match from a
+/// leading `Root(range)` selector, or `None` if unscoped (e.g. across sibling combinators).
 fn subject_range(
     path: &CssPath,
     hierarchy: &NodeDataContainerRef<'_, NodeHierarchyItem>,
@@ -839,18 +761,18 @@ fn subject_range(
         return None;
     }
     if range.start >= hierarchy.len() {
-        // No node can be the ancestor the range asks for: nothing matches.
+        // Empty range cannot match any descendant node.
         return Some((range.start, range.start));
     }
     let last = range.start + hierarchy.subtree_len(NodeId::new(range.start));
     (range.end <= last).then_some((range.start, last))
 }
 
-/// Checks whether the last selector in `path` matches the given pseudo-selector `target`.
+/// Checks whether the trailing selector in `path` matches `target` (or lacks an
+/// interactive pseudo-selector when `target` is `None`).
 ///
-/// Known limitation: this only inspects the final selector in the path, so compound
-/// selectors like `div:hover:first-child` may not be filtered correctly when `target`
-/// is `None` — only the very last pseudo-selector is tested.
+/// Limitation: only inspects the final selector, so compound selectors like
+/// `div:hover:first-child` only test the trailing pseudo-selector.
 #[inline]
 #[must_use]
 pub fn rule_ends_with(path: &CssPath, target: Option<CssPathPseudoSelector>) -> bool {
@@ -875,11 +797,8 @@ pub fn rule_ends_with(path: &CssPath, target: Option<CssPathPseudoSelector>) -> 
     )
 }
 
-/// Inline-style detection for the `Global` arm: a bare-declaration
-/// `with_css` rule is scoped to EXACTLY its owner node when the scope is
-/// pushed (`push_front_scope_for` collapses the range to `[owner, owner]`
-/// for INLINE-priority bare `*` wrappers). Such a rule is the author
-/// addressing THIS node directly — it must style a text node too.
+/// Returns `true` when `selectors` contains a node-only `Root([owner, owner])` scope
+/// (inline `with_css` rules), allowing universal `*` rules to style text nodes directly.
 fn scoped_to_self(selectors: &[CssPathSelector], node_id: NodeId) -> bool {
     selectors.iter().any(|s| {
         matches!(s, CssPathSelector::Root(r)
@@ -887,9 +806,8 @@ fn scoped_to_self(selectors: &[CssPathSelector], node_id: NodeId) -> bool {
     })
 }
 
-/// A compound LEFT of the subject (an ancestor's or a preceding sibling's):
-/// its interaction pseudo-classes hold by the node's current state, every
-/// other selector matches as it does on the subject.
+/// Matches a compound selector left of the rule's subject, checking interaction
+/// pseudo-classes against `states` for `node_id`.
 fn left_group_matches(
     selectors: &[CssPathSelector],
     html_node: CascadeInfo,
@@ -920,9 +838,7 @@ pub(crate) const fn state_bit(ty: PseudoStateType) -> u32 {
     1 << (ty as u32)
 }
 
-/// The states `path` names in compounds LEFT of its subject, one
-/// [`state_bit`] each: the states of an ancestor or a sibling that switch
-/// the rule on or off.
+/// Bitmask of interaction states referenced in compounds left of `path`'s subject.
 #[must_use]
 pub(crate) fn left_state_bits(path: &CssPath) -> u32 {
     let mut groups = CssGroupIterator::new(path.selectors.as_ref());
@@ -936,10 +852,8 @@ pub(crate) fn left_state_bits(path: &CssPath) -> u32 {
         .fold(0, |bits, ty| bits | state_bit(ty))
 }
 
-/// Whether `node_id` can anchor one of `path`'s compounds left of the
-/// subject that names `state`: that compound matches the node with every
-/// interaction pseudo-class taken as holding. A state change of a node that
-/// anchors no such compound cannot switch the rule.
+/// Returns `true` if `node_id` matches any compound left of `path`'s subject that references
+/// `state` (ignoring interaction flags).
 #[must_use]
 pub(crate) fn can_anchor(
     path: &CssPath,
@@ -978,10 +892,8 @@ pub(crate) fn has_sibling_combinator(path: &CssPath) -> bool {
     })
 }
 
-/// Whether `path` reads a node's place among its siblings ([`CascadeInfo`]) in any of its
-/// compounds: `:first-child`, `:last-child`, `:nth-child`. These are the only selectors
-/// that do (`match_pseudo_selector`); a node that keeps its data and its ancestors but
-/// moves among its siblings can match another set of rules only through one of them.
+/// Returns `true` if `path` uses `:first-child`, `:last-child`, or `:nth-child`
+/// ([`CascadeInfo`]-dependent structural pseudo-classes).
 #[must_use]
 pub(crate) fn has_structural_pseudo(path: &CssPath) -> bool {
     path.selectors.as_ref().iter().any(|s| {
@@ -996,10 +908,7 @@ pub(crate) fn has_structural_pseudo(path: &CssPath) -> bool {
     })
 }
 
-/// Matches a single group of CSS selectors against a DOM node.
-///
-/// Returns true if all selectors in the group match the given node.
-/// Combinator selectors (>, +, ~, space) should not appear in the group.
+/// Matches all selectors in a single compound group (without combinators) against `node_id`.
 fn selector_group_matches(
     selectors: &[CssPathSelector],
     html_node: CascadeInfo,
@@ -1038,40 +947,19 @@ fn match_single_selector(
     };
 
     match selector {
-        // Per CSS, `*` matches ELEMENTS - never text nodes: letting a
-        // stylesheet's universal selector hit text nodes made
-        // `* { color: #666 }` overwrite the color a text child had just
-        // inherited from its `p { color: red }` parent. The one exception is
-        // a rule scoped to EXACTLY this node (`node_scoped_to_self`) — that
-        // is a bare-declaration `with_css` ON the text node itself, i.e.
-        // inline-style semantics:
-        // `create_text_do_not_use_without_block_level_wrapper("x").with_css("color: white")`
-        // must apply. Subtree-scoped and unscoped `*` rules keep refusing
-        // text nodes.
-        // Nor generated content: `*` selects elements, and a `::before` is
-        // selected by its own node type (`div > ::before`).
+        // Universal `*` matches elements only (not text nodes or generated content),
+        // except inline-scoped bare `with_css` rules targeting `node_id` itself (`node_scoped_to_self`).
         Global => {
             (!node_data.is_text_node() && !node_data.is_generated_content())
                 || node_scoped_to_self
         }
-        // `Root(range)` (scope marker, #47): matches any node WITHIN the subtree
-        // range `[start, end]`. The range is chosen when the scope is pushed
-        // (`CssPath::push_front_scope`):
-        //  - a bare-decl `with_css` rule (`* { … }`) is scoped node-only (`[start, start]`) →
-        //    inline-style semantics: it applies to the OWNER only, so a non-root `background` can't
-        //    leak to descendants/siblings (#47 leak fix).
-        //  - a component rule with a real selector (`.menu-item`, from `add_component_css`) is
-        //    scoped to the whole subtree (`[start, end]`) so its selector matches descendants of
-        //    the owner (a menu container styling its `.menu-item` children). Compounded with the
-        //    rest of the path, `[Root(range), Class(x)]` means "a node in range that also matches
-        //    `.x`".
+        // `Root(range)` scopes rules to `[start, start]` (bare `with_css` inline rules) or
+        // `[start, end]` (component stylesheets via `add_component_css`).
         Root(range) => range.contains(node_id.index()),
         Type(t) => node_data.get_node_type().get_path() == *t,
         Class(c) => node_data.has_class(c.as_str()),
         Id(id) => node_data.has_id(id.as_str()),
-        // `:root` matches the document root element (NodeId::ZERO, the topmost
-        // element). Handled here rather than in `match_pseudo_selector` because it
-        // needs `node_id`. Equivalent to `html` but with pseudo-class specificity.
+        // `:root` matches `NodeId::ZERO` (handled here because it needs `node_id`).
         PseudoSelector(CssPathPseudoSelector::Root) => node_id.index() == 0,
         PseudoSelector(p) => {
             match_pseudo_selector(p, html_node, expected_path_ending, is_last_content_group)
@@ -1081,12 +969,8 @@ fn match_single_selector(
     }
 }
 
-/// Matches an attribute selector (`[name]`, `[name="v"]`, `[name~="v"]`, ...) against a node.
-///
-/// Some attributes (notably `class`) are stored as multiple separate entries in
-/// `node_data.attributes()` rather than a single space-joined string. We collect
-/// every matching value and treat the matcher as "any value satisfies the op",
-/// so that `[class~="primary"]` matches a node with classes `foo primary bar`.
+/// Matches an attribute selector against `node_data`, checking across all entries for
+/// multi-valued attributes such as `class`.
 fn match_attribute_selector(sel: &CssAttributeSelector, node_data: &NodeData) -> bool {
     let name = sel.name.as_str();
     let target = sel.value.as_ref().map(azul_css::AzString::as_str);
@@ -1189,9 +1073,7 @@ fn match_pseudo_selector(
             // If not specifically looking for :lang, it doesn't match structurally
             false
         }
-        // `::placeholder` styles PAINTED GLYPHS, not the node, so it can only
-        // match the dedicated resolve the engine does for the prompt - the
-        // same "expected ending" gate the interactive pseudos use.
+        // `::placeholder` only matches when specifically requested via `expected_path_ending`.
         CssPathPseudoSelector::Placeholder => match_interactive_pseudo(
             &CssPathPseudoSelector::Placeholder,
             expected_path_ending,

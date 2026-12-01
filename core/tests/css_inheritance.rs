@@ -1,12 +1,7 @@
-//! CSS Inheritance and Cascade Tests
+//! CSS inheritance and cascade integration tests for `CssPropertyCache::computed_values`.
 //!
-//! Tests the computed values cache system (Option C from CSS_INHERITANCE_PROBLEM_REPORT.md)
-//! Verifies that:
-//! 1. Inherited properties correctly cascade from parent to child
-//! 2. Explicit values override inherited values
-//! 3. Multiple levels of nesting work correctly
-//! 4. Updates to parent styles correctly invalidate children
-//! 5. User-agent styles integrate properly with inheritance
+//! Covers parent-to-child inheritance, explicit overrides, nested elements, parent invalidation,
+//! UA defaults, and relative `em` / percentage font-size resolution.
 
 use azul_core::{
     dom::{Dom, NodeType},
@@ -33,10 +28,8 @@ fn find_prop<'a>(
         .map(|idx| &computed[idx].1)
 }
 
-// Helper macro to create a StyledDom and get the necessary references.
-// Explicitly calls compute_inherited_values to populate computed_values
-// (the compact cache builder handles inheritance directly in compact format
-// and does not populate computed_values).
+// Create a `StyledDom` and populate `computed_values` via `compute_inherited_values`
+// (the compact cache builder handles inheritance directly without populating `computed_values`).
 macro_rules! setup_test {
     ($dom:expr) => {{
         let mut dom = $dom;
@@ -299,9 +292,9 @@ fn test_mixed_inherited_and_explicit_properties() {
 
 #[test]
 fn test_non_inheritable_property_not_inherited() {
-    // Test that non-inheritable properties (like width) are NOT inherited:
+    // Test that non-inheritable properties (like width) are not inherited:
     // <div style="width: 200px">
-    //   <p>Text</p>  <!-- should NOT inherit width -->
+    //   <p>Text</p>  <!-- should not inherit width -->
     // </div>
 
     use azul_css::{
@@ -328,10 +321,10 @@ fn test_non_inheritable_property_not_inherited() {
     let p_id = azul_core::dom::NodeId::new(1); // p
 
     if let Some(p_computed) = cache.computed_values.values_for_opt(p_id.index()) {
-        // Width should NOT be inherited from parent (200px)
-        // Test the ORIGIN of the property, not just its value
+        // Width should not be inherited from parent (200px);
+        // verify the origin of the property, not just its value.
         if let Some(prop_with_origin) = find_prop(&p_computed, &CssPropertyType::Width) {
-            // The KEY test: Width should have origin Own (from UA CSS), NOT Inherited
+            // Key test: width should have origin Own (from UA CSS), not Inherited
             assert_eq!(
                 prop_with_origin.origin,
                 CssPropertyOrigin::Own,
@@ -664,8 +657,7 @@ fn test_em_on_font_size_refers_to_parent() {
                 ),
         );
 
-    // NOTE: setup_test! already calls StyledDom::new which calls compute_inherited_values
-    // So we should NOT call it again, as that would re-process with already-resolved values
+    // setup_test! already calls compute_inherited_values; avoid calling it twice on resolved values.
     let (_styled_dom, cache) = setup_test!(dom);
 
     let div_id = azul_core::dom::NodeId::new(0); // div
@@ -710,7 +702,7 @@ fn test_em_on_font_size_refers_to_parent() {
         .get_property()
         .expect("p FontSize should have value");
 
-    // The key test: p's font-size should be RESOLVED to Px, not still in Em
+    // Key check: p's font-size should be resolved to Px, not remain in Em
     assert_eq!(
         p_size_val.inner.metric,
         SizeMetric::Px,
@@ -783,7 +775,7 @@ fn test_em_without_ancestor_absolute_unit() {
             Dom::create_text_do_not_use_without_block_level_wrapper("Text"),
         ));
 
-    // NOTE: setup_test! already calls StyledDom::new which calls compute_inherited_values
+    // setup_test! already calls compute_inherited_values.
     let (_styled_dom, cache) = setup_test!(dom);
 
     let div_id = azul_core::dom::NodeId::new(0); // div
@@ -803,7 +795,7 @@ fn test_em_without_ancestor_absolute_unit() {
         .get_property()
         .expect("div FontSize should have value");
 
-    // The key test: div's font-size should be RESOLVED to Px
+    // Key check: div's font-size should be resolved to Px
     assert_eq!(
         div_size_val.inner.metric,
         SizeMetric::Px,

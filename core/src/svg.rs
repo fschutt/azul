@@ -1,15 +1,7 @@
-//! SVG rendering and path tessellation.
+//! SVG path types, transforms, and Lyon-based geometric tessellation.
 //!
-//! This module provides functionality for parsing, manipulating, and rendering SVG paths.
-//! It includes:
-//!
-//! - **Path tessellation**: Converts SVG paths into triangle meshes for GPU rendering
-//! - **Stroke generation**: Creates stroked paths with various line join and cap styles
-//! - **Transform support**: Applies CSS transforms to SVG elements
-//! - **Style parsing**: Handles SVG fill, stroke, opacity, and other attributes
-//!
-//! The module uses Lyon for geometric tessellation and generates vertex/index buffers
-//! that can be uploaded to WebRender for hardware-accelerated rendering.
+//! Provides SVG fill/stroke styles, `viewBox` and `transform` helpers, and vertex/index buffer
+//! generation for WebRender upload.
 
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
@@ -119,7 +111,7 @@ impl SvgLine {
         self.end
     }
 
-    /// Returns the parametric `t` value (0.0–1.0) at the given arc-length offset.
+    /// Returns the parametric `t` value (0.0-1.0) at the given arc-length offset.
     #[must_use]
     pub fn get_t_at_offset(&self, offset: f64) -> f64 {
         offset / self.get_length()
@@ -662,10 +654,9 @@ impl SvgAffine {
         *self == Self::IDENTITY
     }
 
-    /// An `<svg>`'s user space -> its box: the viewBox `(min_x, min_y,
-    /// width, height)` scaled onto a box `box_width` x `box_height` (each
-    /// axis on its own, as the clip masks map it), the box's origin at 0.
-    /// Identity for an empty viewBox.
+    /// Maps `<svg>` user space from `viewBox` (`min_x`, `min_y`, `width`, `height`) onto a
+    /// `box_width` x `box_height` rectangle at origin `(0, 0)` with independent per-axis scaling,
+    /// returning the identity transform for an empty `viewBox`.
     #[must_use]
     pub fn view_box_mapping(
         view_box: (f32, f32, f32, f32),
@@ -695,20 +686,17 @@ impl SvgAffine {
     }
 }
 
-/// Parse an SVG `transform` attribute: a LIST of transform functions, separated
-/// by whitespace and / or commas.
+/// Parses an SVG `transform` attribute as a list of transform functions separated by
+/// whitespace or commas.
 ///
-/// The functions are `matrix(a b c d e f)`, `translate(tx [ty])`,
-/// `scale(sx [sy])`, `rotate(angle [cx cy])`, `skewX(angle)` and
-/// `skewY(angle)`. The list applies RIGHT TO LEFT (SVG 1.1 7.6:
-/// `translate(8) scale(2)` scales first, then moves). An empty list, or one
-/// with an unknown function or junk, is no transform (identity). The result
-/// maps the element's user space into its parent's.
+/// Supports `matrix`, `translate`, `scale`, `rotate`, `skewX`, and `skewY`, applied
+/// right-to-left (SVG 1.1 section 7.6) to map element user space into parent space.
+/// Empty or malformed inputs return the identity transform.
 #[must_use]
 pub fn parse_svg_transform(s: &str) -> SvgAffine {
     let is_separator = |c: char| c == ',' || c.is_ascii_whitespace();
-    // `None` until the first function: a one-function list is that function
-    // EXACTLY (no multiply by identity, which turns +-inf into NaN).
+    // `None` until the first function so a single-function list skips identity multiplication
+    // (which would turn +-inf into NaN).
     let mut result: Option<SvgAffine> = None;
     let mut rest = s;
     loop {
@@ -734,7 +722,7 @@ pub fn parse_svg_transform(s: &str) -> SvgAffine {
         let Some(function) = svg_transform_function(rest[..open].trim(), &args) else {
             return SvgAffine::IDENTITY;
         };
-        // Each later function applies BEFORE the ones already read.
+        // Each later function applies before the accumulated transform.
         result = Some(result.map_or(function, |so_far| function.then(&so_far)));
         rest = &rest[close + 1..];
     }
@@ -842,24 +830,14 @@ impl SvgMultiPolygon {
 }
 
 impl SvgMultiPolygon {
-    /// How finely a curve is subdivided when the path is treated as an area.
-    ///
-    /// Sixteen segments per curve keeps the error under a tenth of a pixel for
-    /// any curve small enough to be clicked on, and the cost is a handful of
-    /// multiplies on a path that is already bounded by the shape it draws.
+    /// Curve subdivision count when flattening a path for area hit-testing (keeps curve error
+    /// below 0.1 px for interactive shapes).
     const FLATTEN_STEPS: usize = 16;
 
-    /// Is `(x, y)` inside this path, by the NONZERO winding rule?
+    /// Returns `true` if `(x, y)` lies inside this path under the nonzero winding rule.
     ///
-    /// What a shape's own geometry means for input: an SVG element occupies a
-    /// rectangular BOX in layout, but the thing the user sees and aims at is
-    /// the path. Hit-testing the box makes the transparent corners of a
-    /// circular button clickable and, worse, makes them SHADOW whatever is
-    /// behind them - which is exactly the complaint a clip-path is supposed to
-    /// answer.
-    ///
-    /// Coordinates are in the path's own space; the caller maps the pointer
-    /// into it. Open subpaths are treated as closed, as SVG does when filling.
+    /// Coordinates are in the path's own space; open subpaths are implicitly closed.
+    /// Used for SVG hit-testing so transparent corners outside the shape do not intercept hits.
     #[must_use]
     pub fn contains_point(&self, x: f32, y: f32) -> bool {
         let mut winding = 0i32;
@@ -907,9 +885,7 @@ impl SvgMultiPolygon {
     /// The requested bounds as `SvgRect` (passed as `SvgRect`).
     #[must_use]
     pub fn get_bounds(&self) -> SvgRect {
-        // Seed from the FIRST item found in ANY ring, not specifically rings[0].items[0]:
-        // an empty first ring used to make the old seed-or-bail return SvgRect::default()
-        // and silently drop every later ring's geometry.
+        // Seed from the first item found in any ring so an empty first ring does not drop later rings.
         let mut bounds: Option<SvgRect> = None;
         for ring in &self.rings {
             for item in &ring.items {
@@ -1186,23 +1162,18 @@ pub struct SvgCircle {
     pub radius: f32,
 }
 
-/// Which side of the segment `a -> b` the point `(x, y)` is on.
-///
-/// Positive = left. Used by the winding test; a separate function because the
-/// sign convention is the whole subtlety and naming it makes the two branches
-/// above readable.
+/// Returns the signed 2D cross product of `a -> b` against `(x, y)` (positive when left of
+/// the segment), used by the winding test.
 #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target +fma
 fn cross_sign(a: SvgPoint, b: SvgPoint, x: f32, y: f32) -> f32 {
     (b.x - a.x) * (y - a.y) - (x - a.x) * (b.y - a.y)
 }
 
 impl SvgPath {
-    /// Flatten this ring into a polyline, subdividing every curve into
-    /// `steps` segments.
+    /// Flatten this ring into a polyline, subdividing every curve into `steps` segments.
     ///
-    /// Deliberately not de-duplicating shared endpoints: the winding test
-    /// walks the list cyclically and a repeated point contributes a
-    /// zero-length segment, which crosses nothing.
+    /// Shared endpoints are kept as zero-length segments, which add zero crossings in the
+    /// cyclic winding test.
     #[must_use]
     // The curve arms bind a/b/cc/d and the parameter t: those single letters
     // ARE the notation the Bezier basis formulas below are read in.
@@ -1535,8 +1506,7 @@ fn compute_svg_transform_uniforms(
         RotationMode::ForWebRender,
     );
 
-    // NOTE: OpenGL draws are column-major, while ComputedTransform3D
-    // is row-major! Need to transpose the matrix!
+    // OpenGL uniforms are column-major while `ComputedTransform3D` is row-major, so transpose.
     let m = computed_transform.get_column_major().m;
     let matrix: [f32; 16] = core::array::from_fn(|i| m[i / 4][i % 4]);
 

@@ -1,40 +1,9 @@
-//! POD types for `<webview>`: a native web view embedded as a node.
+//! POD types for embedded `<webview>` nodes and navigation lifecycle events.
 //!
-//! The sign-in page of a cloud drive (`Dropbox`, `OneDrive`, ...) has to run
-//! in a browser, and its redirect back to the app has to be CAUGHT by the
-//! app: the provider sends the browser to the app's redirect URI (a loopback
-//! `http://127.0.0.1:<port>/callback?code=..` or a custom scheme), and what
-//! the app wants is the `code` in it, not a page load. `<webview src=..>`
-//! shows such a page inside the app's window and asks the app about every
-//! top-level navigation BEFORE it happens, so the app can cancel the one that
-//! carries its code.
-//!
-//! What a web view may do is deliberately little:
-//!
-//! - no `JavaScript` bridge: the page cannot call into the app and the app
-//!   evaluates no script in the page; the four events below are the only
-//!   channel between them;
-//! - cookies and storage live in a per-app store that is gone when the app
-//!   quits, unless the node asks for a persistent one
-//!   (`storage="persistent"`); never in the system browser's;
-//! - `file://` pages are refused before the app is asked.
-//!
-//! The node type (`NodeType::WebView`) carries [`WebViewConfig`] inline; the
-//! page is the node's `src` attribute, as on an iframe, so a changed `src` on
-//! the same node navigates the view it already has. The engine half (which
-//! views are mounted, where they are on screen, what the backend has to do)
-//! is `azul_layout::managers::webview`; the native views live in `azul-dll`.
-//!
-//! # Events, and allowing or cancelling a navigation
-//!
-//! Each event is fired at the web view's node only (the `WebView*` variants
-//! of `ComponentEventFilter`); its payload is read with
-//! `CallbackInfo::get_webview_event`. [`WebViewEvent::NavigationRequested`]
-//! is cancelable: a callback that calls `CallbackInfo::prevent_default`
-//! cancels the navigation - the idiom of the web's `navigate` event and of
-//! Electron's `will-navigate`. Every main-frame navigation is asked about,
-//! the initial `src` and an app's own `webview_navigate` included; sub-frames
-//! are not.
+//! `NodeType::WebView` stores [`WebViewConfig`] inline and uses the `src` attribute for its URL.
+//! Main-frame navigations emit [`WebViewEvent::NavigationRequested`], which callbacks can cancel
+//! via `CallbackInfo::prevent_default`. Web views run without a JavaScript bridge, refuse `file://`
+//! URLs, and isolate cookies and storage in per-app ephemeral or persistent stores.
 
 use alloc::{string::String, vec::Vec};
 
@@ -222,17 +191,14 @@ pub enum WebViewCommand {
     Navigate(AzString),
     /// Load the current page again.
     Reload,
-    /// Go one entry back in the view's history (nothing at its start).
+    /// Go one entry back in the view's history (no-op at the start).
     GoBack,
 }
 
-/// The event `event` is dispatched as, aimed at the web view `node`.
+/// Builds a `SyntheticEvent` for `event` targeting the web view `node`.
 ///
-/// Built with the shape of the other component events (`EventSource::Lifecycle`,
-/// `EventPhase::Target`): the dispatcher fires the node's own
-/// `ComponentEventFilter` callbacks and nothing else - no capture, no bubble.
-/// The payload is not in the event: callbacks read it with
-/// `CallbackInfo::get_webview_event`.
+/// Dispatched at `EventPhase::Target` only (no capture or bubble) to the node's
+/// `ComponentEventFilter` callbacks; callbacks read the payload via `CallbackInfo::get_webview_event`.
 #[must_use]
 pub fn create_webview_event(
     event: &WebViewEvent,
@@ -258,10 +224,9 @@ pub fn create_webview_event(
 /// (`application/x-www-form-urlencoded`: `%XX` escapes, `+` as a space), or
 /// `None` when the query has no parameter of that name.
 ///
-/// Reads the QUERY only - after the first `?`, before the `#` - so a path
-/// segment or a fragment that happens to say `code=` is never taken for a
-/// parameter. The first of a repeated parameter wins, a bare key (`?flag`)
-/// is the empty value, and an escape that is not one (`%zz`) stays as written.
+/// Reads only the query component (after the first `?` and before `#`), so path segments or
+/// fragments containing `code=` are ignored. The first occurrence wins for repeated keys, bare keys
+/// (`?flag`) yield `""`, and invalid `%` escapes stay as written.
 #[must_use]
 pub fn url_query_param(url: &str, name: &str) -> Option<String> {
     let without_fragment = url.split_once('#').map_or(url, |(before, _)| before);

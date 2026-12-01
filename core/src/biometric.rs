@@ -1,17 +1,7 @@
-//! POD types for the biometric-authentication surface
-//! (SUPER_PLAN_2 §1 feature 4 + research/02).
+//! POD types for request-driven biometric authentication.
 //!
-//! Defined here in `azul-core` so the request config and result types
-//! can cross the FFI without `azul-layout` having to be a dependency.
-//! The stateful side (latest result, sync availability, async result
-//! channel) lives in `azul_layout::managers::biometric::BiometricManager`
-//! and re-exports these types for the existing import paths.
-//!
-//! Unlike geolocation (a continuous probe-driven subscription), biometric
-//! auth is **request-driven**: a callback asks `App::request_biometric_auth`
-//! with a [`BiometricPrompt`]; the OS draws its own modal; the platform
-//! backend parks the [`BiometricResult`] in the manager's async channel
-//! when the user responds.
+//! Defines FFI-safe prompt and result types in `azul-core` without depending on `azul-layout`;
+//! stateful availability and async results live in `azul_layout::managers::biometric::BiometricManager`.
 
 use azul_css::AzString;
 
@@ -35,8 +25,7 @@ pub enum BiometricKind {
 }
 
 impl BiometricKind {
-    /// `true` for any real sensor — i.e. anything except `NotAvailable`.
-    /// Lets the demo gate decide whether to even offer a biometric unlock.
+    /// Returns `true` for any available biometric sensor (anything except `NotAvailable`).
     #[must_use]
     pub const fn is_available(&self) -> bool {
         !matches!(self, Self::NotAvailable)
@@ -72,20 +61,15 @@ pub enum BiometricResult {
 }
 
 impl BiometricResult {
-    /// `true` when the user successfully unlocked — either by biometric
-    /// match (`Authenticated`) or by the OS passcode fallback
-    /// (`FellBackToPasscode`). The vault gate keys off this.
+    /// Returns `true` if authentication succeeded via biometrics (`Authenticated`) or OS passcode
+    /// fallback (`FellBackToPasscode`).
     #[must_use]
     pub const fn is_success(&self) -> bool {
         matches!(self, Self::Authenticated | Self::FellBackToPasscode)
     }
 }
 
-// FFI Option wrapper. `CallbackInfo::get_biometric_result() ->
-// Option<BiometricResult>` returns `None` until the first request
-// completes; this is the no-codegen prerequisite for that accessor
-// (mirrors `OptionLocationFix`). The `availability` accessor returns a
-// bare `BiometricKind` (NotAvailable encodes "none"), so no Option there.
+// FFI Option wrapper for `CallbackInfo::get_biometric_result()` (`None` until completion).
 impl_option!(
     BiometricResult,
     OptionBiometricResult,

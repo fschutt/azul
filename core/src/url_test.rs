@@ -31,7 +31,7 @@ mod autotest_generated {
 
     use super::*;
 
-    /// Structural invariants that must hold for ANY `Url`, however it was built.
+    /// Structural invariants that must hold for any `Url`, however it was built.
     ///
     /// Only checks properties derivable from the type's own contract, so it is
     /// safe to apply to the output of the external `url` crate parser too.
@@ -61,9 +61,7 @@ mod autotest_generated {
         assert_eq!(u.clone(), *u);
     }
 
-    // ---------------------------------------------------------------------
     // Url::default() / getters / predicates on degenerate instances
-    // ---------------------------------------------------------------------
 
     #[test]
     fn default_url_is_inert_and_does_not_panic() {
@@ -127,9 +125,7 @@ mod autotest_generated {
         assert!(Url::from_parts("http", "h", 0, "/").is_http());
     }
 
-    // ---------------------------------------------------------------------
-    // Url::from_parts — constructor, no panics, invariants
-    // ---------------------------------------------------------------------
+    // Url::from_parts -- constructor, no panics, invariants
 
     #[test]
     fn from_parts_omits_default_and_sentinel_ports_only() {
@@ -249,9 +245,7 @@ mod autotest_generated {
         assert_url_invariants(&u);
     }
 
-    // ---------------------------------------------------------------------
     // Display / serializer
-    // ---------------------------------------------------------------------
 
     #[test]
     fn url_display_never_reinterprets_the_href() {
@@ -304,9 +298,7 @@ mod autotest_generated {
         assert_eq!(format!("{e}"), "url feature not enabled");
     }
 
-    // ---------------------------------------------------------------------
     // FFI result type
-    // ---------------------------------------------------------------------
 
     #[test]
     fn ffi_result_round_trips_both_variants() {
@@ -358,11 +350,9 @@ mod autotest_generated {
         assert_ne!(c, d, "…but the port field still distinguishes them");
     }
 
-    // =====================================================================
-    // Parser tests — only meaningful with the `url` feature.
-    // =====================================================================
+    // Parser tests (require the `url` feature).
 
-    /// Parse `s`; if it succeeds, assert the general invariants AND that
+    /// Parse `s`; if it succeeds, assert the general invariants and that
     /// re-parsing the serialization is a fixed point (`parse(as_str(x)) == x`).
     ///
     /// Used for inputs whose accept/reject verdict is the `url` crate's business:
@@ -434,7 +424,7 @@ mod autotest_generated {
         ] {
             let r = Url::parse(s);
             if let Ok(ref u) = r {
-                // If the parser DOES accept it, the result must still be coherent.
+                // If the parser does accept it, the result must still be coherent.
                 assert_url_invariants(u);
             } else {
                 assert!(!r.unwrap_err().message.as_str().is_empty());
@@ -559,7 +549,7 @@ mod autotest_generated {
     #[cfg(feature = "url")]
     #[test]
     fn parse_normalizes_leading_and_trailing_whitespace_deterministically() {
-        // Either the junk is stripped (spec behaviour) or the input is rejected —
+        // Either the junk is stripped (spec behavior) or the input is rejected --
         // never a Url carrying stray whitespace in its href.
         match Url::parse("  https://example.com/  ") {
             Ok(u) => {
@@ -669,7 +659,7 @@ mod autotest_generated {
         let parsed = Url::parse(built.as_str()).expect("from_parts output must be parseable");
         assert_eq!(parsed, built, "from_parts must be a faithful serializer");
 
-        // Elided default port: the href round-trips, but the port FIELD does not —
+        // Elided default port: the href round-trips, but the port field does not --
         // the parser reports the 0 sentinel where from_parts kept 443. The two
         // disagree on `port` yet must still agree on `effective_port()`.
         let built = Url::from_parts("https", "example.com", 443, "/a");
@@ -682,9 +672,7 @@ mod autotest_generated {
         assert_eq!(parsed.effective_port(), 443);
     }
 
-    // ---------------------------------------------------------------------
     // Url::join
-    // ---------------------------------------------------------------------
 
     #[cfg(feature = "url")]
     #[test]
@@ -839,9 +827,7 @@ mod autotest_generated {
         assert_url_invariants(&u);
     }
 
-    // =====================================================================
-    // Stub tests — the `url` feature is OFF, parse/join are const Err stubs.
-    // =====================================================================
+    // Stub tests (`url` feature disabled; parse/join are const Err stubs).
 
     #[cfg(not(feature = "url"))]
     #[test]
@@ -900,9 +886,8 @@ mod autotest_generated {
     }
 }
 
-/// iOS starts no process, and `Url::open` answered `false` there (`opener_command` had no arm for it): an app could not
-/// open a page, and the "permission refused: open the settings" path of every app had nowhere to go. The decision is
-/// the platform's own opener for a URL, and none for a path (there is no file manager to show it in).
+/// iOS `opener_command` returns the platform opener for URLs (including `app-settings:`)
+/// and `None` for local file paths.
 #[cfg(feature = "std")]
 mod ios_opener {
     use super::*;
@@ -938,12 +923,10 @@ mod ios_opener {
     }
 }
 
-/// Android starts no process either, and `Url::open` answered `false` there (`opener_command` had no arm for it): an app could
-/// not open a page, and `CallbackInfo::open_app_settings` (the "permission refused for good: open the settings" path of every app)
-/// answered `Unsupported`. The decision is the activity the shell starts for a URL, and none for a path (there is no file manager
-/// to show it in).
+/// Android `opener_command` launches the shell URL activity for URLs (including app settings URLs)
+/// and returns `None` for local file paths.
 ///
-/// Mutation: the `"android"` arm of `opener_command` removed.
+/// Mutation: removing the `"android"` arm of `opener_command` fails these tests.
 #[cfg(feature = "std")]
 mod android_opener {
     use super::*;

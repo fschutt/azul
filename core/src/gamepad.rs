@@ -1,18 +1,8 @@
-//! POD types for the gamepad / game-controller surface
-//! (SUPER_PLAN_2 §1 feature 6 + research/03 §"Feature 6").
+//! POD types for cross-platform gamepad input (`GamepadId`, `GamepadButton`, `GamepadAxis`,
+//! `GamepadState`).
 //!
-//! Cross-platform controller input: `gilrs` on the desktop
-//! (Windows / Linux / macOS), iOS `GCController` + Android `InputDevice`
-//! on mobile (research/03). Defined here in `azul-core` so the manager +
-//! accessors cross the FFI without `azul-layout` as a dependency; the
-//! stateful side lives in `azul_layout::managers::gamepad::GamepadManager`.
-//!
-//! Poll model, like the sensors: the backend keeps a [`GamepadState`]
-//! snapshot per connected pad current, and a callback reads the latest each
-//! frame (`CallbackInfo::get_gamepad_state`) to drive movement / menus.
-//! Button + axis naming follows the SDL / gilrs "standard gamepad" mapping,
-//! so the face buttons are Xbox-style: South = A, East = B, West = X,
-//! North = Y.
+//! Stateful polling lives in `azul_layout::managers::gamepad::GamepadManager`. Face buttons
+//! follow the SDL/gilrs standard layout (South = A, East = B, West = X, North = Y).
 
 /// Stable identifier assigned by the backend on connect for the lifetime of a gamepad
 /// connection (normalized to `u32`).
@@ -64,10 +54,7 @@ pub enum GamepadButton {
     DPadLeft,
     /// D-pad right.
     DPadRight,
-    // APPENDED at the end for ABI stability — the bitset in
-    // `GamepadState::buttons` is indexed by DISCRIMINANT, so inserting any of
-    // these in the middle would silently renumber every bit above it and turn
-    // a saved keybinding into a different button.
+    // Appended at the end for ABI stability: `GamepadState::buttons` indexes by discriminant.
     /// A miscellaneous button the vendor did not standardise: the Xbox Series
     /// share button, the `DualSense` create button, the Switch capture button.
     Misc1,
@@ -109,10 +96,7 @@ pub enum GamepadAxis {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GamepadState {
-    // Field order is by DECREASING ALIGNMENT, not by topic. `#[repr(C)]`
-    // lays these out literally, so an align-1 bool between align-4 floats
-    // costs 3 bytes of padding each time — the FFI checker flags it, and at
-    // one GamepadState per pad per frame it is not free.
+    // Ordered by decreasing alignment to minimize padding in `#[repr(C)]` layout.
     /// Which pad this snapshot is for.
     pub id: GamepadId,
     /// Pressed-button bitset - bit `n` set the `GamepadButton` with
@@ -210,7 +194,7 @@ impl Default for GamepadState {
 }
 
 impl GamepadState {
-    /// An empty (disconnected) state for `id` — all buttons up, axes zero.
+    /// An empty (disconnected) state for `id` -- all buttons up, axes zero.
     #[must_use]
     pub const fn empty(id: GamepadId) -> Self {
         Self {

@@ -1,37 +1,9 @@
-//! POD types for the system-keyring surface
-//! (SUPER_PLAN_2 §4 P4.2 + research/02 §0 "hardware-bound" storage).
+//! POD request and result types for the OS system-keyring surface.
 //!
-//! A secret store backed by the OS keyring: iOS/macOS Keychain (`SecItem*`,
-//! optionally a `SecAccessControl` of `userPresence` / `biometryCurrentSet`), Android
-//! `KeyStore` (a key with `setUserAuthenticationRequired`, opened through a
-//! `BiometricPrompt` `CryptoObject`), Linux libsecret, Windows Credential Manager +
-//! the Windows Hello key. Defined here in `azul-core` so the request/result types
-//! cross the FFI without `azul-layout` being a dependency; the stateful side lives in
-//! `azul_layout::managers::keyring::KeyringManager`.
-//!
-//! One model on every platform (the guide has the table: platform x protection x
-//! enforced-by):
-//!
-//! - A secret has a [`KeyringProtection`]: `DeviceUnlocked` (never a sheet), `UserPresence` (a
-//!   biometric OR the device passcode on every read), `Biometric` (a biometric only, invalidated
-//!   when the enrolled set changes).
-//! - The user-check sheet appears only for [`KeyringRequest::Unlock`] and a protected
-//!   [`KeyringRequest::Store`]; a `Get`, a worker thread's blocking call and a quiet call on a
-//!   protected item answer [`KeyringResult::WouldPrompt`] without showing anything.
-//! - The answer says why: [`KeyringResult::Cancelled`] (the user dismissed the sheet),
-//!   `Failed` (no match), `LockedOut`, `NotEnrolled`, `Invalidated` (the enrolled set changed:
-//!   store again), `Denied` (the system refused this app), `WouldPrompt` (a check would be
-//!   needed, none was shown).
-//! - [`KeyringNeed`] (what a read of this key needs) and [`KeyringSupport`] (what this device
-//!   does for a level, in hardware or in the library) are quiet probes, so an app can explain
-//!   BEFORE the OS sheet.
-//!
-//! Request-driven and channel-delivered, mirroring biometric ([`crate::
-//! biometric`]): an `Unlock` of a protected item shows the OS prompt and
-//! resolves asynchronously, so *every* op resolves through the result
-//! channel for a uniform, engine-agnostic surface. One op is in flight at
-//! a time (the demo reveals one entry at a time); request↔result
-//! correlation by id is a future refinement.
+//! Crosses FFI between `azul-core` and `azul_layout::managers::keyring::KeyringManager` for
+//! macOS/iOS Keychain, Android `KeyStore`, Linux libsecret, and Windows Credential Manager /
+//! Windows Hello. Interactive user checks only run for [`KeyringRequest::Unlock`] and protected
+//! [`KeyringRequest::Store`]; non-interactive reads return [`KeyringResult::WouldPrompt`].
 
 use alloc::string::ToString;
 
@@ -202,17 +174,17 @@ impl KeyringPrompt {
 /// pass.
 ///
 /// The callbacks are `CallbackInfo::keyring_store`, `keyring_store_protected`, `keyring_get`,
-/// `keyring_unlock` and `keyring_delete`. `secret` is an [`AzString`] — the common case is a password / token;
-/// binary blobs are base64-encoded by the caller. `key` is the lookup
-/// name, scoped to a [`KeyringNamespace`] (the app's own unless the call
-/// names one).
+/// `keyring_unlock` and `keyring_delete`. `secret` is an [`AzString`] (typically a password or
+/// token; binary blobs should be base64-encoded by the caller), and `key` is scoped to a
+/// [`KeyringNamespace`] (the app's own unless specified).
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyringRequest {
-    /// Write `secret` under `key`, overwriting any existing value, guarded as `protection` says.
-    /// A level above `DeviceUnlocked` may show the sheet (`prompt`: the Windows Hello key is
-    /// made behind a gesture) and is refused with `NotEnrolled` / `Unavailable` when the device
-    /// cannot meet it: an item is never stored weaker than asked.
+    /// Writes `secret` under `key`, overwriting any existing value while enforcing `protection`.
+    ///
+    /// Protection above `DeviceUnlocked` may display the authentication sheet (`prompt`) and
+    /// returns `NotEnrolled` or `Unavailable` if the device cannot satisfy the requested level;
+    /// items are never downgraded.
     Store {
         key: AzString,
         secret: AzString,
@@ -312,7 +284,7 @@ impl KeyringResult {
         matches!(self, Self::Stored | Self::Retrieved(_) | Self::Deleted)
     }
 
-    /// `true` when the USER'S check did not pass: they cancelled, the biometric did not match,
+    /// `true` when the user's check did not pass: they canceled, the biometric did not match,
     /// or biometrics are locked out. The app offers its own fallback (the password).
     #[must_use]
     pub const fn is_user_refusal(&self) -> bool {
@@ -372,10 +344,8 @@ pub enum KeyringSupport {
     Unavailable,
 }
 
-// FFI Option wrapper for `CallbackInfo::get_keyring_result() ->
-// Option<KeyringResult>` — `None` until the first op completes. Not Copy
-// (carries an `AzString` in `Retrieved`), so `copy = false` (mirrors
-// `OptionNodeType`).
+// FFI Option wrapper for `CallbackInfo::get_keyring_result() -> Option<KeyringResult>` (`copy = false`
+// because `Retrieved` carries an `AzString`).
 impl_option!(
     KeyringResult,
     OptionKeyringResult,

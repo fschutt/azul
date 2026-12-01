@@ -49,9 +49,7 @@ fn get_font_weight(styled: &StyledDom, idx: usize) -> u16 {
     cache.tier2b_text[idx].font_weight
 }
 
-// ===================================================================
 // UA CSS defaults
-// ===================================================================
 
 #[test]
 fn test_h1_display_block_from_ua() {
@@ -115,9 +113,9 @@ fn test_h1_font_size_from_ua() {
     );
     let s = styled(dom, "");
     let h1_fs = get_font_size_u32(&s, 2);
-    // The compact builder resolves em→px during inheritance:
+    // The compact builder resolves em -> px during inheritance:
     // H1 UA font-size = 2em, parent (Body) font-size = 16px (default)
-    // → resolved = 2 × 16 = 32px = PixelValue::px(32.0)
+    // -> resolved = 2 * 16 = 32px = PixelValue::px(32.0)
     // Encoding: metric=Px(0), number=FloatValue(32000)
     // encode_pixel_value_u32: (32000 << 4) | 0 = 512000
     assert_ne!(h1_fs, 0, "H1 font-size should not be 0 (unset)");
@@ -134,9 +132,7 @@ fn test_h1_font_size_from_ua() {
     );
 }
 
-// ===================================================================
 // Author CSS overrides
-// ===================================================================
 
 #[test]
 fn test_author_css_display_flex_overrides_ua_block() {
@@ -169,9 +165,7 @@ fn test_global_star_doesnt_override_ua_display() {
     );
 }
 
-// ===================================================================
 // Inheritance
-// ===================================================================
 
 #[test]
 fn test_font_weight_inherits_from_parent() {
@@ -223,9 +217,7 @@ fn test_display_does_not_inherit() {
     );
 }
 
-// ===================================================================
 // Inline CSS priority
-// ===================================================================
 
 #[test]
 fn test_inline_css_overrides_stylesheet() {
@@ -267,9 +259,7 @@ fn test_inline_css_overrides_stylesheet() {
     );
 }
 
-// ===================================================================
 // Background color (non-compact, paint-time property)
-// ===================================================================
 
 #[test]
 fn test_background_color_via_class_selector() {
@@ -305,11 +295,7 @@ fn test_background_color_via_class_selector() {
     );
 }
 
-// ===================================================================
-// Round-trip: CSS → compact cache → getter reads
-// Tests that the compact builder encodes values correctly AND the
-// layout engine's getters decode them back to the original values.
-// ===================================================================
+// Round-trip: CSS -> compact cache -> getter reads (encoding and decoding parity)
 
 /// Helper: create a styled dom with a body child div that has the given CSS
 fn styled_div_with_css(css: &str) -> StyledDom {
@@ -659,9 +645,7 @@ fn test_percentage_width_in_compact_cache() {
     );
 }
 
-// ===================================================================
 // Text color in styled containers
-// ===================================================================
 
 #[test]
 fn test_text_color_inherits_from_parent_div() {
@@ -688,7 +672,7 @@ fn test_text_color_inherits_from_parent_div() {
         "parent div text_color red should be 255, got {parent_r}"
     );
 
-    // Text node should INHERIT red text color from parent
+    // Text node should inherit red text color from parent
     let child_tc = cc.tier2b_text[3].text_color;
     let child_r = (child_tc >> 24) & 0xFF;
     assert_eq!(
@@ -933,7 +917,7 @@ fn test_multiple_text_children_with_different_parent_styles() {
         "text 'blue text' should have blue color (b=255), got b={blue_b}"
     );
 
-    // Verify they're DIFFERENT
+    // Verify they are different
     assert_ne!(
         red_text_tc, blue_text_tc,
         "red and blue text should have different colors"

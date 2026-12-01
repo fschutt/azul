@@ -1,12 +1,7 @@
-//! `StyledDom` - the result of applying CSS styles to a DOM tree.
+//! `StyledDom` - a DOM tree after applying CSS styles, cascade tables, and derived node indices.
 //!
-//! This module contains [`StyledDom`], which is produced by combining a [`Dom`]
-//! with a [`Css`] stylesheet via [`StyledDom::create`]. It stores the flattened
-//! node hierarchy, per-node styled states, cascade information, and the CSS
-//! property cache. Restyle operations (`restyle_nodes_hover`, etc.) allow
-//! incremental updates when pseudo-class states change at runtime.
-//!
-//! `StyledDom` is the primary input to the layout engine.
+//! Produced from [`Dom`] and [`Css`] via [`StyledDom::create`]; supports incremental pseudo-state
+//! restyling and serves as the primary input to layout.
 
 use alloc::{
     boxed::Box,
@@ -182,16 +177,12 @@ pub struct RestyleResult {
     /// If true and `needs_display_list` is false, we can update via GPU without display list
     /// rebuild
     pub gpu_only_changes: bool,
-    /// The highest `RelayoutScope` seen across all property changes.
+    /// Highest `RelayoutScope` across all changed properties.
     ///
-    /// This enables the IFC incremental layout optimization (Phase 2):
-    /// - `None`      -> repaint only, zero layout work
-    /// - `IfcOnly`   -> only the affected IFC needs re-shaping/repositioning
-    /// - `SizingOnly`-> this node's size changed, parent repositions siblings
-    /// - `Full`      -> full subtree relayout
-    ///
-    /// When `max_relayout_scope <= IfcOnly`, the layout engine can skip
-    /// full `calculate_layout_for_subtree` and use the IFC fast path instead.
+    /// - `None`: repaint only, no layout work
+    /// - `IfcOnly`: re-shape and reposition the affected IFC only
+    /// - `SizingOnly`: node size changed; parent repositions siblings
+    /// - `Full`: full subtree relayout
     pub max_relayout_scope: RelayoutScope,
 }
 
@@ -362,10 +353,8 @@ impl StyledNodeState {
             && !self.backdrop
             && !self.dragging
             && !self.drag_over
-            // The `::placeholder` pseudo-ELEMENT is NOT the normal state:
-            // leaving it out here sent the prompt's resolve down the
-            // compact-cache fast path, which is keyed for the normal state,
-            // so a `::placeholder` rule silently never applied.
+            // Exclude `::placeholder` from the resting state so rules targeting
+            // it do not get skipped by the normal-state compact-cache fast path.
             && !self.placeholder
             && !self.seat_focused
             && !self.focus_visible
@@ -477,13 +466,8 @@ fn test_css_styling_with_nested_divs() {
     _styled_dom.add_component_css(css.0);
 }
 
-/// Regression test for the calc.c "frame ≥2 loses all backgrounds" bug:
-/// `recompute_inheritance_and_compact_cache()` must reproduce the
-/// `hot_flags` that `create_from_compact_dom` produced on frame 1. If the
-/// recompute path silently drops to the getters-only `build_compact_cache`
-/// variant, `HOT_FLAG_HAS_BACKGROUND` is never written, the renderer's
-/// `has_any_background()` negative fast-path returns false for every node,
-/// and every painted background vanishes on the next layout pass.
+/// Regression test verifying `recompute_inheritance_and_compact_cache()` writes
+/// the same `hot_flags` (such as `HOT_FLAG_HAS_BACKGROUND`) as `create_from_compact_dom`.
 #[test]
 fn test_recompute_preserves_hot_flag_has_background() {
     use azul_css::compact_cache::HOT_FLAG_HAS_BACKGROUND;
@@ -632,7 +616,7 @@ impl StyleFontFamiliesHash {
 pub struct NodeHierarchyItemId {
     /// Zero-based node index stored as `node_id + 1` internally (`0` = `None` sentinel).
     // Uses 1-based encoding: 0 = None, n > 0 = Some(NodeId(n-1))
-    // Do NOT use directly as an array index!
+    // Do not use directly as an array index!
     inner: usize,
 }
 
@@ -786,17 +770,10 @@ impl Iterator for HierarchyAncestors<'_> {
     }
 }
 
-/// THE ancestor walk over a `NodeHierarchy` - the DOM-tree twin of
-/// `LayoutTree::ancestor_chain`.
+/// Walks ancestors of `node` in `hierarchy`, nearest first, optionally including `node` itself
+/// per `inclusivity`.
 ///
-/// Yields `node` (only when `inclusivity` says so) followed by every parent up
-/// to the root, nearest first. `inclusivity` is an argument rather than a
-/// property of the function's name because that is exactly the distinction
-/// `ScrollManager::find_scroll_parent` used to bury in a `nid != node_id`
-/// guard, where no caller could see it.
-///
-/// The walk is bounded by `hierarchy.len()`: no acyclic path can be longer, so
-/// a corrupt parent chain terminates instead of spinning.
+/// Bounded by `hierarchy.len()` so cyclic parent chains terminate safely.
 #[inline]
 pub fn hierarchy_ancestors(
     hierarchy: &[NodeHierarchyItem],
@@ -904,15 +881,10 @@ impl NodeHierarchyItemVec {
 }
 
 impl NodeDataContainerRef<'_, NodeHierarchyItem> {
-    /// Returns the number of descendant nodes under the given parent.
+    /// Returns the number of descendants under `parent_id`.
     ///
-    /// Descendants are contiguous after the node in pre-order, so they end
-    /// where the first node that is NOT below it starts: the node's next
-    /// sibling - or, for a last child, the next sibling of its nearest
-    /// ancestor that has one; the end of the tree only when no ancestor does.
-    /// (The end of the tree was taken for every last child, so a node closing
-    /// its parent's children claimed every node after it: a Switch's colour
-    /// fade, patched over its "subtree", recoloured the switches below it.)
+    /// Descendants occupy a contiguous pre-order range ending at the node's next sibling (or its
+    /// nearest ancestor's next sibling for a last child, or the end of the tree).
     #[inline]
     #[must_use]
     pub fn subtree_len(&self, parent_id: NodeId) -> usize {
@@ -1053,12 +1025,9 @@ impl_vec_partialord!(ContentGroup, ContentGroupVec);
 impl_vec_clone!(ContentGroup, ContentGroupVec, ContentGroupVecDestructor);
 impl_vec_partialeq!(ContentGroup, ContentGroupVec);
 
-/// The node lists a [`StyledDom`] DERIVES from its node data, each ascending by
-/// node: what is asked per event of "every node that ..." without a walk over
-/// every node. Made in ONE place ([`Self::of`]): `StyledDom::create` and
-/// [`StyledDom::rebuild_derived_node_lists`] call it, and
-/// `StyledDom::append_child_with_index` carries the four lists the same way.
-/// A list added here is carried at those three places and nowhere else.
+/// Node-index lists derived from node data (ascending by `NodeId`), built once by [`Self::of`]
+/// during `StyledDom::create` / [`StyledDom::rebuild_derived_node_lists`] and updated by
+/// `StyledDom::append_child_with_index`.
 struct DerivedNodeLists {
     /// Nodes with a callback on a window event (`EventFilter::Window`).
     window_callbacks: Vec<NodeHierarchyItemId>,
@@ -1211,20 +1180,8 @@ impl StyledDomMemoryReport {
     }
 }
 
-/// `AZ_CASCADE_TRACE=1`: one line per cascade-invalidating decision.
-///
-/// The two questions this exists to answer are the ones that gate any further
-/// work on `CssPropertyCache::css_props` (24.2 MB, the largest remaining line
-/// item): how often is the compact cache REBUILT, and how often does the
-/// dynamic selector context actually change?
-///
-/// `css_props` is written only by `restyle()` and is therefore fully
-/// reproducible from `retained_author_css`, so it could be pruned of
-/// compact-encoded Normal properties and re-derived on demand — but only if
-/// rebuilds are RARE. `prune_compact_normal_props` currently refuses to prune
-/// it, citing a per-frame rebuild; that claim is untested, and the e2e runner
-/// does not exercise `set_dynamic_selector_context` at all, so it cannot be
-/// tested there. Run a real app with this dial to settle it.
+/// Diagnostic trace hook enabled by `AZ_CASCADE_TRACE=1`, logging cascade-invalidating
+/// decisions (compact-cache rebuilds and dynamic selector context updates).
 #[cfg(feature = "std")]
 pub(crate) fn cascade_trace(msg: impl FnOnce() -> String) {
     // The environment's `AZ_CASCADE_TRACE` (installed once at the start): the dial is
@@ -1272,9 +1229,7 @@ impl StyledDom {
         }
     }
 
-    /// Creates a new `StyledDom` by applying CSS styles to a DOM tree.
-    ///
-    /// NOTE: After calling this function, the DOM will be reset to an empty DOM.
+    /// Creates a new `StyledDom` by applying CSS styles to a DOM tree, resetting `dom` to empty.
     // This is for memory optimization, so that the DOM does not need to be cloned.
     //
     // The CSS will be left in-place, but will be re-ordered
@@ -1282,19 +1237,9 @@ impl StyledDom {
         Self::create_with_context(dom, css, None)
     }
 
-    /// [`Self::create`], cascading under a known window context from the
-    /// start.
-    ///
-    /// The creation cascade evaluates `@theme` / `@media` / `@os` rules, the
-    /// themed UA defaults and every conditional inline declaration against
-    /// [`CssPropertyCache::dynamic_context`]. With `None` there is no context
-    /// yet — conditional rules do not apply and the UA answers its light
-    /// table — and the first [`Self::set_dynamic_selector_context`] the
-    /// layout funnel makes re-cascades what depends on it. Passing the
-    /// window's context here (what `LayoutWindow::style_user_dom_for` does)
-    /// makes that first offer a no-op instead of a second pass, and means a
-    /// DOM born in a dark window is dark from its first cascade rather than
-    /// light-then-fixed.
+    /// Equivalent to [`Self::create`], running the initial cascade under a known window `context`
+    /// (`CssPropertyCache::dynamic_context`) so `@theme`/`@media`/`@os` rules and themed UA defaults
+    /// resolve on the first pass without a follow-up restyle.
     pub fn create_with_context(
         dom: &mut Dom,
         css: Css,
@@ -1303,10 +1248,8 @@ impl StyledDom {
         Self::create_with_context_inheriting(dom, css, context, Vec::new())
     }
 
-    /// [`Self::create_with_context`] for a DOM whose root inherits from a
-    /// HOST outside it (`inherited_from_host`, see
-    /// [`CssPropertyCache::inherited_from_host`]): the first cascade already
-    /// hands the host's values down - no second pass.
+    /// Equivalent to [`Self::create_with_context`] for a hosted DOM whose root inherits
+    /// `inherited_from_host` properties from its host node on the initial cascade.
     fn create_with_context_inheriting(
         dom: &mut Dom,
         css: Css,
@@ -1318,16 +1261,9 @@ impl StyledDom {
         let mut swap_dom = Dom::create_body();
         mem::swap(dom, &mut swap_dom);
 
-        // Silent-loss fix: this entry point used to DISCARD every
-        // node-attached stylesheet (`Dom::with_css` / `add_component_css`) —
-        // the string parsed, rode the Dom to here, and vanished in the
-        // CompactDom conversion, while `create_from_dom` applied it. The
-        // classic split-brain constructor: half the callers styled nothing
-        // and nobody was told (a `width:260px; height:100px` box silently
-        // laid out auto-sized). Collect + subtree-scope exactly like
-        // `create_from_dom` (#47), APPENDED after the caller's stylesheet —
-        // inline rules already carry `rule_priority::INLINE`, so the cascade
-        // ranks them correctly regardless of order.
+        // Collect and subtree-scope node-attached stylesheets (`Dom::with_css` /
+        // `add_component_css`) after the caller's stylesheet; inline rules carry
+        // `rule_priority::INLINE` so cascade precedence is preserved.
         swap_dom.fixup_children_estimated();
         let mut next_scope_id = 0usize;
         scope_inline_css(&mut swap_dom, &mut next_scope_id);
@@ -1357,13 +1293,8 @@ impl StyledDom {
         styled
     }
 
-    /// The flatten and the cascade of a DOM that is PREPARED: its node
-    /// counts are exact (`fixup_children_estimated`), its nodes' sheets are
-    /// scoped and taken out of it (`scope_inline_css`, `take_css_from_dom`)
-    /// and merged into `css`. Both constructors prepare the DOM themselves
-    /// and end here; `create_from_dom_inheriting` used to hand its prepared
-    /// DOM to `create_with_context_inheriting`, which walked it three more
-    /// times to prepare it again and found nothing to do.
+    /// Flattens and cascades a prepared `Dom` whose `estimated_total_children` are finalized and
+    /// whose node-attached stylesheets have already been scoped and extracted into `css`.
     fn create_from_prepared_dom(
         dom: Dom,
         css: Css,
@@ -1413,15 +1344,8 @@ impl StyledDom {
         Self::create_from_fast_dom_inheriting(fast_dom, None, &[], Vec::new())
     }
 
-    /// [`Self::create_from_fast_dom`] with what [`Self::create_from_dom_inheriting`]
-    /// takes beside the DOM: the window context the first cascade runs under, the
-    /// USER-origin sheets (appended after the DOM's own, never scoped) and what the root
-    /// inherits from a host outside the DOM. For the same nodes, hierarchy and sheets
-    /// the result is the `StyledDom` the tree path makes: the sheets of
-    /// `fast_dom.css` are scoped to their owners' subtrees as `scope_inline_css` scopes
-    /// them and merged in the order they are listed (a `Dom` that carries its tree flat
-    /// lists them as `take_css_from_dom` takes them out of a tree:
-    /// `Dom::into_fast_dom`).
+    /// Equivalent to [`Self::create_from_fast_dom`] with explicit window `context`, unscoped
+    /// user-origin `user_sheets` (appended after the DOM's own sheets), and `inherited_from_host`.
     #[must_use]
     pub fn create_from_fast_dom_inheriting(
         fast_dom: crate::dom::FastDom,
@@ -1439,10 +1363,8 @@ impl StyledDom {
         styled_dom
     }
 
-    /// [`Self::create_from_fast_dom_inheriting`] WITHOUT its cascade: the sheets of
-    /// `fast_dom.css` scoped and merged with `user_sheets`, the arenas taken as they are -
-    /// and the result left unstyled ([`Self::unstyled_from_compact_dom`] says what that
-    /// is), as [`Self::unstyled_from_dom_inheriting`] leaves the DOM it flattens.
+    /// Builds an unstyled [`StyledDom`] from `fast_dom` (scoping `fast_dom.css` and merging
+    /// `user_sheets`) without running the cascade.
     #[must_use]
     pub fn unstyled_from_fast_dom_inheriting(
         fast_dom: crate::dom::FastDom,
@@ -1452,11 +1374,8 @@ impl StyledDom {
     ) -> Self {
         use azul_css::css::Css;
 
-        // 1. Merge CSS from CssWithNodeIdVec into a single Css, scoping each node-attached
-        //    stylesheet to its owner's subtree (#47): push_front a Root([owner, owner+subtree_len])
-        //    selector so inline/XML css can't leak globally — the same scoping the recursive
-        //    create_from_dom path applies via scope_inline_css. `node_id` is the owner's flat id (0
-        //    = root).
+        // 1. Merge `CssWithNodeIdVec` into one `Css`, scoping each node-attached sheet to its
+        //    owner's subtree (`Root([owner, owner + subtree_len])`) so rules do not leak globally.
         let mut combined_rules: Vec<azul_css::css::CssRuleBlock> = Vec::new();
         let mut combined_keyframes: Vec<azul_css::css::Keyframes> = Vec::new();
         let css_entries = fast_dom.css.into_library_owned_vec();
@@ -1475,10 +1394,8 @@ impl StyledDom {
                     owner
                 };
                 for mut rule in css_with_id.css.rules.into_library_owned_vec() {
-                    // Bare-declaration wrappers (INLINE priority) stay
-                    // node-only; a stylesheet's `* { ... }` (AUTHOR/UA
-                    // priority) scopes to the whole subtree. See
-                    // push_front_scope_for.
+                    // Inline bare-declaration rules remain node-scoped; author/UA stylesheets
+                    // scope to the full subtree (see `push_front_scope_for`).
                     let node_only = rule.priority >= azul_css::css::rule_priority::INLINE;
                     rule.path.push_front_scope_for(owner, end, node_only);
                     combined_rules.push(rule);
@@ -1558,18 +1475,12 @@ impl StyledDom {
         styled_dom
     }
 
-    /// The first half of [`Self::create_from_compact_dom`]: the DOM as a `StyledDom` whose
-    /// cascade has NOT run. Its arena is final (the generated nodes are in, the
-    /// presentational hints are declarations), its tree tables are made (`cascade_info`,
-    /// `non_leaf_nodes`, the derived node lists), every node is at rest, and its property
-    /// cache is empty but for what the cascade starts from: the window's context, what the
-    /// root inherits from a host, and the merged sheet, which waits in
-    /// `retained_author_css`. No property of it can be read and it has no hit-test tags
-    /// until [`Self::cascade_at_rest`] or [`Self::cascade_reusing`] ran.
+    /// First half of [`Self::create_from_compact_dom`]: builds an unstyled `StyledDom` with
+    /// finalized arenas, tree tables (`cascade_info`, `non_leaf_nodes`, derived node lists), and
+    /// initial cache inputs (`dynamic_context`, `inherited_from_host`, `retained_author_css`).
     ///
-    /// It exists for a rebuild that reconciles BEFORE it styles (the diff-first pipeline):
-    /// the reconciliation reads the node data and the hierarchy only, and with its result
-    /// the states can be raised first and the cascade run once, for the nodes that changed.
+    /// Call [`Self::cascade_at_rest`] or [`Self::cascade_reusing`] before querying properties or
+    /// hit-test tags; used by diff-first rebuilds that reconcile and raise states before styling.
     #[allow(clippy::similar_names)] // domain-standard coordinate/control-point names
     fn unstyled_from_compact_dom(
         mut compact_dom: CompactDom,
@@ -1594,12 +1505,8 @@ impl StyledDom {
                 node_hierarchy
             };
 
-        // HTML's presentational hints (`<table width cellpadding>`, `<td
-        // bgcolor align nowrap>`): the attributes the XML loaders keep on
-        // the node become inline declarations in front of each element's
-        // own style, before the cascade reads any node data. Every way to a
-        // `StyledDom` passes here (both loaders, a built `Dom`). The hints are
-        // CSS declarations, so without the CSS parser there are none.
+        // Lower HTML presentational hints (`<table width cellpadding>`, `<td bgcolor align nowrap>`)
+        // into inline declarations ahead of each element's style before cascading.
         #[cfg(feature = "css_parser")]
         crate::xml::attributes::apply_presentational_hints(
             &mut compact_dom.node_data.internal,
@@ -1621,11 +1528,8 @@ impl StyledDom {
         ];
 
         let mut css_property_cache = CssPropertyCache::empty(compact_dom.node_data.len());
-        // Installed BEFORE the cascade below so that every stage of it — the
-        // author @-rule gating in `restyle`, the themed UA table in
-        // `apply_ua_css`, the conditional inline declarations the compact
-        // builder (and `compute_inherited_values`) evaluate — answers for the
-        // window this DOM is about to be shown in. See `create_with_context`.
+        // Set `dynamic_context` before cascading so `@`-rule gating, themed UA defaults, and
+        // conditional inline declarations resolve for the target window.
         css_property_cache.dynamic_context = context.map(Box::new);
         // What the root inherits from a host outside this DOM, installed
         // before the cascade for the same reason: every stage reads it where
@@ -1652,11 +1556,7 @@ impl StyledDom {
         // one that keeps the rows of the DOM before: [`Self::cascade_reusing`]).
         css_property_cache.retained_author_css = css;
 
-        // The derived node lists (window listeners, callback / dataset nodes,
-        // the nodes that can take focus, the nodes with a marker) in ONE pass
-        // over the node data: the pass that asked "is there a callback or a
-        // dataset at all?" visited every node of a DOM without one anyway.
-        // (No cascade writes a field they read: it fills the text of generated nodes.)
+        // Build derived node lists (window callbacks, datasets, focusable nodes, markers) in one pass.
         let derived = DerivedNodeLists::of(compact_dom.node_data.as_ref().internal);
         Self {
             root: NodeHierarchyItemId::from_crate_internal(Some(compact_dom.root)),
@@ -1675,13 +1575,9 @@ impl StyledDom {
         }
     }
 
-    /// The second half of [`Self::create_from_compact_dom`]: the cascade of a DOM that
-    /// [`Self::unstyled_from_compact_dom`] made, with every node AT REST whatever states the
-    /// nodes hold - the sheet matched, the UA defaults, the inherited values, the compact
-    /// cache, the text of generated nodes, the prune, the hit-test tags, `:backdrop`. A
-    /// caller that raised states before it lets the rules that read them see them afterwards,
-    /// as a rebuild always has ([`Self::restyle_for_raised_states`],
-    /// [`Self::a_raised_state_hands_values_down`]).
+    /// Second half of [`Self::create_from_compact_dom`]: runs the full cascade (author rules,
+    /// UA defaults, inheritance, compact cache, generated-node text, pruning, hit-test tags,
+    /// and `:backdrop`) on a DOM from [`Self::unstyled_from_compact_dom`] under current node states.
     #[allow(clippy::too_many_lines)] // the passes of a cascade, in order
     pub fn cascade_at_rest(&mut self) {
         let cascade_dbg = crate::profile::memory_enabled();
@@ -1704,19 +1600,11 @@ impl StyledDom {
             &[],
         );
 
-        // Retain the author stylesheet on the cache (this used to `drop(css)` to
-        // save ~500 KiB, but that made runtime-inserted nodes unstyleable: the
-        // rules were gone, so nothing could ever re-run the cascade for them —
-        // see e2e/bug-inserted-node-no-author-css.json).
+        // Retain the author stylesheet on the cache so runtime-inserted nodes can be styled later.
         self.css_property_cache.downcast_mut().retained_author_css = css;
 
-        // Apply UA defaults + compute inherited values so consumers that
-        // read `css_property_cache.computed_values` (the web/HTML
-        // renderer in `dll/src/web/html_render.rs`) see resolved
-        // properties. The compact cache below stores the same info in
-        // a different layout for the desktop renderer; computed_values
-        // is the "tall" form that the web renderer's CSS emitter
-        // (`emit_css_from_cache`) walks per node.
+        // Compute UA defaults and inherited values in `computed_values` for web/HTML rendering
+        // consumers (`emit_css_from_cache`); the desktop path uses the compact cache below.
         self.css_property_cache.downcast_mut().apply_ua_css_in_tree(
             self.node_data.as_container().internal,
             self.node_hierarchy.as_container().internal,
@@ -1819,8 +1707,7 @@ impl StyledDom {
         Self::create_from_dom_with_context(dom, None)
     }
 
-    /// [`Self::create_from_dom`] cascading under a known window context from
-    /// the first pass — see [`Self::create_with_context`].
+    /// Equivalent to [`Self::create_from_dom`] with a known window `context` (see [`Self::create_with_context`]).
     #[must_use]
     pub fn create_from_dom_with_context(
         dom: Dom,
@@ -1829,13 +1716,8 @@ impl StyledDom {
         Self::create_from_dom_with_user_sheets(dom, context, &[])
     }
 
-    /// [`Self::create_from_dom_with_context`] with USER-origin stylesheets:
-    /// the end user's rice (`azul_css::rice`), which addresses the whole
-    /// window rather than the subtree of a node. They are appended after the
-    /// DOM's own sheets and never scoped - hung on the root `Dom` instead, a
-    /// rice's `* { ... }` at or above `rule_priority::INLINE` would be scoped
-    /// to the root node alone (`scope_inline_css`). Their rules carry their
-    /// own priorities and conditions (`@theme(<theme>)`).
+    /// Equivalent to [`Self::create_from_dom_with_context`] with unscoped user-origin stylesheets
+    /// (`azul_css::rice`) appended after the DOM's own sheets.
     #[must_use]
     pub fn create_from_dom_with_user_sheets(
         dom: Dom,
@@ -1845,13 +1727,8 @@ impl StyledDom {
         Self::create_from_dom_inheriting(dom, context, user_sheets, Vec::new())
     }
 
-    /// [`Self::create_from_dom_with_user_sheets`] for a DOM HOSTED by a node
-    /// of another one - the content of a `VirtualView`: its root inherits
-    /// `inherited_from_host` (the host's values,
-    /// [`CssPropertyCache::inherited_values_for_hosted_dom`]) as any element
-    /// inherits from its parent, from the first cascade on. Empty = a
-    /// document of its own, exactly
-    /// [`Self::create_from_dom_with_user_sheets`].
+    /// Equivalent to [`Self::create_from_dom_with_user_sheets`] for a hosted DOM (such as a
+    /// `VirtualView`), whose root inherits `inherited_from_host` from its parent on the first pass.
     #[must_use]
     pub fn create_from_dom_inheriting(
         dom: Dom,
@@ -1865,12 +1742,8 @@ impl StyledDom {
         styled_dom
     }
 
-    /// [`Self::create_from_dom_inheriting`] WITHOUT its cascade: the sheets of the DOM's
-    /// nodes scoped, taken and merged with `user_sheets`, the DOM flattened - and the
-    /// result left unstyled ([`Self::unstyled_from_compact_dom`] says what that is). The
-    /// caller runs [`Self::cascade_at_rest`] (together the two are
-    /// `create_from_dom_inheriting`, which is written as exactly that) or, with the DOM
-    /// before at hand, [`Self::cascade_reusing`].
+    /// Flattens `dom`, scopes node stylesheets, and merges `user_sheets` without running the
+    /// cascade; pair with [`Self::cascade_at_rest`] or [`Self::cascade_reusing`].
     #[must_use]
     pub fn unstyled_from_dom_inheriting(
         dom: Dom,
@@ -1880,10 +1753,7 @@ impl StyledDom {
     ) -> Self {
         use azul_css::css::Css;
 
-        // A `Dom` that carries its tree flat (`DomBuilder::finish`) goes to the unstyled
-        // DOM from its arenas: no tree is built, walked or flattened in between. The
-        // result is the one the tree path below makes of the tree the `Dom` stands for
-        // (`unstyled_from_fast_dom_inheriting`); the cascade is the caller's either way.
+        // Fast path for flat `DomBuilder::finish` DOMs: skip building and flattening a recursive tree.
         let mut dom = match dom.into_fast_dom() {
             Ok(fast_dom) => {
                 return Self::unstyled_from_fast_dom_inheriting(
@@ -1896,18 +1766,13 @@ impl StyledDom {
             Err(dom) => dom,
         };
 
-        // #47: scope each node's inline css to its subtree BEFORE collecting, so a
-        // non-root node's with_css cannot leak to the whole tree. Uses the same
-        // pre-order ids the flatten (convert_dom_into_compact_dom) will assign;
-        // needs estimated_total_children populated first.
+        // Scope each node's inline CSS to its subtree before collecting (uses the same pre-order
+        // IDs as `convert_dom_into_compact_dom`; requires `fixup_children_estimated()` first).
         dom.fixup_children_estimated();
         let mut next_scope_id = 0usize;
         scope_inline_css(&mut dom, &mut next_scope_id);
 
-        // 1. Take all CSS objects out of the recursive Dom tree (now scoped):
-        //    the flat tree does not carry them, and a copy of every sheet
-        //    only to drop the original (collect, then strip) was a parse's
-        //    worth of allocations per node with a style of its own.
+        // 1. Move scoped CSS objects out of the recursive `Dom` tree to avoid cloning per sheet.
         let mut all_css = Vec::new();
         let prepare_steps = next_scope_id + take_css_from_dom(&mut dom, &mut all_css);
         // ... and the user-origin sheets after them, unscoped (already past
@@ -2057,24 +1922,14 @@ impl StyledDom {
                 other_non_leaf_node.depth += 1;
             }
             self.non_leaf_nodes.append(&mut other.non_leaf_nodes);
-            // NOTE: Sorting deferred - call finalize_non_leaf_nodes() after all appends
+            // Defer sorting until all appends complete; callers run `finalize_non_leaf_nodes()`.
         }
     }
 
-    /// Call this after all `append_child_with_index` operations are complete
-    /// to sort `non_leaf_nodes` by depth (required for correct rendering)
-    /// Makes the lists this DOM derives from its node data
-    /// (`nodes_with_window_callbacks`, `nodes_with_datasets`,
-    /// `focusable_nodes`, `nodes_with_markers`) again, in one pass.
+    /// Rebuilds derived node-index lists (`nodes_with_window_callbacks`, `nodes_with_datasets`,
+    /// `focusable_nodes`, `nodes_with_markers`) from `node_data` in a single pass.
     ///
-    /// `create` makes them and `append_child_with_index` carries them. Call
-    /// this after anything ELSE wrote `node_data` of a DOM that is kept: a
-    /// carry of a rebuild's fresh values (the marker is carried without
-    /// being compared), a tab index set by a callback, a node spliced in.
-    /// Without it a node that became focusable or got a marker in place is
-    /// in no list: Tab passes it, a lookup by its marker finds nothing. (A
-    /// node that STOPPED being one only costs its readers a look: they ask
-    /// the node again.)
+    /// Call after mutating `node_data` in place (for example, setting a tab index or marker).
     pub fn rebuild_derived_node_lists(&mut self) {
         let derived = DerivedNodeLists::of(self.node_data.as_ref());
         self.nodes_with_window_callbacks = derived.window_callbacks.into();
@@ -2154,29 +2009,14 @@ impl StyledDom {
         self
     }
 
-    /// Re-compute inherited CSS values and rebuild the compact layout cache.
+    /// Recomputes inherited CSS values and rebuilds the compact layout cache across the tree.
     ///
-    /// This MUST be called after `append_child()` merges multiple `StyledDom`s.
-    /// `append_child()` concatenates the CSS property caches but does NOT
-    /// re-run inheritance or rebuild the compact cache. This means:
-    ///
-    /// 1. **Broken inheritance**: Inherited properties (`color`, `font-size`, `direction`) from the
-    ///    parent DOM do not flow into appended subtrees.
-    /// 2. **Stale compact cache**: The child's tier 1/2/2b entries still reflect the child's
-    ///    isolated cascade, not the composed tree.
-    ///
-    /// Calling this method after all `append_child()` calls fixes both issues
-    /// by re-running a full depth-first inheritance pass and rebuilding the
-    /// compact cache from scratch on the composed tree.
+    /// Must be called after merging subtrees with `append_child()`, which concatenates property
+    /// caches without propagating parent inheritance or updating compact entries.
     pub fn recompute_inheritance_and_compact_cache(&mut self) {
         cascade_trace(|| "compact cache REBUILT from css_props".to_string());
-        // Use the _with_inheritance variant: it does inheritance inline (via
-        // parent-compact-field copy) AND populates hot_flags via
-        // apply_css_property_to_compact.  The plain build_compact_cache would
-        // leave HOT_FLAG_HAS_BACKGROUND / HAS_CLIP_PATH / extra_flags at 0,
-        // causing renderer negative fast-paths to skip paint (regression
-        // introduced by ff059052b).  No SIGABRT risk — _with_inheritance
-        // never pushes to the flat cascaded_props storage.
+        // `_with_inheritance` propagates parent compact fields and populates `hot_flags`
+        // (plain `build_compact_cache` leaves `HOT_FLAG_HAS_BACKGROUND` / `HAS_CLIP_PATH` zeroed).
         let prev_font_hashes: Vec<u64> = self
             .css_property_cache
             .downcast_mut()
@@ -2200,12 +2040,7 @@ impl StyledDom {
         cache.composed_since_recompute = false;
     }
 
-    /// Whether [`Self::recompute_inheritance_and_compact_cache`] is owed: a
-    /// styled DOM was appended ([`Self::append_child`]) and it has not run
-    /// since. `false` for a DOM that came out of one cascade - its
-    /// inheritance and its compact cache are the composed tree's already, and
-    /// running the pass again builds the same tables a second time (a shell
-    /// did so for every window DOM it regenerated).
+    /// Returns `true` if `append_child` merged subtrees since the last inheritance and compact-cache recompute.
     #[must_use]
     pub fn needs_recompute_after_append(&self) -> bool {
         self.get_css_property_cache().composed_since_recompute
@@ -2222,39 +2057,19 @@ impl StyledDom {
             .collect()
     }
 
-    /// The whole DOM styled again for the states the nodes are in now, after
-    /// a state change moved a value a node hands to its children
-    /// (`.bar:hover { color: red }` reaching the text in the bar): the whole
-    /// cascade in place, pruned as a created DOM is.
+    /// Re-runs the full cascade in place under current node states after a state change alters an
+    /// inherited property (such as `.bar:hover { color: red }`).
     ///
-    /// This used to run the inheritance pass alone (`compute_inherited_values`)
-    /// over the rows as they lay. A cascade PRUNES its rows once the compact
-    /// cache is built (`prune_compact_normal_props`: the resting values with a
-    /// compact encoding, the UA's defaults among them), and the inheritance
-    /// pass computes a node's values FROM those rows: run after the prune, it
-    /// dropped every inherited value whose declaration was a pruned row - the
-    /// root's text colour for every node that inherits it, a link's colour for
-    /// the link's text - from `computed_values`, for the whole DOM, on every
-    /// hover that handed a value down. (`get_property` then answered nothing,
-    /// or the parent's value, where the compact cache still held the right
-    /// one.) Callers that know which nodes hand values down ask
-    /// [`Self::recascade_subtrees`], which styles those subtrees alone.
+    /// Necessary because completed cascades prune compact-encoded resting rows needed by
+    /// inheritance; prefer [`Self::recascade_subtrees`] when the affected subtrees are known.
     pub fn recompute_inheritance_for_states(&mut self) {
         let css = self.get_css_property_cache().retained_author_css.clone();
         self.restyle(css);
         self.get_css_property_cache_mut().prune_compact_normal_props();
     }
 
-    /// The cascade run again for `roots` and everything below them, under the
-    /// states the nodes are in now: what a state change owes when it moved a
-    /// value a node hands to its children (`.bar:hover { color: red }`
-    /// reaching the text in the bar). The nodes' rows, inherited values,
-    /// compact entries and font sizes are made again by the cascade over the
-    /// named nodes ([`Self::restyle_changed_nodes`], which builds the rows of
-    /// their ancestors again first: the rows a cascade prunes are what a node
-    /// inherits from); every other node keeps what it has. Where that cascade
-    /// says no (more than half of the DOM, a sheet with `var()`), the whole
-    /// cascade runs in place, pruned as a created DOM is.
+    /// Re-cascades `roots` and their descendants under current node states while preserving all
+    /// other nodes; falls back to an in-place full cascade when unsupported (e.g. >50% dirty or `var()`).
     pub fn recascade_subtrees(&mut self, roots: &[NodeId]) {
         let count = self.node_data.as_ref().len();
         let mut reached = vec![false; count];
@@ -2279,10 +2094,7 @@ impl StyledDom {
         }
     }
 
-    /// Whether `node`'s subtree ends where the arena ends: it is the root, or
-    /// the last child of a node that is. Only such a node can take a new last
-    /// child at the end of the arena, which keeps the arena in document order
-    /// (a node's first child is the node after it).
+    /// Returns `true` if `node`'s subtree ends at the end of the arena (allowing O(1) last-child appends).
     #[must_use]
     pub fn is_on_rightmost_spine(&self, node: NodeId) -> bool {
         let hierarchy = self.node_hierarchy.as_container();
@@ -2298,10 +2110,8 @@ impl StyledDom {
         }
     }
 
-    /// Appends `child` as the last child of `parent`, which must be on the
-    /// rightmost spine ([`Self::is_on_rightmost_spine`]); false, and nothing
-    /// changed, when it is not. The child keeps its own cascade until the
-    /// next restyle.
+    /// Appends `child` as the last child of `parent` if `parent` is on the rightmost spine,
+    /// returning `false` without modifying the DOM otherwise; `child` keeps its own cascade until restyled.
     pub fn append_under_rightmost(&mut self, parent: NodeId, child: Self) -> bool {
         if !self.is_on_rightmost_spine(parent) {
             return false;
@@ -2357,13 +2167,8 @@ impl StyledDom {
         true
     }
 
-    /// Inserts `node`, made by a callback at runtime, as the last child of
-    /// `parent`, styled as if the styled DOM had been created with it: the
-    /// retained author style sheet reaches it, it gets the `::marker`,
-    /// `::before` and `::after` that sheet makes for it, and it inherits from
-    /// its parent. A parent that is not on the rightmost spine cannot take a
-    /// child at the end of the arena: the node then goes under the root and
-    /// false is returned.
+    /// Inserts `node` as the last child of `parent` (or under the root, returning `false`, if
+    /// `parent` is not on the rightmost spine) and re-runs the retained cascade and derived tables.
     pub fn insert_runtime_child(&mut self, parent: NodeId, node: NodeData) -> bool {
         let mut dom = Dom::create_node(crate::dom::NodeType::Div);
         dom.root = node;
@@ -2381,15 +2186,8 @@ impl StyledDom {
         placed
     }
 
-    /// Re-applies CSS styles to the existing DOM structure.
-    /// Grow retained author-CSS subtree scopes to cover a node just appended under
-    /// `parent`. Mount/`with_css` rules carry a `Root([start, end])` scope
-    /// (`push_front_scope`) that only matches nodes within a node's ORIGINAL subtree
-    /// range, so a node appended afterwards falls outside every scope and
-    /// `restyle_retained` cannot match it. Appending under `parent` (rightmost-spine
-    /// only, so subtrees stay contiguous in the flat arena) grows `parent`'s and its
-    /// ancestors' subtrees; bump the inclusive `end` of every scope that already
-    /// covers `parent` out to the new node.
+    /// Extends retained author-CSS `Root([start, end])` subtree scopes that contain `parent` to
+    /// also cover `new_node` appended along the rightmost spine.
     #[allow(clippy::similar_names)] // new_node/parent and the p/n index locals read clearly in
                                     // context
     pub fn extend_author_scopes_for_appended(&mut self, new_node: NodeId, parent: NodeId) {
@@ -2414,20 +2212,11 @@ impl StyledDom {
         }
     }
 
-    /// Re-run the author cascade from the stylesheet retained at creation /
-    /// last `restyle` (`CssPropertyCache::retained_author_css`). Call after a
-    /// structural DOM mutation (e.g. inserting a node) so new nodes receive
-    /// author CSS; a no-op when no author stylesheet was ever attached.
-    /// The PER-TICK override channel: write `user_overridden_properties`
-    /// WITHOUT recomputing inheritance or the compact cache. Sound only when
-    /// the caller supplies the pixels itself (the transition driver patches
-    /// the display list with the interpolated value directly) - every other
-    /// caller wants [`Self::restyle_user_property`]. At t=1 the override is
-    /// removed and the (correctly cascaded) target shows through.
+    /// Per-tick override channel: writes `user_overridden_properties` without recomputing
+    /// inheritance, rebuilding the compact cache, or bumping `cascade_epoch`.
     ///
-    /// Deliberately does NOT bump `CssPropertyCache::cascade_epoch`: the
-    /// display-list cache keys on the epoch, and this channel runs every
-    /// tick of a transition with the caller patching the list itself.
+    /// Intended only for transition drivers that patch the display list directly each tick; use
+    /// [`Self::restyle_user_property`] for general style overrides.
     pub fn set_user_property_override_fast(
         &mut self,
         node_id: &NodeId,
@@ -2462,17 +2251,8 @@ impl StyledDom {
         }
     }
 
-    /// The nodes whose cascade a change of the OWN DATA of the nodes `changed` can move, the
-    /// tree and the sheets staying what they are: `reached[i]` for every node index.
-    ///
-    /// A node's matched rules read the node, its ancestors, and the element siblings before
-    /// it and before each of its ancestors (`crate::style::matches_html_element_remembering`:
-    /// the compounds left of a subject are reached through the descendant, child and sibling
-    /// combinators, never downward and never forward); what it inherits comes from its
-    /// parent; its UA defaults and its compact entries are its own and its parent's. So a
-    /// changed node reaches itself and its descendants - and, when a rule of the retained
-    /// sheet has a sibling combinator (`+`, `~`), the siblings after it with their
-    /// descendants, for which this names the whole subtree of its parent.
+    /// Returns a per-node mask of nodes whose cascade can be affected by data changes on `changed`
+    /// (each changed node, its descendants, and following siblings/subtrees when sibling combinators exist).
     #[must_use]
     pub fn nodes_reached_by_changes(&self, changed: &[usize]) -> Vec<bool> {
         let hierarchy = self.node_hierarchy.as_container();
@@ -2505,23 +2285,15 @@ impl StyledDom {
         reached
     }
 
-    /// Styles the nodes `dirty` names (`dirty[node]`) again and keeps every other node's
-    /// styles: [`CssPropertyCache::recascade_nodes`] under the retained sheet and the states
-    /// the nodes are in, then the hit-test tags and the `:backdrop` flags, as
-    /// [`Self::restyle`] ends. For a DOM whose named nodes are the ones a change reaches
-    /// ([`Self::nodes_reached_by_changes`]); the proof is on `recascade_nodes`.
+    /// Re-cascades only nodes marked in `dirty`, updating hit-test tags and `:backdrop` flags.
     ///
-    /// `false`, having changed nothing, where the whole cascade has to run
-    /// ([`Self::restyle`]): see `recascade_nodes`.
+    /// Returns `false` without modifying styles if a full cascade ([`Self::restyle`]) is required.
     pub fn restyle_changed_nodes(&mut self, dirty: &[bool]) -> bool {
         self.restyle_changed_nodes_moving(dirty, &[])
     }
 
-    /// [`Self::restyle_changed_nodes`] for a DOM of which some nodes' own style moved IN
-    /// PLACE (`moved_in_place[node]`; empty: none): such a node is not cascaded - it keeps
-    /// its matched and inherited rows - and has its compact entries built again from its
-    /// style ([`Self::own_style_moved_in_place`] says which nodes these are,
-    /// [`CssPropertyCache::recascade_nodes`] why their rows stand).
+    /// Variant of [`Self::restyle_changed_nodes`] that refreshes compact entries in place for nodes
+    /// in `moved_in_place` without re-running their cascade rows.
     pub fn restyle_changed_nodes_moving(&mut self, dirty: &[bool], moved_in_place: &[bool]) -> bool {
         let states = self.node_states();
         let mut css = core::mem::take(
@@ -2555,72 +2327,19 @@ impl StyledDom {
         true
     }
 
-    /// The first cascade of a DOM that [`Self::unstyled_from_dom_inheriting`] made, KEEPING
-    /// the rows of `old` - the styled DOM this one replaces - for every node that is what it
-    /// was. `old_of_new[n]` is the node of `old` that node `n` of this DOM is: the pairing of
-    /// the reconciliation (`crate::diff::reconcile_dom`), `None` for a node that came. The
-    /// states the nodes of this DOM are in are raised already: the cascade runs under them,
-    /// once. `old_sheets` and `new_sheets` name the sheets that hang on the nodes of each DOM
-    /// (`crate::diff::DomFingerprints::sheets`: node index and hash, of the `Dom` each arena
-    /// was flattened from): the flat arena no longer says which rules came with which node -
-    /// and `Dom::with_css`, the usual "inline style", is such a sheet. The caller passes
-    /// them only where each list numbers the nodes as its arena does.
+    /// Cascades a DOM produced by [`Self::unstyled_from_dom_inheriting`] while reusing cascade rows
+    /// from `old` for nodes paired via `old_of_new` whose styling inputs are unchanged.
     ///
-    /// Answers which nodes are UNCHANGED (`unchanged[n]`): they kept their rows and their own
-    /// style reads as it did, so they resolve every property as their old node did. Of the
-    /// others, a node whose own style MOVED IN PLACE ([`Self::own_style_moved_in_place`]: the
-    /// values of its insets, of an exact `transform` / `opacity`, and nothing else of it)
-    /// kept its rows too and had its compact entries built again; the rest were cascaded
-    /// ([`CssPropertyCache::recascade_nodes`] over [`CssPropertyCache::spliced`]). `None`,
-    /// having styled nothing, where no row can be kept: the caller runs
-    /// [`Self::cascade_at_rest`] and lets the states in afterwards, as a rebuild always did.
+    /// Returns `None` without modifying styles when reuse is ineligible (caller falls back to
+    /// [`Self::cascade_at_rest`]); otherwise returns an `unchanged[n]` mask. Nodes in
+    /// `own_style_moved_in_place` keep their rows with refreshed compact entries, and remaining
+    /// nodes are re-cascaded via [`CssPropertyCache::recascade_nodes`].
     ///
-    /// # Which nodes keep their rows, and why that is sound
-    ///
-    /// Node `n` keeps the rows of `o = old_of_new[n]` when all of this holds:
-    /// 1. what the cascade reads of a node's own data reads alike in `n` and `o`
-    ///    (`NodeField::reads_alike` for the type, the style with its presentational hints,
-    ///    the flags, the attributes with ids and classes, part-of-parent), compared on the two
-    ///    arenas themselves - not on fingerprints of an earlier build, which know nothing of
-    ///    what a callback wrote onto the old arena since - and the sheets that hang on `n` are
-    ///    the sheets that hang on `o` (the same hash in `new_sheets` and `old_sheets`, or
-    ///    none in both);
-    /// 2. `n`'s parent keeps its rows and is `o`'s parent (both roots: nothing to ask). By
-    ///    induction every ancestor of `n` keeps its rows and is the corresponding ancestor of
-    ///    `o`: the chain a descendant or child combinator walks, the sheets in scope (a sheet
-    ///    hangs on a node and is part of its style; its scope is its node's subtree, which `n`
-    ///    is inside of in both trees), and what `n` inherits;
-    /// 3. `n` is in the state `o` is in. With 2, every ancestor is in its old state too: a
-    ///    rule that names a state left of its subject holds as it held, and a parent hands
-    ///    down the values its state declares as it did;
-    /// 4. when a rule of the new sheet has a sibling combinator (`+`, `~`): `n`'s previous
-    ///    sibling keeps its rows and is `o`'s previous sibling (or neither has one). By
-    ///    induction along the siblings, every sibling before `n` is the one it was, in the
-    ///    state it was in;
-    /// 5. when a rule of the new sheet has `:first-child`, `:last-child` or `:nth-child`:
-    ///    `n`'s place among its siblings (`CascadeInfo`) is `o`'s. With 2 and 4 the same holds
-    ///    for every node such a rule can read left of `n`;
-    /// 6. `o` holds no runtime override (its rows hold the override's values; the override
-    ///    itself follows the node's identity later: [`Self::migrate_user_overrides_from`]).
-    ///    A node whose own style differs from `o`'s only in place keeps its rows under 2-6 and
-    ///    the rest of 1 all the same (`recascade_nodes` says why its rows stand), and counts as
-    ///    a node that kept its rows in 2 and 4 for its children and the siblings after it.
-    ///    Of the whole DOM: the same window context, the same values inherited from a host, an
-    ///    active window (`:backdrop` is raised from the rows afterwards), no generated node, no
-    ///    drag state on `old` (it is written without a restyle), and what `spliced` and
-    ///    `recascade_nodes` ask (a complete cascade, no custom properties, the same `*` bucket,
-    ///    at most half of the nodes cascaded).
-    ///
-    /// Then `n` matches the rules `o` matched, in the same order: selector matching reads the
-    /// subject, its ancestors and the siblings before it and before them, their states, their
-    /// places and the scope ranges of the sheets (`crate::style::matches_html_element_remembering`),
-    /// all equal by 1-5; rules of sheets that hang elsewhere cannot match `n` (their scope is
-    /// another subtree), and the rules that can keep their relative order (the sheets of the
-    /// ancestors in document order, then the user sheets). What `n` inherits, its UA defaults
-    /// and its compact entries are functions of its own rows and its parent's
-    /// (`recascade_nodes`' proof), equal by 2. A node that does not keep its rows has no
-    /// descendant that does (2): the cascaded nodes are closed downward, as `recascade_nodes`
-    /// needs them.
+    /// A node `n` reuses rows from `o = old_of_new[n]` when its node fields (`NodeField::reads_alike`),
+    /// attached sheet hash (`new_sheets` vs. `old_sheets`), and pseudo-state match `o`, its parent
+    /// (and, if sibling/child-index selectors exist, previous sibling and `CascadeInfo`) also reuse
+    /// matching predecessors, and `o` carries no runtime user overrides or drag state under identical
+    /// window context, host inheritance, and non-`var()` rules.
     // large but cohesive: one pass over one structure
     #[allow(clippy::too_many_lines)]
     pub fn cascade_reusing(
@@ -2808,7 +2527,7 @@ impl StyledDom {
             if any_moved { moved.as_slice() } else { &[] },
         );
         if !done {
-            // Nothing was styled: the sheet goes back to wait for the whole cascade.
+            // Reuse ineligible: restore the retained sheet for a full cascade.
             self.css_property_cache.downcast_mut().retained_author_css = css;
             return None;
         }
@@ -2821,22 +2540,15 @@ impl StyledDom {
             .generate_tag_ids(&self.node_data.as_container(), &self.node_hierarchy);
         self.tag_ids_to_node_ids = tag_ids.into();
         self.sync_backdrop_state();
-        // Unchanged: the rows AND the own style of the old node.
+        // Unchanged: keeps both cascade rows and own style from the old node.
         for (unchanged, moved) in kept.iter_mut().zip(&moved) {
             *unchanged = *unchanged && !*moved;
         }
         Some(kept)
     }
 
-    /// Whether the own styles of `old` and `new` differ only IN PLACE, for the cascade: the
-    /// values of their insets and / or of an exact `transform` / `opacity`
-    /// (`crate::diff::inline_style_moved_in_place`: the same declarations under the same
-    /// conditions otherwise), in styles whose rows no other table of the cascade copies -
-    /// no presentational hint (a rule below the inline priority: the cascade files its
-    /// values with the matched rules) and no CSS-wide keyword (`left: inherit` stands for a
-    /// value the inheritance pass looks up). Of such a node only the compact entries hold
-    /// the moved values: the cascade keeps every other row of it
-    /// ([`CssPropertyCache::recascade_nodes`], `moved_in_place`).
+    /// Returns `true` if `old` and `new` differ only in inline inset, `transform`, or `opacity`
+    /// values (`crate::diff::inline_style_moved_in_place`) without presentational hints or CSS-wide keywords.
     #[must_use]
     pub fn own_style_moved_in_place(old: &NodeData, new: &NodeData) -> bool {
         let plain = |node: &NodeData| {
@@ -2861,9 +2573,7 @@ impl StyledDom {
             .downcast_mut()
             .retained_author_css
             .clone();
-        // An empty sheet has nothing to re-match - unless the nodes' own
-        // styles define or read custom properties, which only the cascade's
-        // variable pass resolves (an inserted node's `var()` included).
+        // An empty sheet still needs the cascade variable pass if nodes define or reference `var()`.
         if css.is_empty()
             && !crate::custom_property_cascade::needs_variable_pass(
                 &css,
@@ -2876,12 +2586,8 @@ impl StyledDom {
     }
 
     pub fn restyle(&mut self, mut css: Css) {
-        // NOTE: tag ids made right after the cascade would be generated from
-        // the STALE `compact_cache` (display/overflow reads): the cascade alone
-        // runs here (`restyle_cascade`) and the ids are generated below, once,
-        // AFTER the compact cache and inheritance have been recomputed.
-        // The states the nodes are in now: a rule that names a state left of
-        // its subject (`.btn:hover .ink`) holds by them.
+        // Generate hit-test tag IDs after inheritance and compact-cache recompute so display and
+        // overflow reads see current values; `states` preserves active pseudo-state selectors.
         let states: Vec<StyledNodeState> = self
             .styled_nodes
             .as_container()
@@ -2908,18 +2614,8 @@ impl StyledDom {
         self.sync_backdrop_state();
     }
 
-    /// Re-seed what this DOM's root inherits from the node that hosts it
-    /// ([`CssPropertyCache::inherited_from_host`]) and re-run the cascade it
-    /// feeds - the HOST's values moved: its DOM was restyled (a `color` of
-    /// its own or of an ancestor changed), the window switched light / dark
-    /// and the host's UA colour with it. A `VirtualView`'s DOM is kept
-    /// across relayouts of an unchanged host, so nothing else would ever
-    /// tell it.
-    ///
-    /// The whole cascade, not just its tail: the root's `cascaded_props`
-    /// carry the old values, and only the author cascade's inheritance walk
-    /// rebuilds them. Returns `false`, re-running nothing, when `values` is
-    /// what the DOM already inherits - the common relayout.
+    /// Updates [`CssPropertyCache::inherited_from_host`] and re-runs the cascade if the inherited
+    /// host values changed (such as for a hosted `VirtualView` DOM); returns `false` if unchanged.
     pub fn set_inherited_from_host(
         &mut self,
         values: Vec<(CssPropertyType, crate::prop_cache::CssPropertyWithOrigin)>,
@@ -2937,17 +2633,8 @@ impl StyledDom {
         true
     }
 
-    /// Feed `:backdrop` (GTK: the window is not the active one) into the
-    /// per-node state every getter reads.
-    ///
-    /// It is a WINDOW state, so no event raises it on a node the way a
-    /// pointer raises `:hover`: the window's activation reaches the DOM as the
-    /// cascade context (`DynamicSelectorContext::window_focused`, which
-    /// `LayoutWindow::apply_window_activation` offers on every activation
-    /// change). The flag goes up, while the window is inactive, only on the
-    /// nodes that declare or inherit a `:backdrop` value - a raised flag takes
-    /// a node off the resting-state fast paths (`StyledNodeState::is_normal`),
-    /// which every other node keeps.
+    /// Synchronizes per-node `:backdrop` flags from `DynamicSelectorContext::window_focused` on
+    /// nodes that declare or inherit `:backdrop` styles.
     pub fn sync_backdrop_state(&mut self) {
         use azul_css::dynamic_selector::{DynamicSelector, PseudoStateType};
 
@@ -2993,18 +2680,8 @@ impl StyledDom {
         }
     }
 
-    /// The context-dependent tail of [`Self::restyle`], on its own: UA
-    /// defaults → inheritance → compact cache → resolved font sizes →
-    /// hit-test tags. Everything after the author cascade, which is the part
-    /// that does NOT depend on the window context unless the stylesheet has
-    /// conditional rules (`set_dynamic_selector_context` re-runs the author
-    /// cascade separately for those).
-    ///
-    /// This is what a theme flip runs. Before it existed, a flip rebuilt the
-    /// compact cache only, so `cascaded_props` and `computed_values` — the
-    /// slow path's and the display list's sources — kept the answers of the
-    /// context the DOM was CREATED under, forever: root cause R2 of the
-    /// theme-chain analysis (2026-09-12), the black-label-on-dark family.
+    /// Re-runs the context-dependent cascade tail (UA defaults, inheritance, compact cache,
+    /// resolved font sizes, hit-test tags) without re-matching author selectors (used on theme changes).
     pub fn recascade_ua_inheritance_and_compact(&mut self) {
         cascade_trace(|| "UA + inheritance + compact RECASCADED".to_string());
 
@@ -3025,11 +2702,8 @@ impl StyledDom {
                 &states,
             );
 
-        // The old compact_cache was built from the pre-restyle CSS. If we do not
-        // rebuild it, layout-hot properties (display/overflow/background/clip,
-        // resolved font sizes) keep their stale values and the restyle silently
-        // no-ops for them. Drop it, rebuild via the _with_inheritance path (which
-        // repopulates hot_flags), and invalidate the cached resolved font sizes.
+        // Drop and rebuild the compact cache via `_with_inheritance` (populating `hot_flags`) and
+        // invalidate cached resolved font sizes so layout-hot properties reflect the restyle.
         let prev_font_hashes: Vec<u64> = self
             .css_property_cache
             .downcast_mut()
@@ -3153,11 +2827,7 @@ impl StyledDom {
         chain
     }
 
-    /// Raises `:focus-within` on `focused`, its ancestors and their parts,
-    /// flag by flag and without a restyle: for a DOM built at rest that the
-    /// window hands its runtime states before the layout (the focus, the
-    /// hovered nodes). [`Self::restyle_for_raised_states`] then lets the
-    /// rules that read those states see them.
+    /// Sets `:focus-within` on `focused`, its ancestors, and their parts without restyling.
     pub fn raise_focus_within(&mut self, focused: NodeId) {
         let chain = self.self_and_ancestors(focused);
         let chain = self.with_parts(chain);
@@ -3169,12 +2839,8 @@ impl StyledDom {
         }
     }
 
-    /// Re-runs the cascade when one of its rules names, left of its subject,
-    /// a state some node is in now (`.btn:hover .ink`, `.frame:focus-within
-    /// .ring`). Such a rule holds by the states the cascade saw; a DOM built
-    /// at rest and given its states flag by flag afterwards has not seen them.
-    /// A DOM without such rules, or with none of their states raised, costs a
-    /// pass over its states. Returns whether the cascade ran.
+    /// Re-runs the cascade if any stylesheet rule matches a raised pseudo-state left of its
+    /// subject (e.g. `.btn:hover .ink`), returning `true` if the cascade ran.
     pub fn restyle_for_raised_states(&mut self) -> bool {
         use azul_css::dynamic_selector::PseudoStateType as P;
         let mask = self.get_css_property_cache().left_state_mask;
@@ -3210,12 +2876,7 @@ impl StyledDom {
         true
     }
 
-    /// Whether a node hands its children a value because of a state it is in
-    /// ([`CssPropertyCache::state_inherited_values`]: `.row:hover { color: .. }` on a hovered
-    /// row). The inheritance passes apply such a value for the states they are run under; a
-    /// DOM cascaded at rest and given its states flag by flag afterwards has children that
-    /// still hold the resting value, and owes [`Self::recompute_inheritance_for_states`]
-    /// when this says yes. A DOM with every node at rest costs a pass over its states.
+    /// Returns `true` if any node has a raised state that changes an inherited value for its descendants.
     #[must_use]
     pub fn a_raised_state_hands_values_down(&self) -> bool {
         let cache = self.get_css_property_cache();
@@ -3235,20 +2896,13 @@ impl StyledDom {
             })
     }
 
-    /// What a DOM cascaded AT REST owes the states its nodes were given afterwards, flag by
-    /// flag: the whole cascade where a rule names a raised state left of its subject
-    /// ([`Self::restyle_for_raised_states`]), else the inheritance passes where a node in a
-    /// state hands its children a value ([`Self::a_raised_state_hands_values_down`]). The
-    /// tail of every rebuild that styles its DOM at rest: the shell's, after the
-    /// reconciliation, and the one of a rebuild that reconciled first and could keep no row
-    /// (`cascade_at_rest`, then this).
+    /// Applies raised pseudo-states to a DOM cascaded at rest, running either a full cascade or
+    /// subtree inheritance updates as needed.
     pub fn let_raised_states_in(&mut self) {
         if self.restyle_for_raised_states() {
             return;
         }
-        // The nodes that hand their children a value for the state they are in: their
-        // subtrees are styled again under it, and nothing else of the DOM is touched
-        // (`recascade_subtrees` says why the inheritance pass alone would not do).
+        // Re-cascade only the subtrees of nodes whose raised state modifies an inherited property.
         let roots = self.nodes_whose_state_hands_values_down();
         if !roots.is_empty() {
             self.recascade_subtrees(&roots);
@@ -3314,11 +2968,7 @@ impl StyledDom {
         )
     }
 
-    /// Whether `node`'s focus is SEEN changed (`:focus-visible`): a focus
-    /// that came from the keyboard rings, one from a click does not. Called
-    /// after the focus restyle with the focus manager's answer; the result
-    /// is classified like [`Self::restyle_on_state_change`]'s, to be merged
-    /// into it.
+    /// Updates `:focus-visible` on `node` after a focus change and returns the resulting property changes.
     #[must_use]
     pub fn restyle_on_focus_visibility(&mut self, node: NodeId, visible: bool) -> RestyleResult {
         let mut result = RestyleResult {
@@ -3350,7 +3000,7 @@ impl StyledDom {
         result
     }
 
-    /// `:seat-focus` on/off for `nodes` (9b-ii-a-i-d-iii-a).
+    /// Toggles `:seat-focus` on `nodes` and returns the resulting property changes.
     pub fn restyle_nodes_seat_focus(&mut self, nodes: &[NodeId], on: bool) -> RestyleNodes {
         self.restyle_nodes_state(
             nodes,
@@ -3438,10 +3088,7 @@ impl StyledDom {
         set_state: impl Fn(&mut StyledNodeState, bool),
         pseudo_state_type: azul_css::dynamic_selector::PseudoStateType,
     ) -> RestyleNodes {
-        // Drop any stale NodeIds that no longer index into this DOM (e.g. left
-        // over from a previous, larger tree). Indexing styled_nodes / node_data
-        // with an out-of-range id would panic. Filtering here keeps the
-        // downstream zip with `old_node_states` aligned.
+        // Filter out stale NodeIds outside `node_data` bounds to keep downstream zips aligned.
         let node_count = self.node_count();
         let nodes: Vec<NodeId> = nodes
             .iter()
@@ -3451,9 +3098,7 @@ impl StyledDom {
         // A node's parts change state with it, as `::before` / `::after` do.
         let mut nodes = self.with_parts(nodes);
         if !new_state_value {
-            // A part the pointer leaves for its host keeps the host's state:
-            // it drops the state only with its host. Parts of parts follow,
-            // so this repeats until nothing more is held.
+            // Propagate held hover/active states along part-of-parent chains until fixed point.
             let hierarchy = self.node_hierarchy.as_container();
             let node_data = self.node_data.as_container();
             let styled_nodes = self.styled_nodes.as_container();
@@ -3593,18 +3238,8 @@ impl StyledDom {
         changes
     }
 
-    /// What a state change of `changed` restyles through the rules that name
-    /// the state LEFT of their subject (`.btn:hover .ink` for a hovered
-    /// `.btn`, `.anchor:hover + .tip`), merged into `out`.
-    ///
-    /// Such a rule holds by the state its anchor was in when the cascade ran,
-    /// so the cascade runs again, whole: the rule can set any property on any
-    /// node it selects, and inheritance hands it further down. That happens
-    /// only when the stylesheet names this state left of a subject and one of
-    /// the changed nodes can anchor such a compound; any other state change
-    /// costs a bit test. The nodes in reach (below an anchor, below its
-    /// parent with a sibling combinator) compare what they resolved before
-    /// and after, for the properties the anchored rules declare.
+    /// Restyles nodes affected by rules that match `changed`'s state left of the subject (e.g.
+    /// `.btn:hover .ink`), merging property diffs into `out`.
     #[allow(clippy::too_many_lines)] // one pass: find anchors, snapshot, re-cascade, compare
     fn restyle_left_state_rules(
         &mut self,
@@ -3796,12 +3431,8 @@ impl StyledDom {
                 for change in &props {
                     let prop_type = change.current_prop.get_type();
 
-                    // Use the granular RelayoutScope instead of the binary
-                    // can_trigger_relayout(). We pass node_is_ifc_member = true
-                    // conservatively: this means font/text property changes will
-                    // produce IfcOnly (rather than None). Phase 2c can refine
-                    // this by checking whether the node actually participates
-                    // in an IFC.
+                    // Conservatively pass `node_is_ifc_member = true` so font/text property
+                    // changes yield `IfcOnly` instead of `None`.
                     let scope = prop_type.relayout_scope(/* node_is_ifc_member */ true);
 
                     // Track the highest scope seen
@@ -3897,10 +3528,7 @@ impl StyledDom {
             result.gpu_only_changes = false;
         }
 
-        // A state that moves an INHERITED value moves it for every descendant
-        // that does not declare its own: the subtree of each such node is
-        // styled again under the states the nodes are in now (the node that
-        // took the state and the node that dropped it alike).
+        // Re-cascade subtrees of nodes whose state change modifies an inherited property.
         let handed_down: Vec<NodeId> = result
             .changed_nodes
             .iter()
@@ -3918,10 +3546,8 @@ impl StyledDom {
         result
     }
 
-    /// A focus change of this DOM where `:focus-within` follows other nodes
-    /// than `:focus`: `within` is `(lost, gained)` for `:focus-within` - the
-    /// host of a `VirtualView` whose content held or holds the focus, in the
-    /// DOM that hosts the view (`LayoutWindow::focus_change_per_dom`).
+    /// Applies a focus change where `:focus-within` updates (`within`) differ from `:focus`
+    /// (such as on a `VirtualView` host node).
     #[must_use]
     pub fn restyle_on_focus_change(
         &mut self,
@@ -3954,13 +3580,8 @@ impl StyledDom {
         self.restyle_user_properties(&overrides)
     }
 
-    /// [`Self::restyle_user_property`] for a batch of `(node, property)`
-    /// overrides, in order (a later one of the same node and property wins):
-    /// every override is written, then the cascade's derived tables are
-    /// rebuilt ONCE. A rebuild walks the whole DOM, so the restyles of one
-    /// change - the fades a hover or a rebuild starts, each holding its node
-    /// at its start value - pay it once instead of once per override. The
-    /// changes are measured against the cascade before the batch.
+    /// Batch variant of [`Self::restyle_user_property`], applying `(node, property)` overrides in
+    /// order and rebuilding derived cascade tables once at the end.
     pub fn restyle_user_properties(&mut self, overrides: &[(NodeId, CssProperty)]) -> RestyleNodes {
         let mut map: RestyleNodes = BTreeMap::default();
         let node_count = self.node_data.as_ref().len();
@@ -4002,51 +3623,10 @@ impl StyledDom {
             self.set_user_property_override_fast(node_id, core::slice::from_ref(new_prop));
         }
 
-        // The compact cache is a precomputed per-node array that the layout
-        // getters read on their FAST PATH (`get_display`, `get_width`, ...)
-        // BEFORE consulting `user_overridden_properties`. An override that
-        // changes geometry would therefore be written, reported as changed,
-        // and then ignored by layout — which is why a runtime
-        // `display: none -> flex` patch (combobox list, popover, ribbon
-        // gallery panel) left the node at zero size and invisible.
-        //
-        // REBUILD the cache rather than merely dropping it. The builder's
-        // per-node walk applies `user_overridden_properties` as its last
-        // step, so the rebuilt cache reflects the patch — and every consumer
-        // that treats the compact cache as the source of truth keeps
-        // working. Leaving it `None` until "the next full cascade" was a
-        // trap: the font phase derives its requirements (font-stack
-        // signature, font chains, the GC keep-set) from this cache, so the
-        // very relayout that applies the patch resolved an EMPTY font world
-        // — the chain cache was replaced with nothing and the patched-in
-        // subtree's text laid out at zero size (the gallery panel opened as
-        // an 18px blank strip). Overrides are user-interaction-rate, so the
-        // rebuild is not a per-frame cost; the animation channel
-        // (colour/opacity/transform) keeps the fast path untouched.
-        // INHERITED paint props need the recompute too: a `color` override on
-        // a container is READ by its text children through the precomputed
-        // inheritance tables, so skipping the recompute left descendants at
-        // the stale colour — a colour transition on a DIV animated nothing
-        // visible (found by the css_anim_perf_transition damage law). The
-        // per-tick animation channel avoids this whole fn via
-        // `set_user_property_override_fast` + display-list patching.
-        //
-        // The rebuild is UNCONDITIONAL. It used to be gated on
-        // `can_trigger_relayout() || is_inheritable()`, which reads as "only
-        // geometry and inheritance need the projection refreshed" - but the
-        // compact cache also serves PAINT-ONLY properties that are neither:
-        // `opacity`, the four border colours and radii, and the presence bits
-        // for `background`, `box-shadow`, `transform`, `clip-path`,
-        // `text-decoration` and the scrollbar rules. For those the override
-        // was recorded, reported as changed, and then ignored by the display
-        // list, which reads the cache - so a tooltip revealed by patching
-        // `opacity: 0 -> 1` resolved to 1 in every query and still drew
-        // nothing. A presence bit is worse than a stale value: `has_background
-        // == false` means the slow path is never consulted at all, so a
-        // background patched onto a node that had none can never appear.
-        // Enumerating the served set here would be a list that rots against
-        // `compact.rs`; the invariant the cache owes is simply that it agrees
-        // with the override layer it is a projection of.
+        // Unconditionally rebuild the compact cache and inheritance tables after overrides:
+        // layout getters and display-list presence bits (e.g. `has_background`, `opacity`,
+        // border radii) read the compact cache before `user_overridden_properties`, and font
+        // resolution plus inherited paint properties (such as `color`) rely on the rebuilt tables.
         self.recompute_inheritance_and_compact_cache();
         // The font phase is the one consumer that is genuinely about
         // inheritance and geometry, so it keeps its narrower gate.
@@ -4067,45 +3647,18 @@ impl StyledDom {
         map
     }
 
-    /// Provide (or update) the window's `DynamicSelectorContext` - viewport
-    /// size, theme, OS, media type - for this DOM's cascade.
+    /// Updates the window's [`DynamicSelectorContext`] (viewport, theme, OS, media type) and
+    /// re-runs the dependent cascade stages when the context changes.
     ///
-    /// Inline conditional properties (`CssPropertyWithConditions` with
-    /// viewport/@media/theme/OS selectors) evaluate against this context in
-    /// BOTH production readers: `get_property_slow` (per lookup) and the
-    /// compact-cache builder (at build time). A `StyledDom` created without
-    /// one (`create` / `create_from_dom`) has NO context - non-pseudo
-    /// conditions do not apply until a window adopts the DOM and calls this,
-    /// which the layout funnel (`LayoutWindow::layout_and_generate_display_list`)
-    /// does before every pass; one created through `create_with_context`
-    /// (what the funnel's own producer, `LayoutWindow::style_user_dom_for`,
-    /// uses) already cascaded under it.
-    ///
-    /// A context change re-runs exactly the parts of the cascade that read
-    /// the context (theme-chain analysis 2026-09-12, item 1 — "a theme flip
-    /// is a restyle"):
-    ///
-    /// * the author cascade, when the retained stylesheet has conditional rules (`@theme` /
-    ///   `@media` / `@os` blocks, `env()` values) — those are baked at cascade time, so nothing
-    ///   short of re-running it can move them; `restyle_retained` includes the tail below;
-    /// * otherwise the tail — UA defaults, inheritance, compact cache, tags
-    ///   ([`Self::recascade_ua_inheritance_and_compact`]) — when the THEME changed (the UA colour
-    ///   defaults are themed) or when any node's resting style carries a conditional declaration
-    ///   (`has_dynamic_conditions`: viewport / OS / theme selectors on inline properties, evaluated
-    ///   by the compact builder and by the inheritance walk).
-    ///
-    /// For the common condition-free DOM under an unchanged theme a context
-    /// change (a resize, a focus flip) costs one bool read. A DOM created
-    /// with the context already installed (`create_with_context`) pays
-    /// nothing at all here: the offer compares equal and returns.
+    /// - Re-runs the author cascade if the retained stylesheet has conditional `@`-rules or `env()`.
+    /// - Otherwise re-runs [`Self::recascade_ua_inheritance_and_compact`] if the theme changed or
+    ///   any node has dynamic inline conditions (`has_dynamic_conditions`).
     pub fn set_dynamic_selector_context(
         &mut self,
         context: azul_css::dynamic_selector::DynamicSelectorContext,
     ) {
-        // Decided before the context is replaced; `None` (no window yet)
-        // counts as a flip — the no-context cascade answered the light UA
-        // table and dropped every conditional declaration, and only a
-        // re-run can tell whether the real context agrees.
+        // Treat an initial `None` context as a theme flip so themed UA defaults and conditional
+        // declarations are evaluated against the new window context.
         let theme_changed;
         let activation_changed;
         // A resize that flips no condition: every condition answers as it
@@ -4134,20 +3687,14 @@ impl StyledDom {
                 .as_deref()
                 .is_none_or(|c| c.window_focused != context.window_focused);
             cache.dynamic_context = Some(Box::new(context));
-            // A new generation even when nothing below re-runs: a context
-            // change is a cascade input, and the DL cache keys on this.
+            // Always advance the cascade generation on context change because the DL cache keys on it.
             cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
         }
         if unflipped_resize {
             return;
         }
-        // Author-css @-rule conditions are baked at CASCADE time (restyle
-        // drops non-matching rule blocks), so a context change must re-run
-        // the author cascade — rebuilding the compact cache alone would
-        // keep the stale rule selection. Only DOMs whose stylesheet
-        // actually has conditional rules pay this. `env()` values are baked
-        // the same way (resolved against the context's safe-area insets),
-        // so a stylesheet using them counts as conditional too.
+        // Re-run the author cascade when conditional `@`-rules or `env()` values may have changed,
+        // since rule selection and `env()` resolution are baked during restyle.
         let author_conditional = self
             .get_css_property_cache()
             .retained_author_css
@@ -4155,10 +3702,8 @@ impl StyledDom {
             .as_ref()
             .iter()
             .any(azul_css::css::CssRuleBlock::depends_on_dynamic_context);
-        // Custom properties are resolved by the author cascade too (its
-        // variable pass), so a node's OWN conditional `--name` definition or
-        // `env()` needs the full re-run even with an EMPTY author sheet -
-        // which `restyle_retained` would skip.
+        // Custom properties and node-level `env()` need the author cascade variable pass even if
+        // the author stylesheet is empty.
         let variables_conditional = {
             let cache = self.get_css_property_cache();
             cache.variables_depend_on_context
@@ -4190,22 +3735,15 @@ impl StyledDom {
         if needs_recascade {
             self.recascade_ua_inheritance_and_compact();
         }
-        // The window's activation is part of this context: `:backdrop`
-        // follows it (a (de)activation alone re-runs nothing above).
+        // Sync `:backdrop` from `dynamic_context.window_focused` without re-running earlier stages.
         self.sync_backdrop_state();
     }
 
-    /// Whether a resize from `old` to `new` (contexts that differ only in the
-    /// viewport, [`DynamicSelectorContext::differs_only_in_viewport`]) can
-    /// change a condition's answer in this DOM: it crosses one of the DOM's
-    /// viewport thresholds ([`Self::viewport_breakpoints`]), or the DOM has a
-    /// condition on the viewport's shape and the shape changed. A custom
-    /// property defined under a condition counts as flipped, as its
-    /// conditions are not harvested.
-    /// Whether offering `context` would change what the cascade selects: any
-    /// change but a resize that crosses no threshold a condition of this DOM
-    /// names. (`set_dynamic_selector_context` still starts a new cascade
-    /// generation for such a resize: the display-list cache keys on it.)
+    /// Returns `true` if applying `context` could alter cascade selection (any non-viewport change,
+    /// or a resize crossing a viewport breakpoint or affecting viewport-shape conditions).
+    ///
+    /// Note: `set_dynamic_selector_context` still advances the cascade generation on resizes for
+    /// display-list cache keying.
     #[must_use]
     pub fn context_moves_the_cascade(
         &self,
@@ -4258,20 +3796,9 @@ impl StyledDom {
                 || old.container_height.to_bits() != new.container_height.to_bits())
     }
 
-    /// The viewport-size thresholds (widths, heights, logical px) at which
-    /// any conditional styling in this DOM can flip: the author
-    /// stylesheet's `@media (min-/max-width/height)` bounds plus every
-    /// inline conditional property's `ViewportWidth`/`ViewportHeight`
-    /// bounds (harvested by the compact-cache builder). Sorted, deduped.
-    ///
-    /// `None` when the compact cache has not been built yet (no styling
-    /// pass) - callers should treat that as "unknown" and fall back to a
-    /// conservative policy. The engine's resize decision uses this instead
-    /// of the old hardcoded `CSS_BREAKPOINTS` guess list, which failed both
-    /// ways: a widget breakpoint like the ribbon's 720px was not on it (so
-    /// shrinking onto the mobile layout never regenerated), and its eight
-    /// guessed thresholds fired ~66ms full regenerations on every drag
-    /// across 640/768/1024/...
+    /// Returns sorted, deduplicated viewport width and height breakpoints (logical px) from
+    /// `@media` rules and inline `ViewportWidth`/`ViewportHeight` conditions, or `None` if no
+    /// compact cache has been built yet.
     #[must_use]
     pub fn viewport_breakpoints(&self) -> Option<(Vec<f32>, Vec<f32>)> {
         let cache = self.get_css_property_cache();
@@ -4286,21 +3813,8 @@ impl StyledDom {
         Some((w, h))
     }
 
-    /// Migrate runtime CSS overrides (`user_overridden_properties`) from a
-    /// previous generation's property cache onto this DOM, following the
-    /// reconciliation node matches.
-    ///
-    /// State follows node identity across a `RefreshDom` rebuild - exactly
-    /// like datasets (`diff::transfer_states`), scroll offsets and text
-    /// cursors already do. Without this, every runtime patch
-    /// (`set_css_property`) silently reverted on the next app-driven DOM
-    /// rebuild: the ribbon's collapsed band and an open combobox/gallery
-    /// panel "un-toggled" whenever any callback returned `RefreshDom` (the
-    /// ribbon's own tab-click does), because the fresh cascade knows nothing
-    /// of the old override layer.
-    ///
-    /// Rebuilds the compact cache when anything migrated, so the layout fast
-    /// path sees the carried-over values immediately.
+    /// Migrates runtime CSS overrides (`user_overridden_properties`) from `old_cache` onto this
+    /// DOM along `node_moves`, rebuilding the compact cache if any overrides moved.
     pub fn migrate_user_overrides_from(
         &mut self,
         old_cache: &CssPropertyCache,
@@ -4340,24 +3854,12 @@ impl StyledDom {
         }
     }
 
-    /// Reconstruct a plain [`Dom`](crate::dom::Dom) from a subtree of this
-    /// styled DOM by cloning each node's [`NodeData`](crate::dom::NodeData)
-    /// (ids/classes, inline CSS, callbacks, dataset - `RefAny`/`ImageRef`
-    /// fields are refcounted handles, so nothing heavy is copied).
+    /// Reconstructs a plain [`Dom`](crate::dom::Dom) from the subtree at `root` (or the DOM root if
+    /// `None`), cloning each node's [`NodeData`](crate::dom::NodeData) and re-attaching
+    /// `retained_author_css` to the returned root.
     ///
-    /// `root`: the subtree root, or `None` for the DOM's root node.
-    ///
-    /// The returned `Dom` CARRIES THE STYLESHEETS: the cascade retains the
-    /// author CSS (`CssPropertyCache::retained_author_css`), and it is
-    /// re-attached to the returned root's `css` field - re-styling the
-    /// reconstruction reproduces the on-screen cascade. For a NON-root
-    /// subtree this is an approximation: selectors that depended on
-    /// ancestors OUTSIDE the subtree (descendant combinators through cut-off
-    /// parents, `:nth-child` against removed siblings) may match differently
-    /// in the new document. When exact pixel parity matters, hand the whole
-    /// `StyledDom` clone to the consumer instead (e.g.
-    /// `Pdf::from_styled_dom_with_resources`), which skips re-cascading
-    /// entirely.
+    /// For non-root subtrees, selectors depending on cut-off ancestors or sibling indices may not
+    /// match identically when re-styled; pass the full `StyledDom` when exact parity is required.
     #[must_use]
     pub fn reconstruct_dom_subtree(&self, root: Option<NodeId>) -> Dom {
         use crate::dom::NodeData;
@@ -4392,7 +3894,7 @@ impl StyledDom {
 
         while let Some((node, next_child)) = visit_stack.pop() {
             if let Some(child) = next_child {
-                // Come back to `node` for the sibling AFTER `child`,
+                // Come back to `node` for the sibling after `child`,
                 // then descend into `child`.
                 let sibling = hierarchy
                     .get(child)
@@ -4666,19 +4168,9 @@ pub fn convert_dom_into_compact_dom(mut dom: Dom) -> CompactDom {
         // Write node into the arena here!
         node_hierarchy[parent_node_id.index()] = node;
 
-        // MOVE the node's inline `style` AND its `extra` (NodeDataExt) box instead of relying on
-        // copy_special's `self.style.clone()` / `self.extra.clone()`. Both derived Clones lower to
-        // indirect-jump jump tables that remill mis-lifts on the web backend: CssProperty's clone
-        // comes back with discriminant 0 (drops simple inline CSS) and for COMPLEX values
-        // (AzButton's gradient; the NodeDataExt attributes Vec) the mis-lifted clone
-        // reads/writes wrong-sized data, which clobbers the adjacent `style` temporary →
-        // "memory access out of bounds" later in the cascade (StyledDom::create → restyle's
-        // inheritance loop reads the corrupted style). 2026-06-02:
-        // copy_special_moving_complex mem::takes BOTH style+extra before copy_special, so
-        // copy_special clones an EMPTY style + None extra (no broken clone runs) and
-        // restores them after. (Extra was added after the AzButton ids/classes node — which
-        // lazily allocates NodeDataExt — OOB'd even with the style-only take.) The Dom is
-        // consumed here, so the move is correct.
+        // Move `style` and `extra` out via `copy_special_moving_complex` before cloning the rest
+        // of `NodeData` so derived `Clone` on complex `CssProperty` / `NodeDataExt` fields is bypassed
+        // (avoids web-backend clone mis-lifting; safe because `dom` is consumed here).
         let copy = dom.root.copy_special_moving_complex();
 
         node_data[parent_node_id.index()] = copy;
@@ -4706,7 +4198,7 @@ pub fn convert_dom_into_compact_dom(mut dom: Dom) -> CompactDom {
                 },
             };
             previous_sibling_id = Some(child_node_id);
-            // recurse BEFORE adding the next child
+            // Recurse before advancing to the next sibling.
             convert_dom_into_compact_dom_internal(
                 child_dom,
                 node_hierarchy,
@@ -4717,14 +4209,8 @@ pub fn convert_dom_into_compact_dom(mut dom: Dom) -> CompactDom {
             );
         }
 
-        // AUTHORITATIVE last_child. The per-child `last_child` set at construction used
-        // `child_node_id + estimated_total_children`, which is the last node of the
-        // whole SUBTREE (its deepest descendant), NOT the last DIRECT child — wrong
-        // whenever that last child has children of its own. It corrupted `last_child_id()`
-        // and, through it, append_child (which spliced onto the wrong node). The loop
-        // above already tracked `previous_sibling_id`, which now holds the real last
-        // direct child (None if there were none), so overwrite with it. This runs for
-        // every node including the root, so it also corrects the root's own computation.
+        // Overwrite `last_child` with the actual last direct child tracked by `previous_sibling_id`
+        // (the initial estimate pointed to the deepest subtree descendant rather than direct child).
         node_hierarchy[parent_node_id.index()].last_child = previous_sibling_id;
     }
 
@@ -4767,24 +4253,14 @@ pub fn convert_dom_into_compact_dom(mut dom: Dom) -> CompactDom {
     }
 }
 
-/// #47: scope every node's inline css to its own subtree. Walks the tree in the
-/// SAME pre-order `convert_dom_into_compact_dom` uses to assign flat `NodeIds`, so the
-/// `[flat_id, flat_id + estimated_total_children]` range pushed onto each rule (via
-/// `CssPath::push_front_scope`) matches the ids the cascade will later see. After
-/// this, a node's `with_css`/`set_css` rules can only match nodes inside its subtree;
-/// they can no longer leak to the whole tree. `fixup_children_estimated()` must
-/// have run first so `estimated_total_children` is populated/exact.
+/// Scopes each node's inline CSS rules to its subtree (`[flat_id, flat_id + estimated_total_children]`)
+/// using the same pre-order traversal as `convert_dom_into_compact_dom` (requires `fixup_children_estimated()`).
 fn scope_inline_css(dom: &mut Dom, next_id: &mut usize) {
     let start = *next_id;
     let end = start + dom.estimated_total_children;
     for css in dom.css.as_mut().iter_mut() {
         for rule in css.rules.as_mut().iter_mut() {
-            // Bare-decl wrappers (INLINE priority, from set_css/with_css
-            // selector-less declarations) are scoped node-only so a non-root
-            // background can't leak to descendants (#47). A stylesheet's
-            // `* { ... }` (AUTHOR/UA priority) scopes to the SUBTREE - the
-            // classic `* { margin: 0 }` reset must reach every element of the
-            // mounted document, not just the mount root.
+            // Node-local scope for `INLINE` bare declarations; subtree scope for `AUTHOR`/`UA` stylesheets.
             let node_only = rule.priority >= azul_css::css::rule_priority::INLINE;
             rule.path.push_front_scope_for(start, end, node_only);
         }
@@ -4795,11 +4271,8 @@ fn scope_inline_css(dom: &mut Dom, next_id: &mut usize) {
     }
 }
 
-/// Recursively MOVE all CSS objects out of a Dom tree into `out`, in the
-/// order [`collect_css_from_dom`] lists them (depth-first: a node's
-/// children first, then its own in their order), leaving every node without
-/// CSS as [`strip_css_from_dom`] does: the two in one walk, without a copy
-/// of every sheet. Returns how many nodes it visited.
+/// Moves all CSS objects out of a `Dom` tree into `out` in depth-first post-order (matching
+/// [`collect_css_from_dom`]), leaving nodes without CSS; returns the number of nodes visited.
 fn take_css_from_dom(dom: &mut Dom, out: &mut Vec<Css>) -> usize {
     let mut visited = 1;
     for child in dom.children.as_mut().iter_mut() {
@@ -4924,9 +4397,7 @@ fn recursive_get_last_child(
     }
 }
 
-// ============================================================================
-// DOM TRAVERSAL FOR MULTI-NODE SELECTION
-// ============================================================================
+// DOM traversal for multi-node selection
 
 /// Determine if `node_a` comes before `node_b` in document order.
 ///
@@ -5065,22 +4536,10 @@ pub fn collect_nodes_in_document_order(
     result
 }
 
-/// Check if two `StyledDom`s are structurally equivalent for layout purposes.
+/// Returns `true` if `old` and `new` have identical tree structure, retained author CSS, node states,
+/// and layout-relevant node fields (`crate::layout_inputs::NodeField`).
 ///
-/// Returns `true` if the DOMs have the same structure, node stylesheets
-/// (`Dom::with_css`, compared through the author CSS the cascade ran with)
-/// and states, and their nodes compare alike in every field the table of a
-/// node's fields compares (`crate::layout_inputs::NodeField`): their types,
-/// handlers' events, styles, flags, attributes, SVG data, accessibility,
-/// menus and keys - meaning the layout output would be identical.
-///
-/// Image callback nodes are compared by function pointer and `RefAny` type ID
-/// rather than heap pointer, since each `layout()` call creates new `ImageRef`
-/// allocations even when the callback is the same.
-///
-/// This is used to short-circuit the expensive layout pipeline when the DOM
-/// hasn't actually changed (e.g., an animation timer fires but only the GL
-/// texture content changed, not the DOM structure).
+/// Image callbacks are compared by function pointer and `RefAny` type ID rather than heap pointer.
 #[must_use]
 pub fn is_layout_equivalent(old: &StyledDom, new: &StyledDom) -> bool {
     // Quick check: node count must match
@@ -5100,12 +4559,7 @@ pub fn is_layout_equivalent(old: &StyledDom, new: &StyledDom) -> bool {
         return false;
     }
 
-    // Per node, every field the table of a node's fields says is compared
-    // (`NodeField::reads_alike`): its type (an image callback by its
-    // function and the type of its data), its handlers' events, its style,
-    // flags, attributes, SVG data, accessibility, menus, key. What is carried
-    // instead, the caller puts onto the DOM it keeps
-    // (`crate::diff::carry_fresh_values`).
+    // Compare all layout-relevant fields (`NodeField::reads_alike`); carried values are applied separately.
     let fields_alike = |old_node: &NodeData, new_node: &NodeData| {
         crate::layout_inputs::NodeField::ALL
             .into_iter()
@@ -5119,12 +4573,7 @@ pub fn is_layout_equivalent(old: &StyledDom, new: &StyledDom) -> bool {
         return false;
     }
 
-    // Compare the author CSS the cascade ran with. The sheets nodes carry
-    // (`Dom::with_css`, scoped to their subtrees) are collected into it, not
-    // into `NodeData::style`, so a rebuild that changed only such a value
-    // (a zoomed grid's `height: 72px` for `48px`) is compared here or nowhere.
-    // A difference in scope ranges alone cannot occur: the hierarchies are
-    // equal by now, and the scopes are derived from it.
+    // Compare retained author CSS (includes scoped node stylesheets; scopes agree since hierarchies match).
     if old.get_css_property_cache().retained_author_css
         != new.get_css_property_cache().retained_author_css
     {
@@ -5150,13 +4599,7 @@ mod styled_dom_test;
 
 #[cfg(feature = "std")]
 std::thread_local! {
-    /// Rebuilds of a DOM's compact cache and inheritance tables on this
-    /// thread ([`compact_cache_rebuilds_on_this_thread`]).
-    ///
-    /// Thread-wide, not a field of a cache: the tests of azul-layout and azul-dll read it around a
-    /// whole rebuild, which styles DOMs that are dropped before the rebuild returns (a DOM that is
-    /// cascaded and then discarded is what they read it for), so no cache or window outlives what it
-    /// counts.
+    /// Thread-local count of compact-cache and inheritance rebuilds ([`compact_cache_rebuilds_on_this_thread`]).
     static COMPACT_CACHE_REBUILDS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
@@ -5166,13 +4609,7 @@ pub(crate) fn count_compact_cache_rebuild() {
     COMPACT_CACHE_REBUILDS.with(|n| n.set(n.get() + 1));
 }
 
-/// How many times this thread built a DOM's compact cache (with its
-/// inheritance tables).
-///
-/// Every cascade, restyle and override refresh ends in one ([`StyledDom::recompute_inheritance_and_compact_cache`],
-/// `StyledDom::restyle`). Each walks the whole DOM, so a change pays it once
-/// at most, and a change no style depends on not at all; the tests that keep
-/// it so read this count. Always 0 without `std`.
+/// Returns how many compact-cache and inheritance rebuilds occurred on the current thread (always `0` without `std`).
 #[must_use]
 pub fn compact_cache_rebuilds_on_this_thread() -> usize {
     #[cfg(feature = "std")]
@@ -5203,11 +4640,7 @@ pub(crate) fn count_nodes_cascaded(nodes: usize) {
     let _ = nodes;
 }
 
-/// For how many nodes this thread ran the cascade (matched rules, inherited rows, computed values,
-/// compact entries).
-///
-/// What the tests of a rebuild read to say it styled the nodes it changed and not the DOM. Always 0
-/// without `std`.
+/// Returns how many nodes were cascaded on the current thread (always `0` without `std`).
 #[must_use]
 pub fn nodes_cascaded_on_this_thread() -> usize {
     #[cfg(feature = "std")]
@@ -5220,7 +4653,7 @@ pub fn nodes_cascaded_on_this_thread() -> usize {
     }
 }
 
-/// A6-16b / A6-18b: the lists a styled DOM derives from its node data.
+/// Tests for node lists derived from node data.
 #[cfg(test)]
 mod audit_a6_tests {
     use azul_css::css::Css;
@@ -5255,13 +4688,7 @@ mod audit_a6_tests {
         StyledDom::create(&mut dom, Css::empty())
     }
 
-    /// `create` lists the nodes that can take focus and the nodes with a marker, ascending;
-    /// `append_child` carries the lists with the appended nodes' new ids (3 higher under a
-    /// parent of 3 nodes); and what is carried is what `rebuild_derived_node_lists` makes
-    /// from the node data: ONE function decides what is in a list.
-    ///
-    /// Mutations: a list left out of `append_child_with_index` fails "carried"; a predicate
-    /// changed in `DerivedNodeLists::of` fails the first two lines.
+    /// Verifies `create`, `append_child`, and `rebuild_derived_node_lists` maintain identical focusable and marker node lists.
     #[test]
     fn the_derived_lists_are_made_once_and_carried_by_an_append() {
         let dom = page();

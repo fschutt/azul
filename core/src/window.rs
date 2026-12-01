@@ -1,19 +1,6 @@
-//! Window configuration types, input state, and platform-specific options.
-//!
-//! This module defines the core types used by the windowing system:
-//!
-//! - **Window configuration**: [`WindowSize`], [`WindowFlags`], [`WindowPosition`],
-//!   [`RendererOptions`], [`PlatformSpecificOptions`]
-//! - **Input state**: [`KeyboardState`], [`MouseState`], [`TouchState`], [`CursorPosition`]
-//! - **Monitor/display info**: [`Monitor`], [`MonitorId`], [`VideoMode`]
-//! - **Virtual key codes**: [`VirtualKeyCode`], [`ScanCode`]
-//! - **Window icons**: [`WindowIcon`], [`TaskBarIcon`]
-//! - **Platform options**: [`WindowsWindowOptions`], [`LinuxWindowOptions`], [`MacWindowOptions`],
-//!   [`WasmWindowOptions`]
-//!
-//! These types are consumed by the platform shell backends in
-//! `dll/src/desktop/shell2/{windows,macos,linux}/` and by
-//! `layout/src/window_state.rs` for state management.
+//! Window configuration, input state (`KeyboardState`, `MouseState`, `TouchState`),
+//! monitor metadata, virtual key codes, and platform-specific window options consumed by
+//! `dll/src/desktop/shell2/` and `layout/src/window_state.rs`.
 
 #[cfg(not(feature = "std"))]
 use alloc::string::{String, ToString};
@@ -149,13 +136,8 @@ impl RendererOptions {
 /// The refresh rate a window paces at while its monitor reports none, in Hz.
 pub const FALLBACK_REFRESH_RATE_HZ: u32 = 60;
 
-/// THE frame interval, in ns: one refresh of the monitor the window is on,
-/// slowed to `max_frame_rate` when that is lower.
-///
-/// `monitor_hz` is the monitor's refresh rate; `None` or an implausible reading
-/// falls back to [`FALLBACK_REFRESH_RATE_HZ`]. The one formula every
-/// frame-paced driver uses, so a 120 Hz panel animates at 120 Hz and a cap of
-/// 30 paces at 33.3 ms everywhere.
+/// Computes the frame interval in nanoseconds from `monitor_hz` (falling back to
+/// [`FALLBACK_REFRESH_RATE_HZ`] if absent or out of range) capped by `max_frame_rate`.
 #[must_use]
 pub fn frame_interval_nanos(monitor_hz: Option<u32>, max_frame_rate: Option<u32>) -> u64 {
     // A reading outside what any display runs at (0 from a driver that
@@ -447,11 +429,8 @@ pub enum PhysicalKey {
     /// The platform reported a position this enum does not name.
     Unidentified,
     /// Physical key in the US ANSI `A` position.
-    // Letters — POSITIONAL. `KeyW` is the key where W sits on US ANSI,
-    // wherever the user's layout maps it: on AZERTY that key produces Z, and
-    // a first-person game binding "forward" wants the position, not the
-    // letter, which is the whole reason this enum exists alongside
-    // `VirtualKeyCode`.
+    // Positional letter keys by physical US ANSI placement (e.g. `KeyW` is the W
+    // position even on AZERTY layouts, unlike `VirtualKeyCode`).
     KeyA,
     /// Physical key in the US ANSI `B` position.
     KeyB,
@@ -561,9 +540,7 @@ pub enum PhysicalKey {
     /// Caps Lock toggle key.
     CapsLock,
     /// Left Shift modifier key.
-    // Modifiers, LEFT and RIGHT distinguished — which `VirtualKeyCode` can do
-    // but `KeyModifiers` deliberately cannot, since a shortcut cares that
-    // Shift is down and a game may care which one.
+    // Left and right modifier keys distinguished separately (unlike `KeyModifiers`).
     ShiftLeft,
     /// Right Shift modifier key.
     ShiftRight,
@@ -754,25 +731,17 @@ pub struct KeyboardState {
 static LINUX_SHORTCUTS_ON_MACOS: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Make a macOS process follow the Linux shortcut conventions: Ctrl as the
-/// primary modifier and as the word modifier.
+/// Switches macOS shortcut handling to Linux conventions (Ctrl as primary/word modifier).
 ///
-/// Only the X11 backend on a macOS host (azul-dll's `x11-macos` feature,
-/// `AZ_BACKEND=x11`) calls this, once, before its first window. Its keys
-/// arrive the way an X server delivers them - Ctrl is Ctrl, and XQuartz sends
-/// the Command key as `Meta`, which X11 reads as Alt - so the Mac's
-/// Cmd-primary rule would leave Ctrl+C, Ctrl+V, Ctrl+A and Ctrl+Z dead in
-/// exactly the windows that exist to reproduce Linux behaviour.
+/// Called once before window creation by the `x11-macos` backend where XQuartz delivers
+/// Command as `Meta` and Ctrl should match Linux behavior.
 #[doc(hidden)]
 pub fn use_linux_shortcuts_on_macos() {
     LINUX_SHORTCUTS_ON_MACOS.store(true, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// Does this process follow the Mac's shortcut conventions - Cmd (super) as
-/// the primary modifier, Option (alt) as the word modifier?
-///
-/// `true` on macOS, unless the X11 backend draws the windows there (see
-/// [`use_linux_shortcuts_on_macos`]); `false` everywhere else.
+/// Returns `true` when macOS shortcut conventions apply (Cmd primary, Option word),
+/// which is true on macOS unless [`use_linux_shortcuts_on_macos`] was called.
 #[doc(hidden)]
 #[must_use]
 pub fn mac_shortcut_conventions() -> bool {
@@ -840,12 +809,8 @@ impl KeyboardState {
         self.pressed_virtual_keycodes.iter().any(|k| *k == key)
     }
 
-    /// The modifier set implied by the keys currently held.
-    ///
-    /// `modifiers` is a stored field because callbacks read it directly and
-    /// `ModifiersChanged` diffs against it, but its VALUE is a pure function
-    /// of the pressed set — so it must never be assigned independently, only
-    /// recomputed from here.
+    /// Computes the active [`KeyModifiers`] solely from `pressed_virtual_keycodes`
+    /// (`modifiers` should only be updated via [`Self::sync_modifiers`]).
     #[must_use]
     pub fn derived_modifiers(&self) -> crate::events::KeyModifiers {
         crate::events::KeyModifiers {
@@ -856,15 +821,10 @@ impl KeyboardState {
         }
     }
 
-    /// Bring `modifiers` back in step with the pressed set.
+    /// Synchronizes `self.modifiers` with `pressed_virtual_keycodes`.
     ///
-    /// Call this after ANY change to `pressed_virtual_keycodes`. Nothing did,
-    /// on any backend, so `modifiers` sat at its default: every callback that
-    /// read it saw "no modifiers held" no matter what was down, and
-    /// `ModifiersChanged` could never fire because the diff compared two
-    /// identical defaults. The derived accessors (`shift_down()` and friends)
-    /// were right the whole time, which is why shortcuts still worked and the
-    /// gap stayed invisible.
+    /// Backends must call this after every change to `pressed_virtual_keycodes` so callbacks
+    /// and `ModifiersChanged` diffs observe up-to-date modifier state.
     pub fn sync_modifiers(&mut self) {
         self.modifiers = self.derived_modifiers();
     }
@@ -950,10 +910,8 @@ impl_vec_as_hashmap!(ScanCode, ScanCodeVec);
 #[derive(Debug, Copy, Clone, PartialOrd, PartialEq, Eq)]
 #[repr(C)]
 pub struct MouseState {
-    // Field order is by DECREASING ALIGNMENT, not by topic. `#[repr(C)]` lays
-    // these out literally, so the u64 has to lead and the five bools have to
-    // trail — the previous grouping cost ~8 bytes of padding per instance,
-    // and this struct is copied every mouse move.
+    // Fields are ordered by decreasing alignment (`u64` first, `bool` fields last)
+    // to avoid struct padding under `#[repr(C)]`.
     /// Read-only identifier of the physical pointing device driving the cursor, or `0` when the platform does not report one.
     pub pointer_device_id: u64,
     /// Read-write cursor position within the window, or `None` when the window is unfocused.
@@ -1031,8 +989,7 @@ impl Default for MouseState {
     }
 }
 
-/// The seat id of the PRIMARY pointer - the one `FullWindowState::mouse_state`
-/// describes. Every platform has exactly this seat; most have only it.
+/// Seat ID of the primary pointer described by `FullWindowState::mouse_state`.
 pub const PRIMARY_POINTER_SEAT: u64 = 0;
 
 /// State for an additional pointer seat (an independent cursor with its own position, buttons, and hover state alongside the primary cursor).
@@ -1297,22 +1254,8 @@ pub struct DebugState {
 }
 
 impl DebugState {
-    /// Build a `DebugState` from the verbs of `AZ_OVERLAY`: a comma-separated list, e.g.
-    ///
-    /// ```text
-    /// AZ_OVERLAY=hit-test
-    /// AZ_OVERLAY=hit-test,overdraw,profiler
-    /// ```
-    ///
-    /// The environment is read elsewhere ([`DebugState::from_lookup`]), so this is testable
-    /// without one. Unknown verbs are reported and ignored rather than fatal: a typo in a
-    /// debugging aid must not stop the app you are trying to debug.
-    ///
-    /// WHY THE OVERLAY EXISTS: the hit-test overlay used to be `#[cfg(debug_assertions)]` in the
-    /// compositor, so a debug build painted every hit-test area red and a release build painted
-    /// none, with no way to ask for either. That is a debug/release divergence in VISUAL OUTPUT.
-    /// An overlay you cannot turn on when you need it, and cannot turn off when you do not, is
-    /// worse than no overlay.
+    /// Builds a `DebugState` from comma-separated `AZ_OVERLAY` verbs
+    /// (for example `hit-test,overdraw,profiler`), reporting and ignoring unknown verbs.
     #[must_use]
     pub fn from_overlay_spec(spec: &str) -> Self {
         let mut s = Self::default();
@@ -1324,8 +1267,7 @@ impl DebugState {
             match verb.as_str() {
                 // azul's own overlay.
                 "hit-test" | "hittest" => s.show_hit_test_areas = true,
-                // webrender flags, named for what they SHOW rather than for the
-                // flag constant, because the constant names are not obvious.
+                // WebRender flags named for what they display rather than constant names.
                 "profiler" => s.profiler_dbg = true,
                 "smart-profiler" => s.smart_profiler = true,
                 "overdraw" => s.show_overdraw = true,
@@ -1342,8 +1284,7 @@ impl DebugState {
                 "gpu-time" => s.gpu_time_queries = true,
                 "gpu-samples" => s.gpu_sample_queries = true,
                 "echo-driver" => s.echo_driver_messages = true,
-                // Diagnostic switches that DISABLE a stage — for bisecting which
-                // stage is responsible for a visual artefact.
+                // Diagnostic switches that disable a rendering stage for bisecting visual artifacts.
                 "no-batching" => s.disable_batching = true,
                 "no-opaque-pass" => s.disable_opaque_pass = true,
                 "no-alpha-pass" => s.disable_alpha_pass = true,
@@ -1443,12 +1384,8 @@ pub struct TouchPoint {
     pub tool_type: TouchToolType,
 }
 
-/// The one `u64` a touch contact is tracked under in the hover manager and
-/// the gesture sessions (9b-ii-a-i-c).
-///
-/// It is the raw id for the primary seat, so every existing key stays what it
-/// was, and a seat-namespaced value for any other seat, so two seats' finger
-/// `0` never share a session.
+/// Returns the unique tracking key for a touch contact in hover and gesture sessions:
+/// raw `id` for the primary seat, or a seat-namespaced key for secondary seats.
 #[must_use]
 pub const fn touch_point_key(seat_id: u64, id: u64) -> u64 {
     if seat_id == PRIMARY_POINTER_SEAT {
@@ -1992,10 +1929,8 @@ pub struct WindowsWindowOptions {
     ///
     /// Can be updated dynamically from callbacks at runtime.
     pub taskbar_icon: OptionTaskBarIcon,
-    // NOTE: the old Windows-specific `parent_window: OptionHwndHandle` field was
-    // removed in favor of the cross-platform `WindowCreateOptions.parent_window_id`
-    // (+ `WindowPosition::RelativeToParentWindow`), which every backend resolves
-    // through its window registry. One parenting model for all platforms.
+    // Cross-platform parenting uses `WindowCreateOptions.parent_window_id`
+    // (with `WindowPosition::RelativeToParentWindow`) resolved via the window registry.
 }
 
 impl Default for WindowsWindowOptions {
@@ -2388,16 +2323,10 @@ pub struct WaylandTheme {
     pub title_bar_font_size: f32,
 }
 
-/// The global CSS viewport breakpoints for `@media`-style conditions.
+/// Global CSS viewport width/height breakpoints for `@media`-style conditions.
 ///
-/// The dynamic-selector system evaluates against these, and they are one of
-/// the three signals the resize fast path checks: crossing any of these
-/// (on either axis) re-invokes the
-/// app's `layout()`; staying between them re-flows the existing DOM.
-///
-/// Lived in `azul-dll`'s shell (`shell2::common::CSS_BREAKPOINTS`, still
-/// re-exported there) until the headless E2E runner needed the same resize
-/// decision — the list is engine policy, not shell policy.
+/// Crossing any threshold on either axis re-invokes `layout()` during resize; staying
+/// between thresholds reflows the existing DOM.
 pub static CSS_BREAKPOINTS: &[f32] = &[320.0, 480.0, 640.0, 768.0, 1024.0, 1280.0, 1440.0, 1920.0];
 
 /// Logical and physical dimensions plus min/max sizing constraints for a window.
@@ -2434,11 +2363,8 @@ impl WindowSize {
     #[allow(clippy::cast_precision_loss)] // a DPI is far below 2^24
     #[must_use]
     pub fn get_physical_size(&self) -> PhysicalSize<u32> {
-        // The factor itself (`dpi / 96`), not `get_hidpi_factor()`: that one
-        // is a `FloatValue`, three decimals, cut off. A shell stores
-        // `px / (dpi / 96)` as the logical size, and 2100 px at DPI 128 (4/3)
-        // is 1575 logical: times 1.333 that is 2099.475, a window one pixel
-        // narrower than it is; times 1.333_333_4 it is 2100 (audit A10-17).
+        // Use unrounded `dpi / 96.0` rather than `get_hidpi_factor()` (`FloatValue` truncates
+        // to 3 decimal places, which would round 1575 * (128/96) down to 2099 px).
         let dpi = if self.dpi == 0 { 96 } else { self.dpi };
         self.dimensions.to_physical(dpi as f32 / 96.0)
     }

@@ -57,11 +57,7 @@ pub enum TerminateTimer {
     Continue,
 }
 
-// ============================================================================
-// Reserved System Timer IDs (0x0000 - 0x00FF)
-// ============================================================================
-// User timers start at 0x0100 to avoid conflicts with system timers.
-// These constants define well-known timer IDs for internal framework use.
+// Reserved system timer IDs (0x0000..=0x00FF); user timers start at 0x0100.
 
 /// Timer ID for cursor blinking in contenteditable elements (~530ms interval)
 pub const CURSOR_BLINK_TIMER_ID: TimerId = TimerId { id: 0x0001 };
@@ -71,33 +67,20 @@ pub const SCROLL_MOMENTUM_TIMER_ID: TimerId = TimerId { id: 0x0002 };
 pub const DRAG_AUTOSCROLL_TIMER_ID: TimerId = TimerId { id: 0x0003 };
 /// Timer ID for tooltip show delay.
 ///
-/// Started by the platform event loop when the hover target changes to a node
-/// with a `title` attribute (the only tooltip source, as in Chrome); fires
-/// once after `SystemStyle::input_metrics.hover_time_ms` (`SPI_GETMOUSEHOVERTIME`
-/// on Windows, default 400ms) and emits a `ShowTooltip` `CallbackChange`. The
-/// timer is torn down on hover loss, which also emits `HideTooltip`.
-///
-/// Double-click detection used to live on a neighbouring reserved ID but is
-/// now handled entirely by `GestureManager::detect_double_click`, so no
-/// equivalent `DOUBLE_CLICK_TIMER_ID` exists.
+/// Started on hover over a node with a `title` attribute; fires once after
+/// `SystemStyle::input_metrics.hover_time_ms` (default 400 ms) to emit `ShowTooltip`,
+/// and is torn down on hover loss (`HideTooltip`).
 pub const TOOLTIP_DELAY_TIMER_ID: TimerId = TimerId { id: 0x0004 };
-/// Timer ID for the single-threaded capability pump (MWA-A1).
+/// Timer ID for the single-threaded capability pump.
 ///
-/// Armed by `sync_capability_pump_timer` whenever a capability source needs
-/// polling or draining while the app is otherwise idle (gamepad listeners,
-/// sensor listeners, an active geolocation subscription). Each tick wakes the
-/// blocked platform loop; `invoke_expired_timers` then runs an event pass,
-/// whose top-of-pass pump drains the async capability channels. There is NO
-/// pump thread by design — a recurring shell timer is the only wake
-/// mechanism, so the identical code path works on WASM (no threads).
+/// Armed by `sync_capability_pump_timer` while gamepad, sensor, or geolocation listeners are
+/// active so each tick wakes the platform loop and drains async capability channels via
+/// `invoke_expired_timers` (no background pump thread, so WASM uses the same path).
 pub const CAPABILITY_PUMP_TIMER_ID: TimerId = TimerId { id: 0x0005 };
-/// Timer ID for the one-shot long-press wake-up (MWA-B12).
+/// Timer ID for the one-shot long-press wake-up.
 ///
-/// Armed on every `MouseDown` for the long-press threshold: a motionless
-/// press generates no further events, so no pass would ever evaluate
-/// `detect_long_press` — this timer wakes the loop exactly once at the
-/// threshold, `invoke_expired_timers` runs an event pass, and the
-/// detection fires (or doesn't — moved/released holds are no-ops).
+/// Armed on `MouseDown` for the long-press threshold so a motionless hold wakes the loop once
+/// via `invoke_expired_timers` to evaluate `detect_long_press` (moved/released holds are no-ops).
 pub const LONG_PRESS_TIMER_ID: TimerId = TimerId { id: 0x0006 };
 
 /// Reserved timer ID for the caret / selection tween driver (~16ms).
@@ -108,12 +91,8 @@ pub const CARET_TWEEN_TIMER_ID: TimerId = TimerId { id: 0x0007 };
 
 /// Reserved timer ID for the CSS animation frame driver (~16ms).
 ///
-/// Armed by the shared event dispatcher whenever a CSS transition or keyframe
-/// track is in flight (`LayoutWindow::needs_animation_frame`). Its callback is
-/// an inert marker: when it expires, the dispatcher advances the animations by
-/// the wall clock and schedules the frame, then disarms it once nothing moves.
-/// The `WebRender` frame path ticks on its own; the CPU-rendered shells had no
-/// driver at all, so a declared `animation` never ran there.
+/// Armed by the shared event dispatcher whenever a CSS transition or keyframe track is active
+/// (`LayoutWindow::needs_animation_frame`); advances animations on expiration and disarms once idle.
 pub const CSS_ANIMATION_TIMER_ID: TimerId = TimerId { id: 0x0008 };
 
 /// First available ID for user-defined timers
@@ -282,41 +261,15 @@ impl From<StdInstant> for Instant {
 
 #[cfg(feature = "std")]
 std::thread_local! {
-    /// Injectable test-clock offset, in milliseconds, added to every
-    /// `Instant::now()` **on this thread**.
+    /// Thread-local test-clock offset in milliseconds, added to `Instant::now()` on this thread.
     ///
-    /// Driven by the E2E `tick_ms` op. Everything time-driven in the engine —
-    /// scroll momentum, scrollbar fade, cursor blink, animations, timers —
-    /// reads the clock through `Instant::now()` / `get_system_time_libstd()`,
-    /// so advancing this offset moves all of them forward by exactly N ms
-    /// WITHOUT sleeping. That is what makes "drive the animation to completion
-    /// and assert it converges" deterministic instead of a `wait { ms }` race.
-    ///
-    /// Zero in production; only the debug-server `tick_ms` op ever writes it.
-    ///
-    /// # Why this is a thread-local and not a `static AtomicU64`
-    ///
-    /// It used to be process-global, which made the clock a shared mutable
-    /// resource: every scenario that ticked had to run SERIALLY, or scenario
-    /// A's `tick_ms` would shift scenario B's animations mid-frame. Since the
-    /// corpus is dominated by idle/animation scenarios, that serialised
-    /// essentially the whole suite.
-    ///
-    /// The read path is [`GetSystemTimeCallbackType`] — a bare
-    /// `extern "C" fn() -> Instant` in the public C API — plus ~140 direct
-    /// `Instant::now()` calls. Neither can carry a window, an app or a clock
-    /// handle without either breaking the C ABI for every language binding or
-    /// threading a time source through every call site including `no_std`
-    /// ones. A thread-local is the narrowest scope a context-free C callback
-    /// can read: it turns "the whole process" into "the thread that owns this
-    /// scenario", which is exactly the ownership boundary the parallel E2E
-    /// runner already establishes (one scenario runs start-to-finish on one
-    /// worker thread). [`reset_test_clock`] makes that boundary explicit.
+    /// Driven by the E2E `tick_ms` op (0 in production) so animations, timers, and fades advance
+    /// deterministically without sleeping. Thread-local rather than process-global so parallel E2E
+    /// scenarios on separate worker threads advance time independently (`reset_test_clock`).
     static TEST_CLOCK_OFFSET_MS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
-/// Advance the injectable test clock by `ms` (E2E `tick_ms`), returning the new
-/// offset. Affects only the CURRENT thread — see [`TEST_CLOCK_OFFSET_MS`].
+/// Advance the injectable test clock offset on the current thread by `ms` and return the new offset.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn advance_test_clock_ms(ms: u64) -> u64 {
@@ -338,41 +291,18 @@ pub fn test_clock_offset_ms() -> u64 {
 #[cfg(feature = "std")]
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 std::thread_local! {
-    /// When set, this thread's clock is FROZEN at this instant: `Instant::now()`
-    /// answers `base + TEST_CLOCK_OFFSET_MS` and real time does not flow into it
-    /// at all. See [`freeze_test_clock`].
-    ///
-    /// A thread-local for the reason of [`TEST_CLOCK_OFFSET_MS`]: the clock is read by
-    /// `Instant::now()` and a C-API function pointer, neither of which can carry a handle.
+    /// Frozen base instant for this thread's test clock; when `Some`, `Instant::now()` returns
+    /// `base + TEST_CLOCK_OFFSET_MS` with no wall-clock drift (see [`freeze_test_clock`]).
     static TEST_CLOCK_BASE: core::cell::Cell<Option<StdInstant>> =
         const { core::cell::Cell::new(None) };
 }
 
-/// Freeze this thread's clock, so engine time advances ONLY when a scenario says
-/// it does (`tick_ms` / `wait`) and never because wall time passed.
+/// Freezes this thread's `Instant::now()` clock at the current instant so only
+/// `advance_test_clock_ms` advances time.
 ///
-/// Offsetting alone is not enough. `Instant::now()` was
-/// `StdInstant::now() + offset`, so the REAL component still flowed and every
-/// time-driven behaviour rode on however long the machine happened to take:
-/// elapsed = (exact virtual) + (whatever this build, under this load, spent
-/// computing). The E2E suite runs 8 scenarios per core, so that second term is
-/// both large and variable, and an assertion on a blinking caret's phase would
-/// flip between runs on a loaded runner while passing every time in isolation.
-///
-/// Frozen, engine time becomes a pure function of the ops a scenario executed —
-/// identical on a debug build, a release build and a saturated CI box. That is
-/// also what makes an off-by-one in animation timing *observable*: advance
-/// exactly one interval and the frame either flipped or it did not, with no
-/// jitter to hide behind.
-///
-/// This deliberately does NOT touch [`Instant::Tick`]. Interval constants are
-/// built as `Duration::System` (e.g. the cursor blink in `text_edit`), and
-/// `Duration::greater_than` compares only matching variants — handing the engine
-/// `Tick` elapsed values against `System` intervals would mismatch and silently
-/// answer "not yet" forever. Freezing keeps every existing comparison intact.
-///
-/// Idempotent: re-freezing an already-frozen clock keeps the original base, so
-/// the offset stays the single source of elapsed time.
+/// Keeps `Instant::Tick` untouched because interval constants use `Duration::System` (and
+/// `Duration::greater_than` only matches same-variant comparisons). Re-freezing when already
+/// frozen preserves the original base.
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub fn freeze_test_clock() {
     TEST_CLOCK_BASE.with(|c| {
@@ -389,35 +319,17 @@ pub fn test_clock_is_frozen() -> bool {
     TEST_CLOCK_BASE.with(core::cell::Cell::get).is_some()
 }
 
-/// Put this thread's test clock back on real time.
-///
-/// Worker threads are REUSED across scenarios, so without this the next
-/// scenario scheduled onto this thread would inherit the previous one's
-/// accumulated offset — the same cross-contamination the process-global
-/// offset had, just at thread granularity. The E2E runner calls this at the
-/// start of every scenario. Clears the freeze as well, so a scenario cannot
-/// leave the next one's clock stopped.
+/// Unfreezes this thread's test clock and resets its offset to zero (called between E2E scenarios).
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 pub fn reset_test_clock() {
     TEST_CLOCK_OFFSET_MS.with(|c| c.set(0));
     TEST_CLOCK_BASE.with(|c| c.set(None));
 }
 
-/// Monotonic frame counter, and the ONLY clock a wasm build has.
+/// Process-wide monotonic frame counter used as the clock source on wasm32.
 ///
-/// `std::time::Instant::now()` PANICS on wasm32-unknown-unknown, and
-/// `#[cfg(feature = "std")]` does not exclude wasm here: azul-core is built with
-/// `default = ["std"]` for the web target, so every `std` path is compiled in.
-///
-/// Answering `Tick(0)` forever would stop the panic and freeze every animation
-/// instead — a silent stall, which is worse than a loud crash. So the web build
-/// gets a real monotonic source: the browser drives redraw, each produced DOM
-/// patch is one frame, and one frame is exactly what a `t` (tick) duration
-/// counts. `AzStartup_buildPatch` calls [`advance_system_tick`] once per patch.
-///
-/// Process-wide: it stands in for the operating system's clock, which belongs to the whole process;
-/// `Instant::now()` (hundreds of call sites, and the C-API `GetSystemTimeCallbackType`) has no
-/// window or app to ask.
+/// On wasm32-unknown-unknown, `std::time::Instant::now()` panics even with `feature = "std"`;
+/// `AzStartup_buildPatch` advances this counter via [`advance_system_tick`] once per DOM patch.
 #[cfg(feature = "std")]
 static SYSTEM_TICK: AtomicU64 = AtomicU64::new(0);
 
@@ -435,16 +347,11 @@ pub fn system_tick_now() -> u64 {
     SYSTEM_TICK.load(Ordering::Relaxed)
 }
 
-/// `std::time::Instant::now()` shifted by the injectable test-clock offset, or —
-/// when the clock is frozen — built from the frozen base so real time cannot
-/// leak in.
+/// Returns `std::time::Instant::now()` (or the frozen test-clock base) shifted by
+/// `TEST_CLOCK_OFFSET_MS`.
 ///
-/// NOT COMPILED on wasm32, where `std::time::Instant::now()` panics.
-///
-/// `web_lift` is deliberately NOT included here. That backend compiles natively
-/// and is lifted to wasm afterwards, so `target_arch` reads `x86_64` — but the
-/// lift walks the LLVM graph and auto-inserts calls out to JS for things like
-/// time, so it supplies its own clock and does not want this arm disabled.
+/// Excluded on `target_arch = "wasm32"` where `std::time::Instant::now()` panics (`web_lift`
+/// compiles natively first and lowers time calls to JS during LLVM lifting).
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 fn std_now_with_test_offset() -> StdInstant {
     let offset = test_clock_offset_ms();
@@ -473,20 +380,10 @@ impl Instant {
         std_now_with_test_offset().into()
     }
 
-    /// Returns the current time on wasm32, which has no clock to read.
+    /// Returns the current monotonic frame tick on `wasm32`, where `std::time::Instant::now()` panics.
     ///
-    /// `std::time::Instant::now()` panics on wasm32-unknown-unknown, and
-    /// `#[cfg(feature = "std")]` does not exclude wasm here — azul-core is built
-    /// with `default = ["std"]` for the web target, so the std path is compiled
-    /// in and would trap on the first frame.
-    ///
-    /// This deliberately does NOT answer a constant `Tick(0)`. That stops the
-    /// panic and freezes every animation instead, which is a silent stall — the
-    /// worse failure of the two. The browser drives redraw and each produced DOM
-    /// patch is one frame, so the frame counter IS the clock, and a frame is
-    /// exactly what a `t` (tick) duration counts. Elapsed values come out as
-    /// `Tick` and convert against `System` intervals through
-    /// `Duration::as_nanos`, so `60t` compares equal to one second.
+    /// Advances via [`advance_system_tick`] on each DOM patch; `Duration::as_nanos` converts
+    /// `Tick` deltas against `Duration::System` intervals (`60t` = 1 s).
     #[cfg(all(feature = "std", target_arch = "wasm32"))]
     #[must_use]
     pub fn now() -> Self {
@@ -582,13 +479,11 @@ impl Instant {
                 }),
                 // System instant + Tick duration: convert the frame count to wall
                 // time. Routed through the same `System + System` arm so the
-                // overflow behaviour is identical for both units.
+                // overflow behavior is identical for both units.
                 (Self::System(_), Duration::Tick(_)) => self.add_optional_duration(Some(
                     &Duration::System(SystemTimeDiff::from_nanos_u128(d.as_nanos())),
                 )),
-                // Tick instant + System duration: convert to WHOLE ticks. A
-                // sub-frame duration therefore advances nothing, which is the
-                // truthful answer on a clock whose resolution is one frame.
+                // Tick instant + System duration: convert to whole ticks (sub-frame durations are zero ticks).
                 (Self::Tick(s), Duration::System(_)) => Self::Tick(SystemTick {
                     tick_counter: s.tick_counter.saturating_add(d.as_ticks()),
                 }),
@@ -715,7 +610,7 @@ pub struct InstantPtrDestructorCallback {
 }
 impl_callback_simple!(InstantPtrDestructorCallback);
 
-// ----  LIBSTD implementation for InstantPtr BEGIN
+// std implementation for InstantPtr (begin)
 #[cfg(feature = "std")]
 impl fmt::Debug for InstantPtr {
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
@@ -840,11 +735,8 @@ impl Drop for InstantPtr {
         if self.run_destructor {
             self.run_destructor = false;
             (self.destructor.cb)(self);
-            // Free the owned Box exactly once, here under the run_destructor guard.
-            // A second drop on the same bytes (the codegen wrapper's field-drop after
-            // its own `_delete` already ran the real drop) sees run_destructor=false
-            // and skips this -> no double-free. (non-std `ptr` is a raw POD pointer
-            // freed by the destructor callback above, so nothing to drop here.)
+            // Free the owned Box once under `run_destructor` (a subsequent field drop after `_delete`
+            // sees `run_destructor = false` and skips; non-std `ptr` is freed by the destructor above).
             // SAFETY: `run_destructor` is set false above, so this arm runs at
             // most once per InstantPtr value; the `Box` inside was never moved
             // out, so it is live and owned here and safe to drop exactly once.
@@ -859,7 +751,7 @@ impl Drop for InstantPtr {
 #[cfg(feature = "std")]
 const extern "C" fn std_instant_drop(_: *mut InstantPtr) {}
 
-// ----  LIBSTD implementation for InstantPtr END
+// std implementation for InstantPtr (end)
 
 /// A span of time, either from the system clock or as tick difference.
 ///
@@ -896,7 +788,7 @@ impl From<StdDuration> for Duration {
     }
 }
 
-/// Nominal engine tick (frame) rate — the single exchange rate between
+/// Nominal engine tick (frame) rate - the single exchange rate between
 /// [`Duration::Tick`] (frames) and [`Duration::System`] (wall time).
 ///
 /// Re-exported from `azul-css` so the CSS `t` unit and the engine's `Duration`
@@ -904,17 +796,11 @@ impl From<StdDuration> for Duration {
 pub use azul_css::props::basic::time::TICKS_PER_SECOND;
 
 impl Duration {
-    /// This duration on ONE canonical scale, in nanoseconds — the common ground
-    /// on which a `Tick` span and a `System` span can be compared.
+    /// Converts this duration to nanoseconds so `Tick` and `System` spans can be compared.
     ///
-    /// `u128` because a `System` duration holds up to `u64::MAX` *seconds*
-    /// (~1.8e28 ns), which does not fit `u64`. The tick conversion multiplies
-    /// before it divides so whole seconds stay exact: `60t` is `1_000_000_000`ns,
-    /// not `60 * 16_666_666 = 999_999_960`ns.
-    ///
-    /// Note this also normalises a DENORMALISED `SystemTimeDiff` (`nanos` past
-    /// `1e9`) the same way `std::time::Duration::new` would — except it cannot
-    /// panic on overflow while doing it.
+    /// Uses `u128` to hold `u64::MAX` seconds, multiplies before dividing so whole seconds stay
+    /// exact (`60t` = `1_000_000_000` ns), and normalizes denormalized `SystemTimeDiff` values
+    /// without overflowing.
     // `as u128` rather than `u128::from`: this is a `const fn` and `From` is not
     // const. Every one of these widenings is lossless.
     #[allow(clippy::cast_lossless)]
@@ -934,8 +820,7 @@ impl Duration {
         Self::System(SystemTimeDiff::from_millis(ms))
     }
 
-    /// A duration of `ticks` engine frames — the clockless unit, and what the
-    /// CSS `t` unit becomes.
+    /// Creates a clockless duration of `ticks` engine frames (used by CSS `t` units).
     #[must_use]
     pub const fn from_ticks(ticks: u64) -> Self {
         Self::Tick(SystemTickDiff { tick_diff: ticks })
@@ -1268,14 +1153,7 @@ impl SystemTimeDiff {
     }
 }
 
-/// Bridge from the CSS-level duration to the engine-level one, preserving the
-/// unit.
-///
-/// This is the join that makes a CSS `5t` mean five FRAMES all the way down to
-/// the timer: `ms`/`s` become `Duration::System`, `t` becomes `Duration::Tick`.
-/// Collapsing ticks to milliseconds here would put the wall clock back in the
-/// path and make "advance exactly 5 ticks, assert the 5th frame flipped"
-/// untestable again.
+/// Converts a CSS duration to an engine `Duration`, preserving units (`ms`/`s` -> `System`, `t` -> `Tick`).
 impl From<azul_css::props::basic::time::CssDuration> for Duration {
     fn from(d: azul_css::props::basic::time::CssDuration) -> Self {
         use azul_css::props::basic::time::CssDurationUnit;
@@ -1475,14 +1353,11 @@ pub struct GetSystemTimeCallback {
 }
 impl_callback_simple!(GetSystemTimeCallback);
 
-/// Default implementation that gets the current system time.
-///
-/// On WASM targets `std::time::Instant::now()` panics, so we fall back to
-/// a zero-tick instant instead.
+/// Returns the current system time using `std` (or `Tick(0)` on WASM/`no_std`).
 #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
 #[must_use]
 pub extern "C" fn get_system_time_libstd() -> Instant {
-    // Honours the injectable E2E test clock (see TEST_CLOCK_OFFSET_MS).
+    // Honors the injectable E2E test clock (see TEST_CLOCK_OFFSET_MS).
     std_now_with_test_offset().into()
 }
 

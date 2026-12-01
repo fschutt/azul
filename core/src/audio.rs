@@ -1,15 +1,7 @@
-//! POD types for the audio surface (SUPER_PLAN_2 §4 P7).
+//! POD types for audio playback and microphone capture.
 //!
-//! Audio playback + microphone capture (rodio / cpal on the desktop;
-//! AVAudioEngine / AAudio on mobile). Capture mirrors the sensor manager (the
-//! backend pushes [`AudioFrame`]s to a process-global channel; the layout pass
-//! drains them and a callback reads them); playback queues frames to the
-//! backend. The mic permission is the existing
-//! `azul_layout::managers::permission::Capability::Microphone`.
-//!
-//! Defined in `azul-core` so the config + frame types cross the FFI without
-//! `azul-layout` (or rodio / cpal) as a dependency. For azul-meet (P8),
-//! [`AudioFrame`] is the unit captured -> sent over UDP -> played back.
+//! Kept in `azul-core` so configuration and [`AudioFrame`] payloads cross FFI without
+//! depending on `azul-layout` (where the audio backend and `Capability::Microphone` live).
 
 use azul_css::F32Vec;
 
@@ -75,7 +67,7 @@ impl AudioFrame {
 // because AudioFrame holds a F32Vec (matches the convention in `json.rs`).
 impl_option!(AudioFrame, OptionAudioFrame, copy = false, [Clone, Debug]);
 
-// ==== Audio files and the player (MEDIA9) ====
+// Audio files and player state
 
 use azul_css::{AzString, U8Vec};
 

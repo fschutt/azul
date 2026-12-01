@@ -1,21 +1,7 @@
-//! Node tree data structures and hierarchy management.
+//! Node tree identifiers and hierarchy storage (`NodeId`, `NodeHierarchy`, `NodeDataContainer`).
 //!
-//! This module provides the core data structures for managing DOM-like tree hierarchies:
-//!
-//! - `NodeId`: Type-safe node identifiers with Option<NodeId> optimization
-//! - `NodeHierarchy`: Parent-child relationships between nodes
-//! - `NodeDataContainer`: Generic storage for node data with efficient indexing
-//!
-//! # Memory Layout
-//!
-//! `NodeId` stores a plain `usize` index internally. For FFI structs that need
-//! `Option<NodeId>`, a manual 1-based encoding is used (0 = None, n > 0 = Some(n-1)).
-//!
-//! # Performance
-//!
-//! - Node lookups are O(1) via direct array indexing
-//! - Parent/child traversal is O(1) via pre-computed indices
-//! - No heap allocations after initial tree construction
+//! `NodeId` wraps a `usize` arena index with O(1) lookups and traversal; FFI optional nodes
+//! use 1-based encoding (`0` = `None`, `n > 0` = `Some(n - 1)`).
 
 use alloc::vec::Vec;
 use core::{
@@ -97,8 +83,8 @@ pub mod node_id {
         ///
         /// This is the inverse of [`NodeId::into_usize`].
         ///
-        /// - `0` → `None` (no node)
-        /// - `n > 0` → `Some(NodeId(n - 1))`
+        /// - `0` -> `None` (no node)
+        /// - `n > 0` -> `Some(NodeId(n - 1))`
         ///
         /// # Warning
         ///
@@ -116,11 +102,10 @@ pub mod node_id {
 
         /// Encodes `Option<NodeId>` to a raw `usize` for storage in FFI structs.
         ///
-        /// - `None` → `0`
-        /// - `Some(NodeId(n))` → `n + 1`
+        /// - `None` -> `0`
+        /// - `Some(NodeId(n))` -> `n + 1`
         ///
-        /// The returned value uses **1-based encoding**! A value of `0` means "no node",
-        /// NOT "node at index 0". Use [`NodeId::from_usize`] to decode.
+        /// Uses 1-based encoding where `0` means no node (not index 0); decode via [`NodeId::from_usize`].
         #[inline]
         #[must_use]
         pub const fn into_raw(val: &Option<Self>) -> usize {
@@ -158,11 +143,8 @@ pub mod node_id {
 
     impl Add<usize> for NodeId {
         type Output = Self;
-        /// AUDIT: saturating add. A raw `self.inner + other` could overflow
-        /// (debug panic / release wrap to a bogus small index that then aliases
-        /// a real node). `NodeId` indices are bounded by the arena length, so a
-        /// saturation to `usize::MAX` is an obviously-invalid index that fails
-        /// loudly at the next bounds-checked access rather than silently aliasing.
+        /// Saturating add so out-of-range offsets saturate to `usize::MAX` and fail
+        /// bounds checks rather than wrapping to alias an existing node.
         #[inline]
         fn add(self, other: usize) -> Self {
             Self::new(self.inner.saturating_add(other))
@@ -170,7 +152,7 @@ pub mod node_id {
     }
 
     impl AddAssign<usize> for NodeId {
-        /// AUDIT: saturating add — see [`Add`] impl above.
+        /// Saturating add; see [`Add`] impl above.
         #[inline]
         fn add_assign(&mut self, other: usize) {
             *self = *self + other;
@@ -197,14 +179,8 @@ pub struct Node {
     pub previous_sibling: Option<NodeId>,
     pub next_sibling: Option<NodeId>,
     pub last_child: Option<NodeId>,
-    // NOTE: first_child can be calculated on the fly:
-    //
-    //   - if last_child is None, first_child is None
-    //   - if last_child is Some, first_child is parent_index + 1
-    //
-    // This makes the "Node" struct take up 4 registers instead of 5
-    //
-    // pub first_child: Option<NodeId>,
+    // `first_child` is derived from `last_child` (`parent_index + 1` when present)
+    // so `Node` fits in 4 registers instead of 5.
 }
 
 impl Node {
@@ -320,13 +296,12 @@ impl<'a> NodeHierarchyRef<'a> {
     /// the first element.
     ///
     /// Runtime: O(n) max
-    // the `.drain(..)` calls intentionally empty current/next_children to REUSE
-    // their allocations across the BFS levels; `into_iter()` would move them.
+    // `.drain(..)` empties `current_children` and `next_children` to reuse their
+    // allocations across BFS levels (`into_iter()` would move them).
     #[allow(clippy::iter_with_drain)]
     #[must_use]
     pub fn get_parents_sorted_by_depth(&self) -> NodeDepths {
-        // AUDIT: an empty hierarchy has no root node — indexing `internal[0]`
-        // (via `self[root]` below) would panic. Bail out early.
+        // Return early on empty hierarchies so `self[root]` does not index out of bounds.
         if self.is_empty() {
             return Vec::new();
         }
@@ -334,11 +309,7 @@ impl<'a> NodeHierarchyRef<'a> {
         let root = NodeId::new(0);
         let mut non_leaf_nodes = Vec::new();
 
-        // AUDIT: a childless root (e.g. a single-node DOM) is a LEAF, not a
-        // parent. The old code seeded `current_children` with the root and
-        // unconditionally pushed it into `non_leaf_nodes`, mislabeling it as a
-        // parent. Only descend (and only emit the root) when it actually has a
-        // first child.
+        // A childless root is a leaf, not a parent; only record and descend if it has children.
         if !self[root].has_first_child() {
             return non_leaf_nodes;
         }
@@ -672,10 +643,8 @@ impl NodeId {
     where
         F: Fn(Self) -> bool,
     {
-        // AUDIT: guard against (a) an out-of-bounds `self` and (b) a cycle in a
-        // corrupt hierarchy (a `parent_id` that points back down into a
-        // descendant). Use checked `get` and cap the walk at the node count —
-        // a valid parent chain can never be longer than the number of nodes.
+        // Use checked `get` and cap traversal at `node_count` to guard against out-of-bounds
+        // indices or corrupt parent cycles.
         let node_count = node_hierarchy.internal.len();
         let mut current_node = node_hierarchy.internal.get(self.index())?.parent_id()?;
         for _ in 0..node_count {
@@ -740,8 +709,7 @@ impl_node_iterator!(Children, |node: &Node| node.next_sibling);
 #[path = "id_test.rs"]
 mod id_test;
 
-// A node reference that may be absent, C-representable (9g-ii-f-i): what a
-// page break carries as its `causing_node` across the FFI boundary.
+// FFI-safe optional `NodeId` (used for page break `causing_node`).
 azul_css::impl_option!(
     NodeId,
     OptionNodeId,
