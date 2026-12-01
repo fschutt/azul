@@ -64,6 +64,14 @@ impl KeyringNamespace {
 
     /// The namespace `service` (reverse-DNS, `io.azlin.shared`); an empty one
     /// is the app's own.
+    ///
+    /// # Arguments
+    ///
+    /// * `service` - Service string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `KeyringNamespace` instance ready for configuration or use.
     #[must_use]
     pub fn create(service: AzString) -> Self {
         let trimmed = service.as_str().trim();
@@ -77,6 +85,10 @@ impl KeyringNamespace {
     }
 
     /// The app's own namespace: its id, which the platform layer fills in.
+    ///
+    /// # Returns
+    ///
+    /// A new `KeyringNamespace` instance initialized via `app` (for example `KeyringNamespace::app(...)`).
     #[must_use]
     pub const fn app() -> Self {
         Self {
@@ -85,6 +97,10 @@ impl KeyringNamespace {
     }
 
     /// Whether this is the app's own namespace (no service named).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_app(&self) -> bool {
         self.service.as_str().trim().is_empty()
@@ -92,7 +108,7 @@ impl KeyringNamespace {
 }
 
 /// How a stored secret is guarded when it is read back. Chosen when it is stored and kept with the
-/// item (a record readable without a user check says which level it has: [`KeyringNeed`]).
+/// item (a record readable without a user check says which level it has: `KeyringNeed`).
 ///
 /// The brief called the first level `None`; it is `DeviceUnlocked` here because `None` is a macro
 /// of X11 (the C binding) and a keyword of Python.
@@ -103,11 +119,11 @@ pub enum KeyringProtection {
     /// it. Never shows a sheet.
     #[default]
     DeviceUnlocked,
-    /// The user must be present on every read: a biometric OR the device passcode / PIN /
+    /// The user must be present on every read: a biometric or the device passcode / PIN /
     /// password. Survives a change of the enrolled biometrics (the passcode still works).
     UserPresence,
     /// A biometric match is required on every read, with no passcode fallback. The item is
-    /// invalidated ([`KeyringResult::Invalidated`]) when the enrolled set changes: a finger or a
+    /// invalidated (`KeyringResult::Invalidated`) when the enrolled set changes: a finger or a
     /// face is added or removed.
     Biometric,
 }
@@ -157,6 +173,14 @@ pub struct KeyringPrompt {
 
 impl KeyringPrompt {
     /// A prompt that shows `reason` and the platform's own cancel button.
+    ///
+    /// # Arguments
+    ///
+    /// * `reason` - Reason string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `KeyringPrompt` instance ready for configuration or use.
     #[must_use]
     pub const fn create(reason: AzString) -> Self {
         Self {
@@ -166,6 +190,14 @@ impl KeyringPrompt {
     }
 
     /// The same prompt with `cancel_label` on the sheet's cancel button.
+    ///
+    /// # Arguments
+    ///
+    /// * `cancel_label` - Cancel label string (for example `"Save"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `KeyringPrompt` with `cancel label` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_cancel_label(mut self, cancel_label: AzString) -> Self {
         self.cancel_label = cancel_label;
@@ -232,7 +264,7 @@ impl KeyringRequest {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// The outcome of a [`KeyringRequest`], delivered to the result channel
+/// The outcome of a `KeyringRequest`, delivered to the result channel
 /// and read by callbacks via `CallbackInfo::get_keyring_result()`.
 ///
 /// The first seven variants are the ones of the first version and keep their numbers; the six
@@ -249,8 +281,8 @@ pub enum KeyringResult {
     /// The requested key was not present in the keyring.
     NotFound,
     /// The SYSTEM refused this app: another app's item, an access-control list, a policy. Never
-    /// "the user cancelled" ([`Self::Cancelled`]) and never "a check would be needed"
-    /// ([`Self::WouldPrompt`]).
+    /// "the user cancelled" (`Cancelled`) and never "a check would be needed"
+    /// (`WouldPrompt`).
     Denied,
     /// No keyring backend is available on this platform / it isn't
     /// configured (e.g. Linux without a running secret service).
@@ -265,7 +297,7 @@ pub enum KeyringResult {
     /// Too many failures: biometrics are locked until the passcode is entered.
     LockedOut,
     /// The protection cannot be met or bound: no biometric enrolled, no passcode / PIN set, no
-    /// Windows Hello key. The item was NOT stored weaker.
+    /// Windows Hello key. The item was not stored weaker.
     NotEnrolled,
     /// The enrolled biometric set changed (or the key was permanently invalidated): the secret
     /// is gone, store it again.
@@ -307,7 +339,7 @@ impl KeyringResult {
 }
 
 /// What a read of a key needs, asked quietly (never a sheet, from the item's record alone):
-/// what an app looks at BEFORE it calls `Unlock`, to explain the sheet that will come.
+/// what an app looks at before it calls `Unlock`, to explain the sheet that will come.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum KeyringNeed {
@@ -319,7 +351,7 @@ pub enum KeyringNeed {
     /// The system keyring itself is locked (a locked libsecret collection, a locked keychain): a
     /// read shows the system's own unlock dialog unless it is quiet.
     Unlock,
-    /// `Unlock` shows a sheet that takes a biometric OR the device passcode.
+    /// `Unlock` shows a sheet that takes a biometric or the device passcode.
     UserPresence,
     /// `Unlock` shows a sheet that takes a biometric only.
     Biometric,
@@ -331,7 +363,7 @@ pub enum KeyringNeed {
     Error,
 }
 
-/// What this device does for a [`KeyringProtection`] level, asked quietly. The honest answer to
+/// What this device does for a `KeyringProtection` level, asked quietly. The honest answer to
 /// "is my secret held by hardware?": the guide has the per-platform table.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

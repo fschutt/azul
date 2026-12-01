@@ -16,17 +16,17 @@
 #[cfg(not(feature = "std"))]
 use crate::float_math::FloatMath as _;
 
-/// Which motion sensor a [`SensorReading`] came from.
+/// Which motion sensor a `SensorReading` came from.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SensorKind {
-    /// Linear acceleration including gravity, in **m/s²**
-    /// (iOS `CMAccelerometerData` ×9.80665, Android `TYPE_ACCELEROMETER`).
+    /// Linear acceleration including gravity, in **m/s **
+    /// (iOS `CMAccelerometerData` x9.80665, Android `TYPE_ACCELEROMETER`).
     Accelerometer,
     /// Angular velocity, in **rad/s** (iOS `CMGyroData`, Android
     /// `TYPE_GYROSCOPE`).
     Gyroscope,
-    /// Geomagnetic field, in **µT** (iOS `magneticField`, Android
+    /// Geomagnetic field, in ** T** (iOS `magneticField`, Android
     /// `TYPE_MAGNETIC_FIELD`).
     Magnetometer,
     // APPENDED at the end for ABI stability. The three above are the hard
@@ -39,10 +39,10 @@ pub enum SensorKind {
     /// The OS fuses accelerometer, gyroscope and magnetometer to produce it,
     /// with drift correction an app cannot reproduce from the raw three.
     RotationVector,
-    /// Gravity alone, in **m/s²** — the accelerometer with device motion
+    /// Gravity alone, in **m/s ** - the accelerometer with device motion
     /// removed (Android `TYPE_GRAVITY`, iOS `CMDeviceMotion.gravity`).
     Gravity,
-    /// Device motion alone, in **m/s²** — the accelerometer with gravity
+    /// Device motion alone, in **m/s ** - the accelerometer with gravity
     /// removed (Android `TYPE_LINEAR_ACCELERATION`,
     /// iOS `CMDeviceMotion.userAcceleration`).
     ///
@@ -51,15 +51,15 @@ pub enum SensorKind {
     LinearAcceleration,
     /// Illuminance in **lux**, in `x`. `y`/`z` unused.
     ///
-    /// The signal behind "adapt to a dark room" — a UI dimming itself,
+    /// The signal behind "adapt to a dark room" - a UI dimming itself,
     /// a camera view raising exposure.
     AmbientLight,
-    /// Proximity in **cm**, in `x`. `y`/`z` unused. The RAW distance, where
+    /// Proximity in **cm**, in `x`. `y`/`z` unused. The raw distance, where
     /// the platform reports one (Android, Linux iio).
     ///
     /// Many phone sensors are binary and report only their maximum range or
-    /// `0.0`; the TYPED answer - [`Proximity::Near`], [`Proximity::Far`] or a
-    /// [`Proximity::Distance`] - is `CallbackInfo::get_proximity`, which is
+    /// `0.0`; the TYPED answer - `Proximity::Near`, `Proximity::Far` or a
+    /// `Proximity::Distance` - is `CallbackInfo::get_proximity`, which is
     /// also the only form the boolean sensors (iOS, Windows `IsDetected`)
     /// can fill (8e-i-a-i, 8e-i-a-ii).
     Proximity,
@@ -68,7 +68,7 @@ pub enum SensorKind {
     Barometer,
     /// Cumulative step count since boot, in `x`. `y`/`z` unused.
     ///
-    /// Monotonic and NOT resettable — an app takes differences against its
+    /// Monotonic and not resettable - an app takes differences against its
     /// own baseline rather than expecting it to start at zero.
     StepCounter,
     /// Foldable hinge angle in **degrees**, in `x`: `0.0` fully closed,
@@ -76,7 +76,7 @@ pub enum SensorKind {
     ///
     /// A LAYOUT input more than a sensor. Android exposes it as
     /// `TYPE_HINGE_ANGLE` and the web as `DevicePosture`, and it is the only
-    /// way to tell a book-posture fold from a laptop-posture one — which
+    /// way to tell a book-posture fold from a laptop-posture one - which
     /// decides whether a two-pane layout should split across the crease.
     HingeAngle,
 }
@@ -110,7 +110,7 @@ impl SensorKind {
 }
 
 /// One `(x, y, z)` sample from a motion sensor. Units depend on
-/// [`SensorReading::kind`] (see [`SensorKind`]). All POD / `Copy`.
+/// `SensorReading::kind` (see `SensorKind`). All POD / `Copy`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SensorReading {
@@ -129,6 +129,10 @@ pub struct SensorReading {
 impl SensorReading {
     /// The length of the `(x, y, z)` vector: the total acceleration (about 9.81
     /// at rest for the accelerometer) or the field strength.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[allow(clippy::suboptimal_flops)] // mul_add not guaranteed faster/available without target +fma; keep explicit a*b+c
     #[must_use]
     pub fn magnitude(&self) -> f32 {
@@ -144,14 +148,17 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq]
 );
 
-/// The length unit of a [`ProximityDistance`] - the sensor's NATIVE unit,
+/// The length unit of a `ProximityDistance` - the sensor's NATIVE unit,
 /// kept rather than converted so no precision is invented: Windows reports
 /// millimetres, Android centimetres, Linux iio metres.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DistanceUnit {
+    /// Proximity distance expressed in millimeters.
     Millimeters,
+    /// Proximity distance expressed in centimeters.
     Centimeters,
+    /// Proximity distance expressed in meters.
     Meters,
 }
 
@@ -160,11 +167,18 @@ pub enum DistanceUnit {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProximityDistance {
+    /// Measured proximity distance magnitude expressed in `unit`.
     pub value: f32,
+    /// Unit of measurement used to interpret `value`.
     pub unit: DistanceUnit,
 }
 
 impl ProximityDistance {
+    /// Returns the proximity distance converted to millimeters.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub fn in_millimeters(&self) -> f32 {
         match self.unit {
@@ -174,11 +188,21 @@ impl ProximityDistance {
         }
     }
 
+    /// Returns the proximity distance converted to centimeters.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub fn in_centimeters(&self) -> f32 {
         self.in_millimeters() / 10.0
     }
 
+    /// Returns the proximity distance converted to meters.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub fn in_meters(&self) -> f32 {
         self.in_millimeters() / 1000.0
@@ -190,8 +214,8 @@ impl ProximityDistance {
 ///
 /// Most phone sensors are BINARY - iOS exposes only
 /// `UIDevice.proximityState`, Windows only `IsDetected` unless the sensor
-/// also ranges - and answer [`Self::Near`] / [`Self::Far`]. A ranging sensor
-/// answers [`Self::Distance`] in its native unit, and whether that is "near"
+/// also ranges - and answer `Near` / `Far`. A ranging sensor
+/// answers `Distance` in its native unit, and whether that is "near"
 /// is the app's call: a distance is a measurement, not a verdict.
 #[repr(C, u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -211,6 +235,10 @@ pub enum Proximity {
 impl Proximity {
     /// The sensor's own near/far verdict: `Some(true)` near, `Some(false)` far, `None` for a
     /// measured distance, which only the app can judge against its own threshold.
+    ///
+    /// # Returns
+    ///
+    /// `OptionBool::Some(Bool)` when available, or `OptionBool::None` if absent.
     #[must_use]
     pub const fn near_verdict(&self) -> Option<bool> {
         match self {

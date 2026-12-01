@@ -69,6 +69,16 @@ static RADIO_GROUP_LABEL_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 ))];
 
 /// Callback function type invoked when the selected option changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `RadioGroupState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type RadioGroupOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, RadioGroupState) -> Update;
 impl_widget_callback!(
@@ -96,10 +106,11 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct RadioGroup {
+    /// Wrapped radio selection state and change callback.
     pub radio_group_state: RadioGroupStateWrapper,
     /// The label of each option, in order.
     pub options: StringVec,
-    /// Style for the group container, or `None` for "no opinion" — in which case
+    /// Style for the group container, or `None` for "no opinion" - in which case
     /// the style is derived from the horizontal flag at render time.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -120,6 +131,7 @@ pub struct RadioGroup {
     pub theme: OptionUiTheme,
 }
 
+/// Retained FFI state wrapper holding `RadioGroupState` active index and change callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct RadioGroupStateWrapper {
@@ -132,7 +144,7 @@ pub struct RadioGroupStateWrapper {
     pub on_change: OptionRadioGroupOnChange,
 }
 
-/// State of a [`RadioGroup`]: the index of the currently selected option.
+/// State of a `RadioGroup`: the index of the currently selected option.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct RadioGroupState {
@@ -412,6 +424,15 @@ impl RadioGroup {
         self
     }
 
+    /// Creates a radio group from the given options, with the first one selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - Options parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RadioGroup` instance ready for configuration or use.
     #[must_use]
     pub fn create(options: StringVec) -> Self {
         Self {
@@ -427,8 +448,8 @@ impl RadioGroup {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the group follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the group renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -487,6 +508,7 @@ impl RadioGroup {
         self
     }
 
+    /// Swaps `self` with an empty `RadioGroup` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -495,6 +517,12 @@ impl RadioGroup {
         s
     }
 
+    /// Registers a callback fired when the selected radio button changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `RadioGroupOnChangeCallback` invoked by `RadioGroup::set_on_change` (`RadioGroupOnChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_change<C: Into<RadioGroupOnChangeCallback>>(
         &mut self,
@@ -508,6 +536,16 @@ impl RadioGroup {
         .into();
     }
 
+    /// Attaches an `on_change` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `RadioGroupOnChangeCallback` invoked by `RadioGroup::with_on_change` (`RadioGroupOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RadioGroup` with `on change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_change<C: Into<RadioGroupOnChangeCallback>>(
@@ -520,9 +558,13 @@ impl RadioGroup {
     }
 
     /// Renders the group. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands [`Self::build`] its skin. Unpinned
+    /// `Button::dom` does): each hands `build` its skin. Unpinned
     /// (`theme: None`), the group follows the APP theme: built in the look of
     /// the theme its DOM is built for.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `RadioGroup::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

@@ -106,7 +106,9 @@ impl_option!(
 #[derive(Debug, PartialOrd, Ord, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct SelectionRange {
+    /// Inclusive start cursor of the selected range.
     pub start: TextCursor,
+    /// Exclusive end cursor of the selected range.
     pub end: TextCursor,
 }
 
@@ -137,7 +139,9 @@ impl_vec_partialord!(SelectionRange, SelectionRangeVec);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum Selection {
+    /// Collapsed single-position text insertion caret.
     Cursor(TextCursor),
+    /// Non-empty selection spanning from anchor to focus `TextCursor`.
     Range(SelectionRange),
 }
 
@@ -202,6 +206,7 @@ impl_option!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct SelectionId {
+    /// Opaque 64-bit identifier distinguishing independent text or document selections.
     pub inner: u64,
 }
 
@@ -248,11 +253,13 @@ impl_vec_partialord!(SelectionId, SelectionIdVec);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct IdentifiedSelection {
+    /// Stable identifier of the active selection.
     pub id: SelectionId,
+    /// Current cursor or range selection state.
     pub selection: Selection,
     /// WHOSE selection this is (U1).
     ///
-    /// [`SelectionOwner::LOCAL`] for the person at this machine, which is
+    /// `SelectionOwner::LOCAL` for the person at this machine, which is
     /// every selection the engine creates itself. An app running a shared
     /// editing session injects the other participants' cursors with their own
     /// owners, and the paint path colours by this rather than by the node's
@@ -287,7 +294,7 @@ impl_vec_partialeq!(IdentifiedSelection, IdentifiedSelectionVec);
 /// A 128-bit id rather than an index, because it has to survive a NETWORK: in a
 /// shared editing session the participants are decided elsewhere - a server, a
 /// CRDT peer id, a user account - and an engine-allocated number could not be
-/// agreed on by two machines. [`SelectionId`] is that engine-allocated number
+/// agreed on by two machines. `SelectionId` is that engine-allocated number
 /// and stays local; this is the app's, and the two are separate fields for
 /// exactly that reason.
 ///
@@ -297,7 +304,9 @@ impl_vec_partialeq!(IdentifiedSelection, IdentifiedSelectionVec);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct SelectionOwner {
+    /// Upper 64 bits of the 128-bit collaborator or window selection owner ID.
     pub high: u64,
+    /// Lower 64 bits of the 128-bit collaborator or window selection owner ID.
     pub low: u64,
 }
 
@@ -1510,20 +1519,13 @@ impl_option!(
 // App-facing document coordinates (the CallbackInfo selection/sync API)
 // ============================================================================
 
-/// A position in a node's TEXT CONTENT, app-facing: `text_byte` indexes the
-/// flattened text of `node`.
-///
-/// It is the exact string `CallbackInfo::get_node_text_content(node)` returns
-/// (overlay-first, so it sees uncommitted typing). The engine resolves cluster
-/// ids and affinity
-/// BEFORE handing this out: the byte always lies on a grapheme-cluster
-/// boundary of that string (a ZWJ emoji family or a decomposed `é` is never
-/// split), and is in LOGICAL order — bidi visual reordering does not affect
-/// it.
+/// Grapheme-aligned logical byte offset (`text_byte`) within the flattened text content of `node`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct DocumentPosition {
+    /// Target DOM node identifier.
     pub node: DomNodeId,
+    /// UTF-8 byte offset within that node's text.
     pub text_byte: u32,
 }
 
@@ -1533,19 +1535,15 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord]
 );
 
-/// A selected byte span `[start_byte, end_byte)` of `node`'s text content,
-/// in the coordinates of [`DocumentPosition`].
-///
-/// Always LOGICAL and NORMALIZED: `start_byte <= end_byte` regardless of drag
-/// direction or
-/// script direction (an RTL selection is still a forward byte span). A
-/// cross-block selection yields one span per affected node, in document
-/// order.
+/// Normalized logical byte range `[start_byte, end_byte)` within `node`'s text content (`start_byte <= end_byte`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct DocumentSelectionSpan {
+    /// DOM text or inline-flow node covered by this selection span.
     pub node: DomNodeId,
+    /// Starting UTF-8 byte offset within `node`.
     pub start_byte: u32,
+    /// Ending UTF-8 byte offset within `node`.
     pub end_byte: u32,
 }
 
@@ -1572,13 +1570,16 @@ impl_vec_clone!(
 impl_vec_partialeq!(DocumentSelectionSpan, DocumentSelectionSpanVec);
 impl_vec_partialord!(DocumentSelectionSpan, DocumentSelectionSpanVec);
 
-/// Bytes `start..end` of a [`DocumentTextEdit`]'s `text` and the inline
+/// Bytes `start..end` of a `DocumentTextEdit`'s `text` and the inline
 /// formats they carry over the style of the block element the edit names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct TextFormatSpan {
+    /// Inclusive byte offset where these formats start.
     pub start: u32,
+    /// Exclusive byte offset where these formats end.
     pub end: u32,
+    /// Inline text formatting flags active across `[start, end)`.
     pub formats: crate::events::TextFormatSet,
 }
 
@@ -1612,7 +1613,7 @@ impl_vec_hash!(TextFormatSpan, TextFormatSpanVec);
 /// `text` (revision-stamped), formatted as `runs` say.
 ///
 /// The app folds it into its model and acks the highest revision it saw via
-/// `CallbackInfo::mark_text_revision_synced` — the character-path counterpart
+/// `CallbackInfo::mark_text_revision_synced` - the character-path counterpart
 /// of the structural `DocumentEdit` loop.
 ///
 /// `runs` are the inline formats of `text` as the user sees it: ordered,
@@ -1625,9 +1626,13 @@ impl_vec_hash!(TextFormatSpan, TextFormatSpanVec);
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct DocumentTextEdit {
+    /// DOM node whose text was edited.
     pub node: DomNodeId,
+    /// Updated full plain text of the node.
     pub text: azul_css::corety::AzString,
+    /// Monotonic edit revision counter.
     pub revision: u64,
+    /// Formatted inline style spans within `text`.
     pub runs: TextFormatSpanVec,
 }
 

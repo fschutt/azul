@@ -55,9 +55,9 @@ pub enum CalcAstItem {
     Mul,
     /// `/` operator
     Div,
-    /// `(` — opens a sub-expression
+    /// `(` - opens a sub-expression
     BraceOpen,
-    /// `)` — closes a sub-expression; triggers resolution of the inner span
+    /// `)` - closes a sub-expression; triggers resolution of the inner span
     BraceClose,
 }
 
@@ -363,8 +363,10 @@ define_dimension_property!(LayoutMaxHeight, || Self {
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutBoxSizing {
+    /// CSS `box-sizing: content-box` (width/height exclude padding and borders).
     #[default]
     ContentBox,
+    /// CSS `box-sizing: border-box` (width/height include padding and borders).
     BorderBox,
 }
 
@@ -586,9 +588,11 @@ pub mod parser {
         InvalidValue(v) => format!("Invalid box-sizing value: \"{}\"", v),
     }}
 
+    /// Owned parse error returned when parsing a CSS `layout box sizing` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum LayoutBoxSizingParseErrorOwned {
+        /// Invalid or unrecognized `layout box sizing` token.
         InvalidValue(AzString),
     }
 

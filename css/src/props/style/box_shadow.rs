@@ -26,8 +26,10 @@ use crate::props::basic::color::{parse_color_or_system_token, parse_css_color};
 #[derive(Debug, Default, Copy, Clone, PartialEq, Ord, PartialOrd, Eq, Hash)]
 #[repr(C)]
 pub enum BoxShadowClipMode {
+    /// Standard outer drop shadow.
     #[default]
     Outset,
+    /// Inner shadow cast inside the padding box.
     Inset,
 }
 
@@ -44,11 +46,17 @@ impl fmt::Display for BoxShadowClipMode {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleBoxShadow {
+    /// Horizontal shadow offset.
     pub offset_x: PixelValueNoPercent,
+    /// Vertical shadow offset.
     pub offset_y: PixelValueNoPercent,
+    /// Shadow blur radius (`>= 0`).
     pub blur_radius: PixelValueNoPercent,
+    /// Shadow expansion or contraction distance.
     pub spread_radius: PixelValueNoPercent,
+    /// Outset drop shadow vs. inner `inset` shadow mode.
     pub clip_mode: BoxShadowClipMode,
+    /// Shadow color or system color reference.
     pub color: ColorU,
 }
 
@@ -236,8 +244,11 @@ impl_from!(CssColorParseError<'a>, CssShadowParseError::ColorParseError);
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssShadowParseErrorOwned {
+    /// Parse error `too many or too few components` while parsing `css shadow`.
     TooManyOrTooFewComponents(AzString),
+    /// Parse error `value parse err` while parsing `css shadow`.
     ValueParseErr(CssPixelValueParseErrorOwned),
+    /// Parse error `color parse error` while parsing `css shadow`.
     ColorParseError(CssColorParseErrorOwned),
 }
 

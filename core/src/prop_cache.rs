@@ -3510,9 +3510,11 @@ impl CssPropertyCache {
     }
 }
 
+/// Heap-owned FFI handle to computed per-node CSS property caches across interaction states.
 #[repr(C)]
 #[derive(Debug, PartialEq, Clone)]
 pub struct CssPropertyCachePtr {
+    /// Owned raw pointer to the underlying `CssPropertyCache`.
     // `ManuallyDrop` so the owned `Box` is freed ONLY by our `Drop` (gated on
     // `run_destructor`), never by drop-glue. The codegen Az wrapper (AzStyledDom)
     // nests an AzCssPropertyCachePtr field whose own `Drop` re-runs
@@ -3521,6 +3523,7 @@ pub struct CssPropertyCachePtr {
     // unchanged (one pointer), so the AzCssPropertyCachePtr<->CssPropertyCachePtr
     // FFI transmute stays valid. Matches the GlContextPtr / InstantPtr convention.
     pub ptr: ManuallyDrop<Box<CssPropertyCache>>,
+    /// Whether dropping this handle frees the underlying `CssPropertyCache`.
     pub run_destructor: bool,
 }
 

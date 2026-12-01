@@ -46,6 +46,10 @@ impl Default for RichTextHistory {
 
 impl RichTextHistory {
     /// An empty history keeping up to 200 steps.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RichTextHistory` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {

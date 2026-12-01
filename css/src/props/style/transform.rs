@@ -37,7 +37,9 @@ use crate::{
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StylePerspectiveOrigin {
+    /// Horizontal vanishing-point origin.
     pub x: PixelValue,
+    /// Vertical vanishing-point origin.
     pub y: PixelValue,
 }
 
@@ -61,7 +63,9 @@ impl PrintAsCssValue for StylePerspectiveOrigin {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformOrigin {
+    /// Horizontal transform pivot origin.
     pub x: PixelValue,
+    /// Vertical transform pivot origin.
     pub y: PixelValue,
 }
 
@@ -118,8 +122,10 @@ impl crate::codegen::format::FormatAsRustCode for StyleTransformOrigin {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleBackfaceVisibility {
+    /// Back face remains visible when rotated in 3D.
     #[default]
     Visible,
+    /// Back face is culled when facing away from the viewer.
     Hidden,
 }
 
@@ -132,14 +138,14 @@ impl PrintAsCssValue for StyleBackfaceVisibility {
     }
 }
 
-/// Whether dragging this element moves the WINDOW — azul's `app-region`.
+/// Whether dragging this element moves the WINDOW - azul's `app-region`.
 ///
 /// Modelled on Electron's `-webkit-app-region`, and accepted under both
 /// `-azul-app-region` and `-webkit-app-region` so existing CSS ports over
 /// unchanged.
 ///
 /// ```css
-/// .titlebar        { -azul-app-region: drag; }
+/// .titlebar { -azul-app-region: drag; }
 /// .titlebar button { -azul-app-region: no-drag; }
 /// ```
 ///
@@ -147,9 +153,9 @@ impl PrintAsCssValue for StyleBackfaceVisibility {
 /// own title bar without losing what a native one does: drag to move,
 /// double-click to maximize.
 ///
-/// It does NOT cascade. A drag region names the exact element that is
+/// It does not cascade. A drag region names the exact element that is
 /// draggable, and inheriting it would make every button, label and icon inside
-/// a title bar drag the window instead of doing its own job — which is the bug
+/// a title bar drag the window instead of doing its own job - which is the bug
 /// `no-drag` exists to undo in Electron. Here the default simply never
 /// propagates, so children opt IN rather than out.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -176,26 +182,47 @@ impl PrintAsCssValue for StyleAppRegion {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum StyleTransform {
+    /// 2D 6-value affine transformation `matrix(a, b, c, d, tx, ty)`.
     Matrix(StyleTransformMatrix2D),
+    /// 3D 16-value homogeneous transformation `matrix3d(...)`.
     Matrix3D(StyleTransformMatrix3D),
+    /// 2D translation `translate(x, y)`.
     Translate(StyleTransformTranslate2D),
+    /// 3D translation `translate3d(x, y, z)`.
     Translate3D(StyleTransformTranslate3D),
+    /// Horizontal 2D translation `translateX(x)`.
     TranslateX(PixelValue),
+    /// Vertical 2D translation `translateY(y)`.
     TranslateY(PixelValue),
+    /// Depth translation along Z axis `translateZ(z)`.
     TranslateZ(PixelValue),
+    /// 2D clockwise rotation around Z axis `rotate(angle)`.
     Rotate(AngleValue),
+    /// 3D rotation around an arbitrary `(x, y, z)` axis vector `rotate3d(x, y, z, angle)`.
     Rotate3D(StyleTransformRotate3D),
+    /// 3D rotation around the horizontal X axis `rotateX(angle)`.
     RotateX(AngleValue),
+    /// 3D rotation around the vertical Y axis `rotateY(angle)`.
     RotateY(AngleValue),
+    /// 3D rotation around the Z axis `rotateZ(angle)`.
     RotateZ(AngleValue),
+    /// 2D scaling `scale(sx, sy)`.
     Scale(StyleTransformScale2D),
+    /// 3D scaling `scale3d(sx, sy, sz)`.
     Scale3D(StyleTransformScale3D),
+    /// Horizontal scaling along X axis `scaleX(sx)`.
     ScaleX(PercentageValue),
+    /// Vertical scaling along Y axis `scaleY(sy)`.
     ScaleY(PercentageValue),
+    /// Depth scaling along Z axis `scaleZ(sz)`.
     ScaleZ(PercentageValue),
+    /// 2D skew transformation `skew(ax, ay)`.
     Skew(StyleTransformSkew2D),
+    /// Horizontal shear skew along X axis `skewX(ax)`.
     SkewX(AngleValue),
+    /// Vertical shear skew along Y axis `skewY(ay)`.
     SkewY(AngleValue),
+    /// Perspective projection depth distance `perspective(d)`.
     Perspective(PixelValue),
 }
 
@@ -301,11 +328,17 @@ impl PrintAsCssValue for StyleTransform {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformMatrix2D {
+    /// Horizontal scaling and cosine rotation component (`m11`).
     pub a: FloatValue,
+    /// Vertical skewing and sine rotation component (`m12`).
     pub b: FloatValue,
+    /// Horizontal skewing and negative sine rotation component (`m21`).
     pub c: FloatValue,
+    /// Vertical scaling and cosine rotation component (`m22`).
     pub d: FloatValue,
+    /// Horizontal translation offset (`dx`).
     pub tx: FloatValue,
+    /// Vertical translation offset (`dy`).
     pub ty: FloatValue,
 }
 
@@ -326,21 +359,37 @@ impl Default for StyleTransformMatrix2D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformMatrix3D {
+    /// 3D 4x4 transform matrix element at row 1, column 1.
     pub m11: FloatValue,
+    /// 3D 4x4 transform matrix element at row 1, column 2.
     pub m12: FloatValue,
+    /// 3D 4x4 transform matrix element at row 1, column 3.
     pub m13: FloatValue,
+    /// 3D 4x4 transform matrix element at row 1, column 4.
     pub m14: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 1.
     pub m21: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 2.
     pub m22: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 3.
     pub m23: FloatValue,
+    /// 3D 4x4 transform matrix element at row 2, column 4.
     pub m24: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 1.
     pub m31: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 2.
     pub m32: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 3.
     pub m33: FloatValue,
+    /// 3D 4x4 transform matrix element at row 3, column 4.
     pub m34: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 1.
     pub m41: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 2.
     pub m42: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 3.
     pub m43: FloatValue,
+    /// 3D 4x4 transform matrix element at row 4, column 4.
     pub m44: FloatValue,
 }
 
@@ -371,7 +420,9 @@ impl Default for StyleTransformMatrix3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformTranslate2D {
+    /// Horizontal X translation distance.
     pub x: PixelValue,
+    /// Vertical Y translation distance.
     pub y: PixelValue,
 }
 
@@ -379,8 +430,11 @@ pub struct StyleTransformTranslate2D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformTranslate3D {
+    /// Horizontal X translation distance.
     pub x: PixelValue,
+    /// Vertical Y translation distance.
     pub y: PixelValue,
+    /// Depth Z translation distance.
     pub z: PixelValue,
 }
 
@@ -388,9 +442,13 @@ pub struct StyleTransformTranslate3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformRotate3D {
+    /// X component of rotation axis vector.
     pub x: FloatValue,
+    /// Y component of rotation axis vector.
     pub y: FloatValue,
+    /// Z component of rotation axis vector.
     pub z: FloatValue,
+    /// Rotation angle around `(x, y, z)`.
     pub angle: AngleValue,
 }
 
@@ -398,7 +456,9 @@ pub struct StyleTransformRotate3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformScale2D {
+    /// Horizontal X scale factor.
     pub x: FloatValue,
+    /// Vertical Y scale factor.
     pub y: FloatValue,
 }
 
@@ -406,8 +466,11 @@ pub struct StyleTransformScale2D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformScale3D {
+    /// Horizontal X scale factor.
     pub x: FloatValue,
+    /// Vertical Y scale factor.
     pub y: FloatValue,
+    /// Depth Z scale factor.
     pub z: FloatValue,
 }
 
@@ -415,7 +478,9 @@ pub struct StyleTransformScale3D {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleTransformSkew2D {
+    /// Horizontal X shear angle.
     pub x: AngleValue,
+    /// Vertical Y shear angle.
     pub y: AngleValue,
 }
 
@@ -464,15 +529,23 @@ impl From<PercentageParseError> for CssStyleTransformParseError<'_> {
     }
 }
 
+/// Owned parse error returned when parsing a CSS `css style transform` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssStyleTransformParseErrorOwned {
+    /// Parse error `invalid transform` while parsing `css style transform`.
     InvalidTransform(AzString),
+    /// Parse error `invalid parenthesis` while parsing `css style transform`.
     InvalidParenthesis(ParenthesisParseErrorOwned),
+    /// Parse error `wrong number of components` while parsing `css style transform`.
     WrongNumberOfComponents(WrongComponentCountError),
+    /// Parse error `number parse error` while parsing `css style transform`.
     NumberParseError(crate::props::basic::error::ParseFloatError),
+    /// Parse error `pixel value parse error` while parsing `css style transform`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
+    /// Parse error `angle value parse error` while parsing `css style transform`.
     AngleValueParseError(CssAngleValueParseErrorOwned),
+    /// Parse error `percentage value parse error` while parsing `css style transform`.
     PercentageValueParseError(PercentageParseError),
 }
 
@@ -559,10 +632,13 @@ impl_display! { CssStyleTransformOriginParseError<'a>, {
 }}
 impl_from! { CssPixelValueParseError<'a>, CssStyleTransformOriginParseError::PixelValueParseError }
 
+/// Owned parse error returned when parsing a CSS `css style transform origin` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssStyleTransformOriginParseErrorOwned {
+    /// Parse error `wrong number of components` while parsing `css style transform origin`.
     WrongNumberOfComponents(WrongComponentCountError),
+    /// Parse error `pixel value parse error` while parsing `css style transform origin`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
 }
 
@@ -623,10 +699,13 @@ impl_display! { CssStylePerspectiveOriginParseError<'a>, {
 }}
 impl_from! { CssPixelValueParseError<'a>, CssStylePerspectiveOriginParseError::PixelValueParseError }
 
+/// Owned parse error returned when parsing a CSS `css style perspective origin` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssStylePerspectiveOriginParseErrorOwned {
+    /// Parse error `wrong number of components` while parsing `css style perspective origin`.
     WrongNumberOfComponents(WrongComponentCountError),
+    /// Parse error `pixel value parse error` while parsing `css style perspective origin`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
 }
 
@@ -680,9 +759,11 @@ impl_display! { CssBackfaceVisibilityParseError<'a>, {
     InvalidValue(s) => format!("Invalid value for backface-visibility: \"{}\", expected \"visible\" or \"hidden\"", s),
 }}
 
+/// Owned parse error returned when parsing a CSS `css backface visibility` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssBackfaceVisibilityParseErrorOwned {
+    /// Invalid or unrecognized `css backface visibility` token.
     InvalidValue(AzString),
 }
 
@@ -697,9 +778,11 @@ impl_display! { CssAppRegionParseError<'a>, {
     InvalidValue(s) => format!("Invalid value for app-region: \"{}\", expected \"drag\" or \"no-drag\"", s),
 }}
 
+/// Owned parse error returned when parsing a `css app region` CSS value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssAppRegionParseErrorOwned {
+    /// Unrecognized or invalid `css app region` keyword or token.
     InvalidValue(AzString),
 }
 

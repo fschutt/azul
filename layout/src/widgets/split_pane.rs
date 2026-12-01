@@ -97,7 +97,7 @@ static SPLIT_PANE_SASH_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-split-pane-sash",
 ))];
 
-/// Orientation of a [`SplitPane`].
+/// Orientation of a `SplitPane`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum SplitDirection {
@@ -109,6 +109,16 @@ pub enum SplitDirection {
 }
 
 /// Callback function type invoked when the split ratio changes (during a drag).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `SplitPaneState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SplitPaneOnResizeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, SplitPaneState) -> Update;
 impl_widget_callback!(
@@ -136,6 +146,7 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct SplitPane {
+    /// Wrapped split orientation, ratio, and drag-resize callback.
     pub split_pane_state: SplitPaneStateWrapper,
     /// The first pane's content (left for horizontal, top for vertical).
     pub first: Dom,
@@ -149,6 +160,7 @@ pub struct SplitPane {
     pub theme: OptionUiTheme,
 }
 
+/// Retained FFI state wrapper holding split ratio, orientation, and resize callback.
 #[derive(Debug, Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct SplitPaneStateWrapper {
@@ -157,7 +169,7 @@ pub struct SplitPaneStateWrapper {
     /// Optional: function to call when the split ratio changes.
     pub on_resize: OptionSplitPaneOnResize,
     /// `true` while a divider drag is in flight (mirrors `map::MapTileCache::drag_anchor`).
-    /// Transient — not part of the user-visible [`SplitPaneState`].
+    /// Transient - not part of the user-visible `SplitPaneState`.
     pub is_dragging: bool,
     /// Cursor main-axis position (relative to the container) at drag start.
     pub drag_start_px: f32,
@@ -167,7 +179,7 @@ pub struct SplitPaneStateWrapper {
     pub size_at_drag_start: f32,
 }
 
-/// Which pane of a [`SplitPane`] keeps a size of its own while the container
+/// Which pane of a `SplitPane` keeps a size of its own while the container
 /// resizes (Explorer's navigation pane, a preview pane): the other one takes
 /// every change.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
@@ -182,13 +194,13 @@ pub enum SplitPaneFixed {
     Second,
 }
 
-/// State of a [`SplitPane`]: the orientation and how the two panes share it.
+/// State of a `SplitPane`: the orientation and how the two panes share it.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct SplitPaneState {
     /// Orientation of the split.
     pub direction: SplitDirection,
-    /// Fraction `[0, 1]` of the container's main-axis size taken by the FIRST
+    /// Fraction `[0, 1]` of the container's main-axis size taken by the first
     /// pane. Clamped to `[MIN_RATIO, MAX_RATIO]` so a pane never fully collapses.
     /// Not read while a pane is `fixed`.
     pub ratio: f32,
@@ -516,6 +528,16 @@ pub(crate) fn skin_for(theme: UiTheme, direction: SplitDirection) -> SplitPaneSk
 
 impl SplitPane {
     /// Creates a split pane with the two child `Dom`s, split 50/50.
+    ///
+    /// # Arguments
+    ///
+    /// * `direction` - Direction parameter (`SplitDirection`, passed as `SplitDirection`).
+    /// * `first` - First parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `second` - Second parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SplitPane` instance ready for configuration or use.
     #[must_use]
     pub fn create(direction: SplitDirection, first: Dom, second: Dom) -> Self {
         Self {
@@ -537,8 +559,8 @@ impl SplitPane {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the pane follows the app theme
-    /// (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the pane renders in the default
+    /// theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -639,6 +661,7 @@ impl SplitPane {
         self
     }
 
+    /// Swaps `self` with a default horizontal `SplitPane` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -651,6 +674,12 @@ impl SplitPane {
         s
     }
 
+    /// Registers a callback fired while the divider handle resizes panes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_resize` - Callback of type `SplitPaneOnResizeCallback` invoked by `SplitPane::set_on_resize` (`SplitPaneOnResizeCallback` callback wrapper).
     #[inline]
     pub fn set_on_resize<C: Into<SplitPaneOnResizeCallback>>(
         &mut self,
@@ -664,6 +693,16 @@ impl SplitPane {
         .into();
     }
 
+    /// Attaches an `on_resize` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_resize` - Callback of type `SplitPaneOnResizeCallback` invoked by `SplitPane::with_on_resize` (`SplitPaneOnResizeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SplitPane` with `on resize` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_resize<C: Into<SplitPaneOnResizeCallback>>(
@@ -676,9 +715,13 @@ impl SplitPane {
     }
 
     /// Renders the pane. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands [`Self::build`] its skin. Unpinned
+    /// `Button::dom` does): each hands `build` its skin. Unpinned
     /// (`theme: None`), the pane follows the APP theme: built in the look of
     /// the theme its DOM is built for.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `SplitPane::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

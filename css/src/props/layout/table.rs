@@ -24,22 +24,15 @@ use crate::{
 
 // table-layout
 
-/// Controls the algorithm used to lay out table cells, rows, and columns.
-///
-/// The `table-layout` property determines whether the browser should use:
-/// - **auto**: Column widths are determined by the content (slower but flexible)
-/// - **fixed**: Column widths are determined by the first row (faster and predictable)
+/// Algorithm used to size table columns (`auto` fits content; `fixed` uses the first row and explicit column widths).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutTableLayout {
-    /// Use automatic table layout algorithm (content-based, default).
-    /// Column width is set by the widest unbreakable content in the cells.
+    /// Use automatic table layout algorithm (content-based, default). Column width is set by the widest unbreakable content in the cells.
     #[default]
     Auto,
-    /// Use fixed table layout algorithm (first-row-based).
-    /// Column width is set by the width property of the column or first-row cell.
-    /// Renders faster than auto.
+    /// Fixed table layout using the first row and explicit column widths.
     Fixed,
 }
 
@@ -64,21 +57,15 @@ impl FormatAsRustCode for LayoutTableLayout {
 
 // border-collapse
 
-/// Specifies whether cell borders are collapsed into a single border or separated.
-///
-/// The `border-collapse` property determines the border rendering model:
-/// - **separate**: Each cell has its own border (default, uses border-spacing)
-/// - **collapse**: Adjacent cells share borders (ignores border-spacing)
+/// Controls whether adjacent table cell borders are separated (`separate`, using `border-spacing`) or merged into a single border (`collapse`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleBorderCollapse {
-    /// Borders are separated (default). Each cell has its own border.
-    /// The `border-spacing` property defines the distance between borders.
+    /// Borders are separated (default). Each cell has its own border. The `border-spacing` property defines the distance between borders.
     #[default]
     Separate,
-    /// Borders are collapsed. Adjacent cells share a single border.
-    /// Border conflict resolution rules apply when borders differ.
+    /// Borders are collapsed. Adjacent cells share a single border. Border conflict resolution rules apply when borders differ.
     Collapse,
 }
 
@@ -103,14 +90,8 @@ impl FormatAsRustCode for StyleBorderCollapse {
 
 // border-spacing
 
-/// Sets the distance between the borders of adjacent cells.
-///
-/// The `border-spacing` property is only applicable when `border-collapse` is set to `separate`.
-/// It can have one or two values:
-/// - One value: Sets both horizontal and vertical spacing
-/// - Two values: First is horizontal, second is vertical
-///
-/// This struct represents a single spacing value (either horizontal or vertical).
+/// Distance between borders of adjacent table cells when `border-collapse` is `separate`.
+/// Represents a single spacing axis (horizontal or vertical).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutBorderSpacing {
@@ -176,9 +157,7 @@ impl FormatAsRustCode for LayoutBorderSpacing {
 
 // caption-side
 
-/// Specifies the placement of a table caption.
-///
-/// The `caption-side` property positions the caption either above or below the table.
+/// Specifies the placement of a table caption. The `caption-side` property positions the caption either above or below the table.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -211,10 +190,7 @@ impl FormatAsRustCode for StyleCaptionSide {
 
 // empty-cells
 
-/// Specifies whether or not to display borders and background on empty cells.
-///
-/// The `empty-cells` property only applies when `border-collapse` is set to `separate`.
-/// A cell is considered empty if it contains no visible content.
+/// Controls whether borders and backgrounds are drawn on empty table cells when `border-collapse` is `separate`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]

@@ -22,11 +22,16 @@ use crate::{
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutPosition {
+    /// CSS `position: static`.
     #[default]
     Static,
+    /// CSS `position: relative`.
     Relative,
+    /// CSS `position: absolute`.
     Absolute,
+    /// CSS `position: fixed`.
     Fixed,
+    /// CSS `position: sticky`.
     Sticky,
 }
 
@@ -63,9 +68,11 @@ impl_display! { LayoutPositionParseError<'a>, {
     InvalidValue(val) => format!("Invalid position value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout position` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutPositionParseErrorOwned {
+    /// Invalid or unrecognized `layout position` token.
     InvalidValue(AzString),
 }
 
@@ -224,8 +231,10 @@ define_offset_parse_error!(
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum LayoutZIndex {
+    /// Automatic stacking order.
     #[default]
     Auto,
+    /// Explicit signed z-index stacking integer.
     Integer(i32),
 }
 
@@ -275,10 +284,13 @@ pub struct ParseIntErrorWithInput {
     pub input: AzString,
 }
 
+/// Owned parse error returned when parsing a CSS `layout zindex` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutZIndexParseErrorOwned {
+    /// Invalid or unrecognized `layout zindex` token.
     InvalidValue(AzString),
+    /// Parse error `parse int` while parsing `layout zindex`.
     ParseInt(ParseIntErrorWithInput),
 }
 

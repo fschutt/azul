@@ -122,6 +122,16 @@ pub struct BottomSheetEvent {
 }
 
 /// Callback invoked for every step of a drag and for every settling.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `BottomSheetEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type BottomSheetOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, BottomSheetEvent) -> Update;
 impl_widget_callback!(
@@ -187,6 +197,14 @@ impl_option!(BottomSheet, OptionBottomSheet, copy = false, [Debug, Clone]);
 
 impl BottomSheet {
     /// A sheet of `content` at its peek.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `BottomSheet` instance ready for configuration or use.
     #[must_use]
     pub const fn create(content: Dom) -> Self {
         Self {
@@ -352,6 +370,11 @@ impl BottomSheet {
     }
 
     /// Every step of a drag and every settling.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `BottomSheetOnEventCallback` invoked by `BottomSheet::set_on_event` (`BottomSheetOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<BottomSheetOnEventCallback>>(&mut self, data: RefAny, on_event: C) {
         self.on_event = OptionBottomSheetOnEvent::Some(BottomSheetOnEvent {
             refany: data,
@@ -359,7 +382,16 @@ impl BottomSheet {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// `set_on_event` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `BottomSheetOnEventCallback` invoked by `BottomSheet::with_on_event` (`BottomSheetOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `BottomSheet` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<BottomSheetOnEventCallback>>(
         mut self,
@@ -378,6 +410,10 @@ impl BottomSheet {
     }
 
     /// The sheet's DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `BottomSheet::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

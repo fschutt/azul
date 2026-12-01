@@ -121,6 +121,14 @@ pub struct LevelMeter {
 
 impl LevelMeter {
     /// A horizontal meter at `level` percent (see `rms_percent` / `peak_percent`).
+    ///
+    /// # Arguments
+    ///
+    /// * `level` - Level value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LevelMeter` instance ready for configuration or use.
     #[must_use]
     pub const fn create(level: f32) -> Self {
         Self {
@@ -184,6 +192,10 @@ impl LevelMeter {
 
     /// The meter's DOM: the pinned theme's look, or (unpinned) both themes' looks in their
     /// `@theme` blocks, the app theme picking.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `LevelMeter::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
@@ -195,6 +207,16 @@ impl LevelMeter {
     }
 
     /// Updates a mounted `LevelMeter` at `node` to `level` percent in place without rebuilding the parent DOM (`false` if invalid).
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `level` - Level value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `update_level` succeeded or matched, or `false` otherwise.
     pub fn update_level(info: &mut CallbackInfo, node: DomNodeId, level: f32) -> bool {
         let Some(mut data) = info.get_dataset(node) else {
             return false;
@@ -278,6 +300,14 @@ pub struct LevelMeterThrottle {
 impl LevelMeterThrottle {
     /// A throttle that lets a move through at most every `interval_ms` (100 reads as live), by
     /// half a percent or more.
+    ///
+    /// # Arguments
+    ///
+    /// * `interval_ms` - Interval ms value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LevelMeterThrottle` instance ready for configuration or use.
     #[must_use]
     pub const fn create(interval_ms: u64) -> Self {
         Self {

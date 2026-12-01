@@ -584,9 +584,9 @@ struct DecoderInner {
     source: FileSource,
 }
 
-/// An audio file being decoded. Open one with [`AudioFileDecoder::open`] (a path) or
-/// [`AudioFileDecoder::create`] (the file's bytes); read [`info`](Self::info), take
-/// [`next_frame`](Self::next_frame)s until `None`, [`seek`](Self::seek) anywhere. Decode on a
+/// An audio file being decoded. Open one with `AudioFileDecoder::open` (a path) or
+/// `AudioFileDecoder::create` (the file's bytes); read `info`, take
+/// `next_frame`s until `None`, `seek` anywhere. Decode on a
 /// `Thread`: a whole song takes tens of milliseconds, a long one more.
 #[repr(C)]
 pub struct AudioFileDecoder {
@@ -628,6 +628,10 @@ impl Drop for AudioFileDecoder {
 impl AudioFileDecoder {
     /// The decoding engine of this build: "symphonia", or "none" without the `audio-decode`
     /// feature.
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn backend_name() -> AzString {
         if cfg!(feature = "audio-decode") {
             AzString::from_const_str("symphonia")
@@ -638,12 +642,28 @@ impl AudioFileDecoder {
 
     /// Opens the audio file at `path`. Closed (`is_open()` false, `error_message()` says why)
     /// when the file cannot be read, is not audio, or its codec has no decoder here.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `AudioFileDecoder` instance initialized via `open` (for example `AudioFileDecoder::open(...)`).
     pub fn open(path: AzString) -> AudioFileDecoder {
         Self::from_result(FileSource::open_path(path.as_str()))
     }
 
-    /// Opens an audio file from its `bytes` (`extension`: "mp3", "m4a", "flac", ... - a hint for
-    /// the format probe, may be empty). Closed, saying why, as [`open`](Self::open).
+    /// Opens an audio file decoder from `bytes` with an optional format `extension` hint (`"mp3"`, `"m4a"`, `"flac"`, ...). Reports failures via `error_message` as in `open`.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `extension` - Extension string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AudioFileDecoder` instance ready for configuration or use.
     pub fn create(bytes: U8Vec, extension: AzString) -> AudioFileDecoder {
         Self::from_result(FileSource::open_bytes(
             bytes.as_ref().to_vec(),
@@ -675,16 +695,28 @@ impl AudioFileDecoder {
     }
 
     /// Whether the file opened and `close` has not been called.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
 
     /// Why the file did not open, readable enough to show the user. `None` while open.
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     pub fn error_message(&self) -> OptionString {
         self.error.clone()
     }
 
     /// What is in the file: format, length, tags, cover art (an empty info when closed).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `AudioFileInfo` value from `AudioFileDecoder::info`.
     pub fn info(&self) -> AudioFileInfo {
         self.inner()
             .map_or_else(AudioFileInfo::default, |i| i.source.info().clone())
@@ -692,6 +724,10 @@ impl AudioFileDecoder {
 
     /// The next decoded audio (interleaved `f32` at the file's rate and channels), or `None` at
     /// the end of the file (and on a closed handle).
+    ///
+    /// # Returns
+    ///
+    /// `OptionAudioFrame::Some(AudioFrame)` when available, or `OptionAudioFrame::None` if absent.
     pub fn next_frame(&mut self) -> OptionAudioFrame {
         let Some(inner) = self.inner_mut() else {
             return OptionAudioFrame::None;
@@ -708,19 +744,37 @@ impl AudioFileDecoder {
 
     /// Goes to `position_s` seconds (clamped into the file): the next frame starts exactly there.
     /// False when closed or the file cannot seek.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `seek` succeeded or matched, or `false` otherwise.
     pub fn seek(&mut self, position_s: f64) -> bool {
         self.inner_mut()
             .is_some_and(|i| i.source.seek(position_s).is_some())
     }
 
     /// The media time (seconds) where the next frame starts.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f64` result (for example `1.0`).
     pub fn position_s(&self) -> f64 {
         self.inner().map_or(0.0, |i| i.source.position_s())
     }
 
-    /// The file's waveform: `buckets` peak levels (`0.0..=1.0`, the loudest sample of each
-    /// slice of the file), for the `Waveform` widget. Decodes the whole file from the start
-    /// (call it on a `Thread`) and leaves the decoder at the end. Empty when closed.
+    /// Computes `buckets` peak amplitude samples (`0.0..=1.0`) across the audio file; decodes the full stream (call from a background thread).
+    ///
+    /// # Arguments
+    ///
+    /// * `buckets` - Buckets value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `F32Vec` value from `AudioFileDecoder::waveform`.
     pub fn waveform(&mut self, buckets: u32) -> F32Vec {
         use azul_layout::widgets::waveform::{resample_peaks, WaveformPeaks};
         let Some(inner) = self.inner_mut() else {

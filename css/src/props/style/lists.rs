@@ -12,27 +12,39 @@ use crate::{
 
 // --- list-style-type ---
 
-/// CSS `list-style-type` property — controls the marker style for list items.
+/// CSS `list-style-type` property - controls the marker style for list items.
 ///
-/// A counter style, `none`, or a string (`list-style-type: "→ "`), which is
+/// A counter style, `none`, or a string (`list-style-type: "-> "`), which is
 /// the marker as it is.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 #[derive(Default)]
 #[allow(variant_size_differences)] // the string is already behind a pointer; any payload outweighs the keywords
 pub enum StyleListStyleType {
+    /// CSS `list-style-type: none` list item marker format.
     None,
+    /// CSS `list-style-type: disc` list item marker format.
     #[default]
     Disc,
+    /// CSS `list-style-type: circle` list item marker format.
     Circle,
+    /// CSS `list-style-type: square` list item marker format.
     Square,
+    /// CSS `list-style-type: decimal` list item marker format.
     Decimal,
+    /// CSS `list-style-type: decimal-leading-zero` list item marker format.
     DecimalLeadingZero,
+    /// CSS `list-style-type: lower-roman` list item marker format.
     LowerRoman,
+    /// CSS `list-style-type: upper-roman` list item marker format.
     UpperRoman,
+    /// CSS `list-style-type: lower-greek` list item marker format.
     LowerGreek,
+    /// CSS `list-style-type: upper-greek` list item marker format.
     UpperGreek,
+    /// CSS `list-style-type: lower-alpha` list item marker format.
     LowerAlpha,
+    /// CSS `list-style-type: upper-alpha` list item marker format.
     UpperAlpha,
     /// Behind a pointer, so the other variants' one byte is not padded to a whole string.
     String(BoxOrStaticString),
@@ -105,13 +117,15 @@ impl fmt::Display for StyleListStyleType {
 
 // --- list-style-position ---
 
-/// CSS `list-style-position` property — controls whether the marker is inside or outside the list
+/// CSS `list-style-position` property - controls whether the marker is inside or outside the list
 /// item box.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleListStylePosition {
+    /// Marker box placed inline as first element of list item.
     Inside,
+    /// Marker box placed outside the principal block box.
     #[default]
     Outside,
 }
@@ -369,9 +383,11 @@ impl_display! { StyleListStyleTypeParseError<'a>, {
     InvalidValue(val) => format!("Invalid list-style-type value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style list style type` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleListStyleTypeParseErrorOwned {
+    /// Invalid or unrecognized `style list style type` token.
     InvalidValue(AzString),
 }
 
@@ -440,10 +456,12 @@ impl_display! { StyleListStylePositionParseError<'a>, {
     InvalidValue(val) => format!("Invalid list-style-position value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style list style position` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleListStylePositionParseErrorOwned {
+    /// Invalid or unrecognized `style list style position` token.
     InvalidValue(AzString),
 }
 

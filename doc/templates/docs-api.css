@@ -107,7 +107,6 @@
     flex: none;
     width: 0.9em;
     color: var(--fl-soft2);
-    transition: transform var(--fl-dur) var(--fl-ease);
 }
 #api details[open] > summary::before { content: "\25BE"; }
 #api details > summary:hover::before { color: var(--color-accent); }
@@ -284,7 +283,6 @@
     color: inherit;
     text-decoration: none;
     border-bottom: 1px solid color-mix(in srgb, currentColor 45%, transparent);
-    transition: border-color 0.15s ease;
 }
 #api a:hover {
     border-bottom-color: currentColor;
@@ -386,6 +384,13 @@
     font-size: 19px;
     font-variant: normal;
     letter-spacing: 0;
+}
+
+/* ---- Language picker placement (tab-bar/lang-grid widget styles live in flora.css) ---- */
+.api-lang-bar {
+    margin: 0 0 24px;
+    padding: 0 0 12px;
+    border-bottom: 1px solid var(--color-border);
 }
 
 /* ---- Responsive: shallower nesting on small screens ---- */

@@ -218,9 +218,13 @@ pub static LINEAR_COLOR_STOP_3104396762583413726_ITEMS: &[NormalizedLinearColorS
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ProgressBar {
+    /// Current completion percentage and percentage label flag.
     pub progressbar_state: ProgressBarState,
+    /// Preferred track height of the progress bar.
     pub height: PixelValue,
+    /// Background fill layers drawn for the filled progress portion.
     pub bar_background: StyleBackgroundContentVec,
+    /// Background fill layers drawn for the unfilled outer track.
     pub container_background: StyleBackgroundContentVec,
     /// What this bar is CALLED, for assistive technology ("Upload",
     /// "Battery"). The bar's node announces its role and its value itself;
@@ -228,14 +232,17 @@ pub struct ProgressBar {
     /// the node that carries the role is rendered inside the `VirtualView`,
     /// where a name patched onto the finished `Dom` never arrives.
     pub accessibility_name: OptionString,
+    /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
-/// Internal state for a [`ProgressBar`], tracking completion percentage.
+/// Internal state for a `ProgressBar`, tracking completion percentage.
 #[derive(Copy, Debug, Clone)]
 #[repr(C)]
 pub struct ProgressBarState {
+    /// Normalized completion percentage in `0.0..=100.0`.
     pub percent_done: f32,
+    /// Whether percentage text (for example `"42%"`) is rendered inside the bar.
     pub display_percentage: bool,
 }
 
@@ -305,6 +312,14 @@ pub(crate) fn mount(
 
 impl ProgressBar {
     /// Creates a new progress bar with the given completion percentage (0.0 to 100.0).
+    ///
+    /// # Arguments
+    ///
+    /// * `percent_done` - Percent done value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ProgressBar` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create(percent_done: f32) -> Self {
@@ -335,26 +350,31 @@ impl ProgressBar {
         s
     }
 
+    /// Replaces the outer track background layers in-place.
     pub fn set_container_background(&mut self, background: StyleBackgroundContentVec) {
         self.container_background = background;
     }
 
+    /// Replaces the outer track background layers and returns `self`.
     #[must_use]
     pub fn with_container_background(mut self, background: StyleBackgroundContentVec) -> Self {
         self.set_container_background(background);
         self
     }
 
+    /// Replaces the filled progress bar background layers in-place.
     pub fn set_bar_background(&mut self, background: StyleBackgroundContentVec) {
         self.bar_background = background;
     }
 
+    /// Replaces the filled progress bar background layers and returns `self`.
     #[must_use]
     pub fn with_bar_background(mut self, background: StyleBackgroundContentVec) -> Self {
         self.set_bar_background(background);
         self
     }
 
+    /// Sets the progress bar track height in-place.
     pub const fn set_height(&mut self, height: PixelValue) {
         self.height = height;
     }
@@ -366,6 +386,7 @@ impl ProgressBar {
         self
     }
 
+    /// Sets the progress bar track height and returns `self`.
     #[must_use]
     pub const fn with_height(mut self, height: PixelValue) -> Self {
         self.set_height(height);
@@ -378,6 +399,7 @@ impl ProgressBar {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
 
+    /// Sets a visual `UiTheme` override on this `ProgressBar` and returns the updated widget.
     #[inline]
     #[must_use]
     pub const fn with_theme(mut self, theme: crate::widgets::themes::UiTheme) -> Self {
@@ -386,6 +408,10 @@ impl ProgressBar {
     }
 
     /// Builds a `VirtualView`-backed progress bar DOM supporting in-place progress updates via `update_progress`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ProgressBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, UiTheme};
@@ -396,6 +422,18 @@ impl ProgressBar {
         }
     }
 
+    /// Updates the progress percentage (clamped to `0.0..=100.0`) of the progress bar at `node_id` in place without rebuilding the parent DOM.
+    /// Returns `false` if `node_id` is not a mounted `ProgressBar` root.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback_info` - Callback info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `percent_done` - Percent done value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `update_progress` succeeded or matched, or `false` otherwise.
     pub fn update_progress(info: &mut CallbackInfo, node_id: DomNodeId, percent_done: f32) -> bool {
         let Some(mut dataset) = info.get_dataset(node_id) else {
             return false;

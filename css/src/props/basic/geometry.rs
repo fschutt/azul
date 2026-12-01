@@ -13,7 +13,9 @@ use crate::{
 #[derive(Copy, Default, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(C)]
 pub struct LayoutPoint {
+    /// Horizontal X coordinate in integer CSS pixels.
     pub x: isize,
+    /// Vertical Y coordinate in integer CSS pixels.
     pub y: isize,
 }
 
@@ -29,11 +31,13 @@ impl fmt::Display for LayoutPoint {
 }
 
 impl LayoutPoint {
+    /// Creates a new LayoutPoint with the given x and y coordinates.
     #[inline]
     #[must_use]
     pub const fn new(x: isize, y: isize) -> Self {
         Self { x, y }
     }
+    /// Creates a LayoutPoint at the origin (0, 0).
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -51,7 +55,9 @@ impl_option!(
 #[derive(Copy, Default, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(C)]
 pub struct LayoutSize {
+    /// Width in integer CSS pixels.
     pub width: isize,
+    /// Height in integer CSS pixels.
     pub height: isize,
 }
 
@@ -67,11 +73,13 @@ impl fmt::Display for LayoutSize {
 }
 
 impl LayoutSize {
+    /// Creates a new LayoutSize with the given width and height.
     #[inline]
     #[must_use]
     pub const fn new(width: isize, height: isize) -> Self {
         Self { width, height }
     }
+    /// Creates a LayoutSize with zero dimensions.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -97,7 +105,9 @@ impl_option!(
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct LayoutRect {
+    /// Top-left `LayoutPoint` origin.
     pub origin: LayoutPoint,
+    /// `LayoutSize` extent.
     pub size: LayoutSize,
 }
 
@@ -132,11 +142,13 @@ impl fmt::Display for LayoutRect {
 }
 
 impl LayoutRect {
+    /// Creates a new LayoutRect with the given origin and size.
     #[inline]
     #[must_use]
     pub const fn new(origin: LayoutPoint, size: LayoutSize) -> Self {
         Self { origin, size }
     }
+    /// Creates a LayoutRect at the origin with zero size.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -181,6 +193,7 @@ impl LayoutRect {
             && other.y < self.max_y()
     }
 
+    /// Returns whether this rectangle contains the given (x, y) point in f32 coordinates.
     #[must_use]
     pub fn contains_f32(&self, other_x: f32, other_y: f32) -> bool {
         crate::cast::isize_to_f32(self.min_x()) <= other_x
@@ -206,8 +219,7 @@ impl LayoutRect {
         }
     }
 
-    /// Returns the bounding rectangle that covers every rectangle in the slice,
-    /// or `OptionLayoutRect::None` if the slice is empty.
+    /// Returns the bounding rectangle that covers every rectangle in the slice, or `OptionLayoutRect::None` if the slice is empty.
     #[inline]
     #[must_use]
     pub fn union(rects: LayoutRectVecSlice) -> OptionLayoutRect {
@@ -241,7 +253,7 @@ impl LayoutRect {
         })
     }
 
-    /// Returns true if `b` is fully contained inside `self`.
+    /// Returns whether `other` is fully contained inside this rectangle.
     #[inline]
     // clippy reads the symmetric containment test (`b.right <= a.right` /
     // `b.bottom <= a.bottom`) as a copy-paste slip and suggests `a_x + b_width`,

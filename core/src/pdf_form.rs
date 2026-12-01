@@ -35,9 +35,12 @@ pub enum PdfFormFieldKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum PdfTextAlign {
+    /// Left-align PDF form field text.
     #[default]
     Left,
+    /// Center PDF form field text.
     Center,
+    /// Right-align PDF form field text.
     Right,
 }
 
@@ -45,9 +48,13 @@ pub enum PdfTextAlign {
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
 #[repr(C)]
 pub struct PdfRect {
+    /// Lower-left X coordinate in PDF page user units (points).
     pub x: f32,
+    /// Lower-left Y coordinate in PDF page user units (points).
     pub y: f32,
+    /// Rectangle width in PDF page user units (points).
     pub width: f32,
+    /// Rectangle height in PDF page user units (points).
     pub height: f32,
 }
 
@@ -58,6 +65,7 @@ pub struct PdfRect {
 pub struct PdfFormWidget {
     /// The page, 0-based.
     pub page: usize,
+    /// Widget annotation bounding box in PDF page user units.
     pub rect: PdfRect,
     /// A check box's / radio button's "on" state name (what the field's value
     /// is when this widget is checked); empty for other fields.
@@ -91,6 +99,7 @@ impl_vec_partialeq!(PdfFormWidget, PdfFormWidgetVec);
 pub struct PdfFormField {
     /// The fully qualified name (`parent.child`): what a value is set by.
     pub name: AzString,
+    /// Interactive widget type (text field, checkbox, radio group, choice list, or signature).
     pub kind: PdfFormFieldKind,
     /// The value: a text, a choice's text, a check box's on-state name or
     /// `Off`.
@@ -101,7 +110,9 @@ pub struct PdfFormField {
     pub options: StringVec,
     /// Where it is drawn.
     pub widgets: PdfFormWidgetVec,
+    /// Whether user editing of this form field is disallowed.
     pub read_only: bool,
+    /// Whether the field is marked required before form submission.
     pub required: bool,
     /// A text field with several lines.
     pub multiline: bool,
@@ -111,6 +122,7 @@ pub struct PdfFormField {
     pub max_length: u32,
     /// The font size the form asks for, in points; 0 = fit the field.
     pub font_size_pt: f32,
+    /// Horizontal text alignment within text and combo form fields.
     pub alignment: PdfTextAlign,
 }
 
@@ -139,11 +151,23 @@ impl_vec_partialeq!(PdfFormField, PdfFormFieldVec);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct PdfFieldValue {
+    /// Fully qualified AcroForm field name.
     pub name: AzString,
+    /// String value assigned to the form field (`"On"`/`"Off"` or export name for checkboxes).
     pub value: AzString,
 }
 
 impl PdfFieldValue {
+    /// Creates a `PdfFieldValue` binding field `name` to `value`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `PdfFieldValue` instance ready for configuration or use.
     #[must_use]
     pub const fn create(name: AzString, value: AzString) -> Self {
         Self { name, value }
@@ -177,6 +201,7 @@ impl_vec_partialeq!(PdfFieldValue, PdfFieldValueVec);
 pub struct PdfStamp {
     /// The page, 0-based.
     pub page: usize,
+    /// Target placement rectangle in PDF page coordinates.
     pub rect: PdfRect,
     /// The drawing: `<svg viewBox="..."><path d="..." stroke="..."
     /// stroke-width="..." fill="..."/>...</svg>`.
@@ -184,6 +209,17 @@ pub struct PdfStamp {
 }
 
 impl PdfStamp {
+    /// Creates a `PdfStamp` overlay from zero-based `page` index, placement `rect`, and inline `svg` markup.
+    ///
+    /// # Arguments
+    ///
+    /// * `page` - Page value as `usize` (for example `0` for the first item).
+    /// * `rect` - Rect parameter (`PdfRect`, passed as `PdfRect`).
+    /// * `svg` - Svg string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `PdfStamp` instance ready for configuration or use.
     #[must_use]
     pub const fn create(page: usize, rect: PdfRect, svg: AzString) -> Self {
         Self { page, rect, svg }

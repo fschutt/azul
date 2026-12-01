@@ -70,7 +70,7 @@ pub struct NodeStateSnapshot {
 pub struct UndoableOperation {
     /// The changeset that was applied
     pub changeset: TextChangeset,
-    /// Node state BEFORE the changeset was applied
+    /// Node state before the changeset was applied
     pub pre_state: NodeStateSnapshot,
     /// The SEAT that made the edit (9b-ii-a-i-d-ii-d): 0 is the primary.
     /// Undo is per person: a seat's Undo pops its own latest edit, and only

@@ -104,11 +104,13 @@ pub(crate) fn base_form() -> Vec<azul_css::dynamic_selector::CssPropertyWithCond
     ]
 }
 
-/// One named value of a [`FormData`].
+/// One named value of a `FormData`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct FormEntry {
+    /// Form control field name submitted with the payload.
     pub name: AzString,
+    /// Submitted string value associated with `name`.
     pub value: AzString,
 }
 
@@ -154,7 +156,7 @@ impl Default for FormData {
 }
 
 impl FormData {
-    /// The FIRST value submitted under `name` (HTML's `FormData.get`).
+    /// Returns the first submitted value for field `name`, or `None` if absent.
     // owned AzString passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -194,7 +196,17 @@ impl FormData {
     }
 }
 
-/// Callback type invoked on submit, with the form's CURRENT values.
+/// Callback type invoked on submit, with the form's current values.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `FormData` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type FormOnSubmitCallbackType = extern "C" fn(RefAny, CallbackInfo, FormData) -> Update;
 impl_widget_callback!(
     FormOnSubmit,
@@ -217,8 +229,18 @@ azul_core::impl_managed_callback! {
     extra_args:     [ form_data: FormData ],
 }
 
-/// Callback type invoked on reset, with the form's INITIAL values (what the
+/// Callback type invoked on reset, with the form's initial values (what the
 /// text fields were just put back to).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `FormData` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type FormOnResetCallbackType = extern "C" fn(RefAny, CallbackInfo, FormData) -> Update;
 impl_widget_callback!(
     FormOnReset,
@@ -249,7 +271,9 @@ pub struct FormStateWrapper {
     /// Each named control's value when the form was BUILT - what a reset
     /// restores.
     pub initial: FormData,
+    /// Optional callback invoked when a submit button triggers form submission.
     pub on_submit: OptionFormOnSubmit,
+    /// Optional callback invoked when a reset button resets the form.
     pub on_reset: OptionFormOnReset,
 }
 
@@ -269,6 +293,7 @@ impl Default for FormStateWrapper {
 pub struct Form {
     /// The form's content: the controls and whatever lays them out.
     pub children: DomVec,
+    /// Wrapped form callback state (`on_submit` and `on_reset`).
     pub state: FormStateWrapper,
     /// Style for the form node, or `None` for the theme's.
     pub container_style: OptionCssPropertyWithConditionsVec,
@@ -288,6 +313,14 @@ impl Default for Form {
 
 impl Form {
     /// A form around `children`.
+    ///
+    /// # Arguments
+    ///
+    /// * `children` - Ordered list of child `Dom` subtrees (for example a `DomVec` of list items).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Form` instance ready for configuration or use.
     #[must_use]
     pub fn create(children: DomVec) -> Self {
         Self {
@@ -322,6 +355,11 @@ impl Form {
     }
 
     /// The callback a submit calls with the form's current values.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `FormOnSubmitCallback` invoked by `Form::set_on_submit` (`FormOnSubmitCallback` callback wrapper).
     pub fn set_on_submit<C: Into<FormOnSubmitCallback>>(&mut self, data: RefAny, callback: C) {
         self.state.on_submit = Some(FormOnSubmit {
             callback: callback.into(),
@@ -331,6 +369,15 @@ impl Form {
     }
 
     /// Builder method for `set_on_submit`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `FormOnSubmitCallback` invoked by `Form::with_on_submit` (`FormOnSubmitCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Form` with `on submit` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_submit<C: Into<FormOnSubmitCallback>>(
         mut self,
@@ -342,6 +389,11 @@ impl Form {
     }
 
     /// The callback a reset calls with the form's initial values.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `FormOnResetCallback` invoked by `Form::set_on_reset` (`FormOnResetCallback` callback wrapper).
     pub fn set_on_reset<C: Into<FormOnResetCallback>>(&mut self, data: RefAny, callback: C) {
         self.state.on_reset = Some(FormOnReset {
             callback: callback.into(),
@@ -351,6 +403,15 @@ impl Form {
     }
 
     /// Builder method for `set_on_reset`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `FormOnResetCallback` invoked by `Form::with_on_reset` (`FormOnResetCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Form` with `on reset` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_reset<C: Into<FormOnResetCallback>>(
         mut self,
@@ -380,7 +441,7 @@ impl Form {
         self
     }
 
-    /// Pin the widget theme; unset, the form follows the app theme.
+    /// Pick the widget theme; unset, the default theme renders it.
     pub const fn set_theme(&mut self, theme: crate::widgets::themes::UiTheme) {
         self.theme = crate::widgets::themes::OptionUiTheme::Some(theme);
     }
@@ -401,6 +462,10 @@ impl Form {
     }
 
     /// Renders the form node, recording each named control's initial value.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Form::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
@@ -1191,15 +1256,15 @@ impl_option!(
 );
 
 impl CallbackInfo {
-    /// The CURRENT values of the form `node` sits in - `node` may be the
-    /// form, a field or a button: what a submit would hand over, without
-    /// submitting. `None` when `node` is in no form.
+    /// Returns the current field values of the `<form>` enclosing `node` (may be the form, a field, or a button), or `None` if outside a form.
     ///
-    /// How a plain callback reads a form: the app's own `Submit` handler on a
-    /// raw `<form>` runs as that form's `on_submit`, with the `CallbackInfo`
-    /// of whatever submitted it, so it asks
-    /// `info.get_form_data(info.get_hit_node())`; a button's click handler
-    /// does the same. (The FFI face of [`collect_form_data`].)
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionFormData::Some(FormData)` when available, or `OptionFormData::None` if absent.
     #[must_use]
     pub fn get_form_data(&mut self, node: DomNodeId) -> OptionFormData {
         collect_form_data(self, node).into()
@@ -1235,20 +1300,32 @@ pub extern "C" fn default_on_form_reset_event(_data: RefAny, mut info: CallbackI
 
 /// `<input type=hidden>`: renders nothing (`display: none`, no tab stop, out
 /// of the accessibility tree) and contributes `name=value` to the
-/// [`FormData`] of the [`Form`] it sits in. A reset leaves it alone.
+/// `FormData` of the `Form` it sits in. A reset leaves it alone.
 ///
 /// Both themes render it identically - there is nothing to paint; the theme
 /// field exists so it builds like every other widget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct HiddenInput {
+    /// Form field name included in form submission without rendering a visible control.
     pub name: AzString,
+    /// String value submitted for this hidden form field.
     pub value: AzString,
+    /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
 impl HiddenInput {
     /// A hidden `name=value` pair.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `HiddenInput` instance ready for configuration or use.
     #[must_use]
     pub const fn create(name: AzString, value: AzString) -> Self {
         Self {
@@ -1284,6 +1361,10 @@ impl HiddenInput {
 
     /// The node: an empty, undisplayed `div` carrying `name`, `value`,
     /// `type=hidden` and `hidden`, which is all a form needs to read it.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `HiddenInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use azul_css::{

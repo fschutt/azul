@@ -43,7 +43,7 @@ pub const MAIN_CLASS: &str = "__azul-native-records-shell-main";
 /// S6: tabs, a cards strip, the record table, an optional record form.
 ///
 /// The preset holds its panes and slots; the chrome (title row, status bar, the F6 / splitter hooks, the
-/// theme) is the [`OfficeShell`]'s:
+/// theme) is the `OfficeShell`'s:
 /// `RecordsShell::create(tabs, table).office_shell().with_status_bar(s)`.
 #[repr(C)]
 #[derive(Debug, Clone)]

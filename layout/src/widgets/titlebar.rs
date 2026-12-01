@@ -119,20 +119,20 @@ const DEFAULT_SEPARATOR_WIDTH: f32 = 1.0;
 ///
 /// # Two modes
 ///
-/// 1. **Title-only** ([`Titlebar::dom`], the default for `WindowDecorations::NoTitleAutoInject`):
-///    The OS still draws the native window-control buttons (traffic lights on macOS, caption
-///    buttons on Windows).  The titlebar reserves `padding_left` / `padding_right` so the title
-///    text doesn't overlap them.
+/// 1. **Title-only** (`Titlebar::dom`, the default for `WindowDecorations::NoTitleAutoInject`):
+///  The OS still draws the native window-control buttons (traffic lights on macOS, caption
+///  buttons on Windows). The titlebar reserves `padding_left` / `padding_right` so the title
+///  text doesn't overlap them.
 ///
-/// 2. **Full CSD** ([`Titlebar::dom_with_buttons`], used when `WindowDecorations::None` +
-///    `has_decorations`): The titlebar renders its own close / minimize / maximize buttons as
-///    regular DOM nodes.  Each button carries a plain `MouseDown` callback that calls
-///    `CallbackInfo::modify_window_state()` - exactly the same mechanism used for window dragging.
-///    No special event-system hooks.
+/// 2. **Full CSD** (`Titlebar::dom_with_buttons`, used when `WindowDecorations::None` +
+///  `has_decorations`): The titlebar renders its own close / minimize / maximize buttons as
+///  regular DOM nodes. Each button carries a plain `MouseDown` callback that calls
+///  `CallbackInfo::modify_window_state()` - exactly the same mechanism used for window dragging.
+///  No special event-system hooks.
 ///
-/// Window-control buttons use `Dom::create_icon("system:titlebar-close,…")` — an
+/// Window-control buttons use `Dom::create_icon("system:titlebar-close,...")` - an
 /// icon spec is a fallback chain, so the DESKTOP's own control icons win where
-/// the session registered them and the engine's glyphs cover everywhere else — so that
+/// the session registered them and the engine's glyphs cover everywhere else - so that
 /// icons are resolved through the icon provider system (Material Icons
 /// by default) and can be swapped out by registering a different icon pack.
 ///
@@ -169,7 +169,7 @@ pub struct Titlebar {
     /// the DESKTOP's titlebar colour, so a client-side decoration is the right
     /// colour without every app having to know what KDE's `Colors:Header` is.
     pub background_color: OptionColorU,
-    /// The titlebar's background while the window does NOT have focus.
+    /// The titlebar's background while the window does not have focus.
     ///
     /// Emitted under `:backdrop`, the pseudo-class that means exactly "this
     /// window is unfocused". Every desktop dims its titlebar on focus loss,
@@ -180,7 +180,7 @@ pub struct Titlebar {
     pub title_color_inactive: OptionColorU,
     /// Background a window-control button takes on hover.
     pub button_hover_color: OptionColorU,
-    /// Background the CLOSE button takes on hover — its own colour, because
+    /// Background the CLOSE button takes on hover - its own colour, because
     /// Breeze and Windows both turn it red while the others stay neutral.
     pub close_hover_color: OptionColorU,
     /// The line under the bar, between it and the content. `None` = no line.
@@ -210,6 +210,14 @@ pub struct Titlebar {
 
 impl Titlebar {
     /// Creates a titlebar using compile-time platform defaults (use `Titlebar::from_system_style` for system-matched metrics).
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Titlebar` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn new(title: AzString) -> Self {
@@ -261,6 +269,15 @@ impl Titlebar {
     }
 
     /// Create a titlebar with a custom height.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `height` - Vertical size in logical pixels (for example `240.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Titlebar` instance initialized via `with_height` (for example `Titlebar::with_height(...)`).
     #[inline]
     #[must_use]
     pub fn with_height(title: AzString, height: f32) -> Self {
@@ -292,6 +309,15 @@ impl Titlebar {
 
     /// Create from a live `SystemStyle` (for title-only mode, padding
     /// reserves space for OS-drawn buttons).
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `system_style` - System style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Titlebar` instance initialized via `from_system_style` (for example `Titlebar::from_system_style(...)`).
     #[must_use]
     pub fn from_system_style(title: AzString, system_style: &SystemStyle) -> Self {
         let tm = &system_style.metrics.titlebar;
@@ -370,6 +396,15 @@ impl Titlebar {
     }
 
     /// Creates a full client-side-decorated titlebar from `SystemStyle` (window control buttons are rendered inside the DOM).
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `system_style` - System style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Titlebar` instance initialized via `from_system_style_csd` (for example `Titlebar::from_system_style_csd(...)`).
     #[must_use]
     pub fn from_system_style_csd(title: AzString, system_style: &SystemStyle) -> Self {
         let tm = &system_style.metrics.titlebar;
@@ -745,6 +780,10 @@ impl Titlebar {
     }
 
     /// Builds a title-only draggable titlebar DOM leaving native OS window buttons intact.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Titlebar::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {
@@ -756,6 +795,15 @@ impl Titlebar {
     }
 
     /// Builds a full client-side-decorated titlebar DOM with interactive close, minimize, and maximize buttons.
+    ///
+    /// # Arguments
+    ///
+    /// * `buttons` - Buttons parameter (`TitlebarButtons`, passed as `TitlebarButtons`).
+    /// * `button_side` - Button side parameter (`TitlebarButtonSide`, passed as `TitlebarButtonSide`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Titlebar::dom_with_buttons`.
     #[must_use]
     pub fn dom_with_buttons(
         self,
@@ -942,7 +990,7 @@ const DEFAULT_CONTROLS_OVER_CONTENT: bool = true;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const DEFAULT_CONTROLS_OVER_CONTENT: bool = false;
 
-/// Where a tab strip sits when it IS the window's title bar.
+/// Where a tab strip sits when it is the window's title bar.
 ///
 /// Firefox's "tabs in titlebar" (2014, Australis): the window has no title
 /// row; its tab strip is the top of the window, held a few pixels below the
@@ -957,8 +1005,8 @@ const DEFAULT_CONTROLS_OVER_CONTENT: bool = false;
 /// strip's own paint runs up to the window's edges - the offsets are space
 /// INSIDE the strip, not around it.
 ///
-/// [`TabsInTitlebar::platform`] is this platform's default; every offset can
-/// be set ([`TabsInTitlebar::create`]).
+/// `TabsInTitlebar::platform` is this platform's default; every offset can
+/// be set (`TabsInTitlebar::create`).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct TabsInTitlebar {
@@ -988,6 +1036,16 @@ impl Default for TabsInTitlebar {
 impl TabsInTitlebar {
     /// A tab strip `top` px below the window's top edge, `left` px in from
     /// its left edge and `right` px from its right edge.
+    ///
+    /// # Arguments
+    ///
+    /// * `top` - Top value as `f32` (for example `1.0`).
+    /// * `left` - Left value as `f32` (for example `1.0`).
+    /// * `right` - Right value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabsInTitlebar` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create(top: f32, left: f32, right: f32) -> Self {
@@ -995,6 +1053,10 @@ impl TabsInTitlebar {
     }
 
     /// Returns compile-time default titlebar tab-strip insets when no `SystemStyle` is available (use `from_system_style` when possible).
+    ///
+    /// # Returns
+    ///
+    /// A new `TabsInTitlebar` instance initialized via `platform` (for example `TabsInTitlebar::platform(...)`).
     #[must_use]
     pub const fn platform() -> Self {
         let controls = if DEFAULT_CONTROLS_OVER_CONTENT {
@@ -1015,6 +1077,10 @@ impl TabsInTitlebar {
     }
 
     /// Returns titlebar insets for a 28px pill-tab row placed directly in the window titlebar.
+    ///
+    /// # Returns
+    ///
+    /// A new `TabsInTitlebar` instance initialized via `button_row` (for example `TabsInTitlebar::button_row(...)`).
     #[must_use]
     pub const fn button_row() -> Self {
         let platform = Self::platform();
@@ -1031,6 +1097,14 @@ impl TabsInTitlebar {
     }
 
     /// Computes titlebar tab-strip insets from `SystemStyle` window controls (`TitlebarMetrics`) and display safe areas.
+    ///
+    /// # Arguments
+    ///
+    /// * `system_style` - System style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TabsInTitlebar` instance initialized via `from_system_style` (for example `TabsInTitlebar::from_system_style(...)`).
     #[must_use]
     pub fn from_system_style(system_style: &SystemStyle) -> Self {
         let tm = &system_style.metrics.titlebar;

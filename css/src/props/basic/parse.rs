@@ -157,10 +157,15 @@ impl_display! { ParenthesisParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum ParenthesisParseErrorOwned {
+    /// Unbalanced parentheses in a CSS functional expression.
     UnclosedBraces,
+    /// Expected opening `(` after function name.
     NoOpeningBraceFound,
+    /// Expected matching closing `)` for functional expression.
     NoClosingBraceFound,
+    /// Expected delimiter or unit token was not found.
     StopWordNotFound(AzString),
+    /// Input string inside parentheses was empty.
     EmptyInput,
 }
 
@@ -333,6 +338,7 @@ impl_display! {CssImageParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssImageParseErrorOwned {
+    /// Unterminated quoted string in CSS image/url syntax.
     UnclosedQuotes(AzString),
 }
 

@@ -17,9 +17,9 @@ use crate::{resources::RawImageFormat, url::Url};
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// Where a video widget pulls its H.264/MP4 data from — strongly typed so the
+/// Where a video widget pulls its H.264/MP4 data from - strongly typed so the
 /// decode worker matches on it directly (no `RefAny` downcast). Mirrors
-/// [`crate::screencap::ScreenCaptureSource`].
+/// `ScreenCaptureSource`.
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // #[repr(C,u8)] FFI enum: boxing a variant changes the C
@@ -47,7 +47,7 @@ pub struct VideoConfig {
     pub source: VideoSource,
     /// Seek / scrub position in seconds. Changing it across a relayout makes the
     /// widget's merge callback tell the decode worker to seek (scrubbing
-    /// timeline) — the decoder survives relayout like the map's tile cache.
+    /// timeline) - the decoder survives relayout like the map's tile cache.
     pub timestamp: f32,
     /// Start playing as soon as the first frame is decoded. `false` decodes
     /// the first frame and holds it as a poster: the video starts paused,
@@ -106,7 +106,7 @@ pub enum VideoPhase {
     Playing,
     /// A video that does not loop reached its end; its last frame stays up.
     Ended,
-    /// The pipeline failed. [`VideoStatus::message`] says why.
+    /// The pipeline failed. `VideoStatus::message` says why.
     Failed,
 }
 
@@ -124,7 +124,7 @@ pub enum VideoPhase {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoStatus {
     /// Why the pipeline failed, in words for the user. Empty unless `phase`
-    /// is [`VideoPhase::Failed`].
+    /// is `VideoPhase::Failed`.
     pub message: AzString,
     /// Playback position, in seconds from the start.
     pub position_s: f32,
@@ -142,12 +142,26 @@ impl Default for VideoStatus {
 
 impl VideoStatus {
     /// Nothing decoded yet: the status a video starts in.
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoStatus` instance initialized via `loading` (for example `VideoStatus::loading(...)`).
     #[must_use]
     pub const fn loading() -> Self {
         Self::create(VideoPhase::Loading, 0.0, 0.0)
     }
 
     /// `phase` at `position_s` of a video `duration_s` long, with no message.
+    ///
+    /// # Arguments
+    ///
+    /// * `phase` - Phase parameter (`VideoPhase`, passed as `VideoPhase`).
+    /// * `position_s` - Position s value as `f32` (for example `1.0`).
+    /// * `duration_s` - Duration s value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `VideoStatus` instance ready for configuration or use.
     #[must_use]
     pub const fn create(phase: VideoPhase, position_s: f32, duration_s: f32) -> Self {
         Self {
@@ -159,6 +173,14 @@ impl VideoStatus {
     }
 
     /// The pipeline failed; `message` says why, in words for the user.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoStatus` instance initialized via `failed` (for example `VideoStatus::failed(...)`).
     #[must_use]
     pub const fn failed(message: AzString) -> Self {
         Self {
@@ -171,6 +193,10 @@ impl VideoStatus {
 
     /// How far through the video the position is, `0.0..=1.0`: `0.0` while
     /// the length is unknown, so a progress bar with no end stays empty.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub fn progress(&self) -> f32 {
         if self.duration_s > 0.0 {
@@ -190,7 +216,7 @@ impl VideoStatus {
 ///
 /// The unit a capture/decode worker produces, the
 /// `set_on_frame` hook hands to user code (effects / save / send), and (P8)
-/// azul-meet sends over UDP. Defined here (like [`crate::audio::AudioFrame`])
+/// azul-meet sends over UDP. Defined here (like `AudioFrame`)
 /// so it crosses the FFI without `azul-layout` as a dependency.
 ///
 /// `format` says what `bytes` holds: `RGBA8` or `BGRA8` (`width * height *
@@ -257,20 +283,20 @@ impl_option!(VideoFrame, OptionVideoFrame, copy = false, [Clone, Debug]);
 /// One CONSUMER of a capture source's frames: a requested output size.
 ///
 /// A camera or a screen share has many consumers of the same captured
-/// frame at once — the on-screen preview tile (sized by layout), a remote
+/// frame at once - the on-screen preview tile (sized by layout), a remote
 /// participant who asked for 500x200, a recorder at full size. The device
-/// captures ONCE, at the smallest size that covers every consumer
+/// captures once, at the smallest size that covers every consumer
 /// (`azul_layout::image_scale::covering_size`), and every consumer gets its
 /// own resample of that one frame (`azul_layout::image_scale::fan_out`): the
 /// camera never captures more than the largest consumer needs, and nothing
 /// is ever sent bigger than the consumer asked for. Registered on a capture
 /// widget with `CameraWidget::with_consumer` /
 /// `ScreenCaptureWidget::with_consumer`; each cut frame is handed to the
-/// widget's `on_consumer_frame` hook as a [`ConsumerFrame`].
+/// widget's `on_consumer_frame` hook as a `ConsumerFrame`.
 ///
 /// `id` is caller-chosen and handed back with every cut frame so one hook can
 /// serve many consumers ("client Bob" = 7, "the recorder" = 8). Id 0
-/// ([`FrameConsumer::PREVIEW_ID`]) is reserved for the widget's own on-screen
+/// (`FrameConsumer::PREVIEW_ID`) is reserved for the widget's own on-screen
 /// tile, whose size follows layout.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -289,6 +315,16 @@ impl FrameConsumer {
     pub const PREVIEW_ID: u32 = 0;
 
     /// A consumer `id` that wants `width` x `height` frames.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u32` (for example `0` or `1`).
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FrameConsumer` instance ready for configuration or use.
     #[must_use]
     pub const fn new(id: u32, width: u32, height: u32) -> Self {
         Self { id, width, height }
@@ -324,7 +360,7 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// A frame cut to one consumer's requested size: the [`FrameConsumer`] it
+/// A frame cut to one consumer's requested size: the `FrameConsumer` it
 /// was cut for (so one hook can route by `consumer.id`) and the resampled
 /// RGBA8 pixels (`consumer.width * consumer.height * 4`).
 #[repr(C)]
@@ -338,6 +374,15 @@ pub struct ConsumerFrame {
 
 impl ConsumerFrame {
     /// Pair a cut frame with the consumer it was cut for.
+    ///
+    /// # Arguments
+    ///
+    /// * `consumer` - Consumer parameter (`FrameConsumer`, passed as `FrameConsumer`).
+    /// * `frame` - Frame parameter (`VideoFrame`, passed as `VideoFrame`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ConsumerFrame` instance ready for configuration or use.
     #[must_use]
     pub const fn new(consumer: FrameConsumer, frame: VideoFrame) -> Self {
         Self { consumer, frame }

@@ -293,7 +293,9 @@ pub enum PropertyContext {
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PixelValue {
+    /// Unit metric (`Px`, `Pt`, `Em`, `Rem`, `Percent`, etc.) interpreting `number`.
     pub metric: SizeMetric,
+    /// Numeric magnitude paired with `metric`.
     pub number: FloatValue,
 }
 
@@ -367,6 +369,7 @@ impl fmt::Display for PixelValue {
 }
 
 impl PixelValue {
+    /// Creates a zero pixel value.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -483,12 +486,14 @@ impl PixelValue {
         }
     }
 
+    /// Creates a pixel value in px units.
     #[inline]
     #[must_use]
     pub fn px(value: f32) -> Self {
         Self::from_metric(SizeMetric::Px, value)
     }
 
+    /// Creates a pixel value in em units.
     #[inline]
     #[must_use]
     pub fn em(value: f32) -> Self {
@@ -513,24 +518,28 @@ impl PixelValue {
         Self::from_metric(SizeMetric::Mm, value)
     }
 
+    /// Creates a pixel value in pt units.
     #[inline]
     #[must_use]
     pub fn pt(value: f32) -> Self {
         Self::from_metric(SizeMetric::Pt, value)
     }
 
+    /// Creates a pixel value in percent.
     #[inline]
     #[must_use]
     pub fn percent(value: f32) -> Self {
         Self::from_metric(SizeMetric::Percent, value)
     }
 
+    /// Creates a pixel value in rem units.
     #[inline]
     #[must_use]
     pub fn rem(value: f32) -> Self {
         Self::from_metric(SizeMetric::Rem, value)
     }
 
+    /// Creates a pixel value from a metric and value.
     #[inline]
     #[must_use]
     pub fn from_metric(metric: SizeMetric, value: f32) -> Self {
@@ -755,10 +764,11 @@ pub static THICK_BORDER_THICKNESS: PixelValue = PixelValue {
     number: FloatValue { number: 5000 },
 };
 
-/// Same as `PixelValue`, but doesn't allow a "%" sign
+/// Same as PixelValue, but doesn't allow a "%" sign
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PixelValueNoPercent {
+    /// Underlying non-percentage CSS `PixelValue`.
     pub inner: PixelValue,
 }
 
@@ -849,9 +859,13 @@ pub struct PixelNoValueGivenError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssPixelValueParseErrorOwned {
+    /// Parse error `empty string` while parsing `css pixel value`.
     EmptyString,
+    /// Parse error `no value given` while parsing `css pixel value`.
     NoValueGiven(PixelNoValueGivenError),
+    /// Parse error `value parse err` while parsing `css pixel value`.
     ValueParseErr(ParseFloatErrorWithInput),
+    /// Parse error `invalid pixel value` while parsing `css pixel value`.
     InvalidPixelValue(AzString),
 }
 
@@ -1156,10 +1170,7 @@ impl FormatAsCssValue for SystemMetricRef {
     }
 }
 
-/// A pixel value reference that can be either a concrete value or a system metric.
-/// System metrics are lazily evaluated at runtime based on the user's system theme.
-///
-/// CSS syntax: `10px`, `1.5em`, `system:button-padding`, etc.
+/// Pixel value that resolves either to a fixed CSS length (such as `10px` or `1.5em`) or a runtime system metric (`system:...`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C, u8)]
 pub enum PixelValueOrSystem {
@@ -1182,13 +1193,13 @@ impl From<PixelValue> for PixelValueOrSystem {
 }
 
 impl PixelValueOrSystem {
-    /// Create a new `PixelValueOrSystem` from a concrete value.
+    /// Creates a PixelValueOrSystem from a concrete value.
     #[must_use]
     pub const fn value(v: PixelValue) -> Self {
         Self::Value(v)
     }
 
-    /// Create a new `PixelValueOrSystem` from a system metric reference.
+    /// Creates a PixelValueOrSystem from a system metric reference.
     #[must_use]
     pub const fn system(s: SystemMetricRef) -> Self {
         Self::System(s)

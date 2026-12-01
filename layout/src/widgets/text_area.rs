@@ -235,14 +235,18 @@ pub static TEXT_AREA_LABEL_PROPS: &[CssPropertyWithConditions] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TextArea {
+    /// Wrapped multi-line text buffer, cursor, and editing callbacks.
     pub text_area_state: TextAreaStateWrapper,
+    /// Optional custom CSS properties applied to the outer container.
     pub container_style: OptionCssPropertyWithConditionsVec,
+    /// Optional custom CSS properties applied to the inner text element.
     pub label_style: OptionCssPropertyWithConditionsVec,
     /// What this control is CALLED, for assistive technology.
     ///
     /// Carried by the WIDGET so it knows at build time whether it was named;
     /// forwarded into the accessibility declaration it already builds.
     pub accessibility_name: OptionString,
+    /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
@@ -252,19 +256,27 @@ pub struct TextArea {
 pub struct TextAreaState {
     /// The text buffer as `Vec<char>` (newlines included).
     pub text: U32Vec,
+    /// Optional hint text displayed when the buffer is empty.
     pub placeholder: OptionString,
+    /// Maximum character length accepted by the text area.
     pub max_len: usize,
+    /// Zero-based cursor index within the multi-line text buffer.
     pub cursor_pos: usize,
 }
 
-/// [`TextAreaState`] together with optional user callbacks.
+/// `TextAreaState` together with optional user callbacks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TextAreaStateWrapper {
+    /// Current inner widget state struct passed to `TextAreaState` callbacks.
     pub inner: TextAreaState,
+    /// Optional callback fired when text changes.
     pub on_text_input: OptionTextAreaOnTextInput,
+    /// Optional callback fired when focus leaves the text area.
     pub on_focus_lost: OptionTextAreaOnFocusLost,
+    /// Whether text state updates before firing `on_focus_lost`.
     pub update_text_area_before_calling_focus_lost_fn: bool,
+    /// Optional callback fired on virtual key press.
     // appended at the END of the repr(C) struct for ABI stability
     pub on_virtual_key_down: OptionTextAreaOnVirtualKeyDown,
 }
@@ -272,7 +284,17 @@ pub struct TextAreaStateWrapper {
 // -- callbacks --
 
 /// Invoked on each text edit. Returns whether the edit is valid (reusing
-/// [`TextInput`](crate::widgets::text_input::TextInput)'s [`OnTextInputReturn`]).
+/// `TextInput`'s `OnTextInputReturn`).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TextAreaState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `OnTextInputReturn` combining an `Update` action with whether the text edit is accepted (`update: Update::RefreshDom`, `valid: TextInputValid::Yes`).
 pub type TextAreaOnTextInputCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TextAreaState) -> OnTextInputReturn;
 impl_widget_callback!(
@@ -297,7 +319,17 @@ azul_core::impl_managed_callback! {
 }
 
 /// Invoked on every virtual-key press while the text area is focused (reusing
-/// [`TextInput`](crate::widgets::text_input::TextInput)'s [`OnTextInputReturn`]).
+/// `TextInput`'s `OnTextInputReturn`).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TextAreaState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `OnTextInputReturn` combining an `Update` action with whether the text edit is accepted (`update: Update::RefreshDom`, `valid: TextInputValid::Yes`).
 pub type TextAreaOnVirtualKeyDownCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TextAreaState) -> OnTextInputReturn;
 impl_widget_callback!(
@@ -322,6 +354,16 @@ azul_core::impl_managed_callback! {
 }
 
 /// Invoked when the text area loses focus.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TextAreaState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TextAreaOnFocusLostCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TextAreaState) -> Update;
 impl_widget_callback!(
@@ -429,6 +471,11 @@ impl TextArea {
         self
     }
 
+    /// Creates an empty multi-line `TextArea` widget.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TextArea` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
@@ -446,6 +493,7 @@ impl TextArea {
             .into();
     }
 
+    /// Sets initial multi-line text content and returns `self`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
@@ -464,16 +512,24 @@ impl TextArea {
         self
     }
 
+    /// Sets placeholder text shown when the text area is empty.
     pub fn set_placeholder(&mut self, placeholder: AzString) {
         self.text_area_state.inner.placeholder = Some(placeholder).into();
     }
 
+    /// Sets placeholder text and returns `self`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
         self
     }
 
+    /// Registers a callback fired on text edits inside the text area.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextAreaOnTextInputCallback` invoked by `TextArea::set_on_text_input` (`TextAreaOnTextInputCallback` callback wrapper).
     pub fn set_on_text_input<C: Into<TextAreaOnTextInputCallback>>(
         &mut self,
         refany: RefAny,
@@ -486,6 +542,16 @@ impl TextArea {
         .into();
     }
 
+    /// Attaches an `on_text_input` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextAreaOnTextInputCallback` invoked by `TextArea::with_on_text_input` (`TextAreaOnTextInputCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextArea` with `on text input` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_text_input<C: Into<TextAreaOnTextInputCallback>>(
         mut self,
@@ -496,6 +562,12 @@ impl TextArea {
         self
     }
 
+    /// Registers a callback fired on key press while focused.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextAreaOnVirtualKeyDownCallback` invoked by `TextArea::set_on_virtual_key_down` (`TextAreaOnVirtualKeyDownCallback` callback wrapper).
     pub fn set_on_virtual_key_down<C: Into<TextAreaOnVirtualKeyDownCallback>>(
         &mut self,
         refany: RefAny,
@@ -508,6 +580,16 @@ impl TextArea {
         .into();
     }
 
+    /// Attaches an `on_virtual_key_down` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextAreaOnVirtualKeyDownCallback` invoked by `TextArea::with_on_virtual_key_down` (`TextAreaOnVirtualKeyDownCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextArea` with `on virtual key down` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_virtual_key_down<C: Into<TextAreaOnVirtualKeyDownCallback>>(
         mut self,
@@ -518,6 +600,12 @@ impl TextArea {
         self
     }
 
+    /// Registers a callback fired when focus leaves the text area.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextAreaOnFocusLostCallback` invoked by `TextArea::set_on_focus_lost` (`TextAreaOnFocusLostCallback` callback wrapper).
     pub fn set_on_focus_lost<C: Into<TextAreaOnFocusLostCallback>>(
         &mut self,
         refany: RefAny,
@@ -530,6 +618,16 @@ impl TextArea {
         .into();
     }
 
+    /// Attaches an `on_focus_lost` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextAreaOnFocusLostCallback` invoked by `TextArea::with_on_focus_lost` (`TextAreaOnFocusLostCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextArea` with `on focus lost` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_focus_lost<C: Into<TextAreaOnFocusLostCallback>>(
         mut self,
@@ -540,16 +638,19 @@ impl TextArea {
         self
     }
 
+    /// Sets custom CSS properties on the outer container.
     pub fn set_container_style(&mut self, style: CssPropertyWithConditionsVec) {
         self.container_style = OptionCssPropertyWithConditionsVec::Some(style);
     }
 
+    /// Sets custom CSS properties on the outer container and returns `self`.
     #[must_use]
     pub fn with_container_style(mut self, style: CssPropertyWithConditionsVec) -> Self {
         self.set_container_style(style);
         self
     }
 
+    /// Swaps `self` with a default `TextArea` and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut s = Self::default();
@@ -559,7 +660,7 @@ impl TextArea {
 
     /// Renders the widget.
     ///
-    /// The container is the `contenteditable` host — the flag, the tab index and
+    /// The container is the `contenteditable` host - the flag, the tab index and
     /// the focus callbacks all sit on it, because focus events do not bubble and
     /// the engine records an edit against the *focused* node. Its two children
     /// are `<p>` blocks wrapping a bare text node each; nothing else is emitted,
@@ -568,6 +669,10 @@ impl TextArea {
     /// Unpinned (`theme: None`, the default), the area follows the APP theme:
     /// built in the structure of the theme its DOM is built for, every node
     /// carrying flat's and flora's blocks (`themes::theme_blocks::follow_app_theme`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TextArea::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};

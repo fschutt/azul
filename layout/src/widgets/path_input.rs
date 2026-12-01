@@ -64,6 +64,16 @@ static FIELD_BOX_BASE: &[CssPropertyWithConditions] = &[
 ];
 
 /// Callback invoked with the new path: typed into the field, or picked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated file system path string (for example `"/Users/demo/notes.txt"`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type PathInputOnChangeCallbackType = extern "C" fn(RefAny, CallbackInfo, AzString) -> Update;
 impl_widget_callback!(
     PathInputOnChange,
@@ -111,6 +121,14 @@ pub struct PathInput {
 
 impl PathInput {
     /// A folder field holding `path`, with "Browse..." beside it.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `PathInput` instance ready for configuration or use.
     #[must_use]
     pub fn create(path: AzString) -> Self {
         Self {
@@ -186,6 +204,11 @@ impl PathInput {
     }
 
     /// The callback that hears the new path.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `PathInputOnChangeCallback` invoked by `PathInput::set_on_change` (`PathInputOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<PathInputOnChangeCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_change = Some(PathInputOnChange {
             refany: data,
@@ -195,6 +218,15 @@ impl PathInput {
     }
 
     /// Builder method for `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `PathInputOnChangeCallback` invoked by `PathInput::with_on_change` (`PathInputOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `PathInput` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<PathInputOnChangeCallback>>(
         mut self,
@@ -226,6 +258,10 @@ impl PathInput {
     }
 
     /// The widget's DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `PathInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = dialog_kit::look_for(self.theme);

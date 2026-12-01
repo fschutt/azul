@@ -119,6 +119,10 @@ impl NetworkState {
     };
 
     /// The network state now (see the module documentation).
+    ///
+    /// # Returns
+    ///
+    /// A new `NetworkState` instance initialized via `query` (for example `NetworkState::query(...)`).
     #[must_use]
     pub fn query() -> NetworkState {
         if super::headless_run() {
@@ -127,7 +131,11 @@ impl NetworkState {
         platform::read().unwrap_or(NetworkState::UNKNOWN)
     }
 
-    /// [`NetworkState::HEADLESS`].
+    /// `NetworkState::HEADLESS`.
+    ///
+    /// # Returns
+    ///
+    /// A new `NetworkState` instance initialized via `headless` (for example `NetworkState::headless(...)`).
     #[must_use]
     pub fn headless() -> NetworkState {
         NetworkState::HEADLESS
@@ -135,6 +143,10 @@ impl NetworkState {
 
     /// Whether big transfers that can wait may run now: connected, neither metered nor
     /// constrained.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `allows_background_transfer` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn allows_background_transfer(&self) -> bool {
         self.connected && !self.metered && !self.constrained

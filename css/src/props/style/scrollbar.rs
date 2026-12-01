@@ -70,10 +70,7 @@ impl PrintAsCssValue for OverscrollBehavior {
 // Extended Scroll Configuration (Azul-specific)
 // ============================================================================
 
-/// Scroll physics configuration for momentum scrolling
-///
-/// This controls how scrolling feels - the "weight" and "friction" of the scroll.
-/// Different platforms have different scroll physics (iOS vs Android vs Windows).
+/// Configuration for momentum scrolling physics (scroll weight and friction).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct ScrollPhysics {
@@ -117,11 +114,7 @@ pub struct ScrollPhysics {
     /// Default: 16 (60 Hz)
     pub timer_interval_ms: u32,
 
-    /// Spring duration for target-seeking animated scrolls
-    /// (`scroll_to_animated`) that originate from a MOUSE WHEEL. Wheel
-    /// steps animated with the trackpad's long bounce constant feel
-    /// jarring - a discrete click wants a short, snappy glide. Other
-    /// devices use `bounce_back_duration_ms`. Default: 120.
+    /// Spring duration in milliseconds for target-seeking mouse-wheel scrolls.
     pub wheel_animate_bounce_ms: u32,
 }
 
@@ -235,11 +228,11 @@ impl_option!(
 /// when set to `Auto`.
 ///
 /// - `Always`: Classic, always-visible scrollbar (Chrome/Windows/Linux default). Scrollbar reserves
-///   layout space.
+///  layout space.
 /// - `WhenScrolling`: Overlay scrollbar that fades in on scroll activity and fades out after a
-///   delay. Does not reserve layout space.
+///  delay. Does not reserve layout space.
 /// - `Auto`: Use the OS preference. On macOS this typically means `WhenScrolling`, on Windows/Linux
-///   this typically means `Always`.
+///  this typically means `Always`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum ScrollbarVisibilityMode {
@@ -343,9 +336,9 @@ impl PrintAsCssValue for ScrollbarFadeDuration {
 /// Analogous to `-webkit-overflow-scrolling` on iOS Safari.
 ///
 /// - `Auto`: Use the global `ScrollPhysics` from `SystemStyle`. On platforms with
-///   `overscroll_elasticity == 0.0` (e.g. Windows), this means no rubber-banding.
+///  `overscroll_elasticity == 0.0` (e.g. Windows), this means no rubber-banding.
 /// - `Touch`: Force momentum scrolling with rubber-banding on this node, regardless of the global
-///   `ScrollPhysics` setting. Uses iOS-like elasticity if the global elasticity is zero.
+///  `ScrollPhysics` setting. Uses iOS-like elasticity if the global elasticity is zero.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum OverflowScrolling {
@@ -374,9 +367,12 @@ impl PrintAsCssValue for OverflowScrolling {
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutScrollbarWidth {
+    /// CSS `scrollbar-width: auto`.
     #[default]
     Auto,
+    /// CSS `scrollbar-width: thin`.
     Thin,
+    /// CSS `scrollbar-width: none`.
     None,
 }
 
@@ -394,7 +390,9 @@ impl PrintAsCssValue for LayoutScrollbarWidth {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ScrollbarColorCustom {
+    /// Custom scrollbar thumb color.
     pub thumb: ColorU,
+    /// Custom scrollbar track color.
     pub track: ColorU,
 }
 
@@ -403,8 +401,10 @@ pub struct ScrollbarColorCustom {
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum StyleScrollbarColor {
+    /// Use platform default scrollbar colors.
     #[default]
     Auto,
+    /// Use explicit `thumb` and `track` colors.
     Custom(ScrollbarColorCustom),
 }
 
@@ -953,9 +953,11 @@ impl_display! { OverscrollBehaviorParseError<'a>, {
     InvalidValue(v) => format!("Invalid overscroll-behavior value: \"{}\"", v),
 }}
 
+/// Owned parse error returned when parsing a `overscroll behavior` CSS value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum OverscrollBehaviorParseErrorOwned {
+    /// Unrecognized or invalid `overscroll behavior` keyword or token.
     InvalidValue(AzString),
 }
 impl OverscrollBehaviorParseError<'_> {
@@ -1007,9 +1009,11 @@ impl_display! { LayoutScrollbarWidthParseError<'a>, {
     InvalidValue(v) => format!("Invalid scrollbar-width value: \"{}\"", v),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout scrollbar width` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutScrollbarWidthParseErrorOwned {
+    /// Invalid or unrecognized `layout scrollbar width` token.
     InvalidValue(AzString),
 }
 impl LayoutScrollbarWidthParseError<'_> {
@@ -1058,10 +1062,13 @@ impl_display! { StyleScrollbarColorParseError<'a>, {
 }}
 impl_from!(CssColorParseError<'a>, StyleScrollbarColorParseError::Color);
 
+/// Owned parse error returned when parsing a CSS `style scrollbar color` value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum StyleScrollbarColorParseErrorOwned {
+    /// Invalid or unrecognized `style scrollbar color` token.
     InvalidValue(AzString),
+    /// Parse error `color` while parsing `style scrollbar color`.
     Color(CssColorParseErrorOwned),
 }
 impl StyleScrollbarColorParseError<'_> {
@@ -1135,9 +1142,11 @@ impl_display! { ScrollbarVisibilityModeParseError<'a>, {
     InvalidValue(v) => format!("Invalid scrollbar-visibility value: \"{}\"", v),
 }}
 
+/// Owned parse error returned when parsing a CSS `scrollbar visibility mode` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum ScrollbarVisibilityModeParseErrorOwned {
+    /// Invalid or unrecognized `scrollbar visibility mode` token.
     InvalidValue(AzString),
 }
 impl ScrollbarVisibilityModeParseError<'_> {
@@ -1185,9 +1194,11 @@ impl_display! { ScrollbarFadeDelayParseError<'a>, {
     InvalidValue(v) => format!("Invalid scrollbar-fade-delay value: \"{}\"", v),
 }}
 
+/// Owned parse error returned when parsing a CSS `scrollbar fade delay` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum ScrollbarFadeDelayParseErrorOwned {
+    /// Invalid or unrecognized `scrollbar fade delay` token.
     InvalidValue(AzString),
 }
 impl ScrollbarFadeDelayParseError<'_> {
@@ -1244,9 +1255,11 @@ impl_display! { ScrollbarFadeDurationParseError<'a>, {
     InvalidValue(v) => format!("Invalid scrollbar-fade-duration value: \"{}\"", v),
 }}
 
+/// Owned parse error returned when parsing a CSS `scrollbar fade duration` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum ScrollbarFadeDurationParseErrorOwned {
+    /// Invalid or unrecognized `scrollbar fade duration` token.
     InvalidValue(AzString),
 }
 impl ScrollbarFadeDurationParseError<'_> {

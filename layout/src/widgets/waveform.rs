@@ -83,7 +83,7 @@ pub fn resample_peaks(peaks: &[f32], buckets: usize) -> Vec<f32> {
 // ==== The widget ====
 
 /// A waveform: the peaks of an audio file as bars, the part already played in the accent, a
-/// playhead; a press or a drag seeks (the [`SeekBar`](crate::widgets::seek_bar::SeekBar)'s hook
+/// playhead; a press or a drag seeks (the `SeekBar`'s hook
 /// and state - one seek callback for both).
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +92,7 @@ pub struct Waveform {
     pub position_s: f64,
     /// The length, seconds.
     pub duration_s: f64,
-    /// The bars: peak levels `0.0..=1.0` (`AudioFileDecoder::waveform`, [`resample_peaks`]).
+    /// The bars: peak levels `0.0..=1.0` (`AudioFileDecoder::waveform`, `resample_peaks`).
     pub peaks: azul_css::F32Vec,
     /// Told every seek (the seek bar's callback).
     pub on_seek: crate::widgets::seek_bar::OptionSeekBarOnSeek,
@@ -112,6 +112,16 @@ impl Waveform {
     }
 
     /// A waveform of `peaks`, at `position_s` of `duration_s`.
+    ///
+    /// # Arguments
+    ///
+    /// * `peaks` - Peaks parameter (`F32Vec`, passed as `F32Vec`).
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
+    /// * `duration_s` - Duration s value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Waveform` instance ready for configuration or use.
     #[must_use]
     pub const fn create(peaks: azul_css::F32Vec, position_s: f64, duration_s: f64) -> Self {
         Self {
@@ -125,6 +135,11 @@ impl Waveform {
     }
 
     /// The hook told every seek.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `SeekBarOnSeekCallback` invoked by `Waveform::set_on_seek` (`SeekBarOnSeekCallback` callback wrapper).
     pub fn set_on_seek<C: Into<crate::widgets::seek_bar::SeekBarOnSeekCallback>>(
         &mut self,
         data: azul_core::refany::RefAny,
@@ -138,6 +153,15 @@ impl Waveform {
     }
 
     /// Builder method for `set_on_seek`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `SeekBarOnSeekCallback` invoked by `Waveform::with_on_seek` (`SeekBarOnSeekCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Waveform` with `on seek` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_seek<C: Into<crate::widgets::seek_bar::SeekBarOnSeekCallback>>(
         mut self,
@@ -177,6 +201,10 @@ impl Waveform {
 
     /// The waveform's DOM: the pinned theme's look, or (unpinned) both looks in their `@theme`
     /// blocks, the app theme picking.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Waveform::dom`.
     #[must_use]
     pub fn dom(self) -> azul_core::dom::Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};
@@ -189,6 +217,16 @@ impl Waveform {
 
     /// Moves the playhead of a built waveform (its root `node`) to `position_s` in place (the
     /// played colouring follows at the next rebuild). False when `node` is not a waveform.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `update_position` succeeded or matched, or `false` otherwise.
     pub fn update_position(
         info: &mut crate::callbacks::CallbackInfo,
         node: azul_core::dom::DomNodeId,

@@ -250,11 +250,13 @@ fn start_rice_watcher() {}
 
 /// Primary public handle for creating and running an Azul application.
 ///
-/// Wraps [`AppInternal`] in a `Box` and is the type used by all Rust examples.
+/// Wraps `AppInternal` in a `Box` and is the type used by all Rust examples.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct App {
+    /// Owned pointer to the internal application runtime state (`AppInternal`).
     pub ptr: Box<AppInternal>,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -310,6 +312,16 @@ fn ignore_sigpipe_once() {
 fn ignore_sigpipe_once() {}
 
 impl App {
+    /// Creates a new `App` runtime initialized with application state `initial_data` and configuration `app_config`.
+    ///
+    /// # Arguments
+    ///
+    /// * `initial_data` - Initial application state wrapped in a `RefAny` and shared with layout and event callbacks (for example `RefAny::new(MyAppState::default())`).
+    /// * `app_config` - Application-wide startup configuration (`AppConfig`) (for example `AppConfig::create()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `App` instance ready for configuration or use.
     pub fn create(initial_data: RefAny, mut app_config: AppConfig) -> Self {
         // The time of each step of this function, logged at debug level once the logger is there (`AZ_LOG=debug`): the
         // next number of the start is read from a run and not guessed. (The steps before the logger are told with it.)
@@ -542,61 +554,48 @@ impl App {
         }
     }
 
+    /// Queues an additional window to open when the application event loop runs.
+    ///
+    /// # Arguments
+    ///
+    /// * `create_options` - Window creation options specifying title, dimensions, flags, and layout callback (for example `WindowCreateOptions::create(my_layout_fn)`).
     pub fn add_window(&mut self, create_options: WindowCreateOptions) {
         self.ptr.windows.push(create_options);
     }
 
+    /// Queries all currently connected physical displays and their geometries.
+    ///
+    /// # Returns
+    ///
+    /// The requested monitors as `MonitorVec` (passed as `MonitorVec`).
     pub fn get_monitors(&self) -> MonitorVec {
         crate::desktop::display::get_monitors()
     }
 
-    /// Ask for a system-tray icon. Takes effect when `run()` starts.
+    /// Configures a system-tray icon applied when `run()` starts (best-effort; check `is_tray_available` to detect desktop tray support).
     ///
-    /// Deferred rather than immediate because a tray cannot exist this early:
-    /// macOS needs `NSApplication`, and every backend needs the icon registry
-    /// published so a `TrayIconSource::Named` spec can resolve.
+    /// # Arguments
     ///
-    /// This is best-effort by design. On a desktop with no tray  -  a vanilla
-    /// GNOME has no `StatusNotifierWatcher` at all  -  nothing appears and the
-    /// app still runs; the failure is logged. Use
-    /// [`crate::desktop::tray::TrayIcon::is_available`] beforehand if the app
-    /// needs to know.
+    /// * `tray` - System-tray configuration (`TrayIconData`) (for example icon image + context menu).
     pub fn set_tray(&mut self, tray: azul_core::tray::TrayIconData) {
         self.ptr.tray = Some(tray);
     }
 
-    /// Ask for an application icon  -  the macOS Dock tile, and elsewhere the
-    /// process-wide default window icon. Takes effect when `run()` starts.
+    /// Sets the application icon (macOS Dock tile or default window icon) from an icon spec when `run()` starts.
+    /// Accepts an icon name, `pack:name`, or comma-separated fallback list. Runtime changes are temporary on macOS and unsupported on Windows.
     ///
-    /// `spec` is an icon-registry spec, exactly what an `<icon>` node takes: a
-    /// bare name (`"settings"`), a pack-qualified name (`"mypack:logo"`), or a
-    /// comma-separated fallback list. It renders through the SAME pipeline as a
-    /// tray icon and an in-DOM `<icon>`, so all three can never disagree.
+    /// # Arguments
     ///
-    /// Deferred for the same reason as `set_tray`: the icon registry has to be
-    /// published before a spec can resolve, and macOS needs `NSApplication`.
-    ///
-    /// Best-effort, and deliberately narrower than it looks:
-    ///
-    /// * macOS sets `applicationIconImage`, which Apple documents as TEMPORARY - it is
-    ///   process-local and resets on next launch. Persisting it needs an `NSDockTilePlugIn`, which
-    ///   the App Store bans, and writing the bundle icon breaks the code signature, so neither is
-    ///   offered.
-    /// * The Windows EXE icon CANNOT be changed at runtime at all (`BeginUpdateResource` requires
-    ///   the target not be executing, and rewriting resources invalidates Authenticode).
-    ///
-    ///.
+    /// * `spec` - Spec string (for example `"Hello"`).
     pub fn set_app_icon(&mut self, spec: azul_css::AzString) {
         self.ptr.app_icon = Some(spec);
     }
 
-    /// Whether anything on this system would DISPLAY a tray icon right now.
+    /// Returns whether the current desktop session can display system-tray icons (`org.kde.StatusNotifierWatcher` with an active host on Linux).
     ///
-    /// Always true on Windows and macOS. On Linux this is a real question:
-    /// it checks that `org.kde.StatusNotifierWatcher` is owned on the session
-    /// bus AND that a host (a panel) has registered with it — a vanilla GNOME
-    /// has neither. Apps use it to be honest in their UI about whether the
-    /// icon set via [`App::set_tray`] can appear.
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_tray_available(&self) -> bool {
         crate::desktop::tray::TrayIcon::is_available()
     }
@@ -620,19 +619,7 @@ impl App {
         );
     }
 
-    /// Run with a tray and NO window.
-    ///
-    /// For a menu-bar / system-tray utility that has no main window at all.
-    /// `run()` always creates one, so such an app previously had to open and
-    /// then hide a window it never wanted.
-    ///
-    /// Requires `set_tray()` to have been called - without a tray there would be
-    /// no way to interact with the app and nothing to keep it alive.
-    ///
-    /// macOS only for now; other platforms return without running. On macOS this
-    /// switches the process to `Accessory` activation (the runtime equivalent of
-    /// `LSUIElement`): no Dock tile and no application menu bar, which also means
-    /// an icon set via `set_app_icon` has nowhere to appear.
+    /// Runs a tray-only application without opening an initial main window (requires `set_tray()`; currently macOS only).
     pub fn run_tray_only(&self) {
         // This thread runs the event loop: a blocking request here is refused.
         azul_layout::http::mark_event_loop_thread();
@@ -677,6 +664,11 @@ impl App {
         }
     }
 
+    /// Starts the native platform event loop, opening `root_window` and any queued windows until all windows close.
+    ///
+    /// # Arguments
+    ///
+    /// * `root_window` - Configuration for the initial window opened when the event loop starts (for example `WindowCreateOptions::create(my_layout_fn)`).
     pub fn run(&self, root_window: WindowCreateOptions) {
         // The marks of the app's start (`AZ_STARTUP=1`): everything between `App::create` returning and the
         // first window being made is the app's own code and `run`'s preparations.

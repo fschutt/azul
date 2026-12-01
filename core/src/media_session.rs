@@ -67,7 +67,7 @@ pub struct NowPlayingInfo {
     pub title: AzString,
     /// Performer. Empty means unknown.
     ///
-    /// ONE artist, not a list, even though MPRIS's `xesam:artist` is an array
+    /// one artist, not a list, even though MPRIS's `xesam:artist` is an array
     /// of strings: every widget that displays it joins the array back into one
     /// line, and an app with several artists can join them itself with the
     /// separator its locale wants. The MPRIS backend wraps this in a
@@ -93,7 +93,7 @@ pub struct NowPlayingInfo {
     pub duration_ms: u64,
     /// How far in, in MILLISECONDS.
     ///
-    /// SEE [`MediaSessionManager::set`]: this field deliberately does NOT
+    /// SEE `MediaSessionManager::set`: this field deliberately does not
     /// trigger a change announcement, because MPRIS forbids announcing it.
     pub position_ms: u64,
     /// The app's OUTPUT VOLUME, `0.0` silent to `1.0` full, or `None` when the
@@ -212,7 +212,7 @@ pub fn ms_to_winrt_ticks(ms: u64) -> i64 {
 /// Holds the current session state and remembers whether the platform has been
 /// told about it.
 ///
-/// Mirrors [`crate::haptics::HapticManager`]: the callback thread writes, the
+/// Mirrors `HapticManager`: the callback thread writes, the
 /// shell drains once per pass. The difference is that this is a LATEST-WINS
 /// value rather than a queue - a media widget wants the current track, not
 /// every track the app has ever played.
@@ -257,6 +257,7 @@ pub struct MediaControlRequest {
     /// Microseconds, the MPRIS unit; relative for `SeekRelative`, absolute for
     /// `SeekAbsolute`, 0 otherwise.
     pub position_us: i64,
+    /// Requested media transport or playback action (play, pause, seek, volume, etc.).
     pub kind: MediaControlKind,
     /// For `SetVolume`: the requested volume, `0.0`..`1.0`. `0.0` otherwise.
     pub volume: f32,
@@ -294,7 +295,7 @@ pub enum SystemAudioChange {
     /// was: iOS ended with the "should resume" hint, Android regained
     /// `AUDIOFOCUS_GAIN` after a transient loss.
     Resumed,
-    /// The interruption ended WITHOUT a resume hint (iOS): the session is the
+    /// The interruption ended without a resume hint (iOS): the session is the
     /// app's again, but it must wait for the user to press play.
     Ended,
     /// The takeover was refused or is gone for good: iOS could not activate

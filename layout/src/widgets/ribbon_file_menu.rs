@@ -127,7 +127,7 @@ const NUMBERED_PLACES: usize = 9;
 // ==== the public types ====
 
 /// One command of the File menu's left column - or, among a command's
-/// [`Self::children`], one of its sub-commands in the side column.
+/// `children`, one of its sub-commands in the side column.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RibbonFileMenuCommand {
@@ -142,7 +142,7 @@ pub struct RibbonFileMenuCommand {
     /// Why the command cannot run now; empty = it can. A disabled command
     /// is dimmed, runs nothing, keeps its keyboard stop and shows the reason.
     pub disabled_reason: AzString,
-    /// The sub-commands: with any, the command shows a ▸ and pointing at it
+    /// The sub-commands: with any, the command shows a and pointing at it
     /// (or clicking it) shows them in the side column. A sub-command's own
     /// children are ignored.
     pub children: RibbonFileMenuCommandVec,
@@ -241,6 +241,16 @@ pub struct RibbonFileMenuEvent {
 }
 
 /// Callback invoked for every pick in the File menu.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `RibbonFileMenuEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type RibbonFileMenuOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, RibbonFileMenuEvent) -> Update;
 impl_widget_callback!(
@@ -285,6 +295,15 @@ pub struct RibbonFileMenu {
 
 impl RibbonFileMenuCommand {
     /// A command with `icon` and `label`, no sub-commands, enabled.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon` - Icon string (for example `"Hello"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonFileMenuCommand` instance ready for configuration or use.
     #[must_use]
     pub const fn create(icon: AzString, label: AzString) -> Self {
         Self {
@@ -361,6 +380,14 @@ impl Default for RibbonFileMenuCommand {
 
 impl RibbonFileMenuPlace {
     /// A place called `label`, not pinned.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonFileMenuPlace` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString) -> Self {
         Self {
@@ -403,6 +430,14 @@ impl Default for RibbonFileMenuPlace {
 
 impl RibbonFileMenu {
     /// A menu of `commands`, no places, no callback, following the app theme.
+    ///
+    /// # Arguments
+    ///
+    /// * `commands` - Commands parameter (`RibbonFileMenuCommandVec`, passed as `RibbonFileMenuCommandVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RibbonFileMenu` instance ready for configuration or use.
     #[must_use]
     pub fn create(commands: RibbonFileMenuCommandVec) -> Self {
         Self {
@@ -440,6 +475,11 @@ impl RibbonFileMenu {
     }
 
     /// The callback that hears every pick.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `RibbonFileMenuOnEventCallback` invoked by `RibbonFileMenu::set_on_event` (`RibbonFileMenuOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<RibbonFileMenuOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_event = Some(RibbonFileMenuOnEvent {
             callback: cb.into(),
@@ -449,6 +489,15 @@ impl RibbonFileMenu {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `RibbonFileMenuOnEventCallback` invoked by `RibbonFileMenu::with_on_event` (`RibbonFileMenuOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `RibbonFileMenu` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<RibbonFileMenuOnEventCallback>>(
         mut self,
@@ -480,6 +529,10 @@ impl RibbonFileMenu {
     }
 
     /// Builds the ribbon file menu DOM inside a closed `<transient-window>` for `RibbonAppButton::with_menu`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `RibbonFileMenu::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

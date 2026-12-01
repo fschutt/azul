@@ -81,10 +81,12 @@ impl_display! { LayoutWritingModeParseError<'a>, {
     InvalidValue(e) => format!("Invalid writing-mode value: \"{}\"", e),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout writing mode` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutWritingModeParseErrorOwned {
+    /// Invalid or unrecognized `layout writing mode` token.
     InvalidValue(AzString),
 }
 
@@ -181,10 +183,12 @@ impl_display! { LayoutClearParseError<'a>, {
     InvalidValue(e) => format!("Invalid clear value: \"{}\"", e),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout clear` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutClearParseErrorOwned {
+    /// Invalid or unrecognized `layout clear` token.
     InvalidValue(AzString),
 }
 

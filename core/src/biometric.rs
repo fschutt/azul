@@ -19,10 +19,10 @@ use azul_css::AzString;
 ///
 /// This is the *sync availability probe* (iOS `LAContext.biometryType` /
 /// `canEvaluatePolicy`; Android `BiometricManager.canAuthenticate`), not
-/// the outcome of an auth attempt — that is [`BiometricResult`].
+/// the outcome of an auth attempt - that is `BiometricResult`.
 /// `NotAvailable` covers "no sensor", "not enrolled", and "disabled by
 /// policy" alike; callers that need to distinguish those use the richer
-/// per-attempt [`BiometricResult`] variants.
+/// per-attempt `BiometricResult` variants.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum BiometricKind {
@@ -52,7 +52,7 @@ impl BiometricKind {
 ///
 /// Maps onto every platform's result enum: iOS `LAError`, Android
 /// `BiometricPrompt.AuthenticationCallback`, Windows
-/// `UserConsentVerificationResult`, Linux polkit / PAM (research/02 §6).
+/// `UserConsentVerificationResult`, Linux polkit / PAM (research/02 Section 6).
 ///
 /// This is the standalone gate (`request_biometric_auth`): a yes that carries no secret. It is a
 /// boolean the LIBRARY enforces. Never use its yes to unlock a key: a protected keyring item
@@ -64,19 +64,19 @@ pub enum BiometricResult {
     /// The user matched their face / finger / iris. Unlock granted.
     Authenticated,
     /// The user presented a biometric but it did not match (wrong
-    /// finger / face). Distinct from `Cancelled` — the prompt is still
+    /// finger / face). Distinct from `Cancelled` - the prompt is still
     /// up or retries were exhausted without a deliberate cancel.
     Failed,
     /// The user dismissed the prompt (tapped Cancel / pressed back).
     Cancelled,
     /// Biometrics failed but the user authenticated via the OS passcode
-    /// / PIN / device-credential fallback. Still a successful unlock —
-    /// only delivered when [`BiometricPrompt::allow_device_credential`]
+    /// / PIN / device-credential fallback. Still a successful unlock -
+    /// only delivered when `BiometricPrompt::allow_device_credential`
     /// was set.
     FellBackToPasscode,
     /// No usable biometric is enrolled / available on this device, so
     /// the prompt could not be shown (Linux degraded path, or hardware
-    /// absent). Pairs with [`BiometricKind::NotAvailable`].
+    /// absent). Pairs with `BiometricKind::NotAvailable`.
     Unavailable,
     /// A platform error occurred (sensor busy, key invalidated, or an
     /// unmapped native error code).
@@ -112,29 +112,29 @@ impl_option!(
     [Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Configuration for one biometric-auth request — what the OS prompt
+/// Configuration for one biometric-auth request - what the OS prompt
 /// shows and which fallbacks are allowed. Passed to
 /// `App::request_biometric_auth`.
 ///
-/// Strings are plain [`AzString`]; an empty string means "use the
+/// Strings are plain `AzString`; an empty string means "use the
 /// platform default label" (so callers only override what they care
 /// about). This keeps the public surface engine-agnostic and codegen
 /// stays a single struct with no nested `Option<String>` wrappers.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BiometricPrompt {
-    /// Reason shown in the OS prompt — required on iOS
+    /// Reason shown in the OS prompt - required on iOS
     /// (`localizedReason`; the `NSFaceIDUsageDescription` plist key is
     /// declared separately), shown as the Android subtitle and the
     /// Windows / Linux message line. Empty is accepted but discouraged.
     pub reason: AzString,
     /// Label for the cancel / negative button (Android requires one;
-    /// iOS `localizedCancelTitle`). Empty → platform default ("Cancel").
+    /// iOS `localizedCancelTitle`). Empty -> platform default ("Cancel").
     pub cancel_label: AzString,
     /// Allow the OS passcode / PIN / device-credential fallback when
     /// biometrics fail or aren't enrolled. When the user takes that
-    /// path the result is [`BiometricResult::FellBackToPasscode`].
-    /// `false` = biometric-only (iOS `…WithBiometrics`, Android
+    /// path the result is `BiometricResult::FellBackToPasscode`.
+    /// `false` = biometric-only (iOS `...WithBiometrics`, Android
     /// `BIOMETRIC_STRONG` without `DEVICE_CREDENTIAL`).
     pub allow_device_credential: bool,
 }

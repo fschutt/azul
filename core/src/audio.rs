@@ -61,6 +61,10 @@ pub struct AudioFrame {
 
 impl AudioFrame {
     /// Number of sample *frames* (samples per channel) in this chunk.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn frame_count(&self) -> usize {
         if self.channels == 0 {

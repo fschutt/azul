@@ -48,7 +48,7 @@ pub const METERS_CLASS: &str = "__azul-native-timeline-shell-meters";
 
 /// S3: media | source | program | inspector over the timeline.
 ///
-/// The preset holds its panes and slots; the chrome (the F6 / splitter hooks, the theme) is the [`OfficeShell`]'s:
+/// The preset holds its panes and slots; the chrome (the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
 /// `TimelineShell::create(..).office_shell().with_status_bar(s)`.
 #[repr(C)]
 #[derive(Debug, Clone)]

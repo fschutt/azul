@@ -35,7 +35,7 @@ pub const NOW_PLAYING_ID: &str = "shell-status";
 /// S7: sidebar | content, the now-playing bar under both.
 ///
 /// The preset holds its panes and slots; the chrome (title row, the F6 / splitter hooks, the
-/// theme) is the [`OfficeShell`]'s:
+/// theme) is the `OfficeShell`'s:
 /// `MediaShell::create(sidebar, content, now_playing).office_shell().with_title_row(t)`.
 #[repr(C)]
 #[derive(Debug, Clone)]

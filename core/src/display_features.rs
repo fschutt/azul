@@ -633,7 +633,7 @@ fn double_hole(size: LogicalSize) -> DisplayFeatures {
     with_cutouts(features, holes)
 }
 
-/// How the app wants a system bar shown ([`SystemBarsOptions`]).
+/// How the app wants a system bar shown (`SystemBarsOptions`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SystemBarMode {

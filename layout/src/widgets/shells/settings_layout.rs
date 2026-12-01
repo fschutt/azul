@@ -88,6 +88,16 @@ pub const CATEGORY_BADGE_CLASS: &str = "__azul-native-settings-layout-category-b
 pub const FOOTER_CLASS: &str = "__azul-native-settings-layout-footer";
 
 /// Callback invoked when a category is chosen: its index.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the chosen settings category (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellSettingsLayoutOnCategoryCallbackType =
     extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
@@ -112,6 +122,16 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback invoked when the search text changed.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated search or query text (for example `"export"`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellSettingsLayoutOnSearchCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AzString) -> Update;
 impl_widget_callback!(

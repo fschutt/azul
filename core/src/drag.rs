@@ -186,12 +186,7 @@ pub struct FileDropDrag {
     pub drop_effect: DropEffect,
 }
 
-/// Drop effect — the operation that will happen if the data is dropped
-/// on the current target (HTML5 `DataTransfer.dropEffect`).
-///
-/// This is a strict subset of `DragEffect`: a drop target selects one of
-/// these four outcomes, which must also be allowed by the source's
-/// `effect_allowed`.
+/// Drop outcome allowed or chosen for a drag-and-drop operation (`None`, `Copy`, `Link`, or `Move`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum DropEffect {
@@ -206,13 +201,7 @@ pub enum DropEffect {
     Move,
 }
 
-/// Allowed drag effects — the set of operations the drag source permits
-/// (HTML5 `DataTransfer.effectAllowed`).
-///
-/// The drop target's `DropEffect` must be a member of this set for the
-/// drop to succeed. Semantic superset of `DropEffect` that adds the
-/// HTML5 combined-permission values (`CopyLink`, `CopyMove`, `LinkMove`,
-/// `All`) and the pre-drag `Uninitialized` sentinel.
+/// Allowed drop operations on a drag source (`Copy`, `Link`, `Move`, combined variants, or `Uninitialized`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum DragEffect {
@@ -238,12 +227,13 @@ pub enum DragEffect {
     All,
 }
 
-/// FFI-safe (`mime_type`, `data`) pair used by [`DragData`] in place of
-/// a `BTreeMap<AzString, Vec<u8>>` entry.
+/// Pair of MIME type and raw byte payload stored in `MimeTypeDataVec` for `DragData`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct MimeTypeData {
+    /// MIME type identifying the drag-and-drop or clipboard payload format (for example `"text/plain"`).
     pub mime_type: AzString,
+    /// Raw payload bytes associated with `mime_type`.
     pub data: U8Vec,
 }
 
@@ -287,7 +277,11 @@ pub struct DragData {
 }
 
 impl DragData {
-    /// Create new empty drag data
+    /// Create empty drag data with `effect_allowed = DragEffect::Uninitialized`.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DragData` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -296,8 +290,12 @@ impl DragData {
         }
     }
 
-    /// Set data for a MIME type. Replaces any existing entry for the
-    /// same MIME type.
+    /// Set payload for a MIME type (W3C: `dataTransfer.setData`).
+    ///
+    /// # Arguments
+    ///
+    /// * `mime_type` - IANA media type string (for example `"application/json"` or `"image/png"`).
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
     pub fn set_data(&mut self, mime_type: impl Into<AzString>, data: Vec<u8>) {
         let mime_type = mime_type.into();
         let value: U8Vec = data.into();
@@ -774,16 +772,33 @@ azul_css::impl_option!(
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct DragDelta {
+    /// Horizontal displacement in logical pixels.
     pub dx: f32,
+    /// Vertical displacement in logical pixels.
     pub dy: f32,
 }
 
 impl DragDelta {
+    /// Creates a `DragDelta` with `(dx, dy)` logical pixel offsets.
+    ///
+    /// # Arguments
+    ///
+    /// * `dx` - Dx value as `f32` (for example `12.0`).
+    /// * `dy` - Dy value as `f32` (for example `24.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DragDelta` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn new(dx: f32, dy: f32) -> Self {
         Self { dx, dy }
     }
+    /// Creates a zero `DragDelta` (`(0.0, 0.0)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DragDelta` instance initialized via `zero` (for example `DragDelta::zero(...)`).
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {

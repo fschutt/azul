@@ -906,7 +906,7 @@ impl LayoutWindow {
 }
 
 /// How long this window's frames take, for the app itself: what
-/// `CallbackInfo::get_frame_timings` answers ([`LayoutWindow::frame_timings`]).
+/// `CallbackInfo::get_frame_timings` answers (`LayoutWindow::frame_timings`).
 ///
 /// An app that adapts its own work to the frame rate (a map that draws fewer
 /// tiles while frames are slow, a list that renders fewer rows) had no clock

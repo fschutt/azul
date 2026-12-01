@@ -593,7 +593,7 @@ pub struct NodeIdentityConfig {
 }
 
 /// Which siblings count for a keyless node's place, see
-/// [`NodeIdentityConfig::siblings_counted`].
+/// `NodeIdentityConfig::siblings_counted`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SiblingsCounted {

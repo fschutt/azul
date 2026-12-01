@@ -36,7 +36,7 @@ use azul_core::{
 /// One closed enum covering every capability the framework can request.
 ///
 /// The variant set deliberately omits fields like `facing` / `accuracy` /
-/// `mode` from the research brief — those parameters belong on the bearing
+/// `mode` from the research brief - those parameters belong on the bearing
 /// `NodeType` (e.g. `NodeType::CameraPreview(CameraSource::Front)`) so they
 /// can change between layout passes without forcing a re-prompt. The
 /// `Reconfigure` diff event carries the new params when a node mutates.
@@ -65,7 +65,7 @@ pub enum Capability {
     Contacts,
     /// Calendar entries.
     Calendars,
-    /// Reminders (iOS only — Android collapses into Calendars).
+    /// Reminders (iOS only - Android collapses into Calendars).
     Reminders,
     /// Push / local notification scheduling.
     Notifications,
@@ -90,7 +90,7 @@ pub enum Capability {
     /// - so an app that wants a flight stick or a wheel can ASK, instead of
     /// silently getting an empty device list forever (9f-i-a-i).
     ///
-    /// macOS ONLY, and that is not an omission: Linux gates `/dev/hidraw*`
+    /// macOS only, and that is not an omission: Linux gates `/dev/hidraw*`
     /// with file permissions and udev rules, which no runtime API can request;
     /// Windows `RawInput` needs no permission at all; and neither mobile
     /// platform exposes raw HID. Those backends leave it `NotDetermined`,
@@ -123,7 +123,7 @@ impl Capability {
     ];
 }
 
-/// Quality of a granted permission. Matches research/08 §2's quality split.
+/// Quality of a granted permission. Matches research/08 Section 2's quality split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PermissionQuality {
@@ -138,12 +138,12 @@ pub enum PermissionQuality {
 /// The five canonical states (`NotDetermined` / `Requested` / `Granted` /
 /// `Denied` / `Restricted`) cover what every supported platform reports.
 /// `EphemeralGranted` is the iOS 14+ "Allow Once" / Android 11+ one-time grant
-/// — semantically a Granted that the OS will reset to `NotDetermined` at the
+/// - semantically a Granted that the OS will reset to `NotDetermined` at the
 /// next activity launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum PermissionState {
-    /// Initial — no prompt has been shown.
+    /// Initial - no prompt has been shown.
     NotDetermined,
     /// OS prompt is currently visible / in-flight.
     Requested,
@@ -218,7 +218,7 @@ pub enum Admission {
     Skip,
 }
 
-/// Whether [`CallbackInfo::open_app_settings`](crate::callbacks::CallbackInfo::open_app_settings)
+/// Whether `CallbackInfo::open_app_settings`
 /// found where the user changes the permission, and opened it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]

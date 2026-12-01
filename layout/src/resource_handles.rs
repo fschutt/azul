@@ -21,15 +21,11 @@ use azul_css::props::basic::FontRef;
 #[cfg(feature = "text_layout")]
 type InnerFontManager = crate::text3::cache::FontManager<FontRef>;
 
-/// Boxed snapshot of the window's font resolution state: shared parsed-font
-/// pool, resolved fallback chains, embedded/in-memory fonts, registry link.
-///
-/// Obtain via `CallbackInfo::get_font_cache_clone()`. `Clone` derives another
-/// shared handle (cheap); dropping releases only this handle's box.
+/// Reference-counted snapshot of a window's font cache (`CallbackInfo::get_font_cache_clone`) for off-thread layout or PDF export.
 #[repr(C)]
 #[derive(Debug)]
 pub struct FontCacheSnapshot {
-    /// Boxed [`FontManager`](crate::text3::cache::FontManager) (opaque over
+    /// Boxed `FontManager` (opaque over
     /// the ABI; null when the `text_layout` feature is compiled out).
     pub ptr: *mut c_void,
     /// Standard azul destructor latch: `false` on moved-out copies so only
@@ -120,17 +116,13 @@ impl Drop for FontCacheSnapshot {
 #[cfg(feature = "text_layout")]
 unsafe impl Send for FontCacheSnapshot {}
 
-/// Boxed snapshot of the app's registered images (`css id -> ImageRef`).
-///
-/// Obtain via `CallbackInfo::get_image_cache_clone()`. The map is copied but
-/// every `ImageRef` is a refcounted handle - decoded pixel data is shared,
-/// never duplicated or re-decoded.
+/// Reference-counted snapshot of registered images (`id -> ImageRef`) safe to pass across threads.
 #[repr(C)]
 #[derive(Debug)]
 pub struct ImageCacheSnapshot {
-    /// Boxed [`azul_core::resources::ImageCache`] (opaque over the ABI).
+    /// Boxed `resources::ImageCache` (opaque over the ABI).
     pub ptr: *mut c_void,
-    /// Standard azul destructor latch (see [`FontCacheSnapshot::run_destructor`]).
+    /// Standard azul destructor latch (see `FontCacheSnapshot::run_destructor`).
     pub run_destructor: bool,
 }
 
@@ -151,6 +143,10 @@ impl ImageCacheSnapshot {
     }
 
     /// An empty handle.
+    ///
+    /// # Returns
+    ///
+    /// A new `ImageCacheSnapshot` instance initialized via `empty` (for example `ImageCacheSnapshot::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -191,18 +187,14 @@ impl Drop for ImageCacheSnapshot {
 // callback (off-thread print jobs).
 unsafe impl Send for ImageCacheSnapshot {}
 
-/// Boxed pagination analysis (`page_breaks::PaginationInfo`) over the ABI.
-///
-/// The document-editor precalculation result: page count, page of any Y, and
-/// every break position, WITHOUT any per-page display list having been
-/// materialized. Obtain via `Pdf::compute_pagination`.
+/// Layout pagination summary (page count, Y offsets, and break paths) computed without rendering page bitmaps (`0` pages if empty).
 #[cfg(feature = "text_layout")]
 #[repr(C)]
 #[derive(Debug)]
 pub struct PaginationSnapshot {
-    /// Boxed [`crate::solver3::page_breaks::PaginationInfo`] (opaque over the ABI).
+    /// Boxed `PaginationInfo` (opaque over the ABI).
     pub ptr: *mut c_void,
-    /// Standard azul destructor latch (see [`FontCacheSnapshot::run_destructor`]).
+    /// Standard azul destructor latch (see `FontCacheSnapshot::run_destructor`).
     pub run_destructor: bool,
 }
 
@@ -256,6 +248,14 @@ impl PaginationSnapshot {
     }
 
     /// Returns the DOM child-index path to the node immediately following page break `index` (usable with `DomSplit::at_path`), or empty if out of range or unmapped.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U32Vec` value from `PaginationSnapshot::break_path`.
     #[must_use]
     pub fn break_path(&self, index: usize) -> azul_css::corety::U32Vec {
         self.as_analysis()
@@ -265,6 +265,14 @@ impl PaginationSnapshot {
     }
 
     /// Returns the DOM child-index path of the block split by page break `index` (pair with `break_line_start_run` / `break_line_start_byte`), or empty if between blocks (`break_path`).
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U32Vec` value from `PaginationSnapshot::break_line_path`.
     #[must_use]
     pub fn break_line_path(&self, index: usize) -> azul_css::corety::U32Vec {
         self.as_analysis()
@@ -276,6 +284,14 @@ impl PaginationSnapshot {
     /// The text run (of the block `break_line_path` names) the first
     /// line of break `index`'s next page starts in. `None` when the break
     /// splits no block.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU32::Some(U32)` when available, or `OptionU32::None` if absent.
     #[must_use]
     pub fn break_line_start_run(&self, index: usize) -> azul_css::corety::OptionU32 {
         self.as_analysis()
@@ -287,6 +303,14 @@ impl PaginationSnapshot {
 
     /// The byte (in `break_line_start_run`) the first line of break
     /// `index`'s next page starts at. `None` when the break splits no block.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU32::Some(U32)` when available, or `OptionU32::None` if absent.
     #[must_use]
     pub fn break_line_start_byte(&self, index: usize) -> azul_css::corety::OptionU32 {
         self.as_analysis()
@@ -298,6 +322,14 @@ impl PaginationSnapshot {
 
     /// Returns the DOM child-index path to the text node where page break `index` splits a block (`break_line_path` names the enclosing block).
     /// Empty if the break falls between blocks, is out of range, or lacks structural mapping.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U32Vec` value from `PaginationSnapshot::break_line_text_path`.
     #[must_use]
     pub fn break_line_text_path(&self, index: usize) -> azul_css::corety::U32Vec {
         self.as_analysis()
@@ -307,6 +339,14 @@ impl PaginationSnapshot {
     }
 
     /// Returns the byte offset inside the text node named by `break_line_text_path` where page break `index` begins, or `None` if not inside text.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU32::Some(U32)` when available, or `OptionU32::None` if absent.
     #[must_use]
     pub fn break_line_text_byte(&self, index: usize) -> azul_css::corety::OptionU32 {
         self.as_analysis()
@@ -317,6 +357,10 @@ impl PaginationSnapshot {
     }
 
     /// An empty handle (0 pages - the failure value).
+    ///
+    /// # Returns
+    ///
+    /// A new `PaginationSnapshot` instance initialized via `empty` (for example `PaginationSnapshot::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -325,25 +369,45 @@ impl PaginationSnapshot {
         }
     }
 
-    /// Number of pages (0 for an empty/failed handle).
+    /// Number of pages (0 for an empty handle).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn page_count(&self) -> usize {
         self.as_info().map_or(0, |i| i.page_count)
     }
 
     /// Total document-space content height.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub fn total_content_height(&self) -> f32 {
         self.as_info().map_or(0.0, |i| i.total_content_height)
     }
 
     /// Number of page BREAKS (= `page_count - 1` for non-degenerate docs).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn break_count(&self) -> usize {
         self.as_info().map_or(0, |i| i.breaks.len())
     }
 
     /// Document-space Y of break `index` (0.0 out of range).
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[must_use]
     pub fn break_y(&self, index: usize) -> f32 {
         self.as_info()
@@ -351,7 +415,15 @@ impl PaginationSnapshot {
             .map_or(0.0, |b| b.y)
     }
 
-    /// Whether break `index` was FORCED by CSS (`break-before/after`).
+    /// Whether break `index` was forced by CSS break-before/after.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `break_is_forced` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn break_is_forced(&self, index: usize) -> bool {
         self.as_info()
@@ -359,8 +431,16 @@ impl PaginationSnapshot {
             .is_some_and(|b| matches!(b.kind, crate::solver3::page_breaks::BreakKind::Forced))
     }
 
-    /// Whether break `index` was MOVED by an avoid-rule (break-inside /
-    /// widows-orphans / atomic lines or rows).
+    /// Whether break `index` was moved by an avoid-rule (break-inside,
+    /// widows/orphans, atomic lines or table rows).
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `break_was_avoided` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn break_was_avoided(&self, index: usize) -> bool {
         self.as_info()
@@ -369,6 +449,14 @@ impl PaginationSnapshot {
     }
 
     /// Returns the zero-based page index containing document Y coordinate `y`.
+    ///
+    /// # Arguments
+    ///
+    /// * `y` - Y value as `f32` (for example `24.0`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn page_of_y(&self, y: f32) -> usize {
         self.as_info().map_or(0, |i| {

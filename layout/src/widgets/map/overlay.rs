@@ -61,7 +61,7 @@ static ROUTE_BLUE: ColorU = ColorU {
     a: 0xff,
 };
 
-/// How a [`MapPolyline`] is stroked along its length, as CSS names the
+/// How a `MapPolyline` is stroked along its length, as CSS names the
 /// border styles. The pattern scales with the line's width and runs on across
 /// corners and tiles.
 #[repr(C)]
@@ -99,6 +99,14 @@ pub struct MapPolyline {
 
 impl MapPolyline {
     /// A blue line, 5 px wide, through `points`.
+    ///
+    /// # Arguments
+    ///
+    /// * `points` - Points parameter (`MapLatLonVec`, passed as `MapLatLonVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MapPolyline` instance ready for configuration or use.
     #[must_use]
     pub const fn create(points: MapLatLonVec) -> Self {
         Self {
@@ -159,6 +167,14 @@ pub struct MapPolygon {
 
 impl MapPolygon {
     /// A light blue area with a blue outline.
+    ///
+    /// # Arguments
+    ///
+    /// * `points` - Points parameter (`MapLatLonVec`, passed as `MapLatLonVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MapPolygon` instance ready for configuration or use.
     #[must_use]
     pub const fn create(points: MapLatLonVec) -> Self {
         Self {
@@ -219,6 +235,16 @@ pub struct MapMarker {
 impl MapMarker {
     /// A marker `id` showing `icon` on `position`, the icon's top-left corner
     /// on the place (see `with_anchor`).
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `position` - Geographic latitude/longitude coordinate (`MapLatLon`) (passed as `MapLatLon`).
+    /// * `icon` - Icon parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MapMarker` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, position: MapLatLon, icon: Dom) -> Self {
         Self {
@@ -234,6 +260,16 @@ impl MapMarker {
     }
 
     /// A round dot of `color` with a white rim, centred on `position`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `position` - Geographic latitude/longitude coordinate (`MapLatLon`) (passed as `MapLatLon`).
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `MapMarker` instance initialized via `create_dot` (for example `MapMarker::create_dot(...)`).
     #[must_use]
     pub fn create_dot(id: u64, position: MapLatLon, color: ColorU) -> Self {
         let css = alloc::format!(
@@ -276,8 +312,11 @@ impl MapMarker {
 // An FFI enum holds its variants inline: no Box across the C ABI.
 #[allow(clippy::large_enum_variant, variant_size_differences)]
 pub enum MapOverlay {
+    /// Vector polyline path overlay drawn across map coordinates.
     Polyline(MapPolyline),
+    /// Filled/stroked polygon region overlay drawn across map coordinates.
     Polygon(MapPolygon),
+    /// Point pin or custom marker placed at a latitude/longitude coordinate.
     Marker(MapMarker),
 }
 

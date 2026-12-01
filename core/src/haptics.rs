@@ -64,22 +64,22 @@ use alloc::vec::Vec;
 #[repr(C)]
 pub enum HapticPattern {
     // --- selection ---------------------------------------------------------
-    /// A value moved to a new discrete step — a slider hitting a detent, a
+    /// A value moved to a new discrete step - a slider hitting a detent, a
     /// picker wheel advancing, a segmented control changing. The lightest
     /// thing in the vocabulary; safe to fire repeatedly during a drag.
     Selection,
 
     // --- impacts, by weight ------------------------------------------------
-    /// A small, light collision — a lightweight object landing.
+    /// A small, light collision - a lightweight object landing.
     ImpactLight,
     /// A moderate collision. The sensible default for "something happened".
     ImpactMedium,
-    /// A large, heavy collision — a heavyweight object landing.
+    /// A large, heavy collision - a heavyweight object landing.
     ImpactHeavy,
-    /// A dull, compliant thud — the impact of something soft. Distinguished
+    /// A dull, compliant thud - the impact of something soft. Distinguished
     /// from `ImpactLight` by texture, not strength.
     ImpactSoft,
-    /// A crisp, hard tap — the impact of something inflexible. Distinguished
+    /// A crisp, hard tap - the impact of something inflexible. Distinguished
     /// from `ImpactHeavy` by texture, not strength.
     ImpactRigid,
 
@@ -88,7 +88,7 @@ pub enum HapticPattern {
     Success,
     /// A task completed, but something needs attention.
     Warning,
-    /// A task failed, or an action was rejected — an invalid drop target, a
+    /// A task failed, or an action was rejected - an invalid drop target, a
     /// form that will not submit.
     Error,
 
@@ -98,10 +98,10 @@ pub enum HapticPattern {
     /// A key came up on an on-screen keyboard.
     KeyRelease,
     /// A long press crossed its threshold and is now committed. Fire this at
-    /// the MOMENT the threshold is crossed, not when the finger lifts — the
+    /// the MOMENT the threshold is crossed, not when the finger lifts - the
     /// whole point is to tell the user they can let go.
     LongPress,
-    /// A secondary/context action was invoked — a right-click, a long-press
+    /// A secondary/context action was invoked - a right-click, a long-press
     /// menu opening.
     ContextClick,
     /// A text selection handle moved to a new character position.
@@ -114,12 +114,12 @@ pub enum HapticPattern {
     GestureEnd,
 
     // --- chirps (amplitude/frequency sweeps) -------------------------------
-    /// A quick upward sweep — something growing, expanding, being picked up.
+    /// A quick upward sweep - something growing, expanding, being picked up.
     Rise,
-    /// A quick downward sweep — something shrinking, collapsing, being
+    /// A quick downward sweep - something shrinking, collapsing, being
     /// dropped.
     Fall,
-    /// A spinning, bidirectional flutter — momentum, a wheel being flicked.
+    /// A spinning, bidirectional flutter - momentum, a wheel being flicked.
     Spin,
 }
 
@@ -203,7 +203,7 @@ impl HapticPattern {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum HapticTarget {
-    /// Whatever the system considers the default — the trackpad on a laptop,
+    /// Whatever the system considers the default - the trackpad on a laptop,
     /// the body of a phone.
     System,
     /// A specific gamepad, by its `GamepadId`. Rumble rather than a tap: a
@@ -219,20 +219,22 @@ pub enum HapticTarget {
 ///
 /// Queued rather than played synchronously because a callback runs on the
 /// layout thread, and the platform APIs that drive actuators want to be called
-/// from the event loop — the same reason clipboard writes and menu opens are
+/// from the event loop - the same reason clipboard writes and menu opens are
 /// deferred.
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[repr(C)]
 pub struct HapticRequest {
+    /// Tactile waveform pattern to trigger on the device.
     pub pattern: HapticPattern,
+    /// Target actuator or controller surface that receives the haptic pulse.
     pub target: HapticTarget,
     /// Strength scale in `0.0..=1.0`, where `1.0` is the platform's own
     /// default strength for the pattern.
     ///
     /// Portable because three of the four backends take a scale natively:
     /// Android's composition primitives take a float scale, iOS's
-    /// `impactOccurred(intensity:)` takes one, and gamepad rumble IS an
-    /// amplitude. macOS is the exception — `NSHapticFeedbackPattern` has no
+    /// `impactOccurred(intensity:)` takes one, and gamepad rumble is an
+    /// amplitude. macOS is the exception - `NSHapticFeedbackPattern` has no
     /// strength axis at all, so the value is ignored there rather than
     /// emulated, because faking it with repeated taps feels like a stutter.
     pub intensity: f32,
@@ -240,7 +242,7 @@ pub struct HapticRequest {
     /// pattern's own natural duration", which is what every tap-style
     /// actuator wants.
     ///
-    /// Only meaningful for continuous actuators — gamepad rumble motors,
+    /// Only meaningful for continuous actuators - gamepad rumble motors,
     /// which run until told to stop. Tap-style actuators ignore it.
     pub duration_ms: u32,
 }

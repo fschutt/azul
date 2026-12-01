@@ -36,12 +36,14 @@ fn announce_zip_stub(what: &str) {
 
 /// A ZIP archive held in memory: build one entry at a time, then serialize.
 ///
-/// Owns a boxed [`ZipFile`]. `run_destructor` follows the `App` / `Db` handle
+/// Owns a boxed `ZipFile`. `run_destructor` follows the `App` / `Db` handle
 /// convention so codegen's `_delete` frees it exactly once.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Zip {
+    /// Opaque pointer to the underlying `Zip` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -86,17 +88,24 @@ impl Zip {
     }
 
     /// An empty archive.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Zip` instance ready for configuration or use.
     #[must_use]
     pub fn new() -> Self {
         Self::from_archive(ZipFile::new())
     }
 
-    /// Parse ZIP `bytes`.
+    /// Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature.
     ///
-    /// A malformed archive (or a build without the `zip` feature) yields a
-    /// valid but EMPTY handle rather than a null one, so callers that forget
-    /// to check get nothing instead of a crash. Path traversal (`..`) is
-    /// rejected by the underlying reader.
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Zip` instance initialized via `from_bytes` (for example `Zip::from_bytes(...)`).
     #[must_use]
     pub fn from_bytes(bytes: U8Vec) -> Self {
         #[cfg(feature = "zip")]
@@ -116,6 +125,14 @@ impl Zip {
     }
 
     /// Read and parse a `.zip` off disk. Empty handle if it cannot be read.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Zip` instance initialized via `from_file` (for example `Zip::from_file(...)`).
     #[must_use]
     pub fn from_file(path: AzString) -> Self {
         #[cfg(feature = "zip")]
@@ -139,12 +156,21 @@ impl Zip {
 
     /// `true` if this handle owns an archive. False only for a handle whose
     /// memory could not be allocated, or one already deleted.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         !self.ptr.is_null()
     }
 
     /// Appends a file entry at `path` (allows duplicate paths per the ZIP specification).
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
     pub fn add_file(&mut self, path: AzString, data: U8Vec) {
         if let Some(z) = self.archive_mut() {
             z.add_file(path.as_str().to_string(), data.as_ref().to_vec());
@@ -152,6 +178,10 @@ impl Zip {
     }
 
     /// Appends an explicit empty directory entry (optional; file paths may already include `/` separators).
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
     pub fn add_directory(&mut self, path: AzString) {
         if let Some(z) = self.archive_mut() {
             z.add_directory(path.as_str().to_string());
@@ -159,6 +189,10 @@ impl Zip {
     }
 
     /// Drop every entry with this exact path.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
     pub fn remove(&mut self, path: AzString) {
         if let Some(z) = self.archive_mut() {
             z.remove(path.as_str());
@@ -166,18 +200,38 @@ impl Zip {
     }
 
     /// `true` if an entry with this exact path exists.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `contains` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn contains(&self, path: AzString) -> bool {
         self.archive().is_some_and(|z| z.contains(path.as_str()))
     }
 
     /// Number of entries, files and directories alike.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn file_count(&self) -> usize {
         self.archive().map_or(0, |z| z.entries.len())
     }
 
     /// Path of entry `index`; empty string when out of range.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn file_path(&self, index: usize) -> AzString {
         self.archive()
@@ -189,6 +243,14 @@ impl Zip {
     }
 
     /// Contents of entry `index`; empty when out of range or a directory.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Zip::file_data`.
     #[must_use]
     pub fn file_data(&self, index: usize) -> U8Vec {
         self.archive()
@@ -200,6 +262,14 @@ impl Zip {
     }
 
     /// `true` if entry `index` is a directory record.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `file_is_directory` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn file_is_directory(&self, index: usize) -> bool {
         self.archive()
@@ -208,6 +278,14 @@ impl Zip {
     }
 
     /// Returns the bytes of the entry at `path`, or an empty vector if missing (use `contains` to distinguish missing entries from zero-byte files).
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested file as `U8Vec` (passed as `U8Vec`).
     #[must_use]
     pub fn get_file(&self, path: AzString) -> U8Vec {
         self.archive()
@@ -219,12 +297,24 @@ impl Zip {
     }
 
     /// Compresses the archive into ZIP bytes using deflate level 6 (returns empty on failure or without the `zip` feature).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Zip::to_bytes`.
     #[must_use]
     pub fn to_bytes(&self) -> U8Vec {
         self.to_bytes_with_level(6)
     }
 
     /// Compresses the archive into ZIP bytes (`level` 0 stores uncompressed; 1-9 deflates).
+    ///
+    /// # Arguments
+    ///
+    /// * `level` - Level value as `u8` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Zip::to_bytes_with_level`.
     #[must_use]
     pub fn to_bytes_with_level(&self, level: u8) -> U8Vec {
         #[cfg(feature = "zip")]
@@ -248,6 +338,14 @@ impl Zip {
     }
 
     /// Write the archive to `path`. `true` on success.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `to_file` succeeded or matched, or `false` otherwise.
     pub fn to_file(&self, path: AzString) -> bool {
         #[cfg(feature = "zip")]
         {

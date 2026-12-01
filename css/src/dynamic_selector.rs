@@ -79,8 +79,7 @@ impl PseudoStateFlags {
     }
 }
 
-/// Dynamic selector that is evaluated at runtime
-/// C-compatible: Tagged union with single field
+/// Dynamic selector for runtime CSS evaluation based on OS, media, container, theme, and pseudo-state
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum DynamicSelector {
@@ -100,7 +99,7 @@ pub enum DynamicSelector {
     ContainerHeight(MinMaxRange) = 6,
     /// Container name (for named @container queries)
     ContainerName(AzString) = 7,
-    /// App theme by name (`@theme(flora)`); dark / light is [`Self::Mode`]
+    /// App theme by name (`@theme(flora)`); dark / light is `Mode`
     Theme(ThemeCondition) = 8,
     /// Aspect Ratio (min/max for @media and @container)
     AspectRatio(MinMaxRange) = 9,
@@ -247,7 +246,7 @@ impl core::hash::Hash for DynamicSelector {
     }
 }
 
-/// Min/Max Range for numeric conditions (C-compatible)
+/// Min/Max range for numeric conditions (NaN = no limit)
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MinMaxRange {
@@ -341,12 +340,14 @@ impl MinMaxRange {
     }
 }
 
-/// Boolean condition (C-compatible)
+/// Boolean condition for accessibility preferences
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
 pub enum BoolCondition {
+    /// Matches boolean dynamic selector condition value `false`.
     #[default]
     False,
+    /// Matches boolean dynamic selector condition value `true`.
     True,
 }
 
@@ -366,17 +367,25 @@ impl From<BoolCondition> for bool {
     }
 }
 
-/// Operating system condition for `@os` CSS selectors
+/// Operating system condition for OS-specific styling
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OsCondition {
+    /// Matches when running on `Any` operating systems.
     Any,
+    /// Matches when running on `Apple` operating systems.
     Apple, // macOS + iOS
+    /// Matches when running on `MacOS` operating systems.
     MacOS,
+    /// Matches when running on `IOS` operating systems.
     IOS,
+    /// Matches when running on `Linux` operating systems.
     Linux,
+    /// Matches when running on `Windows` operating systems.
     Windows,
+    /// Matches when running on `Android` operating systems.
     Android,
+    /// Matches when running on `Web` operating systems.
     Web, // WASM
 }
 
@@ -402,6 +411,7 @@ impl OsCondition {
     }
 }
 
+/// OS version condition for version-specific styling
 #[repr(C, u8)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OsVersionCondition {
@@ -428,7 +438,9 @@ pub enum OsVersionCondition {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DesktopEnvVersion {
+    /// Matched Linux desktop environment.
     pub env: LinuxDesktopEnv,
+    /// Major version number or identifier string for the desktop environment.
     pub version_id: u32,
 }
 
@@ -502,10 +514,15 @@ impl OsVersion {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OsFamily {
+    /// `Windows` operating system family.
     Windows,
+    /// `MacOS` operating system family.
     MacOS,
+    /// `IOS` operating system family.
     IOS,
+    /// `Linux` operating system family.
     Linux,
+    /// `Android` operating system family.
     Android,
 }
 
@@ -783,11 +800,13 @@ fn parse_linux_version(s: &str) -> Option<OsVersion> {
 ///
 /// Note: `from_system_desktop_env` currently only maps Gnome, KDE, and Other.
 /// XFCE, Unity, Cinnamon, and MATE can be matched via CSS parsing (`@os(linux:xfce)`)
-/// but will not be auto-detected from the system — they map to `Other` at runtime.
+/// but will not be auto-detected from the system - they map to `Other` at runtime.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum LinuxDesktopEnv {
+    /// `Gnome` desktop environment.
     Gnome,
+    /// `KDE` desktop environment.
     KDE,
     /// CSS-parse-only: not auto-detected from system (maps to `Other` at runtime)
     XFCE,
@@ -797,6 +816,7 @@ pub enum LinuxDesktopEnv {
     Cinnamon,
     /// CSS-parse-only: not auto-detected from system (maps to `Other` at runtime)
     MATE,
+    /// `Other` desktop environment.
     Other,
 }
 
@@ -817,10 +837,14 @@ impl LinuxDesktopEnv {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MediaType {
+    /// CSS `@media screen` media query target.
     Screen,
+    /// CSS `@media print` media query target.
     Print,
+    /// CSS `@media all` media query target.
     All,
 }
+/// Theme condition for light/dark mode styling
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
@@ -829,17 +853,17 @@ pub enum MediaType {
 pub enum ThemeCondition {
     /// An APP THEME by name (`@theme(flora)`): `flat`, `flora`, later
     /// `native` and user themes (`AppConfig::with_theme`). Live iff the name
-    /// is in the context's [`DynamicSelectorContext::theme_chain`] by prefix
-    /// (and, for a compiled-in theme, is the chain's floor): [`app_theme_rank`].
+    /// is in the context's `DynamicSelectorContext::theme_chain` by prefix
+    /// (and, for a compiled-in theme, is the chain's floor): `app_theme_rank`.
     /// Never compared with the mode. Case-sensitive, like other CSS custom
-    /// idents; `light` / `dark` are reserved for the mode ([`ModeCondition`]).
+    /// idents; `light` / `dark` are reserved for the mode (`ModeCondition`).
     Custom(AzString),
 }
 
 /// The dark / light MODE a rule applies in (`@theme(dark)`,
 /// `@media (prefers-color-scheme: dark)`).
 ///
-/// Matched against [`DynamicSelectorContext::mode`]. A mode, not a theme: every
+/// Matched against `DynamicSelectorContext::mode`. A mode, not a theme: every
 /// app theme (`ThemeCondition`) comes in both modes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -1411,7 +1435,9 @@ impl DynamicSelector {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum OrientationType {
+    /// Viewport aspect orientation is `portrait`.
     Portrait,
+    /// Viewport aspect orientation is `landscape`.
     Landscape,
 }
 
@@ -1456,6 +1482,7 @@ impl LanguageCondition {
     }
 }
 
+/// Pseudo-state type for element state conditions
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PseudoStateType {
@@ -2450,7 +2477,7 @@ fn parse_de_token(s: &str) -> LinuxDesktopEnv {
 /// This replaces `NodeDataInlineCssProperty` with a more flexible system.
 ///
 /// If `apply_if` is empty, the property always applies.
-/// If `apply_if` contains conditions, ALL conditions must be satisfied for the property to apply.
+/// If `apply_if` contains conditions, all conditions must be satisfied for the property to apply.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct CssPropertyWithConditions {

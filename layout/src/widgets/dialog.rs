@@ -168,7 +168,7 @@ static CLOSE_COLOR: ColorU = ColorU {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum DialogClosedBy {
-    /// No `closedby`: [`Self::CloseRequest`] for a modal dialog, [`Self::None`]
+    /// No `closedby`: `CloseRequest` for a modal dialog, `None`
     /// for a non-modal one - the HTML default.
     #[default]
     Auto,
@@ -236,7 +236,7 @@ pub struct DialogState {
     pub open: bool,
     /// Shown with `show_modal` (covering its window) rather than `show`.
     pub modal: bool,
-    /// What the dialog was closed with: the value [`Dialog::close_from`] was
+    /// What the dialog was closed with: the value `Dialog::close_from` was
     /// given. Unchanged by Escape, a light dismiss and the close button
     /// (HTML: `close()` without an argument). Empty again when the dialog is
     /// shown anew.
@@ -244,11 +244,21 @@ pub struct DialogState {
 }
 
 /// The `cancel` event: a close request (Escape, a light dismiss the dialog
-/// sees, [`Dialog::request_close_from`]) is about to close the dialog. Call
+/// sees, `Dialog::request_close_from`) is about to close the dialog. Call
 /// `info.prevent_default()` to keep it open.
 ///
 /// Runs in the dialog's own window: a `RefreshDom` it returns is widened to
 /// `RefreshDomAllWindows`, so the app's window rebuilds too.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `DialogState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DialogOnCancelCallbackType = extern "C" fn(RefAny, CallbackInfo, DialogState) -> Update;
 impl_widget_callback!(
     DialogOnCancel,
@@ -272,8 +282,18 @@ azul_core::impl_managed_callback! {
 }
 
 /// The `close` event: the dialog closed (any way but the app's `open`
-/// going false). [`DialogState::return_value`] says with what. Runs in the
+/// going false). `DialogState::return_value` says with what. Runs in the
 /// app's window.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `DialogState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DialogOnCloseCallbackType = extern "C" fn(RefAny, CallbackInfo, DialogState) -> Update;
 impl_widget_callback!(
     DialogOnClose,
@@ -352,6 +372,14 @@ impl Default for Dialog {
 impl Dialog {
     /// A closed, non-modal dialog holding `content`, with a close button and
     /// no title. `closedby` is `Auto`.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Dialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(content: Dom) -> Self {
         Self {
@@ -367,8 +395,8 @@ impl Dialog {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the dialog follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the dialog renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -439,8 +467,8 @@ impl Dialog {
         self
     }
 
-    /// Whether the dialog shows modally: in a dialog window of its own,
-    /// centred over its parent, with the parent inert.
+    /// Whether the dialog shows modally: covering its window over a dimmed
+    /// backdrop, with the rest of the window inert.
     #[inline]
     pub const fn set_modal(&mut self, modal: bool) {
         self.dialog_state.inner.modal = modal;
@@ -526,6 +554,11 @@ impl Dialog {
     }
 
     /// Sets the `cancel` callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_cancel` - Callback of type `DialogOnCancelCallback` invoked by `Dialog::set_on_cancel` (`DialogOnCancelCallback` callback wrapper).
     #[inline]
     pub fn set_on_cancel<C: Into<DialogOnCancelCallback>>(&mut self, data: RefAny, on_cancel: C) {
         self.dialog_state.on_cancel = Some(DialogOnCancel {
@@ -536,6 +569,15 @@ impl Dialog {
     }
 
     /// Builder-style setter for the `cancel` callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_cancel` - Callback of type `DialogOnCancelCallback` invoked by `Dialog::with_on_cancel` (`DialogOnCancelCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dialog` with `on cancel` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_cancel<C: Into<DialogOnCancelCallback>>(
@@ -548,6 +590,11 @@ impl Dialog {
     }
 
     /// Sets the `close` callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_close` - Callback of type `DialogOnCloseCallback` invoked by `Dialog::set_on_close` (`DialogOnCloseCallback` callback wrapper).
     #[inline]
     pub fn set_on_close<C: Into<DialogOnCloseCallback>>(&mut self, data: RefAny, on_close: C) {
         self.dialog_state.on_close = Some(DialogOnClose {
@@ -558,6 +605,15 @@ impl Dialog {
     }
 
     /// Builder-style setter for the `close` callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_close` - Callback of type `DialogOnCloseCallback` invoked by `Dialog::with_on_close` (`DialogOnCloseCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dialog` with `on close` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_close<C: Into<DialogOnCloseCallback>>(
@@ -583,8 +639,8 @@ impl Dialog {
         self
     }
 
-    /// Replaces the style of a modal dialog's window root, behind the panel
-    /// (`None`: no style).
+    /// Replaces the `::backdrop` style of a modal dialog (`None` restores
+    /// the default dim).
     #[inline]
     pub fn set_backdrop_style(&mut self, style: OptionCssPropertyWithConditionsVec) {
         self.backdrop_style = style;
@@ -611,9 +667,13 @@ impl Dialog {
     /// dialog's `<transient-window>`.
     ///
     /// Rendering goes through the theme modules (as `Button::dom` does):
-    /// each hands [`Self::build`] its skin. Unpinned (`theme: None`), the
+    /// each hands `build` its skin. Unpinned (`theme: None`), the
     /// dialog follows the APP theme: built in the look of the theme its DOM
     /// is built for.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Dialog::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {
@@ -650,6 +710,16 @@ impl Dialog {
     }
 
     /// Closes the enclosing `<dialog>` containing `node` with `return_value` without firing `cancel` (returns `false` if `node` is not inside a dialog).
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `return_value` - Return value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `close_from` succeeded or matched, or `false` otherwise.
     pub fn close_from(info: &mut CallbackInfo, node: DomNodeId, return_value: AzString) -> bool {
         let Some((root, mut data)) = find_dialog(info, node) else {
             return false;
@@ -662,6 +732,16 @@ impl Dialog {
     }
 
     /// Fires `cancel` on the enclosing `<dialog>` containing `node`, closing it with `return_value` unless `prevent_default` was called.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `return_value` - Return value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Update` value from `Dialog::request_close_from`.
     pub fn request_close_from(
         info: &mut CallbackInfo,
         node: DomNodeId,

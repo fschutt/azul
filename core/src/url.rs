@@ -64,6 +64,14 @@ impl_result!(
 
 impl Url {
     /// Parses a URL string, returning `Url` or a `UrlParseError`.
+    ///
+    /// # Arguments
+    ///
+    /// * `s` - S string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultUrlUrlParseError::Ok(...)` on success, or `Err(...)` describing what failed.
     #[cfg(feature = "url")]
     pub fn parse(s: &str) -> Result<Self, UrlParseError> {
         use ::url::Url as UrlParser;
@@ -84,6 +92,17 @@ impl Url {
     }
 
     /// Create a URL from components
+    ///
+    /// # Arguments
+    ///
+    /// * `scheme` - Scheme string (for example `"Hello"`).
+    /// * `host` - Hostname or domain string without scheme (for example `"api.example.com"`).
+    /// * `port` - TCP or UDP port number (for example `8080`).
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Url` instance initialized via `from_parts` (for example `Url::from_parts(...)`).
     #[must_use]
     pub fn from_parts(scheme: &str, host: &str, port: u16, path: &str) -> Self {
         let port_str = if port == 0
@@ -115,12 +134,20 @@ impl Url {
     }
 
     /// Check if this is an HTTPS URL
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_https(&self) -> bool {
         self.scheme.as_str() == "https"
     }
 
     /// Check if this is an HTTP URL
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_http(&self) -> bool {
         self.scheme.as_str() == "http"
@@ -131,7 +158,11 @@ impl Url {
     /// (the cargo feature `test-hooks`) a headless or scripted run
     /// (`AZ_BACKEND=headless`, `AZ_E2E_TEST`) starts nothing and answers
     /// `true`; a shipped build always starts the opener, whatever its
-    /// environment says ([`crate::run_mode`]).
+    /// environment says (`run_mode`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `open` succeeded or matched, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn open(&self) -> bool {
@@ -139,6 +170,14 @@ impl Url {
     }
 
     /// Opens a file in its default application or reveals a folder in the system file manager, returning `true` if launched.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `open_path` succeeded or matched, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn open_path(path: &str) -> bool {
@@ -146,6 +185,10 @@ impl Url {
     }
 
     /// Get the effective port (using default ports for http/https)
+    ///
+    /// # Returns
+    ///
+    /// Resulting `u16` value from `Url::effective_port`.
     #[must_use]
     pub fn effective_port(&self) -> u16 {
         if self.port != 0 {
@@ -165,6 +208,14 @@ impl Url {
     ///
     /// Returns a `UrlParseError` if this URL's `href` is not parseable as a
     /// base, or if `path` cannot be resolved against it.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultUrlUrlParseError::Ok(...)` on success; see `# Errors` above for failure cases.
     #[cfg(feature = "url")]
     pub fn join(&self, path: &str) -> Result<Self, UrlParseError> {
         use ::url::Url as UrlParser;

@@ -191,6 +191,17 @@ const UNSIZED_HVIF_ICON_SIZE: f32 = 32.0;
 
 /// Registers an HVIF (Haiku Vector Icon Format) icon from `hvif_bytes` in `pack_name` with `meta` (use `IconMeta::create_for_image` for full-color artwork).
 /// Returns `false` if the input is too large or not a valid HVIF icon.
+///
+/// # Arguments
+///
+/// * `pack_name` - Pack name string (for example `"Hello"`).
+/// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+/// * `hvif_bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+/// * `meta` - Meta parameter (`IconMeta`, passed as `IconMeta`).
+///
+/// # Returns
+///
+/// `true` if `register_hvif_icon` succeeded or matched, or `false` otherwise.
 pub fn register_hvif_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -222,6 +233,14 @@ const DEFAULT_SVG_ICON_SIZE: f32 = 24.0;
 const SVG_ICON_OVERSAMPLE: f32 = 2.0;
 
 /// Infers `IconMeta` from an SVG document: tints via `currentColor` when present and marks monochrome if all paints are `currentColor` or `none`; otherwise preserves full color.
+///
+/// # Arguments
+///
+/// * `svg_bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+///
+/// # Returns
+///
+/// A new `IconMeta` instance initialized via `create_for_svg` (for example `IconMeta::create_for_svg(...)`).
 #[must_use]
 pub fn default_svg_icon_meta(svg: &[u8]) -> IconMeta {
     let mentions_current_color = svg
@@ -241,6 +260,17 @@ pub fn default_svg_icon_meta(svg: &[u8]) -> IconMeta {
 
 /// Registers an SVG icon from `svg_bytes` in `pack_name` with `meta` (use `IconMeta::create_for_svg` to infer tinting from `currentColor`).
 /// Returns `false` if the input is too large or not valid SVG.
+///
+/// # Arguments
+///
+/// * `pack_name` - Pack name string (for example `"Hello"`).
+/// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+/// * `svg_bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+/// * `meta` - Meta parameter (`IconMeta`, passed as `IconMeta`).
+///
+/// # Returns
+///
+/// `true` if `register_svg_icon` succeeded or matched, or `false` otherwise.
 pub fn register_svg_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -914,6 +944,12 @@ fn apply_font_icon_color(
 
 /// Registers a bitmap image as an icon in `pack_name` using the image's pixel size as its layout size.
 /// For high-DPI images whose logical layout size differs from their pixel dimensions, use `register_image_icon_sized`.
+///
+/// # Arguments
+///
+/// * `pack_name` - Pack name string (for example `"Hello"`).
+/// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+/// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
 pub fn register_image_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -939,6 +975,14 @@ pub fn register_image_icon(
 ///
 /// Useful for high-DPI bitmaps whose pixel dimensions are larger than their intended layout size.
 /// Non-finite or non-positive dimensions fall back to the image's own size.
+///
+/// # Arguments
+///
+/// * `pack_name` - Pack name string (for example `"Hello"`).
+/// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+/// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+/// * `width` - Horizontal size in logical pixels (for example `320.0`).
+/// * `height` - Vertical size in logical pixels (for example `240.0`).
 pub fn register_image_icon_sized(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -965,6 +1009,13 @@ pub fn register_image_icon_sized(
 }
 
 /// Registers a bitmap image icon in `pack_name` with explicit `IconMeta` (recoloring rules and color-mode variants), using the image's pixel dimensions as its layout size.
+///
+/// # Arguments
+///
+/// * `pack_name` - Pack name string (for example `"Hello"`).
+/// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+/// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+/// * `meta` - Meta parameter (`IconMeta`, passed as `IconMeta`).
 pub fn register_image_icon_with_meta(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -1012,6 +1063,12 @@ pub fn register_icons_from_zip(
 
 /// Registers a custom `Dom` subtree as an icon in `pack_name`.
 /// The subtree is spliced wherever `icon_name` is used (such as `<icon>` nodes, tray icons, or app icons) and keeps its inline styles and stylesheets.
+///
+/// # Arguments
+///
+/// * `pack_name` - Pack name string (for example `"Hello"`).
+/// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+/// * `dom` - Dom parameter (`Dom`, for example `Dom::create_div()`).
 pub fn register_dom_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,
@@ -1022,6 +1079,13 @@ pub fn register_dom_icon(
 }
 
 /// Registers a font glyph (`icon_char` from `font`) as an icon in `pack_name`.
+///
+/// # Arguments
+///
+/// * `pack_name` - Pack name string (for example `"Hello"`).
+/// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+/// * `font` - Font parameter (`FontRef`, passed as `FontRef`).
+/// * `icon_char` - Icon char string (for example `"Hello"`).
 pub fn register_font_icon(
     provider: &mut IconProviderHandle,
     pack_name: &str,

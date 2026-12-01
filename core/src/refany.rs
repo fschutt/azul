@@ -137,9 +137,9 @@ pub struct RefCountInner {
 ///
 /// - `RefCount::clone()` increments `num_copies` in `RefCountInner`
 /// - `RefCount::drop()` decrements `num_copies` and, if it reaches 0:
-///   1. Frees the `RefCountInner`
-///   2. Calls the custom destructor on the data
-///   3. Deallocates the data memory
+///  1. Frees the `RefCountInner`
+///  2. Calls the custom destructor on the data
+///  3. Deallocates the data memory
 ///
 /// # Why `run_destructor: bool`
 ///
@@ -151,7 +151,9 @@ pub struct RefCountInner {
 #[derive(Hash, PartialEq, PartialOrd, Ord, Eq)]
 #[repr(C)]
 pub struct RefCount {
+    /// Raw pointer to the shared reference-counted payload and type metadata.
     pub ptr: *const RefCountInner,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -615,7 +617,7 @@ impl<T> core::ops::DerefMut for RefMut<'_, T> {
 ///
 /// // Runtime-checked downcasting with type safety
 /// if let Some(value_ref) = data_clone.downcast_ref::<i32>() {
-///     assert_eq!(*value_ref, 42);
+///  assert_eq!(*value_ref, 42);
 /// };
 ///
 /// // Runtime-checked mutable borrowing
@@ -626,7 +628,7 @@ impl<T> core::ops::DerefMut for RefMut<'_, T> {
 #[derive(Debug)]
 #[repr(C)]
 pub struct RefAny {
-    /// Shared metadata: reference counts, type info, destructor, AND data pointer.
+    /// Shared metadata: reference counts, type info, destructor, and data pointer.
     ///
     /// All `RefAny` clones point to the same `RefCountInner` via this field.
     /// The data pointer is stored in `RefCountInner` so all clones see the same
@@ -888,6 +890,10 @@ impl RefAny {
     ///
     /// Panics if `ptr` is null while `len > 0` (a non-empty value must have a
     /// valid backing pointer).
+    ///
+    /// # Returns
+    ///
+    /// A new `RefAny` instance initialized via `new_c` (for example `RefAny::new_c(...)`).
     #[allow(clippy::used_underscore_binding)] // `_`-prefixed fields are an intentional FFI/api.json
                                               // naming convention; internal access is required
     pub fn new_c(

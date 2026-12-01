@@ -124,6 +124,16 @@ pub struct ReadingPaneEvent {
 }
 
 /// Callback invoked for an action in the pane.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ReadingPaneEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ReadingPaneOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ReadingPaneEvent) -> Update;
 impl_widget_callback!(
@@ -291,6 +301,15 @@ pub(crate) static READING_PANE_FIXED_BASE: &[CssPropertyWithConditions] = &[
 impl ReadingPane {
     /// A pane showing a message with `subject` from `sender`, no date, no
     /// fields, no notice, no attachments, an empty body and no people.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject` - Subject string (for example `"Hello"`).
+    /// * `sender` - Sender string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ReadingPane` instance ready for configuration or use.
     #[must_use]
     pub fn create(subject: AzString, sender: AzString) -> Self {
         Self {
@@ -409,11 +428,25 @@ impl ReadingPane {
     }
 
     /// The sender line or the people line was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::set_on_link` (`ReadingPaneOnEventCallback` callback wrapper).
     pub fn set_on_link<C: Into<ReadingPaneOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_link = OptionReadingPaneOnEvent::Some(ReadingPaneOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_link`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::with_on_link` (`ReadingPaneOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReadingPane` with `on link` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_link<C: Into<ReadingPaneOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_link(data, cb);
@@ -421,6 +454,11 @@ impl ReadingPane {
     }
 
     /// The notice's action was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::set_on_load_images` (`ReadingPaneOnEventCallback` callback wrapper).
     pub fn set_on_load_images<C: Into<ReadingPaneOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -430,6 +468,15 @@ impl ReadingPane {
     }
 
     /// Builder method for `set_on_load_images`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::with_on_load_images` (`ReadingPaneOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReadingPane` with `on load images` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_load_images<C: Into<ReadingPaneOnEventCallback>>(
         mut self,
@@ -441,6 +488,11 @@ impl ReadingPane {
     }
 
     /// An attachment chip was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::set_on_attachment` (`ReadingPaneOnEventCallback` callback wrapper).
     pub fn set_on_attachment<C: Into<ReadingPaneOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -450,6 +502,15 @@ impl ReadingPane {
     }
 
     /// Builder method for `set_on_attachment`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ReadingPaneOnEventCallback` invoked by `ReadingPane::with_on_attachment` (`ReadingPaneOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReadingPane` with `on attachment` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_attachment<C: Into<ReadingPaneOnEventCallback>>(
         mut self,
@@ -469,6 +530,10 @@ impl ReadingPane {
     }
 
     /// Builds the reading pane DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ReadingPane::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

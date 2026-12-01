@@ -30,7 +30,7 @@ use azul_css::{AzString, F32Vec, U8Vec};
 // POD types (the wire-facing API surface)
 // ---------------------------------------------------------------------------
 
-/// Per-send reliability / quality knob.
+/// Per-send reliability / quality knob for `WebTransport` sends.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum WtReliability {
@@ -48,17 +48,25 @@ impl Default for WtReliability {
     }
 }
 
-/// Discriminant for [`WtEvent`].
+/// Discriminant for `WtEvent`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum WtEventKind {
+    /// Connection to the WebTransport room succeeded.
     Connected,
+    /// Session disconnected from the room (`text` may contain reason).
     Disconnected,
+    /// A remote peer (`peer_id`) entered the room.
     PeerJoined,
+    /// A remote peer (`peer_id`) left the room.
     PeerLeft,
+    /// An encoded video frame arrived from `peer_id` on `track_id` in `data`.
     Video,
+    /// A decoded audio frame arrived from `peer_id` on `track_id` in `audio`.
     Audio,
+    /// A text chat message arrived from `peer_id` in `text`.
     Chat,
+    /// An informational or warning system message arrived in `text`.
     System,
 }
 
@@ -68,16 +76,21 @@ impl Default for WtEventKind {
     }
 }
 
-/// Connection stats for app-side throttling (sourced from QUIC; all zero for the
-/// v1 stub engine).
+/// Connection stats for app-side throttling (from QUIC; zero for the v1 stub).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 pub struct WtStats {
+    /// Smoothed QUIC round-trip time to the relay or peer, in microseconds.
     pub rtt_us: u64,
+    /// Current QUIC congestion window size, in bytes.
     pub cwnd_bytes: u64,
+    /// Bytes currently queued locally waiting to be transmitted.
     pub send_queue_bytes: u64,
+    /// Total bytes transmitted over the WebTransport session.
     pub bytes_sent: u64,
+    /// Total bytes received over the WebTransport session.
     pub bytes_recv: u64,
+    /// Observed packet loss rate scaled by `1000` (for example `15` equals `1.5%`).
     pub packet_loss_x1000: u32,
 }
 
@@ -87,12 +100,19 @@ pub struct WtStats {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct WtEvent {
+    /// Discriminant indicating which WebTransport room event occurred and which payload fields apply.
     pub kind: WtEventKind,
+    /// Numeric identifier of the remote peer associated with this event (`0` for local/room-wide events).
     pub peer_id: u64,
+    /// Media track identifier for `Video` and `Audio` frame events.
     pub track_id: u32,
+    /// Whether the encoded `Video` frame in `data` is an independent keyframe.
     pub is_keyframe: bool,
+    /// Text payload for `Chat` messages, or informational message text for `System` / `Disconnected` events.
     pub text: AzString,
+    /// Decoded PCM audio frame delivered for `Audio` events, ready for `AudioSink::play`.
     pub audio: AudioFrame,
+    /// Raw encoded byte payload delivered for `Video` events, ready for `VideoDecoder`.
     pub data: U8Vec,
 }
 
@@ -160,8 +180,7 @@ impl WtEvent {
     }
 }
 
-/// Optional [`WtEvent`] returned by [`WebTransport::recv`] (`None` when nothing
-/// is queued).
+/// Optional `WtEvent` returned by `WebTransport::recv()` (None when nothing queued).
 #[repr(C, u8)]
 #[derive(Debug, Clone)]
 pub enum OptionWtEvent {
@@ -214,8 +233,8 @@ struct WtInner {
 // the handle
 // ---------------------------------------------------------------------------
 
-/// A room-transport connection. Open with [`connect`](Self::connect), poll
-/// [`recv`](Self::recv) from a timer, and `send_*` your media/chat/control.
+/// A room-transport connection. Open with `connect`, poll
+/// `recv` from a timer, and `send_*` your media/chat/control.
 #[repr(C)]
 pub struct WebTransport {
     /// Opaque pointer to the engine-side `WtInner` (null when not connected).

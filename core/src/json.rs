@@ -33,8 +33,8 @@ pub struct Json {
 ///
 /// This is a C-FFI-compatible tagged-union-via-struct: all fields always exist,
 /// but only the field(s) corresponding to `JsonType` in the parent `Json` are
-/// meaningful.  For compound types (`Array`, `Object`) the serialized JSON is
-/// stored in `string_value` and re-parsed on each access — this trades repeated
+/// meaningful. For compound types (`Array`, `Object`) the serialized JSON is
+/// stored in `string_value` and re-parsed on each access - this trades repeated
 /// parsing cost for a flat, FFI-safe layout with no interior pointers.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
@@ -126,6 +126,15 @@ pub struct JsonKeyValue {
 
 impl JsonKeyValue {
     /// Create a new key-value pair
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `value` - Value parameter (`Json`, passed as `Json`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `JsonKeyValue` instance ready for configuration or use.
     #[must_use]
     pub const fn create(key: AzString, value: Json) -> Self {
         Self { key, value }
@@ -256,6 +265,10 @@ fn f64_as_i64(n: f64) -> Option<i64> {
 
 impl Json {
     /// Create a null JSON value
+    ///
+    /// # Returns
+    ///
+    /// A new `Json` instance initialized via `null` (for example `Json::null(...)`).
     #[must_use]
     pub fn null() -> Self {
         Self {
@@ -265,6 +278,14 @@ impl Json {
     }
 
     /// Create a boolean JSON value
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Boolean flag controlling `value` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Json` instance initialized via `bool` (for example `Json::bool(...)`).
     #[must_use]
     pub fn bool(value: bool) -> Self {
         Self {
@@ -278,6 +299,14 @@ impl Json {
     }
 
     /// Create a number JSON value (floating-point)
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Json` instance initialized via `float` (for example `Json::float(...)`).
     #[must_use]
     pub fn number(value: f64) -> Self {
         Self {
@@ -294,6 +323,14 @@ impl Json {
     ///
     /// **Note:** the value is stored as `f64` internally, so `i64` values with
     /// magnitude greater than 2^53 will lose precision silently.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Json` instance initialized via `int` (for example `Json::int(...)`).
     #[allow(clippy::cast_precision_loss)] // bounded DPI/dimension/number conversion
     #[must_use]
     pub fn integer(value: i64) -> Self {
@@ -308,6 +345,14 @@ impl Json {
     }
 
     /// Create a string JSON value
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Json` instance initialized via `string` (for example `Json::string(...)`).
     pub fn string(value: impl Into<String>) -> Self {
         Self {
             value_type: JsonType::String,
@@ -320,42 +365,70 @@ impl Json {
     }
 
     /// Check if this is null
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_null(&self) -> bool {
         self.value_type == JsonType::Null
     }
 
     /// Check if this is a boolean
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_bool(&self) -> bool {
         self.value_type == JsonType::Bool
     }
 
-    /// Check if this is a number
+    /// Check if this is a floating-point number
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_number(&self) -> bool {
         self.value_type == JsonType::Number
     }
 
     /// Check if this is a string
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_string(&self) -> bool {
         self.value_type == JsonType::String
     }
 
     /// Check if this is an array
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_array(&self) -> bool {
         self.value_type == JsonType::Array
     }
 
     /// Check if this is an object
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_object(&self) -> bool {
         self.value_type == JsonType::Object
     }
 
     /// Get as boolean (returns None if not a bool)
+    ///
+    /// # Returns
+    ///
+    /// `OptionBool::Some(Bool)` when available, or `OptionBool::None` if absent.
     #[must_use]
     pub fn as_bool(&self) -> OptionBool {
         if self.value_type == JsonType::Bool {
@@ -365,7 +438,11 @@ impl Json {
         }
     }
 
-    /// Get as number (returns None if not a number)
+    /// Get as float (returns None if not a number)
+    ///
+    /// # Returns
+    ///
+    /// `OptionF64::Some(F64)` when available, or `OptionF64::None` if absent.
     #[must_use]
     pub fn as_number(&self) -> OptionF64 {
         if self.value_type == JsonType::Number {
@@ -376,6 +453,10 @@ impl Json {
     }
 
     /// Get as integer (returns None if not a number or not an integer)
+    ///
+    /// # Returns
+    ///
+    /// `OptionI64::Some(I64)` when available, or `OptionI64::None` if absent.
     #[must_use]
     pub fn as_i64(&self) -> OptionI64 {
         if self.value_type == JsonType::Number {
@@ -386,6 +467,10 @@ impl Json {
     }
 
     /// Get as string (returns None if not a string)
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn as_string(&self) -> OptionString {
         if self.value_type == JsonType::String {
@@ -457,8 +542,16 @@ impl Json {
     ///
     /// # Errors
     ///
-    /// Returns [`JsonParseError`] (message plus line/column) if `s` is not
+    /// Returns `JsonParseError` (message plus line/column) if `s` is not
     /// well-formed JSON.
+    ///
+    /// # Arguments
+    ///
+    /// * `s` - S string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultJsonJsonParseError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn parse(s: &str) -> Result<Self, JsonParseError> {
         let value: serde_json::Value = serde_json::from_str(s).map_err(|e| JsonParseError {
             message: AzString::from(alloc::format!("{e}")),
@@ -472,8 +565,16 @@ impl Json {
     ///
     /// # Errors
     ///
-    /// Returns [`JsonParseError`] (message plus line/column) if `bytes` is not
+    /// Returns `JsonParseError` (message plus line/column) if `bytes` is not
     /// well-formed UTF-8 JSON.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultJsonJsonParseError::Ok(...)` on success; see `# Errors` above for failure cases.
     pub fn parse_bytes(bytes: &[u8]) -> Result<Self, JsonParseError> {
         let value: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|e| JsonParseError {
@@ -546,6 +647,14 @@ impl Json {
     }
 
     /// Create a JSON array from a vector of JSON values
+    ///
+    /// # Arguments
+    ///
+    /// * `values` - Values parameter (`JsonVec`, passed as `JsonVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Json` instance initialized via `array` (for example `Json::array(...)`).
     // By-value is the C-ABI shape: the generated bindings hand ownership in.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -566,6 +675,14 @@ impl Json {
 
     /// Create a JSON object from key-value pairs; the keys keep the order of the pairs (a key given
     /// twice keeps its first place and takes the last value).
+    ///
+    /// # Arguments
+    ///
+    /// * `entries` - Entries parameter (`JsonKeyValueVec`, passed as `JsonKeyValueVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Json` instance initialized via `object` (for example `Json::object(...)`).
     // By-value is the C-ABI shape: the generated bindings hand ownership in.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -587,6 +704,10 @@ impl Json {
     }
 
     /// Get the number of elements (for arrays) or keys (for objects)
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn len(&self) -> usize {
         match self.value_type {
@@ -613,12 +734,24 @@ impl Json {
     }
 
     /// Check if empty (for arrays/objects)
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
     /// Get array element by index
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionJson::Some(Json)` when available, or `OptionJson::None` if absent.
     #[must_use]
     pub fn get_index(&self, index: usize) -> Option<Self> {
         if self.value_type != JsonType::Array {
@@ -634,6 +767,14 @@ impl Json {
     }
 
     /// Get object value by key
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionJson::Some(Json)` when available, or `OptionJson::None` if absent.
     #[must_use]
     pub fn get_key(&self, key: &str) -> Option<Self> {
         if self.value_type != JsonType::Object {
@@ -650,6 +791,10 @@ impl Json {
 
     /// Get all keys of an object, in the order of the document (a key given twice keeps its first
     /// place). Earlier versions returned them sorted alphabetically.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `StringVec` value from `Json::keys`.
     #[must_use]
     pub fn keys(&self) -> Vec<AzString> {
         if self.value_type != JsonType::Object {
@@ -668,6 +813,10 @@ impl Json {
     }
 
     /// Convert array to Vec<Json>
+    ///
+    /// # Returns
+    ///
+    /// `OptionJsonVec::Some(JsonVec)` when available, or `OptionJsonVec::None` if absent.
     pub fn to_array(&self) -> Option<JsonVec> {
         if self.value_type != JsonType::Array {
             return None;
@@ -682,6 +831,10 @@ impl Json {
     }
 
     /// Convert object to Vec<JsonKeyValue>, in the order of the document.
+    ///
+    /// # Returns
+    ///
+    /// `OptionJsonKeyValueVec::Some(JsonKeyValueVec)` when available, or `OptionJsonKeyValueVec::None` if absent.
     #[must_use]
     pub fn to_object(&self) -> Option<JsonKeyValueVec> {
         if self.value_type != JsonType::Object {
@@ -730,6 +883,10 @@ impl Json {
     }
 
     /// Serialize to pretty-printed JSON string
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn to_string_pretty(&self) -> AzString {
         match self.value_type {
@@ -749,6 +906,14 @@ impl Json {
     }
 
     /// Queries a nested value using an RFC 6901 JSON Pointer (such as `/users/0/name`), returning `Json::null()` if the path is missing.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Json` value from `Json::jq`.
     #[must_use]
     pub fn jq(&self, path: &str) -> Self {
         match self.value_type {
@@ -773,6 +938,14 @@ impl Json {
     }
 
     /// Queries all values matching an RFC 6901 JSON Pointer with `*` wildcards over arrays and objects.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `JsonVec` value from `Json::jq_all`.
     #[must_use]
     pub fn jq_all(&self, path: &str) -> JsonVec {
         let result = match self.value_type {

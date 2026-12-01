@@ -532,14 +532,17 @@ pub(crate) static TEXT_INPUT_LABEL_PROPS: &[CssPropertyWithConditions] = &[
 
 /// Single-line text input widget with platform-native styling.
 ///
-/// Use [`TextInput::create()`] to build an instance, configure it with the
-/// `with_*` / `set_*` builder methods, and call [`TextInput::dom()`] to
+/// Use `TextInput::create()` to build an instance, configure it with the
+/// `with_*` / `set_*` builder methods, and call `TextInput::dom()` to
 /// obtain a renderable DOM tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TextInput {
+    /// Wrapped text content, cursor/selection state, validation, and callbacks.
     pub text_input_state: TextInputStateWrapper,
+    /// Optional custom CSS properties applied to the outer input container.
     pub container_style: OptionCssPropertyWithConditionsVec,
+    /// Optional custom CSS properties applied to the inner text label element.
     pub label_style: OptionCssPropertyWithConditionsVec,
     /// What this control is CALLED, for assistive technology.
     ///
@@ -547,13 +550,14 @@ pub struct TextInput {
     /// forwarded into the accessibility declaration it already builds.
     pub accessibility_name: OptionString,
     /// The HTML `name` this field submits its value under (see
-    /// [`crate::widgets::form::Form`]). `None` keeps the field out of a form's
+    /// `Form`). `None` keeps the field out of a form's
     /// `FormData`, like an `<input>` without a `name`.
     pub name: OptionString,
+    /// Optional `UiTheme` override (`None` follows the window/app theme).
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
-/// Which HTML `<input type=..>` a [`TextInput`] stands for.
+/// Which HTML `<input type=..>` a `TextInput` stands for.
 ///
 /// One widget, several modes, rather than one copy of the widget per type:
 /// every kind edits a single line of text through the same engine-owned
@@ -601,11 +605,15 @@ impl TextInputKind {
 #[repr(C)]
 pub struct TextInputState {
     /// The REAL value, one `u32` per Unicode scalar - for a password too:
-    /// what the line shows is derived from it (see [`display_text`]).
+    /// what the line shows is derived from it (see `display_text`).
     pub text: U32Vec, // Vec<char>
+    /// Optional hint text displayed when empty.
     pub placeholder: OptionString,
+    /// Maximum allowed length in Unicode scalar code points.
     pub max_len: usize,
+    /// Current text selection range, or `None` when collapsed to a caret.
     pub selection: OptionTextInputSelection,
+    /// Zero-based character/cluster cursor index within the input.
     pub cursor_pos: usize,
     /// HTML `pattern`: the WHOLE value must match this regular expression
     /// (compiled as `^(?:pattern)$`). An empty value is exempt, a pattern that
@@ -619,16 +627,23 @@ pub struct TextInputState {
     pub kind: TextInputKind,
 }
 
-/// [`TextInputState`] together with optional user callbacks and cursor animation state.
+/// `TextInputState` together with optional user callbacks and cursor animation state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TextInputStateWrapper {
+    /// Current inner widget state struct passed to `TextInputState` callbacks.
     pub inner: TextInputState,
+    /// Optional callback invoked when text content changes.
     pub on_text_input: OptionTextInputOnTextInput,
+    /// Optional callback invoked on virtual key press while focused.
     pub on_virtual_key_down: OptionTextInputOnVirtualKeyDown,
+    /// Optional callback invoked when focus leaves the input.
     pub on_focus_lost: OptionTextInputOnFocusLost,
+    /// Whether the engine commits pending text edits into state before invoking `on_focus_lost`.
     pub update_text_input_before_calling_focus_lost_fn: bool,
+    /// Whether the engine commits key edits before invoking `on_virtual_key_down`.
     pub update_text_input_before_calling_vk_down_fn: bool,
+    /// Timer handle driving caret blink animation while focused.
     pub cursor_animation: OptionTimerId,
 }
 
@@ -637,7 +652,9 @@ pub struct TextInputStateWrapper {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct OnTextInputReturn {
+    /// Requested UI refresh behavior after handling the text input event.
     pub update: Update,
+    /// Validation result controlling whether the typed change is accepted.
     pub valid: TextInputValid,
 }
 
@@ -654,10 +671,23 @@ impl azul_core::host_invoker::HostOut for OnTextInputReturn {
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub enum TextInputValid {
+    /// Accept the text input change.
     Yes,
+    /// Reject the text input change and revert the edit.
     No,
 }
 
+/// Callback type invoked when text is inserted or changed inside a `TextInput` widget.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TextInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `OnTextInputReturn` combining an `Update` action with whether the text edit is accepted (`update: Update::RefreshDom`, `valid: TextInputValid::Yes`).
 // The text input field has a special return which specifies
 // whether the text input should handle the character
 pub type TextInputOnTextInputCallbackType =
@@ -683,6 +713,17 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: TextInputState ],
 }
 
+/// Callback type invoked when a key is pressed while a `TextInput` widget has keyboard focus.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TextInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `OnTextInputReturn` combining an `Update` action with whether the text edit is accepted (`update: Update::RefreshDom`, `valid: TextInputValid::Yes`).
 pub type TextInputOnVirtualKeyDownCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TextInputState) -> OnTextInputReturn;
 impl_widget_callback!(
@@ -706,6 +747,17 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: TextInputState ],
 }
 
+/// Callback type invoked when a `TextInput` widget loses keyboard focus.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TextInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TextInputOnFocusLostCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TextInputState) -> Update;
 impl_widget_callback!(
@@ -728,13 +780,16 @@ azul_core::impl_managed_callback! {
     from_handle_byref_fn: AzTextInputOnFocusLostCallback_createFromHostHandleByref,
     extra_args:     [ state: TextInputState ],
 }
+/// Selected text span inside a `TextInput` (`All` or explicit range).
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
 #[derive(Copy, Debug, Clone, Hash, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum TextInputSelection {
+    /// Entire input text is selected.
     All,
+    /// Explicit directed character range is selected.
     FromTo(TextInputSelectionRange),
 }
 
@@ -745,10 +800,13 @@ azul_css::impl_option!(
     [Debug, Clone, Hash, PartialEq, Eq]
 );
 
+/// Directed half-open character range (`dir_from..dir_to`) inside a `TextInput`.
 #[derive(Copy, Debug, Clone, Hash, PartialEq, Eq)]
 #[repr(C)]
 pub struct TextInputSelectionRange {
+    /// Anchor character offset where the selection began.
     pub dir_from: usize,
+    /// Active focus/caret character offset where the selection ends.
     pub dir_to: usize,
 }
 
@@ -802,6 +860,7 @@ impl TextInputState {
         self.selection = None.into();
     }
 
+    /// Returns the current input text decoded as a UTF-8 `String`.
     #[must_use]
     pub fn get_text(&self) -> String {
         self.text
@@ -976,12 +1035,25 @@ impl TextInput {
         self
     }
 
+    /// Creates an empty `TextInput` widget with default styling.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TextInput` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
     }
 
     /// A field of the given `<input type>`.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`TextInputKind`, passed as `TextInputKind`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TextInput` instance initialized via `create_with_kind` (for example `TextInput::create_with_kind(...)`).
     #[must_use]
     pub fn create_with_kind(kind: TextInputKind) -> Self {
         Self::default().with_kind(kind)
@@ -989,30 +1061,50 @@ impl TextInput {
 
     /// `<input type=password>`: shows one bullet per grapheme, keeps the real
     /// text in the state, refuses copy and cut.
+    ///
+    /// # Returns
+    ///
+    /// A new `TextInput` instance initialized via `create_password` (for example `TextInput::create_password(...)`).
     #[must_use]
     pub fn create_password() -> Self {
         Self::create_with_kind(TextInputKind::Password)
     }
 
     /// `<input type=search>`: a clear button while non-empty; Escape clears.
+    ///
+    /// # Returns
+    ///
+    /// A new `TextInput` instance initialized via `create_search` (for example `TextInput::create_search(...)`).
     #[must_use]
     pub fn create_search() -> Self {
         Self::create_with_kind(TextInputKind::Search)
     }
 
     /// `<input type=email>`: validated as an e-mail address.
+    ///
+    /// # Returns
+    ///
+    /// A new `TextInput` instance initialized via `create_email` (for example `TextInput::create_email(...)`).
     #[must_use]
     pub fn create_email() -> Self {
         Self::create_with_kind(TextInputKind::Email)
     }
 
     /// `<input type=tel>`: plain text with a phone-pad soft keyboard.
+    ///
+    /// # Returns
+    ///
+    /// A new `TextInput` instance initialized via `create_tel` (for example `TextInput::create_tel(...)`).
     #[must_use]
     pub fn create_tel() -> Self {
         Self::create_with_kind(TextInputKind::Tel)
     }
 
     /// `<input type=url>`: validated as an absolute URL.
+    ///
+    /// # Returns
+    ///
+    /// A new `TextInput` instance initialized via `create_url` (for example `TextInput::create_url(...)`).
     #[must_use]
     pub fn create_url() -> Self {
         Self::create_with_kind(TextInputKind::Url)
@@ -1060,12 +1152,14 @@ impl TextInput {
         self
     }
 
+    /// Sets initial text content and returns `self`.
     #[must_use]
     pub fn with_text(mut self, text: AzString) -> Self {
         self.set_text(text);
         self
     }
 
+    /// Replaces the input's text content in-place.
     // owned AzString passed by value per the azul FFI / api.json setter convention.
     #[allow(clippy::needless_pass_by_value)]
     pub fn set_text(&mut self, text: AzString) {
@@ -1090,16 +1184,24 @@ impl TextInput {
         self
     }
 
+    /// Sets placeholder text shown when the input is empty.
     pub fn set_placeholder(&mut self, placeholder: AzString) {
         self.text_input_state.inner.placeholder = Some(placeholder).into();
     }
 
+    /// Sets empty-state placeholder text and returns `self`.
     #[must_use]
     pub fn with_placeholder(mut self, placeholder: AzString) -> Self {
         self.set_placeholder(placeholder);
         self
     }
 
+    /// Registers a callback fired when text is edited.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnTextInputCallback` invoked by `TextInput::set_on_text_input` (`TextInputOnTextInputCallback` callback wrapper).
     pub fn set_on_text_input<C: Into<TextInputOnTextInputCallback>>(
         &mut self,
         refany: RefAny,
@@ -1112,6 +1214,16 @@ impl TextInput {
         .into();
     }
 
+    /// Attaches an `on_text_input` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnTextInputCallback` invoked by `TextInput::with_on_text_input` (`TextInputOnTextInputCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextInput` with `on text input` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_text_input<C: Into<TextInputOnTextInputCallback>>(
         mut self,
@@ -1122,6 +1234,12 @@ impl TextInput {
         self
     }
 
+    /// Registers a callback fired on key presses while this `TextInput` has focus.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnVirtualKeyDownCallback` invoked by `TextInput::set_on_virtual_key_down` (`TextInputOnVirtualKeyDownCallback` callback wrapper).
     pub fn set_on_virtual_key_down<C: Into<TextInputOnVirtualKeyDownCallback>>(
         &mut self,
         refany: RefAny,
@@ -1134,6 +1252,16 @@ impl TextInput {
         .into();
     }
 
+    /// Attaches an `on_virtual_key_down` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnVirtualKeyDownCallback` invoked by `TextInput::with_on_virtual_key_down` (`TextInputOnVirtualKeyDownCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextInput` with `on virtual key down` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_virtual_key_down<C: Into<TextInputOnVirtualKeyDownCallback>>(
         mut self,
@@ -1144,6 +1272,12 @@ impl TextInput {
         self
     }
 
+    /// Registers a callback fired when this `TextInput` loses keyboard focus.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnFocusLostCallback` invoked by `TextInput::set_on_focus_lost` (`TextInputOnFocusLostCallback` callback wrapper).
     pub fn set_on_focus_lost<C: Into<TextInputOnFocusLostCallback>>(
         &mut self,
         refany: RefAny,
@@ -1155,6 +1289,16 @@ impl TextInput {
         })
         .into();
     }
+    /// Attaches an `on_focus_lost` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnFocusLostCallback` invoked by `TextInput::with_on_focus_lost` (`TextInputOnFocusLostCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TextInput` with `on focus lost` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_focus_lost<C: Into<TextInputOnFocusLostCallback>>(
         mut self,
@@ -1165,26 +1309,31 @@ impl TextInput {
         self
     }
 
+    /// Sets custom CSS properties on the outer input container.
     pub fn set_container_style(&mut self, style: CssPropertyWithConditionsVec) {
         self.container_style = OptionCssPropertyWithConditionsVec::Some(style);
     }
 
+    /// Sets custom CSS properties on the outer input container and returns `self`.
     #[must_use]
     pub fn with_container_style(mut self, style: CssPropertyWithConditionsVec) -> Self {
         self.set_container_style(style);
         self
     }
 
+    /// Sets custom CSS properties on the inner text label element.
     pub fn set_label_style(&mut self, style: CssPropertyWithConditionsVec) {
         self.label_style = OptionCssPropertyWithConditionsVec::Some(style);
     }
 
+    /// Sets custom CSS properties on the inner text label element and returns `self`.
     #[must_use]
     pub fn with_label_style(mut self, style: CssPropertyWithConditionsVec) -> Self {
         self.set_label_style(style);
         self
     }
 
+    /// Swaps `self` with a default `TextInput` and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut s = Self::default();
@@ -1194,7 +1343,7 @@ impl TextInput {
 
     /// Renders the widget.
     ///
-    /// The container is the `contenteditable` host — the flag, the tab index and
+    /// The container is the `contenteditable` host - the flag, the tab index and
     /// the focus callbacks all sit on it, because focus events do not bubble and
     /// the engine records an edit against the *focused* node. Its two children
     /// are `<p>` blocks wrapping a bare text node each; nothing else is emitted,
@@ -1204,6 +1353,10 @@ impl TextInput {
     /// Unpinned (`theme: None`), the field follows the APP theme: built in
     /// the structure of the theme its DOM is built for, every node carrying
     /// flat's and flora's blocks (`themes::theme_blocks::follow_app_theme`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TextInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::theme_blocks;
@@ -1670,6 +1823,12 @@ pub(crate) fn replace_engine_line(info: &mut CallbackInfo, container: DomNodeId,
 
 impl TextInput {
     /// Replaces the live text of the input hosted at `container` from a callback, overwriting user input.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `container` - Container parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
     pub fn set_text_in(info: &mut CallbackInfo, container: DomNodeId, text: AzString) {
         let password = info
             .get_node_attribute(container, "type")

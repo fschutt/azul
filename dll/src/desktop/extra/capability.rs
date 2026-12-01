@@ -81,11 +81,19 @@ fn cap(available: bool, backend: &'static str, reason: &'static str) -> Platform
 
 impl PlatformCapability {
     /// Checks whether WebTransport networking is available (in-process QUIC natively, browser WebTransport API on web).
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `webtransport` (for example `PlatformCapability::webtransport(...)`).
     pub fn webtransport() -> PlatformCapability {
         cap(true, "native (in-process QUIC)", "")
     }
 
     /// Checks whether peer-to-peer QUIC networking (`IrohEndpoint`) is available in this build.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `iroh` (for example `PlatformCapability::iroh(...)`).
     pub fn iroh() -> PlatformCapability {
         if cfg!(az_iroh_engine) {
             cap(true, "iroh (QUIC, ring)", "")
@@ -99,16 +107,28 @@ impl PlatformCapability {
     }
 
     /// Checks whether background threads (`Thread::create`) are supported on the current platform.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `thread` (for example `PlatformCapability::thread(...)`).
     pub fn thread() -> PlatformCapability {
         cap(true, "std::thread", "")
     }
 
     /// Checks whether file system access (`FilePath`) is available (native OS file system or browser origin-private storage on web).
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `file_system` (for example `PlatformCapability::file_system(...)`).
     pub fn file_system() -> PlatformCapability {
         cap(true, "std::fs", "")
     }
 
     /// Checks whether system dialogs (`FileDialog`, `ColorPickerDialog`, `MsgBox`) are available.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `dialogs` (for example `PlatformCapability::dialogs(...)`).
     pub fn dialogs() -> PlatformCapability {
         if cfg!(any(target_os = "android", target_os = "ios")) {
             cap(
@@ -122,6 +142,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether the HTTP client (`HttpRequestConfig`) is available on the current target.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `http` (for example `PlatformCapability::http(...)`).
     pub fn http() -> PlatformCapability {
         if cfg!(feature = "http") {
             cap(true, "ureq + rustls", "")
@@ -135,6 +159,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether opening additional windows (`CallbackInfo::create_window`) is supported (desktop only; single-window targets treat it as a no-op).
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `multi_window` (for example `PlatformCapability::multi_window(...)`).
     pub fn multi_window() -> PlatformCapability {
         if cfg!(any(target_os = "android", target_os = "ios")) {
             cap(false, "none", "one window per app on mobile")
@@ -144,6 +172,10 @@ impl PlatformCapability {
     }
 
     /// Checks raw SQL access availability. Always returns unavailable because `Db` exposes a key/value and index API rather than raw SQL.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `sql` (for example `PlatformCapability::sql(...)`).
     pub fn sql() -> PlatformCapability {
         if cfg!(az_db_engine) {
             cap(
@@ -157,6 +189,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether database backup sync (`DbConfig::with_backup_sync_url`) is available (requires HTTP client support).
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `sync` (for example `PlatformCapability::sync(...)`).
     pub fn sync() -> PlatformCapability {
         if cfg!(all(feature = "http", az_db_engine)) {
             cap(true, "oplog over ureq", "")
@@ -172,6 +208,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether camera capture is available and reports the active backend.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `camera` (for example `PlatformCapability::camera(...)`).
     pub fn camera() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = (0..8).any(|i| std::path::Path::new(&format!("/dev/video{}", i)).exists());
@@ -202,6 +242,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether screen capture is available and reports the active backend.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `screen_capture` (for example `PlatformCapability::screen_capture(...)`).
     pub fn screen_capture() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             cap(
@@ -240,6 +284,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether microphone input is available and reports the active backend.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `microphone` (for example `PlatformCapability::microphone(...)`).
     pub fn microphone() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = std::path::Path::new("/dev/snd").exists();
@@ -260,6 +308,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether audio output (`AudioSink`) is available and reports the active backend.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `audio_output` (for example `PlatformCapability::audio_output(...)`).
     pub fn audio_output() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = std::path::Path::new("/dev/snd").exists();
@@ -280,6 +332,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether device motion sensors are available and reports the active backend.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `sensors` (for example `PlatformCapability::sensors(...)`).
     pub fn sensors() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             let have = std::fs::read_dir("/sys/bus/iio/devices")
@@ -333,6 +389,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether a gamepad input backend is available.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `gamepad` (for example `PlatformCapability::gamepad(...)`).
     pub fn gamepad() -> PlatformCapability {
         if cfg!(any(
             target_os = "linux",
@@ -363,6 +423,10 @@ impl PlatformCapability {
 
     /// Checks whether geolocation is available on this platform (geoclue D-Bus on Linux,
     /// CoreLocation on macOS/iOS, Windows Location API, and LocationManager on Android).
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `geolocation` (for example `PlatformCapability::geolocation(...)`).
     pub fn geolocation() -> PlatformCapability {
         if cfg!(target_os = "linux") {
             cap(
@@ -396,6 +460,10 @@ impl PlatformCapability {
 
     /// Checks whether system-wide hotkeys (`CallbackInfo::register_global_hotkey`) are supported on this platform.
     /// Individual key combinations can still be rejected at registration if already claimed by another application.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `global_hotkeys` (for example `PlatformCapability::global_hotkeys(...)`).
     pub fn global_hotkeys() -> PlatformCapability {
         let probe = crate::desktop::global_hotkey::probe();
         PlatformCapability {
@@ -406,6 +474,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether the OS credential keyring backend is available.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `keyring` (for example `PlatformCapability::keyring(...)`).
     pub fn keyring() -> PlatformCapability {
         if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
             cap(
@@ -429,6 +501,10 @@ impl PlatformCapability {
     }
 
     /// Checks whether biometric authentication is available and enrolled on this device.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `biometric` (for example `PlatformCapability::biometric(...)`).
     pub fn biometric() -> PlatformCapability {
         use azul_core::biometric::BiometricKind;
         match super::biometric::probe_availability() {
@@ -445,16 +521,28 @@ impl PlatformCapability {
 
     /// Checks whether native desktop notifications (`CallbackInfo::post_notification`) are available.
     /// On macOS, requires running from a `.app` bundle with a `CFBundleIdentifier`.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `notifications` (for example `PlatformCapability::notifications(...)`).
     pub fn notifications() -> PlatformCapability {
         crate::desktop::notifications::probe()
     }
 
     /// Checks whether scheduled notifications (`Notification::deliver_at`) can be queued with the OS for delivery while the app is closed.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `scheduled_notifications` (for example `PlatformCapability::scheduled_notifications(...)`).
     pub fn scheduled_notifications() -> PlatformCapability {
         scheduling_of(std::env::consts::OS, Self::notifications())
     }
 
     /// Checks whether hardware video codec support is available and reports the active backend.
+    ///
+    /// # Returns
+    ///
+    /// A new `PlatformCapability` instance initialized via `video_codec` (for example `PlatformCapability::video_codec(...)`).
     pub fn video_codec() -> PlatformCapability {
         use crate::desktop::extra::video_codec;
         // The engine, proven: on Android a codec of the device is really created and named, so

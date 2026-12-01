@@ -86,6 +86,15 @@ pub struct CellGridCellRef {
 
 impl CellGridCellRef {
     /// The cell at `row`, `column` (0-based).
+    ///
+    /// # Arguments
+    ///
+    /// * `row` - Row value as `u32` (for example `0` for the first item).
+    /// * `column` - Column value as `u32` (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CellGridCellRef` instance ready for configuration or use.
     #[must_use]
     pub const fn create(row: u32, column: u32) -> Self {
         Self { row, column }
@@ -99,7 +108,7 @@ impl_option!(
 );
 
 /// A rectangle of cells, both corners included; `first` is the top-left
-/// corner, `last` the bottom-right one (see [`CellGridRange::spanning`]).
+/// corner, `last` the bottom-right one (see `CellGridRange::spanning`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct CellGridRange {
@@ -111,6 +120,14 @@ pub struct CellGridRange {
 
 impl CellGridRange {
     /// The one cell `cell`.
+    ///
+    /// # Arguments
+    ///
+    /// * `cell` - Cell parameter (`CellGridCellRef`, passed as `CellGridCellRef`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CellGridRange` instance ready for configuration or use.
     #[must_use]
     pub const fn create(cell: CellGridCellRef) -> Self {
         Self {
@@ -120,6 +137,15 @@ impl CellGridRange {
     }
 
     /// The rectangle between two corners given in any order.
+    ///
+    /// # Arguments
+    ///
+    /// * `a` - A parameter (`CellGridCellRef`, passed as `CellGridCellRef`).
+    /// * `b` - B parameter (`CellGridCellRef`, passed as `CellGridCellRef`).
+    ///
+    /// # Returns
+    ///
+    /// A new `CellGridRange` instance initialized via `spanning` (for example `CellGridRange::spanning(...)`).
     #[must_use]
     pub fn spanning(a: CellGridCellRef, b: CellGridCellRef) -> Self {
         Self {
@@ -188,7 +214,7 @@ pub enum CellGridDragKind {
     Point,
 }
 
-/// A pointer drag in progress. The app keeps it in its [`CellGridView`]
+/// A pointer drag in progress. The app keeps it in its `CellGridView`
 /// between rebuilds, like the rest of the view.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
@@ -228,7 +254,7 @@ pub enum CellGridEditMode {
 }
 
 /// The state of a grid the APP keeps: the selection, the scroll position,
-/// the edit and a drag in progress. Every [`CellGridEvent`] carries the next
+/// the edit and a drag in progress. Every `CellGridEvent` carries the next
 /// one; store it and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -258,6 +284,10 @@ pub struct CellGridView {
 impl CellGridView {
     /// A view with the cursor on A1, scrolled to the top-left, nothing
     /// edited.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CellGridView` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         let a1 = CellGridCellRef::create(0, 0);
@@ -334,7 +364,7 @@ pub enum CellGridCellKind {
     Text,
     /// A number (also a date, a time, a percentage).
     Number,
-    /// TRUE / FALSE.
+    /// true / false.
     Boolean,
     /// An error value (#DIV/0!, #NAME? ...).
     Error,
@@ -408,6 +438,10 @@ pub struct CellGridCellStyle {
 
 impl CellGridCellStyle {
     /// A plain cell.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CellGridCellStyle` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
@@ -433,12 +467,25 @@ pub struct CellGridCell {
 
 impl CellGridCell {
     /// A cell showing `text` of kind `kind`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `kind` - Kind parameter (`CellGridCellKind`, passed as `CellGridCellKind`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CellGridCell` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString, kind: CellGridCellKind) -> Self {
         Self { text, kind }
     }
 
     /// An empty cell.
+    ///
+    /// # Returns
+    ///
+    /// A new `CellGridCell` instance initialized via `empty` (for example `CellGridCell::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self {
@@ -467,6 +514,15 @@ pub struct CellGridSize {
 
 impl CellGridSize {
     /// Column / row `index` is `size` px.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    /// * `size` - Size value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CellGridSize` instance ready for configuration or use.
     #[must_use]
     pub const fn create(index: u32, size: f32) -> Self {
         Self { size, index }
@@ -492,7 +548,7 @@ impl_vec_mut!(CellGridSize, CellGridSizeVec);
 impl_vec_partialeq!(CellGridSize, CellGridSizeVec);
 
 /// What happened in the grid. Every event carries the next
-/// [`CellGridView`]; the kinds below say what ELSE the app does.
+/// `CellGridView`; the kinds below say what ELSE the app does.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CellGridEventKind {
@@ -503,7 +559,7 @@ pub enum CellGridEventKind {
     /// and load the cells now in view if the app pages them in.
     Scroll,
     /// An edit started: `view.edit_text` is its text - the typed character
-    /// (Enter mode) or EMPTY for F2 / double-click (Edit mode), where the
+    /// (Enter mode) or empty for F2 / double-click (Edit mode), where the
     /// app puts the cell's own content (its formula) into `edit_text`.
     EditStart,
     /// The edit's text or caret changed.
@@ -582,6 +638,16 @@ impl CellGridEvent {
 // ---- callbacks ----
 
 /// Callback invoked for an action in the grid.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `CellGridEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type CellGridOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, CellGridEvent) -> Update;
 impl_widget_callback!(
@@ -605,7 +671,16 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: CellGridEvent ],
 }
 
-/// The DATA callback: the content of one cell.
+/// The data callback: the content of one cell.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Cell coordinate `CellGridCellRef` identifying the row and column currently requested for rendering.
+///
+/// # Returns
+///
+/// `CellGridCell` carrying the display text or custom content for the requested cell.
 pub type CellGridDataSourceCallbackType = extern "C" fn(RefAny, CellGridCellRef) -> CellGridCell;
 impl_widget_callback!(
     CellGridDataSource,
@@ -631,7 +706,16 @@ azul_core::impl_managed_callback! {
     from_handle_byref_fn: AzCellGridDataSourceCallback_createFromHostHandleByref,
 }
 
-/// The STYLE callback: how one cell looks.
+/// The style callback: how one cell looks.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Cell coordinate `CellGridCellRef` identifying the row and column currently requested for rendering.
+///
+/// # Returns
+///
+/// `CellGridCellStyle` specifying background, text color, font weight, and border styling for the requested cell.
 pub type CellGridStyleSourceCallbackType =
     extern "C" fn(RefAny, CellGridCellRef) -> CellGridCellStyle;
 impl_widget_callback!(
@@ -741,6 +825,15 @@ impl Default for CellGrid {
 impl CellGrid {
     /// A grid of `row_count` x `column_count` cells with Excel's metrics
     /// (64 px columns, 20 px rows), the cursor on A1, no data.
+    ///
+    /// # Arguments
+    ///
+    /// * `row_count` - Row count value as `u32` (for example `0` or `1`).
+    /// * `column_count` - Column count value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CellGrid` instance ready for configuration or use.
     #[must_use]
     pub fn create(row_count: u32, column_count: u32) -> Self {
         Self {
@@ -876,6 +969,11 @@ impl CellGrid {
     }
 
     /// Sets where the cells' content comes from.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `CellGridDataSourceCallback` invoked by `CellGrid::set_data_source` (`CellGridDataSourceCallback` callback wrapper).
     pub fn set_data_source<C: Into<CellGridDataSourceCallback>>(&mut self, data: RefAny, cb: C) {
         self.data_source = Some(CellGridDataSource {
             refany: data,
@@ -885,6 +983,15 @@ impl CellGrid {
     }
 
     /// Builder method for `set_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `CellGridDataSourceCallback` invoked by `CellGrid::with_data_source` (`CellGridDataSourceCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CellGrid` with `data source` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_data_source<C: Into<CellGridDataSourceCallback>>(
         mut self,
@@ -896,6 +1003,11 @@ impl CellGrid {
     }
 
     /// Sets where the cells' looks come from.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `CellGridStyleSourceCallback` invoked by `CellGrid::set_style_source` (`CellGridStyleSourceCallback` callback wrapper).
     pub fn set_style_source<C: Into<CellGridStyleSourceCallback>>(&mut self, data: RefAny, cb: C) {
         self.style_source = Some(CellGridStyleSource {
             refany: data,
@@ -905,6 +1017,15 @@ impl CellGrid {
     }
 
     /// Builder method for `set_style_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `CellGridStyleSourceCallback` invoked by `CellGrid::with_style_source` (`CellGridStyleSourceCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CellGrid` with `style source` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_style_source<C: Into<CellGridStyleSourceCallback>>(
         mut self,
@@ -916,6 +1037,11 @@ impl CellGrid {
     }
 
     /// Sets the callback that hears every action.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `CellGridOnEventCallback` invoked by `CellGrid::set_on_event` (`CellGridOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<CellGridOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_event = Some(CellGridOnEvent {
             refany: data,
@@ -925,6 +1051,15 @@ impl CellGrid {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `CellGridOnEventCallback` invoked by `CellGrid::with_on_event` (`CellGridOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CellGrid` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<CellGridOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_event(data, cb);
@@ -1090,6 +1225,10 @@ impl CellGrid {
     }
 
     /// Builds the virtualized cell grid DOM, querying data and style callbacks once per visible cell.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `CellGrid::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

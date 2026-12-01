@@ -220,7 +220,7 @@ impl RestyleResult {
     }
 }
 
-/// NOTE: multiple states can be active at the same time
+/// Note: multiple states can be active at the same time
 ///
 /// Tracks all CSS pseudo-class states for a node.
 /// Each flag is independent - a node can be both :hover and :focus simultaneously.
@@ -597,17 +597,17 @@ impl StyleFontFamiliesHash {
 /// - `inner = n > 0` -> `Some(NodeId(n - 1))`
 ///
 /// This type exists because C/C++ cannot use Rust's `Option` type.
-/// Use [`NodeHierarchyItemId::into_crate_internal`] to decode and
-/// [`NodeHierarchyItemId::from_crate_internal`] to encode.
+/// Use `NodeHierarchyItemId::into_crate_internal` to decode and
+/// `NodeHierarchyItemId::from_crate_internal` to encode.
 ///
 /// # Difference from `NodeId`
 ///
 /// - **`NodeId`**: A 0-based array index. `NodeId::new(0)` refers to the first node. Use directly
-///   for array indexing: `nodes[node_id.index()]`.
+///  for array indexing: `nodes[node_id.index()]`.
 ///
 /// - **`NodeHierarchyItemId`**: A 1-based encoded `Option<NodeId>`. `inner = 0` means `None`,
-///   `inner = 1` means `Some(NodeId(0))`. **Never use `inner` as an array index!** Always decode
-///   first.
+///  `inner = 1` means `Some(NodeId(0))`. **Never use `inner` as an array index!** Always decode
+///  first.
 ///
 /// # Warning
 ///
@@ -619,20 +619,21 @@ impl StyleFontFamiliesHash {
 /// ```ignore
 /// // Encoding: Option<NodeId> -> NodeHierarchyItemId
 /// let opt = NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(5)));
-/// assert_eq!(opt.into_raw(), 6);  // 5 + 1 = 6
+/// assert_eq!(opt.into_raw(), 6); // 5 + 1 = 6
 ///
 /// // Decoding: NodeHierarchyItemId -> Option<NodeId>
 /// let decoded = opt.into_crate_internal();
 /// assert_eq!(decoded, Some(NodeId::new(5)));
 ///
 /// // None case
-/// let none = NodeHierarchyItemId::NONE;
+/// let none = NodeHierarchyItemId::none;
 /// assert_eq!(none.into_raw(), 0);
 /// assert_eq!(none.into_crate_internal(), None);
 /// ```
 #[derive(Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct NodeHierarchyItemId {
+    /// Zero-based node index stored as `node_id + 1` internally (`0` = `None` sentinel).
     // Uses 1-based encoding: 0 = None, n > 0 = Some(NodeId(n-1))
     // Do NOT use directly as an array index!
     inner: usize,
@@ -658,6 +659,14 @@ impl NodeHierarchyItemId {
     pub const NONE: Self = Self { inner: 0 };
 
     /// Creates a `NodeHierarchyItemId` from a raw 1-based encoded index (`0` means none).
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeHierarchyItemId` instance initialized via `from_raw` (for example `NodeHierarchyItemId::from_raw(...)`).
     #[inline]
     #[must_use]
     pub const fn from_raw(value: usize) -> Self {
@@ -665,6 +674,10 @@ impl NodeHierarchyItemId {
     }
 
     /// Returns the raw 1-based encoded value (`0` means none; do not use directly as a zero-based array index).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[inline]
     #[must_use]
     pub const fn into_raw(&self) -> usize {
@@ -731,12 +744,17 @@ impl From<NodeHierarchyItemId> for Option<NodeId> {
     }
 }
 
+/// Arena-indexed doubly-linked tree node storing parent, sibling, and last-child indices.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct NodeHierarchyItem {
+    /// Encoded parent node index (`0` when root).
     pub parent: usize,
+    /// Encoded previous sibling index (`0` if first child).
     pub previous_sibling: usize,
+    /// Encoded next sibling index (`0` if last child).
     pub next_sibling: usize,
+    /// Encoded last child index (`0` if leaf node).
     pub last_child: usize,
 }
 
@@ -923,10 +941,13 @@ impl NodeDataContainerRef<'_, NodeHierarchyItem> {
     }
 }
 
+/// Pre-order hierarchy entry pairing a non-leaf node index with its nesting depth in the DOM tree.
 #[derive(Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct ParentWithNodeDepth {
+    /// Zero-based tree nesting depth (`0` for the root node).
     pub depth: usize,
+    /// Hierarchy index of the non-leaf parent node.
     pub node_id: NodeHierarchyItemId,
 }
 
@@ -965,9 +986,11 @@ impl_vec_clone!(
 );
 impl_vec_partialeq!(ParentWithNodeDepth, ParentWithNodeDepthVec);
 
+/// Mapping entry linking a hit-test WebRender `TagId` back to its DOM `NodeHierarchyItemId`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Ord, PartialOrd)]
 #[repr(C)]
 pub struct TagIdToNodeIdMapping {
+    /// Unique hit-testing `TagId` emitted in the WebRender display list.
     // Hit-testing tag ID (not all nodes have a tag, only nodes that are hit-testable)
     pub tag_id: TagId,
     /// Node ID of the node that has a tag
@@ -1001,6 +1024,7 @@ impl_vec_clone!(
 );
 impl_vec_partialeq!(TagIdToNodeIdMapping, TagIdToNodeIdMappingVec);
 
+/// Display-list tree hierarchy group anchored at a positioned/stacking node and its child groups.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct ContentGroup {
@@ -1081,15 +1105,23 @@ impl DerivedNodeLists {
     }
 }
 
+/// Resolved DOM tree paired with per-node cascade metadata, focusable lists, hit-test tags, and computed CSS cache.
 #[derive(Debug, PartialEq, Clone)]
 #[repr(C)]
 pub struct StyledDom {
+    /// Hierarchy index of the root node (always index 0).
     pub root: NodeHierarchyItemId,
+    /// Flat node arena linking parents, siblings, and last children.
     pub node_hierarchy: NodeHierarchyItemVec,
+    /// Per-node attributes, callbacks, flags, and semantic `NodeType` entries indexed by `NodeHierarchyItemId`.
     pub node_data: NodeDataVec,
+    /// Resolved styled state entries aligned one-to-one with `node_data`.
     pub styled_nodes: StyledNodeVec,
+    /// Sibling count / last-child metadata used for CSS pseudo-class matching.
     pub cascade_info: CascadeInfoVec,
+    /// Indices of nodes that register window-level or global event callbacks.
     pub nodes_with_window_callbacks: NodeHierarchyItemIdVec,
+    /// Indices of nodes carrying attached `RefAny` user datasets.
     pub nodes_with_datasets: NodeHierarchyItemIdVec,
     /// Every node that can take focus (`NodeData::is_focusable`: a link, a
     /// button, an input, a contenteditable node, a node with a tab index or
@@ -1100,8 +1132,11 @@ pub struct StyledDom {
     /// from `node_data` (`DerivedNodeLists`): a lookup by marker compares
     /// the markers of these nodes, not of every node.
     pub nodes_with_markers: NodeHierarchyItemIdVec,
+    /// Mapping table from hit-test WebRender `TagId` values back to DOM nodes.
     pub tag_ids_to_node_ids: TagIdToNodeIdMappingVec,
+    /// Pre-order list of parent nodes and depths for fast bottom-up / top-down traversal.
     pub non_leaf_nodes: ParentWithNodeDepthVec,
+    /// Shared cache storing matched and cascaded CSS properties per node and interaction state.
     pub css_property_cache: CssPropertyCachePtr,
     /// The ID of this DOM in the layout tree (for multi-DOM support with `VirtualViews`)
     pub dom_id: DomId,
@@ -1775,6 +1810,14 @@ impl StyledDom {
     }
 
     /// Flattens `dom`, merges its CSS stylesheets, resolves the cascade and UA defaults, and returns a styled `StyledDom`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom` - Dom parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A new `StyledDom` instance initialized via `create_from_dom` (for example `StyledDom::create_from_dom(...)`).
     #[must_use]
     pub fn create_from_dom(dom: Dom) -> Self {
         Self::create_from_dom_with_context(dom, None)
@@ -1904,6 +1947,10 @@ impl StyledDom {
 
     /// Appends another `StyledDom` as a child to the `self.root`
     /// without re-styling the DOM itself
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`StyledDom`, passed as `StyledDom`).
     pub fn append_child(&mut self, other: Self) {
         let self_root_id = self.root.into_crate_internal().unwrap_or(NodeId::ZERO);
         let current_root_children_count = self_root_id
@@ -2045,6 +2092,14 @@ impl StyledDom {
     }
 
     /// Same as `append_child()`, but as a builder method
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`StyledDom`, passed as `StyledDom`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StyledDom` with `child` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_child(mut self, other: Self) -> Self {
         self.append_child(other);
@@ -2052,6 +2107,10 @@ impl StyledDom {
     }
 
     /// Sets the context menu for the root node
+    ///
+    /// # Arguments
+    ///
+    /// * `context_menu` - Context menu parameter (`Menu`, passed as `Menu`).
     pub fn set_context_menu(&mut self, context_menu: Menu) {
         if let Some(root_id) = self.root.into_crate_internal() {
             self.node_data.as_container_mut()[root_id].set_context_menu(context_menu);
@@ -2059,6 +2118,14 @@ impl StyledDom {
     }
 
     /// Builder method for setting the context menu
+    ///
+    /// # Arguments
+    ///
+    /// * `context_menu` - Context menu parameter (`Menu`, passed as `Menu`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StyledDom` with `context menu` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_context_menu(mut self, context_menu: Menu) -> Self {
         self.set_context_menu(context_menu);
@@ -2066,6 +2133,10 @@ impl StyledDom {
     }
 
     /// Sets the menu bar for the root node
+    ///
+    /// # Arguments
+    ///
+    /// * `menu_bar` - Menu bar parameter (`Menu`, passed as `Menu`).
     pub fn set_menu_bar(&mut self, menu_bar: Menu) {
         if let Some(root_id) = self.root.into_crate_internal() {
             self.node_data.as_container_mut()[root_id].set_menu_bar(menu_bar);
@@ -2073,6 +2144,14 @@ impl StyledDom {
     }
 
     /// Builder method for setting the menu bar
+    ///
+    /// # Arguments
+    ///
+    /// * `menu_bar` - Menu bar parameter (`Menu`, passed as `Menu`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StyledDom` with `menu bar` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_menu_bar(mut self, menu_bar: Menu) -> Self {
         self.set_menu_bar(menu_bar);
@@ -2986,7 +3065,11 @@ impl StyledDom {
         self.tag_ids_to_node_ids = new_tag_ids.into();
     }
 
-    /// Returns the total number of nodes in this `StyledDom`.
+    /// Returns the total number of nodes in this StyledDom.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[inline]
     #[must_use]
     pub const fn node_count(&self) -> usize {
@@ -4464,6 +4547,10 @@ impl StyledDom {
     }
 
     /// Returns nodes grouped by their rendering order (respects z-index and position).
+    ///
+    /// # Returns
+    ///
+    /// The requested rects in rendering order as `ContentGroup` (passed as `ContentGroup`).
     #[must_use]
     pub fn get_rects_in_rendering_order(&self) -> ContentGroup {
         Self::determine_rendering_order(
@@ -4513,7 +4600,11 @@ impl StyledDom {
         root_content_group
     }
 
-    /// Replaces this `StyledDom` with default and returns the old value.
+    /// Replaces this StyledDom with default and returns the old value.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `StyledDom` value from `StyledDom::swap_with_default`.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut new = Self::default();

@@ -43,8 +43,9 @@ use crate::callbacks::{Callback, CallbackInfo};
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ColorInput {
+    /// Wrapped color value, dialog title, and value-change callback.
     pub color_input_state: ColorInputStateWrapper,
-    /// The swatch's CSS, or `None` for "no opinion" — in which case the widget's
+    /// The swatch's CSS, or `None` for "no opinion" - in which case the widget's
     /// default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -139,6 +140,16 @@ pub(crate) const GRIP_HANDLE_CSS: &str =
      (prefers-color-scheme: dark) { background: system:separator; }";
 
 /// Callback function type invoked when the color input value changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ColorInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ColorInputOnValueChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ColorInputState) -> Update;
 impl_widget_callback!(
@@ -173,12 +184,15 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ColorInputState ],
 }
 
-/// Wrapper around [`ColorInputState`] that includes a title and an optional value-change callback.
+/// Wrapper around `ColorInputState` that includes a title and an optional value-change callback.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct ColorInputStateWrapper {
+    /// Current inner widget state struct passed to `ColorInputState` callbacks.
     pub inner: ColorInputState,
+    /// Dialog title displayed when opening the OS color picker.
     pub title: AzString,
+    /// Optional callback invoked when the user chooses a new color.
     pub on_value_change: OptionColorInputOnValueChange,
 }
 
@@ -192,10 +206,11 @@ impl Default for ColorInputStateWrapper {
     }
 }
 
-/// Holds the current color value of a [`ColorInput`] widget.
+/// Holds the current color value of a `ColorInput` widget.
 #[derive(Copy, Debug, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(C)]
 pub struct ColorInputState {
+    /// Currently selected RGBA `ColorU` value.
     pub color: ColorU,
 }
 
@@ -242,6 +257,7 @@ const PLANE_WIDTH: f32 = 216.0;
 const PLANE_HEIGHT: f32 = 150.0;
 
 impl ColorInput {
+    /// Creates a new `ColorInput` displaying the given color.
     /// Name this control for assistive technology.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(mut self, name: S) -> Self {
@@ -250,6 +266,14 @@ impl ColorInput {
     }
 
     /// Creates a new `ColorInput` displaying the given color.
+    ///
+    /// # Arguments
+    ///
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ColorInput` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn create(color: ColorU) -> Self {
@@ -292,6 +316,11 @@ impl ColorInput {
     }
 
     /// Sets the callback invoked when the color value changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ColorInputOnValueChangeCallback` invoked by `ColorInput::set_on_value_change` (`ColorInputOnValueChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_value_change<I: Into<ColorInputOnValueChangeCallback>>(
         &mut self,
@@ -306,6 +335,15 @@ impl ColorInput {
     }
 
     /// Builder-style method to set the value-change callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ColorInputOnValueChangeCallback` invoked by `ColorInput::with_on_value_change` (`ColorInputOnValueChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ColorInput` with `on value change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_value_change<C: Into<ColorInputOnValueChangeCallback>>(
@@ -327,6 +365,10 @@ impl ColorInput {
     }
 
     /// Converts this `ColorInput` into a styled `Dom` node with a click callback.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ColorInput::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

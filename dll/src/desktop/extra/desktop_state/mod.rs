@@ -36,16 +36,15 @@ use macos as platform;
 use azul_core::geom::{OptionScreenPosition, ScreenPosition};
 use azul_css::{AzString, OptionString};
 
-/// The desktop's state (see the module documentation).
+/// The desktop's state, polled: the app in front, the pointer on the desktop, whether the screen is locked and whether the display sleeps. Cheap enough to ask ten or twenty times a second from the thread that asks; no permission of the system is needed. macOS today; where a platform has no reading every field is 'not known' and the screen is not locked. In a headless or E2E test run it is what the file named by AZ_DESKTOP_STATE_FILE says. It reads the app's bundle id and name, the pointer's place, the lock and the display's sleep and nothing else (no window titles or contents, no keys, no clicks, no list of the other apps), and keeps and sends nothing: an app that asks says so to the person.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopState {
-    /// The bundle id of the app in front (`com.apple.Safari`); none where it is not known.
+    /// The bundle id of the app in front (com.apple.Safari); none where it is not known.
     pub front_bundle: OptionString,
     /// The name of the app in front.
     pub front_name: OptionString,
-    /// The pointer's place on the desktop, in points from the top left of the primary display; none
-    /// where it is not known.
+    /// The pointer's place on the desktop, points from the top left of the primary display; none where it is not known.
     pub pointer: OptionScreenPosition,
     /// The screen is locked, or the screen saver shows.
     pub locked: bool,
@@ -84,7 +83,7 @@ impl DesktopState {
         platform::read()
     }
 
-    /// [`DesktopState::HEADLESS`].
+    /// What a headless or E2E run reports when no script says otherwise: nothing known, nothing locked.
     #[must_use]
     pub fn headless() -> DesktopState {
         DesktopState::HEADLESS

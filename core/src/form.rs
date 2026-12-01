@@ -22,7 +22,7 @@ use crate::dom::DomNodeId;
 ///
 /// Mirrors the flags HTML's `ValidityState` exposes, minus the ones no
 /// attribute azul understands can produce. New reasons are APPENDED - the
-/// discriminant is a bit position in [`ValidityState`], so renumbering would
+/// discriminant is a bit position in `ValidityState`, so renumbering would
 /// silently change what a stored state means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -66,8 +66,8 @@ impl ValidityReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct ValidityState {
-    /// Bit `n` set means the [`ValidityReason`] with discriminant `n` failed.
-    /// Read it through [`Self::has`] rather than by hand.
+    /// Bit `n` set means the `ValidityReason` with discriminant `n` failed.
+    /// Read it through `has` rather than by hand.
     pub flags: u32,
 }
 
@@ -79,12 +79,24 @@ impl ValidityState {
     }
 
     /// Returns whether validation failed with `reason`.
+    ///
+    /// # Arguments
+    ///
+    /// * `reason` - Reason parameter (`ValidityReason`, passed as `ValidityReason`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `has` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub const fn has(self, reason: ValidityReason) -> bool {
         self.flags & reason.bit() != 0
     }
 
     /// Returns `true` if no validation constraints failed.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_valid(self) -> bool {
         self.flags == 0

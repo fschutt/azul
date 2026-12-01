@@ -127,6 +127,15 @@ pub struct AppFrame {
 
 impl AppFrame {
     /// A frame of `body` under `header`, with no sidebar, Preview, footer or sheet.
+    ///
+    /// # Arguments
+    ///
+    /// * `header` - Header parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `body` - Body parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AppFrame` instance ready for configuration or use.
     #[must_use]
     pub const fn create(header: Dom, body: Dom) -> Self {
         Self {
@@ -241,6 +250,10 @@ impl AppFrame {
     }
 
     /// The frame's DOM: it fills its parent (`width: 100%`, `height: 100%`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `AppFrame::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

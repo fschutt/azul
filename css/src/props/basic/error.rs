@@ -15,6 +15,7 @@ pub struct InvalidValueErr<'a>(pub &'a str);
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct InvalidValueErrOwned {
+    /// Unrecognized keyword or token string.
     pub value: AzString,
 }
 
@@ -141,7 +142,9 @@ impl From<core::num::ParseIntError> for ParseIntError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ParseFloatErrorWithInput {
+    /// Underlying `ParseFloatError` detail.
     pub error: ParseFloatError,
+    /// Original input slice that failed float parsing.
     pub input: AzString,
 }
 

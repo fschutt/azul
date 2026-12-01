@@ -276,13 +276,15 @@ fn timing_of(chunks: &[VideoChunk], fallback_fps: f32) -> (f32, f64) {
 ///
 /// `create` parses the whole file at once (the bytes stay in memory); the
 /// handle then answers the stream's size, rate and length, hands out any
-/// access unit ([`chunk`](Self::chunk), decode order) and plans a seek:
-/// [`frame_at`](Self::frame_at) is the unit shown at a time,
-/// [`keyframe_before`](Self::keyframe_before) the keyframe a decoder starts
+/// access unit (`chunk`, decode order) and plans a seek:
+/// `frame_at` is the unit shown at a time,
+/// `keyframe_before` the keyframe a decoder starts
 /// at to reach it. A C-ABI handle like `VideoDecoder`.
 #[repr(C)]
 pub struct Mp4Demuxer {
+    /// Opaque pointer to the underlying `Mp4Demuxer` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -305,10 +307,15 @@ impl Default for Mp4Demuxer {
 }
 
 impl Mp4Demuxer {
-    /// Parse the MP4 file in `bytes` and take its H.264 track. On a file
-    /// that is not an MP4, has no H.264 track or no parameter sets (or a
-    /// build without `video-native`), the handle does not open and
-    /// [`error`](Self::error) says why.
+    /// Parses an MP4 file from `bytes` and extracts its H.264 track; returns an invalid handle on error (check `error`).
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Mp4Demuxer` instance ready for configuration or use.
     pub fn create(bytes: U8Vec) -> Mp4Demuxer {
         let inner = Box::new(DemuxerInner::open(bytes.as_ref()));
         Mp4Demuxer {
@@ -322,11 +329,19 @@ impl Mp4Demuxer {
     }
 
     /// Whether the file was demuxed.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         self.inner().is_some_and(|i| i.error.is_empty())
     }
 
     /// Why the file did not open; empty when it did.
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn open_error(&self) -> AzString {
         AzString::from(
             self.inner()
@@ -335,32 +350,60 @@ impl Mp4Demuxer {
     }
 
     /// The coded width in pixels (0 when not open).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn width(&self) -> u32 {
         self.inner().map_or(0, |i| i.width)
     }
 
     /// The coded height in pixels (0 when not open).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn height(&self) -> u32 {
         self.inner().map_or(0, |i| i.height)
     }
 
     /// Frames per second, from the presentation times.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     pub fn fps(&self) -> f32 {
         self.inner().map_or(0.0, |i| i.fps)
     }
 
     /// The stream's length in milliseconds: to the end of the last frame.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f64` result (for example `1.0`).
     pub fn duration_ms(&self) -> f64 {
         self.inner().map_or(0.0, |i| i.duration_ms)
     }
 
     /// How many access units the track has.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     pub fn chunk_count(&self) -> usize {
         self.inner().map_or(0, |i| i.chunks.len())
     }
 
     /// Access unit `index` in decode order (a copy of its bytes), or `None`
     /// past the end.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// `OptionVideoChunk::Some(VideoChunk)` when available, or `OptionVideoChunk::None` if absent.
     pub fn chunk(&self, index: usize) -> OptionVideoChunk {
         self.inner()
             .and_then(|i| i.chunks.get(index).cloned())
@@ -370,6 +413,14 @@ impl Mp4Demuxer {
     /// The index of the access unit shown at `time_ms`: the latest one
     /// whose presentation time has come (the first one before the start,
     /// the last one past the end).
+    ///
+    /// # Arguments
+    ///
+    /// * `time_ms` - Time ms value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     pub fn frame_at(&self, time_ms: f64) -> usize {
         self.inner().map_or(0, |i| shown_at(&i.chunks, time_ms))
     }
@@ -377,6 +428,14 @@ impl Mp4Demuxer {
     /// The keyframe at or before access unit `index`: where a decoder
     /// starts to show `index` (feed `keyframe_before(index)..=index`, keep
     /// the last frame).
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     pub fn keyframe_before(&self, index: usize) -> usize {
         self.inner()
             .map_or(0, |i| keyframe_at_or_before(&i.chunks, index))
@@ -568,13 +627,15 @@ fn start_writer(
 /// Writes an encoder's H.264 access units into an MP4 file, in memory.
 ///
 /// Feed it what `VideoEncoder::recv_packet` hands out, one access unit per
-/// [`write_annexb`](Self::write_annexb), in order, at a constant `fps`; the
+/// `write_annexb`, in order, at a constant `fps`; the
 /// first one must be a keyframe with its parameter sets (an encoder's first
-/// packet is). [`finish`](Self::finish) hands the file's bytes back. A C-ABI
+/// packet is). `finish` hands the file's bytes back. A C-ABI
 /// handle like `VideoEncoder`.
 #[repr(C)]
 pub struct Mp4Muxer {
+    /// Opaque pointer to the underlying `Mp4Muxer` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -599,6 +660,16 @@ impl Default for Mp4Muxer {
 impl Mp4Muxer {
     /// A muxer for an H.264 track of `width` x `height` at `fps` frames a
     /// second. Does not open in a build without `video-native`.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    /// * `fps` - Fps value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Mp4Muxer` instance ready for configuration or use.
     pub fn create(width: u32, height: u32, fps: f32) -> Mp4Muxer {
         if !cfg!(feature = "video-native") {
             return Mp4Muxer::default();
@@ -628,14 +699,23 @@ impl Mp4Muxer {
     }
 
     /// Whether the muxer opened.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         self.inner().is_some()
     }
 
-    /// Append one access unit (Annex-B, one picture). `false` when it was
-    /// not written: no keyframe with parameter sets started the stream, the
-    /// unit holds no picture, or the file is finished ([`error`](Self::error)
-    /// says which).
+    /// Appends one Annex-B H.264 access unit to the MP4 stream, returning `false` on error (check `error`).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `write_annexb` succeeded or matched, or `false` otherwise.
     pub fn write_annexb(&mut self, data: U8Vec) -> bool {
         match self.inner_mut() {
             Some(inner) => inner.write(data.as_ref()),
@@ -644,17 +724,28 @@ impl Mp4Muxer {
     }
 
     /// Access units written so far.
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn samples_written(&self) -> u64 {
         self.inner().map_or(0, |i| i.samples)
     }
 
-    /// Close the file and hand its bytes back (empty when nothing could be
-    /// written - [`error`](Self::error) says why). A second call is empty.
+    /// Finalizes the MP4 container and returns its bytes, or an empty vector on failure (check `error`). Subsequent calls return empty.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Mp4Muxer::finish`.
     pub fn finish(&mut self) -> U8Vec {
         U8Vec::from_vec(self.inner_mut().map(MuxerInner::finish).unwrap_or_default())
     }
 
     /// The last failure; empty while all is well.
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     pub fn last_error(&self) -> AzString {
         AzString::from(self.inner().map_or_else(
             || {

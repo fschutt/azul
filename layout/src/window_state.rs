@@ -58,7 +58,7 @@ pub struct WindowCreateOptions {
     pub size_to_content: bool,
     /// If true, enables hot-reloading of CSS and resources
     pub hot_reload: bool,
-    /// An OWNED top-level window: it stays above the window that opened it (its
+    /// An owned top-level window: it stays above the window that opened it (its
     /// callback's window, filled in as `parent_window_id` when that is 0),
     /// minimises and comes back with it, and is asked to close when it closes. For
     /// an Options window, an editor, a presenter's console.
@@ -84,6 +84,14 @@ impl Default for WindowCreateOptions {
 
 impl WindowCreateOptions {
     /// Creates window options with the given layout callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `layout_callback` - Callback of type `LayoutCallbackType` invoked by `WindowCreateOptions::create` (`LayoutCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WindowCreateOptions` instance ready for configuration or use.
     pub fn create(layout_callback: impl Into<LayoutCallback>) -> Self {
         let mut options = Self::default();
         options.window_state.layout_callback = layout_callback.into();
@@ -160,24 +168,28 @@ pub struct FullWindowState {
     /// Every pointer seat OTHER than the primary (9b-ii), sorted by `seat_id`.
     /// APPENDED for ABI stability.
     ///
-    /// `mouse_state` above IS the primary seat, and is deliberately not
+    /// `mouse_state` above is the primary seat, and is deliberately not
     /// duplicated in here: two copies of one cursor are a desync waiting to
     /// happen, and every existing reader of "the mouse" keeps reading the
     /// primary. Empty on any platform that presents one cursor - Windows,
     /// macOS, Android, iOS - which is why nothing there changes. See
-    /// [`azul_core::window::PointerSeat`] for why the key is a SEAT and not a
-    /// device. Read and write through [`Self::pointer_seat`] /
-    /// [`Self::pointer_seat_mut`], which fold the primary in.
+    /// `window::PointerSeat` for why the key is a SEAT and not a
+    /// device. Read and write through `pointer_seat` /
+    /// `pointer_seat_mut`, which fold the primary in.
     pub pointer_seats: azul_core::window::PointerSeatVec,
     /// The NON-primary seats' keyboards (9b-ii-a-i), the per-seat twin of
     /// `pointer_seats`; `keyboard_state` is the primary seat's and is never
-    /// duplicated here. Read through [`Self::keyboard_seat`].
+    /// duplicated here. Read through `keyboard_seat`.
     pub keyboard_seats: azul_core::window::KeyboardSeatVec,
 }
 
 impl FullWindowState {
     /// Returns whether this window currently holds OS keyboard focus (the active window).
     /// Defaults to `true` when no focus state has been reported (for example, in headless or test runs).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_window_active(&self) -> bool {
         self.window_focused && self.flags.has_focus

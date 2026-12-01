@@ -77,7 +77,7 @@ pub struct BatteryState {
     pub present: bool,
     /// Whether the battery is on its charger: charging, or full and kept full there.
     pub charging: bool,
-    /// How full the battery is, 0 to 100; [`BatteryState::LEVEL_UNKNOWN`] (255) without a
+    /// How full the battery is, 0 to 100; `BatteryState::LEVEL_UNKNOWN` (255) without a
     /// battery or where the platform does not say.
     pub level_percent: u8,
     /// Whether the user asked the system to save power: Low Power Mode (macOS, iOS), Battery
@@ -110,6 +110,10 @@ impl BatteryState {
     };
 
     /// The battery now (see the module documentation).
+    ///
+    /// # Returns
+    ///
+    /// A new `BatteryState` instance initialized via `query` (for example `BatteryState::query(...)`).
     #[must_use]
     pub fn query() -> BatteryState {
         if super::headless_run() {
@@ -119,15 +123,25 @@ impl BatteryState {
         last_seen().unwrap_or(BatteryState::UNKNOWN)
     }
 
-    /// [`BatteryState::HEADLESS`].
+    /// `BatteryState::HEADLESS`.
+    ///
+    /// # Returns
+    ///
+    /// A new `BatteryState` instance initialized via `headless` (for example `BatteryState::headless(...)`).
     #[must_use]
     pub fn headless() -> BatteryState {
         BatteryState::HEADLESS
     }
 
-    /// Whether the device runs from a battery that is under `below_percent` full: a battery,
-    /// not on its charger, its level known and lower. `false` on mains power, without a
-    /// battery and while its level is unknown.
+    /// Returns `true` if the device is running on battery (not charging) with a known charge below `below_percent`.
+    ///
+    /// # Arguments
+    ///
+    /// * `below_percent` - Below percent value as `u8` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `runs_low` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn runs_low(&self, below_percent: u8) -> bool {
         self.present

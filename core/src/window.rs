@@ -72,6 +72,7 @@ static LAST_ICON_KEY: AtomicUsize = AtomicUsize::new(0);
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub struct IconKey {
+    /// Unique numeric identifier distinguishing cached window icon bitmaps.
     icon_id: usize,
 }
 
@@ -89,16 +90,20 @@ impl IconKey {
     }
 }
 
+/// Window graphics backend options controlling vsync, sRGB color space, hardware acceleration, and frame pacing.
 #[repr(C)]
 #[derive(PartialEq, Copy, Clone, Debug, PartialOrd, Ord, Eq, Hash)]
 pub struct RendererOptions {
+    /// Vertical synchronization preference for presenting swapchain frames.
     pub vsync: Vsync,
+    /// Whether the window framebuffer should use an sRGB color format.
     pub srgb: Srgb,
+    /// Whether hardware GPU acceleration should be requested for this window.
     pub hw_accel: HwAcceleration,
     /// The highest frame rate this window paces at, in Hz, or `None` for the
     /// refresh rate of the monitor it is on. Every frame-paced driver (the
     /// animation clock, the caret tween, the frame pump) runs at the lower
-    /// of the two - see [`RendererOptions::frame_interval_nanos`].
+    /// of the two - see `RendererOptions::frame_interval_nanos`.
     pub max_frame_rate: OptionU32,
 }
 
@@ -172,11 +177,15 @@ pub const MIN_PLAUSIBLE_REFRESH_RATE_HZ: u32 = 20;
 /// The highest refresh rate a monitor reading is believed at, in Hz.
 pub const MAX_PLAUSIBLE_REFRESH_RATE_HZ: u32 = 1000;
 
+/// Vertical blank synchronization policy for swapchain presentation.
 #[repr(C)]
 #[derive(PartialEq, Copy, Clone, Debug, PartialOrd, Ord, Eq, Hash)]
 pub enum Vsync {
+    /// Synchronize buffer swaps to vertical blank to avoid tearing.
     Enabled,
+    /// Present frames immediately without waiting for vertical blank.
     Disabled,
+    /// Use the platform default vertical synchronization setting.
     DontCare,
 }
 
@@ -187,11 +196,15 @@ impl Vsync {
     }
 }
 
+/// Window swapchain sRGB color-space request (`Enabled`, `Disabled`, or `DontCare`).
 #[repr(C)]
 #[derive(PartialEq, Copy, Clone, Debug, PartialOrd, Ord, Eq, Hash)]
 pub enum Srgb {
+    /// Request an sRGB framebuffer format.
     Enabled,
+    /// Disable sRGB framebuffer conversion.
     Disabled,
+    /// Use the backend default color format.
     DontCare,
 }
 impl Srgb {
@@ -201,11 +214,15 @@ impl Srgb {
     }
 }
 
+/// Preference controlling hardware GPU vs. software rasterizer window creation.
 #[repr(C)]
 #[derive(PartialEq, Copy, Clone, Debug, PartialOrd, Ord, Eq, Hash)]
 pub enum HwAcceleration {
+    /// Require hardware-accelerated GPU rendering.
     Enabled,
+    /// Disable hardware GPU acceleration and force software rendering.
     Disabled,
+    /// Allow the backend to select hardware or software rendering automatically.
     DontCare,
 }
 impl HwAcceleration {
@@ -215,17 +232,27 @@ impl HwAcceleration {
     }
 }
 
+/// Platform-tagged union exposing underlying OS window handles for FFI, WebGPU/Vulkan surface creation, and native embedding.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum RawWindowHandle {
+    /// iOS UIKit native window handles (`UIWindow`, `UIView`, `UIViewController`).
     IOS(IOSHandle),
+    /// macOS AppKit native window handles (`NSWindow`, `NSView`).
     MacOS(MacOSHandle),
+    /// Linux/Unix Xlib window ID and `Display` pointer.
     Xlib(XlibHandle),
+    /// Linux/Unix XCB window ID and `xcb_connection_t` pointer.
     Xcb(XcbHandle),
+    /// Linux Wayland `wl_surface` and `wl_display` pointers.
     Wayland(WaylandHandle),
+    /// Microsoft Windows `HWND` and `HINSTANCE` handles.
     Windows(WindowsHandle),
+    /// WebAssembly DOM canvas handle identifier.
     Web(WebHandle),
+    /// Android NDK `ANativeWindow` surface pointer.
     Android(AndroidHandle),
+    /// Platform or headless backend with no native window handle.
     Unsupported,
 }
 
@@ -234,29 +261,39 @@ pub enum RawWindowHandle {
 // dereferenced across threads; they are passed to platform APIs on the main thread.
 unsafe impl Send for RawWindowHandle {}
 
+/// Native UIKit object pointers backing an iOS window (`UIWindow`, `UIView`, `UIViewController`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct IOSHandle {
+    /// Pointer to the underlying `UIWindow` object (`*mut c_void`).
     pub ui_window: *mut c_void,
+    /// Pointer to the underlying `UIView` surface (`*mut c_void`).
     pub ui_view: *mut c_void,
+    /// Pointer to the owning `UIViewController` (`*mut c_void`, null if unattached).
     pub ui_view_controller: *mut c_void,
 }
 
+/// Native AppKit pointers backing a macOS window (`NSWindow` and `NSView`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct MacOSHandle {
+    /// Pointer to the underlying `NSWindow` instance (`*mut c_void`).
     pub ns_window: *mut c_void,
+    /// Pointer to the window's root content `NSView` (`*mut c_void`).
     pub ns_view: *mut c_void,
 }
 
+/// Native Xlib `Window` ID and `Display` pointer on X11.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct XlibHandle {
     /// An Xlib Window
     pub window: u64,
+    /// Pointer to the open Xlib `Display` connection (`*mut c_void`).
     pub display: *mut c_void,
 }
 
+/// Native XCB window and connection pointers on X11.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct XcbHandle {
@@ -266,6 +303,7 @@ pub struct XcbHandle {
     pub connection: *mut c_void,
 }
 
+/// Native Wayland `wl_surface` and `wl_display` pointers.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct WaylandHandle {
@@ -275,6 +313,7 @@ pub struct WaylandHandle {
     pub display: *mut c_void,
 }
 
+/// Native Win32 `HWND` window handle and `HINSTANCE` module handle.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct WindowsHandle {
@@ -284,6 +323,7 @@ pub struct WindowsHandle {
     pub hinstance: *mut c_void,
 }
 
+/// DOM canvas identifier used to attach a rendering surface in WebAssembly.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct WebHandle {
@@ -295,6 +335,7 @@ pub struct WebHandle {
     pub id: u32,
 }
 
+/// Native Android NDK `ANativeWindow` surface pointer.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AndroidHandle {
@@ -302,45 +343,81 @@ pub struct AndroidHandle {
     pub a_native_window: *mut c_void,
 }
 
+/// Platform mouse pointer cursor shape displayed over a window or hit node.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum MouseCursorType {
+    /// Default platform arrow cursor.
     #[default]
     Default,
+    /// Precise crosshair target cursor.
     Crosshair,
+    /// Pointing hand cursor typically shown for clickable links and controls.
     Hand,
+    /// Standard directional pointer arrow cursor.
     Arrow,
+    /// Four-way move cursor indicating a draggable element.
     Move,
+    /// Horizontal I-beam text selection cursor.
     Text,
+    /// Busy hourglass/spinner cursor indicating the application is unresponsive.
     Wait,
+    /// Help cursor (arrow accompanied by a question mark).
     Help,
+    /// Background activity cursor (arrow combined with small spinner).
     Progress,
+    /// Prohibited action cursor indicating drop or click is disallowed.
     NotAllowed,
+    /// Cursor indicating a context menu can be opened at this location.
     ContextMenu,
+    /// Plus-shaped cell selection cursor used in spreadsheets and grids.
     Cell,
+    /// Vertical I-beam cursor for selecting vertical text.
     VerticalText,
+    /// Cursor indicating an alias or shortcut will be created on drop.
     Alias,
+    /// Cursor indicating the dragged item will be copied on drop.
     Copy,
+    /// No-drop cursor indicating the dragged payload cannot be dropped here.
     NoDrop,
+    /// Open hand cursor indicating content can be grabbed.
     Grab,
+    /// Closed hand cursor indicating content is actively being dragged.
     Grabbing,
+    /// Omnidirectional pan/scroll cursor.
     AllScroll,
+    /// Magnifying glass with plus cursor indicating zoom-in action.
     ZoomIn,
+    /// Magnifying glass with minus cursor indicating zoom-out action.
     ZoomOut,
+    /// East (right edge) horizontal resize cursor.
     EResize,
+    /// North (top edge) vertical resize cursor.
     NResize,
+    /// North-east (top-right corner) diagonal resize cursor.
     NeResize,
+    /// North-west (top-left corner) diagonal resize cursor.
     NwResize,
+    /// South (bottom edge) vertical resize cursor.
     SResize,
+    /// South-east (bottom-right corner) diagonal resize cursor.
     SeResize,
+    /// South-west (bottom-left corner) diagonal resize cursor.
     SwResize,
+    /// West (left edge) horizontal resize cursor.
     WResize,
+    /// East-west bidirectional horizontal resize cursor.
     EwResize,
+    /// North-south bidirectional vertical resize cursor.
     NsResize,
+    /// North-east/south-west diagonal bidirectional resize cursor.
     NeswResize,
+    /// North-west/south-east diagonal bidirectional resize cursor.
     NwseResize,
+    /// Vertical divider cursor for resizing table/pane columns horizontally.
     ColResize,
+    /// Horizontal divider cursor for resizing table/pane rows vertically.
     RowResize,
 }
 
@@ -355,174 +432,303 @@ pub type ScanCode = u32;
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct KeyLocks {
+    /// Whether Caps Lock is currently toggled on.
     pub caps_lock: bool,
+    /// Whether Num Lock is currently toggled on.
     pub num_lock: bool,
+    /// Whether Scroll Lock is currently toggled on.
     pub scroll_lock: bool,
 }
 
 /// A key identified by its PHYSICAL POSITION, independent of layout.
 ///
-/// The companion to [`VirtualKeyCode`], which is the LOGICAL key — what the
+/// The companion to `VirtualKeyCode`, which is the LOGICAL key - what the
 /// user's layout says that position produces. Every modern stack splits these
 /// because they answer different questions: `KeyboardEvent.code` vs `.key` on
 /// the web, `PhysicalKey` vs `Key` in winit.
 ///
 /// `ScanCode` already carried the physical key as a raw `u32`, but a raw
-/// scancode is platform-specific and unnameable — an app cannot write
+/// scancode is platform-specific and unnameable - an app cannot write
 /// `if scancode == 17` and mean anything portable. This is the same
 /// information in a form that can be matched on.
 ///
 /// Names follow the W3C UI Events `code` values, which name each position by
 /// what it produces on US ANSI. `KeyW` is "the key where W sits on a US
-/// board" — on AZERTY the user sees Z there, and a game binding "forward"
+/// board" - on AZERTY the user sees Z there, and a game binding "forward"
 /// wants that position regardless.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PhysicalKey {
     /// The platform reported a position this enum does not name.
     Unidentified,
+    /// Physical key in the US ANSI `A` position.
     // Letters — POSITIONAL. `KeyW` is the key where W sits on US ANSI,
     // wherever the user's layout maps it: on AZERTY that key produces Z, and
     // a first-person game binding "forward" wants the position, not the
     // letter, which is the whole reason this enum exists alongside
     // `VirtualKeyCode`.
     KeyA,
+    /// Physical key in the US ANSI `B` position.
     KeyB,
+    /// Physical key in the US ANSI `C` position.
     KeyC,
+    /// Physical key in the US ANSI `D` position.
     KeyD,
+    /// Physical key in the US ANSI `E` position.
     KeyE,
+    /// Physical key in the US ANSI `F` position.
     KeyF,
+    /// Physical key in the US ANSI `G` position.
     KeyG,
+    /// Physical key in the US ANSI `H` position.
     KeyH,
+    /// Physical key in the US ANSI `I` position.
     KeyI,
+    /// Physical key in the US ANSI `J` position.
     KeyJ,
+    /// Physical key in the US ANSI `K` position.
     KeyK,
+    /// Physical key in the US ANSI `L` position.
     KeyL,
+    /// Physical key in the US ANSI `M` position.
     KeyM,
+    /// Physical key in the US ANSI `N` position.
     KeyN,
+    /// Physical key in the US ANSI `O` position.
     KeyO,
+    /// Physical key in the US ANSI `P` position.
     KeyP,
+    /// Physical key in the US ANSI `Q` position.
     KeyQ,
+    /// Physical key in the US ANSI `R` position.
     KeyR,
+    /// Physical key in the US ANSI `S` position.
     KeyS,
+    /// Physical key in the US ANSI `T` position.
     KeyT,
+    /// Physical key in the US ANSI `U` position.
     KeyU,
+    /// Physical key in the US ANSI `V` position.
     KeyV,
+    /// Physical key in the US ANSI `W` position.
     KeyW,
+    /// Physical key in the US ANSI `X` position.
     KeyX,
+    /// Physical key in the US ANSI `Y` position.
     KeyY,
+    /// Physical key in the US ANSI `Z` position.
     KeyZ,
+    /// Physical key in the US ANSI top-row digit `0` position.
     // Number row.
     Digit0,
+    /// Physical key in the US ANSI top-row digit `1` position.
     Digit1,
+    /// Physical key in the US ANSI top-row digit `2` position.
     Digit2,
+    /// Physical key in the US ANSI top-row digit `3` position.
     Digit3,
+    /// Physical key in the US ANSI top-row digit `4` position.
     Digit4,
+    /// Physical key in the US ANSI top-row digit `5` position.
     Digit5,
+    /// Physical key in the US ANSI top-row digit `6` position.
     Digit6,
+    /// Physical key in the US ANSI top-row digit `7` position.
     Digit7,
+    /// Physical key in the US ANSI top-row digit `8` position.
     Digit8,
+    /// Physical key in the US ANSI top-row digit `9` position.
     Digit9,
+    /// Physical key in the US ANSI backquote / tilde (`~`) position.
     // Punctuation, by position on the US ANSI board.
     Backquote,
+    /// Physical key in the US ANSI minus / underscore (`-_`) position.
     Minus,
+    /// Physical key in the US ANSI equals / plus (`=+`) position.
     Equal,
+    /// Physical key in the US ANSI left bracket (`[{`) position.
     BracketLeft,
+    /// Physical key in the US ANSI right bracket (`]}`) position.
     BracketRight,
+    /// Physical key in the US ANSI backslash / pipe (`\|`) position.
     Backslash,
+    /// Physical key in the US ANSI semicolon / colon (`;:`) position.
     Semicolon,
+    /// Physical key in the US ANSI apostrophe / quote (`'"`) position.
     Quote,
+    /// Physical key in the US ANSI comma / less-than (`,<`) position.
     Comma,
+    /// Physical key in the US ANSI period / greater-than (`.>`) position.
     Period,
+    /// Physical key in the US ANSI slash / question mark (`/?`) position.
     Slash,
+    /// Primary Return / Enter key.
     // Whitespace and editing.
     Enter,
+    /// Tab key.
     Tab,
+    /// Spacebar key.
     Space,
+    /// Backspace key.
     Backspace,
+    /// Escape (`Esc`) key.
     Escape,
+    /// Caps Lock toggle key.
     CapsLock,
+    /// Left Shift modifier key.
     // Modifiers, LEFT and RIGHT distinguished — which `VirtualKeyCode` can do
     // but `KeyModifiers` deliberately cannot, since a shortcut cares that
     // Shift is down and a game may care which one.
     ShiftLeft,
+    /// Right Shift modifier key.
     ShiftRight,
+    /// Left Control modifier key.
     ControlLeft,
+    /// Right Control modifier key.
     ControlRight,
+    /// Left Alt (or Option on macOS) modifier key.
     AltLeft,
+    /// Right Alt (or Option / AltGr) modifier key.
     AltRight,
+    /// Left Super / Command / Windows modifier key.
     MetaLeft,
+    /// Right Super / Command / Windows modifier key.
     MetaRight,
+    /// Application / Context Menu key between right modifiers and right Control.
     ContextMenu,
+    /// Insert navigation key.
     // Navigation.
     Insert,
+    /// Forward Delete key.
     Delete,
+    /// Home navigation key.
     Home,
+    /// End navigation key.
     End,
+    /// Page Up navigation key.
     PageUp,
+    /// Page Down navigation key.
     PageDown,
+    /// Up directional arrow key.
     ArrowUp,
+    /// Down directional arrow key.
     ArrowDown,
+    /// Left directional arrow key.
     ArrowLeft,
+    /// Right directional arrow key.
     ArrowRight,
+    /// Function key `F1`.
     // Function row.
     F1,
+    /// Function key `F2`.
     F2,
+    /// Function key `F3`.
     F3,
+    /// Function key `F4`.
     F4,
+    /// Function key `F5`.
     F5,
+    /// Function key `F6`.
     F6,
+    /// Function key `F7`.
     F7,
+    /// Function key `F8`.
     F8,
+    /// Function key `F9`.
     F9,
+    /// Function key `F10`.
     F10,
+    /// Function key `F11`.
     F11,
+    /// Function key `F12`.
     F12,
+    /// Function key `F13`.
     F13,
+    /// Function key `F14`.
     F14,
+    /// Function key `F15`.
     F15,
+    /// Function key `F16`.
     F16,
+    /// Function key `F17`.
     F17,
+    /// Function key `F18`.
     F18,
+    /// Function key `F19`.
     F19,
+    /// Function key `F20`.
     F20,
+    /// Function key `F21`.
     F21,
+    /// Function key `F22`.
     F22,
+    /// Function key `F23`.
     F23,
+    /// Function key `F24`.
     F24,
+    /// Print Screen / SysRq key.
     // System.
     PrintScreen,
+    /// Scroll Lock toggle key.
     ScrollLock,
+    /// Pause / Break key.
     Pause,
+    /// Numeric keypad Num Lock toggle key.
     // Numpad — always positional, and distinct from the number row even when
     // both produce the same character.
     NumLock,
+    /// Numeric keypad division (`/`) key.
     NumpadDivide,
+    /// Numeric keypad multiplication (`*`) key.
     NumpadMultiply,
+    /// Numeric keypad subtraction (`-`) key.
     NumpadSubtract,
+    /// Numeric keypad addition (`+`) key.
     NumpadAdd,
+    /// Numeric keypad Enter key.
     NumpadEnter,
+    /// Numeric keypad decimal point (`.`) key.
     NumpadDecimal,
+    /// Numeric keypad comma (`,`) key found on JIS/Brazilian layouts.
     NumpadComma,
+    /// Numeric keypad equals (`=`) key found on Apple extended keyboards.
     NumpadEqual,
+    /// Numeric keypad digit `0` key.
     Numpad0,
+    /// Numeric keypad digit `1` key.
     Numpad1,
+    /// Numeric keypad digit `2` key.
     Numpad2,
+    /// Numeric keypad digit `3` key.
     Numpad3,
+    /// Numeric keypad digit `4` key.
     Numpad4,
+    /// Numeric keypad digit `5` key.
     Numpad5,
+    /// Numeric keypad digit `6` key.
     Numpad6,
+    /// Numeric keypad digit `7` key.
     Numpad7,
+    /// Numeric keypad digit `8` key.
     Numpad8,
+    /// Numeric keypad digit `9` key.
     Numpad9,
+    /// Extra key between Left Shift and Z on ISO keyboards.
     // ISO/JIS keys that ANSI boards do not have.
     IntlBackslash,
+    /// JIS Ro (`_`) key next to Right Shift.
     IntlRo,
+    /// JIS Yen key left of Backspace.
     IntlYen,
+    /// Hangul / Kana / Lang1 IME toggle key.
     Lang1,
+    /// Hanja / Eisu / Lang2 IME toggle key.
     Lang2,
+    /// Japanese Henkan / Convert key.
     Convert,
+    /// Japanese Muhenkan / Non-Convert key.
     NonConvert,
+    /// Japanese Katakana/Hiragana key.
     KanaMode,
 }
 
@@ -530,10 +736,10 @@ pub enum PhysicalKey {
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct KeyboardState {
-    /// Currently pressed virtual keycode - **DO NOT USE THIS FOR TEXT INPUT**.
+    /// Currently pressed virtual keycode - **DO not USE THIS for text INPUT**.
     ///
     /// For text input, use the `text_input` parameter in callbacks.
-    /// For example entering `à` will fire a `VirtualKeyCode::Grave`, then `VirtualKeyCode::A`,
+    /// For example entering ` ` will fire a `VirtualKeyCode::Grave`, then `VirtualKeyCode::A`,
     /// so to correctly combine characters, the framework handles text composition internally.
     pub current_virtual_keycode: OptionVirtualKeyCode,
     /// Currently pressed virtual keycodes (READONLY) - it can happen that more than one key is
@@ -562,7 +768,7 @@ pub struct KeyboardState {
     pub modifiers: crate::events::KeyModifiers,
     /// Which lock keys are engaged. (READONLY)
     ///
-    /// NOT derivable from the pressed set: a lock is a toggle, so it stays on
+    /// not derivable from the pressed set: a lock is a toggle, so it stays on
     /// after the key is released and no key event describes it. It has to be
     /// read from the OS.
     pub locks: KeyLocks,
@@ -611,31 +817,59 @@ pub fn mac_shortcut_conventions() -> bool {
 
 impl KeyboardState {
     /// Returns whether either Shift key is held.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `shift_down` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn shift_down(&self) -> bool {
         self.is_key_down(VirtualKeyCode::LShift) || self.is_key_down(VirtualKeyCode::RShift)
     }
     /// Returns whether either Ctrl key is held (use `primary_down` for cross-platform Cmd/Ctrl shortcuts).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `ctrl_down` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn ctrl_down(&self) -> bool {
         self.is_key_down(VirtualKeyCode::LControl) || self.is_key_down(VirtualKeyCode::RControl)
     }
     /// Returns whether either Alt (Option) key is held.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `alt_down` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn alt_down(&self) -> bool {
         self.is_key_down(VirtualKeyCode::LAlt) || self.is_key_down(VirtualKeyCode::RAlt)
     }
     /// Returns whether either Super key (Cmd on macOS, Windows key elsewhere) is held.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `super_down` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn super_down(&self) -> bool {
         self.is_key_down(VirtualKeyCode::LWin) || self.is_key_down(VirtualKeyCode::RWin)
     }
     /// Returns whether the platform primary shortcut modifier is held (Cmd on macOS, Ctrl on other platforms).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `primary_down` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn primary_down(&self) -> bool {
         self.derived_modifiers().primary_down()
     }
     /// Returns whether `key` is currently pressed.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Keyboard virtual key code (`VirtualKeyCode`) (for example `VirtualKeyCode::Return`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_key_down(&self, key: VirtualKeyCode) -> bool {
         self.pressed_virtual_keycodes.iter().any(|k| *k == key)
@@ -766,7 +1000,7 @@ pub struct MouseState {
     /// What kind of device is currently driving the pointer. (READONLY)
     ///
     /// On `MouseState` rather than on the event because it is a property of
-    /// the DEVICE, not of one motion — an app can ask "is this a trackpad?"
+    /// the DEVICE, not of one motion - an app can ask "is this a trackpad?"
     /// from any callback, not only from inside a pointer handler.
     pub pointer_source: crate::events::PointerSource,
     /// Is the mouse cursor locked to the current window (important for applications like games)?
@@ -782,9 +1016,9 @@ pub struct MouseState {
     ///
     /// A bitmask rather than two bools because the set is open-ended: a mouse
     /// can report buttons past forward, and the shells already carry them as
-    /// `MouseButton::Other(n)`. Bit 0 is back, bit 1 is forward — see
+    /// `MouseButton::Other(n)`. Bit 0 is back, bit 1 is forward - see
     /// `MOUSE_OTHER_MASK_BACK` / `MOUSE_OTHER_MASK_FORWARD`; use
-    /// [`MouseState::back_down`] and [`MouseState::forward_down`] rather than
+    /// `MouseState::back_down` and `MouseState::forward_down` rather than
     /// testing bits by hand.
     pub other_down: u8,
 }
@@ -851,22 +1085,22 @@ pub const PRIMARY_POINTER_SEAT: u64 = 0;
 /// A SEAT is not a DEVICE. `MouseState::pointer_device_id` names the physical
 /// hardware that last drove a cursor; a seat is the cursor itself. The
 /// distinction is the whole design: on Windows, macOS, Android and iOS the OS
-/// merges every mouse into ONE cursor, so two mice are two devices driving one
+/// merges every mouse into one cursor, so two mice are two devices driving one
 /// seat - a click from the second mouse after a move from the first lands
-/// where the first left the cursor, because that IS where the cursor is.
+/// where the first left the cursor, because that is where the cursor is.
 /// Keying state by device would have split that one cursor into two entries
 /// with different positions, and dispatched the click somewhere the user
 /// could not see. Only X11 (MPX master pointers) and Wayland (one `wl_seat`
 /// per user) can present a second cursor, and only there does a second entry
 /// exist.
 ///
-/// The primary seat is NOT in `pointer_seats`; it stays `mouse_state` so
+/// The primary seat is not in `pointer_seats`; it stays `mouse_state` so
 /// every existing reader of "the mouse" keeps meaning what it meant.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct PointerSeat {
     /// The platform's identity for this cursor - an X11 master pointer id,
-    /// a Wayland seat's global name. Never [`PRIMARY_POINTER_SEAT`].
+    /// a Wayland seat's global name. Never `PRIMARY_POINTER_SEAT`.
     pub seat_id: u64,
     /// The seat's own cursor state.
     pub state: MouseState,
@@ -892,21 +1126,21 @@ impl_vec_partialeq!(PointerSeat, PointerSeatVec);
 impl_vec_mut!(PointerSeat, PointerSeatVec);
 
 /// One NON-primary keyboard seat's state (9b-ii-a-i): the per-seat twin of
-/// [`PointerSeat`].
+/// `PointerSeat`.
 ///
 /// X11 MPX pairs each master keyboard with a master
 /// pointer, and a Wayland `wl_seat` carries both; the seat id is the same
-/// number [`PointerSeat::seat_id`] uses for that pairing, so a keystroke and
+/// number `PointerSeat::seat_id` uses for that pairing, so a keystroke and
 /// a click from the same person carry the same seat. The primary seat's
 /// keyboard is `FullWindowState::keyboard_state`, never listed here.
 ///
-/// FOCUS IS SHARED: azul has one focused node, so every seat's keys reach
+/// FOCUS is shared: azul has one focused node, so every seat's keys reach
 /// it (MPX's per-keyboard focus is not modelled - 9b-ii-a-i-d).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct KeyboardSeat {
     /// The seat's identity - the same id as the seat's pointer. Never
-    /// [`PRIMARY_POINTER_SEAT`].
+    /// `PRIMARY_POINTER_SEAT`.
     pub seat_id: u64,
     /// The seat's own keyboard state.
     pub state: KeyboardState,
@@ -932,9 +1166,11 @@ impl_vec_clone!(KeyboardSeat, KeyboardSeatVec, KeyboardSeatVecDestructor);
 impl_vec_partialeq!(KeyboardSeat, KeyboardSeatVec);
 impl_vec_mut!(KeyboardSeat, KeyboardSeatVec);
 
+/// Ordered sequence of virtual keys pressed together as a keyboard shortcut chord.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub struct VirtualKeyCodeCombo {
+    /// Keys participating in the chord combination.
     pub keys: VirtualKeyCodeVec,
 }
 
@@ -945,13 +1181,17 @@ impl_option!(
     [Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord]
 );
 
+/// Determines whether this context menu should pop up on a left, right or middle click
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 #[derive(Default)]
 pub enum ContextMenuMouseButton {
+    /// Open context menu on `right` mouse button click.
     #[default]
     Right,
+    /// Open context menu on `middle` mouse button click.
     Middle,
+    /// Open context menu on `left` mouse button click.
     Left,
 }
 
@@ -1022,13 +1262,17 @@ pub fn process_system_scroll(delta: LogicalPosition, hit_scrollbar: bool) -> Scr
     }
 }
 
+/// Cursor coordinates relative to the window viewport (`InWindow`, `OutOfWindow`, or `Uninitialized`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum CursorPosition {
+    /// Cursor left the window viewport; stores last known relative position.
     OutOfWindow(LogicalPosition),
+    /// Initial cursor state before any pointer motion has been observed.
     #[default]
     Uninitialized,
+    /// Cursor is inside the window viewport at the carried `LogicalPosition`.
     InWindow(LogicalPosition),
 }
 
@@ -1052,7 +1296,7 @@ impl CursorPosition {
 ///
 /// Every field here maps onto a `webrender::DebugFlags` bit except
 /// `show_hit_test_areas`, which is azul's own overlay. Populate it from the
-/// environment with [`DebugState::from_lookup`] (the verbs: [`DebugState::from_overlay_spec`]) — see that function for
+/// environment with `DebugState::from_lookup` (the verbs: `DebugState::from_overlay_spec`) - see that function for
 /// the verb list and why the hit-test overlay is no longer `debug_assertions`-only.
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
@@ -1061,35 +1305,62 @@ pub struct DebugState {
     ///
     /// azul's own overlay, not a webrender flag: the compositor draws it while
     /// emitting `DisplayListItem::HitTestArea`, so it shows exactly the regions
-    /// the hit tester will actually consider — which is the question you have
+    /// the hit tester will actually consider - which is the question you have
     /// when a click does nothing, or lands on the wrong node.
     pub show_hit_test_areas: bool,
+    /// Displays WebRender's on-screen performance profiler overlay.
     pub profiler_dbg: bool,
+    /// Overlays intermediate render-target textures on the framebuffer.
     pub render_target_dbg: bool,
+    /// Displays WebRender's texture atlas allocation debug overlay.
     pub texture_cache_dbg: bool,
+    /// Enables GPU timer queries for render pass timing.
     pub gpu_time_queries: bool,
+    /// Enables GPU pipeline sample count queries.
     pub gpu_sample_queries: bool,
+    /// Disables draw-call batching for debugging shader/batch splits.
     pub disable_batching: bool,
+    /// Displays per-pipeline WebRender frame epochs on screen.
     pub epochs: bool,
+    /// Forwards OpenGL driver debug messages to stderr/logs.
     pub echo_driver_messages: bool,
+    /// Visualizes fragment overdraw heat map across the viewport.
     pub show_overdraw: bool,
+    /// Overlays GPU cache page allocation diagnostics.
     pub gpu_cache_dbg: bool,
+    /// Clears evicted texture-cache regions to solid color to catch stale reads.
     pub texture_cache_dbg_clear_evicted: bool,
+    /// Outlines cached WebRender picture tiles and dirty invalidations.
     pub picture_caching_dbg: bool,
+    /// Displays bounding rects of rendered WebRender primitives.
     pub primitive_dbg: bool,
+    /// Displays magnifier zoom inspection overlay.
     pub zoom_dbg: bool,
+    /// Simulates small-screen rendering constraints.
     pub small_screen: bool,
+    /// Skips opaque front-to-back pass during frame rendering.
     pub disable_opaque_pass: bool,
+    /// Skips alpha-blended transparency pass during frame rendering.
     pub disable_alpha_pass: bool,
+    /// Disables rounded/complex clip mask generation.
     pub disable_clip_masks: bool,
+    /// Skips rendering glyph text primitives.
     pub disable_text_prims: bool,
+    /// Skips rendering linear/radial/conic gradient primitives.
     pub disable_gradient_prims: bool,
+    /// Replaces rendered images with solid diagnostic rectangles.
     pub obscure_images: bool,
+    /// Highlights re-rasterized glyphs by flashing them when updated.
     pub glyph_flashing: bool,
+    /// Shows WebRender smart frame-time warning indicator.
     pub smart_profiler: bool,
+    /// Logs detailed tile invalidation reasons per frame.
     pub invalidation_dbg: bool,
+    /// Enables verbose tile cache logging.
     pub tile_cache_logging_dbg: bool,
+    /// Captures frame profiler snapshots when enabled.
     pub profiler_capture: bool,
+    /// Forces picture cache tiles to re-rasterize every frame.
     pub force_picture_invalidation: bool,
 }
 
@@ -1170,6 +1441,7 @@ impl DebugState {
     }
 }
 
+/// Active multi-touch state tracked per window frame.
 #[derive(Debug, Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct TouchState {
@@ -1181,15 +1453,15 @@ pub struct TouchState {
     /// Intermediate samples the OS captured BETWEEN this frame and the last,
     /// oldest first. APPENDED for ABI stability.
     ///
-    /// A digitizer samples far faster than the display refreshes — 120 Hz or
-    /// 240 Hz against 60 — and the OS delivers only the newest position per
+    /// A digitizer samples far faster than the display refreshes - 120 Hz or
+    /// 240 Hz against 60 - and the OS delivers only the newest position per
     /// frame, because that is what a button or a scroll view wants. A drawing
     /// app wants all of them: a fast stroke rendered from one point per frame
     /// is a polyline with visible corners, and the samples that would have
     /// rounded it were captured and discarded.
     ///
     /// Empty when the platform does not report them, or when nothing moved
-    /// between frames. The current `touch_points` entry is NOT repeated here.
+    /// between frames. The current `touch_points` entry is not repeated here.
     pub coalesced_points: TouchPointVec,
     /// Where the OS predicts the touch is about to go, oldest first.
     /// APPENDED for ABI stability.
@@ -1198,7 +1470,7 @@ pub struct TouchState {
     /// often as the user changes direction. They exist to hide latency: a
     /// stroke drawn through them appears to keep up with the finger, and the
     /// app discards and redraws them next frame when the real samples arrive.
-    /// Never persist them — committing a predicted point to a document means
+    /// Never persist them - committing a predicted point to a document means
     /// committing a guess.
     pub predicted_points: TouchPointVec,
 }
@@ -1221,7 +1493,7 @@ pub enum TouchToolType {
     Stylus,
     /// The inverted end of a stylus.
     Eraser,
-    /// A resting palm — the digitizer classified this contact as accidental.
+    /// A resting palm - the digitizer classified this contact as accidental.
     Palm,
     /// A mouse, reported through the touch stream (Android `SOURCE_MOUSE`
     /// contacts, some digitizer pucks).
@@ -1256,7 +1528,7 @@ pub struct TouchPoint {
     /// Minor axis of the contact ellipse, in logical px. `0.0` = not reported.
     pub minor: f32,
     /// Rotation of the contact ellipse, radians clockwise from the x-axis.
-    /// `0.0` when unreported OR when a circular contact makes it meaningless —
+    /// `0.0` when unreported or when a circular contact makes it meaningless -
     /// check `major`/`minor` before trusting it.
     pub orientation_rad: f32,
     /// What is touching. `Unknown` where the platform does not classify.
@@ -1471,11 +1743,15 @@ impl Default for Monitor {
         }
     }
 }
+/// Monitor display resolution, color bit depth, and refresh rate used for exclusive fullscreen.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct VideoMode {
+    /// Resolution width and height in pixels.
     pub size: LayoutSize,
+    /// Bits per pixel of the display color mode (typically `24` or `32`).
     pub bit_depth: u16,
+    /// Display vertical refresh rate in Hertz (Hz).
     pub refresh_rate: u16,
 }
 
@@ -1503,6 +1779,7 @@ impl_vec_partialord!(VideoMode, VideoModeVec);
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum WindowPosition {
+    /// Window position has not been initialized yet and will follow platform/system placement.
     #[default]
     Uninitialized,
     /// Absolute position on the virtual screen (physical px). The default for
@@ -1512,7 +1789,7 @@ pub enum WindowPosition {
     /// child windows (menus, dropdowns, popups) together with
     /// `WindowCreateOptions.parent_window_id`: the backend resolves the final
     /// screen position as `parent_top_left + offset`. This is robust where
-    /// absolute screen coordinates aren't available — notably Wayland, whose
+    /// absolute screen coordinates aren't available - notably Wayland, whose
     /// `xdg_popup` / subsurface protocol positions relative to the parent. Falls
     /// back to absolute (`offset` from origin) if there is no parent.
     RelativeToParentWindow(PhysicalPositionI32),
@@ -1525,11 +1802,14 @@ pub enum WindowPosition {
 /// IME composition window rectangle (cursor position + height)
 #[derive(Default)]
 pub enum ImePosition {
+    /// No active IME composition candidate box position.
     #[default]
     Uninitialized,
+    /// Active IME composition bounding rectangle on screen.
     Initialized(LogicalRect),
 }
 
+/// Mutable window presentation state including frame mode, decorations, background material, type, and close flags.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct WindowFlags {
@@ -1582,7 +1862,7 @@ pub struct WindowFlags {
     /// system animation (`Slow*`) or transitions immediately (`Fast*`). On
     /// other platforms `Slow*` and `Fast*` behave identically.
     ///
-    /// The actual current frame state still lives in [`WindowFlags::frame`]; this
+    /// The actual current frame state still lives in `WindowFlags::frame`; this
     /// field only describes how the next transition should be performed.
     pub fullscreen_mode: FullScreenMode,
     /// Draw UNDER the notch, the home indicator and the status bar (10c-v).
@@ -1649,9 +1929,13 @@ pub enum WindowType {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub enum WindowFrame {
+    /// Standard floating or tiled resizable window state.
     Normal,
+    /// Window minimized / iconified to the dock or taskbar.
     Minimized,
+    /// Window expanded to fill the monitor work area.
     Maximized,
+    /// Window occupying the entire monitor in borderless fullscreen mode.
     Fullscreen,
 }
 
@@ -1809,9 +2093,13 @@ impl WindowFlags {
 #[derive(Debug, Default, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct PlatformSpecificOptions {
+    /// Win32-specific window creation and icon options.
     pub windows_options: WindowsWindowOptions,
+    /// X11 and Wayland-specific window and CSD theme options.
     pub linux_options: LinuxWindowOptions,
+    /// macOS AppKit (`NSWindow`) titlebar and layer options.
     pub mac_options: MacWindowOptions,
+    /// WebAssembly canvas-specific options.
     pub wasm_options: WasmWindowOptions,
 }
 
@@ -1822,14 +2110,15 @@ unsafe impl Sync for PlatformSpecificOptions {}
                                              // threads (see note above)
 unsafe impl Send for PlatformSpecificOptions {}
 
+/// Win32-specific window creation flags and icons.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct WindowsWindowOptions {
-    /// STARTUP ONLY: Whether the window should allow drag + drop operations (default: true)
+    /// STARTUP only: Whether the window should allow drag + drop operations (default: true)
     pub allow_drag_and_drop: bool,
-    /// STARTUP ONLY: Sets `WS_EX_NOREDIRECTIONBITMAP`
+    /// STARTUP only: Sets `WS_EX_NOREDIRECTIONBITMAP`
     pub no_redirection_bitmap: bool,
-    /// STARTUP ONLY: Window icon (decoded bytes), appears at the top right corner of the window
+    /// STARTUP only: Window icon (decoded bytes), appears at the top right corner of the window
     pub window_icon: OptionWindowIcon,
     /// READWRITE: Taskbar icon (decoded bytes), usually 256x256x4 bytes large (`ICON_BIG`).
     ///
@@ -1853,7 +2142,7 @@ impl Default for WindowsWindowOptions {
 }
 
 /// X window type. Maps directly to
-/// [`_NET_WM_WINDOW_TYPE`](https://specifications.freedesktop.org/wm-spec/wm-spec-1.5.html).
+/// `_NET_WM_WINDOW_TYPE`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -1904,13 +2193,17 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
+/// Window manager urgency / attention request level (taskbar flash or dock bounce).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum UserAttentionType {
+    /// Clear any active user-attention request.
     #[default]
     None,
+    /// High-urgency notification (continuous taskbar highlight or bounce until focused).
     Critical,
+    /// Low-urgency notification (single bounce or brief taskbar flash).
     Informational,
 }
 
@@ -1918,9 +2211,13 @@ pub enum UserAttentionType {
 #[derive(Debug, Default, Copy, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
 #[repr(C)]
 pub struct LinuxDecorationsState {
+    /// Whether the user is currently dragging the client-side titlebar to move the window.
     pub is_dragging_titlebar: bool,
+    /// Whether the pointer is hovering over the titlebar close button.
     pub close_button_hover: bool,
+    /// Whether the pointer is hovering over the titlebar maximize/restore button.
     pub maximize_button_hover: bool,
+    /// Whether the pointer is hovering over the titlebar minimize button.
     pub minimize_button_hover: bool,
 }
 
@@ -1930,10 +2227,13 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, PartialOrd, Ord, Eq, Hash]
 );
 
+/// Linux X11 and Wayland window creation and runtime decoration options.
 #[derive(Debug, Default, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct LinuxWindowOptions {
+    /// Optional client-side decoration color and font theme used under Wayland.
     pub wayland_theme: OptionWaylandTheme,
+    /// Optional window icon bitmap set on X11 `_NET_WM_ICON` and taskbar entries.
     pub window_icon: OptionWindowIcon,
     /// Build window with `_GTK_THEME_VARIANT` hint set to the specified value. Currently only
     /// relevant on X11. Can only be set at window creation, can't be changed in callbacks.
@@ -1961,6 +2261,7 @@ pub struct LinuxWindowOptions {
     pub x11_base_size: OptionLogicalSize,
     /// (Unimplemented) - Can only be set at window creation, can't be changed in callbacks.
     pub x11_screen: OptionI32,
+    /// Urgency hint asking the window manager or panel to highlight the window.
     pub request_user_attention: UserAttentionType,
     /// X11-specific: Client-side decoration state (drag position, button hover, etc.)
     pub x11_decorations_state: OptionLinuxDecorationsState,
@@ -1969,6 +2270,7 @@ pub struct LinuxWindowOptions {
     pub x11_override_redirect: bool,
 }
 
+/// Opaque pointer to a native X11 `Visual` structure (`*const c_void`).
 pub type X11Visual = *const c_void;
 impl_option!(
     X11Visual,
@@ -1980,12 +2282,23 @@ impl_option!(
 #[derive(Debug, Default, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub struct AzStringPair {
+    /// Key string of the key-value pair.
     pub key: AzString,
+    /// Value string associated with `key`.
     pub value: AzString,
 }
 
 impl AzStringPair {
     /// A pair from its two halves.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StringPair` instance ready for configuration or use.
     #[must_use]
     pub const fn create(key: AzString, value: AzString) -> Self {
         Self { key, value }
@@ -2100,10 +2413,12 @@ pub struct MacWindowOptions {
 // `_`-prefixed fields are C-ABI/api.json names; cannot rename.
 #[allow(clippy::pub_underscore_fields)]
 pub struct WasmWindowOptions {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     // empty for now, single field must be present for ABI compat - always set to 0
     pub _reserved: u8,
 }
 
+/// Transition mode (`SlowFullScreen` vs. `FastFullScreen`) when entering fullscreen.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -2123,54 +2438,99 @@ pub enum FullScreenMode {
     FastWindowed,
 }
 
+/// Color and font configuration for Wayland client-side window titlebar decorations (`active` and `inactive` states).
 // Translation type because in winit 24.0 the WinitWaylandTheme is a trait instead
 // of a struct, which makes things more complicated
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct WaylandTheme {
+    /// Wayland titlebar background color when the window is active.
     pub title_bar_active_background_color: ColorU,
+    /// Wayland titlebar separator color when the window is active.
     pub title_bar_active_separator_color: ColorU,
+    /// Wayland titlebar text color when the window is active.
     pub title_bar_active_text_color: ColorU,
+    /// Wayland titlebar background color when the window is inactive.
     pub title_bar_inactive_background_color: ColorU,
+    /// Wayland titlebar separator color when the window is inactive.
     pub title_bar_inactive_separator_color: ColorU,
+    /// Wayland titlebar text color when the window is inactive.
     pub title_bar_inactive_text_color: ColorU,
+    /// Foreground color of the maximize titlebar button when idle in an inactive window.
     pub maximize_idle_foreground_inactive_color: ColorU,
+    /// Foreground color of the minimize titlebar button when idle in an inactive window.
     pub minimize_idle_foreground_inactive_color: ColorU,
+    /// Foreground color of the close titlebar button when idle in an inactive window.
     pub close_idle_foreground_inactive_color: ColorU,
+    /// Foreground color of the maximize titlebar button when hovered in an inactive window.
     pub maximize_hovered_foreground_inactive_color: ColorU,
+    /// Foreground color of the minimize titlebar button when hovered in an inactive window.
     pub minimize_hovered_foreground_inactive_color: ColorU,
+    /// Foreground color of the close titlebar button when hovered in an inactive window.
     pub close_hovered_foreground_inactive_color: ColorU,
+    /// Foreground color of the maximize titlebar button when disabled in an inactive window.
     pub maximize_disabled_foreground_inactive_color: ColorU,
+    /// Foreground color of the minimize titlebar button when disabled in an inactive window.
     pub minimize_disabled_foreground_inactive_color: ColorU,
+    /// Foreground color of the close titlebar button when disabled in an inactive window.
     pub close_disabled_foreground_inactive_color: ColorU,
+    /// Background color of the maximize titlebar button when idle in an inactive window.
     pub maximize_idle_background_inactive_color: ColorU,
+    /// Background color of the minimize titlebar button when idle in an inactive window.
     pub minimize_idle_background_inactive_color: ColorU,
+    /// Background color of the close titlebar button when idle in an inactive window.
     pub close_idle_background_inactive_color: ColorU,
+    /// Background color of the maximize titlebar button when hovered in an inactive window.
     pub maximize_hovered_background_inactive_color: ColorU,
+    /// Background color of the minimize titlebar button when hovered in an inactive window.
     pub minimize_hovered_background_inactive_color: ColorU,
+    /// Background color of the close titlebar button when hovered in an inactive window.
     pub close_hovered_background_inactive_color: ColorU,
+    /// Background color of the maximize titlebar button when disabled in an inactive window.
     pub maximize_disabled_background_inactive_color: ColorU,
+    /// Background color of the minimize titlebar button when disabled in an inactive window.
     pub minimize_disabled_background_inactive_color: ColorU,
+    /// Background color of the close titlebar button when disabled in an inactive window.
     pub close_disabled_background_inactive_color: ColorU,
+    /// Foreground color of the maximize titlebar button when idle in an active window.
     pub maximize_idle_foreground_active_color: ColorU,
+    /// Foreground color of the minimize titlebar button when idle in an active window.
     pub minimize_idle_foreground_active_color: ColorU,
+    /// Foreground color of the close titlebar button when idle in an active window.
     pub close_idle_foreground_active_color: ColorU,
+    /// Foreground color of the maximize titlebar button when hovered in an active window.
     pub maximize_hovered_foreground_active_color: ColorU,
+    /// Foreground color of the minimize titlebar button when hovered in an active window.
     pub minimize_hovered_foreground_active_color: ColorU,
+    /// Foreground color of the close titlebar button when hovered in an active window.
     pub close_hovered_foreground_active_color: ColorU,
+    /// Foreground color of the maximize titlebar button when disabled in an active window.
     pub maximize_disabled_foreground_active_color: ColorU,
+    /// Foreground color of the minimize titlebar button when disabled in an active window.
     pub minimize_disabled_foreground_active_color: ColorU,
+    /// Foreground color of the close titlebar button when disabled in an active window.
     pub close_disabled_foreground_active_color: ColorU,
+    /// Background color of the maximize titlebar button when idle in an active window.
     pub maximize_idle_background_active_color: ColorU,
+    /// Background color of the minimize titlebar button when idle in an active window.
     pub minimize_idle_background_active_color: ColorU,
+    /// Background color of the close titlebar button when idle in an active window.
     pub close_idle_background_active_color: ColorU,
+    /// Background color of the maximize titlebar button when hovered in an active window.
     pub maximize_hovered_background_active_color: ColorU,
+    /// Background color of the minimize titlebar button when hovered in an active window.
     pub minimize_hovered_background_active_color: ColorU,
+    /// Background color of the close titlebar button when hovered in an active window.
     pub close_hovered_background_active_color: ColorU,
+    /// Background color of the maximize titlebar button when disabled in an active window.
     pub maximize_disabled_background_active_color: ColorU,
+    /// Background color of the minimize titlebar button when disabled in an active window.
     pub minimize_disabled_background_active_color: ColorU,
+    /// Background color of the close titlebar button when disabled in an active window.
     pub close_disabled_background_active_color: ColorU,
+    /// Font family name used to render the window titlebar text on Wayland.
     pub title_bar_font: AzString,
+    /// Font size in points/pixels used for the Wayland titlebar title.
     pub title_bar_font_size: f32,
 }
 
@@ -2186,6 +2546,7 @@ pub struct WaylandTheme {
 /// decision — the list is engine policy, not shell policy.
 pub static CSS_BREAKPOINTS: &[f32] = &[320.0, 480.0, 640.0, 768.0, 1024.0, 1280.0, 1440.0, 1920.0];
 
+/// Logical and physical dimensions plus min/max sizing constraints for a window.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd)]
 #[repr(C)]
 pub struct WindowSize {
@@ -2253,6 +2614,7 @@ impl Default for WindowSize {
     }
 }
 
+/// Rendering backend selection strategy (hardware GPU, software CPU, or both).
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Ord, Eq, Hash)]
 pub enum RendererType {
@@ -2318,172 +2680,335 @@ impl AcceleratorKey {
     }
 }
 
-/// Symbolic name for a keyboard key, does NOT take the keyboard locale into account
+/// Symbolic name for a keyboard key, does not take the keyboard locale into account
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum VirtualKeyCode {
+    /// Top-row digit `1` virtual key.
     Key1,
+    /// Top-row digit `2` virtual key.
     Key2,
+    /// Top-row digit `3` virtual key.
     Key3,
+    /// Top-row digit `4` virtual key.
     Key4,
+    /// Top-row digit `5` virtual key.
     Key5,
+    /// Top-row digit `6` virtual key.
     Key6,
+    /// Top-row digit `7` virtual key.
     Key7,
+    /// Top-row digit `8` virtual key.
     Key8,
+    /// Top-row digit `9` virtual key.
     Key9,
+    /// Top-row digit `0` virtual key.
     Key0,
+    /// Letter `A` virtual key.
     A,
+    /// Letter `B` virtual key.
     B,
+    /// Letter `C` virtual key.
     C,
+    /// Letter `D` virtual key.
     D,
+    /// Letter `E` virtual key.
     E,
+    /// Letter `F` virtual key.
     F,
+    /// Letter `G` virtual key.
     G,
+    /// Letter `H` virtual key.
     H,
+    /// Letter `I` virtual key.
     I,
+    /// Letter `J` virtual key.
     J,
+    /// Letter `K` virtual key.
     K,
+    /// Letter `L` virtual key.
     L,
+    /// Letter `M` virtual key.
     M,
+    /// Letter `N` virtual key.
     N,
+    /// Letter `O` virtual key.
     O,
+    /// Letter `P` virtual key.
     P,
+    /// Letter `Q` virtual key.
     Q,
+    /// Letter `R` virtual key.
     R,
+    /// Letter `S` virtual key.
     S,
+    /// Letter `T` virtual key.
     T,
+    /// Letter `U` virtual key.
     U,
+    /// Letter `V` virtual key.
     V,
+    /// Letter `W` virtual key.
     W,
+    /// Letter `X` virtual key.
     X,
+    /// Letter `Y` virtual key.
     Y,
+    /// Letter `Z` virtual key.
     Z,
+    /// Escape (`Esc`) key.
     Escape,
+    /// Function key `F1`.
     F1,
+    /// Function key `F2`.
     F2,
+    /// Function key `F3`.
     F3,
+    /// Function key `F4`.
     F4,
+    /// Function key `F5`.
     F5,
+    /// Function key `F6`.
     F6,
+    /// Function key `F7`.
     F7,
+    /// Function key `F8`.
     F8,
+    /// Function key `F9`.
     F9,
+    /// Function key `F10`.
     F10,
+    /// Function key `F11`.
     F11,
+    /// Function key `F12`.
     F12,
+    /// Function key `F13`.
     F13,
+    /// Function key `F14`.
     F14,
+    /// Function key `F15`.
     F15,
+    /// Function key `F16`.
     F16,
+    /// Function key `F17`.
     F17,
+    /// Function key `F18`.
     F18,
+    /// Function key `F19`.
     F19,
+    /// Function key `F20`.
     F20,
+    /// Function key `F21`.
     F21,
+    /// Function key `F22`.
     F22,
+    /// Function key `F23`.
     F23,
+    /// Function key `F24`.
     F24,
+    /// Print Screen / Snapshot key.
     Snapshot,
+    /// Scroll Lock key.
     Scroll,
+    /// Pause / Break key.
     Pause,
+    /// Insert key.
     Insert,
+    /// Home key.
     Home,
+    /// Forward Delete key.
     Delete,
+    /// End key.
     End,
+    /// Page Down key.
     PageDown,
+    /// Page Up key.
     PageUp,
+    /// Left arrow key.
     Left,
+    /// Up arrow key.
     Up,
+    /// Right arrow key.
     Right,
+    /// Down arrow key.
     Down,
+    /// Backspace key.
     Back,
+    /// Return / Enter key.
     Return,
+    /// Spacebar key.
     Space,
+    /// Multi-key Compose key.
     Compose,
+    /// Circumflex / Caret (`^`) key.
     Caret,
+    /// Numeric keypad Num Lock toggle key.
     Numlock,
+    /// Numeric keypad digit `0` key.
     Numpad0,
+    /// Numeric keypad digit `1` key.
     Numpad1,
+    /// Numeric keypad digit `2` key.
     Numpad2,
+    /// Numeric keypad digit `3` key.
     Numpad3,
+    /// Numeric keypad digit `4` key.
     Numpad4,
+    /// Numeric keypad digit `5` key.
     Numpad5,
+    /// Numeric keypad digit `6` key.
     Numpad6,
+    /// Numeric keypad digit `7` key.
     Numpad7,
+    /// Numeric keypad digit `8` key.
     Numpad8,
+    /// Numeric keypad digit `9` key.
     Numpad9,
+    /// Numeric keypad addition (`+`) key.
     NumpadAdd,
+    /// Numeric keypad division (`/`) key.
     NumpadDivide,
+    /// Numeric keypad decimal (`.`) key.
     NumpadDecimal,
+    /// Numeric keypad comma (`,`) key.
     NumpadComma,
+    /// Numeric keypad Enter key.
     NumpadEnter,
+    /// Numeric keypad equals (`=`) key.
     NumpadEquals,
+    /// Numeric keypad multiplication (`*`) key.
     NumpadMultiply,
+    /// Numeric keypad subtraction (`-`) key.
     NumpadSubtract,
+    /// Brazilian ABNT2 C1 (`/?`) key.
     AbntC1,
+    /// Brazilian ABNT2 C2 keypad dot key.
     AbntC2,
+    /// Apostrophe (`'`) key.
     Apostrophe,
+    /// Application / Context Menu key.
     Apps,
+    /// Asterisk (`*`) key.
     Asterisk,
+    /// Commercial at (`@`) key.
     At,
+    /// Japanese AX key.
     Ax,
+    /// Backslash (`\`) key.
     Backslash,
+    /// Multimedia Calculator launch key.
     Calculator,
+    /// Caps Lock key.
     Capital,
+    /// Colon (`:`) key.
     Colon,
+    /// Comma (`,`) key.
     Comma,
+    /// Japanese Convert IME key.
     Convert,
+    /// Equals (`=`) key.
     Equals,
+    /// Grave accent / Backtick (`` ` ``) key.
     Grave,
+    /// Japanese Kana IME key.
     Kana,
+    /// Japanese Kanji IME key.
     Kanji,
+    /// Left Alt modifier key.
     LAlt,
+    /// Left square bracket (`[`) key.
     LBracket,
+    /// Left Control modifier key.
     LControl,
+    /// Left Shift modifier key.
     LShift,
+    /// Left Windows / Super / Command modifier key.
     LWin,
+    /// Multimedia Mail launch key.
     Mail,
+    /// Multimedia Media Select key.
     MediaSelect,
+    /// Multimedia Stop key.
     MediaStop,
+    /// Minus / Hyphen (`-`) key.
     Minus,
+    /// Audio volume Mute key.
     Mute,
+    /// Multimedia My Computer launch key.
     MyComputer,
+    /// Browser/application Forward navigation key.
     NavigateForward,
+    /// Browser/application Back navigation key.
     NavigateBackward,
+    /// Multimedia Next Track key.
     NextTrack,
+    /// Japanese Non-Convert IME key.
     NoConvert,
+    /// ISO 102nd key (`<>` / backslash beside Left Shift).
     OEM102,
+    /// Period (`.`) key.
     Period,
+    /// Multimedia Play/Pause toggle key.
     PlayPause,
+    /// Plus (`+`) key.
     Plus,
+    /// System Power key.
     Power,
+    /// Multimedia Previous Track key.
     PrevTrack,
+    /// Right Alt (or AltGr) modifier key.
     RAlt,
+    /// Right square bracket (`]`) key.
     RBracket,
+    /// Right Control modifier key.
     RControl,
+    /// Right Shift modifier key.
     RShift,
+    /// Right Windows / Super / Command modifier key.
     RWin,
+    /// Semicolon (`;`) key.
     Semicolon,
+    /// Forward slash (`/`) key.
     Slash,
+    /// System Sleep key.
     Sleep,
+    /// Stop key.
     Stop,
+    /// SysRq / Print Screen key.
     Sysrq,
+    /// Tab key.
     Tab,
+    /// Japanese Underscore (`_`) key.
     Underline,
+    /// Unlabeled vendor-specific key.
     Unlabeled,
+    /// Audio Volume Down key.
     VolumeDown,
+    /// Audio Volume Up key.
     VolumeUp,
+    /// System Wake key.
     Wake,
+    /// Web browser Back key.
     WebBack,
+    /// Web browser Favorites / Bookmarks key.
     WebFavorites,
+    /// Web browser Forward key.
     WebForward,
+    /// Web browser Home key.
     WebHome,
+    /// Web browser Refresh / Reload key.
     WebRefresh,
+    /// Web browser Search key.
     WebSearch,
+    /// Web browser Stop loading key.
     WebStop,
+    /// Japanese Yen (`JPY`) key.
     Yen,
+    /// Dedicated Copy key.
     Copy,
+    /// Dedicated Paste key.
     Paste,
+    /// Dedicated Cut key.
     Cut,
 }
 
@@ -2727,7 +3252,9 @@ impl VirtualKeyCode {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct SmallWindowIconBytes {
+    /// Cache key identifying this 16x16 or 32x32 small window icon.
     pub key: IconKey,
+    /// Raw RGBA8 pixel bytes for the small titlebar icon.
     pub rgba_bytes: U8Vec,
 }
 
@@ -2735,14 +3262,18 @@ pub struct SmallWindowIconBytes {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct LargeWindowIconBytes {
+    /// Cache key identifying this large window icon.
     pub key: IconKey,
+    /// Raw RGBA8 pixel bytes for the large window / alt-tab switcher icon.
     pub rgba_bytes: U8Vec,
 }
 
+/// Window icon bitmap wrapper holding small (titlebar) or large (switcher) RGBA icon data.
 // Window icon that usually appears in the top-left corner of the window
 #[derive(Debug, Clone)]
 #[repr(C, u8)]
 pub enum WindowIcon {
+    /// Small window titlebar icon (typically 16x16 or 32x32 RGBA).
     Small(SmallWindowIconBytes),
     /// 32x32x4 bytes icon
     Large(LargeWindowIconBytes),
@@ -2799,7 +3330,9 @@ impl Hash for WindowIcon {
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct TaskBarIcon {
+    /// Cache key identifying this taskbar icon bitmap.
     pub key: IconKey,
+    /// Raw RGBA8 pixel bytes (`width * height * 4`) for the Windows taskbar `ICON_BIG` icon.
     pub rgba_bytes: U8Vec,
 }
 
@@ -2842,7 +3375,7 @@ impl Hash for TaskBarIcon {
 /// A built-in system dialog the engine presents on the app's behalf.
 ///
 /// Invoked via `CallbackInfo::invoke_system_dialog`. These dialogs are
-/// rendered by azul itself in a new window that is ALWAYS CPU-rendered — a
+/// rendered by azul itself in a new window that is always CPU-rendered - a
 /// dialog reporting a problem (possibly a GPU problem) must not depend on
 /// the GPU working.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -2853,11 +3386,11 @@ pub enum SysDialogType {
     /// `AppConfig.report_problem`, or saved to disk when no address is set.
     ReportProblem,
     /// "Check for updates": runs the update check on a background thread,
-    /// shows the release's Markdown changelog, and — only where the install
-    /// permits self-update and the user consents — downloads and applies it.
+    /// shows the release's Markdown changelog, and - only where the install
+    /// permits self-update and the user consents - downloads and applies it.
     /// Package-managed installs get a "update via your package manager" note.
     UpdateVersion,
-    /// "Data collection": the telemetry consent dialog. Lists EVERY
+    /// "Data collection": the telemetry consent dialog. Lists every
     /// instrument the app can record with per-metric checkmarks, the four
     /// signal switches (crashes / logs / metrics / app state on crash), and
     /// "remember for all azul apps" (writes the machine-wide shared config).

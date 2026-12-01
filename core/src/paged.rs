@@ -80,9 +80,13 @@ impl FragmentationContext {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[repr(C)] // crosses the C API in `PageSetup` (9g-ii-f-i)
 pub struct PageMargins {
+    /// Top page margin in CSS points/millimeters.
     pub top: f32,
+    /// Right page margin.
     pub right: f32,
+    /// Bottom page margin.
     pub bottom: f32,
+    /// Left page margin.
     pub left: f32,
 }
 

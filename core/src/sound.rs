@@ -83,8 +83,8 @@ pub static ALL_SYSTEM_SOUNDS: [SystemSound; SYSTEM_SOUND_COUNT] = [
 /// A system sound, named by what it MEANS and not by the file or the id that plays it.
 ///
 /// The set is the union of what the platforms' own toolkits have a sound for. A platform that has
-/// none for a meaning walks [`SystemSound::fallback`] and, when nothing on the way has a route,
-/// plays nothing and says so ([`Silence::NoSystemRoute`]).
+/// none for a meaning walks `SystemSound::fallback` and, when nothing on the way has a route,
+/// plays nothing and says so (`Silence::NoSystemRoute`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum SystemSound {
@@ -107,7 +107,7 @@ pub enum SystemSound {
     /// A section, a tree node or an accordion closed.
     Collapse,
     /// A tab or a page of a pager became the current one. Asked for once per page crossed,
-    /// also during a fling, so [`SystemSound::min_interval_ms`] is the short one.
+    /// also during a fling, so `SystemSound::min_interval_ms` is the short one.
     TabChange,
     /// The user went one step back.
     Back,

@@ -84,6 +84,16 @@ const DOWN_ARROW: AzString = AzString::from_const_str("\u{25BC}"); // ▼
 const SEPARATOR_TEXT: AzString = AzString::from_const_str(":");
 
 /// Callback type invoked when the hour, minute, or AM/PM value changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TimePickerState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TimePickerOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TimePickerState) -> Update;
 impl_widget_callback!(
@@ -112,9 +122,10 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TimePicker {
+    /// Wrapped selected hour/minute/second and change callback.
     pub state: TimePickerStateWrapper,
     /// Style for the row container.
-    /// Style for the container, or `None` for "no opinion" — in which case the
+    /// Style for the container, or `None` for "no opinion" - in which case the
     /// widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -132,23 +143,25 @@ pub struct TimePicker {
     pub theme: OptionUiTheme,
 }
 
-/// Wraps [`TimePickerState`] together with its change callback.
+/// Wraps `TimePickerState` together with its change callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TimePickerStateWrapper {
+    /// Current inner widget state struct passed to `TimePickerState` callbacks.
     pub inner: TimePickerState,
+    /// Optional callback invoked when the selected time changes.
     pub on_change: OptionTimePickerOnChange,
 }
 
-/// State of a [`TimePicker`].
+/// State of a `TimePicker`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TimePickerState {
-    /// The displayed hour: `0..=23` when [`Self::is_24h`], else `1..=12`.
+    /// The displayed hour: `0..=23` when `is_24h`, else `1..=12`.
     pub hour: u32,
     /// The minute, `0..=59`.
     pub minute: u32,
-    /// PM flag — only meaningful in 12-hour mode (ignored when `is_24h`).
+    /// PM flag - only meaningful in 12-hour mode (ignored when `is_24h`).
     pub is_pm: bool,
     /// `true` = 24-hour display (no AM/PM), `false` = 12-hour display + AM/PM.
     pub is_24h: bool,
@@ -485,6 +498,17 @@ impl TimePicker {
         self
     }
 
+    /// Creates a new 24-hour `TimePicker` with the given initial hour (`0..=23`)
+    /// and minute (`0..=59`), both clamped into range.
+    ///
+    /// # Arguments
+    ///
+    /// * `hour` - Hour value as `u32` (for example `0` or `1`).
+    /// * `minute` - Minute value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TimePicker` instance ready for configuration or use.
     #[must_use]
     pub fn create(hour: u32, minute: u32) -> Self {
         let mut inner = TimePickerState::default();
@@ -502,8 +526,8 @@ impl TimePicker {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the picker follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the picker renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -529,8 +553,7 @@ impl TimePicker {
             .unwrap_or_else(|| skin_of(self.theme).container)
     }
 
-    /// Switches between 24-hour (no AM/PM) and 12-hour (with AM/PM) display,
-    /// re-clamping the hour into the new range.
+    /// Switches between 24-hour and 12-hour AM/PM display, clamping hours into range.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // bounded layout/render
                                                                        // numeric cast
     pub fn set_24h(&mut self, is_24h: bool) {
@@ -559,6 +582,11 @@ impl TimePicker {
     }
 
     /// Sets the callback invoked when any value changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TimePickerOnChangeCallback` invoked by `TimePicker::set_on_change` (`TimePickerOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<TimePickerOnChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -572,6 +600,15 @@ impl TimePicker {
     }
 
     /// Builder variant of `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TimePickerOnChangeCallback` invoked by `TimePicker::with_on_change` (`TimePickerOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TimePicker` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<TimePickerOnChangeCallback>>(
         mut self,
@@ -591,9 +628,13 @@ impl TimePicker {
     }
 
     /// Renders the picker. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands [`Self::build`] its skin. Unpinned
+    /// `Button::dom` does): each hands `build` its skin. Unpinned
     /// (`theme: None`), the picker follows the APP theme: built in the look
     /// of the theme its DOM is built for.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TimePicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

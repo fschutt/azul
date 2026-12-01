@@ -7,12 +7,12 @@
 //! re-exports these types for the existing import paths.
 
 /// One GPS / network-located fix. Mirrors the W3C
-/// [`GeolocationPosition`](https://www.w3.org/TR/geolocation/#position_interface)
+/// `GeolocationPosition`
 /// shape so the future web backend lands without API churn.
 ///
 /// `accuracy_m` is the 1-sigma radius in metres. `altitude_m` /
 /// `altitude_accuracy_m` / `heading_deg` / `speed_mps` are reported as
-/// `f32::NAN` when the platform doesn't supply them — iOS / Android
+/// `f32::NAN` when the platform doesn't supply them - iOS / Android
 /// always supply lat/lon but the other fields depend on hardware.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -97,7 +97,7 @@ pub struct GeolocationProbeConfig {
     /// `true` requests precise (GPS-driven) location. iOS maps this to
     /// `CLLocationManager.desiredAccuracy = kCLLocationAccuracyBest`;
     /// Android to `LocationRequest.PRIORITY_HIGH_ACCURACY`. Costs
-    /// battery — leave `false` for city-block-level apps.
+    /// battery - leave `false` for city-block-level apps.
     pub high_accuracy: bool,
     /// Subscribe to *background* location updates. Requires extra
     /// per-platform manifest declarations and a separate
@@ -105,7 +105,7 @@ pub struct GeolocationProbeConfig {
     /// is the safe default.
     pub background: bool,
     /// Reject any fix whose `accuracy_m` exceeds this radius. `0`
-    /// disables the filter — every native sample is delivered.
+    /// disables the filter - every native sample is delivered.
     pub max_accuracy_m: f32,
     /// Minimum time between delivered updates, in milliseconds. `0`
     /// disables throttling (every native sample is delivered;

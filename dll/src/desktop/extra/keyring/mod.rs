@@ -777,7 +777,7 @@ fn platform_move(key: &AzString, service: &str, interaction: Interaction) -> boo
 /// its work goes on. Both reach the same keyring (in a headless / E2E run the
 /// same stand-in).
 ///
-/// These calls NEVER show the user-check sheet (biometric / passcode / Hello) and read and write
+/// These calls never show the user-check sheet (biometric / passcode / Hello) and read and write
 /// UNPROTECTED items only: a protected item answers `WouldPrompt` - the app asks the user with
 /// `CallbackInfo::keyring_unlock` from the callback of their action. The system keychain's own
 /// dialogs (a locked keychain, an unsigned build's access list) can still show for the blocking
@@ -787,6 +787,7 @@ fn platform_move(key: &AzString, service: &str, interaction: Interaction) -> boo
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
                                         // field
 pub struct Keyring {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     pub _reserved: u8,
 }
 
@@ -817,14 +818,32 @@ impl Keyring {
 
     /// Reads the secret stored under `key` in the app's own namespace (its
     /// app id), on this thread: `Retrieved`, `NotFound`, or why not (`WouldPrompt` for a
-    /// protected item, `Invalidated`, `Denied`, `Unavailable`, `Error`).
+    /// protected item, `Invalidated`, `Denied`, `Unavailable`, `Error`). Never a sheet.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested blocking as `KeyringResult` (passed as `KeyringResult`).
     #[must_use]
     pub fn get_blocking(key: AzString) -> KeyringResult {
         Self::get_blocking_in(KeyringNamespace::app(), key)
     }
 
     /// Stores `secret` under `key` in the app's own namespace (replacing what
-    /// was there, unprotected), on this thread: `Stored`, or why not.
+    /// was there, unprotected), on this thread: `Stored`, or why not. Never a sheet:
+    /// a protected item is made with `CallbackInfo::keyring_store_protected`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_blocking`.
     #[must_use]
     pub fn store_blocking(key: AzString, secret: AzString) -> KeyringResult {
         Self::store_blocking_in(KeyringNamespace::app(), key, secret)
@@ -832,6 +851,14 @@ impl Keyring {
 
     /// Removes the item stored under `key` in the app's own namespace, on this
     /// thread: `Deleted` (also when there was none), or why not.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::delete_blocking`.
     #[must_use]
     pub fn delete_blocking(key: AzString) -> KeyringResult {
         Self::delete_blocking_in(KeyringNamespace::app(), key)
@@ -839,12 +866,31 @@ impl Keyring {
 
     /// Reads the secret stored under `key` in `namespace` (the entries apps
     /// share live in the namespace they all name), on this thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested blocking in as `KeyringResult` (passed as `KeyringResult`).
     #[must_use]
     pub fn get_blocking_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_blocking(&namespace, &KeyringRequest::Get { key })
     }
 
     /// Stores `secret` under `key` in `namespace`, unprotected, on this thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_blocking_in`.
     #[must_use]
     pub fn store_blocking_in(
         namespace: KeyringNamespace,
@@ -855,23 +901,47 @@ impl Keyring {
     }
 
     /// Removes the item stored under `key` in `namespace`, on this thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::delete_blocking_in`.
     #[must_use]
     pub fn delete_blocking_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_blocking(&namespace, &KeyringRequest::Delete { key })
     }
 
-    /// [`Self::get_blocking_in`] without ever showing anything: where the system
-    /// would have to ask the user (a protected item, another app's item,
-    /// a locked keychain) the answer is `WouldPrompt` and nothing shows. For
-    /// background work - a sync at the start, a timer's poll - which must not
-    /// raise a dialog the user did not ask for.
+    /// Reads a credential from `namespace` without triggering interactive OS unlock or biometric prompts (returns `Denied` if user interaction would be required).
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested quietly in as `KeyringResult` (passed as `KeyringResult`).
     #[must_use]
     pub fn get_quietly_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_quietly_blocking(&namespace, &KeyringRequest::Get { key })
     }
 
-    /// [`Self::store_blocking_in`] without ever showing anything (`WouldPrompt` where
+    /// `store_blocking_in` without ever showing a prompt (`Denied` where
     /// the system would have to ask).
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::store_quietly_in`.
     #[must_use]
     pub fn store_quietly_in(
         namespace: KeyringNamespace,
@@ -881,8 +951,17 @@ impl Keyring {
         request_quietly_blocking(&namespace, &plain_store(key, secret))
     }
 
-    /// [`Self::delete_blocking_in`] without ever showing anything (`WouldPrompt`
+    /// `delete_blocking_in` without ever showing a prompt (`Denied`
     /// where the system would have to ask).
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringResult` value from `Keyring::delete_quietly_in`.
     #[must_use]
     pub fn delete_quietly_in(namespace: KeyringNamespace, key: AzString) -> KeyringResult {
         request_quietly_blocking(&namespace, &KeyringRequest::Delete { key })
@@ -890,14 +969,31 @@ impl Keyring {
 
     /// What a read of `key` in the app's own namespace needs, asked quietly (the item's record
     /// only, never a sheet): nothing, the user's biometric, the user's biometric or passcode, or
-    /// the keyring's own unlock - so an app can explain BEFORE the sheet comes. See
-    /// [`Self::needs_prompt_in`].
+    /// the keyring's own unlock - so an app can explain before the sheet comes. See
+    /// `needs_prompt_in`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringNeed` value from `Keyring::needs_prompt`.
     #[must_use]
     pub fn needs_prompt(key: AzString) -> KeyringNeed {
         Self::needs_prompt_in(KeyringNamespace::app(), key)
     }
 
-    /// [`Self::needs_prompt`] in `namespace`.
+    /// `needs_prompt` in `namespace`.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringNeed` value from `Keyring::needs_prompt_in`.
     #[must_use]
     pub fn needs_prompt_in(namespace: KeyringNamespace, key: AzString) -> KeyringNeed {
         need_for(&namespace, &key)
@@ -908,6 +1004,14 @@ impl Keyring {
     /// check, then reads an item that is not itself bound to it), `NotEnrolled` (nothing set up:
     /// no biometric, no passcode) or `Unavailable`. For `DeviceUnlocked` it says whether the
     /// platform keyring works at all.
+    ///
+    /// # Arguments
+    ///
+    /// * `protection` - Protection parameter (`KeyringProtection`, passed as `KeyringProtection`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `KeyringSupport` value from `Keyring::support`.
     #[must_use]
     pub fn support(protection: KeyringProtection) -> KeyringSupport {
         support_for(protection)

@@ -99,7 +99,7 @@ pub const RICE_SUPPORT_POLICY: &str = "A rice above `base` restyles this app bey
 /// The `priority:` of a rice file: which cascade slot its rules take.
 ///
 /// Ordered from "does least" to "does most" (`Off < Palette < Base < App <
-/// Widgets < Force`); the cascade slots are [`Self::rule_priority`].
+/// Widgets < Force`); the cascade slots are `rule_priority`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum RicePriority {
@@ -854,7 +854,7 @@ impl RiceFileState {
     }
 }
 
-/// One rice file in the [`RiceStatus`].
+/// One rice file in the `RiceStatus`.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RiceFileStatus {
@@ -918,7 +918,7 @@ crate::impl_vec_partialeq!(RiceFileStatus, RiceFileStatusVec);
 crate::impl_vec_eq!(RiceFileStatus, RiceFileStatusVec);
 
 /// What the rice loader did: the chain, every file, every warning. The About
-/// panel and the `AZ_DEBUG` log show it ([`Self::to_report`]); a bug report
+/// panel and the `AZ_DEBUG` log show it (`to_report`); a bug report
 /// carries it.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1947,10 +1947,7 @@ fn fingerprint_dir(
 }
 
 impl SystemStyle {
-    /// What the rice loader loaded - the theme chain, every file with its
-    /// priority, version, `requires` check and live versus inert rules under
-    /// the context this system style describes - and the warnings. For an
-    /// About panel and a bug report; [`RiceStatus::to_report`] prints it.
+    /// Returns theme-loading diagnostics, including the active theme chain, file priorities, matched rules, and warnings (`RiceStatus::to_report` formats them).
     #[must_use]
     pub fn get_rice_status(&self) -> RiceStatus {
         let ctx = DynamicSelectorContext::from_system_style(self);

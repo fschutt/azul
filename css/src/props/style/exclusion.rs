@@ -18,20 +18,11 @@ use crate::{
     },
 };
 
-/// `-azul-exclusion-margin` property: defines margin around shape exclusions
-///
-/// This property controls the spacing between text and shapes that text flows around.
-/// It's similar to `shape-margin` but specifically for exclusions (text wrapping).
-///
-/// # Example
-/// ```css
-/// .element {
-///     -azul-exclusion-margin: 10.5;
-/// }
-/// ```
+/// `-azul-exclusion-margin` CSS property controlling spacing between text and shape exclusions.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleExclusionMargin {
+    /// Wrapped inner value for `StyleExclusionMargin`.
     pub inner: FloatValue,
 }
 
@@ -89,10 +80,12 @@ impl_display! { StyleExclusionMarginParseError, {
 #[cfg(feature = "parser")]
 impl_from!(ParseFloatError, StyleExclusionMarginParseError::FloatValue);
 
+/// Owned parse error returned when parsing a CSS `style exclusion margin` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleExclusionMarginParseErrorOwned {
+    /// Parse error `float value` while parsing `style exclusion margin`.
     FloatValue(AzString),
 }
 
@@ -134,20 +127,11 @@ pub fn parse_style_exclusion_margin(
         .map_err(StyleExclusionMarginParseError::FloatValue)
 }
 
-/// `-azul-hyphenation-language` property: specifies language for hyphenation
-///
-/// This property defines the language code (BCP 47 format) used for automatic
-/// hyphenation. Examples: "en-US", "de-DE", "fr-FR"
-///
-/// # Example
-/// ```css
-/// .element {
-///     -azul-hyphenation-language: "en-US";
-/// }
-/// ```
+/// `-azul-hyphenation-language` CSS property specifying the BCP 47 language tag (such as `"en-US"`) for automatic hyphenation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleHyphenationLanguage {
+    /// Wrapped inner value for `StyleHyphenationLanguage`.
     pub inner: AzString,
 }
 
@@ -202,10 +186,12 @@ impl_display! { StyleHyphenationLanguageParseError, {
     InvalidString(e) => format!("Invalid -azul-hyphenation-language value: {}", e),
 }}
 
+/// Owned parse error returned when parsing a CSS `style hyphenation language` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleHyphenationLanguageParseErrorOwned {
+    /// Parse error `invalid string` while parsing `style hyphenation language`.
     InvalidString(AzString),
 }
 

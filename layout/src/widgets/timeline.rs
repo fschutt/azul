@@ -223,6 +223,17 @@ pub struct TimelineClip {
 
 impl TimelineClip {
     /// Clip `id` named `label` from `start` for `duration` seconds.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `start` - Start value as `f64` (for example `1.0`).
+    /// * `duration` - Time duration in seconds (for example `1.5`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TimelineClip` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, start: f64, duration: f64, label: AzString) -> Self {
         Self {
@@ -310,7 +321,7 @@ pub struct TimelineTrack {
     pub clips: TimelineClipVec,
     /// The header's name ("V1", "A2").
     pub name: AzString,
-    /// The lane's height in px (0: [`DEFAULT_TRACK_HEIGHT`]).
+    /// The lane's height in px (0: `DEFAULT_TRACK_HEIGHT`).
     pub height: f32,
     /// Picture, sound or other.
     pub kind: TimelineTrackKind,
@@ -322,6 +333,16 @@ pub struct TimelineTrack {
 
 impl TimelineTrack {
     /// An empty track `id` named `name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `kind` - Kind parameter (`TimelineTrackKind`, passed as `TimelineTrackKind`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TimelineTrack` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, name: AzString, kind: TimelineTrackKind) -> Self {
         Self {
@@ -460,7 +481,7 @@ pub enum TimelineEdge {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimelineEvent {
-    /// A time in seconds (see [`TimelineEventKind`]).
+    /// A time in seconds (see `TimelineEventKind`).
     pub time: f64,
     /// A second value: the zoom's px per second, a move's target track.
     pub value: f64,
@@ -496,6 +517,16 @@ impl TimelineEvent {
 }
 
 /// Callback invoked for a request of the user.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `TimelineEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TimelineOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, TimelineEvent) -> Update;
 impl_widget_callback!(
     TimelineOnEvent,
@@ -546,7 +577,7 @@ pub struct Timeline {
     /// that much time from `view_start`, and a clip past it is cut off
     /// where the lanes end anyway.
     pub view_width: f32,
-    /// The track headers' width in px (0: [`DEFAULT_HEADER_WIDTH`]).
+    /// The track headers' width in px (0: `DEFAULT_HEADER_WIDTH`).
     pub header_width: f32,
     /// The widget theme this widget is PINNED to (`with_theme`), or `None`
     /// to follow the app theme.
@@ -558,6 +589,15 @@ pub struct Timeline {
 impl Timeline {
     /// A timeline of `tracks` over a sequence `duration` seconds long, the
     /// playhead and the view at 0, 50 px a second, 25 fps, snapping on.
+    ///
+    /// # Arguments
+    ///
+    /// * `tracks` - Tracks parameter (`TimelineTrackVec`, passed as `TimelineTrackVec`).
+    /// * `duration` - Time duration in seconds (for example `1.5`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Timeline` instance ready for configuration or use.
     #[must_use]
     pub fn create(tracks: TimelineTrackVec, duration: f64) -> Self {
         Self {
@@ -662,6 +702,11 @@ impl Timeline {
     }
 
     /// The user's requests.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TimelineOnEventCallback` invoked by `Timeline::set_on_event` (`TimelineOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<TimelineOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = Some(TimelineOnEvent {
             refany: data,
@@ -671,6 +716,15 @@ impl Timeline {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TimelineOnEventCallback` invoked by `Timeline::with_on_event` (`TimelineOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Timeline` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<TimelineOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -718,6 +772,10 @@ impl Timeline {
     }
 
     /// Builds the timeline DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Timeline::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

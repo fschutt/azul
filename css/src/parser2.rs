@@ -37,8 +37,11 @@ impl From<azul_simplecss::ErrorPos> for CssSyntaxErrorPos {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct CssSyntaxInvalidAdvance {
+    /// Expected minimum byte index or advance count during tokenization.
     pub expected: isize,
+    /// Total available input length in bytes.
     pub total: usize,
+    /// Current parser cursor position when the unexpected EOF occurred.
     pub pos: CssSyntaxErrorPos,
 }
 
@@ -107,8 +110,11 @@ pub struct CssParseError<'a> {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct CssParseErrorOwned {
+    /// Source CSS snippet or line text containing the parse failure.
     pub css_string: AzString,
+    /// Structured parse error variant describing what failed.
     pub error: CssParseErrorInnerOwned,
+    /// Byte or line/column range where the error occurred.
     pub location: ErrorLocationRange,
 }
 
@@ -213,16 +219,25 @@ pub struct VarOnShorthandPropertyError {
     pub value: AzString,
 }
 
+/// Detailed CSS parse failure discriminant explaining the exact syntax, selector, property, or dynamic expression error.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssParseErrorInnerOwned {
+    /// Lexical or structural CSS syntax error.
     ParseError(CssSyntaxError),
+    /// Missing closing brace `}` before end of CSS input.
     UnclosedBlock,
+    /// CSS declaration or rule could not be parsed as valid stylesheet syntax.
     MalformedCss,
+    /// Failure parsing a dynamic `var(...)` or runtime-evaluated CSS expression.
     DynamicCssParseError(DynamicCssParseErrorOwned),
+    /// Failure parsing a CSS pseudo-selector (such as `:nth-child(...)`).
     PseudoSelectorParseError(CssPseudoSelectorParseErrorOwned),
+    /// Invalid HTML/XML node tag name inside a CSS selector.
     NodeTypeTag(NodeTypeTagParseErrorOwned),
+    /// Unrecognized CSS property name.
     UnknownPropertyKey(UnknownPropertyKeyError),
+    /// CSS custom property `var(...)` used on an unsupported shorthand property.
     VarOnShorthandProperty(VarOnShorthandPropertyError),
 }
 
@@ -353,12 +368,17 @@ pub struct UnknownSelectorError {
     pub suggestion: OptionString,
 }
 
+/// Owned parse error returned when parsing a `css pseudo selector` CSS value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssPseudoSelectorParseErrorOwned {
+    /// Empty argument passed to `:nth-child(...)`.
     EmptyNthChild,
+    /// Unsupported or unknown CSS pseudo-class selector.
     UnknownSelector(UnknownSelectorError),
+    /// Malformed `An+B` pattern inside `:nth-child(...)`.
     InvalidNthChildPattern(AzString),
+    /// Non-integer coefficient or constant inside `:nth-child(...)`.
     InvalidNthChild(crate::props::basic::error::ParseIntError),
 }
 
@@ -422,10 +442,13 @@ impl<'a> From<CssParsingError<'a>> for DynamicCssParseError<'a> {
     }
 }
 
+/// Owned parse error returned when parsing a `dynamic css` CSS value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum DynamicCssParseErrorOwned {
+    /// Malformed expression inside dynamic CSS braces.
     InvalidBraceContents(AzString),
+    /// Unexpected token or type encountered in dynamic CSS value.
     UnexpectedValue(CssParsingErrorOwned),
 }
 

@@ -505,6 +505,16 @@ impl ShellSettingsEvent {
 }
 
 /// Callback invoked for a request from the dialog.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ShellSettingsEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellSettingsDialogOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ShellSettingsEvent) -> Update;
 impl_widget_callback!(
@@ -578,7 +588,7 @@ pub struct ShellSettingsDialog {
     pub on_event: OptionShellSettingsDialogOnEvent,
     /// The category shown while there is no search.
     pub active_category: usize,
-    /// The setting whose shortcut listens, or [`NOT_RECORDING`].
+    /// The setting whose shortcut listens, or `NOT_RECORDING`.
     pub recording: usize,
     /// The widget theme this dialog is PINNED to, or `None` to follow the
     /// app theme.

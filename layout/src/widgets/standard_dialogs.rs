@@ -141,6 +141,16 @@ impl StandardDialogEvent {
 }
 
 /// Callback invoked for a request from a standard dialog.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `StandardDialogEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type StandardDialogOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, StandardDialogEvent) -> Update;
 impl_widget_callback!(
@@ -185,7 +195,7 @@ macro_rules! dialog_theme_and_dom {
                 self.theme = OptionUiTheme::Some(theme);
             }
 
-            /// [`Self::set_theme`] for the builder chain.
+            /// Builder method for `set_theme`.
             #[must_use]
             pub const fn with_theme(mut self, theme: UiTheme) -> Self {
                 self.set_theme(theme);
@@ -201,7 +211,7 @@ macro_rules! dialog_theme_and_dom {
                 self.on_event = on_event_of(data, callback);
             }
 
-            /// [`Self::set_on_event`] for the builder chain.
+            /// Builder method for `set_on_event`.
             #[must_use]
             pub fn with_on_event<C: Into<StandardDialogOnEventCallback>>(
                 mut self,
@@ -494,7 +504,7 @@ pub struct MessageBox {
     /// The "Don't ask again" label, or empty for no checkbox.
     pub dont_ask_label: AzString,
     /// What the destructive button tells assistive technology, or empty
-    /// for [`DESTRUCTIVE_REASON`].
+    /// for `DESTRUCTIVE_REASON`.
     pub destructive_warning: AzString,
     /// Hears `Button(index)` and `DontAskAgain`.
     pub on_event: OptionStandardDialogOnEvent,
@@ -514,6 +524,16 @@ pub struct MessageBox {
 impl MessageBox {
     /// A message box of `kind` titled `title` saying `text`, with one OK
     /// button.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`MessageBoxKind`, passed as `MessageBoxKind`).
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MessageBox` instance ready for configuration or use.
     #[must_use]
     pub fn create(kind: MessageBoxKind, title: AzString, text: AzString) -> Self {
         Self {
@@ -791,6 +811,15 @@ pub struct AboutDialog {
 
 impl AboutDialog {
     /// The About box of `name` at `version`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `version` - Version string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AboutDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(name: AzString, version: AzString) -> Self {
         Self {
@@ -1080,6 +1109,15 @@ pub struct ProgressDialog {
 
 impl ProgressDialog {
     /// A progress dialog titled `title` at `percent`, cancellable.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `percent` - Percent value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ProgressDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString, percent: f32) -> Self {
         Self {
@@ -1266,6 +1304,14 @@ pub struct LoginDialog {
 
 impl LoginDialog {
     /// A login dialog titled `title`, empty.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LoginDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString) -> Self {
         Self {
@@ -1503,6 +1549,14 @@ pub struct FindReplaceDialog {
 
 impl FindReplaceDialog {
     /// A find dialog for `find` (replace hidden).
+    ///
+    /// # Arguments
+    ///
+    /// * `find` - Find string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FindReplaceDialog` instance ready for configuration or use.
     #[must_use]
     pub fn create(find: AzString) -> Self {
         Self {

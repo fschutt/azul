@@ -138,7 +138,7 @@ pub(crate) static TOOLTIP_TIP_STYLE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_font_size(StyleFontSize::const_px(12))),
 ];
 
-/// A tooltip: an anchor [`Dom`] plus the text shown on hover.
+/// A tooltip: an anchor `Dom` plus the text shown on hover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Tooltip {
@@ -146,7 +146,7 @@ pub struct Tooltip {
     pub anchor: Dom,
     /// The text shown in the tip popup.
     pub text: AzString,
-    /// Style for the positioning wrapper, or `None` for "no opinion" — in which
+    /// Style for the positioning wrapper, or `None` for "no opinion" - in which
     /// case the widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -221,6 +221,15 @@ impl Tooltip {
     }
 
     /// Creates a tooltip wrapping `anchor` that shows `text` on hover.
+    ///
+    /// # Arguments
+    ///
+    /// * `anchor` - Anchor parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Tooltip` instance ready for configuration or use.
     #[must_use]
     pub const fn new(anchor: Dom, text: AzString) -> Self {
         Self {
@@ -232,8 +241,8 @@ impl Tooltip {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the tooltip follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the tooltip renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -275,6 +284,7 @@ impl Tooltip {
         self
     }
 
+    /// Swaps `self` with an empty `Tooltip` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -284,9 +294,13 @@ impl Tooltip {
     }
 
     /// Renders the tooltip. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands [`Self::build`] its skin. Unpinned
+    /// `Button::dom` does): each hands `build` its skin. Unpinned
     /// (`theme: None`), the tooltip follows the APP theme: built in the look
     /// of the theme its DOM is built for.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Tooltip::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

@@ -193,7 +193,7 @@ pub enum ChartKind {
     /// A line through each series' points: change over time.
     #[default]
     Line,
-    /// [`Self::Line`] with a light wash of the series colour down to the
+    /// `Line` with a light wash of the series colour down to the
     /// baseline.
     Area,
     /// One bar per series in every category, side by side.
@@ -204,7 +204,7 @@ pub enum ChartKind {
     Scatter,
     /// The first series' values over the categories, as slices of a disc.
     Pie,
-    /// [`Self::Pie`] with a hole in the middle.
+    /// `Pie` with a hole in the middle.
     Donut,
 }
 
@@ -249,6 +249,15 @@ pub struct ChartPoint {
 
 impl ChartPoint {
     /// The point `(x, y)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - X value as `f64` (for example `12.0`).
+    /// * `y` - Y value as `f64` (for example `24.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ChartPoint` instance ready for configuration or use.
     #[must_use]
     pub const fn create(x: f64, y: f64) -> Self {
         Self { x, y }
@@ -286,12 +295,29 @@ pub struct ChartColor {
 
 impl ChartColor {
     /// `light` by day, `dark` at night.
+    ///
+    /// # Arguments
+    ///
+    /// * `light` - Light parameter (`ColorU`, for example `ColorU::rgb(30, 144, 255)`).
+    /// * `dark` - Dark parameter (`ColorU`, for example `ColorU::rgb(30, 144, 255)`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ChartColor` instance ready for configuration or use.
     #[must_use]
     pub const fn create(light: ColorU, dark: ColorU) -> Self {
         Self { light, dark }
     }
 
     /// The same color in both modes.
+    ///
+    /// # Arguments
+    ///
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ChartColor` instance initialized via `same` (for example `ChartColor::same(...)`).
     #[must_use]
     pub const fn same(color: ColorU) -> Self {
         Self {
@@ -321,6 +347,15 @@ pub struct ChartSeries {
 
 impl ChartSeries {
     /// The series `name` over `points`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `points` - Points parameter (`ChartPointVec`, passed as `ChartPointVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ChartSeries` instance ready for configuration or use.
     #[must_use]
     pub const fn create(name: AzString, points: ChartPointVec) -> Self {
         Self {
@@ -332,6 +367,15 @@ impl ChartSeries {
 
     /// The series `name` with one value per category: point `i` is
     /// `(i, values[i])`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `values` - Values parameter (`F32Vec`, passed as `F32Vec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ChartSeries` instance initialized via `from_values` (for example `ChartSeries::from_values(...)`).
     #[must_use]
     pub fn from_values(name: AzString, values: azul_css::F32Vec) -> Self {
         let points: Vec<ChartPoint> = values
@@ -393,6 +437,17 @@ pub struct ChartSelection {
 
 impl ChartSelection {
     /// Point `index` of series `series`, at `(x, y)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `series` - Series value as `usize` (for example `0` or `1`).
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    /// * `x` - X value as `f64` (for example `12.0`).
+    /// * `y` - Y value as `f64` (for example `24.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ChartSelection` instance ready for configuration or use.
     #[must_use]
     pub const fn create(series: usize, index: usize, x: f64, y: f64) -> Self {
         Self {
@@ -411,6 +466,16 @@ impl_option!(
 );
 
 /// Callback invoked when the user picks a point (a click, Enter / Space).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Callback input argument of type `ChartSelection` (passed as `ChartSelection`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ChartOnSelectCallbackType = extern "C" fn(RefAny, CallbackInfo, ChartSelection) -> Update;
 impl_widget_callback!(
     ChartOnSelect,
@@ -485,6 +550,16 @@ pub struct Chart {
 impl Chart {
     /// An empty `kind` chart of `width` x `height` px, with gridlines and a
     /// legend.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`ChartKind`, passed as `ChartKind`).
+    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
+    /// * `height` - Vertical size in logical pixels (for example `240.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Chart` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: ChartKind, width: f32, height: f32) -> Self {
         Self {
@@ -660,6 +735,11 @@ impl Chart {
     }
 
     /// What a click (or Enter / Space) on a point reports.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ChartOnSelectCallback` invoked by `Chart::set_on_select` (`ChartOnSelectCallback` callback wrapper).
     pub fn set_on_select<C: Into<ChartOnSelectCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_select = Some(ChartOnSelect {
             refany: data,
@@ -669,6 +749,15 @@ impl Chart {
     }
 
     /// Builder method for `set_on_select`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ChartOnSelectCallback` invoked by `Chart::with_on_select` (`ChartOnSelectCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Chart` with `on select` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_select<C: Into<ChartOnSelectCallback>>(
         mut self,
@@ -2559,6 +2648,10 @@ pub(crate) struct PieGeometry {
 
 impl Chart {
     /// Builds the chart DOM (title, axes, plot, legend, and optional accessible data table) styled for the active theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Chart::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

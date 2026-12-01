@@ -24,6 +24,7 @@ static DEFAULT_SELECTION_BG: ColorU = ColorU::new(173, 214, 255, 255);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct SelectionBackgroundColor {
+    /// Wrapped inner value for `SelectionBackgroundColor`.
     pub inner: ColorU,
 }
 
@@ -70,6 +71,7 @@ pub fn parse_selection_background_color(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct SelectionColor {
+    /// CSS `::selection` text foreground color.
     pub inner: ColorU,
 }
 
@@ -119,6 +121,7 @@ use crate::props::basic::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct SelectionRadius {
+    /// Corner border radius applied to rendered selection highlight boxes.
     pub inner: PixelValue,
 }
 

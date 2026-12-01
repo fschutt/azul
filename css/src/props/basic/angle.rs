@@ -16,11 +16,16 @@ use crate::{
 #[repr(C)]
 #[derive(Default)]
 pub enum AngleMetric {
+    /// Degrees (`deg`, `360deg` = full circle).
     #[default]
     Degree,
+    /// Radians (`rad`, `2*pi rad` = full circle).
     Radians,
+    /// Gradians (`grad`, `400grad` = full circle).
     Grad,
+    /// Fractional turns (`turn`, `1turn` = full circle).
     Turn,
+    /// Percentage angle fraction (`%`, `100%` = full circle).
     Percent,
 }
 
@@ -37,11 +42,13 @@ impl fmt::Display for AngleMetric {
     }
 }
 
-/// `FloatValue`, but associated with a certain metric (i.e. deg, rad, etc.)
+/// FloatValue, but associated with a certain metric (i.e. deg, rad, etc.)
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AngleValue {
+    /// Unit metric (`Degree`, `Radians`, `Grad`, `Turn`, or `Percent`).
     pub metric: AngleMetric,
+    /// Fixed-point numeric angle magnitude.
     pub number: FloatValue,
 }
 
@@ -242,13 +249,17 @@ pub struct AngleNoValueGivenError {
     pub metric: AngleMetric,
 }
 
-/// Owned version of [`CssAngleValueParseError`] for FFI and storage.
+/// Owned version of `CssAngleValueParseError` for FFI and storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssAngleValueParseErrorOwned {
+    /// Parse error `empty string` while parsing `css angle value`.
     EmptyString,
+    /// Parse error `no value given` while parsing `css angle value`.
     NoValueGiven(AngleNoValueGivenError),
+    /// Parse error `value parse err` while parsing `css angle value`.
     ValueParseErr(ParseFloatErrorWithInput),
+    /// Parse error `invalid angle` while parsing `css angle value`.
     InvalidAngle(AzString),
 }
 

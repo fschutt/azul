@@ -45,8 +45,8 @@ pub mod node_id {
     ///
     /// # Zero-based indexing
     ///
-    /// - `NodeId::new(0)` → first node (index 0)
-    /// - `NodeId::new(5)` → sixth node (index 5)
+    /// - `NodeId::new(0)` -> first node (index 0)
+    /// - `NodeId::new(5)` -> sixth node (index 5)
     /// - Use `node_id.index()` to get the array index
     ///
     /// # FFI Encoding (for `Option<NodeId>`)
@@ -57,8 +57,8 @@ pub mod node_id {
     /// - `0` means `None` (no node)
     /// - `n > 0` means `Some(NodeId(n - 1))`
     ///
-    /// Use [`NodeId::from_usize`] to decode and [`NodeId::into_raw`] to encode.
-    /// See also: [`crate::styled_dom::NodeHierarchyItemId`] for the FFI wrapper type.
+    /// Use `NodeId::from_usize` to decode and `NodeId::into_raw` to encode.
+    /// See also: `NodeHierarchyItemId` for the FFI wrapper type.
     ///
     /// # Warning
     ///
@@ -68,6 +68,7 @@ pub mod node_id {
     #[repr(C)]
     #[derive(Copy, Clone, PartialOrd, Ord, PartialEq, Eq, Hash)]
     pub struct NodeId {
+        /// Zero-based DOM node index within a `StyledDom` arena.
         // Private field to prevent direct manipulation.
         // Use NodeId::new() to create, NodeId::index() to read.
         inner: usize,
@@ -78,6 +79,14 @@ pub mod node_id {
         pub const ZERO: Self = Self { inner: 0 };
 
         /// Creates a `NodeId` from a zero-based node index.
+        ///
+        /// # Arguments
+        ///
+        /// * `value` - Value value as `usize` (for example `0` or `1`).
+        ///
+        /// # Returns
+        ///
+        /// A newly constructed `NodeId` instance ready for configuration or use.
         #[inline]
         #[must_use]
         pub const fn new(value: usize) -> Self {
@@ -124,6 +133,10 @@ pub mod node_id {
         /// Returns the **zero-based** index of this node.
         ///
         /// This is the actual array index where the node data is stored.
+        ///
+        /// # Returns
+        ///
+        /// Computed `usize` result (for example `0` or `1`).
         #[inline]
         #[must_use]
         pub const fn index(&self) -> usize {

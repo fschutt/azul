@@ -30,7 +30,7 @@ use azul_css::{
 /// `usage_page` + `usage` say what KIND of device it claims to be (page 0x01
 /// usage 0x04 is a joystick, 0x05 a gamepad, 0x08 a multi-axis controller),
 /// while vendor and product identify the model. An app matches on whichever
-/// pair it needs — usage for "any joystick", vid/pid for "this exact wheel".
+/// pair it needs - usage for "any joystick", vid/pid for "this exact wheel".
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct HidDevice {

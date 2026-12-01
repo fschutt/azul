@@ -1523,12 +1523,12 @@ static CSS_MATCH_11510695043643111367_PROPERTIES: &[CssPropertyWithConditions] =
 pub(crate) const CSS_MATCH_11510695043643111367: CssPropertyWithConditionsVec =
     CssPropertyWithConditionsVec::from_const_slice(CSS_MATCH_11510695043643111367_PROPERTIES);
 
-/// The shape of a tab bar's tabs ([`TabHeader::with_style`]).
+/// The shape of a tab bar's tabs (`TabHeader::with_style`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabStyle {
-    /// The theme's buttons floating on the leather strip, in every theme: [`Self::Pills`] on a
-    /// desktop and [`Self::TouchPills`] on a phone.
+    /// The theme's buttons floating on the leather strip, in every theme: `Pills` on a
+    /// desktop and `TouchPills` on a phone.
     #[default]
     Auto,
     /// Classic square tabs, the selected one open onto the panel below.
@@ -1590,20 +1590,20 @@ pub(crate) fn phone_build() -> bool {
         && azul_core::callbacks::build_window_width_less_than(PHONE_MAX_WIDTH).unwrap_or(false)
 }
 
-/// What a tab pill shows on a PHONE (`TabHeader::with_labels`, `Ribbon::with_labels`): ONE ICON,
+/// What a tab pill shows on a phone (`TabHeader::with_labels`, `Ribbon::with_labels`): one ICON,
 /// the rule, or its text.
 ///
 /// On a phone every tab header is one icon, every pill the same SQUARE, so that the lanes around
 /// the camera hole split the pills evenly and nothing has to scroll where they fit; the tab's
-/// label stays its accessible name. Only the touch pills ([`TabStyle::TouchPills`], what `Auto` is
+/// label stays its accessible name. Only the touch pills (`TabStyle::TouchPills`, what `Auto` is
 /// on a phone) take part: a desktop's pills always show their text, whatever this says. Each tab
 /// names its icon (the names `Dom::create_icon` takes: `TabHeader::with_icons`,
 /// `RibbonTab::with_icon`, `RibbonAppButton::with_icon`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabLabels {
-    /// The rule, and the default: a phone's strip is icon squares where EVERY tab names an icon,
-    /// and text otherwise (a strip with ONE tab missing its icon stays on text altogether: pills
+    /// The rule, and the default: a phone's strip is icon squares where every tab names an icon,
+    /// and text otherwise (a strip with one tab missing its icon stays on text altogether: pills
     /// of one size are the point, and a text pill among squares would break it); a desktop's is
     /// text.
     #[default]
@@ -1612,7 +1612,7 @@ pub enum TabLabels {
     /// the words).
     Text,
     /// Icon squares on a phone, whether every tab names an icon or not: a tab without one gets
-    /// the placeholder icon [`FALLBACK_TAB_ICON`], so the strip never falls back to text unseen.
+    /// the placeholder icon `FALLBACK_TAB_ICON`, so the strip never falls back to text unseen.
     Icons,
 }
 
@@ -1759,6 +1759,16 @@ pub struct TabHeaderState {
 }
 
 /// Signature for the tab-click callback function.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `TabHeaderState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TabOnClickCallbackType = extern "C" fn(RefAny, CallbackInfo, TabHeaderState) -> Update;
 impl_widget_callback!(
     TabOnClick,
@@ -1782,6 +1792,15 @@ azul_core::impl_managed_callback! {
 }
 
 impl TabHeader {
+    /// Creates a tab strip header containing the ordered tab `tabs`.
+    ///
+    /// # Arguments
+    ///
+    /// * `tabs` - Tabs parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabHeader` instance ready for configuration or use.
     #[must_use]
     pub fn create(tabs: StringVec) -> Self {
         Self {
@@ -1918,6 +1937,7 @@ impl TabHeader {
         self
     }
 
+    /// Swaps `self` with an empty `TabHeader` and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut default = Self::default();
@@ -1925,16 +1945,24 @@ impl TabHeader {
         default
     }
 
+    /// Sets the zero-based active tab index in-place.
     pub const fn set_active_tab(&mut self, active_tab: usize) {
         self.active_tab = active_tab;
     }
 
+    /// Sets the zero-based active tab index and returns `self`.
     #[must_use]
     pub const fn with_active_tab(mut self, active_tab: usize) -> Self {
         self.set_active_tab(active_tab);
         self
     }
 
+    /// Registers a callback fired when any tab header item is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `TabOnClickCallback` invoked by `TabHeader::set_on_click` (`TabOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<TabOnClickCallback>>(&mut self, refany: RefAny, on_click: C) {
         self.on_click = Some(TabOnClick {
             refany,
@@ -1943,6 +1971,16 @@ impl TabHeader {
         .into();
     }
 
+    /// Attaches a tab click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `TabOnClickCallback` invoked by `TabHeader::with_on_click` (`TabOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TabHeader` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<TabOnClickCallback>>(
         mut self,
@@ -1953,6 +1991,11 @@ impl TabHeader {
         self
     }
 
+    /// Builds and returns the styled `Dom` subtree for the tab header bar.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TabHeader::dom`.
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
     #[must_use]
     pub fn dom(self) -> Dom {
@@ -3835,7 +3878,7 @@ impl TabContentLook {
 }
 
 /// Which way a tab panel's content moves in when its tab bar switched tabs
-/// ([`TabContent::with_switch`]).
+/// (`TabContent::with_switch`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabSlide {
@@ -4033,6 +4076,15 @@ pub(crate) fn switch_motion(
 }
 
 impl TabContent {
+    /// Creates a `TabContent` panel wrapping `content`.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabContent` instance ready for configuration or use.
     #[must_use]
     pub const fn new(content: Dom) -> Self {
         Self {
@@ -4149,6 +4201,7 @@ impl TabContent {
         self
     }
 
+    /// Swaps `self` with an empty `TabContent` panel and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut default = Self::default();
@@ -4156,16 +4209,23 @@ impl TabContent {
         default
     }
 
+    /// Enables or disables default inner content padding and returns `self`.
     #[must_use]
     pub const fn with_padding(mut self, padding: bool) -> Self {
         self.set_padding(padding);
         self
     }
 
+    /// Enables or disables default inner content padding in-place.
     pub const fn set_padding(&mut self, padding: bool) {
         self.has_padding = padding;
     }
 
+    /// Builds and returns the styled `Dom` subtree wrapping the tab panel body.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TabContent::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         const IDS_AND_CLASSES_2989815829020816222: &[IdOrClass] = &[Class(

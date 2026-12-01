@@ -67,7 +67,7 @@ pub enum PieTone {
     Danger,
 }
 
-/// A pie marker ([`PieMarker::dom`]).
+/// A pie marker (`PieMarker::dom`).
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct PieMarker {
@@ -81,8 +81,8 @@ pub struct PieMarker {
     pub label: AzString,
     /// What a click on the marker runs (the app opens its popover there).
     pub on_click: OptionButtonOnClick,
-    /// The disc's size in px ([`PIE_SIZE`], 11, when it is not set; held to
-    /// [`PIE_SIZE_MIN`] .. [`PIE_SIZE_MAX`]). The hit area grows with it: 4 px wider
+    /// The disc's size in px (`PIE_SIZE`, 11, when it is not set; held to
+    /// `PIE_SIZE_MIN` .. `PIE_SIZE_MAX`). The hit area grows with it: 4 px wider
     /// and 14 px taller than the disc, 15 x 25 for the default. APPENDED for ABI
     /// stability.
     pub size: f32,
@@ -182,6 +182,14 @@ impl PieTone {
 
     /// The tone of a drive `used` full (0 to 1): the accent, amber above
     /// 85%, red above 97%.
+    ///
+    /// # Arguments
+    ///
+    /// * `used` - Used value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `PieTone` instance initialized via `of_space` (for example `PieTone::of_space(...)`).
     #[must_use]
     pub fn of_space(used: f32) -> Self {
         if used > SPACE_DANGER {
@@ -197,6 +205,15 @@ impl PieTone {
 impl PieMarker {
     /// A pie `fraction` full (0 to 1) in `tone`, unnamed, doing nothing on a
     /// click.
+    ///
+    /// # Arguments
+    ///
+    /// * `fraction` - Fraction value as `f32` (for example `1.0`).
+    /// * `tone` - Tone parameter (`PieTone`, passed as `PieTone`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `PieMarker` instance ready for configuration or use.
     #[must_use]
     pub const fn create(fraction: f32, tone: PieTone) -> Self {
         Self {
@@ -210,6 +227,14 @@ impl PieMarker {
 
     /// The pie of a drive `used` full (0 to 1): the accent, amber above
     /// 85%, red above 97%.
+    ///
+    /// # Arguments
+    ///
+    /// * `used` - Used value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `PieMarker` instance initialized via `create_space` (for example `PieMarker::create_space(...)`).
     #[must_use]
     pub fn create_space(used: f32) -> Self {
         Self::create(used, PieTone::of_space(used))
@@ -241,6 +266,11 @@ impl PieMarker {
     }
 
     /// What a click on the marker runs.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `PieMarker::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<ButtonOnClickCallback>>(&mut self, data: RefAny, on_click: C) {
         self.on_click = Some(ButtonOnClick {
             refany: data,
@@ -250,6 +280,15 @@ impl PieMarker {
     }
 
     /// Builder method for `set_on_click`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `PieMarker::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `PieMarker` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<ButtonOnClickCallback>>(mut self, data: RefAny, on_click: C) -> Self {
         self.set_on_click(data, on_click);
@@ -257,6 +296,10 @@ impl PieMarker {
     }
 
     /// The marker: the hit area holding the disc, its ring and its wedge.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `PieMarker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let size = clamp_pie_size(self.size);

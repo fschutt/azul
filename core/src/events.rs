@@ -264,6 +264,10 @@ pub struct ScrollIntoViewOptions {
 
 impl ScrollIntoViewOptions {
     /// Create options with "nearest" alignment for both axes
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `nearest` (for example `ScrollIntoViewOptions::nearest(...)`).
     #[must_use]
     pub const fn nearest() -> Self {
         Self {
@@ -274,6 +278,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Create options with "center" alignment for both axes
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `center` (for example `ScrollIntoViewOptions::center(...)`).
     #[must_use]
     pub const fn center() -> Self {
         Self {
@@ -284,6 +292,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Create options with "start" alignment for both axes
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `start` (for example `ScrollIntoViewOptions::start(...)`).
     #[must_use]
     pub const fn start() -> Self {
         Self {
@@ -294,6 +306,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Create options to align the end of the target with the end of the viewport
+    ///
+    /// # Returns
+    ///
+    /// A new `ScrollIntoViewOptions` instance initialized via `end` (for example `ScrollIntoViewOptions::end(...)`).
     #[must_use]
     pub const fn end() -> Self {
         Self {
@@ -304,6 +320,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Set instant scroll behavior
+    ///
+    /// # Returns
+    ///
+    /// Updated `ScrollIntoViewOptions` with `instant` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_instant(mut self) -> Self {
         self.behavior = ScrollIntoViewBehavior::Instant;
@@ -311,6 +331,10 @@ impl ScrollIntoViewOptions {
     }
 
     /// Set smooth scroll behavior
+    ///
+    /// # Returns
+    ///
+    /// Updated `ScrollIntoViewOptions` with `smooth` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_smooth(mut self) -> Self {
         self.behavior = ScrollIntoViewBehavior::Smooth;
@@ -381,9 +405,13 @@ pub enum LifecycleReason {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Default)]
 #[repr(C)]
 pub struct KeyModifiers {
+    /// Whether Shift is currently pressed.
     pub shift: bool,
+    /// Whether Control is currently pressed.
     pub ctrl: bool,
+    /// Whether Alt / Option is currently pressed.
     pub alt: bool,
+    /// Whether Super / Command / Windows key is currently pressed.
     pub meta: bool,
 }
 
@@ -423,6 +451,10 @@ impl KeyModifiers {
     }
 
     /// Returns whether the platform primary shortcut modifier is held (Cmd on macOS, Ctrl on other platforms).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `primary_down` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn primary_down(&self) -> bool {
         self.primary_down_for(crate::window::mac_shortcut_conventions())
@@ -445,16 +477,16 @@ impl KeyModifiers {
 /// The same discriminator the web calls `PointerEvent.pointerType`, GTK calls
 /// `GdkInputSource` and Qt calls `QInputDevice::DeviceType`. Azul splits Mouse,
 /// Touch and Pen into separate FILTERS, which is a stronger guarantee than a
-/// runtime tag — but it cannot express the distinctions WITHIN the pointer
+/// runtime tag - but it cannot express the distinctions WITHIN the pointer
 /// family, and those matter:
 ///
 /// - A touchpad and a mouse both arrive as a synthesized pointer. Telling them apart is what lets
-///   an app know a pinch gesture is possible at all, and whether "scroll" means a wheel detent or a
-///   continuous drag.
+///  an app know a pinch gesture is possible at all, and whether "scroll" means a wheel detent or a
+///  continuous drag.
 /// - A trackball and a trackpoint have their own acceleration and scroll semantics, which is why
-///   GTK and Android name them separately.
+///  GTK and Android name them separately.
 /// - A pen reported through the pointer path (a stylus acting as a mouse, the Wayland tablet
-///   bridge) is not a finger and not a mouse.
+///  bridge) is not a finger and not a mouse.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PointerSource {
@@ -462,7 +494,7 @@ pub enum PointerSource {
     Unknown,
     /// A mouse.
     Mouse,
-    /// An indirect touch surface — a laptop trackpad or a Magic Trackpad.
+    /// An indirect touch surface - a laptop trackpad or a Magic Trackpad.
     Touchpad,
     /// A trackball.
     Trackball,
@@ -618,7 +650,7 @@ pub struct WindowEventData {
 /// Data carried by `EventType::RawMouseMotion`.
 ///
 /// Raw motion is what a 3D viewport, a map orbit, an infinite-drag number
-/// scrubber and a first-person camera all need, and it is NOT the difference
+/// scrubber and a first-person camera all need, and it is not the difference
 /// between two cursor positions. Absolute positions have already had the OS
 /// pointer-acceleration curve applied and are clamped to the screen, so
 /// differencing them gives accelerated motion that stops dead at the edge of
@@ -656,7 +688,7 @@ azul_css::impl_option!(
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct RawMotionEventData {
-    /// Horizontal motion in the device's own units. NOT logical pixels: a
+    /// Horizontal motion in the device's own units. not logical pixels: a
     /// mouse reports counts, whose size depends on its DPI, which is exactly
     /// why a sensitivity setting exists.
     pub dx: f64,
@@ -1964,7 +1996,7 @@ impl TextFormat {
     ];
 }
 
-/// A set of [`TextFormat`]s.
+/// A set of `TextFormat`s.
 ///
 /// The inline formats a stretch of text carries over the style of the block it
 /// is in (`DocumentTextEdit::runs`), or the formats the text typed next at a
@@ -3084,7 +3116,7 @@ pub enum HoverEventFilter {
     /// Apple Pencil 2 / Surface Slim Pen 2 barrel squeeze on the hovered
     /// element. Fires once per squeeze. The matching W3C primitive is the
     /// `PointerEvent` with `pointerType: "pen"` and a transient
-    /// `tangentialPressure` spike — most apps tie a tool-switch to it.
+    /// `tangentialPressure` spike - most apps tie a tool-switch to it.
     PenSqueeze,
     /// Apple Pencil 2 side double-tap on the hovered element. Fires once
     /// per gesture. Usually mapped to "undo" or "switch eraser".
@@ -3144,11 +3176,11 @@ pub enum HoverEventFilter {
     RotateCounterClockwise,
 
     // W3C MouseOut event (bubbling version of MouseLeave)
-    /// Mouse left the element OR moved to a child element (W3C `mouseout`, bubbles)
+    /// Mouse left the element or moved to a child element (W3C `mouseout`, bubbles)
     MouseOut,
 
     // W3C Focus events (bubbling versions)
-    /// Focus is about to move INTO this element or a descendant (W3C `focusin`, bubbles)
+    /// Focus is about to move into this element or a descendant (W3C `focusin`, bubbles)
     FocusIn,
     /// Focus is about to move OUT of this element or a descendant (W3C `focusout`, bubbles)
     FocusOut,
@@ -3185,8 +3217,8 @@ pub enum HoverEventFilter {
     /// The thumb "back" button was pressed. APPENDED at the end for ABI
     /// stability.
     ///
-    /// Every shell already routes this button — Win32 `WM_XBUTTONDOWN`, macOS
-    /// `otherMouseDown:`, X11 button 8 — into `MouseButton::Other(3)`, and it
+    /// Every shell already routes this button - Win32 `WM_XBUTTONDOWN`, macOS
+    /// `otherMouseDown:`, X11 button 8 - into `MouseButton::Other(3)`, and it
     /// died there because no filter named it. Nearly every mouse sold in a
     /// decade has the pair, and browsers, IDEs and file managers all bind them
     /// to navigate back/forward.
@@ -3197,14 +3229,14 @@ pub enum HoverEventFilter {
     ForwardMouseDown,
     /// The thumb "forward" button was released.
     ForwardMouseUp,
-    /// A form was submitted — Enter on a focused control, or a submit
+    /// A form was submitted - Enter on a focused control, or a submit
     /// button activated. APPENDED at the end for ABI stability.
     Submit,
-    /// A control's value was COMMITTED, which is not the same as edited.
+    /// A control's value was committed, which is not the same as edited.
     /// APPENDED at the end.
     ///
     /// `TextInput` fires on every keystroke; this fires once, when the value
-    /// settles — on blur, or on Enter. A field that validates on `TextInput`
+    /// settles - on blur, or on Enter. A field that validates on `TextInput`
     /// scolds the user halfway through typing an email address; one that
     /// validates on `Change` waits until they have finished.
     Change,
@@ -3451,8 +3483,8 @@ pub enum FocusEventFilter {
     /// The thumb "back" button was pressed. APPENDED at the end for ABI
     /// stability.
     ///
-    /// Every shell already routes this button — Win32 `WM_XBUTTONDOWN`, macOS
-    /// `otherMouseDown:`, X11 button 8 — into `MouseButton::Other(3)`, and it
+    /// Every shell already routes this button - Win32 `WM_XBUTTONDOWN`, macOS
+    /// `otherMouseDown:`, X11 button 8 - into `MouseButton::Other(3)`, and it
     /// died there because no filter named it. Nearly every mouse sold in a
     /// decade has the pair, and browsers, IDEs and file managers all bind them
     /// to navigate back/forward.
@@ -3463,14 +3495,14 @@ pub enum FocusEventFilter {
     ForwardMouseDown,
     /// The thumb "forward" button was released.
     ForwardMouseUp,
-    /// A form was submitted — Enter on a focused control, or a submit
+    /// A form was submitted - Enter on a focused control, or a submit
     /// button activated. APPENDED at the end for ABI stability.
     Submit,
-    /// A control's value was COMMITTED, which is not the same as edited.
+    /// A control's value was committed, which is not the same as edited.
     /// APPENDED at the end.
     ///
     /// `TextInput` fires on every keystroke; this fires once, when the value
-    /// settles — on blur, or on Enter. A field that validates on `TextInput`
+    /// settles - on blur, or on Enter. A field that validates on `TextInput`
     /// scolds the user halfway through typing an email address; one that
     /// validates on `Change` waits until they have finished.
     Change,
@@ -3569,18 +3601,18 @@ pub enum WindowEventFilter {
     /// Pen/stylus left window proximity
     PenLeave,
     /// Pen barrel-squeeze gesture fired in the window. See
-    /// [`HoverEventFilter::PenSqueeze`].
+    /// `HoverEventFilter::PenSqueeze`.
     PenSqueeze,
     /// Pen side double-tap gesture fired in the window. See
-    /// [`HoverEventFilter::PenDoubleTap`].
+    /// `HoverEventFilter::PenDoubleTap`.
     PenDoubleTap,
     /// Pen hover in the window (in proximity, not in contact). See
-    /// [`HoverEventFilter::PenHover`].
+    /// `HoverEventFilter::PenHover`.
     PenHover,
     /// New GPS / network location fix arrived. Payload accessor:
     /// `CallbackInfo::get_geolocation_fix()`. Window-level rather
     /// than per-node because the user's location isn't bound to any
-    /// particular DOM node — but a node-level mirror
+    /// particular DOM node - but a node-level mirror
     /// (`HoverEventFilter::GeolocationFix`) fires on every
     /// `GeolocationProbe` in the tree as well, for the common
     /// "redraw this node when the location changes" pattern.
@@ -3648,8 +3680,8 @@ pub enum WindowEventFilter {
     /// The thumb "back" button was pressed. APPENDED at the end for ABI
     /// stability.
     ///
-    /// Every shell already routes this button — Win32 `WM_XBUTTONDOWN`, macOS
-    /// `otherMouseDown:`, X11 button 8 — into `MouseButton::Other(3)`, and it
+    /// Every shell already routes this button - Win32 `WM_XBUTTONDOWN`, macOS
+    /// `otherMouseDown:`, X11 button 8 - into `MouseButton::Other(3)`, and it
     /// died there because no filter named it. Nearly every mouse sold in a
     /// decade has the pair, and browsers, IDEs and file managers all bind them
     /// to navigate back/forward.
@@ -3689,7 +3721,7 @@ pub enum WindowEventFilter {
     PointerLockChange,
     /// Media playback started (11c). APPENDED at the end for ABI stability.
     ///
-    /// The window mirror of [`ExternalEventFilter::Play`]. Media state is
+    /// The window mirror of `ExternalEventFilter::Play`. Media state is
     /// reported by an EXTERNAL player, not by a device the window hit-tests,
     /// so `External` is its home; this pair exists because a media event
     /// belongs to the window in exactly the sense a monitor being unplugged
@@ -3700,7 +3732,7 @@ pub enum WindowEventFilter {
     Pause,
     /// Media playback reached the end. APPENDED at the end.
     Ended,
-    /// The media position advanced (throttled — see
+    /// The media position advanced (throttled - see
     /// `managers::media_player::TIME_UPDATE_INTERVAL_S`). APPENDED at the end.
     TimeUpdate,
     /// The media volume or mute state changed. APPENDED at the end.
@@ -3881,7 +3913,7 @@ pub enum ApplicationEventFilter {
 
 /// Events reported by something OUTSIDE the input pipeline (11c).
 ///
-/// The other four families answer "where did this land?" — hovered, focused,
+/// The other four families answer "where did this land?" - hovered, focused,
 /// window-wide, on this component. A media player answers none of those: the
 /// state change happens in an external player (a decoder thread, a platform
 /// media service, the app's own transport calls) and is then reported IN. It
@@ -3902,8 +3934,8 @@ pub enum ExternalEventFilter {
     /// once per arrival at the end (reaching it also stops the transport).
     Ended,
     /// The media position advanced. THROTTLED to one event per 250 ms of
-    /// media time (`managers::media_player::TIME_UPDATE_INTERVAL_S`) — the
-    /// web's ~4/s budget — because a playing video would otherwise raise one
+    /// media time (`managers::media_player::TIME_UPDATE_INTERVAL_S`) - the
+    /// web's ~4/s budget - because a playing video would otherwise raise one
     /// per frame for its entire length.
     TimeUpdate,
     /// The media volume or mute state changed.
@@ -3939,7 +3971,7 @@ pub enum EventFilter {
     /// Something happened with the application (started, shutdown, device plugged in).
     Application(ApplicationEventFilter),
     /// Something was reported by an external source that the hit test cannot
-    /// place — media playback state, today. APPENDED at the end for ABI
+    /// place - media playback state, today. APPENDED at the end for ABI
     /// stability (`EventFilter` is `repr(C, u8)`; a variant inserted anywhere
     /// but the tail would renumber every discriminant after it).
     External(ExternalEventFilter),
@@ -4991,12 +5023,13 @@ impl E2eOpSchema {
 }
 
 /// Outcome of a user-defined E2E op.
+/// `handled` is 'was this op mine at all', not 'did it succeed'. The debug server turns false into an explicit unknown-op error rather than an OK, so a typo'd op name in a scenario fails instead of passing silently.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CustomE2eOpResult {
     /// Whether the application RECOGNISED this op name.
     ///
-    /// This is not "did it succeed" — it is "was this op mine at all". The
+    /// This is not "did it succeed" - it is "was this op mine at all". The
     /// debug server turns `false` into an explicit unknown-op error rather
     /// than an OK. Without it, a hook that returns a result for every name
     /// makes a typo'd op in a scenario indistinguishable from one that ran:
@@ -5024,23 +5057,35 @@ impl Default for CustomE2eOpResult {
 ///
 /// Receives the op name and its arguments as a JSON string, exactly as they
 /// appeared in the scenario, and returns a `CustomE2eOpResult`. This is the
-/// hook for driving application-level actions from a scenario — "now load the
-/// document" — that the engine has no way to express on the app's behalf.
+/// hook for driving application-level actions from a scenario - "now load the
+/// document" - that the engine has no way to express on the app's behalf.
+///
+/// # Arguments
+///
+/// * Caller-owned application state wrapped in a `RefAny` (for example `RefAny::new(AppState::default())`).
+/// * Custom E2E operation name string from the test scenario (for example `"load_fixture"`).
+/// * JSON-encoded arguments string from the scenario op (for example `"{\"path\":\"demo.txt\"}"`).
+///
+/// # Returns
+///
+/// `CustomE2eOpResult` reporting whether the custom op succeeded and any serialized output payload.
 pub type CustomE2eOpCallbackType = extern "C" fn(
     crate::refany::RefAny, // ctx
     AzString,              // op name
     AzString,              // arguments, JSON
 ) -> CustomE2eOpResult;
 
-/// Application-provided handler for E2E ops the engine does not implement.
+/// Application handler for custom E2E automation operations together with their JSON schema metadata.
 #[repr(C)]
 pub struct CustomE2eOpCallback {
+    /// C function pointer executing a custom E2E test automation operation.
     pub cb: CustomE2eOpCallbackType,
+    /// Optional `RefAny` state passed to the E2E operation callback.
     pub ctx: crate::refany::OptionRefAny,
     /// Describes every op `cb` answers: name, summary, description, the JSON
     /// type each argument expects, usage examples, and example returns.
     ///
-    /// DATA, not a second callback — discovery is a field read, so it needs
+    /// DATA, not a second callback - discovery is a field read, so it needs
     /// no invocation and no debug HTTP server. That is what lets a plugin
     /// enumerate host capabilities, a locally-spawned MCP server expose the
     /// app to an agent that would otherwise drive it by screenshot, or a
@@ -5049,7 +5094,7 @@ pub struct CustomE2eOpCallback {
     /// The examples and types are not documentation garnish: they are what a
     /// macro picker renders and what an agent reads in place of a screenshot.
     ///
-    /// `Json` deliberately, not typed structs — the schema can then follow an
+    /// `Json` deliberately, not typed structs - the schema can then follow an
     /// OpenAPI-style operation shape and gain fields without an ABI break.
     /// Typed structs come later.
     pub op_schema: crate::json::Json,
@@ -5139,7 +5184,7 @@ pub extern "C" fn default_custom_e2e_op_extern(
 
 /// An E2E command's callback as `AppConfig` keeps it.
 ///
-/// The function pointer is stored as a `usize`, like [`crate::callbacks::CoreCallback`],
+/// The function pointer is stored as a `usize`, like `CoreCallback`,
 /// because its real type takes azul-layout's `CallbackInfo`, which this crate cannot name.
 ///
 /// The real type is `azul_layout::callbacks::E2eCommandCallbackType`:
@@ -5149,6 +5194,7 @@ pub extern "C" fn default_custom_e2e_op_extern(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CoreE2eCommandCallback {
+    /// Function pointer address invoked when a custom E2E test command is executed.
     pub cb: usize,
     /// The host-language callable for bindings; native code leaves it `None`.
     pub ctx: crate::refany::OptionRefAny,
@@ -5171,6 +5217,7 @@ pub struct E2eCommand {
     /// description, args, examples) as JSON. Kept as data so a plugin or an
     /// agent can read the app's commands without calling any of them.
     pub op_def: crate::json::Json,
+    /// Callback implementing this E2E automation command.
     pub callback: CoreE2eCommandCallback,
 }
 
@@ -5271,7 +5318,9 @@ impl ArrowDirection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub enum SelectionDirection {
+    /// Selection extends forward from anchor toward end of document.
     Forward,
+    /// Selection extends backward from anchor toward start of document.
     Backward,
 }
 

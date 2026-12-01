@@ -464,12 +464,14 @@ impl EchoStream {
     }
 }
 
-/// An echo canceller handle: feed it what is played ([`far_end`](Self::far_end)) and pass the
-/// microphone through [`process`](Self::process). Its methods may be called from different
+/// An echo canceller handle: feed it what is played (`far_end`) and pass the
+/// microphone through `process`. Its methods may be called from different
 /// threads (the playout's and the microphone's): the state sits behind a lock.
 #[repr(C)]
 pub struct EchoCanceller {
+    /// Opaque pointer to the underlying `EchoCanceller` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -492,9 +494,16 @@ impl Default for EchoCanceller {
 }
 
 impl EchoCanceller {
-    /// A canceller for mono audio at `sample_rate` that removes echoes arriving up to `tail_ms`
-    /// after the sound was played (the audio buffers' delay plus the room's reverberation;
-    /// [`DEFAULT_TAIL_MS`] when unsure). Closed for a zero rate or tail.
+    /// Creates a mono acoustic echo canceller at `sample_rate` with `tail_ms` echo tail length (returns a closed handle if either value is zero).
+    ///
+    /// # Arguments
+    ///
+    /// * `sample_rate` - Sample rate value as `u32` (for example `0` or `1`).
+    /// * `tail_ms` - Tail ms value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `EchoCanceller` instance ready for configuration or use.
     pub fn create(sample_rate: u32, tail_ms: u32) -> EchoCanceller {
         if sample_rate == 0 || tail_ms == 0 {
             return EchoCanceller::default();
@@ -518,13 +527,23 @@ impl EchoCanceller {
     }
 
     /// Whether the canceller opened.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
 
-    /// The far end: `frame` is about to be played (mono, at the canceller's rate). Feed every
-    /// frame that goes to the speaker, in order, when it is handed to the output. False when the
-    /// canceller is not open or the frame is in another format.
+    /// Feeds a mono playback reference `AudioFrame` into the echo canceller before output, returning `false` if closed or mismatched.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AudioFrame`, passed as `AudioFrame`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `far_end` succeeded or matched, or `false` otherwise.
     pub fn far_end(&self, frame: AudioFrame) -> bool {
         let Some(mut stream) = self.stream() else {
             return false;
@@ -536,12 +555,15 @@ impl EchoCanceller {
         true
     }
 
-    /// The near end: `frame` as the microphone captured it (mono, at the canceller's rate),
-    /// returned with the echo of the far end removed - as many samples as came in, [`latency`]
-    /// samples later (one block). A frame in another format, or a closed canceller, returns
-    /// the frame unchanged.
+    /// Removes far-end echo from a mono microphone `AudioFrame`, returning the input frame unchanged if closed or mismatched (latency: `latency_samples`).
     ///
-    /// [`latency`]: Self::latency_samples
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AudioFrame`, passed as `AudioFrame`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `AudioFrame` value from `EchoCanceller::process`.
     pub fn process(&self, frame: AudioFrame) -> AudioFrame {
         let Some(mut stream) = self.stream() else {
             return frame;
@@ -558,6 +580,10 @@ impl EchoCanceller {
     }
 
     /// How many samples `process` delays the microphone by (one block).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     pub fn latency_samples(&self) -> u32 {
         self.stream().map_or(0, |stream| {
             u32::try_from(stream.core.block).unwrap_or(u32::MAX)
@@ -566,6 +592,10 @@ impl EchoCanceller {
 
     /// How much of the echo is removed right now, in dB (echo return loss enhancement, over the
     /// last half second the far end played); 0 while nothing played.
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     pub fn erle_db(&self) -> f32 {
         self.stream().map_or(0.0, |stream| stream.core.erle_db())
     }

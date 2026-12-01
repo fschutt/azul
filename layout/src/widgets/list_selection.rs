@@ -108,6 +108,10 @@ fn ascending(mut keys: Vec<u64>) -> U64Vec {
 
 impl ListSelection {
     /// Nothing selected, no anchor, no focus.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ListSelection` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {

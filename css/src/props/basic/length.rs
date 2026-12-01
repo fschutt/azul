@@ -16,11 +16,11 @@ use crate::corety::AzString;
 pub const FP_PRECISION_MULTIPLIER: f32 = 1000.0;
 const FP_PRECISION_MULTIPLIER_CONST: isize = crate::cast::f32_to_isize(FP_PRECISION_MULTIPLIER);
 
-/// Wrapper around `FloatValue`, represents a percentage instead
-/// of just being a regular floating-point value, i.e `5` = `5%`
+/// Wrapper around FloatValue, represents a percentage instead of just being a regular floating-point value, i.e `5` = `5%`
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PercentageValue {
+    /// Fixed-point percentage scaled by `1000` (for example `50_000` represents `50%`).
     number: FloatValue,
 }
 
@@ -100,11 +100,11 @@ impl PercentageValue {
     }
 }
 
-/// Wrapper around an f32 value that is internally casted to an isize,
-/// in order to provide hash-ability (to avoid numerical instability).
+/// Wrapper around an f32 value that is internally casted to an isize, in order to provide hash-ability (to avoid numerical instability).
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct FloatValue {
+    /// Fixed-point scalar scaled by `1000` (for example `1000` represents `1.0`).
     pub(crate) number: isize,
 }
 
@@ -236,6 +236,7 @@ impl FloatValue {
         }
     }
 
+    /// Gets the internal f32 value.
     #[inline]
     #[must_use]
     pub fn get(&self) -> f32 {
@@ -275,14 +276,22 @@ impl From<f32> for FloatValue {
 #[repr(C)]
 #[derive(Default)]
 pub enum SizeMetric {
+    /// CSS pixels (`px`, 1/96 inch).
     #[default]
     Px,
+    /// Typographic points (`pt`, 1/72 inch).
     Pt,
+    /// Relative to the element's computed font size (`em`).
     Em,
+    /// Relative to the root element's computed font size (`rem`).
     Rem,
+    /// Physical inches (`in`, 96 CSS px).
     In,
+    /// Physical centimeters (`cm`).
     Cm,
+    /// Physical millimeters (`mm`).
     Mm,
+    /// Percentage (`%`) relative to the containing reference dimension.
     Percent,
     /// Viewport width: 1vw = 1% of viewport width
     Vw,
@@ -344,14 +353,18 @@ impl_display! { PercentageParseError, {
     NoPercentSign => format!("No percent sign after number"),
     InvalidUnit(u) => format!("Error parsing percentage: invalid unit \"{}\"", u.as_str()),
 }}
+/// Owned parse error returned when parsing a CSS `percentage` value fails.
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum PercentageParseErrorOwned {
+    /// Parse error `value parse err` while parsing `percentage`.
     ValueParseErr(crate::props::basic::error::ParseFloatError),
+    /// Parse error `no percent sign` while parsing `percentage`.
     NoPercentSign,
+    /// Parse error `invalid unit` while parsing `percentage`.
     InvalidUnit(AzString),
 }
 

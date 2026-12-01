@@ -137,10 +137,10 @@ const TITLE_PX: isize = 12;
 
 // -- Theme --
 
-/// Color palette from which a full [`QuickAccessStyle`] is derived via
-/// [`QuickAccessStyle::from_theme`]. All fields are plain colors, so themes
+/// Color palette from which a full `QuickAccessStyle` is derived via
+/// `QuickAccessStyle::from_theme`. All fields are plain colors, so themes
 /// are trivially constructible over FFI. Preset:
-/// [`QuickAccessTheme::office_2013`] (the default).
+/// `QuickAccessTheme::office_2013` (the default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct QuickAccessTheme {
@@ -176,6 +176,14 @@ impl QuickAccessTheme {
     }
 
     /// Builds a `QuickAccessTheme` palette from `SystemStyle`, checking titlebar colors first and falling back to Office 2013 values.
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `QuickAccessTheme` instance initialized via `from_system` (for example `QuickAccessTheme::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -464,7 +472,7 @@ fn theme_close_button(t: &QuickAccessTheme) -> CssPropertyWithConditionsVec {
 
 /// All part styles of the title band. Every part defaults to the the Office-2013-era look
 /// look; replace any field for finer control (the same override API as
-/// [`super::ribbon::RibbonStyle`]).
+/// `super::ribbon::RibbonStyle`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct QuickAccessStyle {
@@ -473,65 +481,65 @@ pub struct QuickAccessStyle {
     pub theme: QuickAccessTheme,
     /// The band itself (horizontal row).
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub bar_style: OptionCssPropertyWithConditionsVec,
     /// Wrapper around the leading slot.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub leading_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into one quick-access [`Button`].
+    /// Container style injected into one quick-access `Button`.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub action_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the quick-access [`Button`]s.
+    /// Icon style injected into the quick-access `Button`s.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub action_icon_style: OptionCssPropertyWithConditionsVec,
     /// The customize chevron after the quick-access actions.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub menu_arrow_style: OptionCssPropertyWithConditionsVec,
     /// The centered window title.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub title_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the window [`Button`]s.
+    /// Container style injected into the window `Button`s.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub window_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the window [`Button`]s.
+    /// Icon style injected into the window `Button`s.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub window_icon_style: OptionCssPropertyWithConditionsVec,
-    /// APPENDED to the close [`Button`] (caption-red hover).
+    /// APPENDED to the close `Button` (caption-red hover).
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub close_button_style: OptionCssPropertyWithConditionsVec,
 }
@@ -544,14 +552,30 @@ impl QuickAccessStyle {
     }
 
     /// Every part style, derived from the OS theme - see
-    /// [`QuickAccessTheme::from_system`]. Takes the style by value (FFI
+    /// `QuickAccessTheme::from_system`. Takes the style by value (FFI
     /// constructor convention).
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `QuickAccessStyle` instance initialized via `from_system` (for example `QuickAccessStyle::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         Self::from_theme(QuickAccessTheme::from_system(style))
     }
 
     /// Derives every part style from the given palette. Pair with `QuickAccessTheme.from_system` to take the desktop's neutrals and then re-assert an app's own brand colors.
+    ///
+    /// # Arguments
+    ///
+    /// * `theme` - Theme parameter (`QuickAccessTheme`, passed as `QuickAccessTheme`).
+    ///
+    /// # Returns
+    ///
+    /// A new `QuickAccessStyle` instance initialized via `from_theme` (for example `QuickAccessStyle::from_theme(...)`).
     #[must_use]
     pub const fn from_theme(theme: QuickAccessTheme) -> Self {
         Self {
@@ -679,6 +703,14 @@ pub struct QuickAccessAction {
 
 impl QuickAccessAction {
     /// Creates an inert action with the given icon name.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon` - Icon string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `QuickAccessAction` instance ready for configuration or use.
     #[must_use]
     pub fn new(icon: AzString) -> Self {
         Self {
@@ -688,6 +720,11 @@ impl QuickAccessAction {
     }
 
     /// Sets the click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `QuickAccessAction::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<super::button::ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -701,6 +738,15 @@ impl QuickAccessAction {
     }
 
     /// Builder method: sets the click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `QuickAccessAction::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `QuickAccessAction` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<super::button::ButtonOnClickCallback>>(
         mut self,
@@ -796,9 +842,9 @@ pub struct QuickAccessBar {
     pub top_inset: f32,
 
     /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). Flat is the Office look [`Self::style`]
+    /// (`AppConfig::with_theme`). Flat is the Office look `style`
     /// describes; flora lays flora's recessed band and paper keys on the same
-    /// metrics. A part the caller set in [`Self::style`] wins in either theme.
+    /// metrics. A part the caller set in `style` wins in either theme.
     pub theme: OptionUiTheme,
 }
 
@@ -819,6 +865,14 @@ static CLS_TITLE: &[IdOrClass] = &[Class(AzString::from_const_str(
 impl QuickAccessBar {
     /// Creates a band with the given title, no actions and all three
     /// window buttons, in the the Office-2013-era look style.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `QuickAccessBar` instance ready for configuration or use.
     #[must_use]
     pub fn new(title: AzString) -> Self {
         Self {
@@ -863,6 +917,14 @@ impl QuickAccessBar {
     /// The the Office-2013-era look band: save / undo / redo quick-access actions (inert
     /// until callbacks are set), the customize chevron, and help before the
     /// window buttons.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `QuickAccessBar` instance initialized via `office_2013` (for example `QuickAccessBar::office_2013(...)`).
     #[must_use]
     pub fn office_2013(title: AzString) -> Self {
         let mut band = Self::new(title);
@@ -910,6 +972,10 @@ impl QuickAccessBar {
     /// follows the app theme (both looks in one tree, each inside its
     /// `@theme(<name>)` block, in the structure of the theme the DOM is built
     /// for).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `QuickAccessBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

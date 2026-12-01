@@ -42,13 +42,14 @@ pub enum BreakKind {
 #[repr(C)] // in the C API through `PaginationInfo` (9g-ii-f-i); the 8-aligned
            // option first so it is not padded after two 4-byte fields
 pub struct PageBreakPosition {
-    /// For [`BreakKind::Forced`]: the node whose break property caused it,
+    /// For `BreakKind::Forced`: the node whose break property caused it,
     /// when known. `None` in the display-list-only path - the display list
     /// records only the Y positions of forced breaks.
     pub causing_node: OptionNodeId,
     /// Document-space Y where the page ENDS (content at or below `y` belongs
     /// to the next page).
     pub y: f32,
+    /// Break classification (forced, avoid, auto, or column break).
     pub kind: BreakKind,
 }
 
@@ -112,8 +113,8 @@ const MERGE_WINDOW_PX: f32 = 1.0;
 
 /// Break-awareness policy.
 ///
-/// ALL flags off (the default) reproduces the plain forced ∪ interval
-/// algorithm exactly — that is how this type can ship ahead of the behaviors
+/// all flags off (the default) reproduces the plain forced interval
+/// algorithm exactly - that is how this type can ship ahead of the behaviors
 /// it gates (each lands in its own stage and flips on in printpdf with a
 /// changelog entry, never silently).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -859,14 +860,17 @@ pub fn page_of_y(breaks: &[PageBreakPosition], y: f32) -> usize {
     breaks.iter().take_while(|b| b.y <= y).count()
 }
 
-/// Precomputed pagination facts for a document — everything a viewer needs
-/// to draw page chrome and schedule lazy page materialization, with NO
+/// Precomputed pagination facts for a document - everything a viewer needs
+/// to draw page chrome and schedule lazy page materialization, with no
 /// per-page display list generated.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)] // `CallbackInfo::query_pagination`'s answer (9g-ii-f-i)
 pub struct PaginationInfo {
+    /// Computed vertical page break positions emitted by paginated layout.
     pub breaks: PageBreakPositionVec,
+    /// Total number of pages produced by layout.
     pub page_count: usize,
+    /// Total unpaginated vertical height of laid-out content in CSS pixels.
     pub total_content_height: f32,
 }
 

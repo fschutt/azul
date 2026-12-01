@@ -74,9 +74,11 @@ pub enum UpdateImageType {
     Content,
 }
 
+/// Ratio between physical device pixels and logical CSS pixels (for example `2.0` on Retina displays).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct DpiScaleFactor {
+    /// Scale factor value stored as a `FloatValue`.
     pub inner: FloatValue,
 }
 
@@ -127,6 +129,15 @@ impl_option!(
 );
 
 impl EmailAddress {
+    /// Wraps an email address string in an `EmailAddress` value.
+    ///
+    /// # Arguments
+    ///
+    /// * `address` - Network socket address string (for example `"127.0.0.1:8080"` or `"[::1]:8080"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `EmailAddress` instance ready for configuration or use.
     #[must_use]
     pub const fn new(address: AzString) -> Self {
         Self { address }
@@ -137,12 +148,12 @@ impl EmailAddress {
 ///
 /// The EFFECTIVE behaviour is this clamped by what the installation permits:
 /// a package-managed binary (dpkg-owned, `/usr`, snap, flatpak,
-/// `WindowsApps`) NEVER self-updates — `SelfUpdate` degrades to
+/// `WindowsApps`) never self-updates - `SelfUpdate` degrades to
 /// `NotifyOnly` there ("update via your package manager").
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum UpdateMode {
-    /// Check, notify, and — after the user consents — download and swap the
+    /// Check, notify, and - after the user consents - download and swap the
     /// binary. Staging may happen in the background; INSTALLING never does.
     SelfUpdate,
     /// Check and notify only ("new version available"); installing is the
@@ -153,8 +164,8 @@ pub enum UpdateMode {
     Disabled,
 }
 
-/// Update configuration, part of [`AppConfig`]. With `manifest_url` unset
-/// every check reports an error naming this field — nothing phones home
+/// Update configuration, part of `AppConfig`. With `manifest_url` unset
+/// every check reports an error naming this field - nothing phones home
 /// unless the app points it somewhere.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -169,34 +180,21 @@ pub struct UpdateSettings {
     /// (`{data_dir}/{app_name}/update-state.json`) and the staging area.
     pub app_name: AzString,
     /// RESERVED: the build's date, compiled in by the APP (e.g. a build
-    /// script stamping `env!("BUILD_DATE")`). The engine only carries it —
+    /// script stamping `env!("BUILD_DATE")`). The engine only carries it -
     /// into telemetry resources, crash dumps and update checks.
     pub build_date: AzString,
     /// RESERVED: the build's VCS tag (or commit), compiled in by the APP.
     /// Same carriage as `build_date`.
     pub build_tag: AzString,
-    /// The RELEASE CHANNEL this binary follows: `stable` (the default when
-    /// empty), `beta`, `nightly`, or whatever names the publisher uses.
-    /// Compiled in, so a nightly build cannot be talked onto the stable
-    /// track by a manifest: the binary decides which channel it reads, the
-    /// publisher decides what is in it.
+    /// Release channel followed by this build (`stable` by default when empty, `beta`, `nightly`, etc.).
     pub channel: AzString,
-    /// Base64 minisign ROOT public key(s), compiled in by the APP (the current one and, during a
-    /// rotation, the next: comma-separated). The update SIGNATURE CHAIN ends in it: the manifest
-    /// must carry a root-signed signing-key statement, an artifact signature and a signed
-    /// release statement (the app, version, platform and hash of the artifact), and an unsigned
-    /// release is a hard error instead of a fallback. Empty (the default) = the app has NO way
-    /// to prove an update and installs none ("updates are not available in this build"), unless
-    /// it says so explicitly with `allow_unsigned`. A key that does not parse is an error too.
+    /// Compiled-in Base64 minisign root public key(s) (comma-separated for key rotation) used to verify update manifests.
     pub root_public_key: AzString,
     /// Requested behaviour; clamped by the detected install kind at runtime. Declared after the
     /// 8-byte-aligned fields and before the `bool` (by decreasing alignment, as the FFI check of
     /// azul-doc wants), so the fields have no padding between them.
     pub mode: UpdateMode,
-    /// The app SPELLS OUT that it accepts an update pinned by its digest alone (no signature
-    /// chain): only meaningful with an empty `root_public_key` (a key always wins - the flag
-    /// never lowers a chain that is configured). The default is `false`: an app that sets
-    /// neither can check and notify, and installs nothing.
+    /// Allows digest-pinned unsigned updates when `root_public_key` is empty (defaults to `false`).
     pub allow_unsigned: bool,
 }
 
@@ -216,14 +214,13 @@ impl Default for UpdateSettings {
     }
 }
 
-/// A named font bundled with the application (name + raw bytes).
-/// The name is used to reference the font in CSS (e.g. `font-family: "MyFont"`).
+/// Font bytes paired with the family name used to reference it in CSS (`font-family`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NamedFont {
-    /// The font family name to use in CSS (e.g. "Roboto", "`MyCustomFont`")
+    /// The font family name to use in CSS (e.g. "Roboto", "MyCustomFont")
     pub name: AzString,
-    /// Raw font file bytes (TTF, OTF, etc.)
+    /// Raw TTF or OTF font file bytes.
     pub bytes: U8Vec,
 }
 
@@ -235,6 +232,7 @@ impl_option!(
 );
 
 impl NamedFont {
+    /// Creates a `NamedFont` pairing a CSS font-family lookup `name` with raw font file `bytes`.
     #[must_use]
     pub const fn new(name: AzString, bytes: U8Vec) -> Self {
         Self { name, bytes }
@@ -293,6 +291,7 @@ impl_option!(
 );
 
 impl LoadedFont {
+    /// Creates a `LoadedFont` metadata descriptor from its content hash, family name, glyph count, and backing-bytes flag.
     #[must_use]
     pub const fn new(
         font_hash: u64,
@@ -353,22 +352,22 @@ pub enum FontLoadingConfig {
 /// ```rust
 /// # use azul_core::resources::CssMockEnvironment;
 /// use azul_css::{
-///     dynamic_selector::{OptionOsCondition, OptionOsVersion, OsCondition, OsVersion},
-///     system::{DarkLightMode, OptionDarkLightMode},
+///  dynamic_selector::{OptionOsCondition, OptionOsVersion, OsCondition, OsVersion},
+///  system::{DarkLightMode, OptionDarkLightMode},
 /// };
 ///
 /// // Mock a Linux dark-mode environment on any platform
 /// let mock = CssMockEnvironment {
-///     os: OptionOsCondition::Some(OsCondition::Linux),
-///     mode: OptionDarkLightMode::Some(DarkLightMode::Dark),
-///     ..Default::default()
+///  os: OptionOsCondition::Some(OsCondition::Linux),
+///  mode: OptionDarkLightMode::Some(DarkLightMode::Dark),
+///  ..Default::default()
 /// };
 ///
 /// // Mock Windows XP for retro testing
 /// let mock = CssMockEnvironment {
-///     os: OptionOsCondition::Some(OsCondition::Windows),
-///     os_version: OptionOsVersion::Some(OsVersion::WIN_XP),
-///     ..Default::default()
+///  os: OptionOsCondition::Some(OsCondition::Windows),
+///  os_version: OptionOsVersion::Some(OsVersion::WIN_XP),
+///  ..Default::default()
 /// };
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -387,6 +386,7 @@ pub struct CssMockEnvironment {
     /// Override viewport dimensions (for @media queries)
     /// Only use for testing - normally set by window size
     pub viewport_width: azul_css::OptionF32,
+    /// Simulated viewport height in CSS pixels for `@media` height queries during tests.
     pub viewport_height: azul_css::OptionF32,
     /// Override the reduced motion preference
     pub prefers_reduced_motion: azul_css::OptionBool,
@@ -507,9 +507,9 @@ impl_option!(
 ///
 /// # Pattern syntax
 ///
-/// - `"/"` — exact root
-/// - `"/about"` — exact path
-/// - `"/user/:id"` — parameterized segment, `/user/42` yields `id = "42"`
+/// - `"/"` - exact root
+/// - `"/about"` - exact path
+/// - `"/user/:id"` - parameterized segment, `/user/42` yields `id = "42"`
 ///
 /// # C API
 /// ```c
@@ -651,20 +651,20 @@ pub fn match_route(pattern: &str, path: &str) -> Option<RouteMatch> {
     })
 }
 
-/// The ZOMBIE-SPECIFIC half of what a native animation function receives.
+/// The zombie-specific half of what a native animation function receives.
 ///
-/// The other half is a full [`TimerCallbackInfo`] (USER ruling 2026-08-17),
-/// so a callback can also reach the LIVE dom, queue changes, read momentum,
-/// measure any node… full customizability, not a keyhole.
+/// The other half is a full `TimerCallbackInfo`,
+/// so a callback can also reach the live dom, queue changes, read momentum,
+/// measure any node... full customizability, not a keyhole.
 ///
-/// The pointers here are BORROWED for the duration of the call — a function
+/// The pointers here are borrowed for the duration of the call - a function
 /// may walk the retained tree (e.g. measure its own component's text
 /// mid-exit) but must not store them: for an exit the tree is the retained
 /// zombie frame, freed when the animation completes.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ZombieAnimInfo {
-    /// The `StyledDom` the ANIMATED node lives in — the retained tree for
+    /// The `StyledDom` the ANIMATED node lives in - the retained tree for
     /// exits, the live tree for enters. Never null during a call. (The live
     /// dom is separately reachable through the `TimerCallbackInfo`.)
     pub styled_dom: *const crate::styled_dom::StyledDom,
@@ -675,31 +675,33 @@ pub struct ZombieAnimInfo {
     pub rect: LogicalRect,
     /// The viewport the tree was laid out in.
     pub viewport: LogicalRect,
+    /// Display scale factor (`physical_px / logical_px`) of the target window.
     pub dpi_factor: f32,
-    /// RAW LINEAR progress 0..=1. The engine does NOT pre-apply easing for
+    /// raw LINEAR progress 0..=1. The engine does not pre-apply easing for
     /// native functions: the DECLARED timing arrives in `timing` below, and
-    /// the callback owns the math — apply it via `AnimationTiming::evaluate`
+    /// the callback owns the math - apply it via `AnimationTiming::evaluate`
     /// or substitute its own curve entirely.
     pub t: f32,
     /// The timing the CSS requested (`ease`, `spring`, a
-    /// `cubic-bezier(...)` point list, …).
+    /// `cubic-bezier(...)` point list, ...).
     pub timing: azul_css::props::basic::animation::AnimationTiming,
-    /// The animation's velocity ENTERING this frame, logical px/s — the
+    /// The animation's velocity ENTERING this frame, logical px/s - the
     /// derivative of the previous two samples (one-frame lag; zero on the
     /// first frame and for enter/live tracks today). The read half of the
     /// momentum API for native functions: reversing with continuity means
     /// producing frames that start at this speed.
     pub velocity_x: f32,
+    /// Vertical pointer or scroll velocity in logical pixels per second at dismissal time.
     pub velocity_y: f32,
 }
 
-/// One frame of a native presence animation, returned by a
-/// the zombie animation callback. Absolute values, not deltas.
+/// Per-frame animation output (`translation`, `opacity`, optional `width`, and clip toggle) returned by native presence animation callbacks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct ZombieFrame {
     /// Translation in logical px, applied about the node's origin.
     pub translate_x: f32,
+    /// Vertical pixel offset applied during an exit/zombie transition frame.
     pub translate_y: f32,
     /// 0.0 skips the node entirely this frame.
     pub opacity: f32,
@@ -735,10 +737,11 @@ impl Default for ZombieFrame {
 // callback_typedef in api.json — two same-name exports collided in codegen.
 // Internally the erasure is just `usize`.)
 
-/// The type-erased component animation callback (a fn pointer as `usize`).
+/// C-ABI wrapper over a `ZombieAnimCallbackType` (native presence-animation frame function)
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ZombieAnimCallback {
+    /// Type-erased function address invoked for each zombie exit animation frame.
     pub cb: usize,
 }
 
@@ -769,18 +772,13 @@ impl Ord for ZombieAnimCallback {
     }
 }
 
-/// A COMPONENT-ATTACHED native animation function.
-///
-/// Lives on the node's own `NodeData` (USER ruling 2026-08-17 — a sidebar
-/// widget ships its fly-out next to its own DOM, not in app-global state;
-/// the global `AppConfig` registry this replaced was "a bit unclean").
-/// Resolvable by NAME from that node's `-azul-animation-in` /
-/// `-azul-animation-out`, AFTER stylesheet `@keyframes` — the web mechanism
-/// stays the only default name source.
+/// Node-local animation callback attached via `Dom::with_animation_callback` and referenced by name from `-azul-animation-in` / `-azul-animation-out`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AnimationFunction {
+    /// Name referenced in `-azul-animation-in` or `-azul-animation-out` CSS rules.
     pub name: AzString,
+    /// Animation frame callback generating `ZombieFrame` transforms per tick.
     pub callback: ZombieAnimCallback,
     /// Passed to `callback` on every invocation.
     pub data: RefAny,
@@ -792,14 +790,8 @@ impl crate::refany::RefAnyHolder for AnimationFunction {
     }
 }
 
-/// Configuration of the SYSTEM-driven animations: physics-based scrolling
-/// and the caret / selection tweens. Lives on [`AppConfig`] so a platform or
-/// application can tune the feel without rebuilding azul.
-///
-/// The scroll physics override is applied ON TOP of the platform-discovered
-/// [`SystemStyle`] at `App::create` time (`None` keeps the per-platform
-/// preset). The tween slots always apply; set a duration to `0` to disable
-/// that tween (the caret / selection then jumps, the classic behavior).
+/// Configuration for platform-driven animations, including momentum scrolling physics and caret/selection tweens.
+/// A duration of `0` disables a tween; caret blinking is paused while a caret tween is active.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct SystemAnimations {
@@ -830,16 +822,9 @@ pub struct SystemAnimations {
     pub caret_tween_duration_ms: u32,
     /// Duration of the selection tween in ms. `0` disables the tween.
     pub selection_tween_duration_ms: u32,
-    /// Focus-ring glide duration in ms (ledger #29). `0` (the DEFAULT)
-    /// disables the ring entirely — no visual change for existing apps;
-    /// an app that opts in gets a focus outline that GLIDES between
-    /// focused elements using the `caret_tween` interpolator (the ring is
-    /// suppressed while a text-editing session owns focus — there the
-    /// caret is the indicator).
+    /// Glide duration in milliseconds for animated focus rings (`0` disables focus-ring animation).
     pub focus_ring_duration_ms: u32,
-    /// Whether "scroll the caret into view" glides via the scroll-physics
-    /// spring (true, the Word feel) or jumps instantly (false — also what
-    /// [`Self::disabled`] sets, keeping e2e screenshots deterministic).
+    /// Animates scroll-to-caret jumps with scroll physics when `true`, or jumps immediately when `false`.
     pub caret_scroll_glide: bool,
 }
 
@@ -986,7 +971,7 @@ pub struct AppConfig {
     /// The first route (or `"/"`) is the default. Use `add_route()` to register.
     pub routes: RouteVec,
     /// System-animation configuration (scroll physics override, caret /
-    /// selection tween hooks). See [`SystemAnimations`].
+    /// selection tween hooks). See `SystemAnimations`.
     pub system_animations: SystemAnimations,
     /// Handler for E2E ops the engine does not implement, letting a scenario
     /// drive application-level actions ("now load the document") that the
@@ -1033,19 +1018,19 @@ pub struct AppConfig {
     /// summon key. Grabbed when `run()` starts, owned by no window: a press
     /// runs against the most recently focused window (the tray-only stub in
     /// a windowless app). A window's `layout()` declaring the same
-    /// accelerator takes precedence. See [`Self::add_global_hotkey`].
+    /// accelerator takes precedence. See `add_global_hotkey`.
     pub global_hotkeys: crate::global_hotkey::GlobalHotkeyCallbackDataVec,
     /// App-level global hotkeys DERIVED from the app's state, for an app
     /// with no `layout()` (tray-only, background) or hotkeys that belong to
-    /// no window. Declared on top of [`Self::global_hotkeys`]; see
-    /// [`crate::global_hotkey::GlobalHotkeysCallbackType`] for when it runs.
+    /// no window. Declared on top of `global_hotkeys`; see
+    /// `GlobalHotkeysCallbackType` for when it runs.
     pub global_hotkeys_callback: crate::global_hotkey::OptionGlobalHotkeysCallback,
     /// The app THEME the app starts in: `"flat"` (the default,
     /// `azul_css::dynamic_selector::DEFAULT_APP_THEME`), `"flora"`, later
     /// `"native"` and user themes. `@theme(<name>)` blocks - every widget
     /// carries one per theme it knows - apply only while their name is the
     /// app's theme; `@theme(light)` / `@theme(dark)` stay the light / dark
-    /// mode ([`Self::mode`]), which this does not touch.
+    /// mode (`mode`), which this does not touch.
     ///
     /// Switch it at runtime with `CallbackInfo::set_theme`: every window's
     /// DOM is RECREATED (`layout()` runs again, `RelayoutReason::ThemeChange`),
@@ -1074,7 +1059,7 @@ pub struct AppConfig {
     /// (`"Calmet UI", "EB Garamond"`): the theme's widgets set their words
     /// and capitals in it, the theme's own faces after it for the characters
     /// it lacks. Empty (the default): the theme's own face (EB Garamond for
-    /// flora). Register a face the app ships with [`Self::add_font`].
+    /// flora). Register a face the app ships with `add_font`.
     ///
     /// 8-aligned (a string), so it sits with the other 8-aligned fields.
     pub theme_font: AzString,
@@ -1088,7 +1073,7 @@ pub struct AppConfig {
     /// The app's MODE: `None` (the default, "system") follows the desktop's
     /// light / dark setting, and every change of it; `Some(mode)` pins every
     /// window of the app to light or dark, whatever the desktop says. Not
-    /// the app theme ([`Self::theme`]).
+    /// the app theme (`theme`).
     ///
     /// Switch it at runtime with `CallbackInfo::set_mode` (every window, and
     /// every window opened later); `CallbackInfo::get_mode` reads the choice
@@ -1102,7 +1087,7 @@ pub struct AppConfig {
     /// 8 bytes, 4-aligned: it sits with the 4-byte enums below (a 4-byte
     /// `repr(C)` enum here would leave 4 bytes of tail padding).
     pub mode: crate::window::OptionDarkLightMode,
-    /// The app's ONE light (`crate::light`): where the light every window's
+    /// The app's one light (`crate::light`): where the light every window's
     /// materials, bevels, cursor sheen and light-following shadows come from.
     /// Default: the sun at the top right, low (azimuth 45, elevation 36).
     /// Published when the app starts; `CallbackInfo::set_app_light` moves it
@@ -1128,7 +1113,7 @@ pub struct AppConfig {
     /// The engine's own scroll sign: `Disabled` never flips a delta, `Enabled`
     /// flips every wheel / trackpad delta (in-app natural scrolling regardless
     /// of the OS), `System` reads the platform's preference at startup and
-    /// keeps it readable (`CallbackInfo::get_natural_scroll`) - WITHOUT a
+    /// keeps it readable (`CallbackInfo::get_natural_scroll`) - without a
     /// second flip, because every desktop platform already applies the user's
     /// preference to the deltas it hands over (macOS, the Windows precision
     /// touchpad, libinput on Wayland and X11); flipping again would undo it.
@@ -1140,7 +1125,7 @@ pub struct AppConfig {
     pub termination_behavior: AppTerminationBehavior,
     /// How the text of every window of the app is anti-aliased by the CPU
     /// renderer. The `AppConfig::create` of the C API and of the `azul` crate (the dll's) fills it
-    /// from the environment ([`TextAntialiasing::from_lookup`]: `AZ_TEXT_AA` and the `AZ_LCD_*`
+    /// from the environment (`TextAntialiasing::from_lookup`: `AZ_TEXT_AA` and the `AZ_LCD_*`
     /// variables), which is the one time those are read; `azul_core`'s own `create` leaves the
     /// default, and an app that sets it decides for itself.
     pub text_antialiasing: TextAntialiasing,
@@ -1202,6 +1187,12 @@ pub struct AppConfig {
 
 impl AppConfig {
     /// Registers an automated test/debug command handler under `name` with schema `op_def` (replaces any earlier command with the same name).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `op_def` - Op def parameter (`Json`, passed as `Json`).
+    /// * `callback` - Callback of type `E2eCommandCallbackType` invoked by `AppConfig::add_e2e_command` (`E2eCommandCallbackType` callback wrapper).
     pub fn add_e2e_command(
         &mut self,
         name: AzString,
@@ -1219,6 +1210,12 @@ impl AppConfig {
     }
 
     /// Registers an application-wide `hotkey` that invokes `callback` with `data`, replacing any earlier entry for the same shortcut.
+    ///
+    /// # Arguments
+    ///
+    /// * `hotkey` - Global keyboard shortcut definition (`GlobalHotkey`) (for example Ctrl+Shift+K).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `AppConfig::add_global_hotkey` (`CallbackType` callback wrapper).
     pub fn add_global_hotkey<C: Into<crate::callbacks::CoreCallback>>(
         &mut self,
         hotkey: crate::global_hotkey::GlobalHotkey,
@@ -1236,6 +1233,14 @@ impl AppConfig {
     }
 
     /// Sets a callback (`GlobalHotkeysCallbackType`) that derives app-wide global hotkeys from application state.
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `GlobalHotkeysCallbackType` invoked by `AppConfig::with_global_hotkeys_callback` (`GlobalHotkeysCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `global hotkeys callback` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_global_hotkeys_callback<C: Into<crate::global_hotkey::GlobalHotkeysCallback>>(
         mut self,
@@ -1246,6 +1251,10 @@ impl AppConfig {
     }
 
     /// In-place version of `with_global_hotkeys_callback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `GlobalHotkeysCallbackType` invoked by `AppConfig::set_global_hotkeys_callback` (`GlobalHotkeysCallbackType` callback wrapper).
     pub fn set_global_hotkeys_callback<C: Into<crate::global_hotkey::GlobalHotkeysCallback>>(
         &mut self,
         cb: C,
@@ -1256,6 +1265,14 @@ impl AppConfig {
 
     /// Pins the app to light or dark mode (`Some(mode)`), or follows the system setting (`None`, the default).
     /// See `mode`; switch at runtime with `CallbackInfo::set_mode`.
+    ///
+    /// # Arguments
+    ///
+    /// * `mode` - Optional `OptionDarkLightMode` specifying mode (pass `None` to use the default or omit).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `mode` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_mode(mut self, mode: crate::window::OptionDarkLightMode) -> Self {
         self.set_mode(mode);
@@ -1263,12 +1280,24 @@ impl AppConfig {
     }
 
     /// In-place version of `with_mode`.
+    ///
+    /// # Arguments
+    ///
+    /// * `mode` - Optional `OptionDarkLightMode` specifying mode (pass `None` to use the default or omit).
     pub const fn set_mode(&mut self, mode: crate::window::OptionDarkLightMode) {
         self.mode = mode;
     }
 
     /// Returns the config whose windows anti-alias their text as `settings` say
     /// (see `text_antialiasing`).
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - Settings parameter (`TextAntialiasing`, passed as `TextAntialiasing`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `text antialiasing` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_text_antialiasing(mut self, settings: TextAntialiasing) -> Self {
         self.set_text_antialiasing(settings);
@@ -1276,11 +1305,23 @@ impl AppConfig {
     }
 
     /// In-place version of `with_text_antialiasing`.
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - Settings parameter (`TextAntialiasing`, passed as `TextAntialiasing`).
     pub const fn set_text_antialiasing(&mut self, settings: TextAntialiasing) {
         self.text_antialiasing = settings;
     }
 
     /// Starts the application in the named theme (`"flat"`, `"flora"`, etc.); see `theme` and `CallbackInfo::set_theme`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `theme` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_theme(mut self, name: AzString) -> Self {
         self.set_theme(name);
@@ -1288,12 +1329,24 @@ impl AppConfig {
     }
 
     /// In-place version of `with_theme`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
     pub fn set_theme(&mut self, name: AzString) {
         self.theme = name;
     }
 
     /// Set the theme's words and capitals in `families`, a CSS `font-family`
     /// list (see `theme_font`).
+    ///
+    /// # Arguments
+    ///
+    /// * `families` - Families string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `theme font` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_theme_font(mut self, families: AzString) -> Self {
         self.set_theme_font(families);
@@ -1301,11 +1354,23 @@ impl AppConfig {
     }
 
     /// In-place version of `with_theme_font`.
+    ///
+    /// # Arguments
+    ///
+    /// * `families` - Families string (for example `"Hello"`).
     pub fn set_theme_font(&mut self, families: AzString) {
         self.theme_font = families;
     }
 
     /// Sets default TLS trust roots for all app connections unless overridden per request config (see `trust_roots`).
+    ///
+    /// # Arguments
+    ///
+    /// * `trust_roots` - Trust roots parameter (`TrustRoots`, passed as `TrustRoots`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `trust roots` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_trust_roots(mut self, trust_roots: crate::tls::TrustRoots) -> Self {
         self.set_trust_roots(trust_roots);
@@ -1313,11 +1378,23 @@ impl AppConfig {
     }
 
     /// In-place version of `with_trust_roots`.
+    ///
+    /// # Arguments
+    ///
+    /// * `trust_roots` - Trust roots parameter (`TrustRoots`, passed as `TrustRoots`).
     pub fn set_trust_roots(&mut self, trust_roots: crate::tls::TrustRoots) {
         self.trust_roots = trust_roots;
     }
 
     /// Light every window of the app with `light` (see `light`).
+    ///
+    /// # Arguments
+    ///
+    /// * `light` - Light parameter (`Light`, passed as `Light`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `light` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_light(mut self, light: crate::light::Light) -> Self {
         self.light = light;
@@ -1325,23 +1402,44 @@ impl AppConfig {
     }
 
     /// In-place version of `with_light`.
+    ///
+    /// # Arguments
+    ///
+    /// * `light` - Light parameter (`Light`, passed as `Light`).
     pub const fn set_light(&mut self, light: crate::light::Light) {
         self.light = light;
     }
 
     /// Sets the reverse-DNS application identifier (such as `org.example.Editor`) used for platform window classes, desktop entries, and notifications.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_id` - App id string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `app id` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_app_id(mut self, app_id: AzString) -> Self {
         self.set_app_id(app_id);
         self
     }
 
-    /// In-place [`Self::with_app_id`].
+    /// In-place `with_app_id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_id` - App id string (for example `"Hello"`).
     pub fn set_app_id(&mut self, app_id: AzString) {
         self.app_id = app_id;
     }
 
     /// Registers a TrueType or OpenType font face (`bytes`) under CSS `family` name across all windows (installed system copies take precedence).
+    ///
+    /// # Arguments
+    ///
+    /// * `family` - Family string (for example `"Hello"`).
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
     pub fn add_font(&mut self, family: AzString, bytes: U8Vec) {
         let empty = NamedFontVec::from_const_slice(&[]);
         let mut fonts = core::mem::replace(&mut self.bundled_fonts, empty).into_library_owned_vec();
@@ -1350,12 +1448,31 @@ impl AppConfig {
     }
 
     /// `add_font` for a builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `family` - Family string (for example `"Hello"`).
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AppConfig` with `font` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_font(mut self, family: AzString, bytes: U8Vec) -> Self {
         self.add_font(family, bytes);
         self
     }
 
+    /// `AppConfig::create` of the C API and of the `azul` crate (api.json names this function).
+    ///
+    /// The config of `azul_core::resources::AppConfig::create`, which reads no environment, with the
+    /// default text anti-aliasing replaced by what `AZ_TEXT_AA` and the `AZ_LCD_*` variables of the
+    /// process environment ask for. An app that sets it afterwards decides for itself. It runs
+    /// before `App::create`, so it makes a reader of its own (`ProcessEnv::new`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AppConfig` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         let log_level = AppLogLevel::Error;
@@ -1455,6 +1572,11 @@ impl AppConfig {
 
     /// Install the app-level notification handler (see
     /// `AppConfig::notification_handler`), replacing any earlier one.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `AppConfig::set_notification_handler` (`CallbackType` callback wrapper).
     pub fn set_notification_handler<I: Into<crate::callbacks::CoreCallback>>(
         &mut self,
         data: RefAny,
@@ -1525,6 +1647,11 @@ impl AppConfig {
     }
 
     /// Registers a named component library by invoking `register_fn` once (replacing any existing library with the same name).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `register_fn` - Register fn parameter (`RegisterComponentLibraryFnType`, passed as `RegisterComponentLibraryFnType`).
     pub fn add_component_library<R: Into<RegisterComponentLibraryFn>>(
         &mut self,
         name: AzString,
@@ -1551,6 +1678,11 @@ impl AppConfig {
 
     /// Registers a route mapping a URL pattern to a layout callback; the first route (or `/`) is the initial route.
     /// Registering the same pattern again replaces the previous entry. Switch active routes with `CallbackInfo::switch_route`.
+    ///
+    /// # Arguments
+    ///
+    /// * `pattern` - URL or match pattern string (for example `"/settings/:id"`).
+    /// * `layout_callback` - Callback of type `LayoutCallback` invoked by `AppConfig::add_route` (`LayoutCallback` callback wrapper).
     pub fn add_route<P: Into<AzString>, L: Into<LayoutCallback>>(
         &mut self,
         pattern: P,
@@ -1612,7 +1744,7 @@ impl Default for AppConfig {
     }
 }
 
-/// How glyph coverage becomes pixels (see [`TextAntialiasing`]).
+/// How glyph coverage becomes pixels (see `TextAntialiasing`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum TextAntialiasMode {
@@ -1632,13 +1764,13 @@ pub enum TextAntialiasMode {
     Aliased,
 }
 
-/// How the CPU renderer anti-aliases text: [`AppConfig::text_antialiasing`].
+/// How the CPU renderer anti-aliases text: `AppConfig::text_antialiasing`.
 ///
 /// These used to be environment variables that the rasteriser looked up when
-/// it first drew text. They are read in one place now, [`Self::from_lookup`], by
+/// it first drew text. They are read in one place now, `from_lookup`, by
 /// the dll when it creates an app (`AzAppConfig_create`) from the environment it read at
 /// the start, and passed down from the config to each window.
-/// [`AppConfig::create`] itself reads no environment: it takes [`Self::default`].
+/// `AppConfig::create` itself reads no environment: it takes `default`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct TextAntialiasing {
@@ -1705,14 +1837,21 @@ pub enum NaturalScroll {
     System,
 }
 
+/// Severity threshold controlling diagnostic log output in `AppConfig`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum AppLogLevel {
+    /// Disable all framework log output.
     Off,
+    /// Emit only fatal or recoverable error logs.
     Error,
+    /// Emit warnings and errors.
     Warn,
+    /// Emit high-level lifecycle messages, warnings, and errors.
     Info,
+    /// Emit detailed diagnostic logs suitable for debugging.
     Debug,
+    /// Emit verbose frame-by-frame trace logging.
     Trace,
 }
 
@@ -1724,6 +1863,7 @@ pub struct ImageDescriptor {
     pub format: RawImageFormat,
     /// Width and height of the image data, in pixels.
     pub width: usize,
+    /// Image height in physical pixels.
     pub height: usize,
     /// The number of bytes from the start of one row to the next. If non-None,
     /// `compute_stride` will return this value, otherwise it returns
@@ -1770,20 +1910,33 @@ impl ::core::fmt::Debug for IdNamespace {
     }
 }
 
+/// Channel order and bit-depth encoding for raw image buffers and GPU textures.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum RawImageFormat {
+    /// Single 8-bit unsigned red/luminance channel (`1` byte per pixel).
     R8,
+    /// Two 8-bit unsigned channels (`R`, `G`; `2` bytes per pixel).
     RG8,
+    /// Three 8-bit unsigned color channels (`R`, `G`, `B`; `3` bytes per pixel).
     RGB8,
+    /// Four 8-bit unsigned channels (`R`, `G`, `B`, `A`; `4` bytes per pixel).
     RGBA8,
+    /// Single 16-bit unsigned channel (`2` bytes per pixel).
     R16,
+    /// Two 16-bit unsigned channels (`R`, `G`; `4` bytes per pixel).
     RG16,
+    /// Three 16-bit unsigned channels (`R`, `G`, `B`; `6` bytes per pixel).
     RGB16,
+    /// Four 16-bit unsigned channels (`R`, `G`, `B`, `A`; `8` bytes per pixel).
     RGBA16,
+    /// Three 8-bit channels in blue-green-red order (`3` bytes per pixel).
     BGR8,
+    /// Four 8-bit channels in blue-green-red-alpha order (`4` bytes per pixel).
     BGRA8,
+    /// Three 32-bit float HDR channels (`R`, `G`, `B`; `12` bytes per pixel).
     RGBF32,
+    /// Four 32-bit float HDR channels (`R`, `G`, `B`, `A`; `16` bytes per pixel).
     RGBAF32,
     /// NV12 (4:2:0 YCbCr in two planes): a full-size 8-bit Y (luma) plane,
     /// then a plane of interleaved Cb,Cr byte pairs, one pair per 2x2 block
@@ -2233,6 +2386,7 @@ pub enum DecodedImage {
     // DirectXSurface(...)
 }
 
+/// Reference-counted FFI-safe handle to a raster image, OpenGL texture, render callback, or null image placeholder.
 #[derive(Debug)]
 #[repr(C)]
 pub struct ImageRef {
@@ -2241,13 +2395,14 @@ pub struct ImageRef {
     /// How many copies does this image have (if 0, the font data will be deleted on drop)
     pub copies: *const AtomicUsize,
     /// Process-unique, monotonically-assigned identity of the *decoded image*
-    /// (see [`ImageRefHash`]). Shared by shallow clones (they are the same
-    /// image), fresh for [`ImageRef::deep_copy`] and every `new_*` (a
+    /// (see `ImageRefHash`). Shared by shallow clones (they are the same
+    /// image), fresh for `ImageRef::deep_copy` and every `new_*` (a
     /// different image). Unlike the old `data`-pointer identity this is drawn
     /// from a never-reused counter, so freeing an image and reusing its heap
-    /// address can never make a *new* image collide with a stale key — the
+    /// address can never make a *new* image collide with a stale key - the
     /// prerequisite for image GC (see resources.rs `image_ref_get_hash`).
     pub id: u64,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -2264,15 +2419,22 @@ fn next_image_ref_id() -> u64 {
 }
 
 impl ImageRef {
+    /// Returns the stable content/pointer hash (`ImageRefHash`) identifying this `ImageRef`.
+    ///
+    /// # Returns
+    ///
+    /// The requested hash as `ImageRefHash` (passed as `ImageRefHash`).
     #[must_use]
     pub const fn get_hash(&self) -> ImageRefHash {
         image_ref_get_hash(self)
     }
 }
 
+/// 64-bit hash key identifying an `ImageRef` in texture and font caches.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Hash, Ord, Eq)]
 #[repr(C)]
 pub struct ImageRefHash {
+    /// Raw 64-bit image hash value.
     pub inner: u64,
 }
 
@@ -2319,6 +2481,11 @@ impl ImageRef {
         unsafe { &*self.data }
     }
 
+    /// Returns the underlying `CoreImageCallback` if this is a uniquely owned callback-backed image, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionCoreImageCallback::Some(CoreImageCallback)` when available, or `OptionCoreImageCallback::None` if absent.
     #[must_use]
     pub fn get_image_callback(&self) -> Option<&CoreImageCallback> {
         // SAFETY: `copies` is a non-null, live allocation for the lifetime of `&self`.
@@ -2333,6 +2500,11 @@ impl ImageRef {
         }
     }
 
+    /// Returns mutable access to the underlying `CoreImageCallback` if uniquely owned, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionCoreImageCallback::Some(CoreImageCallback)` when available, or `OptionCoreImageCallback::None` if absent.
     pub fn get_image_callback_mut(&mut self) -> Option<&mut CoreImageCallback> {
         // SAFETY: `copies` is a non-null, live allocation for the lifetime of `&self`.
         if unsafe { self.copies.as_ref().map(|m| m.load(AtomicOrdering::SeqCst)) != Some(1) } {
@@ -2348,6 +2520,10 @@ impl ImageRef {
     }
 
     /// In difference to the default shallow copy, creates a new image ref
+    ///
+    /// # Returns
+    ///
+    /// Resulting `ImageRef` value from `ImageRef::deep_copy`.
     #[must_use]
     pub fn deep_copy(&self) -> Self {
         let new_data = match self.get_data() {
@@ -2380,6 +2556,11 @@ impl ImageRef {
         Self::new(new_data)
     }
 
+    /// Returns `true` if this `ImageRef` is a null placeholder image without pixel data.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_null_image(&self) -> bool {
         matches!(self.get_data(), DecodedImage::NullImage { .. })
@@ -2399,21 +2580,41 @@ impl ImageRef {
         }
     }
 
+    /// Returns `true` if this `ImageRef` wraps an OpenGL `Texture`.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_gl_texture(&self) -> bool {
         matches!(self.get_data(), DecodedImage::Gl(_))
     }
 
+    /// Returns `true` if this `ImageRef` wraps CPU-side `RawImage` pixel data.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_raw_image(&self) -> bool {
         matches!(self.get_data(), DecodedImage::Raw((_, _)))
     }
 
+    /// Returns `true` if this `ImageRef` is backed by a `CoreRenderImageCallback`.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_callback(&self) -> bool {
         matches!(self.get_data(), DecodedImage::Callback(_))
     }
 
+    /// Extracts a cloned `RawImage` if this `ImageRef` stores raw CPU pixels, or `None` otherwise.
+    ///
+    /// # Returns
+    ///
+    /// `OptionRawImage::Some(RawImage)` when available, or `OptionRawImage::None` if absent.
     // OptionRawImage
     #[must_use]
     pub fn get_rawimage(&self) -> Option<RawImage> {
@@ -2443,6 +2644,10 @@ impl ImageRef {
 
     /// Get raw bytes from the image as a slice
     /// Returns None if this is not a Raw image or if it's an External image
+    ///
+    /// # Returns
+    ///
+    /// `OptionU8VecRef::Some(U8VecRef)` when available, or `OptionU8VecRef::None` if absent.
     #[must_use]
     pub fn get_bytes(&self) -> Option<&[u8]> {
         match self.get_data() {
@@ -2455,7 +2660,11 @@ impl ImageRef {
     }
 
     /// Get a pointer to the raw bytes for debugging/profiling purposes
-    /// Returns a unique pointer for this `ImageRef`'s data
+    /// Returns a unique pointer for this ImageRef's data
+    ///
+    /// # Returns
+    ///
+    /// The requested bytes ptr as `*const u8` (passed as `*const u8`).
     #[must_use]
     pub fn get_bytes_ptr(&self) -> *const u8 {
         match self.get_data() {
@@ -2468,6 +2677,10 @@ impl ImageRef {
     }
 
     /// Returns the image's logical dimensions, or `(0, 0)` for callback-backed images.
+    ///
+    /// # Returns
+    ///
+    /// The requested size as `LogicalSize` (for example `LogicalSize::new(320.0, 240.0)`).
     #[allow(clippy::cast_precision_loss)] // image/graphics: bounded pixel/colour/dimension/unit casts
     #[must_use]
     pub const fn get_size(&self) -> LogicalSize {
@@ -2486,6 +2699,18 @@ impl ImageRef {
         }
     }
 
+    /// Creates a null placeholder `ImageRef` carrying explicit dimensions, format, and hit-test/identification `tag` without pixel storage.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Width in pixel units (for example `800`).
+    /// * `height` - Height in pixel units (for example `600`).
+    /// * `format` - Format parameter (`RawImageFormat`, passed as `RawImageFormat`).
+    /// * `tag` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ImageRef` instance initialized via `null_image` (for example `ImageRef::null_image(...)`).
     #[must_use]
     pub fn null_image(width: usize, height: usize, format: RawImageFormat, tag: Vec<u8>) -> Self {
         Self::new(DecodedImage::NullImage {
@@ -2496,6 +2721,16 @@ impl ImageRef {
         })
     }
 
+    /// Creates a procedural `ImageRef` rendered lazily via `callback` and user state `data`.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback` - Callback of type `CoreRenderImageCallback` invoked by `ImageRef::callback` (`CoreRenderImageCallback` callback wrapper).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ImageRef` instance initialized via `callback` (for example `ImageRef::callback(...)`).
     pub fn callback<C: Into<CoreRenderImageCallback>>(callback: C, data: RefAny) -> Self {
         Self::new(DecodedImage::Callback(CoreImageCallback {
             callback: callback.into(),
@@ -2503,12 +2738,30 @@ impl ImageRef {
         }))
     }
 
+    /// Creates an image reference from a CPU-backed buffer
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Data parameter (`RawImage`, passed as `RawImage`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionImageRef::Some(ImageRef)` when available, or `OptionImageRef::None` if absent.
     #[must_use]
     pub fn new_rawimage(image_data: RawImage) -> Option<Self> {
         let (image_data, image_descriptor) = image_data.into_loaded_image_source()?;
         Some(Self::new(DecodedImage::Raw((image_descriptor, image_data))))
     }
 
+    /// Creates an image reference from an OpenGL texture
+    ///
+    /// # Arguments
+    ///
+    /// * `texture` - Texture parameter (`Texture`, passed as `Texture`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ImageRef` instance initialized via `gl_texture` (for example `ImageRef::gl_texture(...)`).
     #[must_use]
     pub fn new_gltexture(texture: Texture) -> Self {
         Self::new(DecodedImage::Gl(texture))
@@ -2623,6 +2876,7 @@ pub const fn image_ref_hash_to_image_key(hash: ImageRefHash, namespace: IdNamesp
     }
 }
 
+/// Returns the hash of the FontRef (fast)
 #[must_use]
 pub fn font_ref_get_hash(fr: &FontRef) -> u64 {
     fr.get_hash()
@@ -3131,11 +3385,15 @@ unique_id!(TransformKey, PROPERTY_KEY_COUNTER);
 unique_id!(ColorKey, PROPERTY_KEY_COUNTER);
 unique_id!(OpacityKey, PROPERTY_KEY_COUNTER);
 
+/// Alpha or luminance clip mask sampled from `image` over target rectangle `rect`.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub struct ImageMask {
+    /// Image supplying alpha mask values.
     pub image: ImageRef,
+    /// Bounds in logical pixels within which the mask image is positioned.
     pub rect: LogicalRect,
+    /// Whether the mask image tiles repeatedly outside `rect`.
     pub repeat: bool,
 }
 
@@ -3152,13 +3410,17 @@ pub enum ImmediateFontId {
     Unresolved(StyleFontFamilyVec),
 }
 
+/// Typed pixel sample vector backing a `RawImage` (`U8`, `U16`, or `F32`).
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C, u8)]
 pub enum RawImageData {
+    /// 8-bit unsigned integer channel samples (`0..=255`).
     // 8-bit image data
     U8(U8Vec),
+    /// 16-bit unsigned integer channel samples (`0..=65535`).
     // 16-bit image data
     U16(U16Vec),
+    /// 32-bit floating-point linear HDR channel samples.
     // HDR image data
     F32(F32Vec),
 }
@@ -3203,21 +3465,28 @@ impl RawImageData {
     }
 }
 
+/// Uncompressed CPU image buffer storing typed pixel samples, dimensions, premultiplication flag, and pixel format.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct RawImage {
+    /// Raw channel data (`U8`, `U16`, or `F32` pixel samples).
     pub pixels: RawImageData,
+    /// Image width in pixels.
     pub width: usize,
+    /// Image height in pixels.
     pub height: usize,
+    /// Whether color channels have already been multiplied by alpha.
     pub premultiplied_alpha: bool,
+    /// Channel layout and bit-depth format describing `pixels`.
     pub data_format: RawImageFormat,
+    /// Optional opaque byte tag used by WebRender/renderer caches or hit-testing.
     pub tag: U8Vec,
 }
 
 /// A soft round brush for the painting API.
 ///
 /// The same parameters drive the CPU
-/// rasterizer ([`RawImage::paint_dot`]) and the GPU brush shader, so a stroke
+/// rasterizer (`RawImage::paint_dot`) and the GPU brush shader, so a stroke
 /// looks identical whether it lands on a `RawImage` or a `Texture`.
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -3239,6 +3508,15 @@ pub struct Brush {
 
 impl Brush {
     /// A sensible default brush: medium-soft, full flow, dense spacing.
+    ///
+    /// # Arguments
+    ///
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
+    /// * `radius` - Radius value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Brush` instance ready for configuration or use.
     #[must_use]
     pub const fn new(color: ColorU, radius: f32) -> Self {
         Self {
@@ -3291,6 +3569,18 @@ impl DabProfile {
 
 impl RawImage {
     /// Converts tightly packed RGBA8 or BGRA8 pixels to NV12 (`dst` specifies color matrix and range), returning `None` on invalid inputs.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    /// * `src` - Src parameter (`RawImageFormat`, passed as `RawImageFormat`).
+    /// * `dst` - Dst parameter (`RawImageFormat`, passed as `RawImageFormat`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU8Vec::Some(U8Vec)` when available, or `OptionU8Vec::None` if absent.
     #[must_use]
     pub fn rgba_to_nv12(
         bytes: &[u8],
@@ -3305,12 +3595,32 @@ impl RawImage {
     }
 
     /// Returns an RGBA8 copy scaled down to fit within `max_w` x `max_h` while preserving aspect ratio, or `None` for empty or unsupported formats.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_w` - Max w value as `u32` (for example `0` or `1`).
+    /// * `max_h` - Max h value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRawImage::Some(RawImage)` when available, or `OptionRawImage::None` if absent.
     #[must_use]
     pub fn thumbnail(&self, max_w: u32, max_h: u32) -> Option<Self> {
         crate::image_scale::thumbnail(self, max_w, max_h)
     }
 
     /// Scales `width` x `height` down (never up) to fit within `max_w` x `max_h` while keeping aspect ratio (`0` x `0` for empty inputs).
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    /// * `max_w` - Max w value as `u32` (for example `0` or `1`).
+    /// * `max_h` - Max h value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `PhysicalSizeU32` value from `RawImage::fit_within`.
     #[must_use]
     pub fn fit_within(width: u32, height: u32, max_w: u32, max_h: u32) -> crate::geom::PhysicalSizeU32 {
         let (w, h) = crate::image_scale::fit_within(width, height, max_w, max_h);
@@ -3319,6 +3629,15 @@ impl RawImage {
 
     /// Returns an RGBA8 copy resampled to exact `width` x `height` dimensions without preserving aspect ratio (`thumbnail` preserves aspect ratio).
     /// Returns `None` for zero sizes, empty images, or unsupported pixel formats (such as 16-bit, float, or two-channel images).
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRawImage::Some(RawImage)` when available, or `OptionRawImage::None` if absent.
     #[must_use]
     pub fn resized(&self, width: u32, height: u32) -> Option<Self> {
         crate::image_scale::resized(self, width, height)
@@ -3326,6 +3645,17 @@ impl RawImage {
 
     /// Creates a top-to-bottom 8-bit RGBA image (`width` x `height`) from tightly packed `pixels` (`width * height * 4` bytes).
     /// Set `premultiplied_alpha` to indicate whether color channels are already multiplied by alpha.
+    ///
+    /// # Arguments
+    ///
+    /// * `width` - Width in physical pixels (for example `800`).
+    /// * `height` - Height in physical pixels (for example `600`).
+    /// * `pixels` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `premultiplied_alpha` - Boolean flag controlling `premultiplied_alpha` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RawImage` instance initialized via `create_rgba8` (for example `RawImage::create_rgba8(...)`).
     #[must_use]
     pub const fn create_rgba8(
         width: u32,
@@ -3345,10 +3675,13 @@ impl RawImage {
 }
 
 impl RawImage {
-    /// CPU painting: stamp one brush dab centered at (`cx`, `cy`) in pixel
-    /// coordinates, alpha-over compositing a radial-falloff disc. Only 8-bit
-    /// `RGBA8`/`BGRA8` images are painted (other formats are left untouched).
-    /// This is the CPU mirror of the GPU brush shader.
+    /// Composites a soft radial brush dab centered at `(cx, cy)` onto an 8-bit `RGBA8` or `BGRA8` image (other formats are left unchanged).
+    ///
+    /// # Arguments
+    ///
+    /// * `cx` - Cx value as `f32` (for example `1.0`).
+    /// * `cy` - Cy value as `f32` (for example `1.0`).
+    /// * `brush` - Brush parameter (`Brush`, passed as `Brush`).
     pub fn paint_dot(&mut self, cx: f32, cy: f32, brush: Brush) {
         self.paint_dot_metered(cx, cy, brush, &mut NoMeter);
     }
@@ -3356,6 +3689,14 @@ impl RawImage {
     /// CPU painting: stamp a stroke by spacing dabs along the segment
     /// (`x0`,`y0`)->(`x1`,`y1`). Call once per pointer move with the previous and
     /// current positions for a continuous line.
+    ///
+    /// # Arguments
+    ///
+    /// * `x0` - X0 value as `f32` (for example `1.0`).
+    /// * `y0` - Y0 value as `f32` (for example `1.0`).
+    /// * `x1` - X1 value as `f32` (for example `1.0`).
+    /// * `y1` - Y1 value as `f32` (for example `1.0`).
+    /// * `brush` - Brush parameter (`Brush`, passed as `Brush`).
     pub fn paint_stroke(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, brush: Brush) {
         self.paint_stroke_metered(x0, y0, x1, y1, brush, &mut NoMeter);
     }
@@ -3799,7 +4140,11 @@ const THREE_CHANNELS: usize = 3;
 const FOUR_CHANNELS: usize = 4;
 
 impl RawImage {
-    /// Returns a null / empty image
+    /// Returns a zero-sized image
+    ///
+    /// # Returns
+    ///
+    /// A new `RawImage` instance initialized via `empty` (for example `RawImage::empty(...)`).
     #[must_use]
     pub fn null_image() -> Self {
         Self {
@@ -3812,7 +4157,15 @@ impl RawImage {
         }
     }
 
-    /// Allocates a width * height, single-channel mask, used for drawing CPU image masks
+    /// Allocates a width * height, single-channel image with zeroed bytes
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - 2D CSS layout size value (passed as `LayoutSize`).
+    ///
+    /// # Returns
+    ///
+    /// A new `RawImage` instance initialized via `allocate_clip_mask` (for example `RawImage::allocate_clip_mask(...)`).
     #[allow(clippy::cast_sign_loss)] // image/graphics: bounded pixel/colour/dimension/unit casts
     #[must_use]
     pub fn allocate_mask(size: LayoutSize) -> Self {
@@ -5037,11 +5390,15 @@ impl AddImageMsg {
     }
 }
 
+/// Source data of a font file (bytes)
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct LoadedFontSource {
+    /// Raw TrueType/OpenType/WOFF font file bytes.
     pub data: U8Vec,
+    /// Face index within a font collection file (`.ttc` / `.otc`), `0` for single-face fonts.
     pub index: u32,
+    /// Whether vector glyph outlines should be retained alongside bitmap rasterization metrics.
     pub load_outlines: bool,
 }
 

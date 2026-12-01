@@ -40,6 +40,16 @@ use crate::callbacks::{Callback, CallbackInfo};
 /// Callback signature invoked when the user selects a new choice.
 ///
 /// The `usize` argument is the zero-based index of the chosen item.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the selected option (for example `0` for the first choice).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DropDownOnChoiceChangeCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     DropDownOnChoiceChange,
@@ -98,14 +108,14 @@ pub struct DropDown {
     pub theme: crate::widgets::themes::OptionUiTheme,
 }
 
-/// One `<optgroup>` of a [`DropDown`]: a heading over the options
+/// One `<optgroup>` of a `DropDown`: a heading over the options
 /// `choices[first_choice .. first_choice + len]`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct DropDownOptGroup {
     /// The heading - shown in the menu, never selectable.
     pub label: AzString,
-    /// Index into [`DropDown::choices`] of the group's first option.
+    /// Index into `DropDown::choices` of the group's first option.
     pub first_choice: usize,
     /// How many options the group holds (0 shows the heading alone).
     pub len: usize,
@@ -161,6 +171,16 @@ impl DropDown {
         self
     }
 
+    /// Creates a new dropdown with the given choices.
+    /// Opens a native popup menu on click.
+    ///
+    /// # Arguments
+    ///
+    /// * `choices` - Choices parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DropDown` instance ready for configuration or use.
     #[must_use]
     pub fn new(choices: StringVec) -> Self {
         Self {
@@ -222,6 +242,11 @@ impl DropDown {
     }
 
     /// Sets the callback invoked when the user selects a different choice.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DropDownOnChoiceChangeCallback` invoked by `DropDown::set_on_choice_change` (`DropDownOnChoiceChangeCallback` callback wrapper).
     pub fn set_on_choice_change<C: Into<DropDownOnChoiceChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -235,6 +260,15 @@ impl DropDown {
     }
 
     /// Builder variant of `set_on_choice_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DropDownOnChoiceChangeCallback` invoked by `DropDown::with_on_choice_change` (`DropDownOnChoiceChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DropDown` with `on choice change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_choice_change<C: Into<DropDownOnChoiceChangeCallback>>(
         mut self,
@@ -254,6 +288,10 @@ impl DropDown {
     }
 
     /// Builds the DOM tree for this drop-down widget.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DropDown::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks, UiTheme};

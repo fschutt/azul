@@ -58,8 +58,10 @@ use crate::{
 #[repr(C)]
 #[derive(Default)]
 pub enum ExtendMode {
+    /// Clamp edge gradient stops beyond `[0, 1]`.
     #[default]
     Clamp,
+    /// Repeat gradient color stops periodically (`repeating-*`).
     Repeat,
 }
 
@@ -94,10 +96,15 @@ pub static BUILTIN_IMAGES: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum StyleBackgroundContent {
+    /// Linear gradient color progression.
     LinearGradient(LinearGradient),
+    /// Radial gradient radiating from a center point.
     RadialGradient(RadialGradient),
+    /// Conic gradient sweeping around a center point.
     ConicGradient(ConicGradient),
+    /// CSS `url(...)` image asset key.
     Image(AzString),
+    /// Solid color or `system:` color token fill.
     Color(ColorU),
     /// A theme-aware system color (e.g. `background: system:accent`), kept unresolved
     /// and resolved at render time. Mirrors the `ColorOrSystem::System` value that
@@ -237,8 +244,11 @@ impl PrintAsCssValue for StyleBackgroundContentVec {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LinearGradient {
+    /// Linear gradient sweep direction or angle.
     pub direction: Direction,
+    /// Clamp vs. repeat behavior outside `0%..100%`.
     pub extend_mode: ExtendMode,
+    /// Ordered color stops along the gradient line.
     pub stops: NormalizedLinearColorStopVec,
 }
 impl Default for LinearGradient {
@@ -877,10 +887,15 @@ pub fn color_stops_on_the_line<C: Copy>(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct RadialGradient {
+    /// Gradient shape (`Circle` or `Ellipse`).
     pub shape: Shape,
+    /// Extent sizing rule (`closest-side`, `farthest-corner`, etc.).
     pub size: RadialGradientSize,
+    /// Origin center point of the radial gradient.
     pub position: StyleBackgroundPosition,
+    /// Clamp vs. repeat behavior outside the ending shape.
     pub extend_mode: ExtendMode,
+    /// Ordered radial color stops.
     pub stops: NormalizedLinearColorStopVec,
 }
 impl Default for RadialGradient {
@@ -916,9 +931,13 @@ impl PrintAsCssValue for RadialGradient {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ConicGradient {
+    /// Clamp vs. repeat behavior for repeating conic gradients.
     pub extend_mode: ExtendMode,
+    /// Center point from which angular rays sweep.
     pub center: StyleBackgroundPosition,
+    /// Starting rotation angle (`from <angle>`).
     pub angle: AngleValue,
+    /// Ordered angular color stops.
     pub stops: NormalizedRadialColorStopVec,
 }
 impl Default for ConicGradient {
@@ -961,8 +980,10 @@ impl PrintAsCssValue for ConicGradient {
 #[repr(C)]
 #[derive(Default)]
 pub enum Shape {
+    /// Elliptical radial gradient shape.
     #[default]
     Ellipse,
+    /// Circular radial gradient shape.
     Circle,
 }
 impl fmt::Display for Shape {
@@ -983,9 +1004,13 @@ impl fmt::Display for Shape {
 #[repr(C)]
 #[derive(Default)]
 pub enum RadialGradientSize {
+    /// Extend gradient ending shape to closest side.
     ClosestSide,
+    /// Extend gradient ending shape to closest corner.
     ClosestCorner,
+    /// Extend gradient ending shape to farthest side.
     FarthestSide,
+    /// Extend gradient ending shape to farthest corner.
     #[default]
     FarthestCorner,
 }
@@ -1010,7 +1035,7 @@ impl fmt::Display for RadialGradientSize {
 /// CSS Images 3 lets a stop sit at a percentage (`red 50%`) or a length
 /// (`red 3px`); a stop without a position that falls between one of each
 /// sits at a mix of both, which is why the position has two parts. The
-/// renderers place a stop with [`LinearGradient::resolve_in_box`].
+/// renderers place a stop with `LinearGradient::resolve_in_box`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NormalizedLinearColorStop {
@@ -1083,9 +1108,11 @@ impl PrintAsCssValue for NormalizedLinearColorStop {
     }
 }
 
+/// Radial/conic gradient stop resolved to an angle and concrete or system color.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NormalizedRadialColorStop {
+    /// Resolved gradient stop angle.
     pub angle: AngleValue,
     /// Color for this gradient stop. Can be a concrete color or a system color reference.
     pub color: ColorOrSystem,
@@ -1191,7 +1218,9 @@ pub struct RadialColorStop {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleBackgroundPosition {
+    /// Horizontal background alignment offset.
     pub horizontal: BackgroundPositionHorizontal,
+    /// Vertical background alignment offset.
     pub vertical: BackgroundPositionVertical,
 }
 
@@ -1272,9 +1301,13 @@ impl crate::codegen::format::FormatAsRustCode for StyleBackgroundPositionVec {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum BackgroundPositionHorizontal {
+    /// Align to left edge (`0%`).
     Left,
+    /// Center horizontally (`50%`).
     Center,
+    /// Align to right edge (`100%`).
     Right,
+    /// Explicit length or percentage horizontal offset.
     Exact(PixelValue),
 }
 
@@ -1303,9 +1336,13 @@ impl PrintAsCssValue for BackgroundPositionHorizontal {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum BackgroundPositionVertical {
+    /// Align to top edge (`0%`).
     Top,
+    /// Center vertically (`50%`).
     Center,
+    /// Align to bottom edge (`100%`).
     Bottom,
+    /// Explicit length or percentage vertical offset.
     Exact(PixelValue),
 }
 
@@ -1339,8 +1376,11 @@ impl PrintAsCssValue for BackgroundPositionVertical {
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum StyleBackgroundSize {
+    /// Explicit width and height background size.
     ExactSize(PixelValueSize),
+    /// Scale uniformly to fit entirely inside background positioning area.
     Contain,
+    /// Scale uniformly to completely cover background positioning area.
     Cover,
     /// `auto` (`auto auto`), the initial value: the image's own size, the
     /// positioning area's for an image without one (a gradient).
@@ -1360,12 +1400,14 @@ impl_option!(
     [Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash]
 );
 
-/// Two-dimensional size in `PixelValue` units (width, height)
+/// Two-dimensional size in PixelValue units (width, height)
 /// Used for background-size and similar properties
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PixelValueSize {
+    /// Horizontal `PixelValue` dimension.
     pub width: PixelValue,
+    /// Vertical `PixelValue` dimension.
     pub height: PixelValue,
 }
 
@@ -1436,10 +1478,14 @@ impl PrintAsCssValue for StyleBackgroundSizeVec {
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleBackgroundRepeat {
+    /// Do not tile the background image.
     NoRepeat,
+    /// Tile both horizontally and vertically (`repeat`).
     #[default]
     PatternRepeat,
+    /// Tile horizontally only (`repeat-x`).
     RepeatX,
+    /// Tile vertically only (`repeat-y`).
     RepeatY,
 }
 
@@ -1492,16 +1538,19 @@ impl PrintAsCssValue for StyleBackgroundRepeatVec {
 /// painted within.
 ///
 /// The border box (the initial value), the padding box or the content box. The
-/// property is a list, one box per layer ([`StyleBackgroundClipVec`]): a
+/// property is a list, one box per layer (`StyleBackgroundClipVec`): a
 /// gradient on the border box under a face on the padding box shows only
 /// through a transparent border, which is how a metal edge is cut.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleBackgroundClip {
+    /// Clip background to outer border edge.
     #[default]
     BorderBox,
+    /// Clip background to outer padding edge.
     PaddingBox,
+    /// Clip background to inner content box.
     ContentBox,
 }
 
@@ -1576,13 +1625,16 @@ impl crate::codegen::format::FormatAsRustCode for StyleBackgroundClipVec {
 /// One layer's `background-origin`: the box its image is positioned and sized in.
 ///
 /// CSS Backgrounds 3 s3.8; the padding box by default. A list, one
-/// box per layer ([`StyleBackgroundOriginVec`]), like `background-clip`.
+/// box per layer (`StyleBackgroundOriginVec`), like `background-clip`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleBackgroundOrigin {
+    /// Position background relative to border box.
     BorderBox,
+    /// Position background relative to padding box.
     #[default]
     PaddingBox,
+    /// Position background relative to content box.
     ContentBox,
 }
 
@@ -1731,19 +1783,31 @@ impl_from!(
     CssBackgroundParseError::ConicGradient
 );
 
+/// Owned parse error returned when parsing a CSS `css background` value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssBackgroundParseErrorOwned {
+    /// Invalid or unrecognized `css background` token.
     Error(AzString),
+    /// Parse error `invalid background` while parsing `css background`.
     InvalidBackground(ParenthesisParseErrorOwned),
+    /// Parse error `unclosed gradient` while parsing `css background`.
     UnclosedGradient(AzString),
+    /// Parse error `no direction` while parsing `css background`.
     NoDirection(AzString),
+    /// Parse error `too few gradient stops` while parsing `css background`.
     TooFewGradientStops(AzString),
+    /// Parse error `direction parse error` while parsing `css background`.
     DirectionParseError(CssDirectionParseErrorOwned),
+    /// Parse error `gradient parse error` while parsing `css background`.
     GradientParseError(CssGradientStopParseErrorOwned),
+    /// Parse error `conic gradient` while parsing `css background`.
     ConicGradient(CssConicGradientParseErrorOwned),
+    /// Parse error `shape parse error` while parsing `css background`.
     ShapeParseError(CssShapeParseErrorOwned),
+    /// Parse error `image parse error` while parsing `css background`.
     ImageParseError(CssImageParseErrorOwned),
+    /// Parse error `color parse error` while parsing `css background`.
     ColorParseError(CssColorParseErrorOwned),
 }
 
@@ -1828,12 +1892,17 @@ impl_from!(
     CssGradientStopParseError::ColorParseError
 );
 
+/// Owned parse error returned when parsing a CSS `css gradient stop` value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssGradientStopParseErrorOwned {
+    /// Invalid or unrecognized `css gradient stop` token.
     Error(AzString),
+    /// Parse error `percentage` while parsing `css gradient stop`.
     Percentage(PercentageParseErrorOwned),
+    /// Parse error `angle` while parsing `css gradient stop`.
     Angle(CssAngleValueParseErrorOwned),
+    /// Parse error `color parse error` while parsing `css gradient stop`.
     ColorParseError(CssColorParseErrorOwned),
 }
 
@@ -1886,11 +1955,15 @@ impl_from!(
     CssConicGradientParseError::Position
 );
 
+/// Owned parse error returned when parsing a CSS `css conic gradient` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssConicGradientParseErrorOwned {
+    /// Parse error `position` while parsing `css conic gradient`.
     Position(CssBackgroundPositionParseErrorOwned),
+    /// Parse error `angle` while parsing `css conic gradient`.
     Angle(CssAngleValueParseErrorOwned),
+    /// Parse error `no angle` while parsing `css conic gradient`.
     NoAngle(AzString),
 }
 impl CssConicGradientParseError<'_> {
@@ -1921,9 +1994,11 @@ pub enum CssShapeParseError<'a> {
 impl_display! {CssShapeParseError<'a>, {
     ShapeErr(e) => format!("\"{}\"", e.0),
 }}
+/// Owned parse error returned when parsing a CSS `css shape` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssShapeParseErrorOwned {
+    /// Parse error `shape err` while parsing `css shape`.
     ShapeErr(InvalidValueErrOwned),
 }
 impl CssShapeParseError<'_> {
@@ -1957,12 +2032,17 @@ impl_display! {CssBackgroundPositionParseError<'a>, {
     FirstComponentWrong(e) => format!("Failed to parse first component: \"{}\"", e),
     SecondComponentWrong(e) => format!("Failed to parse second component: \"{}\"", e),
 }}
+/// Owned parse error returned when parsing a CSS `css background position` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssBackgroundPositionParseErrorOwned {
+    /// Parse error `no position` while parsing `css background position`.
     NoPosition(AzString),
+    /// Parse error `too many components` while parsing `css background position`.
     TooManyComponents(AzString),
+    /// Parse error `first component wrong` while parsing `css background position`.
     FirstComponentWrong(CssPixelValueParseErrorOwned),
+    /// Parse error `second component wrong` while parsing `css background position`.
     SecondComponentWrong(CssPixelValueParseErrorOwned),
 }
 impl CssBackgroundPositionParseError<'_> {

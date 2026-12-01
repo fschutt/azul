@@ -27,7 +27,7 @@
 pub struct SunLight {
     /// Where the sun stands, degrees counter-clockwise from the right of the
     /// screen: 0 = right, 90 = above, 180 = left, 270 = below. Read by
-    /// [`Light::direction_at`].
+    /// `Light::direction_at`.
     pub azimuth_deg: f32,
     /// How high it stands over the screen, degrees: 90 = straight in front
     /// (nothing casts a shadow), small = grazing (long shadows, strong
@@ -42,7 +42,7 @@ pub struct PointLight {
     /// Its place over the desktop, desktop points from the primary screen's
     /// top-left corner (the same space as a window's position).
     pub x: f32,
-    /// See [`Self::x`]; y grows down the screen.
+    /// See `x`; y grows down the screen.
     pub y: f32,
     /// How far in front of the screen it hangs, points. Small = grazing
     /// light near it, large = nearly the sun. Floored at 1 where it is read.
@@ -68,6 +68,15 @@ impl Light {
 
     /// The sun at `azimuth_deg` (counter-clockwise from the right) and
     /// `elevation_deg` over the screen.
+    ///
+    /// # Arguments
+    ///
+    /// * `azimuth_deg` - Azimuth deg value as `f32` (for example `1.0`).
+    /// * `elevation_deg` - Elevation deg value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Light` instance initialized via `sun` (for example `Light::sun(...)`).
     #[must_use]
     pub const fn sun(azimuth_deg: f32, elevation_deg: f32) -> Self {
         Self::Sun(SunLight {
@@ -78,12 +87,26 @@ impl Light {
 
     /// A point light at desktop point (`x`, `y`), `height` points in front of
     /// the screen.
+    ///
+    /// # Arguments
+    ///
+    /// * `x` - X value as `f32` (for example `12.0`).
+    /// * `y` - Y value as `f32` (for example `24.0`).
+    /// * `height` - Vertical size in logical pixels (for example `240.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Light` instance initialized via `point` (for example `Light::point(...)`).
     #[must_use]
     pub const fn point(x: f32, y: f32, height: f32) -> Self {
         Self::Point(PointLight { x, y, height })
     }
 
     /// The default light.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Light` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self::DEFAULT
@@ -151,6 +174,10 @@ impl Light {
 
     /// Whether the light's direction depends on where on the desktop a
     /// surface is (a point light): a window that moves is then lit anew.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `depends_on_position` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub const fn depends_on_position(&self) -> bool {
         matches!(self, Self::Point(_))

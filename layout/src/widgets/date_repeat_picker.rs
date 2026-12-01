@@ -160,7 +160,7 @@ pub enum DateRepeatEnd {
     OnDate,
 }
 
-/// What a [`DateRepeatPicker`] edits: a repeat rule, from its first
+/// What a `DateRepeatPicker` edits: a repeat rule, from its first
 /// occurrence on.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
@@ -174,8 +174,11 @@ pub struct DateRepeatRule {
     pub interval: u32,
     /// How many occurrences (`end == AfterCount`, 1 to 999).
     pub count: u32,
+    /// Base repetition interval unit (`Daily`, `Weekly`, `Monthly`, `Yearly`, or `Never`).
     pub frequency: DateRepeatFrequency,
+    /// Monthly recurrence rule pattern (same day-of-month vs. nth weekday).
     pub monthly: DateRepeatMonthly,
+    /// Termination rule (`Never`, after N occurrences, or until end date).
     pub end: DateRepeatEnd,
     /// The weekdays of a weekly rule: bit 0 Monday .. bit 6 Sunday. 0
     /// means the start's weekday.
@@ -200,6 +203,14 @@ impl Default for DateRepeatRule {
 impl DateRepeatRule {
     /// A rule that does not repeat, from `start`: every 1, ending never
     /// (10 times, or on `start`, once an end is chosen).
+    ///
+    /// # Arguments
+    ///
+    /// * `start` - Start parameter (`DatePickerState`, passed as `DatePickerState`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DateRepeatRule` instance ready for configuration or use.
     #[must_use]
     pub const fn create(start: DatePickerState) -> Self {
         Self {
@@ -519,6 +530,16 @@ const fn whole(typed: f32) -> Option<u32> {
 
 /// Callback invoked when any part of the form changes; it is handed the
 /// whole rule.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `DateRepeatRule` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DateRepeatPickerOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, DateRepeatRule) -> Update;
 impl_widget_callback!(
@@ -542,12 +563,14 @@ azul_core::impl_managed_callback! {
     extra_args:     [ rule: DateRepeatRule ],
 }
 
-/// [`DateRepeatRule`] with the app's change callback: the state every part
+/// `DateRepeatRule` with the app's change callback: the state every part
 /// of one editor shares.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DateRepeatPickerStateWrapper {
+    /// Current inner widget state struct passed to `DateRepeatPickerState` callbacks.
     pub inner: DateRepeatRule,
+    /// Optional callback invoked when the recurrence rule changes.
     pub on_change: OptionDateRepeatPickerOnChange,
 }
 
@@ -555,6 +578,7 @@ pub struct DateRepeatPickerStateWrapper {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DateRepeatPicker {
+    /// Wrapped recurrence rule state and change callback.
     pub state: DateRepeatPickerStateWrapper,
     /// What the editor is CALLED, for assistive technology ("Repeat" when
     /// unset).
@@ -596,6 +620,14 @@ pub(crate) struct DateRepeatPickerLook {
 
 impl DateRepeatPicker {
     /// An editor showing `rule`.
+    ///
+    /// # Arguments
+    ///
+    /// * `rule` - Rule parameter (`DateRepeatRule`, passed as `DateRepeatRule`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DateRepeatPicker` instance ready for configuration or use.
     #[must_use]
     pub fn create(rule: DateRepeatRule) -> Self {
         Self {
@@ -613,6 +645,11 @@ impl DateRepeatPicker {
     }
 
     /// Sets the callback invoked when any part changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DateRepeatPickerOnChangeCallback` invoked by `DateRepeatPicker::set_on_change` (`DateRepeatPickerOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<DateRepeatPickerOnChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -626,6 +663,15 @@ impl DateRepeatPicker {
     }
 
     /// Builder method for `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DateRepeatPickerOnChangeCallback` invoked by `DateRepeatPicker::with_on_change` (`DateRepeatPickerOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DateRepeatPicker` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<DateRepeatPickerOnChangeCallback>>(
         mut self,
@@ -715,6 +761,10 @@ impl DateRepeatPicker {
     }
 
     /// Builds the repeat-rule picker DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DateRepeatPicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};

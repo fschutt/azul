@@ -11,7 +11,9 @@ pub use crate::drag::{DragDelta, OptionDragDelta};
 #[derive(Copy, Default, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub struct LogicalRect {
+    /// Top-left corner position in logical pixels.
     pub origin: LogicalPosition,
+    /// Width and height in logical pixels.
     pub size: LogicalSize,
 }
 
@@ -28,10 +30,25 @@ impl core::fmt::Display for LogicalRect {
 }
 
 impl LogicalRect {
+    /// Creates a zero-sized `LogicalRect` located at `(0.0, 0.0)`.
+    ///
+    /// # Returns
+    ///
+    /// A new `LogicalRect` instance initialized via `zero` (for example `LogicalRect::zero(...)`).
     #[must_use]
     pub const fn zero() -> Self {
         Self::new(LogicalPosition::zero(), LogicalSize::zero())
     }
+    /// Creates a `LogicalRect` from its top-left `origin` and `size`.
+    ///
+    /// # Arguments
+    ///
+    /// * `origin` - Origin parameter (`LogicalPosition`, for example `LogicalPosition::new(10.0, 20.0)`).
+    /// * `size` - 2D size in logical pixels (for example `LogicalSize::new(640.0, 480.0)`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `LogicalRect` instance ready for configuration or use.
     #[must_use]
     pub const fn new(origin: LogicalPosition, size: LogicalSize) -> Self {
         Self { origin, size }
@@ -47,24 +64,40 @@ impl LogicalRect {
     }
 
     /// Returns the maximum x coordinate (origin.x + width).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub fn max_x(&self) -> f32 {
         self.origin.x + self.size.width
     }
     /// Returns the minimum x coordinate (origin.x).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub const fn min_x(&self) -> f32 {
         self.origin.x
     }
     /// Returns the maximum y coordinate (origin.y + height).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub fn max_y(&self) -> f32 {
         self.origin.y + self.size.height
     }
     /// Returns the minimum y coordinate (origin.y).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub const fn min_y(&self) -> f32 {
@@ -72,6 +105,14 @@ impl LogicalRect {
     }
 
     /// Returns whether this rectangle intersects with another rectangle
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`LogicalRect`, for example `LogicalRect::new(LogicalPosition::zero(), LogicalSize::new(100.0, 40.0))`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `intersects` succeeded or matched, or `false` otherwise.
     #[inline]
     #[must_use]
     pub fn intersects(&self, other: Self) -> bool {
@@ -90,6 +131,14 @@ impl LogicalRect {
     }
 
     /// Returns whether this rectangle contains the given point
+    ///
+    /// # Arguments
+    ///
+    /// * `point` - Point parameter (`LogicalPosition`, for example `LogicalPosition::new(10.0, 20.0)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `contains` succeeded or matched, or `false` otherwise.
     #[inline]
     #[must_use]
     pub fn contains(&self, point: LogicalPosition) -> bool {
@@ -155,7 +204,9 @@ use azul_css::props::layout::LayoutWritingMode;
 #[derive(Default, Copy, Clone)]
 #[repr(C)]
 pub struct LogicalPosition {
+    /// Horizontal X coordinate in logical pixels.
     pub x: f32,
+    /// Vertical Y coordinate in logical pixels.
     pub y: f32,
 }
 
@@ -318,7 +369,9 @@ impl LogicalPosition {
 #[derive(Default, Copy, Clone)]
 #[repr(C)]
 pub struct LogicalSize {
+    /// Width in logical pixels.
     pub width: f32,
+    /// Height in logical pixels.
     pub height: f32,
 }
 
@@ -463,7 +516,9 @@ impl LogicalSize {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct PhysicalPosition<T> {
+    /// Horizontal X coordinate in physical device pixels.
     pub x: T,
+    /// Vertical Y coordinate in physical device pixels.
     pub y: T,
 }
 
@@ -473,6 +528,7 @@ impl<T: ::core::fmt::Display> ::core::fmt::Debug for PhysicalPosition<T> {
     }
 }
 
+/// 2D integer coordinate pair (`x`, `y`) in physical device pixels.
 pub type PhysicalPositionI32 = PhysicalPosition<i32>;
 impl_option!(
     PhysicalPositionI32,
@@ -484,7 +540,9 @@ impl_option!(
 #[derive(Ord, Hash, Eq, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct PhysicalSize<T> {
+    /// Width in physical device pixels.
     pub width: T,
+    /// Height in physical device pixels.
     pub height: T,
 }
 
@@ -494,6 +552,7 @@ impl<T: ::core::fmt::Display> ::core::fmt::Debug for PhysicalSize<T> {
     }
 }
 
+/// Physical size with u32 dimensions
 pub type PhysicalSizeU32 = PhysicalSize<u32>;
 impl_option!(
     PhysicalSizeU32,
@@ -508,11 +567,13 @@ impl_option!(
 );
 
 impl LogicalPosition {
+    /// Constructs a `LogicalPosition` at `(x, y)`.
     #[inline]
     #[must_use]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+    /// Constructs a `LogicalPosition` at `(0.0, 0.0)`.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -574,11 +635,13 @@ impl PhysicalPosition<f64> {
 }
 
 impl LogicalSize {
+    /// Constructs a `LogicalSize` from `width` and `height`.
     #[inline]
     #[must_use]
     pub const fn new(width: f32, height: f32) -> Self {
         Self { width, height }
     }
+    /// Constructs a zero-sized `LogicalSize` (`0.0 x 0.0`).
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -657,16 +720,20 @@ pub enum CoordinateSpace {
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct ScreenPosition {
+    /// Horizontal coordinate in virtual screen space.
     pub x: f32,
+    /// Vertical coordinate in virtual screen space.
     pub y: f32,
 }
 
 impl ScreenPosition {
+    /// Constructs a `ScreenPosition` at `(x, y)`.
     #[inline]
     #[must_use]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+    /// Constructs a `ScreenPosition` at `(0.0, 0.0)`.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {
@@ -699,16 +766,20 @@ impl_option!(
 #[derive(Default, Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct CursorNodePosition {
+    /// Horizontal cursor offset relative to the node's top-left corner.
     pub x: f32,
+    /// Vertical cursor offset relative to the node's top-left corner.
     pub y: f32,
 }
 
 impl CursorNodePosition {
+    /// Constructs a `CursorNodePosition` at `(x, y)`.
     #[inline]
     #[must_use]
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+    /// Constructs a `CursorNodePosition` at `(0.0, 0.0)`.
     #[inline]
     #[must_use]
     pub const fn zero() -> Self {

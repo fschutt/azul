@@ -32,7 +32,7 @@ pub enum ScreenCaptureSource {
     DisplayId(u32),
 }
 
-/// Requested screen-capture configuration — the input to the screencap
+/// Requested screen-capture configuration - the input to the screencap
 /// widget. Zero `fps` means "let the backend pick its default".
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,9 +47,7 @@ pub struct ScreenCaptureConfig {
     pub output_format: RawImageFormat,
     /// Whether the cursor is in the picture. Default: yes.
     pub show_cursor: bool,
-    /// Whether this app's own windows are in the picture. Default: no - a shared desktop that shows
-    /// the sharing app loops (every repaint of the tile is a change of the screen); an app that
-    /// records ITS OWN review from the display wants them in.
+    /// Whether this app's own windows are in the picture. Default: no - a shared desktop that shows the sharing app loops (every repaint of the tile is a change of the screen); an app that records its own review from the display wants them in.
     pub include_own_windows: bool,
 }
 

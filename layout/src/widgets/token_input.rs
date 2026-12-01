@@ -115,7 +115,7 @@ pub const TOKEN_INPUT_MAX_SUGGESTIONS: usize = 8;
 
 // ==== Types ====
 
-/// The state of a token input the APP keeps. Every [`TokenInputEvent`]
+/// The state of a token input the APP keeps. Every `TokenInputEvent`
 /// carries the next one; store it and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +130,14 @@ pub struct TokenInputState {
 
 impl TokenInputState {
     /// `tokens`, nothing typed, nothing highlighted.
+    ///
+    /// # Arguments
+    ///
+    /// * `tokens` - Tokens parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TokenInputState` instance ready for configuration or use.
     #[must_use]
     pub const fn create(tokens: StringVec) -> Self {
         Self {
@@ -171,7 +179,7 @@ impl Default for TokenInputState {
 }
 
 /// What happened in the token input. Every event carries the next
-/// [`TokenInputState`]; the kinds say what ELSE happened.
+/// `TokenInputState`; the kinds say what ELSE happened.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TokenInputEventKind {
@@ -208,6 +216,15 @@ pub struct TokenInputEvent {
 
 impl TokenInputEvent {
     /// A `kind` event leaving `state`, nothing else set.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`TokenInputEventKind`, passed as `TokenInputEventKind`).
+    /// * `state` - State parameter (`TokenInputState`, passed as `TokenInputState`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TokenInputEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: TokenInputEventKind, state: TokenInputState) -> Self {
         Self {
@@ -234,6 +251,14 @@ pub struct TokenInputVerdict {
 
 impl TokenInputVerdict {
     /// The token is taken - as `token` (empty: as typed).
+    ///
+    /// # Arguments
+    ///
+    /// * `token` - Token string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TokenInputVerdict` instance initialized via `create_accepted` (for example `TokenInputVerdict::create_accepted(...)`).
     #[must_use]
     pub const fn create_accepted(token: AzString) -> Self {
         Self {
@@ -244,6 +269,14 @@ impl TokenInputVerdict {
     }
 
     /// The token is refused, for `message`.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TokenInputVerdict` instance initialized via `create_refused` (for example `TokenInputVerdict::create_refused(...)`).
     #[must_use]
     pub const fn create_refused(message: AzString) -> Self {
         Self {
@@ -263,6 +296,16 @@ impl azul_core::host_invoker::HostOut for TokenInputVerdict {
 }
 
 /// Callback invoked for an action in the token input.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `TokenInputEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TokenInputOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, TokenInputEvent) -> Update;
 impl_widget_callback!(
     TokenInputOnEvent,
@@ -285,8 +328,18 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: TokenInputEvent ],
 }
 
-/// The VALIDATE callback: the app accepts (and may normalise) or refuses a
+/// The validate callback: the app accepts (and may normalise) or refuses a
 /// token before it is added.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Candidate token string entered by the user before acceptance (for example `"rust"`).
+///
+/// # Returns
+///
+/// `TokenInputVerdict` accepting (optionally normalized, e.g. lowercase) or rejecting the candidate token.
 pub type TokenInputOnValidateCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AzString) -> TokenInputVerdict;
 impl_widget_callback!(
@@ -338,6 +391,15 @@ pub struct TokenInput {
 impl TokenInput {
     /// A token input holding `tokens`, a screen reader calls it
     /// `accessibility_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `tokens` - Tokens parameter (`StringVec`, passed as `StringVec`).
+    /// * `accessibility_name` - Accessibility name string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TokenInput` instance ready for configuration or use.
     #[must_use]
     pub const fn create(tokens: StringVec, accessibility_name: AzString) -> Self {
         Self {
@@ -414,6 +476,11 @@ impl TokenInput {
     }
 
     /// Every action in the field.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnEventCallback` invoked by `TokenInput::set_on_event` (`TokenInputOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<TokenInputOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = OptionTokenInputOnEvent::Some(TokenInputOnEvent {
             refany: data,
@@ -422,6 +489,15 @@ impl TokenInput {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnEventCallback` invoked by `TokenInput::with_on_event` (`TokenInputOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TokenInput` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<TokenInputOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -429,6 +505,11 @@ impl TokenInput {
     }
 
     /// The validator asked for every token before it is added.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnValidateCallback` invoked by `TokenInput::set_on_validate` (`TokenInputOnValidateCallback` callback wrapper).
     pub fn set_on_validate<C: Into<TokenInputOnValidateCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_validate = OptionTokenInputOnValidate::Some(TokenInputOnValidate {
             refany: data,
@@ -437,6 +518,15 @@ impl TokenInput {
     }
 
     /// Builder method for `set_on_validate`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TokenInputOnValidateCallback` invoked by `TokenInput::with_on_validate` (`TokenInputOnValidateCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TokenInput` with `on validate` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_validate<C: Into<TokenInputOnValidateCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_validate(data, callback);
@@ -487,8 +577,12 @@ impl TokenInput {
         s
     }
 
-    /// The field's DOM, in the look of its theme (pinned, or the app's; the
-    /// chips and the entry follow the app theme with it).
+    /// The field's DOM, in the pinned theme's look or both looks merged
+    /// (built once; the chips and the entry follow the app theme with it).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TokenInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

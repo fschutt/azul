@@ -130,6 +130,16 @@ pub struct WizardEvent {
 }
 
 /// Callback invoked for a request from the wizard's chrome.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `WizardEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type WizardOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, WizardEvent) -> Update;
 impl_widget_callback!(
     WizardOnEvent,
@@ -350,6 +360,15 @@ impl WizardLayout {
     /// A wizard titled `title` over `steps`, on the first step, with an
     /// empty page, "Back" / "Next" / "Finish" / "Cancel" buttons and Next
     /// enabled.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `steps` - Steps parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `WizardLayout` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString, steps: StringVec) -> Self {
         Self {
@@ -524,6 +543,11 @@ impl WizardLayout {
     }
 
     /// The callback that hears every button and the rail.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `WizardOnEventCallback` invoked by `WizardLayout::set_on_event` (`WizardOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<WizardOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_event = Some(WizardOnEvent {
             refany: data,
@@ -533,6 +557,15 @@ impl WizardLayout {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `WizardOnEventCallback` invoked by `WizardLayout::with_on_event` (`WizardOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `WizardLayout` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<WizardOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_event(data, cb);
@@ -557,6 +590,10 @@ impl WizardLayout {
     }
 
     /// Builds the wizard layout DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `WizardLayout::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

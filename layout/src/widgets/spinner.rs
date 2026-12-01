@@ -76,7 +76,7 @@ use azul_css::{
 #[cfg(test)]
 use azul_core::dom::IdOrClass;
 
-/// Which native busy indicator a [`Spinner`] draws.
+/// Which native busy indicator a `Spinner` draws.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum SpinnerStyle {
@@ -212,6 +212,10 @@ fn build_container_style(size: isize) -> CssPropertyWithConditionsVec {
 
 impl Spinner {
     /// Creates a new spinner with the default size (24px) and accent color.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Spinner` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create() -> Self {
@@ -220,6 +224,14 @@ impl Spinner {
 
     /// Creates a new spinner with the given diameter (logical px) and the
     /// default colors.
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - Size value as `isize` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Spinner` instance initialized via `with_size` (for example `Spinner::with_size(...)`).
     #[inline]
     #[must_use]
     pub const fn with_size(size: isize) -> Self {
@@ -245,13 +257,13 @@ impl Spinner {
             .unwrap_or_else(|| build_container_style(self.size))
     }
 
-    /// Sets the diameter (logical px).
+    /// Sets the ring diameter (logical px), recomputing the style.
     #[inline]
     pub const fn set_size(&mut self, size: isize) {
         self.size = size;
     }
 
-    /// Builder-style setter for the diameter.
+    /// Builder-style setter for the ring diameter.
     #[inline]
     #[must_use]
     pub const fn with_spinner_size(mut self, size: isize) -> Self {
@@ -331,6 +343,10 @@ impl Spinner {
     /// the theme its DOM is built for (flat's ring, flora's spokes for
     /// `Auto`), every node the two share carrying flat's and flora's blocks
     /// (`themes::theme_blocks::follow_app_theme`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Spinner::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

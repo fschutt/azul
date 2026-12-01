@@ -454,9 +454,9 @@ pub(crate) type OpenOutput = fn(azul_core::audio::AudioConfig) -> super::AudioSi
 
 /// A music player: hand it audio files, it decodes and plays them on its own thread through an
 /// `AudioSink` - gapless from one queued file to the next - and says what is heard
-/// ([`get_state`](Self::get_state)). Every call returns at once; a file opens on the player's
+/// (`get_state`). Every call returns at once; a file opens on the player's
 /// thread (one that does not open shows up as `AudioPlayerState::failed_track` and
-/// [`error_message`](Self::error_message)). Dropping the handle stops playback.
+/// `error_message`). Dropping the handle stops playback.
 #[repr(C)]
 pub struct AudioPlayer {
     /// Opaque pointer to the engine-side state (null when closed).
@@ -747,9 +747,11 @@ fn player_thread(shared: SharedRef, open: OpenOutput) {
 }
 
 impl AudioPlayer {
-    /// A player on the platform's audio output (opened with the first file). In a headless run
-    /// it plays on the synthetic sink when one was asked for (`AZ_SYNTHETIC_DEVICES=audio_sink`),
-    /// else it has no output (`AudioPlayerState::has_output` false, `error_message` says why).
+    /// Creates an audio player for the default platform audio output (output opens when the first track loads).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AudioPlayer` instance ready for configuration or use.
     pub fn create() -> AudioPlayer {
         Self::create_with(super::AudioSink::open)
     }
@@ -813,48 +815,88 @@ impl AudioPlayer {
 
     /// Plays the audio file at `path` now (what was playing and queued is dropped). Returns the
     /// track's id (what `AudioPlayerState::track` names while it is heard); 0 when closed.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn load_file(&self, path: azul_css::AzString) -> u64 {
         let path = path.as_str().to_string();
         self.send_track(|id| Command::Load(id, SourceSpec::Path(path)))
     }
 
-    /// Plays an audio file from its `bytes` now (`extension`: "mp3", "flac", ... - a hint, may
-    /// be empty). Returns the track's id; 0 when closed.
+    /// Starts playing an audio track from `bytes` (with an optional format hint such as `"mp3"` or `"flac"`) and returns its track ID, or `0` if closed.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `extension` - Extension string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn load_bytes(&self, bytes: azul_css::U8Vec, extension: azul_css::AzString) -> u64 {
         let spec = SourceSpec::Bytes(bytes.as_ref().to_vec(), extension.as_str().to_string());
         self.send_track(|id| Command::Load(id, spec))
     }
 
-    /// Gets the audio file at `path` ready to play from `position_s` and HOLDS: the file and the
-    /// output are opened and the first samples decoded on the player's thread, nothing is heard
-    /// until [`play`](Self::play) - which then starts at once (a video's sound that must start
-    /// with its first picture). What was playing and queued is dropped. Ready when
-    /// `AudioPlayerState::buffered_s` is above zero for this id. Returns the track's id; 0 when
-    /// closed.
+    /// Prepares `path` for playback at `position_s` without starting audio output until `play` is called. Returns the track ID (`0` if closed).
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn preload_file(&self, path: azul_css::AzString, position_s: f64) -> u64 {
         let path = path.as_str().to_string();
         self.send_track(|id| Command::Preload(id, SourceSpec::Path(path), position_s))
     }
 
-    /// [`preload_file`](Self::preload_file) for a file at an HTTP(S) URL - the sound of a video
-    /// streamed from a server: read by range requests a window ahead of the decoder (never
-    /// downloaded whole first), through the same download as the URL's picture when a
-    /// `<video>` plays it in this process. Ready, like a file, when
-    /// `AudioPlayerState::buffered_s` is above zero for this id; a URL that does not open shows
-    /// up as `AudioPlayerState::failed_track` with the reason in `error_message`. Returns the
-    /// track's id; 0 when closed.
+    /// Streams and prepares audio from an HTTP(S) `url` starting at `position_s` without playing until `play` is called. Returns the track ID (`0` if closed).
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn preload_url(&self, url: azul_css::AzString, position_s: f64) -> u64 {
         let url = url.as_str().to_string();
         self.send_track(|id| Command::Preload(id, SourceSpec::Url(url), position_s))
     }
 
     /// Plays the audio file at `path` after the queued ones, gaplessly. Returns its id.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn queue_file(&self, path: azul_css::AzString) -> u64 {
         let path = path.as_str().to_string();
         self.send_track(|id| Command::Queue(id, SourceSpec::Path(path)))
     }
 
     /// Plays an audio file from its `bytes` after the queued ones, gaplessly. Returns its id.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `extension` - Extension string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn queue_bytes(&self, bytes: azul_css::U8Vec, extension: azul_css::AzString) -> u64 {
         let spec = SourceSpec::Bytes(bytes.as_ref().to_vec(), extension.as_str().to_string());
         self.send_track(|id| Command::Queue(id, spec))
@@ -886,6 +928,10 @@ impl AudioPlayer {
     }
 
     /// Goes to `position_s` seconds in the file playing.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
     pub fn seek(&self, position_s: f64) {
         self.send(Command::Seek(position_s));
     }
@@ -896,18 +942,30 @@ impl AudioPlayer {
     }
 
     /// The volume, `0.0` (silent) to `1.0` (as decoded).
+    ///
+    /// # Arguments
+    ///
+    /// * `volume` - Volume value as `f32` (for example `1.0`).
     pub fn set_volume(&self, volume: f32) {
         self.send(Command::Volume(volume));
     }
 
     /// What the listener hears now: the track, the position in it, its length, the level, and
     /// whether it plays, finished, or has no output.
+    ///
+    /// # Returns
+    ///
+    /// The requested state as `AudioPlayerState` (passed as `AudioPlayerState`).
     pub fn get_state(&self) -> AudioPlayerState {
         self.inner()
             .map_or_else(AudioPlayerState::default, |i| lock(&i.shared).state)
     }
 
     /// Why the last file did not open, or why there is no audio output; `None` when all is well.
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     pub fn error_message(&self) -> azul_css::OptionString {
         match self.inner().and_then(|i| lock(&i.shared).error.clone()) {
             Some(why) => azul_css::OptionString::Some(azul_css::AzString::from(why)),

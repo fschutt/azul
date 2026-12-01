@@ -39,6 +39,16 @@ use crate::callbacks::{Callback, CallbackInfo};
 ///
 /// The `usize` parameter is the depth-first index of the clicked node
 /// (0 = root, then incremented in pre-order traversal).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based depth-first node index in the tree (for example `0` for the root node).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TreeViewOnNodeClickCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     TreeViewOnNodeClick,
@@ -61,14 +71,25 @@ azul_core::impl_managed_callback! {
     extra_args:     [ node_index: usize ],
 }
 
-/// Callback invoked when the KEYBOARD asks to open or close a node (WAI-ARIA
+/// Callback invoked when the keyboard asks to open or close a node (WAI-ARIA
 /// APG tree view: Right on a closed parent, Left on an open one).
 ///
 /// `node_index` is the node's depth-first index, exactly as for
-/// [`TreeViewOnNodeClickCallbackType`]; `expand` is the state asked for -
+/// `TreeViewOnNodeClickCallbackType`; `expand` is the state asked for -
 /// `true` to open, `false` to close. The tree does not own expansion: the app
-/// stores it and rebuilds with [`TreeViewNode::with_expanded`]. A click is
+/// stores it and rebuilds with `TreeViewNode::with_expanded`. A click is
 /// still reported through `on_node_click` only.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based depth-first node index in the tree (for example `0` for the root node).
+/// * Requested expansion state (`true` to expand, `false` to collapse).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TreeViewOnNodeToggleCallbackType =
     extern "C" fn(RefAny, CallbackInfo, usize, bool) -> Update;
 impl_widget_callback!(
@@ -92,14 +113,24 @@ azul_core::impl_managed_callback! {
     extra_args:     [ node_index: usize, expand: bool ],
 }
 
-/// Callback invoked when a drag is DROPPED on a row: a task on a list, a
+/// Callback invoked when a drag is dropped on a row: a task on a list, a
 /// message on a folder, a file on a folder.
 ///
 /// `node_index` is the row's depth-first index, exactly as for
-/// [`TreeViewOnNodeClickCallbackType`]. The tree knows nothing of what is
+/// `TreeViewOnNodeClickCallbackType`. The tree knows nothing of what is
 /// dragged: the app kept it when the drag started, or reads it
 /// (`CallbackInfo::get_drag_data`). With the hook set, every row accepts a
 /// drag over it.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based depth-first node index in the tree (for example `0` for the root node).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TreeViewOnNodeDropCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     TreeViewOnNodeDrop,
@@ -238,6 +269,14 @@ pub struct TreeViewNode {
 
 impl TreeViewNode {
     /// Creates a new collapsed, unselected leaf node with the given label.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TreeViewNode` instance ready for configuration or use.
     pub fn new<S: Into<AzString>>(label: S) -> Self {
         Self {
             label: label.into(),
@@ -363,6 +402,14 @@ pub struct TreeView {
 
 impl TreeView {
     /// Creates a new tree view with the given root node and no click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `root` - Root parameter (`TreeViewNode`, passed as `TreeViewNode`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TreeView` instance ready for configuration or use.
     #[must_use]
     pub fn new(root: TreeViewNode) -> Self {
         Self {
@@ -388,6 +435,11 @@ impl TreeView {
     }
 
     /// Sets the callback invoked when any tree node is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeClickCallback` invoked by `TreeView::set_on_node_click` (`TreeViewOnNodeClickCallback` callback wrapper).
     pub fn set_on_node_click<C: Into<TreeViewOnNodeClickCallback>>(
         &mut self,
         data: RefAny,
@@ -401,6 +453,15 @@ impl TreeView {
     }
 
     /// Builder method: sets the node-click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeClickCallback` invoked by `TreeView::with_on_node_click` (`TreeViewOnNodeClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TreeView` with `on node click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_node_click<C: Into<TreeViewOnNodeClickCallback>>(
         mut self,
@@ -412,6 +473,11 @@ impl TreeView {
     }
 
     /// Sets the callback invoked when the keyboard asks to open or close a node.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeToggleCallback` invoked by `TreeView::set_on_node_toggle` (`TreeViewOnNodeToggleCallback` callback wrapper).
     pub fn set_on_node_toggle<C: Into<TreeViewOnNodeToggleCallback>>(
         &mut self,
         data: RefAny,
@@ -425,6 +491,15 @@ impl TreeView {
     }
 
     /// Builder method: sets the node-toggle callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeToggleCallback` invoked by `TreeView::with_on_node_toggle` (`TreeViewOnNodeToggleCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TreeView` with `on node toggle` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_node_toggle<C: Into<TreeViewOnNodeToggleCallback>>(
         mut self,
@@ -437,6 +512,11 @@ impl TreeView {
 
     /// Sets the callback invoked when a drag is dropped on a row; the tree
     /// becomes a drop target.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeDropCallback` invoked by `TreeView::set_on_node_drop` (`TreeViewOnNodeDropCallback` callback wrapper).
     pub fn set_on_node_drop<C: Into<TreeViewOnNodeDropCallback>>(
         &mut self,
         data: RefAny,
@@ -450,6 +530,15 @@ impl TreeView {
     }
 
     /// Builder method: sets the node-drop callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TreeViewOnNodeDropCallback` invoked by `TreeView::with_on_node_drop` (`TreeViewOnNodeDropCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TreeView` with `on node drop` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_node_drop<C: Into<TreeViewOnNodeDropCallback>>(
         mut self,
@@ -460,13 +549,17 @@ impl TreeView {
         self
     }
 
-    /// Renders the tree view into a [`Dom`] subtree.
+    /// Renders the tree view into a `Dom` subtree.
     ///
     /// The look comes from the theme module (`themes::flat::tree_view_look` /
     /// `themes::flora::tree_view_look`); with no theme pinned every part
     /// carries both looks, each in its `@theme(<name>)` block, and the app
     /// theme picks. The rows, the roving Tab stop, the click and the arrow
     /// keys are the same in every theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TreeView::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         const TREE_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(TREE_CLASS_NAME))];

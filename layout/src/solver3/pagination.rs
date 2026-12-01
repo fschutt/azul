@@ -75,12 +75,22 @@ impl core::fmt::Debug for MarginBoxCustom {
 
 /// The C shape of a margin-box content generator (9g-ii-f): the app's data
 /// and the page, out comes the text.
+///
+/// # Arguments
+///
+/// * Mutable `RefAny` application state passed to pagination layout (for example page-counter formatters or chapter titles).
+/// * `PageInfo` for the current printed page (1-based `page_number`, `total_pages`, and running header state).
+///
+/// # Returns
+///
+/// Rendered header or footer text `String` for this margin box (for example `"Page 3 of 12"`).
 pub type MarginBoxCallbackType = extern "C" fn(&mut RefAny, PageInfo) -> AzString;
 
 /// A margin-box content generator plus the foreign callable a binding
 /// language stores in `ctx` (native Rust and C leave it `None`).
 #[repr(C)]
 pub struct MarginBoxCallback {
+    /// C function pointer invoked to supply header/footer DOM content for a paged margin box.
     pub cb: MarginBoxCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     pub ctx: OptionRefAny,
@@ -173,13 +183,20 @@ impl std::fmt::Debug for MarginBoxContent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)] // in the C API (9g-ii-f-i)
 pub enum CounterFormat {
+    /// Standard decimal numerals (`1, 2, 3, ...`).
     #[default]
     Decimal,
+    /// Zero-padded decimal numerals (`01, 02, ...`).
     DecimalLeadingZero,
+    /// Lowercase Roman numerals (`i, ii, iii, iv, ...`).
     LowerRoman,
+    /// Uppercase Roman numerals (`I, II, III, IV, ...`).
     UpperRoman,
+    /// Lowercase ASCII Latin letters (`a, b, c, ...`).
     LowerAlpha,
+    /// Uppercase ASCII Latin letters (`A, B, C, ...`).
     UpperAlpha,
+    /// Lowercase classical Greek letters.
     LowerGreek,
 }
 
@@ -451,9 +468,9 @@ impl HeaderFooterConfig {
 /// use azul_layout::solver3::pagination::FakePageConfig;
 ///
 /// let config = FakePageConfig::new()
-///     .with_footer_page_numbers()
-///     .with_header_text("My Document")
-///     .skip_first_page(true);
+///  .with_footer_page_numbers()
+///  .with_header_text("My Document")
+///  .skip_first_page(true);
 ///
 /// let header_footer = config.to_header_footer_config();
 /// ```
@@ -483,7 +500,7 @@ pub struct FakePageConfig {
     pub footer_height: f32,
     /// Font size for header/footer text
     pub font_size: f32,
-    /// The most pages the layout produces ([`DEFAULT_MAX_PAGES`] by default;
+    /// The most pages the layout produces (`DEFAULT_MAX_PAGES` by default;
     /// `0` = no limit). A document that needs more is cut after this many
     /// pages: the pages after them are not made, the layout says so in its debug
     /// messages (a warning) and sets `truncated` in its result. Empty pages count:
@@ -827,7 +844,7 @@ impl TableHeaderTracker {
     }
 }
 
-/// ONE page's complete setup — size (orientation = which side is longer),
+/// one page's complete setup - size (orientation = which side is longer),
 /// margins, and header/footer decoration. The classic office suites "page setup" unit.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)] // in the C API through `PageSequence` (9g-ii-f-i); the 8-aligned config first
@@ -848,13 +865,14 @@ azul_css::impl_option!(
     [Debug, Clone, PartialEq]
 );
 
-/// One page's explicit setup in a [`PageSequence`] (9g-ii-f-i): the C shape
+/// One page's explicit setup in a `PageSequence` (9g-ii-f-i): the C shape
 /// of what was a `BTreeMap<usize, PageSetup>` entry.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct PageSetupOverride {
     /// Zero-based page index.
     pub page: usize,
+    /// Override page configuration applied for matching pages.
     pub setup: PageSetup,
 }
 
@@ -915,23 +933,25 @@ impl PageSetup {
 /// pipeline.
 ///
 /// FRAGMENTAINER-FLOW STAGING: per-page HEIGHT differences are fully live
-/// (the break forward-pass consumes per-index content heights — same
+/// (the break forward-pass consumes per-index content heights - same
 /// mechanism as the repeated-thead reserve). Per-page WIDTH differences
-/// (true landscape re-wrap) require laying out INTO the fragmentainer
-/// sequence with re-measure at boundaries — an engine stage; until then a
+/// (true landscape re-wrap) require laying out into the fragmentainer
+/// sequence with re-measure at boundaries - an engine stage; until then a
 /// non-uniform width falls back to the default width and says so once.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)] // in the C API through `FakePageConfig::page_sequence` (9g-ii-f-i)
 pub struct PageSequence {
+    /// Default `PageSetup` applied when no page-index or first/odd/even override matches.
     pub default: PageSetup,
     /// Explicit per-page overrides (0-based page index). Strongest.
     pub overrides: PageSetupOverrideVec,
     /// the classic office-suite "different first page".
     pub first_page: OptionPageSetup,
     /// the classic office-suite "different odd & even": odd = 0-based EVEN indices (page 1,
-    /// 3, … in 1-based speech) — stored by the 1-based convention users
+    /// 3, ... in 1-based speech) - stored by the 1-based convention users
     /// think in: `odd_pages` applies to 1-based odd page numbers.
     pub odd_pages: OptionPageSetup,
+    /// Optional `PageSetup` override applied to even-numbered pages (`2, 4, ...`, CSS `:left`).
     pub even_pages: OptionPageSetup,
 }
 

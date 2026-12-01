@@ -28,8 +28,8 @@ use crate::props::basic::ColorU;
 /// # Example
 /// ```ignore
 /// fn do_something() -> Result<EmptyStruct, MyError> {
-///     // ... do work ...
-///     Ok(EmptyStruct::default())
+///  // ... do work ...
+///  Ok(EmptyStruct::default())
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,7 +44,7 @@ pub struct EmptyStruct {
 }
 
 impl EmptyStruct {
-    /// Create a new `EmptyStruct` value (equivalent to `()`)
+    /// Create a new EmptyStruct value (FFI-safe replacement for `()`)
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
@@ -167,12 +167,13 @@ impl LayoutDebugMessage {
     }
 }
 
-/// FFI-safe string type backed by [`U8Vec`] with destructor-based memory management.
+/// FFI-safe string type backed by `U8Vec` with destructor-based memory management.
 ///
 /// Contents are guaranteed to be valid UTF-8 by all safe constructors.
 /// Memory ownership is tracked via the inner `U8Vec`'s destructor field.
 #[repr(C)]
 pub struct AzString {
+    /// UTF-8 byte buffer backing this FFI-safe string.
     pub vec: U8Vec,
 }
 
@@ -289,6 +290,10 @@ macro_rules! impl_secret_vec {
 
 impl AzString {
     /// Whether this string holds a secret (`set_secret`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[inline]
     #[must_use]
     pub const fn is_secret(&self) -> bool {
@@ -296,6 +301,10 @@ impl AzString {
     }
 
     /// Marks this string as sensitive so its buffer and future clones are zeroed in memory before being freed.
+    ///
+    /// # Arguments
+    ///
+    /// * `secret` - Boolean flag controlling `secret` (`true` or `false`).
     #[inline]
     pub const fn set_secret(&mut self, secret: bool) {
         self.vec.set_secret(secret);
@@ -323,11 +332,19 @@ impl AzString {
     ///
     /// Note: `ptr` is `*const i8` rather than `*const core::ffi::c_char`
     /// so the auto-generated FFI signature in `dll_api_internal.rs`
-    /// (which uses a literal `i8`) matches on every target —
+    /// (which uses a literal `i8`) matches on every target -
     /// `c_char` is `i8` on x86/ARM Apple/Windows/Linux but `u8` on
     /// Android, which would otherwise produce a `*const u8 vs *const i8`
     /// mismatch at codegen-call sites. We cast internally before
     /// handing the pointer to `CStr::from_ptr`.
+    ///
+    /// # Arguments
+    ///
+    /// * `ptr` - Ptr parameter (`*const i8`, passed as `*const i8`).
+    ///
+    /// # Returns
+    ///
+    /// A new `String` instance initialized via `from_c_str` (for example `String::from_c_str(...)`).
     #[inline]
     #[must_use]
     pub unsafe fn from_c_str(ptr: *const i8) -> Self {
@@ -345,14 +362,24 @@ impl AzString {
     /// This is useful for C FFI where you have a char* buffer.
     ///
     /// Invalid UTF-8 sequences are replaced with U+FFFD to maintain
-    /// the UTF-8 invariant required by [`as_str()`](Self::as_str).
+    /// the UTF-8 invariant required by `as_str()`.
     ///
     /// `#[inline]` (2026-06-03 web-lift FIX): forces inlining into the
-    /// `extern "C" AzString_copyFromBytes` wrapper so there is NO separate
-    /// C-ABI(X8-sret) → Rust-ABI(X0-sret) boundary call. The lift mis-threads
-    /// %state across that sret-in-X0 shift (X1/ptr 0x13f80→garbage, X3/len 5→0,
+    /// `extern "C" AzString_copyFromBytes` wrapper so there is no separate
+    /// C-ABI(X8-sret) -> Rust-ABI(X0-sret) boundary call. The lift mis-threads
+    /// %state across that sret-in-X0 shift (X1/ptr 0x13f80->garbage, X3/len 5->0,
     /// empty `AzString`); inlining lets the wrapper do the alloc/memcpy directly
     /// with the standard X8-sret ABI the cascade proves works.
+    ///
+    /// # Arguments
+    ///
+    /// * `ptr` - Ptr parameter (`*const u8`, passed as `*const u8`).
+    /// * `start` - Start value as `usize` (for example `0` or `1`).
+    /// * `len` - Len value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `String` instance initialized via `copy_from_bytes` (for example `String::copy_from_bytes(...)`).
     #[inline]
     #[must_use]
     pub fn copy_from_bytes(ptr: *const u8, start: usize, len: usize) -> Self {
@@ -379,6 +406,14 @@ impl AzString {
     }
 
     /// Creates a localizable translation key resolved against the active locale during layout.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `String` instance initialized via `tr` (for example `String::tr(...)`).
     #[must_use]
     pub fn tr(key: &str) -> Self {
         let mut s = Self::from(key);
@@ -387,6 +422,10 @@ impl AzString {
     }
 
     /// Returns whether this string was created with `tr` or marked localizable with `set_localizable`.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[inline]
     #[must_use]
     pub const fn is_localizable(&self) -> bool {
@@ -394,6 +433,10 @@ impl AzString {
     }
 
     /// Mark (or unmark) this string as a translation key.
+    ///
+    /// # Arguments
+    ///
+    /// * `localizable` - Boolean flag controlling `localizable` (`true` or `false`).
     #[inline]
     pub const fn set_localizable(&mut self, localizable: bool) {
         if localizable {
@@ -471,6 +514,10 @@ impl AzString {
     /// The caller is responsible for freeing this memory.
     ///
     /// Use this when you need to pass a string to C code that expects `const char*`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `String::to_c_str`.
     #[inline]
     #[must_use]
     pub fn to_c_str(&self) -> U8Vec {
@@ -521,6 +568,10 @@ impl AzString {
     /// # Safety
     /// - `ptr` must be valid for reading `len` bytes
     /// - `len` must be even (UTF-16 uses 2 bytes per code unit)
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[inline]
     pub unsafe fn from_utf16_le(ptr: *const u8, len: usize) -> Self {
         unsafe { Self::from_utf16_with_byte_order(ptr, len, u16::from_le_bytes) }
@@ -536,12 +587,25 @@ impl AzString {
     /// # Safety
     /// - `ptr` must be valid for reading `len` bytes
     /// - `len` must be even (UTF-16 uses 2 bytes per code unit)
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[inline]
     pub unsafe fn from_utf16_be(ptr: *const u8, len: usize) -> Self {
         unsafe { Self::from_utf16_with_byte_order(ptr, len, u16::from_be_bytes) }
     }
 
     /// Creates a `String` from UTF-8 bytes, replacing invalid sequences with the Unicode replacement character (U+FFFD).
+    ///
+    /// # Arguments
+    ///
+    /// * `ptr` - Ptr parameter (`*const u8`, passed as `*const u8`).
+    /// * `len` - Len value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[inline]
     #[must_use]
     pub unsafe fn from_utf8_lossy(ptr: *const u8, len: usize) -> Self {
@@ -561,6 +625,15 @@ impl AzString {
     ///
     /// # Safety
     /// - `ptr` must be valid for reading `len` bytes
+    ///
+    /// # Arguments
+    ///
+    /// * `ptr` - Ptr parameter (`*const u8`, passed as `*const u8`).
+    /// * `len` - Len value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[inline]
     #[must_use]
     pub unsafe fn from_utf8(ptr: *const u8, len: usize) -> Self {

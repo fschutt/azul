@@ -23,7 +23,7 @@ use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 /// at the target rate and `60t` is exactly one second.
 pub const TICKS_PER_SECOND: u64 = 60;
 
-/// The unit a [`CssDuration`]'s magnitude is expressed in.
+/// The unit a `CssDuration`'s magnitude is expressed in.
 ///
 /// `Milliseconds` is the CSS `ms` / `s` family (wall time). `Ticks` is the CSS
 /// `t` unit: engine frames, which advance because the engine rendered, not
@@ -59,16 +59,7 @@ impl crate::codegen::format::FormatAsRustCode for CssDurationUnit {
     }
 }
 
-/// A CSS time duration: a magnitude plus the unit it is counted in.
-///
-/// `inner` is NOT unconditionally milliseconds — read it together with `unit`,
-/// or go through [`CssDuration::millis`] / [`CssDuration::ticks`], which convert.
-///
-/// The derived `Ord` compares `inner` first and only then `unit`, so it is a
-/// total order for storage/dedup purposes but is NOT a chronological comparison
-/// across units (`5ms` sorts below `5t` purely by field order). Compare
-/// durations chronologically by converting them first, or by handing them to
-/// `azul_core::task::Duration`, which compares on a canonical scale.
+/// CSS time duration storing both a numeric value (`inner`) and its unit.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -176,12 +167,14 @@ impl_display! { DurationParseError<'a>, {
     ParseFloat(e) => format!("Invalid number for time value: {}", e),
 }}
 
-/// Owned version of [`DurationParseError`] for FFI and storage.
+/// Owned version of `DurationParseError` for FFI and storage.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum DurationParseErrorOwned {
+    /// Unrecognized duration literal or unit suffix (expected `s` or `ms`).
     InvalidValue(AzString),
+    /// Failed to parse the numeric magnitude of the CSS duration value.
     ParseFloat(AzString),
 }
 

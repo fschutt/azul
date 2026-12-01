@@ -29,13 +29,17 @@ const fn channel_to_u8(v: f32) -> u8 {
     v as u8
 }
 
-/// u8-based color, range 0 to 255 (similar to webrenders `ColorU`)
+/// u8-based color, range 0 to 255 (similar to webrenders ColorU)
 #[derive(Debug, Copy, Clone, PartialEq, Ord, PartialOrd, Eq, Hash)]
 #[repr(C)]
 pub struct ColorU {
+    /// Red channel (`0..=255`).
     pub r: u8,
+    /// Green channel (`0..=255`).
     pub g: u8,
+    /// Blue channel (`0..=255`).
     pub b: u8,
+    /// Alpha opacity channel (`0` = transparent, `255` = opaque).
     pub a: u8,
 }
 
@@ -337,179 +341,223 @@ impl ColorU {
         a: Self::ALPHA_OPAQUE,
     };
 
+    /// Returns CSS red RGBA `(255, 0, 0, 255)`.
     // Constructor functions for C API (become AzColorU_red(), AzColorU_cyan(), etc.)
     #[must_use]
     pub const fn red() -> Self {
         Self::RED
     }
+    /// Returns CSS green RGBA `(0, 128, 0, 255)`.
     #[must_use]
     pub const fn green() -> Self {
         Self::GREEN
     }
+    /// Returns CSS blue RGBA `(0, 0, 255, 255)`.
     #[must_use]
     pub const fn blue() -> Self {
         Self::BLUE
     }
+    /// Returns Pure white RGBA `(255, 255, 255, 255)`.
     #[must_use]
     pub const fn white() -> Self {
         Self::WHITE
     }
+    /// Returns Pure black RGBA `(0, 0, 0, 255)`.
     #[must_use]
     pub const fn black() -> Self {
         Self::BLACK
     }
+    /// Returns Fully transparent RGBA `(0, 0, 0, 0)`.
     #[must_use]
     pub const fn transparent() -> Self {
         Self::TRANSPARENT
     }
+    /// Returns CSS yellow RGBA `(255, 255, 0, 255)`.
     #[must_use]
     pub const fn yellow() -> Self {
         Self::YELLOW
     }
+    /// Returns CSS cyan / aqua RGBA `(0, 255, 255, 255)`.
     #[must_use]
     pub const fn cyan() -> Self {
         Self::CYAN
     }
+    /// Returns CSS magenta / fuchsia RGBA `(255, 0, 255, 255)`.
     #[must_use]
     pub const fn magenta() -> Self {
         Self::MAGENTA
     }
+    /// Returns CSS orange RGBA `(255, 165, 0, 255)`.
     #[must_use]
     pub const fn orange() -> Self {
         Self::ORANGE
     }
+    /// Returns CSS pink RGBA `(255, 192, 203, 255)`.
     #[must_use]
     pub const fn pink() -> Self {
         Self::PINK
     }
+    /// Returns CSS purple RGBA `(128, 0, 128, 255)`.
     #[must_use]
     pub const fn purple() -> Self {
         Self::PURPLE
     }
+    /// Returns CSS brown RGBA `(165, 42, 42, 255)`.
     #[must_use]
     pub const fn brown() -> Self {
         Self::BROWN
     }
+    /// Returns CSS medium gray RGBA `(128, 128, 128, 255)`.
     #[must_use]
     pub const fn gray() -> Self {
         Self::GRAY
     }
+    /// Returns CSS light gray RGBA `(211, 211, 211, 255)`.
     #[must_use]
     pub const fn light_gray() -> Self {
         Self::LIGHT_GRAY
     }
+    /// Returns CSS dark gray RGBA `(169, 169, 169, 255)`.
     #[must_use]
     pub const fn dark_gray() -> Self {
         Self::DARK_GRAY
     }
+    /// Returns CSS navy blue RGBA `(0, 0, 128, 255)`.
     #[must_use]
     pub const fn navy() -> Self {
         Self::NAVY
     }
+    /// Returns CSS teal RGBA `(0, 128, 128, 255)`.
     #[must_use]
     pub const fn teal() -> Self {
         Self::TEAL
     }
+    /// Returns CSS olive green RGBA `(128, 128, 0, 255)`.
     #[must_use]
     pub const fn olive() -> Self {
         Self::OLIVE
     }
+    /// Returns CSS maroon RGBA `(128, 0, 0, 255)`.
     #[must_use]
     pub const fn maroon() -> Self {
         Self::MAROON
     }
+    /// Returns CSS bright lime RGBA `(0, 255, 0, 255)`.
     #[must_use]
     pub const fn lime() -> Self {
         Self::LIME
     }
+    /// Returns CSS aqua RGBA `(0, 255, 255, 255)`.
     #[must_use]
     pub const fn aqua() -> Self {
         Self::AQUA
     }
+    /// Returns CSS silver RGBA `(192, 192, 192, 255)`.
     #[must_use]
     pub const fn silver() -> Self {
         Self::SILVER
     }
+    /// Returns CSS fuchsia RGBA `(255, 0, 255, 255)`.
     #[must_use]
     pub const fn fuchsia() -> Self {
         Self::FUCHSIA
     }
+    /// Returns CSS indigo RGBA `(75, 0, 130, 255)`.
     #[must_use]
     pub const fn indigo() -> Self {
         Self::INDIGO
     }
+    /// Returns CSS gold RGBA `(255, 215, 0, 255)`.
     #[must_use]
     pub const fn gold() -> Self {
         Self::GOLD
     }
+    /// Returns CSS coral RGBA `(255, 127, 80, 255)`.
     #[must_use]
     pub const fn coral() -> Self {
         Self::CORAL
     }
+    /// Returns CSS salmon RGBA `(250, 128, 114, 255)`.
     #[must_use]
     pub const fn salmon() -> Self {
         Self::SALMON
     }
+    /// Returns CSS turquoise RGBA `(64, 224, 208, 255)`.
     #[must_use]
     pub const fn turquoise() -> Self {
         Self::TURQUOISE
     }
+    /// Returns CSS violet RGBA `(238, 130, 238, 255)`.
     #[must_use]
     pub const fn violet() -> Self {
         Self::VIOLET
     }
+    /// Returns CSS crimson RGBA `(220, 20, 60, 255)`.
     #[must_use]
     pub const fn crimson() -> Self {
         Self::CRIMSON
     }
+    /// Returns CSS chocolate RGBA `(210, 105, 30, 255)`.
     #[must_use]
     pub const fn chocolate() -> Self {
         Self::CHOCOLATE
     }
+    /// Returns CSS sky blue RGBA `(135, 206, 235, 255)`.
     #[must_use]
     pub const fn sky_blue() -> Self {
         Self::SKY_BLUE
     }
+    /// Returns CSS forest green RGBA `(34, 139, 34, 255)`.
     #[must_use]
     pub const fn forest_green() -> Self {
         Self::FOREST_GREEN
     }
+    /// Returns CSS sea green RGBA `(46, 139, 87, 255)`.
     #[must_use]
     pub const fn sea_green() -> Self {
         Self::SEA_GREEN
     }
+    /// Returns CSS slate gray RGBA `(112, 128, 144, 255)`.
     #[must_use]
     pub const fn slate_gray() -> Self {
         Self::SLATE_GRAY
     }
+    /// Returns CSS midnight blue RGBA `(25, 25, 112, 255)`.
     #[must_use]
     pub const fn midnight_blue() -> Self {
         Self::MIDNIGHT_BLUE
     }
+    /// Returns CSS dark red RGBA `(139, 0, 0, 255)`.
     #[must_use]
     pub const fn dark_red() -> Self {
         Self::DARK_RED
     }
+    /// Returns CSS dark green RGBA `(0, 100, 0, 255)`.
     #[must_use]
     pub const fn dark_green() -> Self {
         Self::DARK_GREEN
     }
+    /// Returns CSS dark blue RGBA `(0, 0, 139, 255)`.
     #[must_use]
     pub const fn dark_blue() -> Self {
         Self::DARK_BLUE
     }
+    /// Returns CSS light blue RGBA `(173, 216, 230, 255)`.
     #[must_use]
     pub const fn light_blue() -> Self {
         Self::LIGHT_BLUE
     }
+    /// Returns CSS light green RGBA `(144, 238, 144, 255)`.
     #[must_use]
     pub const fn light_green() -> Self {
         Self::LIGHT_GREEN
     }
+    /// Returns CSS light yellow RGBA `(255, 255, 224, 255)`.
     #[must_use]
     pub const fn light_yellow() -> Self {
         Self::LIGHT_YELLOW
     }
+    /// Returns CSS light pink RGBA `(255, 182, 193, 255)`.
     #[must_use]
     pub const fn light_pink() -> Self {
         Self::LIGHT_PINK
@@ -613,7 +661,7 @@ impl ColorU {
     }
 
     /// Create a hover variant (slightly lighter for dark colors, darker for light colors).
-    /// This is useful for button hover states.
+    /// Useful for button hover states.
     #[must_use]
     pub fn hover_variant(&self) -> Self {
         let luminance = self.relative_luminance();
@@ -625,7 +673,7 @@ impl ColorU {
     }
 
     /// Create an active/pressed variant (darker than hover).
-    /// This is useful for button active states.
+    /// Useful for button active states.
     #[must_use]
     pub fn active_variant(&self) -> Self {
         let luminance = self.relative_luminance();
@@ -640,7 +688,7 @@ impl ColorU {
     ///
     /// **Note:** This applies BT.709 coefficients directly to gamma-encoded sRGB
     /// values without linearizing first, so it is only an approximation.
-    /// For accurate results (e.g. WCAG contrast checks), use [`relative_luminance()`].
+    /// For accurate results (e.g. WCAG contrast checks), use `relative_luminance()`.
     #[must_use]
     pub fn luminance(&self) -> f32 {
         let r = f32::from(self.r) / 255.0;
@@ -724,7 +772,7 @@ impl ColorU {
         self.relative_luminance() > 0.5
     }
 
-    /// Returns true if this color is considered "dark" (relative luminance <= 0.5).
+    /// Returns true if this color is considered 'dark' (luminance <= 0.5).
     #[must_use]
     pub fn is_dark(&self) -> bool {
         self.relative_luminance() <= 0.5
@@ -900,7 +948,7 @@ impl ColorU {
     }
 
     /// Format the color as an 8-digit lowercase hex string (e.g. `#ff0000ff`).
-    /// [`Self::to_hex`] writes the shortest exact form.
+    /// `to_hex` writes the shortest exact form.
     #[must_use]
     pub fn to_hash(&self) -> String {
         format!("#{:02x}{:02x}{:02x}{:02x}", self.r, self.g, self.b, self.a)
@@ -1261,10 +1309,12 @@ impl ColorU {
     pub const fn bootstrap_primary() -> Self {
         Self::rgb(13, 110, 253)
     }
+    /// Primary button hover color
     #[must_use]
     pub const fn bootstrap_primary_hover() -> Self {
         Self::rgb(11, 94, 215)
     }
+    /// Primary button active/pressed color
     #[must_use]
     pub const fn bootstrap_primary_active() -> Self {
         Self::rgb(10, 88, 202)
@@ -1275,10 +1325,12 @@ impl ColorU {
     pub const fn bootstrap_secondary() -> Self {
         Self::rgb(108, 117, 125)
     }
+    /// Returns the Bootstrap `secondary` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_secondary_hover() -> Self {
         Self::rgb(92, 99, 106)
     }
+    /// Returns the Bootstrap `secondary` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_secondary_active() -> Self {
         Self::rgb(86, 94, 100)
@@ -1289,10 +1341,12 @@ impl ColorU {
     pub const fn bootstrap_success() -> Self {
         Self::rgb(25, 135, 84)
     }
+    /// Returns the Bootstrap `success` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_success_hover() -> Self {
         Self::rgb(21, 115, 71)
     }
+    /// Returns the Bootstrap `success` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_success_active() -> Self {
         Self::rgb(20, 108, 67)
@@ -1303,10 +1357,12 @@ impl ColorU {
     pub const fn bootstrap_danger() -> Self {
         Self::rgb(220, 53, 69)
     }
+    /// Returns the Bootstrap `danger` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_danger_hover() -> Self {
         Self::rgb(187, 45, 59)
     }
+    /// Returns the Bootstrap `danger` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_danger_active() -> Self {
         Self::rgb(176, 42, 55)
@@ -1317,10 +1373,12 @@ impl ColorU {
     pub const fn bootstrap_warning() -> Self {
         Self::rgb(255, 193, 7)
     }
+    /// Returns the Bootstrap `warning` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_warning_hover() -> Self {
         Self::rgb(255, 202, 44)
     }
+    /// Returns the Bootstrap `warning` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_warning_active() -> Self {
         Self::rgb(255, 205, 57)
@@ -1331,10 +1389,12 @@ impl ColorU {
     pub const fn bootstrap_info() -> Self {
         Self::rgb(13, 202, 240)
     }
+    /// Returns the Bootstrap `info` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_info_hover() -> Self {
         Self::rgb(49, 210, 242)
     }
+    /// Returns the Bootstrap `info` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_info_active() -> Self {
         Self::rgb(61, 213, 243)
@@ -1345,10 +1405,12 @@ impl ColorU {
     pub const fn bootstrap_light() -> Self {
         Self::rgb(248, 249, 250)
     }
+    /// Returns the Bootstrap `light` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_light_hover() -> Self {
         Self::rgb(233, 236, 239)
     }
+    /// Returns the Bootstrap `light` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_light_active() -> Self {
         Self::rgb(218, 222, 226)
@@ -1359,10 +1421,12 @@ impl ColorU {
     pub const fn bootstrap_dark() -> Self {
         Self::rgb(33, 37, 41)
     }
+    /// Returns the Bootstrap `dark` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_dark_hover() -> Self {
         Self::rgb(66, 70, 73)
     }
+    /// Returns the Bootstrap `dark` semantic color in `active` interaction state.
     #[must_use]
     pub const fn bootstrap_dark_active() -> Self {
         Self::rgb(78, 81, 84)
@@ -1373,6 +1437,7 @@ impl ColorU {
     pub const fn bootstrap_link() -> Self {
         Self::rgb(13, 110, 253)
     }
+    /// Returns the Bootstrap `link` semantic color in `hover` interaction state.
     #[must_use]
     pub const fn bootstrap_link_hover() -> Self {
         Self::rgb(10, 88, 202)
@@ -1525,13 +1590,13 @@ impl ColorOrSystem {
 /// Reference to a specific system color.
 /// These are resolved at runtime based on the user's system preferences.
 ///
-/// Every variant names one slot of [`crate::system::SystemColors`]; the CSS
+/// Every variant names one slot of `SystemColors`; the CSS
 /// spelling is `system:` plus the slot's name in kebab-case
 /// (`window_background` -> `system:window-background`).
 ///
-/// A reference always resolves to SOME colour: a slot the platform did not
+/// A reference always resolves to some colour: a slot the platform did not
 /// fill answers the reference's own per-theme default
-/// ([`SystemColorRef::fallback`]), so `system:` colours stay coherent with
+/// (`SystemColorRef::fallback`), so `system:` colours stay coherent with
 /// the theme even on a desktop whose detection reported nothing.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -1567,7 +1632,7 @@ pub enum SystemColorRef {
     /// Selected content while the window is not focused
     /// (`system:selection-background-inactive`)
     SelectionBackgroundInactive,
-    /// Text on [`Self::SelectionBackgroundInactive`] (`system:selection-text-inactive`)
+    /// Text on `SelectionBackgroundInactive` (`system:selection-text-inactive`)
     SelectionTextInactive,
     /// Hyperlinks (`system:link`)
     Link,
@@ -1586,7 +1651,7 @@ pub enum SystemColorRef {
     ControlBackground,
     /// The prompt in an empty field (`system:placeholder-text`)
     PlaceholderText,
-    /// Selected TEXT, as opposed to a selected row or item
+    /// Selected text, as opposed to a selected row or item
     /// (`system:text-selection-background`)
     TextSelectionBackground,
     // --- APPENDED 2026-10-10 (discriminant 24) ---
@@ -1597,19 +1662,19 @@ pub enum SystemColorRef {
     // --- appended (discriminants 25..30), so the ones before keep theirs ---
     /// Something went wrong or cannot be undone: an error line, a destructive
     /// command, a failed sync (`system:danger`). Reads as ink on the window
-    /// and on a field, and works as a fill under [`Self::DangerText`].
+    /// and on a field, and works as a fill under `DangerText`.
     Danger,
-    /// The ink on a [`Self::Danger`] fill (`system:danger-text`).
+    /// The ink on a `Danger` fill (`system:danger-text`).
     DangerText,
     /// Something needs care: a caution note, a quota running out
-    /// (`system:warning`). Ink and fill, like [`Self::Danger`].
+    /// (`system:warning`). Ink and fill, like `Danger`.
     Warning,
-    /// The ink on a [`Self::Warning`] fill (`system:warning-text`).
+    /// The ink on a `Warning` fill (`system:warning-text`).
     WarningText,
     /// Something finished well: a saved file, a passed check
-    /// (`system:success`). Ink and fill, like [`Self::Danger`].
+    /// (`system:success`). Ink and fill, like `Danger`.
     Success,
-    /// The ink on a [`Self::Success`] fill (`system:success-text`).
+    /// The ink on a `Success` fill (`system:success-text`).
     SuccessText,
 }
 
@@ -1980,15 +2045,23 @@ pub const fn is_current_color_token(color: ColorU) -> bool {
 
 // --- PARSER ---
 
+/// Channel component of a CSS color (RGB channels, HSL channels, or alpha).
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub enum CssColorComponent {
+    /// Red RGB color channel (`0..=255`).
     Red,
+    /// Green RGB color channel (`0..=255`).
     Green,
+    /// Blue RGB color channel (`0..=255`).
     Blue,
+    /// HSL hue angle channel (`0..360` degrees).
     Hue,
+    /// HSL saturation percentage channel (`0%..=100%`).
     Saturation,
+    /// HSL lightness percentage channel (`0%..=100%`).
     Lightness,
+    /// Color opacity/alpha channel (`0.0..=1.0` or `0..=255`).
     Alpha,
 }
 
@@ -2051,21 +2124,35 @@ impl_from!(
     CssColorParseError::DirectionParseError
 );
 
+/// Owned parse error returned when parsing a CSS `css color` value fails.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssColorParseErrorOwned {
+    /// Parse error `invalid color` while parsing `css color`.
     InvalidColor(AzString),
+    /// Parse error `invalid function name` while parsing `css color`.
     InvalidFunctionName(AzString),
+    /// Parse error `invalid color component` while parsing `css color`.
     InvalidColorComponent(u8),
+    /// Parse error `int value parse err` while parsing `css color`.
     IntValueParseErr(ParseIntError),
+    /// Parse error `float value parse err` while parsing `css color`.
     FloatValueParseErr(ParseFloatError),
+    /// Parse error `float value out of range` while parsing `css color`.
     FloatValueOutOfRange(f32),
+    /// Parse error `missing color component` while parsing `css color`.
     MissingColorComponent(CssColorComponent),
+    /// Parse error `extra arguments` while parsing `css color`.
     ExtraArguments(AzString),
+    /// Parse error `unclosed color` while parsing `css color`.
     UnclosedColor(AzString),
+    /// Parse error `empty input` while parsing `css color`.
     EmptyInput,
+    /// Parse error `direction parse error` while parsing `css color`.
     DirectionParseError(CssDirectionParseErrorOwned),
+    /// Parse error `unsupported direction` while parsing `css color`.
     UnsupportedDirection(AzString),
+    /// Parse error `invalid percentage` while parsing `css color`.
     InvalidPercentage(PercentageParseError),
 }
 

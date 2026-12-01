@@ -154,6 +154,16 @@ pub struct GaugeBand {
 
 impl GaugeBand {
     /// The band `from`..`to` of `kind`.
+    ///
+    /// # Arguments
+    ///
+    /// * `from` - From value as `f64` (for example `1.0`).
+    /// * `to` - To value as `f64` (for example `1.0`).
+    /// * `kind` - Kind parameter (`GaugeBandKind`, passed as `GaugeBandKind`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `GaugeBand` instance ready for configuration or use.
     #[must_use]
     pub const fn create(from: f64, to: f64, kind: GaugeBandKind) -> Self {
         Self {
@@ -243,6 +253,16 @@ impl Default for Gauge {
 
 impl Gauge {
     /// A dial showing `value` between `min` and `max`.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `f64` (for example `1.0`).
+    /// * `min` - Min value as `f64` (for example `1.0`).
+    /// * `max` - Max value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Gauge` instance ready for configuration or use.
     #[must_use]
     pub const fn create(value: f64, min: f64, max: f64) -> Self {
         Self {
@@ -264,6 +284,16 @@ impl Gauge {
     }
 
     /// A bar showing `value` between `min` and `max`.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `f64` (for example `1.0`).
+    /// * `min` - Min value as `f64` (for example `1.0`).
+    /// * `max` - Max value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Gauge` instance initialized via `create_linear` (for example `Gauge::create_linear(...)`).
     #[must_use]
     pub const fn create_linear(value: f64, min: f64, max: f64) -> Self {
         let mut g = Self::create(value, min, max);
@@ -700,6 +730,10 @@ impl Gauge {
     }
 
     /// Builds the gauge DOM (dial, ring, or bar) styled for the active theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Gauge::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks::skins_of};

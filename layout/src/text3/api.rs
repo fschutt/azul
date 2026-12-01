@@ -34,8 +34,7 @@ use super::cache::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TextLayoutDirection {
-    /// The direction of the text's first strong letter (`dir="auto"`): an Arabic or Hebrew text
-    /// reads right to left; left to right without a strong letter.
+    /// The direction of the text's first strong letter (`dir="auto"`): an Arabic or Hebrew text reads right to left; left to right without a strong letter.
     #[default]
     Auto,
     /// Left to right, whatever the text's letters.
@@ -44,14 +43,13 @@ pub enum TextLayoutDirection {
     RightToLeft,
 }
 
-/// How [`TextLayout::create`] lays a text out.
+/// How `TextLayout::create` lays a text out.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct TextLayoutOptions {
     /// The font size, in the unit the layout's positions come in (px, mm, ...).
     pub font_size: f32,
-    /// The width the lines are broken to fit, at spaces (the spaces are kept as written:
-    /// `white-space: pre-wrap`). None: a line per hard break (`white-space: pre`).
+    /// The width the lines are broken to fit, at spaces (the spaces are kept as written: `white-space: pre-wrap`). None: a line per hard break (`white-space: pre`).
     pub max_width: OptionF32,
     /// The direction the paragraph reads in.
     pub direction: TextLayoutDirection,
@@ -77,8 +75,15 @@ impl Default for TextLayoutOptions {
 }
 
 impl TextLayoutOptions {
-    /// The options for a text at `font_size`: one line per hard break, its direction from its
-    /// first strong letter, no extra spacing, tabs 8 spaces wide.
+    /// The options for a text at `font_size`: one line per hard break, its direction from its first strong letter, no extra spacing, tabs 8 spaces wide.
+    ///
+    /// # Arguments
+    ///
+    /// * `font_size` - Font size value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TextLayoutOptions` instance ready for configuration or use.
     #[must_use]
     pub fn create(font_size: f32) -> Self {
         Self {
@@ -88,14 +93,17 @@ impl TextLayoutOptions {
     }
 }
 
-/// The box of a glyph's outline: from its origin, x to the right, y up (font units from
-/// `FontRef::get_glyph_bounds`, the layout's unit in a [`TextGlyph`]).
+/// The box of a glyph's outline: from its origin, x to the right, y up (font units from `FontRef::get_glyph_bounds`, the layout's unit in a `TextGlyph`).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Default)]
 #[repr(C)]
 pub struct GlyphBounds {
+    /// Left edge.
     pub min_x: f32,
+    /// Bottom edge (below the baseline: negative).
     pub min_y: f32,
+    /// Right edge.
     pub max_x: f32,
+    /// Top edge.
     pub max_y: f32,
 }
 
@@ -105,41 +113,35 @@ impl_option!(
     [Debug, Copy, Clone, PartialEq, PartialOrd]
 );
 
-/// A glyph where [`TextLayout::create`] put it.
+/// A glyph where `TextLayout::create` put it.
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct TextGlyph {
-    /// The box of its outline at the font size, from its origin (x right, y up); None for a
-    /// glyph without one (a space).
+    /// The box of its outline at the font size, from its origin (x right, y up); None for a glyph without one (a space).
     pub ink: OptionGlyphBounds,
     /// Its font: an index into the font stack the text was laid out in.
     pub font_index: u32,
-    /// Where the pen stands at it, from the left edge of the layout: its advance box starts
-    /// here.
+    /// Where the pen stands at it, from the left edge of the layout: its advance box starts here.
     pub x: f32,
-    /// How far it moves the pen on: its advance with its kerning (nothing for a mark on a
-    /// letter).
+    /// How far it moves the pen on: its advance with its kerning (nothing for a mark on a letter).
     pub advance: f32,
-    /// Where it is drawn from the pen (the font's GPOS: a mark on its letter): x to the right.
+    /// Horizontal glyph offset relative to the pen position in pixels.
     pub offset_x: f32,
     /// Where it is drawn from the pen: y up.
     pub offset_y: f32,
-    /// The byte range of its grapheme cluster's text in the laid out text (several glyphs of
-    /// one cluster share it).
+    /// The byte range of its grapheme cluster's text in the laid out text (several glyphs of one cluster share it).
     pub cluster_start: u32,
     /// The end of that byte range (exclusive).
     pub cluster_end: u32,
     /// The glyph in its font.
     pub glyph_id: u16,
-    /// It is the first glyph of its cluster in reading order (the one a copied text takes the
-    /// cluster's text from).
+    /// It is the first glyph of its cluster in reading order (the one a copied text takes the cluster's text from).
     pub first_in_cluster: bool,
     /// Its cluster is white space (a space, a tab, a line break).
     pub whitespace: bool,
     /// It stands for a tab: `advance` is the tab's width, `glyph_id` 0.
     pub tab: bool,
-    /// Its cluster is of a script whose letters join (Arabic, Syriac, N'Ko, ...): no spacing
-    /// between its letters.
+    /// Its cluster is of a script whose letters join (Arabic, Syriac, N'Ko, ...): no spacing between its letters.
     pub cursive: bool,
     /// Its cluster continues the grapheme before it.
     pub grapheme_continuation: bool,
@@ -164,7 +166,7 @@ impl_vec_clone!(TextGlyph, TextGlyphVec, TextGlyphVecDestructor);
 impl_vec_debug!(TextGlyph, TextGlyphVec);
 impl_vec_partialeq!(TextGlyph, TextGlyphVec);
 
-/// A line of a [`TextLayout`].
+/// A line of a `TextLayout`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct TextLine {
@@ -187,7 +189,7 @@ impl_vec_clone!(TextLine, TextLineVec, TextLineVecDestructor);
 impl_vec_debug!(TextLine, TextLineVec);
 impl_vec_partialeq!(TextLine, TextLineVec);
 
-/// A text laid out in a stack of fonts ([`TextLayout::create`]).
+/// A text laid out in a stack of fonts: what an app measures, draws or hit-tests a text with, outside the DOM (`TextLayout::create`).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct TextLayout {
@@ -200,12 +202,32 @@ impl_option!(TextLayout, OptionTextLayout, copy = false, [Debug, Clone, PartialE
 impl TextLayout {
     /// Shapes and wraps `text` across font fallback chain `fonts` using `options`, applying Unicode bidirectional reordering and line breaking.
     /// Returns `None` if `fonts` is empty or shaping fails.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `fonts` - Fonts parameter (`FontRefVec`, passed as `FontRefVec`).
+    /// * `options` - Options parameter (`TextLayoutOptions`, passed as `TextLayoutOptions`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextLayout::Some(TextLayout)` when available, or `OptionTextLayout::None` if absent.
     #[must_use]
     pub fn create(text: AzString, fonts: FontRefVec, options: TextLayoutOptions) -> OptionTextLayout {
         layout_text(text.as_str(), fonts.as_ref(), &options).into()
     }
 
     /// Returns indices into `starts` ordered left-to-right visually after applying the Unicode bidirectional algorithm over `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `starts` - Starts parameter (`U32Vec`, passed as `U32Vec`).
+    /// * `direction` - Direction parameter (`TextLayoutDirection`, passed as `TextLayoutDirection`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U32Vec` value from `TextLayout::visual_order_of_pieces`.
     #[must_use]
     pub fn visual_order_of_pieces(text: AzString, starts: U32Vec, direction: TextLayoutDirection) -> U32Vec {
         let starts: Vec<usize> = starts.as_ref().iter().map(|s| *s as usize).collect();
@@ -223,13 +245,17 @@ impl TextLayout {
     }
 
     /// How many lines the layout has.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub const fn line_count(&self) -> usize {
         self.lines.len()
     }
 }
 
-/// The glyph index `font` maps `codepoint` to (its cmap): None if the font has no glyph for it.
+/// The glyph `codepoint` maps to in the font (its cmap): None if the font has no glyph for it.
 #[must_use]
 pub fn font_glyph_index(font: &FontRef, codepoint: u32) -> OptionU16 {
     crate::font_ref_to_parsed_font(font)
@@ -237,20 +263,19 @@ pub fn font_glyph_index(font: &FontRef, codepoint: u32) -> OptionU16 {
         .into()
 }
 
-/// The advance of a glyph of `font`, in font units (its `hmtx` width).
+/// A glyph's advance, in font units (its hmtx width).
 #[must_use]
 pub fn font_glyph_advance(font: &FontRef, glyph_id: u16) -> u16 {
     crate::font_ref_to_parsed_font(font).get_horizontal_advance(glyph_id)
 }
 
-/// The box of a glyph's outline, in font units: None for a glyph without an outline (a space)
-/// or a glyph id past the font's glyphs.
+/// The box of a glyph's outline, in font units: None for a glyph without an outline (a space) or past the font's glyphs.
 #[must_use]
 pub fn font_glyph_bounds(font: &FontRef, glyph_id: u16) -> OptionGlyphBounds {
     glyph_bounds(crate::font_ref_to_parsed_font(font), glyph_id, 1.0).into()
 }
 
-/// The advance of `font`'s space glyph, in font units: None if it has no space.
+/// The advance of the font's space glyph, in font units: None if it has no space.
 #[must_use]
 pub fn font_space_width(font: &FontRef) -> OptionU32 {
     crate::font_ref_to_parsed_font(font)

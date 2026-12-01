@@ -40,7 +40,7 @@ pub const ACTIVITY_BAR_WIDTH: f32 = 48.0;
 /// bar.
 ///
 /// The preset holds its panes and slots; the chrome (title row, status bar, the F6 / splitter hooks, the
-/// theme) is the [`OfficeShell`]'s:
+/// theme) is the `OfficeShell`'s:
 /// `DeveloperShell::create(activity, side, editor).office_shell().with_status_bar(s)`.
 #[repr(C)]
 #[derive(Debug, Clone)]

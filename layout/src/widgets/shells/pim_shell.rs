@@ -35,7 +35,7 @@ pub const READING_ID: &str = "shell-reading";
 /// S4: navigation | list | reading, with an optional To-Do bar.
 ///
 /// The preset holds the panes; the chrome (title row, ribbon, backstage,
-/// status bar, the F6 / splitter hooks, the theme) is the [`OfficeShell`]'s:
+/// status bar, the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
 /// `PimShell::create(nav, list, reading).office_shell().with_ribbon(ribbon)`.
 #[repr(C)]
 #[derive(Debug, Clone)]

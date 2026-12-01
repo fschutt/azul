@@ -1288,36 +1288,15 @@ impl BuilderState {
     }
 }
 
-/// Builds a UI tree in its flat form: see the module's text.
-///
-/// ```rust
-/// # use azul_core::dom::{DomBuilder, NodeType};
-/// let mut b = DomBuilder::new();
-/// b.open(NodeType::Div); // the root
-/// b.add_class_str("list");
-/// for row in ["a", "b", "c"] {
-///     b.open(NodeType::Span);
-///     b.add_class_str("row");
-///     b.set_key(row);
-///     b.add_text_str(row);
-///     b.close();
-/// }
-/// let dom = b.finish(); // closes what is still open
-/// assert_eq!(dom.node_count(), 7);
-/// ```
-///
-/// A node's classes, ids, attributes, inline properties, handlers, key, flags, dataset and
-/// sheets are given after the node is opened and before its first child. The first node
-/// opened is the root; a node opened after the root was closed is one more child of it.
-///
-/// The handle is one pointer: every method takes it by reference and writes the builder
-/// in place (nothing is moved by value per call, through the C API either).
+/// Arena-backed streaming DOM builder (`open` -> attributes/classes/children -> `close` -> `finish`) for constructing flat `Dom` trees without per-node heap allocations.
 #[repr(C)]
 #[derive(Debug)]
 pub struct DomBuilder {
+    /// The builder's state (owned)
     // `ManuallyDrop`: the box is freed by `Drop` alone, gated on `run_destructor`, the
     // way `CssPropertyCachePtr` is (a generated wrapper may run the destructor twice).
     ptr: ManuallyDrop<Box<BuilderState>>,
+    /// Whether dropping this builder frees its internal flat node arena.
     run_destructor: bool,
 }
 
@@ -1350,7 +1329,11 @@ impl Default for DomBuilder {
 }
 
 impl DomBuilder {
-    /// An empty builder.
+    /// An empty builder
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DomBuilder` instance ready for configuration or use.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -1359,7 +1342,15 @@ impl DomBuilder {
         }
     }
 
-    /// An empty builder with room for `nodes` nodes.
+    /// An empty builder with room for `nodes` nodes
+    ///
+    /// # Arguments
+    ///
+    /// * `nodes` - Nodes value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DomBuilder` instance initialized via `with_capacity` (for example `DomBuilder::with_capacity(...)`).
     #[must_use]
     pub fn with_capacity(nodes: usize) -> Self {
         let mut builder = Self::new();
@@ -1380,14 +1371,22 @@ impl DomBuilder {
         &mut self.ptr
     }
 
-    /// How many nodes were pushed so far.
+    /// How many nodes were pushed so far
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn node_count(&self) -> usize {
         self.state().flat.nodes.len()
     }
 
     /// Opens a node of `node_type` (`Dom::create_node`) as the next child of the open
-    /// node: the nodes pushed until the matching [`Self::close`] are its children.
+    /// node: the nodes pushed until the matching `close` are its children.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_type` - Node type parameter (`NodeType`, passed as `NodeType`).
     pub fn open(&mut self, node_type: NodeType) {
         self.state_mut()
             .push_node(FlatNode::new(FlatKind::Element(node_type)));
@@ -1396,16 +1395,24 @@ impl DomBuilder {
     /// Opens `node`, given whole (`Dom::create_from_data`): for what the builder's own
     /// setters do not say (accessibility, a menu, SVG data, a virtual view with its
     /// callback and version, a marker, a merge callback, ...).
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`NodeData`, passed as `NodeData`).
     pub fn open_node(&mut self, node: NodeData) {
         self.state_mut().open_node(node);
     }
 
-    /// Closes the open node. Closing the root is left to [`Self::finish`].
+    /// Closes the open node (closing the root is left to `finish`)
     pub fn close(&mut self) {
         self.state_mut().close();
     }
 
-    /// A node of `node_type` without children.
+    /// A node of `node_type` without children
+    ///
+    /// # Arguments
+    ///
+    /// * `node_type` - Node type parameter (`NodeType`, passed as `NodeType`).
     pub fn add_node(&mut self, node_type: NodeType) {
         self.open(node_type);
         self.close();
@@ -1414,6 +1421,10 @@ impl DomBuilder {
     /// Opens a text node (`Dom::create_text`): its characters as the input rule has
     /// them, in the shared string. A translation key (`AzString::tr`) is kept as a node
     /// of its own.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
     pub fn open_text(&mut self, text: AzString) {
         self.state_mut().open_text(text);
     }
@@ -1423,7 +1434,11 @@ impl DomBuilder {
         self.state_mut().open_text_str(text);
     }
 
-    /// A text node without anything of its own: [`Self::open_text`], closed.
+    /// A text node without anything of its own: `open_text`, closed.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
     pub fn add_text(&mut self, text: AzString) {
         self.open_text(text);
         self.close();
@@ -1437,11 +1452,19 @@ impl DomBuilder {
 
     /// `dom`, a tree built the other way (a widget's), as the next child of the open
     /// node: each of its nodes is held whole.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom` - Dom parameter (`Dom`, for example `Dom::create_div()`).
     pub fn add_dom(&mut self, dom: Dom) {
         self.state_mut().add_dom(dom);
     }
 
-    /// `Dom::add_class` for the open node.
+    /// `Dom::add_class` for the open node
+    ///
+    /// # Arguments
+    ///
+    /// * `class` - Class string (for example `"primary-btn"`).
     // an API method: the C API hands the value over (api.json), so the signature is fixed
     #[allow(clippy::needless_pass_by_value)]
     pub fn add_class(&mut self, class: AzString) {
@@ -1453,7 +1476,11 @@ impl DomBuilder {
         self.state_mut().add_class_str(class);
     }
 
-    /// `Dom::with_id` for the open node.
+    /// `Dom::with_id` for the open node
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
     // an API method: the C API hands the value over (api.json), so the signature is fixed
     #[allow(clippy::needless_pass_by_value)]
     pub fn add_id(&mut self, id: AzString) {
@@ -1465,17 +1492,31 @@ impl DomBuilder {
         self.state_mut().add_id_str(id);
     }
 
-    /// `Dom::with_attribute` for the open node.
+    /// `Dom::with_attribute` for the open node
+    ///
+    /// # Arguments
+    ///
+    /// * `attr` - Attr parameter (`AttributeType`, passed as `AttributeType`).
     pub fn add_attribute(&mut self, attr: AttributeType) {
         self.state_mut().add_attribute(attr);
     }
 
-    /// `Dom::add_css_property` for the open node: one inline rule.
+    /// `Dom::add_css_property` for the open node: one inline rule
+    ///
+    /// # Arguments
+    ///
+    /// * `prop` - Prop parameter (`CssPropertyWithConditions`, passed as `CssPropertyWithConditions`).
     pub fn add_css_property(&mut self, prop: CssPropertyWithConditions) {
         self.state_mut().add_css_property(prop);
     }
 
-    /// `Dom::add_callback` for the open node.
+    /// `Dom::add_callback` for the open node
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - Event filter determining when the callback triggers (for example `EventFilter::Hover(HoverEventFilter::MouseUp)`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `DomBuilder::add_callback` (`CallbackType` callback wrapper).
     pub fn add_callback<C: Into<CoreCallback>>(
         &mut self,
         event: EventFilter,
@@ -1493,27 +1534,47 @@ impl DomBuilder {
         self.state_mut().set_key_hash(hasher.finish());
     }
 
-    /// `Dom::set_tab_index` for the open node.
+    /// `Dom::set_tab_index` for the open node
+    ///
+    /// # Arguments
+    ///
+    /// * `tab_index` - Tab index parameter (`TabIndex`, passed as `TabIndex`).
     pub fn set_tab_index(&mut self, tab_index: TabIndex) {
         self.state_mut().set_tab_index(tab_index);
     }
 
-    /// `Dom::set_contenteditable` for the open node.
+    /// `Dom::set_contenteditable` for the open node
+    ///
+    /// # Arguments
+    ///
+    /// * `contenteditable` - Boolean flag controlling `contenteditable` (`true` or `false`).
     pub fn set_contenteditable(&mut self, contenteditable: bool) {
         self.state_mut().set_contenteditable(contenteditable);
     }
 
-    /// `Dom::set_dataset` for the open node.
+    /// `Dom::set_dataset` for the open node
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Optional `OptionRefAny` specifying data (pass `None` to use the default or omit).
     pub fn set_dataset(&mut self, data: OptionRefAny) {
         self.state_mut().set_dataset(data);
     }
 
-    /// `Dom::add_component_css` for the open node: a sheet for its subtree.
+    /// `Dom::add_component_css` for the open node: a sheet for its subtree
+    ///
+    /// # Arguments
+    ///
+    /// * `css` - Css parameter (`Css`, passed as `Css`).
     pub fn add_component_css(&mut self, css: Css) {
         self.state_mut().add_component_css(css);
     }
 
-    /// `Dom::set_css` for the open node: `style` parsed as a sheet for its subtree.
+    /// `Dom::set_css` for the open node: `style` parsed as a sheet for its subtree
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style string (for example `"Hello"`).
     #[cfg(feature = "css_parser")]
     pub fn set_css(&mut self, style: &str) {
         self.add_component_css(Css::parse_scoped(style));
@@ -1536,6 +1597,10 @@ impl DomBuilder {
 
     /// Closes every node still open and answers the tree as a `Dom` that carries it flat
     /// (see the module's text). An empty builder answers `Dom::default()`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DomBuilder::finish`.
     #[must_use]
     pub fn finish(self) -> Dom {
         self.into_state().finish().into_dom()

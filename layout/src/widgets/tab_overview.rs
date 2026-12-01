@@ -60,12 +60,23 @@ pub struct TabOverviewItem {
     pub name: AzString,
     /// Where that folder is, shown under the name in soft ink.
     pub path: AzString,
-    /// Its shortcut ("⌃1" .. "⌃9"), empty past the ninth.
+    /// Its shortcut ("Ctrl1" .. "Ctrl9"), empty past the ninth.
     pub key: AzString,
 }
 
 impl TabOverviewItem {
     /// A tab of `name` at `path`, its place's `icon` and its `key`.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon` - Icon string (for example `"Hello"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabOverviewItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(icon: AzString, name: AzString, path: AzString, key: AzString) -> Self {
         Self {
@@ -119,6 +130,16 @@ pub struct TabOverviewEvent {
 }
 
 /// Callback invoked for every action in the overview.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `TabOverviewEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TabOverviewOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, TabOverviewEvent) -> Update;
 impl_widget_callback!(
@@ -142,7 +163,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ event: TabOverviewEvent ],
 }
 
-/// The overview ([`TabOverview::dom`]): put it last in the window's body
+/// The overview (`TabOverview::dom`): put it last in the window's body
 /// while it is open, so it lies over everything.
 #[derive(Debug, Clone)]
 #[repr(C)]
@@ -158,7 +179,7 @@ pub struct TabOverview {
     pub title: AzString,
     /// The "New tab" row's words.
     pub new_tab: AzString,
-    /// The "New tab" row's shortcut ("⌃T").
+    /// The "New tab" row's shortcut ("CtrlT").
     pub new_tab_key: AzString,
     /// The footer's shortcut hints; empty: no footer.
     pub footer: AzString,
@@ -372,6 +393,15 @@ fn text(words: AzString, ink: (ColorU, ColorU), px: isize, extra: Vec<C>) -> Dom
 impl TabOverview {
     /// The overview of `items`, `current` being the window's tab, nothing
     /// highlighted, its words in English (set them from the app's own).
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`TabOverviewItemVec`, passed as `TabOverviewItemVec`).
+    /// * `current` - Current value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabOverview` instance ready for configuration or use.
     #[must_use]
     pub fn create(items: TabOverviewItemVec, current: usize) -> Self {
         Self {
@@ -433,6 +463,11 @@ impl TabOverview {
     }
 
     /// What the overview reports the user did.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `TabOverviewOnEventCallback` invoked by `TabOverview::set_on_event` (`TabOverviewOnEventCallback` callback wrapper).
     pub fn set_on_event<C2: Into<TabOverviewOnEventCallback>>(&mut self, data: RefAny, cb: C2) {
         self.on_event = Some(TabOverviewOnEvent {
             refany: data,
@@ -442,6 +477,15 @@ impl TabOverview {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `TabOverviewOnEventCallback` invoked by `TabOverview::with_on_event` (`TabOverviewOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TabOverview` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C2: Into<TabOverviewOnEventCallback>>(mut self, data: RefAny, cb: C2) -> Self {
         self.set_on_event(data, cb);
@@ -449,6 +493,10 @@ impl TabOverview {
     }
 
     /// The scrim over the window with the list on it, under the tab button.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TabOverview::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let theme = self.theme.into_option().unwrap_or_else(UiTheme::current);
@@ -746,6 +794,14 @@ pub struct TabOverviewButton {
 
 impl TabOverviewButton {
     /// The button for `count` open tabs.
+    ///
+    /// # Arguments
+    ///
+    /// * `count` - Count value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabOverviewButton` instance ready for configuration or use.
     #[must_use]
     pub const fn create(count: usize) -> Self {
         Self {
@@ -756,6 +812,11 @@ impl TabOverviewButton {
     }
 
     /// What a click runs.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `TabOverviewButton::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_click<C2: Into<ButtonOnClickCallback>>(&mut self, data: RefAny, on_click: C2) {
         self.on_click = Some(ButtonOnClick {
             refany: data,
@@ -765,6 +826,15 @@ impl TabOverviewButton {
     }
 
     /// Builder method for `set_on_click`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `TabOverviewButton::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TabOverviewButton` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C2: Into<ButtonOnClickCallback>>(mut self, data: RefAny, on_click: C2) -> Self {
         self.set_on_click(data, on_click);
@@ -784,6 +854,10 @@ impl TabOverviewButton {
     }
 
     /// The button, its badge over its top right corner.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `TabOverviewButton::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let theme = self.theme.into_option().unwrap_or_else(UiTheme::current);

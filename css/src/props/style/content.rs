@@ -23,6 +23,7 @@ use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct Content {
+    /// Wrapped inner value for `Content`.
     pub inner: AzString,
 }
 
@@ -45,7 +46,9 @@ impl PrintAsCssValue for Content {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CounterEntry {
+    /// CSS counter identifier string.
     pub counter_name: AzString,
+    /// Integer value assigned, incremented, or reset for `counter_name`.
     pub value: i32,
 }
 
@@ -106,6 +109,7 @@ static LIST_ITEM_BY_ONE: &[CounterEntry] =
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CounterReset {
+    /// Counters reset on this element (`counter-reset`).
     pub counters: CounterEntryVec,
 }
 
@@ -115,6 +119,7 @@ pub struct CounterReset {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CounterIncrement {
+    /// Counters incremented by this element (`counter-increment`).
     pub counters: CounterEntryVec,
 }
 
@@ -124,6 +129,7 @@ pub struct CounterIncrement {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CounterSet {
+    /// Counters assigned on this element (`counter-set`).
     pub counters: CounterEntryVec,
 }
 
@@ -201,6 +207,7 @@ impl_counter_list!(CounterSet, LIST_ITEM_AT_ZERO);
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleQuotes {
+    /// Wrapped inner value for `StyleQuotes`.
     pub inner: AzString,
 }
 
@@ -241,6 +248,7 @@ impl PrintAsCssValue for StyleQuotes {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StringSet {
+    /// Underlying set name or string storage.
     pub inner: AzString,
 }
 

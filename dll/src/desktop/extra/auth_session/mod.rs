@@ -75,6 +75,7 @@ enum Begun {
 #[allow(clippy::pub_underscore_fields)] // _reserved: FFI/api.json static-namespace placeholder
                                         // field
 pub struct AuthSession {
+    /// Placeholder byte reserved for C ABI struct compatibility (zero in normal use).
     pub _reserved: u8,
 }
 
@@ -92,10 +93,18 @@ impl AuthSession {
         Self { _reserved: 0 }
     }
 
-    /// Starts a sign-in (see the module documentation) from a callback of the window that shows
-    /// it, and resumes `on_result` with an [`AuthSessionResult`] once it ends - never inside
-    /// this call. `data` is handed back untouched. The request's `authorize_url` has every
-    /// parameter but `redirect_uri`, which the session adds.
+    /// Starts an OAuth sign-in flow for `request` and invokes `on_result` with an `AuthSessionResult` when completed.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `request` - Request parameter (`AuthRequest`, passed as `AuthRequest`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `AuthSession::start` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `AuthSession::start`.
     pub fn start(
         info: &mut CallbackInfo,
         request: AuthRequest,

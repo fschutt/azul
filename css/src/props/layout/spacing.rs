@@ -44,6 +44,7 @@ macro_rules! impl_spacing_type_impls {
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutPaddingTop {
+    /// Wrapped inner value for `LayoutPaddingTop`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutPaddingTop);
@@ -52,6 +53,7 @@ impl_spacing_type_impls!(LayoutPaddingTop);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutPaddingRight {
+    /// Wrapped inner value for `LayoutPaddingRight`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutPaddingRight);
@@ -60,6 +62,7 @@ impl_spacing_type_impls!(LayoutPaddingRight);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutPaddingBottom {
+    /// Wrapped inner value for `LayoutPaddingBottom`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutPaddingBottom);
@@ -68,6 +71,7 @@ impl_spacing_type_impls!(LayoutPaddingBottom);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutPaddingLeft {
+    /// Wrapped inner value for `LayoutPaddingLeft`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutPaddingLeft);
@@ -76,6 +80,7 @@ impl_spacing_type_impls!(LayoutPaddingLeft);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutPaddingInlineStart {
+    /// Wrapped inner value for `LayoutPaddingInlineStart`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutPaddingInlineStart);
@@ -84,6 +89,7 @@ impl_spacing_type_impls!(LayoutPaddingInlineStart);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutPaddingInlineEnd {
+    /// Wrapped inner value for `LayoutPaddingInlineEnd`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutPaddingInlineEnd);
@@ -92,6 +98,7 @@ impl_spacing_type_impls!(LayoutPaddingInlineEnd);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutMarginTop {
+    /// Wrapped inner value for `LayoutMarginTop`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutMarginTop);
@@ -100,6 +107,7 @@ impl_spacing_type_impls!(LayoutMarginTop);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutMarginRight {
+    /// Wrapped inner value for `LayoutMarginRight`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutMarginRight);
@@ -108,6 +116,7 @@ impl_spacing_type_impls!(LayoutMarginRight);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutMarginBottom {
+    /// Wrapped inner value for `LayoutMarginBottom`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutMarginBottom);
@@ -116,6 +125,7 @@ impl_spacing_type_impls!(LayoutMarginBottom);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutMarginLeft {
+    /// Wrapped inner value for `LayoutMarginLeft`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutMarginLeft);
@@ -124,6 +134,7 @@ impl_spacing_type_impls!(LayoutMarginLeft);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutColumnGap {
+    /// Wrapped inner value for `LayoutColumnGap`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutColumnGap);
@@ -132,6 +143,7 @@ impl_spacing_type_impls!(LayoutColumnGap);
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutRowGap {
+    /// Wrapped inner value for `LayoutRowGap`.
     pub inner: PixelValue,
 }
 impl_spacing_type_impls!(LayoutRowGap);
@@ -198,13 +210,16 @@ pub enum LayoutPaddingParseError<'a> {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// Owned variant of [`LayoutPaddingParseError`].
+/// Owned variant of `LayoutPaddingParseError`.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutPaddingParseErrorOwned {
+    /// Parse error `pixel value parse error` while parsing `layout padding`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
+    /// Parse error `too many values` while parsing `layout padding`.
     TooManyValues,
+    /// Parse error `too few values` while parsing `layout padding`.
     TooFewValues,
 }
 
@@ -298,13 +313,16 @@ pub enum LayoutMarginParseError<'a> {
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// Owned variant of [`LayoutMarginParseError`].
+/// Owned variant of `LayoutMarginParseError`.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutMarginParseErrorOwned {
+    /// Parse error `pixel value parse error` while parsing `layout margin`.
     PixelValueParseError(CssPixelValueParseErrorOwned),
+    /// Parse error `too many values` while parsing `layout margin`.
     TooManyValues,
+    /// Parse error `too few values` while parsing `layout margin`.
     TooFewValues,
 }
 

@@ -21,11 +21,11 @@ use azul_css::{
     AzString,
 };
 
-/// Orientation of a [`Divider`].
+/// Orientation of a `Divider`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum DividerOrientation {
-    /// A full-width horizontal rule (1px tall) — the default.
+    /// A full-width horizontal rule (1px tall) - the default.
     #[default]
     Horizontal,
     /// A full-height vertical rule (1px wide).
@@ -36,8 +36,9 @@ pub enum DividerOrientation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Divider {
+    /// Axis orientation (`Horizontal` or `Vertical`) of the separator rule.
     pub orientation: DividerOrientation,
-    /// The rule's CSS, or `None` for "no opinion" — in which case the style is
+    /// The rule's CSS, or `None` for "no opinion" - in which case the style is
     /// derived from `orientation` at render time.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -108,6 +109,10 @@ static DIVIDER_SKIN_VERTICAL: &[CssPropertyWithConditions] = &[
 
 impl Divider {
     /// Creates a new horizontal divider with default styling.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Divider` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create() -> Self {
@@ -115,6 +120,14 @@ impl Divider {
     }
 
     /// Creates a new divider with the given orientation and default styling.
+    ///
+    /// # Arguments
+    ///
+    /// * `orientation` - Orientation parameter (`DividerOrientation`, passed as `DividerOrientation`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Divider` instance initialized via `create_with_orientation` (for example `Divider::create_with_orientation(...)`).
     #[inline]
     #[must_use]
     pub const fn create_with_orientation(orientation: DividerOrientation) -> Self {
@@ -188,6 +201,10 @@ impl Divider {
     /// class. The look comes from the theme module (`themes::flat::divider` /
     /// `themes::flora::divider`): the pinned theme's, or - with no theme -
     /// both, each in its `@theme(<name>)` block, so the app theme picks.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Divider::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

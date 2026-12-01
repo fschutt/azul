@@ -59,6 +59,16 @@ static SEGMENT_ITEM_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 ))];
 
 /// Callback function type invoked when the selected segment changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `SegmentedState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SegmentedOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, SegmentedState) -> Update;
 impl_widget_callback!(
@@ -86,10 +96,11 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Segmented {
+    /// Wrapped active segment state and change callback.
     pub segmented_state: SegmentedStateWrapper,
     /// The label of each segment, in order.
     pub labels: StringVec,
-    /// Style for the row container, or `None` for "no opinion" — in which case the
+    /// Style for the row container, or `None` for "no opinion" - in which case the
     /// widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -103,6 +114,7 @@ pub struct Segmented {
     pub theme: OptionUiTheme,
 }
 
+/// Retained FFI state wrapper holding `SegmentedState` active index and change callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct SegmentedStateWrapper {
@@ -112,7 +124,7 @@ pub struct SegmentedStateWrapper {
     pub on_change: OptionSegmentedOnChange,
 }
 
-/// State of a [`Segmented`]: the index of the currently selected segment.
+/// State of a `Segmented`: the index of the currently selected segment.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct SegmentedState {
@@ -389,6 +401,14 @@ pub(crate) fn skin_for(theme: UiTheme) -> SegmentedSkin {
 
 impl Segmented {
     /// Creates a segmented control from the given labels, with the first segment selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `labels` - Labels parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Segmented` instance ready for configuration or use.
     #[must_use]
     pub fn create(labels: StringVec) -> Self {
         Self {
@@ -402,8 +422,8 @@ impl Segmented {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the control follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the control renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -445,6 +465,7 @@ impl Segmented {
         self
     }
 
+    /// Swaps `self` with an empty `Segmented` control and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -453,6 +474,12 @@ impl Segmented {
         s
     }
 
+    /// Registers a callback fired when the selected segment changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `SegmentedOnChangeCallback` invoked by `Segmented::set_on_change` (`SegmentedOnChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_change<C: Into<SegmentedOnChangeCallback>>(
         &mut self,
@@ -466,6 +493,16 @@ impl Segmented {
         .into();
     }
 
+    /// Attaches an `on_change` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `SegmentedOnChangeCallback` invoked by `Segmented::with_on_change` (`SegmentedOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Segmented` with `on change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_change<C: Into<SegmentedOnChangeCallback>>(
@@ -478,9 +515,13 @@ impl Segmented {
     }
 
     /// Renders the control. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands [`Self::build`] its skin. Unpinned
+    /// `Button::dom` does): each hands `build` its skin. Unpinned
     /// (`theme: None`), the control follows the APP theme: built in the look
     /// of the theme its DOM is built for.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Segmented::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

@@ -96,9 +96,9 @@ pub fn dom_to_pdf(dom: Dom, page_width_px: f32, page_height_px: f32) -> U8Vec {
 
 /// JSON-based PDF read/write handle - the public, ABI-stable surface for
 /// AzulDoc. `write_json`/`read_json` exchange printpdf's `PdfDocument` model
-/// as an [`azul_core::json::Json`] (the same schema printpdf's wasm api
+/// as an `json::Json` (the same schema printpdf's wasm api
 /// uses), so the document model can evolve without breaking the C ABI.
-/// Carries no state; construct with [`Pdf::new`] and call the methods.
+/// Carries no state; construct with `Pdf::new` and call the methods.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pdf {
@@ -114,36 +114,69 @@ impl Default for Pdf {
 
 impl Pdf {
     /// Construct the PDF API handle.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Pdf` instance ready for configuration or use.
     pub fn new() -> Self {
         Pdf { _reserved: 0 }
     }
 
     /// Write a PDF from a JSON document model -> PDF bytes. Empty on a
     /// malformed model or without the `pdf` feature.
+    ///
+    /// # Arguments
+    ///
+    /// * `json` - Json parameter (`Json`, passed as `Json`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Pdf::write_json`.
     pub fn write_json(&self, json: Json) -> U8Vec {
         pdf_write_json(&json)
     }
 
     /// Read a PDF (`bytes`) into the JSON document model. JSON `null` on a
     /// parse error or without the `pdf` feature.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Json` value from `Pdf::read_json`.
     pub fn read_json(&self, bytes: U8Vec) -> Json {
         pdf_read_json(bytes.as_slice())
     }
 
-    /// Render `dom` to PDF bytes at the given page size (logical px) - the
-    /// "HTML/DOM -> PDF" path. Headless, multi-page, no file I/O; save the
-    /// returned bytes yourself. Empty without the `pdf` feature or on failure.
+    /// Renders `dom` to multi-page PDF bytes at the given logical pixel page dimensions. Returns empty bytes if unavailable or on failure.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom` - Dom parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `page_width_px` - Page width px value as `f32` (for example `1.0`).
+    /// * `page_height_px` - Page height px value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Pdf::from_dom`.
     pub fn from_dom(&self, dom: Dom, page_width_px: f32, page_height_px: f32) -> U8Vec {
         dom_to_pdf(dom, page_width_px, page_height_px)
     }
 
-    /// Like [`Pdf::from_dom`], but called from INSIDE a running app's
-    /// callback: reuses the window's live font manager and image cache
-    /// instead of building fresh ones, so the PDF resolves exactly the fonts
-    /// (same fallback chains, same embedded/in-memory fonts) and images the
-    /// screen did. This is the path for print-preview parity — `from_dom`
-    /// standalone can legitimately pick different system fonts than the
-    /// window and knows nothing about app-registered images.
+    /// Renders `dom` to PDF bytes using the running window's active fonts and images (returns empty on failure or without the `pdf` feature).
+    ///
+    /// # Arguments
+    ///
+    /// * `callback_info` - Callback info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `dom` - Dom parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `page_width_px` - Page width px value as `f32` (for example `1.0`).
+    /// * `page_height_px` - Page height px value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Pdf::from_dom_in_callback`.
     pub fn from_dom_in_callback(
         &self,
         callback_info: &azul_layout::callbacks::CallbackInfo,
@@ -173,17 +206,19 @@ impl Pdf {
         }
     }
 
-    /// The fully TYPED export path: an already-styled DOM plus resource
-    /// snapshots, no JSON / base64 / re-decode round-trips.
+    /// Renders an already-styled `StyledDom` to PDF bytes using supplied font and image snapshots (falls back to system resources if empty).
     ///
-    /// Take the three inputs from a callback —
-    /// `CallbackInfo::get_styled_dom_clone()` (cascade state as on screen),
-    /// `CallbackInfo::get_font_cache_clone()` (shared parsed-font pool) and
-    /// `CallbackInfo::get_image_cache_clone()` (refcounted decoded images) —
-    /// and the produced PDF is the window's content re-laid-out at page
-    /// size. All three snapshots stay valid after the callback returns, so
-    /// this can run on a worker thread. Empty handles fall back to fresh
-    /// system resources (the `from_dom` behavior).
+    /// # Arguments
+    ///
+    /// * `styled_dom` - Styled dom parameter (`StyledDom`, passed as `StyledDom`).
+    /// * `page_width_px` - Page width px value as `f32` (for example `1.0`).
+    /// * `page_height_px` - Page height px value as `f32` (for example `1.0`).
+    /// * `font_cache` - Font cache parameter (`FontCacheSnapshot`, passed as `FontCacheSnapshot`).
+    /// * `image_cache` - Image cache parameter (`ImageCacheSnapshot`, passed as `ImageCacheSnapshot`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `U8Vec` value from `Pdf::from_styled_dom_with_resources`.
     pub fn from_styled_dom_with_resources(
         &self,
         styled_dom: azul_core::styled_dom::StyledDom,
@@ -228,12 +263,20 @@ impl Pdf {
         }
     }
 
-    /// PRECALCULATION-ONLY pagination (the document-editor query): full
-    /// layout + break analysis at the given page size, but NO per-page
-    /// display list is ever materialized. The returned snapshot answers
-    /// page-count / page-of-Y / break positions; pair with the paged export
-    /// to materialize only what is visible. Empty handle without the `pdf`
-    /// feature or on failure.
+    /// Computes page count, Y positions, and page break points for `styled_dom` without rendering page bitmaps.
+    /// Returns an empty snapshot (0 pages) on failure or when built without the `pdf` feature.
+    ///
+    /// # Arguments
+    ///
+    /// * `styled_dom` - Styled dom parameter (`StyledDom`, passed as `StyledDom`).
+    /// * `page_width_px` - Page width px value as `f32` (for example `1.0`).
+    /// * `page_height_px` - Page height px value as `f32` (for example `1.0`).
+    /// * `font_cache` - Font cache parameter (`FontCacheSnapshot`, passed as `FontCacheSnapshot`).
+    /// * `image_cache` - Image cache parameter (`ImageCacheSnapshot`, passed as `ImageCacheSnapshot`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `PaginationSnapshot` value from `Pdf::compute_pagination`.
     pub fn compute_pagination(
         &self,
         styled_dom: azul_core::styled_dom::StyledDom,
@@ -252,14 +295,20 @@ impl Pdf {
         )
     }
 
-    /// [`Self::compute_pagination`] with the break-awareness `policy`:
-    /// `atomic_lines` never ends a page inside a line of text,
-    /// `widows_orphans` honours CSS `widows` / `orphans`, `honor_break_inside`
-    /// keeps a `break-inside: avoid` box whole, `atomic_table_rows` a table
-    /// row. The default policy (all off) is the plain interval slicing, which
-    /// cuts through whatever lies on the page edge - right for a page view
-    /// that only needs page COUNTS, wrong for a reader or a print whose page
-    /// edges must fall between lines (AzReader).
+    /// Computes pagination for `styled_dom` obeying `policy` line, widow/orphan, `break-inside: avoid`, and table-row rules without rendering page bitmaps.
+    ///
+    /// # Arguments
+    ///
+    /// * `styled_dom` - Styled dom parameter (`StyledDom`, passed as `StyledDom`).
+    /// * `page_width_px` - Page width px value as `f32` (for example `1.0`).
+    /// * `page_height_px` - Page height px value as `f32` (for example `1.0`).
+    /// * `font_cache` - Font cache parameter (`FontCacheSnapshot`, passed as `FontCacheSnapshot`).
+    /// * `image_cache` - Image cache parameter (`ImageCacheSnapshot`, passed as `ImageCacheSnapshot`).
+    /// * `policy` - Policy parameter (`BreakPolicy`, passed as `BreakPolicy`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `PaginationSnapshot` value from `Pdf::compute_pagination_with_policy`.
     pub fn compute_pagination_with_policy(
         &self,
         styled_dom: azul_core::styled_dom::StyledDom,
@@ -313,13 +362,25 @@ impl Pdf {
         }
     }
 
-    /// Draws pages `first_page .. first_page + page_count` of `styled_dom`, laid out on pages
-    /// of `page_width_px` x `page_height_px` with the break `policy` (the pages
-    /// [`Self::compute_pagination_with_policy`] counts), as ONE picture: the pages one under the
-    /// other, each `page_height_px * dpi_factor` pixels tall, on `background`. Pages past the
-    /// document's end are left out; `None` when nothing could be drawn. Runs off-thread fine: a
-    /// reader draws the pages around the one on screen ahead of time and shows each as a clip
-    /// window over the picture. Needs no `pdf` feature (the CPU renderer draws the pages).
+    /// Renders `page_count` pages starting at `first_page` from `styled_dom` stacked vertically into a single `RawImage` at `dpi_factor` over `background`.
+    /// Pages past the end of the document are omitted; returns `None` if nothing could be rendered.
+    ///
+    /// # Arguments
+    ///
+    /// * `styled_dom` - Styled dom parameter (`StyledDom`, passed as `StyledDom`).
+    /// * `page_width_px` - Page width px value as `f32` (for example `1.0`).
+    /// * `page_height_px` - Page height px value as `f32` (for example `1.0`).
+    /// * `font_cache` - Font cache parameter (`FontCacheSnapshot`, passed as `FontCacheSnapshot`).
+    /// * `image_cache` - Image cache parameter (`ImageCacheSnapshot`, passed as `ImageCacheSnapshot`).
+    /// * `policy` - Policy parameter (`BreakPolicy`, passed as `BreakPolicy`).
+    /// * `first_page` - First page value as `usize` (for example `0` or `1`).
+    /// * `page_count` - Page count value as `usize` (for example `0` or `1`).
+    /// * `dpi_factor` - Dpi factor value as `f32` (for example `1.0`).
+    /// * `background` - Background parameter (`ColorU`, for example `ColorU::rgb(30, 144, 255)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRawImage::Some(RawImage)` when available, or `OptionRawImage::None` if absent.
     #[allow(clippy::too_many_arguments)] // one flat C-API call: the document, the page, the run
     pub fn render_pages_with_policy(
         &self,
@@ -377,8 +438,15 @@ impl Pdf {
         }
     }
 
-    /// REVERSE path: PDF bytes -> one standalone SVG string per page.
-    /// Empty without the `pdf` feature or on parse failure.
+    /// Converts PDF bytes into one standalone SVG document string per page, or returns empty on failure or without the `pdf` feature.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `StringVec` value from `Pdf::to_svg_pages`.
     pub fn to_svg_pages(&self, bytes: &[u8]) -> azul_css::StringVec {
         pdf_to_svg_pages(bytes)
             .into_iter()

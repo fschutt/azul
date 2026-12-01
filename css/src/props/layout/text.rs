@@ -17,10 +17,14 @@ use crate::{
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutTextJustify {
+    /// CSS `text-justify: auto`.
     #[default]
     Auto,
+    /// CSS `text-justify: none`.
     None,
+    /// CSS `text-justify: inter-word`.
     InterWord,
+    /// CSS `text-justify: inter-character`.
     InterCharacter,
     /// Legacy value; the parser maps `"distribute"` to `InterCharacter` per spec.
     /// Retained for `#[repr(C)]` FFI backward compatibility.
@@ -62,9 +66,11 @@ impl fmt::Display for TextJustifyParseError<'_> {
     }
 }
 
+/// Owned parse error returned when parsing a CSS `text justify` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum TextJustifyParseErrorOwned {
+    /// Invalid or unrecognized `text justify` token.
     InvalidValue(AzString),
 }
 

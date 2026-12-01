@@ -174,8 +174,18 @@ static WHITE_BG_ITEMS: &[StyleBackgroundContent] = &[StyleBackgroundContent::Col
 const WHITE_BG_VEC: StyleBackgroundContentVec =
     StyleBackgroundContentVec::from_const_slice(WHITE_BG_ITEMS);
 
-/// Callback invoked when an option is chosen. The [`ComboBoxState`] carries the
+/// Callback invoked when an option is chosen. The `ComboBoxState` carries the
 /// new `selected` index and the field `text` (set to the chosen label).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ComboBoxState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ComboBoxOnSelectCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ComboBoxState) -> Update;
 impl_widget_callback!(
@@ -199,11 +209,21 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ComboBoxState ],
 }
 
-/// Callback invoked when the user TYPES into the field (each insertion and
-/// deletion): the [`ComboBoxState`] carries the field's new `text` - HTML's
+/// Callback invoked when the user types into the field (each insertion and
+/// deletion): the `ComboBoxState` carries the field's new `text` - HTML's
 /// `input` event on an `<input list>`. What the user typed is the value,
 /// whether or not it matches a suggestion; a pick from the list reports
 /// through `on_select`.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ComboBoxState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ComboBoxOnTextInputCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ComboBoxState) -> Update;
 impl_widget_callback!(
@@ -238,20 +258,20 @@ pub struct ComboBox {
     /// Greyed text shown in the field when no value has been typed/selected.
     pub placeholder: AzString,
     /// Style of the outer wrapper (the `position: relative` context), or `None`
-    /// for "no opinion" — in which case the widget's default applies.
+    /// for "no opinion" - in which case the widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
     /// widget picks, the second means the caller asked for no properties at all
     /// and gets none.
     pub wrapper_style: OptionCssPropertyWithConditionsVec,
     /// Style of the clickable, focusable, editable input field, or `None` for
-    /// "no opinion" — in which case the widget's default applies.
+    /// "no opinion" - in which case the widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
     /// widget picks, the second means the caller asked for no properties at all
     /// and gets none.
     pub field_style: OptionCssPropertyWithConditionsVec,
-    /// Style of the text inside the field, or `None` for "no opinion" — in which
+    /// Style of the text inside the field, or `None` for "no opinion" - in which
     /// case the widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -259,14 +279,14 @@ pub struct ComboBox {
     /// and gets none.
     pub text_style: OptionCssPropertyWithConditionsVec,
     /// Style of the drop-down arrow icon on the right of the field, or `None` for
-    /// "no opinion" — in which case the widget's default applies.
+    /// "no opinion" - in which case the widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
     /// widget picks, the second means the caller asked for no properties at all
     /// and gets none.
     pub arrow_style: OptionCssPropertyWithConditionsVec,
     /// Style of each option row inside the list panel, or `None` for "no opinion"
-    /// — in which case the widget's default applies.
+    /// - in which case the widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
     /// widget picks, the second means the caller asked for no properties at all
@@ -279,7 +299,7 @@ pub struct ComboBox {
     /// The one field on this widget where `Some` MERGES rather than replaces:
     /// the panel's `display` is what opens and closes the list, so a caller
     /// cannot be allowed to drop it. An empty vec used to mean "no extras",
-    /// which is why this needed the option most — the widget could not tell a
+    /// which is why this needed the option most - the widget could not tell a
     /// caller asking for nothing from a caller who had not spoken.
     pub list_style: OptionCssPropertyWithConditionsVec,
     /// What this control is CALLED, for assistive technology.
@@ -287,7 +307,7 @@ pub struct ComboBox {
     /// Carried by the WIDGET so it knows at build time whether it was named;
     /// forwarded into the accessibility declaration it already builds.
     pub accessibility_name: OptionString,
-    /// A line at the end of the list that is NOT an option ("Searching...",
+    /// A line at the end of the list that is not an option ("Searching...",
     /// "No matches", "40 more - type to narrow"): what the list says about
     /// its options while the app finds them. `None`: no line.
     pub status: OptionString,
@@ -335,6 +355,7 @@ pub(crate) fn skin_of(theme: OptionUiTheme) -> ComboBoxSkin {
     skin_for(crate::widgets::themes::theme_blocks::live_theme(theme))
 }
 
+/// Retained FFI state wrapper holding selected item state and selection callback for a `ComboBox`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ComboBoxStateWrapper {
@@ -381,7 +402,7 @@ impl Default for ComboBoxStateWrapper {
     }
 }
 
-/// The live state of a [`ComboBox`]: whether the list is open, the currently
+/// The live state of a `ComboBox`: whether the list is open, the currently
 /// selected index, and the current (editable) field text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
@@ -693,6 +714,15 @@ impl ComboBox {
         self
     }
 
+    /// Creates a new combobox with the given options (no callback, nothing typed).
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ComboBox` instance initialized via `create_with_items` (for example `ComboBox::create_with_items(...)`).
     #[must_use]
     pub fn new(items: StringVec) -> Self {
         Self {
@@ -753,6 +783,10 @@ impl ComboBox {
     }
 
     /// Creates an empty combobox.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComboBox` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::new(StringVec::from_const_slice(&[]))
@@ -816,6 +850,11 @@ impl ComboBox {
     }
 
     /// Sets the callback invoked when an option is selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `ComboBoxOnSelectCallback` invoked by `ComboBox::set_on_select` (`ComboBoxOnSelectCallback` callback wrapper).
     #[inline]
     pub fn set_on_select<C: Into<ComboBoxOnSelectCallback>>(&mut self, data: RefAny, on_select: C) {
         self.combo_state.on_select = Some(ComboBoxOnSelect {
@@ -826,6 +865,15 @@ impl ComboBox {
     }
 
     /// Builder-style setter for the select callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `ComboBoxOnSelectCallback` invoked by `ComboBox::with_on_select` (`ComboBoxOnSelectCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ComboBox` with `on select` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_select<C: Into<ComboBoxOnSelectCallback>>(
@@ -838,6 +886,11 @@ impl ComboBox {
     }
 
     /// Sets the callback invoked when the user types into the field.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_text_input` - Callback of type `ComboBoxOnTextInputCallback` invoked by `ComboBox::set_on_text_input` (`ComboBoxOnTextInputCallback` callback wrapper).
     #[inline]
     pub fn set_on_text_input<C: Into<ComboBoxOnTextInputCallback>>(
         &mut self,
@@ -852,6 +905,15 @@ impl ComboBox {
     }
 
     /// Builder-style setter for the text-input callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_text_input` - Callback of type `ComboBoxOnTextInputCallback` invoked by `ComboBox::with_on_text_input` (`ComboBoxOnTextInputCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ComboBox` with `on text input` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_text_input<C: Into<ComboBoxOnTextInputCallback>>(
@@ -952,6 +1014,10 @@ impl ComboBox {
 
     /// Renders the combobox into a `Dom` subtree with the `__azul-native-combobox`
     /// class.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ComboBox::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

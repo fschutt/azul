@@ -90,7 +90,7 @@ pub enum SidebarState {
     Rail,
     /// A strip of 16 px at the window's edge with a grab handle in it. Supported by the code and
     /// never part of the toggle's round unless the sidebar asks for it
-    /// ([`crate::widgets::sidebar::Sidebar::with_handle_in_cycle`]).
+    /// (`with_handle_in_cycle`).
     Handle,
 }
 

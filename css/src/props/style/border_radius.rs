@@ -86,7 +86,9 @@ impl_from!(
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssBorderRadiusParseErrorOwned {
+    /// Parse error `too many values` while parsing `css border radius`.
     TooManyValues(AzString),
+    /// Parse error `pixel value` while parsing `css border radius`.
     PixelValue(CssPixelValueParseErrorOwned),
 }
 
@@ -94,6 +96,7 @@ pub enum CssBorderRadiusParseErrorOwned {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct CssStyleBorderRadiusParseErrorOwned {
+    /// Underlying border-radius parse error.
     pub inner: CssBorderRadiusParseErrorOwned,
 }
 

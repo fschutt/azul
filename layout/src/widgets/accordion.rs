@@ -94,6 +94,16 @@ const SYSTEM_UI_FAMILY: StyleFontFamilyVec =
 
 /// Callback invoked when a section header is clicked. The `usize` is the
 /// zero-based index of the toggled section.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the toggled accordion section (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type AccordionOnToggleCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     AccordionOnToggle,
@@ -157,6 +167,15 @@ pub struct AccordionSection {
 
 impl AccordionSection {
     /// Creates a new collapsed section with the given title and content.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AccordionSection` instance ready for configuration or use.
     pub fn new<S: Into<AzString>>(title: S, content: Dom) -> Self {
         Self {
             title: title.into(),
@@ -197,7 +216,7 @@ impl AccordionSection {
     }
 }
 
-/// How an [`Accordion`] draws its sections.
+/// How an `Accordion` draws its sections.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum AccordionVariant {
@@ -603,6 +622,14 @@ fn body_style(open: bool) -> CssPropertyWithConditionsVec {
 
 impl Accordion {
     /// Creates a new accordion from the given sections, with no toggle callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `sections` - Sections parameter (`AccordionSectionVec`, passed as `AccordionSectionVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Accordion` instance initialized via `create_with_sections` (for example `Accordion::create_with_sections(...)`).
     #[must_use]
     pub fn new(sections: AccordionSectionVec) -> Self {
         Self {
@@ -639,12 +666,21 @@ impl Accordion {
     }
 
     /// Creates an empty accordion.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Accordion` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::new(AccordionSectionVec::from_const_slice(&[]))
     }
 
     /// Sets the callback invoked when any section header is toggled.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `AccordionOnToggleCallback` invoked by `Accordion::set_on_toggle` (`AccordionOnToggleCallback` callback wrapper).
     pub fn set_on_toggle<C: Into<AccordionOnToggleCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_toggle = Some(AccordionOnToggle {
             callback: callback.into(),
@@ -654,6 +690,15 @@ impl Accordion {
     }
 
     /// Builder method: sets the toggle callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `AccordionOnToggleCallback` invoked by `Accordion::with_on_toggle` (`AccordionOnToggleCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Accordion` with `on toggle` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_toggle<C: Into<AccordionOnToggleCallback>>(
         mut self,
@@ -673,6 +718,10 @@ impl Accordion {
     }
 
     /// Renders the accordion into a `Dom` subtree.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Accordion::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

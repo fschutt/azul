@@ -354,6 +354,14 @@ impl_vec_mut!(SidebarRow, SidebarRowVec);
 
 impl SidebarRow {
     /// A row labelled `label`: no icon, no count, at the top level, not selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SidebarRow` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString) -> Self {
         Self {
@@ -576,6 +584,14 @@ impl_vec_mut!(SidebarSection, SidebarSectionVec);
 
 impl SidebarSection {
     /// An open section `title` with no rows.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SidebarSection` instance ready for configuration or use.
     #[must_use]
     pub const fn create(title: AzString) -> Self {
         Self {
@@ -676,6 +692,16 @@ impl_vec_mut!(SidebarStatus, SidebarStatusVec);
 
 impl SidebarStatus {
     /// A pie `fraction` full in `tone`, named `label`, with no text and the default popover.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `fraction` - Fraction value as `f32` (for example `1.0`).
+    /// * `tone` - Tone parameter (`PieTone`, passed as `PieTone`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SidebarStatus` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, fraction: f32, tone: PieTone) -> Self {
         Self {
@@ -690,6 +716,16 @@ impl SidebarStatus {
     }
 
     /// A badge of `text` in `tone`, named `label`, with the default popover.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `tone` - Tone parameter (`PieTone`, passed as `PieTone`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SidebarStatus` instance initialized via `badge` (for example `SidebarStatus::badge(...)`).
     #[must_use]
     pub const fn badge(label: AzString, text: AzString, tone: PieTone) -> Self {
         Self {
@@ -778,7 +814,7 @@ pub enum SidebarQuickState {
 
 /// One quick-access button of the collapsed rail: what an app puts where the thumb of a
 /// right-handed user holding the phone upright reaches (`AzWriter`: font colour, bold, highlight,
-/// size, undo). The rail draws them at the bottom, above the status slot; the LAST one is the
+/// size, undo). The rail draws them at the bottom, above the status slot; the last one is the
 /// nearest to the thumb, so the app puts the most used button last. An expanded sidebar does not
 /// show them (the app's rows and its ribbon have the same commands).
 #[derive(Debug, Clone, PartialEq)]
@@ -813,6 +849,15 @@ impl_vec_mut!(SidebarQuickAction, SidebarQuickActionVec);
 
 impl SidebarQuickAction {
     /// A plain button named `label` with the icon `icon`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `icon` - Icon string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SidebarQuickAction` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, icon: AzString) -> Self {
         Self {
@@ -913,6 +958,16 @@ pub struct SidebarEvent {
 }
 
 /// Callback invoked for every action on the sidebar.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `SidebarEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SidebarOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, SidebarEvent) -> Update;
 impl_widget_callback!(
     SidebarOnEvent,
@@ -994,6 +1049,10 @@ impl_option!(Sidebar, OptionSidebar, copy = false, [Debug, Clone]);
 
 impl Sidebar {
     /// An empty sidebar in the rail state.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Sidebar` instance ready for configuration or use.
     #[must_use]
     pub const fn create() -> Self {
         Self {
@@ -1234,6 +1293,11 @@ impl Sidebar {
     }
 
     /// Every action on the sidebar.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `SidebarOnEventCallback` invoked by `Sidebar::set_on_event` (`SidebarOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<SidebarOnEventCallback>>(&mut self, data: RefAny, on_event: C) {
         self.on_event = OptionSidebarOnEvent::Some(SidebarOnEvent {
             refany: data,
@@ -1241,7 +1305,16 @@ impl Sidebar {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// `set_on_event` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `SidebarOnEventCallback` invoked by `Sidebar::with_on_event` (`SidebarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Sidebar` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<SidebarOnEventCallback>>(mut self, data: RefAny, on_event: C) -> Self {
         self.set_on_event(data, on_event);
@@ -1295,7 +1368,11 @@ impl Sidebar {
         self.state.toggled(self.handle_in_cycle)
     }
 
-    /// The sidebar's DOM: the column, `height: 100%`, as wide as [`Self::column`] says.
+    /// The sidebar's DOM: the column, `height: 100%`, as wide as `column` says.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Sidebar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

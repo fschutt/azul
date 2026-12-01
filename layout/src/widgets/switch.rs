@@ -44,6 +44,16 @@ pub static SWITCH_KNOB_CLASS: &[IdOrClass] =
     &[Class(AzString::from_const_str("__azul-native-switch-knob"))];
 
 /// Callback function type invoked when the switch is toggled.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `SwitchState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SwitchOnToggleCallbackType = extern "C" fn(RefAny, CallbackInfo, SwitchState) -> Update;
 impl_widget_callback!(
     SwitchOnToggle,
@@ -70,6 +80,7 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Switch {
+    /// Wrapped on/off toggle state and callback.
     pub switch_state: SwitchStateWrapper,
     /// The widget theme, or `None` to follow the app theme
     /// (`AppConfig::with_theme`).
@@ -88,6 +99,7 @@ pub struct Switch {
     pub accessibility_name: OptionString,
 }
 
+/// Retained FFI state wrapper holding `SwitchState` and toggle callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct SwitchStateWrapper {
@@ -97,7 +109,7 @@ pub struct SwitchStateWrapper {
     pub on_toggle: OptionSwitchOnToggle,
 }
 
-/// The on/off state of a [`Switch`].
+/// The on/off state of a `Switch`.
 #[derive(Copy, Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct SwitchState {
@@ -313,6 +325,15 @@ impl Switch {
         self
     }
 
+    /// Creates a new switch in the given on/off state with default styling.
+    ///
+    /// # Arguments
+    ///
+    /// * `checked` - Boolean flag controlling `checked` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Switch` instance ready for configuration or use.
     #[must_use]
     pub fn create(checked: bool) -> Self {
         Self {
@@ -355,6 +376,7 @@ impl Switch {
             .unwrap_or_else(|| build_knob_style(self.switch_state.inner.checked))
     }
 
+    /// Swaps `self` with an off `Switch` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -363,8 +385,8 @@ impl Switch {
         s
     }
 
-    /// Pick the widget theme. Unset (`None`), the widget follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the widget renders in the
+    /// default theme (`UiTheme::default()`).
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
     }
@@ -376,6 +398,12 @@ impl Switch {
         self
     }
 
+    /// Registers a callback fired when the switch flips on or off.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_toggle` - Callback of type `SwitchOnToggleCallback` invoked by `Switch::set_on_toggle` (`SwitchOnToggleCallback` callback wrapper).
     #[inline]
     pub fn set_on_toggle<C: Into<SwitchOnToggleCallback>>(&mut self, data: RefAny, on_toggle: C) {
         self.switch_state.on_toggle = Some(SwitchOnToggle {
@@ -385,6 +413,16 @@ impl Switch {
         .into();
     }
 
+    /// Attaches an `on_toggle` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_toggle` - Callback of type `SwitchOnToggleCallback` invoked by `Switch::with_on_toggle` (`SwitchOnToggleCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Switch` with `on toggle` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_toggle<C: Into<SwitchOnToggleCallback>>(
@@ -401,6 +439,10 @@ impl Switch {
     /// every node carrying flat's and flora's blocks
     /// (`themes::theme_blocks::follow_app_theme`; the two looks are one today, so
     /// the merge keeps every declaration unconditional).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Switch::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

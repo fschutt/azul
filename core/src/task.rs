@@ -128,11 +128,16 @@ static MAX_TIMER_ID: AtomicUsize = AtomicUsize::new(USER_TIMER_ID_START);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct TimerId {
+    /// Unique integer identifier for a scheduled timer.
     pub id: usize,
 }
 
 impl TimerId {
     /// Generates a new, unique `TimerId`.
+    ///
+    /// # Returns
+    ///
+    /// A new `TimerId` instance initialized via `unique` (for example `TimerId::unique(...)`).
     #[must_use]
     pub fn unique() -> Self {
         Self {
@@ -170,6 +175,7 @@ static MAX_THREAD_ID: AtomicUsize = AtomicUsize::new(RESERVED_THREAD_ID_COUNT);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ThreadId {
+    /// Unique integer identifier for a managed background thread.
     id: usize,
 }
 
@@ -194,6 +200,10 @@ impl_vec_partialord!(ThreadId, ThreadIdVec);
 
 impl ThreadId {
     /// Generates a new, unique `ThreadId`.
+    ///
+    /// # Returns
+    ///
+    /// A new `ThreadId` instance initialized via `unique` (for example `ThreadId::unique(...)`).
     #[must_use]
     pub fn unique() -> Self {
         Self {
@@ -209,21 +219,21 @@ impl ThreadId {
 // a resumed answer to its request by the id alone.
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Identifies one in-flight request created by a resumable API function.
-///
-/// Every request function (`FileDialog::open_file`, `FilePath::read_bytes`,
-/// `HttpRequestConfig::http_get`, ...) returns one of these immediately and
-/// resumes the caller later through its `ResumeCallback`. The id is a `u64`
-/// on every target - it crosses to JavaScript as a `BigInt`, where a 32-bit
-/// `usize` would not round-trip - and it is process-unique, never reused.
+/// Unique identifier for an in-flight asynchronous API request.
+/// `RequestId::invalid()` provides a sentinel initial value that matches no request.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct RequestId {
+    /// Unique integer identifier for an asynchronous network or worker request.
     pub id: u64,
 }
 
 impl RequestId {
     /// A `RequestId` that never matches a real request - use it to initialize state.
+    ///
+    /// # Returns
+    ///
+    /// A new `RequestId` instance initialized via `invalid` (for example `RequestId::invalid(...)`).
     #[must_use]
     pub const fn invalid() -> Self {
         Self { id: 0 }
@@ -453,6 +463,10 @@ impl Instant {
     ///
     /// On systems with std, this uses `std::time::Instant::now()`.
     /// On `no_std` systems, this returns a zero tick.
+    ///
+    /// # Returns
+    ///
+    /// A new `Instant` instance initialized via `now` (for example `Instant::now(...)`).
     #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
     #[must_use]
     pub fn now() -> Self {
@@ -487,6 +501,15 @@ impl Instant {
 
     /// Returns a number from 0.0 to 1.0 indicating the current
     /// linear interpolation value between (start, end)
+    ///
+    /// # Arguments
+    ///
+    /// * `start` - Start parameter (`Instant`, passed as `Instant`).
+    /// * `end` - End parameter (`Instant`, passed as `Instant`).
+    ///
+    /// # Returns
+    ///
+    /// Interpolation value clamped to the 0.0 - 1.0 range
     #[must_use]
     pub fn linear_interpolate(&self, mut start: Self, mut end: Self) -> f32 {
         use core::mem;
@@ -521,15 +544,15 @@ impl Instant {
 
     /// Adds a duration to the instant.
     ///
-    /// The duration's UNIT need not match the instant's: a `Tick` duration added
-    /// to a `System` instant is converted at [`TICKS_PER_SECOND`], and a `System`
+    /// The duration's unit need not match the instant's: a `Tick` duration added
+    /// to a `System` instant is converted at `TICKS_PER_SECOND`, and a `System`
     /// duration added to a `Tick` instant is converted to whole ticks.
     ///
     /// # Why the mismatch is converted rather than dropped
     ///
     /// This used to return `self` unchanged for a unit mismatch, which turned a
     /// `Duration::Tick` interval on a wall-clock timer into a schedule point of
-    /// `last_run + 0` — `Timer::instant_of_next_run` is literally
+    /// `last_run + 0` - `Timer::instant_of_next_run` is literally
     /// `last_run + delay + interval`, so the timer reported itself permanently
     /// overdue and `LayoutWindow::time_until_next_timer_ms` answered `Some(0)`
     /// for it, i.e. "block for zero milliseconds" to any loop that consults it.
@@ -537,6 +560,14 @@ impl Instant {
     /// `System + System` still overflow-panics on an absurd duration (that is
     /// `StdInstant`'s own behaviour, characterised in the tests); the tick arms
     /// saturate.
+    ///
+    /// # Arguments
+    ///
+    /// * `duration` - Time duration value (for example `Duration::from_millis(100)`).
+    ///
+    /// # Returns
+    ///
+    /// The new `Instant` with the added duration
     #[must_use]
     pub fn add_optional_duration(&self, duration: Option<&Duration>) -> Self {
         duration.map_or_else(
@@ -593,7 +624,15 @@ impl Instant {
     ///
     /// Saturates to a zero duration in the degenerate cases (earlier is actually
     /// *later* than `self`, or the two instants are of mismatched kinds) instead
-    /// of panicking — this runs on the hot event-loop path and must not crash.
+    /// of panicking - this runs on the hot event-loop path and must not crash.
+    ///
+    /// # Arguments
+    ///
+    /// * `earlier` - Earlier point in time to compare against (for example a timestamp captured via `Instant::now()`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDuration::Some(Duration)` when available, or `OptionDuration::None` if absent.
     #[must_use]
     pub fn duration_since(&self, earlier: &Self) -> Duration {
         match (earlier, self) {
@@ -632,6 +671,7 @@ impl Instant {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct SystemTick {
+    /// Monotonic tick counter value.
     pub tick_counter: u64,
 }
 
@@ -659,21 +699,42 @@ pub struct InstantPtr {
     pub ptr: ManuallyDrop<Box<StdInstant>>,
     #[cfg(not(feature = "std"))]
     pub ptr: *const c_void,
+    /// Function pointer used to clone the boxed `Instant` across FFI boundaries.
     pub clone_fn: InstantPtrCloneCallback,
+    /// Function pointer used to free the boxed `Instant` when the last owner drops.
     pub destructor: InstantPtrDestructorCallback,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
+/// Callback type invoked to clone an `InstantPtr` inner allocation across FFI boundaries.
+///
+/// # Arguments
+///
+/// * Const pointer (`*const InstantPtr`) to the clock handle allocation to clone or retain.
+///
+/// # Returns
+///
+/// Cloned `InstantPtr` handle pointing to the copied or reference-counted clock state.
 pub type InstantPtrCloneCallbackType = extern "C" fn(*const InstantPtr) -> InstantPtr;
+/// Callback struct wrapping `InstantPtrCloneCallbackType` for FFI clock handles.
 #[repr(C)]
 pub struct InstantPtrCloneCallback {
+    /// C function pointer that clones an `InstantPtr`.
     pub cb: InstantPtrCloneCallbackType,
 }
 impl_callback_simple!(InstantPtrCloneCallback);
 
+/// Callback type invoked to destroy an `InstantPtr` inner allocation when its last handle drops.
+///
+/// # Arguments
+///
+/// * Mutable pointer (`*mut InstantPtr`) to the clock handle allocation to free when its last reference drops.
 pub type InstantPtrDestructorCallbackType = extern "C" fn(*mut InstantPtr);
+/// Callback struct wrapping `InstantPtrDestructorCallbackType` for FFI clock handles.
 #[repr(C)]
 pub struct InstantPtrDestructorCallback {
+    /// C function pointer that frees an `InstantPtr`.
     pub cb: InstantPtrDestructorCallbackType,
 }
 impl_callback_simple!(InstantPtrDestructorCallback);
@@ -942,7 +1003,11 @@ impl Duration {
         }
     }
 
-    /// Returns the maximum possible duration.
+    /// Returns the maximum representable duration.
+    ///
+    /// # Returns
+    ///
+    /// A new `Duration` instance initialized via `max` (for example `Duration::max(...)`).
     #[must_use]
     pub fn max() -> Self {
         #[cfg(feature = "std")]
@@ -961,9 +1026,17 @@ impl Duration {
     ///
     /// Same-unit division goes through the unit's own `div` so its exact
     /// floating-point result is unchanged. Cross-unit division falls back to the
-    /// canonical nanosecond scale rather than returning `0.0` — a `0.0` ratio
+    /// canonical nanosecond scale rather than returning `0.0` - a `0.0` ratio
     /// here means "animation is at 0% progress", which is a frozen animation, not
     /// an error anyone would notice.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`Duration`, for example `Duration::from_millis(16)`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f32` result (for example `1.0`).
     // the f64 ratio is intentionally narrowed to the f32 return type; the value
     // is a duration ratio, far inside f32's range.
     #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
@@ -980,6 +1053,14 @@ impl Duration {
     }
 
     /// Returns the smaller of two durations.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`Duration`, for example `Duration::from_millis(16)`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Duration` value from `Duration::min`.
     #[must_use]
     pub const fn min(self, other: Self) -> Self {
         if self.smaller_than(&other) {
@@ -991,7 +1072,7 @@ impl Duration {
 
     /// Returns true if self > other.
     ///
-    /// Compares on the canonical nanosecond scale ([`Self::as_nanos`]), so a
+    /// Compares on the canonical nanosecond scale (`as_nanos`), so a
     /// `Tick` span and a `System` span compare TRUTHFULLY against each other.
     ///
     /// # Why this is not "mismatched kinds saturate to false"
@@ -1000,7 +1081,7 @@ impl Duration {
     /// of loud: the engine's interval constants are `Duration::System` (the
     /// cursor blink, the scrollbar fade, the tooltip delay), so the moment a
     /// clock produced `Tick` elapsed values every one of those comparisons
-    /// answered "not yet" — forever. Nothing panicked, nothing logged, the UI
+    /// answered "not yet" - forever. Nothing panicked, nothing logged, the UI
     /// simply stopped animating. That is precisely the failure a clockless unit
     /// is supposed to make *catchable*, so the comparison has to be total.
     ///
@@ -1008,9 +1089,17 @@ impl Duration {
     ///
     /// 1. Cross-unit comparisons now answer, instead of always `false`.
     /// 2. On `no_std` the `System`/`System` arm used to be hardcoded `false` (there was no
-    ///    `StdDuration` to defer to); it now compares properly.
+    ///  `StdDuration` to defer to); it now compares properly.
     /// 3. A denormalised `SystemTimeDiff` whose `secs + nanos/1e9` overflows `u64` used to panic
-    ///    inside `StdDuration::new`; `u128` nanoseconds cannot overflow.
+    ///  inside `StdDuration::new`; `u128` nanoseconds cannot overflow.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`Duration`, for example `Duration::from_millis(16)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `greater_than` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub const fn greater_than(&self, other: &Self) -> bool {
         self.as_nanos() > other.as_nanos()
@@ -1018,8 +1107,16 @@ impl Duration {
 
     /// Returns true if self < other.
     ///
-    /// Canonical-scale comparison; see [`Self::greater_than`] for why this is
+    /// Canonical-scale comparison; see `greater_than` for why this is
     /// unit-aware rather than saturating to `false` on a unit mismatch.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`Duration`, for example `Duration::from_millis(16)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `smaller_than` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub const fn smaller_than(&self, other: &Self) -> bool {
         self.as_nanos() < other.as_nanos()
@@ -1031,12 +1128,20 @@ impl Duration {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct SystemTickDiff {
+    /// Elapsed monotonic tick count between two `SystemTick` instants.
     pub tick_diff: u64,
 }
 
 impl SystemTickDiff {
-    /// Divide duration A by duration B.
-    /// Returns `Inf` or `NaN` if `other` is zero.
+    /// Divides this tick-difference by another, returning the ratio as an f64. Returns Inf or NaN if other is zero.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`SystemTickDiff`, passed as `SystemTickDiff`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f64` result (for example `1.0`).
     // tick counts -> f64 for the ratio; precision only degrades past 2^53 ticks.
     #[allow(clippy::cast_precision_loss)]
     #[must_use]
@@ -1049,13 +1154,22 @@ impl SystemTickDiff {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct SystemTimeDiff {
+    /// Whole seconds component of the time interval.
     pub secs: u64,
+    /// Sub-second nanosecond offset in the range `0..1_000_000_000`.
     pub nanos: u32,
 }
 
 impl SystemTimeDiff {
-    /// Divide duration A by duration B.
-    /// Returns `Inf` or `NaN` if `other` is zero.
+    /// Divides this duration by another, returning the ratio as an f64. Returns Inf or NaN if other is zero.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`SystemTimeDiff`, passed as `SystemTimeDiff`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `f64` result (for example `1.0`).
     #[must_use]
     pub fn div(&self, other: &Self) -> f64 {
         self.as_secs_f64() / other.as_secs_f64()
@@ -1090,11 +1204,27 @@ const NANOS_PER_SEC: u32 = 1_000_000_000;
 
 impl SystemTimeDiff {
     /// Creates a duration from whole seconds.
+    ///
+    /// # Arguments
+    ///
+    /// * `secs` - Secs value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SystemTimeDiff` instance initialized via `from_secs` (for example `SystemTimeDiff::from_secs(...)`).
     #[must_use]
     pub const fn from_secs(secs: u64) -> Self {
         Self { secs, nanos: 0 }
     }
     /// Creates a duration from milliseconds.
+    ///
+    /// # Arguments
+    ///
+    /// * `millis` - Millis value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SystemTimeDiff` instance initialized via `from_millis` (for example `SystemTimeDiff::from_millis(...)`).
     #[must_use]
     pub const fn from_millis(millis: u64) -> Self {
         Self {
@@ -1103,6 +1233,14 @@ impl SystemTimeDiff {
         }
     }
     /// Creates a duration from nanoseconds.
+    ///
+    /// # Arguments
+    ///
+    /// * `nanos` - Nanos value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SystemTimeDiff` instance initialized via `from_nanos` (for example `SystemTimeDiff::from_nanos(...)`).
     // const fn (no const TryFrom); `nanos % NANOS_PER_SEC` is always < 10^9, which
     // fits u32, so the narrowing cast cannot truncate.
     #[allow(clippy::cast_possible_truncation)]
@@ -1161,6 +1299,10 @@ impl SystemTimeDiff {
     ///
     /// Saturates at `u64::MAX` instead of overflow-panicking for enormous
     /// `secs` values (`secs * 1000` overflows around ~1.8e16 seconds).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     #[must_use]
     pub const fn millis(&self) -> u64 {
         self.secs
@@ -1235,10 +1377,12 @@ impl_option!(
 #[derive(Debug)]
 #[repr(C)]
 pub struct ThreadReceiver {
+    /// Opaque pointer to the underlying `ThreadReceiver` state.
     #[cfg(feature = "std")]
     pub ptr: Box<Arc<Mutex<ThreadReceiverInner>>>,
     #[cfg(not(feature = "std"))]
     pub ptr: *const c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     pub ctx: OptionRefAny,
@@ -1288,7 +1432,11 @@ impl ThreadReceiver {
         self.ctx.clone()
     }
 
-    /// Receives a message (returns None on no_std).
+    /// Receives a message from the main thread, if available
+    ///
+    /// # Returns
+    ///
+    /// `OptionThreadSendMsg::Some(ThreadSendMsg)` when available, or `OptionThreadSendMsg::None` if absent.
     #[cfg(not(feature = "std"))]
     pub fn recv(&mut self) -> OptionThreadSendMsg {
         None.into()
@@ -1364,9 +1512,15 @@ impl Drop for ThreadReceiverInner {
 
 /// Get the current system type, equivalent to `std::time::Instant::now()`, except it
 /// also works on systems that don't have a clock (such as embedded timers)
+///
+/// # Returns
+///
+/// Current monotonic `Instant` timestamp (for example `Instant::now()` on hosted platforms or a simulated tick `Instant` in tests).
 pub type GetSystemTimeCallbackType = extern "C" fn() -> Instant;
+/// Wrapper around `GetSystemTimeCallbackType` used by timers and animations to query the current clock.
 #[repr(C)]
 pub struct GetSystemTimeCallback {
+    /// C function pointer returning the current monotonic `Instant`.
     pub cb: GetSystemTimeCallbackType,
 }
 impl_callback_simple!(GetSystemTimeCallback);

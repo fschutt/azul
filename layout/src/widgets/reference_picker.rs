@@ -99,6 +99,15 @@ pub struct ReferencePickerItem {
 
 impl ReferencePickerItem {
     /// The record `id` called `label`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ReferencePickerItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, label: AzString) -> Self {
         Self {
@@ -148,7 +157,7 @@ pub enum ReferencePickerFilter {
     /// whose label or detail holds the query (case-insensitive).
     #[default]
     Local,
-    /// The app: the records handed in ARE the results of its search for the
+    /// The app: the records handed in are the results of its search for the
     /// query, listed as they are.
     App,
 }
@@ -182,6 +191,16 @@ pub struct ReferencePickerEvent {
 }
 
 /// Callback invoked on every action of the picker.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ReferencePickerEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ReferencePickerOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ReferencePickerEvent) -> Update;
 impl_widget_callback!(
@@ -245,6 +264,14 @@ impl Default for ReferencePicker {
 
 impl ReferencePicker {
     /// A picker over `items`, filtering them itself, nothing typed.
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`ReferencePickerItemVec`, passed as `ReferencePickerItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ReferencePicker` instance ready for configuration or use.
     #[must_use]
     pub const fn create(items: ReferencePickerItemVec) -> Self {
         Self {
@@ -379,6 +406,11 @@ impl ReferencePicker {
     }
 
     /// The hook every action reports to.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ReferencePickerOnEventCallback` invoked by `ReferencePicker::set_on_event` (`ReferencePickerOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<ReferencePickerOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -388,6 +420,15 @@ impl ReferencePicker {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ReferencePickerOnEventCallback` invoked by `ReferencePicker::with_on_event` (`ReferencePickerOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ReferencePicker` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<ReferencePickerOnEventCallback>>(
         mut self,
@@ -527,6 +568,10 @@ pub(crate) struct ReferenceShared {
 
 impl ReferencePicker {
     /// Builds the reference-picker combobox DOM styled for the active theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ReferencePicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let items = self.items.as_slice();

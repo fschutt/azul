@@ -30,11 +30,11 @@ use azul_css::{
 
 use crate::widgets::themes::{OptionUiTheme, UiTheme};
 
-/// The semantic colour variant of a [`Badge`] (mirrors `button::ButtonType`).
+/// The semantic colour variant of a `Badge` (mirrors `button::ButtonType`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum BadgeKind {
-    /// Neutral grey badge — the default.
+    /// Neutral grey badge - the default.
     #[default]
     Default,
     /// Blue "primary" badge.
@@ -148,7 +148,7 @@ pub struct Badge {
     pub string: AzString,
     /// The colour variant.
     pub kind: BadgeKind,
-    /// The pill's CSS, or `None` for "no opinion" — in which case the style is
+    /// The pill's CSS, or `None` for "no opinion" - in which case the style is
     /// derived from `kind` at render time.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -232,6 +232,14 @@ fn build_badge_style(kind: BadgeKind) -> CssPropertyWithConditionsVec {
 
 impl Badge {
     /// Creates a new badge with the given text and the default (grey) kind.
+    ///
+    /// # Arguments
+    ///
+    /// * `string` - String string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Badge` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create(string: AzString) -> Self {
@@ -239,6 +247,15 @@ impl Badge {
     }
 
     /// Creates a new badge with the given text and color variant.
+    ///
+    /// # Arguments
+    ///
+    /// * `string` - String string (for example `"Hello"`).
+    /// * `kind` - Kind parameter (`BadgeKind`, passed as `BadgeKind`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Badge` instance initialized via `with_kind` (for example `Badge::with_kind(...)`).
     #[inline]
     #[must_use]
     pub const fn with_kind(string: AzString, kind: BadgeKind) -> Self {
@@ -309,6 +326,10 @@ impl Badge {
     /// The look comes from the theme module (`themes::flat::badge` /
     /// `themes::flora::badge`); `None` carries both
     /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Badge::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

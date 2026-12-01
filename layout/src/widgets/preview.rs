@@ -133,6 +133,16 @@ pub struct PreviewEvent {
 }
 
 /// Callback invoked for every change of the pane's size.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `PreviewEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type PreviewOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, PreviewEvent) -> Update;
 impl_widget_callback!(
     PreviewOnEvent,
@@ -211,6 +221,15 @@ impl_option!(PreviewBanner, OptionPreviewBanner, copy = false, [Debug, Clone]);
 
 impl PreviewBanner {
     /// A banner saying `text` in `tone`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `tone` - Tone parameter (`PreviewBannerTone`, passed as `PreviewBannerTone`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `PreviewBanner` instance ready for configuration or use.
     #[must_use]
     pub const fn create(text: AzString, tone: PreviewBannerTone) -> Self {
         Self {
@@ -274,6 +293,15 @@ impl_vec_mut!(PreviewDetail, PreviewDetailVec);
 
 impl PreviewDetail {
     /// A (?) button named `label` that opens `content`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `PreviewDetail` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, content: Dom) -> Self {
         Self {
@@ -346,6 +374,15 @@ impl_option!(Preview, OptionPreview, copy = false, [Debug, Clone]);
 
 impl Preview {
     /// An open Preview of `pane` beside `body`, docked by the form factor.
+    ///
+    /// # Arguments
+    ///
+    /// * `body` - Body parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `pane` - Pane parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Preview` instance ready for configuration or use.
     #[must_use]
     pub const fn create(body: Dom, pane: Dom) -> Self {
         Self {
@@ -513,6 +550,11 @@ impl Preview {
     }
 
     /// Every change of the pane's size.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `PreviewOnEventCallback` invoked by `Preview::set_on_event` (`PreviewOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<PreviewOnEventCallback>>(&mut self, data: RefAny, on_event: C) {
         self.on_event = OptionPreviewOnEvent::Some(PreviewOnEvent {
             refany: data,
@@ -520,7 +562,16 @@ impl Preview {
         });
     }
 
-    /// [`Self::set_on_event`] for the builder chain.
+    /// `set_on_event` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_event` - Callback of type `PreviewOnEventCallback` invoked by `Preview::with_on_event` (`PreviewOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Preview` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<PreviewOnEventCallback>>(mut self, data: RefAny, on_event: C) -> Self {
         self.set_on_event(data, on_event);
@@ -544,6 +595,10 @@ impl Preview {
     }
 
     /// The Preview's DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Preview::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         build(self)

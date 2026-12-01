@@ -57,8 +57,18 @@ static MODAL_CONTENT_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
     "__azul-native-modal-content",
 ))];
 
-/// Callback invoked when the modal closes - by its "×", by Escape. The
-/// [`ModalState`] carries the *new* (`false`) open value.
+/// Callback invoked when the modal closes - by its "x", by Escape. The
+/// `ModalState` carries the *new* (`false`) open value.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ModalState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ModalOnCloseCallbackType = extern "C" fn(RefAny, CallbackInfo, ModalState) -> Update;
 impl_widget_callback!(
     ModalOnClose,
@@ -93,7 +103,7 @@ pub struct Modal {
     pub title: AzString,
     /// The arbitrary content shown inside the panel.
     pub content: Dom,
-    /// Whether to render the "×" close button.
+    /// Whether to render the "x" close button.
     pub show_close_button: bool,
     /// Style of the modal window's root, behind the panel, or `None` for none:
     /// the modal is a dialog window of its own, there is no dimmed backdrop.
@@ -104,6 +114,7 @@ pub struct Modal {
     pub theme: OptionUiTheme,
 }
 
+/// Retained FFI state wrapper holding `Modal` visibility and dismiss callbacks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ModalStateWrapper {
@@ -113,7 +124,7 @@ pub struct ModalStateWrapper {
     pub on_close: OptionModalOnClose,
 }
 
-/// The open/closed state of a [`Modal`].
+/// The open/closed state of a `Modal`.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ModalState {
@@ -122,8 +133,16 @@ pub struct ModalState {
 }
 
 impl Modal {
-    /// Creates a new (closed) modal holding `content`, with a "×" close button
-    /// and no title.
+    /// Creates a new (closed) modal holding `content`, with a "x" close button and
+    /// no title.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`Dom`, for example `Dom::create_div()`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Modal` instance ready for configuration or use.
     #[must_use]
     pub fn create(content: Dom) -> Self {
         Self {
@@ -147,8 +166,8 @@ impl Modal {
             .unwrap_or_else(|| skin_of(self.theme).backdrop)
     }
 
-    /// Pick the widget theme. Unset (`None`), the modal follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the modal renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -198,7 +217,7 @@ impl Modal {
         self.modal_state.inner.open = open;
     }
 
-    /// Builder-style setter for the declared open state.
+    /// Builder-style setter for the initial open state.
     #[inline]
     #[must_use]
     pub const fn with_open(mut self, open: bool) -> Self {
@@ -206,7 +225,7 @@ impl Modal {
         self
     }
 
-    /// Sets whether the "×" close button is shown.
+    /// Sets whether the "x" close button is shown.
     #[inline]
     pub const fn set_close_button(&mut self, show: bool) {
         self.show_close_button = show;
@@ -221,7 +240,12 @@ impl Modal {
     }
 
     /// Sets the close callback (invoked with `open: false` whenever the user
-    /// closes the dialog: the "×", Escape).
+    /// closes the dialog: the "x", Escape).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_close` - Callback of type `ModalOnCloseCallback` invoked by `Modal::set_on_close` (`ModalOnCloseCallback` callback wrapper).
     #[inline]
     pub fn set_on_close<C: Into<ModalOnCloseCallback>>(&mut self, data: RefAny, on_close: C) {
         self.modal_state.on_close = Some(ModalOnClose {
@@ -232,6 +256,15 @@ impl Modal {
     }
 
     /// Builder-style setter for the close callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_close` - Callback of type `ModalOnCloseCallback` invoked by `Modal::with_on_close` (`ModalOnCloseCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Modal` with `on close` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_close<C: Into<ModalOnCloseCallback>>(
@@ -254,6 +287,10 @@ impl Modal {
 
     /// Renders the modal into a `Dom` subtree with the `__azul-native-modal`
     /// class (the backdrop).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Modal::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

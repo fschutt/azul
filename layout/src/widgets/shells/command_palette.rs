@@ -80,6 +80,16 @@ pub const ROW_SHORTCUT_CLASS: &str = "__azul-native-command-palette-row-shortcut
 pub const EMPTY_CLASS: &str = "__azul-native-command-palette-empty";
 
 /// Callback invoked when a command is run: its index in the table.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based item index (`usize`, for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellCommandPaletteOnRunCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     ShellCommandPaletteOnRun,
@@ -103,7 +113,17 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback invoked when the query changed: the app stores it and rebuilds
-/// with [`ShellCommandPalette::with_query`].
+/// with `ShellCommandPalette::with_query`.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated search or query text (for example `"export"`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellCommandPaletteOnQueryCallbackType =
     extern "C" fn(RefAny, CallbackInfo, AzString) -> Update;
 impl_widget_callback!(

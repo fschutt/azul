@@ -27,6 +27,11 @@ use azul_core::{
 use crate::window::FrameDamage;
 
 /// The function a frame tap calls: the data the app registered, and the frame.
+///
+/// # Arguments
+///
+/// * Caller-owned recorder or frame buffer consumer state wrapped in a `RefAny`.
+/// * Rendered CPU frame (`FrameTapInfo`) containing pixel dimensions, stride, and damaged dirty rectangles.
 pub type FrameTapCallbackType = extern "C" fn(RefAny, FrameTapInfo);
 
 /// A frame tap's function, as the functions of the C interface take it. (A plain function: a language
@@ -47,13 +52,21 @@ impl From<FrameTapCallbackType> for FrameTapCallback {
 
 impl FrameTapCallback {
     /// A function (of Rust or of C) as a tap's callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `FrameTapCallbackType` invoked by `FrameTapCallback::create` (`FrameTapCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FrameTapCallback` instance ready for configuration or use.
     #[must_use]
     pub const fn create(cb: FrameTapCallbackType) -> Self {
         Self { cb }
     }
 }
 
-/// What a window's frame tap hears of one frame.
+/// What a window's frame tap hears of one frame: its size and scale, the whole of it or the rectangles that changed (device pixels, x, y, width, height one after the other), and its pixels (RGBA, borrowed until the tap returns).
 #[repr(C)]
 #[derive(Clone)]
 pub struct FrameTapInfo {

@@ -158,6 +158,15 @@ pub struct IconGridItem {
 
 impl IconGridItem {
     /// An item labelled `label` showing the glyph `icon`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `icon` - Icon string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString, icon: AzString) -> Self {
         Self {
@@ -172,6 +181,10 @@ impl IconGridItem {
     }
 
     /// An empty item (no label, no icon).
+    ///
+    /// # Returns
+    ///
+    /// A new `IconGridItem` instance initialized via `empty` (for example `IconGridItem::empty(...)`).
     #[must_use]
     pub const fn empty() -> Self {
         Self::create(AzString::from_const_str(""), AzString::from_const_str(""))
@@ -251,7 +264,16 @@ impl azul_core::host_invoker::HostOut for IconGridItem {
     }
 }
 
-/// The DATA callback: the item at `index`.
+/// The data callback: the item at `index`.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Zero-based item index requested from the icon grid data source (for example `0`).
+///
+/// # Returns
+///
+/// `IconGridItem` containing the label, icon spec, and optional badge for the item at `index`.
 pub type IconGridDataSourceCallbackType = extern "C" fn(RefAny, usize) -> IconGridItem;
 impl_widget_callback!(
     IconGridDataSource,
@@ -338,7 +360,7 @@ impl Default for IconGridDrag {
     }
 }
 
-/// The state of a grid the APP keeps. Every [`IconGridEvent`] carries the
+/// The state of a grid the APP keeps. Every `IconGridEvent` carries the
 /// next one; store it and rebuild.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
@@ -355,6 +377,10 @@ pub struct IconGridView {
 
 impl IconGridView {
     /// Nothing selected, at the top.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridView` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self {
@@ -396,7 +422,7 @@ impl Default for IconGridView {
     }
 }
 
-/// What happened in the grid. Every event carries the next [`IconGridView`];
+/// What happened in the grid. Every event carries the next `IconGridView`;
 /// the kinds say what ELSE the app does.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -448,6 +474,15 @@ pub struct IconGridEvent {
 
 impl IconGridEvent {
     /// A `kind` event leaving `view`, nothing else set.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`IconGridEventKind`, passed as `IconGridEventKind`).
+    /// * `view` - View parameter (`IconGridView`, passed as `IconGridView`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: IconGridEventKind, view: IconGridView) -> Self {
         Self {
@@ -491,6 +526,16 @@ fn rename_cancelled(g: &IconGrid, index: usize) -> IconGridEvent {
 }
 
 /// Callback invoked for an action in the grid.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `IconGridEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type IconGridOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, IconGridEvent) -> Update;
 impl_widget_callback!(
     IconGridOnEvent,
@@ -527,6 +572,15 @@ pub struct IconGridGroup {
 
 impl IconGridGroup {
     /// A group from item `start`, headed `label`.
+    ///
+    /// # Arguments
+    ///
+    /// * `start` - Start value as `usize` (for example `0` or `1`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGridGroup` instance ready for configuration or use.
     #[must_use]
     pub const fn create(start: usize, label: AzString) -> Self {
         Self { start, label }
@@ -591,6 +645,16 @@ impl IconGrid {
     /// A grid of `count` items in a `width` x `height` px viewport: 96 x
     /// 104 px cells with 48 px icons, nothing selected, no data until
     /// `with_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `count` - Count value as `usize` (for example `0` or `1`).
+    /// * `width` - Horizontal size in logical pixels (for example `320.0`).
+    /// * `height` - Vertical size in logical pixels (for example `240.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconGrid` instance ready for configuration or use.
     #[must_use]
     pub fn create(count: usize, width: f32, height: f32) -> Self {
         Self {
@@ -635,6 +699,11 @@ impl IconGrid {
     }
 
     /// Where the items come from.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridDataSourceCallback` invoked by `IconGrid::set_data_source` (`IconGridDataSourceCallback` callback wrapper).
     pub fn set_data_source<C: Into<IconGridDataSourceCallback>>(&mut self, data: RefAny, callback: C) {
         self.data_source = OptionIconGridDataSource::Some(IconGridDataSource {
             refany: data,
@@ -643,6 +712,15 @@ impl IconGrid {
     }
 
     /// Builder method for `set_data_source`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridDataSourceCallback` invoked by `IconGrid::with_data_source` (`IconGridDataSourceCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconGrid` with `data source` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_data_source<C: Into<IconGridDataSourceCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_data_source(data, callback);
@@ -650,6 +728,11 @@ impl IconGrid {
     }
 
     /// Every action in the grid.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridOnEventCallback` invoked by `IconGrid::set_on_event` (`IconGridOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<IconGridOnEventCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_event = OptionIconGridOnEvent::Some(IconGridOnEvent {
             refany: data,
@@ -658,6 +741,15 @@ impl IconGrid {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `IconGridOnEventCallback` invoked by `IconGrid::with_on_event` (`IconGridOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconGrid` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<IconGridOnEventCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_event(data, callback);
@@ -748,6 +840,10 @@ impl IconGrid {
     }
 
     /// The grid's DOM: only the items in view, asked from the data callback.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `IconGrid::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = look_for(self.theme);

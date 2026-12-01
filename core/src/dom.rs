@@ -139,6 +139,7 @@ impl InputType {
     }
 }
 
+/// 64-bit WebRender hit-test and scroll/clip item tag identifier.
 // The tag a node is hit-tested by: made from the node's own place in its DOM
 // (`CssPropertyCache::generate_tag_ids`: its index plus one; 0 is "no tag"), never from
 // a counter - a counter made the tag numbers an artifact of allocation order, and the
@@ -146,6 +147,7 @@ impl InputType {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct TagId {
+    /// Raw 64-bit hit-test tag value.
     pub inner: u64,
 }
 
@@ -216,8 +218,7 @@ impl ::core::fmt::Debug for DomNodeHash {
     }
 }
 
-/// List of core DOM node types built into `azul`.
-/// This enum defines the building blocks of the UI, similar to HTML tags.
+/// List of core DOM node types built into `azul`. This enum defines the building blocks of the UI, similar to HTML tags.
 #[derive(Debug, Clone, PartialEq, Hash, Eq, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum NodeType {
@@ -252,10 +253,15 @@ pub enum NodeType {
     FigCaption,
     /// Headings.
     H1,
+    /// Level-2 heading element (`<h2>`).
     H2,
+    /// Level-3 heading element (`<h3>`).
     H3,
+    /// Level-4 heading element (`<h4>`).
     H4,
+    /// Level-5 heading element (`<h5>`).
     H5,
+    /// Level-6 heading element (`<h6>`).
     H6,
     /// Line break.
     Br,
@@ -441,13 +447,13 @@ pub enum NodeType {
     Svg,
     /// SVG `<g>` group element.
     SvgG,
-    /// SVG `<defs>` — reusable definitions (not rendered directly).
+    /// SVG `<defs>` - reusable definitions (not rendered directly).
     SvgDefs,
-    /// SVG `<symbol>` — like defs but with its own viewBox.
+    /// SVG `<symbol>` - like defs but with its own viewBox.
     SvgSymbol,
-    /// SVG `<use>` — references and instantiates a defs element.
+    /// SVG `<use>` - references and instantiates a defs element.
     SvgUse,
-    /// SVG `<switch>` — conditional processing.
+    /// SVG `<switch>` - conditional processing.
     SvgSwitch,
 
     // SVG elements — shape
@@ -615,7 +621,7 @@ pub enum NodeType {
     Image(BoxOrStatic<ImageRef>),
     /// `VirtualView` (embedded content) - payload stored in `NodeDataExt.virtual_view`
     VirtualView,
-    /// `<transient-window>` — a popup that is a real OS window drawn from this
+    /// `<transient-window>` - a popup that is a real OS window drawn from this
     /// node's subtree. Contributes nothing to layout while closed; when `open`
     /// the engine materialises the children as a window anchored to the PARENT.
     /// See `crate::transient`.
@@ -630,18 +636,18 @@ pub enum NodeType {
     /// these at end-of-layout and starts / stops the matching native
     /// subscription.
     GeolocationProbe(crate::geolocation::GeolocationProbeConfig),
-    /// THE canonical page-break element: an empty block the UA styles with
+    /// the canonical page-break element: an empty block the UA styles with
     /// `break-before: page`. The pagination estimator and a screen DOM
     /// treat it identically; sibling margins collapse through it, so
     /// materializing an estimated break does not move content. XML tag:
-    /// `<pagebreak/>`; constructor: [`Dom::create_page_break`].
+    /// `<pagebreak/>`; constructor: `Dom::create_page_break`.
     PageBreak,
     /// `<webview src=..>` - a native web view embedded as a replaced
     /// element (300x150 unless sized), the page in the node's `src`
     /// attribute. It reports its navigations, loads and title to the app as
     /// `ComponentEventFilter::WebView*` events; there is no script bridge.
     /// The config rides inline like `TransientWindow`'s. See
-    /// `crate::webview`; constructor: [`Dom::create_webview`].
+    /// `crate::webview`; constructor: `Dom::create_webview`.
     WebView(crate::webview::WebViewConfig),
     /// `::footnote-call`: the mark left in the text where a footnote
     /// (`float: footnote`) was taken out of the flow. Generated content,
@@ -653,7 +659,7 @@ pub enum NodeType {
     FootnoteMarker,
 }
 
-/// Type alias: `BoxOrStatic<ImageRef>` — used by `NodeType::Image` for FFI monomorphization.
+/// Type alias: `BoxOrStatic<ImageRef>` - used by `NodeType::Image` for FFI monomorphization.
 pub type BoxOrStaticImageRef = BoxOrStatic<ImageRef>;
 
 impl_option!(
@@ -910,6 +916,10 @@ impl NodeType {
     }
 
     /// Returns an owned copy of the string if this node is a text node, or `None` otherwise.
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_text(&self) -> Option<AzString> {
         match self {
@@ -1386,7 +1396,9 @@ impl crate::refany::RefAnyHolder for NodeData {
 #[repr(C, u8)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum IdOrClass {
+    /// HTML `#id` attribute selector entry.
     Id(AzString),
+    /// CSS `.class` attribute selector entry.
     Class(AzString),
 }
 
@@ -1434,7 +1446,9 @@ impl IdOrClass {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AttributeNameValue {
+    /// Attribute name (for example `"href"` or `"data-id"`).
     pub attr_name: AzString,
+    /// Attribute string value.
     pub value: AzString,
 }
 
@@ -1527,8 +1541,8 @@ pub enum AttributeType {
     /// first shows it, and when a rebuilt DOM adds it later (a dialog or an
     /// overview that opens takes the keyboard).
     ///
-    /// HTML semantics: the FIRST autofocus element in the document wins, and
-    /// it is focused WITHOUT showing a focus ring - the ring is for keyboard
+    /// HTML semantics: the first autofocus element in the document wins, and
+    /// it is focused without showing a focus ring - the ring is for keyboard
     /// navigation (`:focus-visible`), and a form that opens with its first
     /// field ringed looks like the user pressed Tab when they did not.
     Autofocus,
@@ -1743,8 +1757,11 @@ impl AttributeType {
 #[derive(Debug, Clone, PartialEq)]
 #[allow(variant_size_differences)]
 pub enum FluentArg {
+    /// UTF-8 string argument passed to Fluent message formatting.
     String(AzString),
+    /// Signed 32-bit integer argument passed to Fluent number/plural rules.
     I32(i32),
+    /// 32-bit floating-point argument passed to Fluent number formatting.
     F32(f32),
 }
 
@@ -1753,7 +1770,9 @@ pub enum FluentArg {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FluentArgKV {
+    /// Placeholder variable name referenced inside the Fluent message template.
     pub key: AzString,
+    /// Typed argument value substituted for `key` during localization.
     pub value: FluentArg,
 }
 
@@ -1817,8 +1836,7 @@ impl FluentArgKVVec {
     }
 }
 
-/// Represents all data associated with a single DOM node, such as its type,
-/// classes, IDs, callbacks, and inline styles.
+/// Represents all data associated with a single DOM node, such as its type, classes, IDs, callbacks, and inline styles.
 #[repr(C)]
 #[derive(Debug)]
 pub struct NodeData {
@@ -1832,7 +1850,7 @@ pub struct NodeData {
     /// Each rule carries conditions (@media/@os/:hover/...) and declarations; rules
     /// produced by parsing inline strings are tagged `rule_priority::INLINE`, while
     /// widget defaults pushed via `with_css_props` keep the same INLINE priority so
-    /// they override author CSS — preserving the cascade priority that the previous
+    /// they override author CSS - preserving the cascade priority that the previous
     /// per-property `css_props` field had.
     pub style: azul_css::css::Css,
     /// Packed flags: `tab_index` + contenteditable + `is_anonymous`.
@@ -1842,7 +1860,7 @@ pub struct NodeData {
     pub accessibility: Option<Box<AccessibilityInfo>>,
     /// Stores "extra", not commonly used data of the node: clip-mask, menus, etc.
     ///
-    /// SHOULD NOT EXPOSED IN THE API - necessary to retroactively add functionality
+    /// SHOULD not EXPOSED IN the API - necessary to retroactively add functionality
     /// to the node without breaking the ABI.
     extra: Option<Box<NodeDataExt>>,
     /// Fluent arguments for localizable text nodes.
@@ -2610,15 +2628,15 @@ impl Hash for NodeDataExt {
 ///
 /// ```rust,ignore
 /// fn merge_video_state(new_data: RefAny, old_data: RefAny) -> RefAny {
-///     // Transfer heavy resources from old to new
-///     if let (Some(mut new), Some(old)) = (
-///         new_data.downcast_mut::<VideoState>(),
-///         old_data.downcast_ref::<VideoState>()
-///     ) {
-///         new.decoder = old.decoder.take();
-///         new.gl_texture = old.gl_texture.take();
-///     }
-///     new_data // Return the merged state
+///  // Transfer heavy resources from old to new
+///  if let (Some(mut new), Some(old)) = (
+///  new_data.downcast_mut::<VideoState>(),
+///  old_data.downcast_ref::<VideoState>()
+///  ) {
+///  new.decoder = old.decoder.take();
+///  new.gl_texture = old.gl_texture.take();
+///  }
+///  new_data // Return the merged state
 /// }
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -2686,14 +2704,16 @@ impl_option!(
     [Debug, Clone]
 );
 
-/// Function pointer type for dataset merge callbacks.
+/// Function pointer signature for merging preserved node `RefAny` dataset state across DOM reconciliation.
 ///
-/// Arguments:
-/// - `new_data`: The new node's dataset (shallow clone, cheap)
-/// - `old_data`: The old node's dataset (shallow clone, cheap)
+/// # Arguments
 ///
-/// Returns:
-/// - The `RefAny` that should be used as the dataset for the new node
+/// * New node's `RefAny` dataset built in the current frame (shallow clone).
+/// * Previous node's `RefAny` dataset carried over from the prior frame (shallow clone).
+///
+/// # Returns
+///
+/// Merged `RefAny` dataset to store on the reconciled DOM node (for example retaining scroll offset or animation state from `old_data`).
 pub type DatasetMergeCallbackType = extern "C" fn(RefAny, RefAny) -> RefAny;
 
 impl Clone for NodeData {
@@ -2757,21 +2777,12 @@ unsafe impl Send for NodeData {}
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum TabIndex {
-    /// Automatic tab index, similar to simply setting `focusable = "true"` or `tabindex = 0`
-    /// (both have the effect of making the element focusable).
-    ///
-    /// Sidenote: See <https://www.w3.org/TR/html5/editing.html#sequential-focus-navigation-and-the-tabindex-attribute>
-    /// for interesting notes on tabindex and accessibility
+    /// Participates in automatic sequential keyboard focus order (`tabindex = 0`).
     #[default]
     Auto,
-    /// Set the tab index in relation to its parent element. I.e. if you have a list of elements,
-    /// the focusing order is restricted to the current parent.
-    ///
-    /// When pressing tab repeatedly, the focusing order will be
-    /// determined by `OverrideInParent` elements taking precedence among global order.
+    /// Overrides sequential focus order within the parent container using the given priority.
     OverrideInParent(u32),
-    /// Elements can be focused in callbacks, but are not accessible via
-    /// keyboard / tab navigation (-1).
+    /// Elements can be focused in callbacks, but are not accessible via keyboard / tab navigation (-1).
     NoKeyboardFocus,
 }
 
@@ -2800,17 +2811,18 @@ impl TabIndex {
 /// Packed representation of tab index + contenteditable flag.
 ///
 /// Bit layout (32 bits):
-///   [31]     contenteditable flag (1 = true)
-///   [30:29]  `tab_index` variant:
-///              00 = None (no tab index set)
-///              01 = Auto
-///              10 = `OverrideInParent` (value in bits [28:0])
-///              11 = `NoKeyboardFocus`
-///   [28]     `is_anonymous` (1 = anonymous box for table layout)
-///   [27:0]   `OverrideInParent` value (max ~268 million)
+///  [31] contenteditable flag (1 = true)
+///  [30:29] `tab_index` variant:
+///  00 = None (no tab index set)
+///  01 = Auto
+///  10 = `OverrideInParent` (value in bits [28:0])
+///  11 = `NoKeyboardFocus`
+///  [28] `is_anonymous` (1 = anonymous box for table layout)
+///  [27:0] `OverrideInParent` value (max ~268 million)
 #[repr(C)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct NodeFlags {
+    /// Packed 32-bit bitfield storing focusable/editable/tab-index flags for compact `NodeData` layout.
     pub inner: u32,
 }
 
@@ -2981,7 +2993,15 @@ fn accessibility_info_with_ruled_text(mut info: AccessibilityInfo) -> Accessibil
 }
 
 impl NodeData {
-    /// Creates a new `NodeData` instance from a given `NodeType`.
+    /// Creates an new, empty `NodeData` struct
+    ///
+    /// # Arguments
+    ///
+    /// * `node_type` - Node type parameter (`NodeType`, passed as `NodeType`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `NodeData` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub const fn create_node(node_type: NodeType) -> Self {
@@ -3009,12 +3029,24 @@ impl NodeData {
     }
 
     /// Returns an owned list of this node's attributes (`href`, `alt`, `data-*`, etc.).
+    ///
+    /// # Returns
+    ///
+    /// The requested attributes as `AttributeTypeVec` (passed as `AttributeTypeVec`).
     #[must_use]
     pub fn get_attributes(&self) -> AttributeTypeVec {
         self.attributes().clone()
     }
 
     /// Returns the string value of HTML attribute `name` (boolean flags return `"true"`, `contenteditable`/`tabindex` match HTML spelling), or `None` if absent.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_attribute(&self, name: &str) -> Option<AzString> {
         let number = |n: i32| -> AzString { n.to_string().into() };
@@ -3120,6 +3152,10 @@ impl NodeData {
     }
 
     /// Shorthand for `NodeData::create_node(NodeType::Body)`.
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_body` (for example `NodeData::create_body(...)`).
     #[inline]
     #[must_use]
     pub const fn create_body() -> Self {
@@ -3127,6 +3163,10 @@ impl NodeData {
     }
 
     /// Shorthand for `NodeData::create_node(NodeType::Div)`.
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_div` (for example `NodeData::create_div(...)`).
     #[inline]
     #[must_use]
     pub const fn create_div() -> Self {
@@ -3134,6 +3174,10 @@ impl NodeData {
     }
 
     /// Shorthand for `NodeData::create_node(NodeType::Br)`.
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_br` (for example `NodeData::create_br(...)`).
     #[inline]
     #[must_use]
     pub const fn create_br() -> Self {
@@ -3142,6 +3186,14 @@ impl NodeData {
 
     /// Creates a raw text leaf node for use inside a block-level container (`div`, `p`, `h1`, ...).
     /// Bare text nodes have no layout box and ignore styles, callbacks, `tab_index`, and `dataset`; prefer `Dom::create_*_with_text` constructors.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_text_do_not_use_without_block_level_wrapper` (for example `NodeData::create_text_do_not_use_without_block_level_wrapper(...)`).
     #[inline]
     pub fn create_text_do_not_use_without_block_level_wrapper<S: Into<AzString>>(value: S) -> Self {
         Self::create_node(NodeType::Text(BoxOrStatic::heap(
@@ -3150,12 +3202,30 @@ impl NodeData {
     }
 
     /// Shorthand for `NodeData::create_node(NodeType::Image(image_id))`.
+    ///
+    /// # Arguments
+    ///
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_image` (for example `NodeData::create_image(...)`).
     #[inline]
     #[must_use]
     pub fn create_image(image: ImageRef) -> Self {
         Self::create_node(NodeType::Image(BoxOrStatic::heap(image)))
     }
 
+    /// Constructs a `VirtualView` node initialized with user state `data` and virtual render `callback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `VirtualViewCallback` invoked by `NodeData::create_virtual_view` (`VirtualViewCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_virtual_view` (for example `NodeData::create_virtual_view(...)`).
     #[inline]
     pub fn create_virtual_view(data: RefAny, callback: impl Into<VirtualViewCallback>) -> Self {
         let mut nd = Self::create_node(NodeType::VirtualView);
@@ -3173,6 +3243,14 @@ impl NodeData {
     /// A `<webview>` showing the page `src`, its cookies and storage in the
     /// app's ephemeral store (see `NodeType::WebView`). The page is the
     /// node's `src` attribute, as on an iframe.
+    ///
+    /// # Arguments
+    ///
+    /// * `src` - Src string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_webview` (for example `NodeData::create_webview(...)`).
     #[must_use]
     pub fn create_webview(src: AzString) -> Self {
         Self::create_webview_with_config(src, crate::webview::WebViewConfig::ephemeral())
@@ -3180,6 +3258,15 @@ impl NodeData {
 
     /// `create_webview` with an explicit configuration (a persistent
     /// store: `WebViewConfig::persistent()`).
+    ///
+    /// # Arguments
+    ///
+    /// * `src` - Src string (for example `"Hello"`).
+    /// * `config` - Config parameter (`WebViewConfig`, passed as `WebViewConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_webview_with_config` (for example `NodeData::create_webview_with_config(...)`).
     #[must_use]
     pub fn create_webview_with_config(
         src: AzString,
@@ -3203,6 +3290,14 @@ impl NodeData {
     }
 
     /// Creates a button `NodeData` with accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_button` (for example `NodeData::create_button(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -3213,6 +3308,10 @@ impl NodeData {
     }
 
     /// Creates a button `NodeData` without accessibility information.
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_button_no_a11y` (for example `NodeData::create_button_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_button_no_a11y() -> Self {
@@ -3220,6 +3319,15 @@ impl NodeData {
     }
 
     /// Creates an anchor `NodeData` with an href and accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `href` - Href string (for example `"https://example.com"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_a` (for example `NodeData::create_a(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -3230,6 +3338,14 @@ impl NodeData {
     }
 
     /// Creates an anchor `NodeData` with an href but no accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `href` - Href string (for example `"https://example.com"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_a_no_a11y` (for example `NodeData::create_a_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_a_no_a11y(href: AzString) -> Self {
@@ -3237,6 +3353,17 @@ impl NodeData {
     }
 
     /// Creates an input `NodeData` with accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `input_type` - Input type string (for example `"Hello"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_input` (for example `NodeData::create_input(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -3255,6 +3382,16 @@ impl NodeData {
     }
 
     /// Creates an input `NodeData` without accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `input_type` - Input type string (for example `"Hello"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_input_no_a11y` (for example `NodeData::create_input_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_input_no_a11y(input_type: AzString, name: AzString, label: AzString) -> Self {
@@ -3265,6 +3402,16 @@ impl NodeData {
     }
 
     /// Creates a textarea `NodeData` with accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_textarea` (for example `NodeData::create_textarea(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -3277,6 +3424,15 @@ impl NodeData {
     }
 
     /// Creates a textarea `NodeData` without accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_textarea_no_a11y` (for example `NodeData::create_textarea_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_textarea_no_a11y(name: AzString, label: AzString) -> Self {
@@ -3286,6 +3442,16 @@ impl NodeData {
     }
 
     /// Creates a select `NodeData` with accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_select` (for example `NodeData::create_select(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -3298,6 +3464,15 @@ impl NodeData {
     }
 
     /// Creates a select `NodeData` without accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_select_no_a11y` (for example `NodeData::create_select_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_select_no_a11y(name: AzString, label: AzString) -> Self {
@@ -3307,6 +3482,14 @@ impl NodeData {
     }
 
     /// Creates a table `NodeData` with accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_table` (for example `NodeData::create_table(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -3317,14 +3500,26 @@ impl NodeData {
     }
 
     /// Creates a table `NodeData` without accessibility information.
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_table_no_a11y` (for example `NodeData::create_table_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_table_no_a11y() -> Self {
         Self::create_node(NodeType::Table)
     }
 
-    /// Creates a label `NodeData` with an associated control ID and accessibility
-    /// information.
+    /// Creates a label `NodeData` with an associated control ID and accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `for_id` - For id string (for example `"Hello"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_label` (for example `NodeData::create_label(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -3339,8 +3534,15 @@ impl NodeData {
         nd
     }
 
-    /// Creates a label `NodeData` with an associated control ID but no
-    /// accessibility information.
+    /// Creates a label `NodeData` with an associated control ID but no accessibility information.
+    ///
+    /// # Arguments
+    ///
+    /// * `for_id` - For id string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NodeData` instance initialized via `create_label_no_a11y` (for example `NodeData::create_label_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_label_no_a11y(for_id: AzString) -> Self {
@@ -3361,6 +3563,14 @@ impl NodeData {
     }
 
     /// Checks whether this node has the searched ID attached.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_id(&self, id: &str) -> bool {
         self.attributes()
@@ -3369,6 +3579,14 @@ impl NodeData {
     }
 
     /// Checks whether this node has the searched class attached.
+    ///
+    /// # Arguments
+    ///
+    /// * `class` - Class string (for example `"primary-btn"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_class(&self, class: &str) -> bool {
         self.attributes()
@@ -3376,6 +3594,11 @@ impl NodeData {
             .any(|attr| attr.as_class() == Some(class))
     }
 
+    /// Returns `true` if a context menu is attached to this node.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_context_menu(&self) -> bool {
         self.extra
@@ -3383,11 +3606,21 @@ impl NodeData {
             .is_some_and(|m| m.context_menu.is_some())
     }
 
+    /// Returns `true` if this node is a `NodeType::Text` leaf text node.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_text_node(&self) -> bool {
         matches!(self.node_type, NodeType::Text(_))
     }
 
+    /// Returns `true` if this node is a `NodeType::VirtualView` placeholder.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_virtual_view_node(&self) -> bool {
         matches!(self.node_type, NodeType::VirtualView)
@@ -3429,6 +3662,10 @@ impl NodeData {
     }
     /// Returns IDs and classes as a computed `IdOrClassVec`.
     /// Note: this allocates a new vec each time, prefer `has_id()`/`has_class()` for checks.
+    ///
+    /// # Returns
+    ///
+    /// The requested ids and classes as `IdOrClassVec` (passed as `IdOrClassVec`).
     #[inline]
     #[must_use]
     pub fn get_ids_and_classes(&self) -> IdOrClassVec {
@@ -3501,6 +3738,11 @@ impl NodeData {
             _ => None,
         }
     }
+    /// Returns the explicit `TabIndex` assigned to this node, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionTabIndex::Some(TabIndex)` when available, or `OptionTabIndex::None` if absent.
     #[inline]
     #[must_use]
     pub const fn get_tab_index(&self) -> Option<TabIndex> {
@@ -3523,6 +3765,10 @@ impl NodeData {
     }
 
     /// Returns whether this node is an anonymous box generated for table layout.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[inline]
     #[must_use]
     pub const fn is_anonymous(&self) -> bool {
@@ -3553,6 +3799,12 @@ impl NodeData {
     /// stylesheet `@keyframes`. `callback` is the TYPE-ERASED
     /// `azul_layout::callbacks::ZombieAnimFnType` fn pointer cast to
     /// `usize` (the type-erased `ZombieAnimCallback.cb`).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `callback` - Callback of type `ZombieAnimCallback` invoked by `NodeData::add_animation_callback` (`ZombieAnimCallback` callback wrapper).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
     pub fn add_animation_callback(
         &mut self,
         name: AzString,
@@ -3569,8 +3821,12 @@ impl NodeData {
             });
     }
 
-    /// Stamp an app-chosen marker string on this node — see
-    /// [`NodeDataExt::marker`]. `None` clears it.
+    /// Stamp an app-chosen marker string on this node - see
+    /// `NodeDataExt::marker`. `None` clears it.
+    ///
+    /// # Arguments
+    ///
+    /// * `marker` - Optional `OptionString` specifying marker (pass `None` to use the default or omit).
     pub fn set_marker(&mut self, marker: OptionString) {
         match marker {
             OptionString::None => {
@@ -3652,6 +3908,14 @@ impl NodeData {
     }
 
     /// Attaches an app-defined marker string resolvable to `(DomId, NodeId)` via `CallbackInfo::get_node_id_by_marker` without affecting CSS matching (`None` clears it).
+    ///
+    /// # Arguments
+    ///
+    /// * `marker` - Optional `OptionString` specifying marker (pass `None` to use the default or omit).
+    ///
+    /// # Returns
+    ///
+    /// Updated `NodeData` with `marker` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_marker(mut self, marker: OptionString) -> Self {
@@ -3675,6 +3939,11 @@ impl NodeData {
         self
     }
 
+    /// Replaces the optional `RefAny` dataset stored on this node.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Optional `OptionRefAny` specifying data (pass `None` to use the default or omit).
     pub fn set_dataset(&mut self, data: OptionRefAny) {
         match data {
             OptionRefAny::None => {
@@ -3692,6 +3961,10 @@ impl NodeData {
     /// Sets the IDs and classes by converting `IdOrClassVec` entries into
     /// `AttributeType::Id`/`AttributeType::Class` and merging them into `self.attributes`.
     /// Any existing Id/Class attributes are removed first.
+    ///
+    /// # Arguments
+    ///
+    /// * `ids_and_classes` - Ids and classes parameter (`IdOrClassVec`, passed as `IdOrClassVec`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -3710,6 +3983,11 @@ impl NodeData {
         }
         self.set_attributes(v.into());
     }
+    /// Replaces this node's entire callback vector.
+    ///
+    /// # Arguments
+    ///
+    /// * `callbacks` - Callbacks parameter (`CoreCallbackDataVec`, `CoreCallbackDataVec` callback wrapper).
     #[inline]
     pub fn set_callbacks(&mut self, callbacks: CoreCallbackDataVec) {
         self.callbacks = callbacks;
@@ -3769,6 +4047,11 @@ impl NodeData {
     pub fn set_style(&mut self, style: azul_css::css::Css) {
         self.style = style;
     }
+    /// Attaches an alpha `ImageMask` clip mask to this node.
+    ///
+    /// # Arguments
+    ///
+    /// * `clip_mask` - Clip mask parameter (`ImageMask`, passed as `ImageMask`).
     #[inline]
     pub fn set_clip_mask(&mut self, clip_mask: ImageMask) {
         self.extra
@@ -3781,14 +4064,29 @@ impl NodeData {
             .get_or_insert_with(|| Box::new(NodeDataExt::default()))
             .svg_data = Some(data);
     }
+    /// Sets the keyboard `TabIndex` focus flag on this node.
+    ///
+    /// # Arguments
+    ///
+    /// * `tab_index` - Tab index parameter (`TabIndex`, passed as `TabIndex`).
     #[inline]
     pub const fn set_tab_index(&mut self, tab_index: TabIndex) {
         self.flags.set_tab_index(Some(tab_index));
     }
+    /// Sets the contenteditable flag for this node, enabling inline text editing.
+    ///
+    /// # Arguments
+    ///
+    /// * `contenteditable` - Boolean flag controlling `contenteditable` (`true` or `false`).
     #[inline]
     pub const fn set_contenteditable(&mut self, contenteditable: bool) {
         self.flags.set_contenteditable_mut(contenteditable);
     }
+    /// Returns whether this node is marked as contenteditable.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[inline]
     #[must_use]
     pub const fn is_contenteditable(&self) -> bool {
@@ -3798,6 +4096,10 @@ impl NodeData {
     ///
     /// The texts it speaks hold their characters as the input rule has them
     /// (`azul_css::input_chars`), as every text a node is given does.
+    ///
+    /// # Arguments
+    ///
+    /// * `accessibility_info` - Accessibility info parameter (`AccessibilityInfo`, passed as `AccessibilityInfo`).
     #[inline]
     pub fn set_accessibility_info(&mut self, accessibility_info: AccessibilityInfo) {
         self.accessibility = Some(Box::new(accessibility_info_with_ruled_text(
@@ -3806,16 +4108,30 @@ impl NodeData {
     }
 
     /// Marks this node as an anonymous box (generated for table layout).
+    ///
+    /// # Arguments
+    ///
+    /// * `is_anonymous` - Whether to anonymous (`true` or `false`).
     #[inline]
     pub const fn set_anonymous(&mut self, is_anonymous: bool) {
         self.flags.set_anonymous(is_anonymous);
     }
+    /// Attaches a retained `Menu` as this node's menu bar.
+    ///
+    /// # Arguments
+    ///
+    /// * `menu_bar` - Menu bar parameter (`Menu`, passed as `Menu`).
     #[inline]
     pub fn set_menu_bar(&mut self, menu_bar: Menu) {
         self.extra
             .get_or_insert_with(|| Box::new(NodeDataExt::default()))
             .menu_bar = Some(Box::new(menu_bar));
     }
+    /// Attaches a retained `Menu` as this node's context menu.
+    ///
+    /// # Arguments
+    ///
+    /// * `context_menu` - Context menu parameter (`Menu`, passed as `Menu`).
     #[inline]
     pub fn set_context_menu(&mut self, context_menu: Menu) {
         self.extra
@@ -3906,6 +4222,10 @@ impl NodeData {
     }
 
     /// Sets a callback invoked during reconciliation to transfer state from a previous frame's dataset to the new node's dataset when their runtime types match.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback` - Callback of type `DatasetMergeCallback` invoked by `NodeData::set_merge_callback` (`DatasetMergeCallback` callback wrapper).
     #[inline]
     pub fn set_merge_callback<C: Into<DatasetMergeCallback>>(&mut self, callback: C) {
         self.extra
@@ -3914,6 +4234,10 @@ impl NodeData {
     }
 
     /// Gets the merge callback for this node, if set.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDatasetMergeCallback::Some(DatasetMergeCallback)` when available, or `OptionDatasetMergeCallback::None` if absent.
     #[inline]
     #[must_use]
     pub fn get_merge_callback(&self) -> Option<DatasetMergeCallback> {
@@ -3923,6 +4247,11 @@ impl NodeData {
     }
 
     /// Registers a lazy content builder for `<transient-window>`, invoked only when the popup or window becomes visible.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TransientContentCallback` invoked by `NodeData::set_transient_content` (`TransientContentCallback` callback wrapper).
     #[inline]
     pub fn set_transient_content<C: Into<TransientContentCallback>>(
         &mut self,
@@ -3985,6 +4314,13 @@ impl NodeData {
         self
     }
 
+    /// Appends an event callback entry (`event`, `data`, `callback`) to this node.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - Event filter determining when the callback triggers (for example `EventFilter::Hover(HoverEventFilter::MouseUp)`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `NodeData::add_callback` (`CallbackType` callback wrapper).
     #[inline]
     pub fn add_callback<C: Into<CoreCallback>>(
         &mut self,
@@ -3999,6 +4335,11 @@ impl NodeData {
         self.callbacks = v.into();
     }
 
+    /// Appends an HTML `id` attribute to this node.
+    ///
+    /// # Arguments
+    ///
+    /// * `s` - S string (for example `"Hello"`).
     #[inline]
     pub fn add_id(&mut self, s: AzString) {
         let mut v: AttributeTypeVec = Vec::new().into();
@@ -4007,6 +4348,11 @@ impl NodeData {
         v.push(AttributeType::Id(s));
         self.set_attributes(v.into());
     }
+    /// Appends a CSS `class` attribute to this node.
+    ///
+    /// # Arguments
+    ///
+    /// * `s` - S string (for example `"Hello"`).
     #[inline]
     pub fn add_class(&mut self, s: AzString) {
         let mut v: AttributeTypeVec = Vec::new().into();
@@ -4020,6 +4366,10 @@ impl NodeData {
     ///
     /// Wraps the property in a single-declaration rule at `rule_priority::INLINE`
     /// and appends it to this node's inline style.
+    ///
+    /// # Arguments
+    ///
+    /// * `p` - P parameter (`CssPropertyWithConditions`, passed as `CssPropertyWithConditions`).
     #[inline]
     pub fn add_css_property(&mut self, p: CssPropertyWithConditions) {
         use azul_css::css::{rule_priority, CssDeclaration, CssPath, CssRuleBlock};
@@ -4140,6 +4490,15 @@ impl NodeData {
         self.set_tab_index(tab_index);
         self
     }
+    /// Builder method to set contenteditable and return self.
+    ///
+    /// # Arguments
+    ///
+    /// * `contenteditable` - Boolean flag controlling `contenteditable` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `NodeData` with `contenteditable` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub const fn with_contenteditable(mut self, contenteditable: bool) -> Self {
@@ -4217,6 +4576,14 @@ impl NodeData {
     }
 
     /// Sets a callback invoked during reconciliation to transfer state from a previous frame's dataset to the new node's dataset when their runtime types match.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback` - Callback of type `DatasetMergeCallback` invoked by `NodeData::with_merge_callback` (`DatasetMergeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `NodeData` with `merge callback` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_merge_callback<C: Into<DatasetMergeCallback>>(mut self, callback: C) -> Self {
@@ -4345,6 +4712,11 @@ impl NodeData {
         copy
     }
 
+    /// Returns `true` if this node can receive keyboard focus via `TabIndex`, focus callbacks, form controls, links, or `contenteditable`.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_focusable(&self) -> bool {
         // Inherently focusable elements per HTML spec
@@ -4615,6 +4987,11 @@ impl NodeData {
         )
     }
 
+    /// Formats the closing HTML tag string for debug tree printing (for example `"</div>"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn debug_print_end(&self) -> String {
         let html_type = self.node_type.get_path();
@@ -4657,6 +5034,7 @@ impl crate::events::Focusable for NodeData {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
 #[repr(C)]
 pub struct DomId {
+    /// Zero-based numeric identifier distinguishing root and `VirtualView` DOM trees (`0` = root).
     pub inner: usize,
 }
 
@@ -4745,7 +5123,7 @@ impl DomNodeId {
 /// anything back from it. It's designed for ease of construction.
 ///
 /// This is the "slow" tree-based DOM. For bulk construction (XML parsing),
-/// use `FastDom` which builds flat arenas directly and skips the tree→arena conversion.
+/// use `FastDom` which builds flat arenas directly and skips the tree->arena conversion.
 #[repr(C)]
 #[derive(PartialEq, Clone)]
 pub struct Dom {
@@ -4753,10 +5131,9 @@ pub struct Dom {
     pub root: NodeData,
     /// The children of this DOM node.
     pub children: DomVec,
-    /// Ordered list of CSS stylesheets to apply to this DOM subtree.
-    /// Stylesheets are applied in push order during the single deferred cascade pass.
-    /// Later entries override earlier ones (higher cascade priority).
+    /// Ordered list of CSS stylesheets applied to this DOM subtree during styling (later entries take precedence).
     pub css: azul_css::css::CssVec,
+    /// Cached descendant node count maintained by `fixup_children_estimated` for fast pre-allocation during styling and layout.
     // Tracks the number of sub-children of the current children, so that
     // the `Dom` can be converted into a `CompactDom`.
     //
@@ -4893,6 +5270,14 @@ impl Dom {
 
     /// Creates an empty DOM with a given `NodeType`. Doesn't allocate until
     /// you add at least one child node.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_type` - Node type parameter (`NodeType`, passed as `NodeType`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_node` (for example `Dom::create_node(...)`).
     #[inline]
     #[must_use]
     pub fn create_node(node_type: NodeType) -> Self {
@@ -4903,6 +5288,15 @@ impl Dom {
             estimated_total_children: 0,
         }
     }
+    /// Creates a single-node `Dom` wrapping a preconfigured `NodeData`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_data` - Node data parameter (`NodeData`, passed as `NodeData`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_from_data` (for example `Dom::create_from_data(...)`).
     #[inline]
     #[must_use]
     pub fn create_from_data(node_data: NodeData) -> Self {
@@ -4917,6 +5311,10 @@ impl Dom {
     // Document Structure Elements
 
     /// Creates the root `<html>` document element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_html` (for example `Dom::create_html(...)`).
     #[inline]
     #[must_use]
     pub const fn create_html() -> Self {
@@ -4929,6 +5327,10 @@ impl Dom {
     }
 
     /// Creates a `<head>` document metadata element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_head` (for example `Dom::create_head(...)`).
     #[inline]
     #[must_use]
     pub const fn create_head() -> Self {
@@ -4940,6 +5342,11 @@ impl Dom {
         }
     }
 
+    /// Creates a root `<body>` DOM element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_body` (for example `Dom::create_body(...)`).
     #[inline]
     #[must_use]
     pub const fn create_body() -> Self {
@@ -4952,6 +5359,10 @@ impl Dom {
     }
 
     /// Creates an empty `<div>` block container element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_div` (for example `Dom::create_div(...)`).
     #[inline]
     #[must_use]
     pub const fn create_div() -> Self {
@@ -4966,6 +5377,10 @@ impl Dom {
     // Semantic Structure Elements
 
     /// Creates an `<article>` self-contained content element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_article` (for example `Dom::create_article(...)`).
     #[inline]
     #[must_use]
     pub const fn create_article() -> Self {
@@ -4978,6 +5393,10 @@ impl Dom {
     }
 
     /// Creates a `<section>` thematic grouping element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_section` (for example `Dom::create_section(...)`).
     #[inline]
     #[must_use]
     pub const fn create_section() -> Self {
@@ -4990,6 +5409,10 @@ impl Dom {
     }
 
     /// Creates a `<nav>` navigation section element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_nav` (for example `Dom::create_nav(...)`).
     #[inline]
     #[must_use]
     pub const fn create_nav() -> Self {
@@ -5002,6 +5425,10 @@ impl Dom {
     }
 
     /// Creates an `<aside>` complementary content element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_aside` (for example `Dom::create_aside(...)`).
     #[inline]
     #[must_use]
     pub const fn create_aside() -> Self {
@@ -5014,6 +5441,10 @@ impl Dom {
     }
 
     /// Creates a `<header>` introductory or navigation section element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_header` (for example `Dom::create_header(...)`).
     #[inline]
     #[must_use]
     pub const fn create_header() -> Self {
@@ -5026,6 +5457,10 @@ impl Dom {
     }
 
     /// Creates a `<footer>` section footer element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_footer` (for example `Dom::create_footer(...)`).
     #[inline]
     #[must_use]
     pub const fn create_footer() -> Self {
@@ -5038,6 +5473,10 @@ impl Dom {
     }
 
     /// Creates a `<main>` primary content element (use at most one per page).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_main` (for example `Dom::create_main(...)`).
     #[inline]
     #[must_use]
     pub const fn create_main() -> Self {
@@ -5050,6 +5489,10 @@ impl Dom {
     }
 
     /// Creates a `<figure>` element for self-contained content such as diagrams or code listings.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_figure` (for example `Dom::create_figure(...)`).
     #[inline]
     #[must_use]
     pub const fn create_figure() -> Self {
@@ -5062,6 +5505,10 @@ impl Dom {
     }
 
     /// Creates a `<figcaption>` caption element for `<figure>`.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_figcaption` (for example `Dom::create_figcaption(...)`).
     #[inline]
     #[must_use]
     pub const fn create_figcaption() -> Self {
@@ -5077,8 +5524,11 @@ impl Dom {
 
     /// Creates a details disclosure element without accessibility information.
     ///
-    /// Prefer [`Dom::create_details`] so that screen readers announce the
-    /// disclosure widget's purpose.
+    /// Prefer `create_details` so that screen readers announce the disclosure widget's purpose.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_details_no_a11y` (for example `Dom::create_details_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_details_no_a11y() -> Self {
@@ -5091,6 +5541,14 @@ impl Dom {
     }
 
     /// Creates a `<details>` disclosure element with accessibility metadata `aria` (should contain a `<summary>`).
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_details` (for example `Dom::create_details(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -5100,8 +5558,11 @@ impl Dom {
 
     /// Creates an empty summary element for details without accessibility information.
     ///
-    /// Prefer [`Dom::create_summary`] so that screen readers can announce the
-    /// disclosure heading.
+    /// Prefer `create_summary` so that screen readers can announce the disclosure heading.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_summary_no_a11y` (for example `Dom::create_summary_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_summary_no_a11y() -> Self {
@@ -5114,6 +5575,14 @@ impl Dom {
     }
 
     /// Creates an empty `<summary>` element (used as the first child heading of `<details>`) with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_summary` (for example `Dom::create_summary(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -5123,8 +5592,15 @@ impl Dom {
 
     /// Creates a summary element with text without accessibility information.
     ///
-    /// Prefer [`Dom::create_summary_with_text`] so that screen readers
-    /// announce the disclosure heading.
+    /// Prefer `create_summary_with_text` so that screen readers announce the disclosure heading.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_summary_with_text_no_a11y` (for example `Dom::create_summary_with_text_no_a11y(...)`).
     #[inline]
     pub fn create_summary_with_text_no_a11y<S: Into<AzString>>(text: S) -> Self {
         Self::create_summary_no_a11y().with_child(
@@ -5132,12 +5608,16 @@ impl Dom {
         )
     }
 
-    /// Creates a summary element with text and accessibility information for details.
+    /// Creates a `<summary>` element with `text` and accessibility metadata `aria`.
     ///
-    /// **Accessibility**: The visible heading/label for `<details>`.
-    /// Must be the first child of details. Keyboard accessible (Enter/Space to toggle).
+    /// # Arguments
     ///
-    /// Use [`Dom::create_summary_with_text_no_a11y`] only as a deliberate escape hatch.
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_summary_with_text` (for example `Dom::create_summary_with_text(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -5147,8 +5627,12 @@ impl Dom {
 
     /// Creates a dialog element without accessibility information.
     ///
-    /// Prefer [`Dom::create_dialog`] so that the dialog's purpose, modality,
+    /// Prefer `Dom::create_dialog` so that the dialog's purpose, modality,
     /// and described-by relationship are surfaced to assistive technologies.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dialog_no_a11y` (for example `Dom::create_dialog_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_dialog_no_a11y() -> Self {
@@ -5161,6 +5645,14 @@ impl Dom {
     }
 
     /// Creates a `<dialog>` element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`DialogAriaInfo`, passed as `DialogAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dialog` (for example `Dom::create_dialog(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -5170,6 +5662,11 @@ impl Dom {
 
     // Basic Structural Elements
 
+    /// Creates an inline `<br>` line-break DOM element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_br` (for example `Dom::create_br(...)`).
     #[inline]
     #[must_use]
     pub const fn create_br() -> Self {
@@ -5182,18 +5679,43 @@ impl Dom {
     }
     /// Creates a raw text leaf node for use inside a block-level container (`div`, `p`, `h1`, ...).
     /// Bare text nodes have no layout box and ignore styles, callbacks, `tab_index`, and `dataset`; prefer `create_*_with_text` constructors.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_text_do_not_use_without_block_level_wrapper` (for example `Dom::create_text_do_not_use_without_block_level_wrapper(...)`).
     #[inline]
     pub fn create_text_do_not_use_without_block_level_wrapper<S: Into<AzString>>(value: S) -> Self {
         Self::create_node(NodeType::Text(BoxOrStatic::heap(
             azul_css::input_chars::normalize_input_az_string(value.into()),
         )))
     }
+    /// Creates an `<img>` / replaced image DOM element backed by `image`.
+    ///
+    /// # Arguments
+    ///
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_image` (for example `Dom::create_image(...)`).
     #[inline]
     #[must_use]
     pub fn create_image(image: ImageRef) -> Self {
         Self::create_node(NodeType::Image(BoxOrStatic::heap(image)))
     }
     /// Creates an `<icon>` node resolved during styling by the active icon provider.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_icon` (for example `Dom::create_icon(...)`).
     #[inline]
     pub fn create_icon<S: Into<AzString>>(icon_name: S) -> Self {
         // The empty text leaf is where icon resolution writes a font icon's
@@ -5207,6 +5729,14 @@ impl Dom {
 
     /// Creates a `VirtualView`-backed icon that can be swapped at runtime via `CallbackInfo::set_icon` without rebuilding the parent layout.
     /// Sizes like a replaced element (`auto` uses the icon's natural dimensions).
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_icon_view` (for example `Dom::create_icon_view(...)`).
     #[inline]
     #[must_use]
     #[cfg(feature = "css_parser")]
@@ -5217,6 +5747,15 @@ impl Dom {
     /// `create_icon_view` whose icon is styled with `css` (a
     /// declaration list, as `with_css` takes it), on the icon inside the
     /// view: a swappable icon drawn at the size its page asks for.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    /// * `css` - Css string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_icon_view_with_css` (for example `Dom::create_icon_view_with_css(...)`).
     #[inline]
     #[must_use]
     #[cfg(feature = "css_parser")]
@@ -5227,12 +5766,30 @@ impl Dom {
         crate::icon::icon_view(icon_name, css)
     }
 
+    /// Creates a scrollable virtualized container node populated dynamically by `callback` with state `data`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `VirtualViewCallback` invoked by `Dom::create_virtual_view` (`VirtualViewCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_virtual_view` (for example `Dom::create_virtual_view(...)`).
     #[inline]
     pub fn create_virtual_view(data: RefAny, callback: impl Into<VirtualViewCallback>) -> Self {
         Self::create_from_data(NodeData::create_virtual_view(data, callback))
     }
 
     /// Creates an invisible probe node that starts platform geolocation updates while present in the active DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`GeolocationProbeConfig`, passed as `GeolocationProbeConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_geolocation_probe` (for example `Dom::create_geolocation_probe(...)`).
     #[inline]
     #[must_use]
     pub fn create_geolocation_probe(config: crate::geolocation::GeolocationProbeConfig) -> Self {
@@ -5241,6 +5798,14 @@ impl Dom {
 
     /// Creates a `<webview>` element displaying `src` (defaults to 300x150 unless sized via CSS or attributes).
     /// Emits navigation, load, and title events readable via `CallbackInfo::get_webview_event`; updating `src` or calling `CallbackInfo::webview_navigate` navigates the view.
+    ///
+    /// # Arguments
+    ///
+    /// * `src` - Src string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_webview` (for example `Dom::create_webview(...)`).
     #[inline]
     #[must_use]
     pub fn create_webview(src: AzString) -> Self {
@@ -5249,6 +5814,15 @@ impl Dom {
 
     /// `create_webview` with an explicit configuration, e.g. the
     /// app's persistent store (`WebViewConfig::persistent()`).
+    ///
+    /// # Arguments
+    ///
+    /// * `src` - Src string (for example `"Hello"`).
+    /// * `config` - Config parameter (`WebViewConfig`, passed as `WebViewConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_webview_with_config` (for example `Dom::create_webview_with_config(...)`).
     #[inline]
     #[must_use]
     pub fn create_webview_with_config(
@@ -5261,6 +5835,10 @@ impl Dom {
     // Semantic HTML Elements with Accessibility Guidance
 
     /// Creates an empty `<p>` paragraph element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_p` (for example `Dom::create_p(...)`).
     #[inline]
     #[must_use]
     pub const fn create_p() -> Self {
@@ -5273,6 +5851,10 @@ impl Dom {
     }
 
     /// Creates an empty `<h1>` top-level heading element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h1` (for example `Dom::create_h1(...)`).
     #[inline]
     #[must_use]
     pub const fn create_h1() -> Self {
@@ -5285,6 +5867,14 @@ impl Dom {
     }
 
     /// Creates an `<h1>` top-level heading element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h1_with_text` (for example `Dom::create_h1_with_text(...)`).
     #[inline]
     pub fn create_h1_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_h1().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5293,6 +5883,10 @@ impl Dom {
     }
 
     /// Creates an empty `<h2>` section heading element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h2` (for example `Dom::create_h2(...)`).
     #[inline]
     #[must_use]
     pub const fn create_h2() -> Self {
@@ -5305,6 +5899,14 @@ impl Dom {
     }
 
     /// Creates an `<h2>` section heading element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h2_with_text` (for example `Dom::create_h2_with_text(...)`).
     #[inline]
     pub fn create_h2_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_h2().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5313,6 +5915,10 @@ impl Dom {
     }
 
     /// Creates an empty `<h3>` subsection heading element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h3` (for example `Dom::create_h3(...)`).
     #[inline]
     #[must_use]
     pub const fn create_h3() -> Self {
@@ -5325,6 +5931,14 @@ impl Dom {
     }
 
     /// Creates an `<h3>` heading element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h3_with_text` (for example `Dom::create_h3_with_text(...)`).
     #[inline]
     pub fn create_h3_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_h3().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5333,6 +5947,10 @@ impl Dom {
     }
 
     /// Creates an empty heading level 4 element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h4` (for example `Dom::create_h4(...)`).
     #[inline]
     #[must_use]
     pub const fn create_h4() -> Self {
@@ -5345,6 +5963,14 @@ impl Dom {
     }
 
     /// Creates an `<h4>` heading element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h4_with_text` (for example `Dom::create_h4_with_text(...)`).
     #[inline]
     pub fn create_h4_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_h4().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5353,6 +5979,10 @@ impl Dom {
     }
 
     /// Creates an empty heading level 5 element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h5` (for example `Dom::create_h5(...)`).
     #[inline]
     #[must_use]
     pub const fn create_h5() -> Self {
@@ -5365,6 +5995,14 @@ impl Dom {
     }
 
     /// Creates an `<h5>` heading element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h5_with_text` (for example `Dom::create_h5_with_text(...)`).
     #[inline]
     pub fn create_h5_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_h5().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5373,6 +6011,10 @@ impl Dom {
     }
 
     /// Creates an empty heading level 6 element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h6` (for example `Dom::create_h6(...)`).
     #[inline]
     #[must_use]
     pub const fn create_h6() -> Self {
@@ -5385,6 +6027,14 @@ impl Dom {
     }
 
     /// Creates an `<h6>` heading element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_h6_with_text` (for example `Dom::create_h6_with_text(...)`).
     #[inline]
     pub fn create_h6_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_h6().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5393,6 +6043,10 @@ impl Dom {
     }
 
     /// Creates an empty `<span>` inline container element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_span` (for example `Dom::create_span(...)`).
     #[inline]
     #[must_use]
     pub const fn create_span() -> Self {
@@ -5405,6 +6059,14 @@ impl Dom {
     }
 
     /// Creates a `<span>` inline container containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_span_with_text` (for example `Dom::create_span_with_text(...)`).
     #[inline]
     pub fn create_span_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_span().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5413,6 +6075,10 @@ impl Dom {
     }
 
     /// Creates an empty `<strong>` strong-importance element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_strong` (for example `Dom::create_strong(...)`).
     #[inline]
     #[must_use]
     pub const fn create_strong() -> Self {
@@ -5425,6 +6091,14 @@ impl Dom {
     }
 
     /// Creates a `<strong>` strong-importance element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_strong_with_text` (for example `Dom::create_strong_with_text(...)`).
     #[inline]
     pub fn create_strong_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_strong().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5433,6 +6107,10 @@ impl Dom {
     }
 
     /// Creates an empty `<em>` stress-emphasis element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_em` (for example `Dom::create_em(...)`).
     #[inline]
     #[must_use]
     pub const fn create_em() -> Self {
@@ -5445,6 +6123,14 @@ impl Dom {
     }
 
     /// Creates an `<em>` stress-emphasis element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_em_with_text` (for example `Dom::create_em_with_text(...)`).
     #[inline]
     pub fn create_em_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_em().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5453,6 +6139,10 @@ impl Dom {
     }
 
     /// Creates an empty `<code>` inline code element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_code` (for example `Dom::create_code(...)`).
     #[inline]
     #[must_use]
     pub fn create_code() -> Self {
@@ -5460,6 +6150,14 @@ impl Dom {
     }
 
     /// Creates a `<code>` inline code element containing `code`.
+    ///
+    /// # Arguments
+    ///
+    /// * `code` - Code string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_code_with_text` (for example `Dom::create_code_with_text(...)`).
     #[inline]
     pub fn create_code_with_text<S: Into<AzString>>(code: S) -> Self {
         Self::create_code().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5468,6 +6166,10 @@ impl Dom {
     }
 
     /// Creates an empty `<pre>` preformatted text element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_pre` (for example `Dom::create_pre(...)`).
     #[inline]
     #[must_use]
     pub fn create_pre() -> Self {
@@ -5475,6 +6177,14 @@ impl Dom {
     }
 
     /// Creates a `<pre>` preformatted text element preserving whitespace and line breaks.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_pre_with_text` (for example `Dom::create_pre_with_text(...)`).
     #[inline]
     pub fn create_pre_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_pre().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5483,6 +6193,10 @@ impl Dom {
     }
 
     /// Creates an empty `<blockquote>` quotation element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_blockquote` (for example `Dom::create_blockquote(...)`).
     #[inline]
     #[must_use]
     pub fn create_blockquote() -> Self {
@@ -5490,6 +6204,14 @@ impl Dom {
     }
 
     /// Creates a `<blockquote>` quotation element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_blockquote_with_text` (for example `Dom::create_blockquote_with_text(...)`).
     #[inline]
     pub fn create_blockquote_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_blockquote().with_child(
@@ -5498,6 +6220,10 @@ impl Dom {
     }
 
     /// Creates an empty `<cite>` citation element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_cite` (for example `Dom::create_cite(...)`).
     #[inline]
     #[must_use]
     pub fn create_cite() -> Self {
@@ -5505,6 +6231,14 @@ impl Dom {
     }
 
     /// Creates a `<cite>` citation element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_cite_with_text` (for example `Dom::create_cite_with_text(...)`).
     #[inline]
     pub fn create_cite_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_cite().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5513,6 +6247,10 @@ impl Dom {
     }
 
     /// Creates an empty `<abbr>` abbreviation element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_abbr` (for example `Dom::create_abbr(...)`).
     #[inline]
     #[must_use]
     pub fn create_abbr() -> Self {
@@ -5520,6 +6258,15 @@ impl Dom {
     }
 
     /// Creates an `<abbr>` element displaying `abbr_text` with full expansion in its `title` attribute.
+    ///
+    /// # Arguments
+    ///
+    /// * `abbr_text` - Abbr text string (for example `"Hello"`).
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_abbr_with_title` (for example `Dom::create_abbr_with_title(...)`).
     #[inline]
     #[must_use]
     pub fn create_abbr_with_title(abbr_text: AzString, title: AzString) -> Self {
@@ -5531,6 +6278,10 @@ impl Dom {
     }
 
     /// Creates an empty `<kbd>` keyboard-input element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_kbd` (for example `Dom::create_kbd(...)`).
     #[inline]
     #[must_use]
     pub fn create_kbd() -> Self {
@@ -5538,6 +6289,14 @@ impl Dom {
     }
 
     /// Creates a `<kbd>` keyboard-input element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_kbd_with_text` (for example `Dom::create_kbd_with_text(...)`).
     #[inline]
     pub fn create_kbd_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_kbd().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5546,6 +6305,10 @@ impl Dom {
     }
 
     /// Creates an empty `<samp>` sample-output element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_samp` (for example `Dom::create_samp(...)`).
     #[inline]
     #[must_use]
     pub fn create_samp() -> Self {
@@ -5553,6 +6316,14 @@ impl Dom {
     }
 
     /// Creates a `<samp>` sample-output element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_samp_with_text` (for example `Dom::create_samp_with_text(...)`).
     #[inline]
     pub fn create_samp_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_samp().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5561,6 +6332,10 @@ impl Dom {
     }
 
     /// Creates an empty `<var>` variable element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_var` (for example `Dom::create_var(...)`).
     #[inline]
     #[must_use]
     pub fn create_var() -> Self {
@@ -5568,6 +6343,14 @@ impl Dom {
     }
 
     /// Creates a `<var>` variable element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_var_with_text` (for example `Dom::create_var_with_text(...)`).
     #[inline]
     pub fn create_var_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_var().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5576,6 +6359,10 @@ impl Dom {
     }
 
     /// Creates an empty subscript element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_sub` (for example `Dom::create_sub(...)`).
     #[inline]
     #[must_use]
     pub fn create_sub() -> Self {
@@ -5583,6 +6370,14 @@ impl Dom {
     }
 
     /// Creates a `<sub>` subscript element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_sub_with_text` (for example `Dom::create_sub_with_text(...)`).
     #[inline]
     pub fn create_sub_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_sub().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5591,6 +6386,10 @@ impl Dom {
     }
 
     /// Creates an empty superscript element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_sup` (for example `Dom::create_sup(...)`).
     #[inline]
     #[must_use]
     pub fn create_sup() -> Self {
@@ -5598,6 +6397,14 @@ impl Dom {
     }
 
     /// Creates a `<sup>` superscript element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_sup_with_text` (for example `Dom::create_sup_with_text(...)`).
     #[inline]
     pub fn create_sup_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_sup().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5606,6 +6413,10 @@ impl Dom {
     }
 
     /// Creates an empty underline element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_u` (for example `Dom::create_u(...)`).
     #[inline]
     #[must_use]
     pub fn create_u() -> Self {
@@ -5613,6 +6424,14 @@ impl Dom {
     }
 
     /// Creates a `<u>` underlined text element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_u_with_text` (for example `Dom::create_u_with_text(...)`).
     #[inline]
     pub fn create_u_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_u().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5621,6 +6440,10 @@ impl Dom {
     }
 
     /// Creates an empty strikethrough element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_s` (for example `Dom::create_s(...)`).
     #[inline]
     #[must_use]
     pub fn create_s() -> Self {
@@ -5628,6 +6451,14 @@ impl Dom {
     }
 
     /// Creates an `<s>` strikethrough text element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_s_with_text` (for example `Dom::create_s_with_text(...)`).
     #[inline]
     pub fn create_s_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_s().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5636,6 +6467,10 @@ impl Dom {
     }
 
     /// Creates an empty mark element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_mark` (for example `Dom::create_mark(...)`).
     #[inline]
     #[must_use]
     pub fn create_mark() -> Self {
@@ -5643,6 +6478,14 @@ impl Dom {
     }
 
     /// Creates a `<mark>` highlighted text element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_mark_with_text` (for example `Dom::create_mark_with_text(...)`).
     #[inline]
     pub fn create_mark_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_mark().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5651,6 +6494,10 @@ impl Dom {
     }
 
     /// Creates an empty deleted text element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_del` (for example `Dom::create_del(...)`).
     #[inline]
     #[must_use]
     pub fn create_del() -> Self {
@@ -5658,6 +6505,14 @@ impl Dom {
     }
 
     /// Creates a `<del>` deleted text element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_del_with_text` (for example `Dom::create_del_with_text(...)`).
     #[inline]
     pub fn create_del_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_del().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5666,6 +6521,10 @@ impl Dom {
     }
 
     /// Creates an empty inserted text element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_ins` (for example `Dom::create_ins(...)`).
     #[inline]
     #[must_use]
     pub fn create_ins() -> Self {
@@ -5673,6 +6532,14 @@ impl Dom {
     }
 
     /// Creates an `<ins>` inserted-text element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_ins_with_text` (for example `Dom::create_ins_with_text(...)`).
     #[inline]
     pub fn create_ins_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_ins().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5681,6 +6548,10 @@ impl Dom {
     }
 
     /// Creates an empty definition element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dfn` (for example `Dom::create_dfn(...)`).
     #[inline]
     #[must_use]
     pub fn create_dfn() -> Self {
@@ -5688,6 +6559,14 @@ impl Dom {
     }
 
     /// Creates a `<dfn>` term-definition element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dfn_with_text` (for example `Dom::create_dfn_with_text(...)`).
     #[inline]
     pub fn create_dfn_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_dfn().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5696,6 +6575,15 @@ impl Dom {
     }
 
     /// Creates a `<time>` element displaying `text` with optional machine-readable `datetime`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `datetime` - Optional `OptionString` specifying datetime (pass `None` to use the default or omit).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_time` (for example `Dom::create_time(...)`).
     #[inline]
     #[must_use]
     pub fn create_time(text: AzString, datetime: OptionString) -> Self {
@@ -5712,6 +6600,10 @@ impl Dom {
     }
 
     /// Creates an empty `<bdo>` bidirectional override element (pair with `dir` attribute).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_bdo` (for example `Dom::create_bdo(...)`).
     #[inline]
     #[must_use]
     pub fn create_bdo() -> Self {
@@ -5719,6 +6611,14 @@ impl Dom {
     }
 
     /// Creates a `<bdo>` bidirectional override element containing `text` (pair with `dir` attribute).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_bdo_with_text` (for example `Dom::create_bdo_with_text(...)`).
     #[inline]
     pub fn create_bdo_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_bdo().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5729,6 +6629,10 @@ impl Dom {
     // Additional inline / text-level elements
 
     /// Creates an empty `<b>` bold text element (prefer `create_strong` for semantic importance).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_b` (for example `Dom::create_b(...)`).
     #[inline]
     #[must_use]
     pub fn create_b() -> Self {
@@ -5736,6 +6640,14 @@ impl Dom {
     }
 
     /// Creates a `<b>` bold text element containing `text` (prefer `create_strong_with_text` for semantic importance).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_b_with_text` (for example `Dom::create_b_with_text(...)`).
     #[inline]
     pub fn create_b_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_b().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5744,6 +6656,10 @@ impl Dom {
     }
 
     /// Creates an empty `<i>` italic element (prefer `create_em` for stress emphasis).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_i` (for example `Dom::create_i(...)`).
     #[inline]
     #[must_use]
     pub fn create_i() -> Self {
@@ -5751,6 +6667,14 @@ impl Dom {
     }
 
     /// Creates an `<i>` italic text element containing `text` (prefer `create_em_with_text` for stress emphasis).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_i_with_text` (for example `Dom::create_i_with_text(...)`).
     #[inline]
     pub fn create_i_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_i().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5759,6 +6683,10 @@ impl Dom {
     }
 
     /// Creates an empty `<small>` fine-print element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_small` (for example `Dom::create_small(...)`).
     #[inline]
     #[must_use]
     pub fn create_small() -> Self {
@@ -5766,6 +6694,14 @@ impl Dom {
     }
 
     /// Creates a `<small>` fine-print element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_small_with_text` (for example `Dom::create_small_with_text(...)`).
     #[inline]
     pub fn create_small_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_small().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5776,6 +6712,10 @@ impl Dom {
     /// Creates an empty `<big>` element.
     ///
     /// **Note**: Deprecated in HTML5. Prefer CSS `font-size`.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_big` (for example `Dom::create_big(...)`).
     #[inline]
     #[must_use]
     pub fn create_big() -> Self {
@@ -5785,6 +6725,14 @@ impl Dom {
     /// Creates a `<big>` element with text.
     ///
     /// **Note**: Deprecated in HTML5. Prefer CSS `font-size`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_big_with_text` (for example `Dom::create_big_with_text(...)`).
     #[inline]
     pub fn create_big_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_big().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5793,6 +6741,10 @@ impl Dom {
     }
 
     /// Creates an empty `<bdi>` bidirectional-isolate element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_bdi` (for example `Dom::create_bdi(...)`).
     #[inline]
     #[must_use]
     pub fn create_bdi() -> Self {
@@ -5800,6 +6752,14 @@ impl Dom {
     }
 
     /// Creates a `<bdi>` bidirectional-isolate element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_bdi_with_text` (for example `Dom::create_bdi_with_text(...)`).
     #[inline]
     pub fn create_bdi_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_bdi().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5808,6 +6768,10 @@ impl Dom {
     }
 
     /// Creates a self-closing `<wbr>` line-break opportunity element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_wbr` (for example `Dom::create_wbr(...)`).
     #[inline]
     #[must_use]
     pub fn create_wbr() -> Self {
@@ -5815,6 +6779,10 @@ impl Dom {
     }
 
     /// Creates an empty `<ruby>` annotation container element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_ruby` (for example `Dom::create_ruby(...)`).
     #[inline]
     #[must_use]
     pub fn create_ruby() -> Self {
@@ -5822,6 +6790,10 @@ impl Dom {
     }
 
     /// Creates an empty `<rt>` ruby text annotation element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_rt` (for example `Dom::create_rt(...)`).
     #[inline]
     #[must_use]
     pub fn create_rt() -> Self {
@@ -5829,6 +6801,14 @@ impl Dom {
     }
 
     /// Creates an `<rt>` ruby text annotation element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_rt_with_text` (for example `Dom::create_rt_with_text(...)`).
     #[inline]
     pub fn create_rt_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_rt().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5837,6 +6817,10 @@ impl Dom {
     }
 
     /// Creates an empty `<rtc>` ruby text container element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_rtc` (for example `Dom::create_rtc(...)`).
     #[inline]
     #[must_use]
     pub fn create_rtc() -> Self {
@@ -5844,6 +6828,10 @@ impl Dom {
     }
 
     /// Creates an empty `<rp>` ruby fallback parenthesis element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_rp` (for example `Dom::create_rp(...)`).
     #[inline]
     #[must_use]
     pub fn create_rp() -> Self {
@@ -5851,6 +6839,14 @@ impl Dom {
     }
 
     /// Creates an `<rp>` ruby fallback parenthesis element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_rp_with_text` (for example `Dom::create_rp_with_text(...)`).
     #[inline]
     pub fn create_rp_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_rp().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -5859,6 +6855,14 @@ impl Dom {
     }
 
     /// Creates a `<data>` element with machine-readable `value` attribute.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_data` (for example `Dom::create_data(...)`).
     #[inline]
     #[must_use]
     pub fn create_data(value: AzString) -> Self {
@@ -5866,6 +6870,15 @@ impl Dom {
     }
 
     /// Creates a `<data>` element with machine-readable `value` and visible `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_data_with_text` (for example `Dom::create_data_with_text(...)`).
     #[inline]
     #[must_use]
     pub fn create_data_with_text(value: AzString, text: AzString) -> Self {
@@ -5877,6 +6890,10 @@ impl Dom {
     /// Creates an empty directory list element.
     ///
     /// **Note**: Deprecated in HTML5. Use `<ul>` instead.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dir` (for example `Dom::create_dir(...)`).
     #[inline]
     #[must_use]
     pub fn create_dir() -> Self {
@@ -5884,6 +6901,10 @@ impl Dom {
     }
 
     /// Creates an empty `<svg>` container element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_svg` (for example `Dom::create_svg(...)`).
     #[inline]
     #[must_use]
     pub fn create_svg() -> Self {
@@ -5891,6 +6912,15 @@ impl Dom {
     }
 
     /// Creates an `<a>` hyperlink element pointing to `href` with optional `label` and no extra accessibility metadata (prefer `create_a`).
+    ///
+    /// # Arguments
+    ///
+    /// * `href` - Href string (for example `"https://example.com"`).
+    /// * `label` - Optional `OptionString` specifying label (pass `None` to use the default or omit).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_a_no_a11y` (for example `Dom::create_a_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_a_no_a11y(href: AzString, label: OptionString) -> Self {
@@ -5904,6 +6934,14 @@ impl Dom {
     }
 
     /// Creates a `<button>` element with label `text` and no extra accessibility metadata (prefer `create_button`).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_button_no_a11y` (for example `Dom::create_button_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_button_no_a11y(text: AzString) -> Self {
@@ -5913,6 +6951,15 @@ impl Dom {
     }
 
     /// Creates a `<label>` element for control `for_id` with `text` and no extra accessibility metadata (prefer `create_label`).
+    ///
+    /// # Arguments
+    ///
+    /// * `for_id` - For id string (for example `"Hello"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_label_no_a11y` (for example `Dom::create_label_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_label_no_a11y(for_id: AzString, text: AzString) -> Self {
@@ -5927,6 +6974,16 @@ impl Dom {
     }
 
     /// Creates an `<input>` form element with `input_type`, `name`, and `label` without extra accessibility metadata (prefer `create_input`).
+    ///
+    /// # Arguments
+    ///
+    /// * `input_type` - Input type string (for example `"Hello"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_input_no_a11y` (for example `Dom::create_input_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_input_no_a11y(input_type: AzString, name: AzString, label: AzString) -> Self {
@@ -5937,6 +6994,15 @@ impl Dom {
     }
 
     /// Creates a `<textarea>` form control with `name` and `label` without extra accessibility metadata (prefer `create_textarea`).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_textarea_no_a11y` (for example `Dom::create_textarea_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_textarea_no_a11y(name: AzString, label: AzString) -> Self {
@@ -5946,6 +7012,15 @@ impl Dom {
     }
 
     /// Creates a `<select>` dropdown named `name` with `label` and no extra accessibility metadata (prefer `create_select`).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_select_no_a11y` (for example `Dom::create_select_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_select_no_a11y(name: AzString, label: AzString) -> Self {
@@ -5955,6 +7030,15 @@ impl Dom {
     }
 
     /// Creates an `<option>` item (`value`, `text`) without extra accessibility metadata (prefer `create_option`).
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_option_no_a11y` (for example `Dom::create_option_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_option_no_a11y(value: AzString, text: AzString) -> Self {
@@ -5966,6 +7050,16 @@ impl Dom {
     }
 
     /// Creates an `<option>` item for `<select>` with `value`, `text`, and accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value string (for example `"Hello"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_option` (for example `Dom::create_option(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -5974,6 +7068,10 @@ impl Dom {
     }
 
     /// Creates a `<ul>` unordered list element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_ul` (for example `Dom::create_ul(...)`).
     #[inline]
     #[must_use]
     pub fn create_ul() -> Self {
@@ -5981,6 +7079,10 @@ impl Dom {
     }
 
     /// Creates an `<ol>` ordered list element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_ol` (for example `Dom::create_ol(...)`).
     #[inline]
     #[must_use]
     pub fn create_ol() -> Self {
@@ -5988,6 +7090,10 @@ impl Dom {
     }
 
     /// Creates an empty `<li>` list item element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_li` (for example `Dom::create_li(...)`).
     #[inline]
     #[must_use]
     pub fn create_li() -> Self {
@@ -5995,6 +7101,10 @@ impl Dom {
     }
 
     /// Creates an empty `<table>` element without extra accessibility metadata (prefer `create_table`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_table_no_a11y` (for example `Dom::create_table_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_table_no_a11y() -> Self {
@@ -6002,6 +7112,10 @@ impl Dom {
     }
 
     /// Creates a `<caption>` table caption element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_caption` (for example `Dom::create_caption(...)`).
     #[inline]
     #[must_use]
     pub fn create_caption() -> Self {
@@ -6009,6 +7123,10 @@ impl Dom {
     }
 
     /// Creates a `<thead>` table header group element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_thead` (for example `Dom::create_thead(...)`).
     #[inline]
     #[must_use]
     pub fn create_thead() -> Self {
@@ -6016,6 +7134,10 @@ impl Dom {
     }
 
     /// Creates a `<tbody>` table body group element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_tbody` (for example `Dom::create_tbody(...)`).
     #[inline]
     #[must_use]
     pub fn create_tbody() -> Self {
@@ -6023,6 +7145,10 @@ impl Dom {
     }
 
     /// Creates a `<tfoot>` table footer group element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_tfoot` (for example `Dom::create_tfoot(...)`).
     #[inline]
     #[must_use]
     pub fn create_tfoot() -> Self {
@@ -6030,6 +7156,10 @@ impl Dom {
     }
 
     /// Creates a table row element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_tr` (for example `Dom::create_tr(...)`).
     #[inline]
     #[must_use]
     pub fn create_tr() -> Self {
@@ -6037,6 +7167,10 @@ impl Dom {
     }
 
     /// Creates an empty `<th>` table header cell (set `scope` to `"col"` or `"row"` for accessibility).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_th` (for example `Dom::create_th(...)`).
     #[inline]
     #[must_use]
     pub fn create_th() -> Self {
@@ -6044,6 +7178,10 @@ impl Dom {
     }
 
     /// Creates a table data cell element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_td` (for example `Dom::create_td(...)`).
     #[inline]
     #[must_use]
     pub fn create_td() -> Self {
@@ -6052,7 +7190,11 @@ impl Dom {
 
     /// Creates a form element without accessibility information.
     ///
-    /// Prefer [`Dom::create_form`] so that screen readers can announce the form's purpose.
+    /// Prefer `create_form` so that screen readers can announce the form's purpose.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_form_no_a11y` (for example `Dom::create_form_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_form_no_a11y() -> Self {
@@ -6060,6 +7202,14 @@ impl Dom {
     }
 
     /// Creates a `<form>` element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_form` (for example `Dom::create_form(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6069,7 +7219,11 @@ impl Dom {
 
     /// Creates a fieldset element for grouping form controls without accessibility info.
     ///
-    /// Prefer [`Dom::create_fieldset`] so that screen readers can announce the group's purpose.
+    /// Prefer `create_fieldset` so that screen readers can announce the group's purpose.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_fieldset_no_a11y` (for example `Dom::create_fieldset_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_fieldset_no_a11y() -> Self {
@@ -6077,6 +7231,14 @@ impl Dom {
     }
 
     /// Creates a `<fieldset>` form-group element with accessibility metadata `aria` (should start with a `<legend>`).
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_fieldset` (for example `Dom::create_fieldset(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6086,7 +7248,11 @@ impl Dom {
 
     /// Creates a legend element without accessibility information.
     ///
-    /// Prefer [`Dom::create_legend`] so that the legend's accessible name is explicit.
+    /// Prefer `create_legend` so that the legend's accessible name is explicit.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_legend_no_a11y` (for example `Dom::create_legend_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_legend_no_a11y() -> Self {
@@ -6094,6 +7260,14 @@ impl Dom {
     }
 
     /// Creates a `<legend>` element (used as the first child of `<fieldset>`) with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_legend` (for example `Dom::create_legend(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6102,6 +7276,10 @@ impl Dom {
     }
 
     /// Creates an `<hr>` thematic break element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_hr` (for example `Dom::create_hr(...)`).
     #[inline]
     #[must_use]
     pub fn create_hr() -> Self {
@@ -6129,6 +7307,10 @@ impl Dom {
     // Additional Element Constructors
 
     /// Creates an `<address>` contact-information element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_address` (for example `Dom::create_address(...)`).
     #[inline]
     #[must_use]
     pub const fn create_address() -> Self {
@@ -6141,6 +7323,10 @@ impl Dom {
     }
 
     /// Creates a `<dl>` description list element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dl` (for example `Dom::create_dl(...)`).
     #[inline]
     #[must_use]
     pub const fn create_dl() -> Self {
@@ -6153,6 +7339,10 @@ impl Dom {
     }
 
     /// Creates a `<dt>` description-term element (used inside `<dl>`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dt` (for example `Dom::create_dt(...)`).
     #[inline]
     #[must_use]
     pub const fn create_dt() -> Self {
@@ -6165,6 +7355,10 @@ impl Dom {
     }
 
     /// Creates a `<dd>` description-details element (used inside `<dl>`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_dd` (for example `Dom::create_dd(...)`).
     #[inline]
     #[must_use]
     pub const fn create_dd() -> Self {
@@ -6177,6 +7371,10 @@ impl Dom {
     }
 
     /// Creates a table column group element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_colgroup` (for example `Dom::create_colgroup(...)`).
     #[inline]
     #[must_use]
     pub const fn create_colgroup() -> Self {
@@ -6189,6 +7387,14 @@ impl Dom {
     }
 
     /// Creates a table column element.
+    ///
+    /// # Arguments
+    ///
+    /// * `span` - Span value as `i32` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_col` (for example `Dom::create_col(...)`).
     #[inline]
     #[must_use]
     pub fn create_col(span: i32) -> Self {
@@ -6196,6 +7402,14 @@ impl Dom {
     }
 
     /// Creates an `<optgroup>` element with visible `label` and no extra accessibility metadata (prefer `create_optgroup`).
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_optgroup_no_a11y` (for example `Dom::create_optgroup_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_optgroup_no_a11y(label: AzString) -> Self {
@@ -6203,6 +7417,15 @@ impl Dom {
     }
 
     /// Creates an `<optgroup>` element with visible `label` and accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_optgroup` (for example `Dom::create_optgroup(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6211,6 +7434,10 @@ impl Dom {
     }
 
     /// Creates an empty `<q>` inline quotation element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_q` (for example `Dom::create_q(...)`).
     #[inline]
     #[must_use]
     pub const fn create_q() -> Self {
@@ -6225,6 +7452,10 @@ impl Dom {
     /// Creates an empty acronym element.
     ///
     /// **Note**: Deprecated in HTML5. Consider using `create_abbr()` instead.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_acronym` (for example `Dom::create_acronym(...)`).
     #[inline]
     #[must_use]
     pub const fn create_acronym() -> Self {
@@ -6239,6 +7470,14 @@ impl Dom {
     /// Creates an acronym element with text.
     ///
     /// **Note**: Deprecated in HTML5. Consider using `create_abbr_with_title()` instead.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_acronym_with_text` (for example `Dom::create_acronym_with_text(...)`).
     #[inline]
     pub fn create_acronym_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_acronym().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6248,7 +7487,11 @@ impl Dom {
 
     /// Creates a menu element without accessibility information.
     ///
-    /// Prefer [`Dom::create_menu`] so that the menu's purpose is announced.
+    /// Prefer `create_menu` so that the menu's purpose is announced.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_menu_no_a11y` (for example `Dom::create_menu_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_menu_no_a11y() -> Self {
@@ -6261,6 +7504,14 @@ impl Dom {
     }
 
     /// Creates a `<menu>` command list element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_menu` (for example `Dom::create_menu(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6270,7 +7521,11 @@ impl Dom {
 
     /// Creates an empty menu item element without accessibility information.
     ///
-    /// Prefer [`Dom::create_menuitem`] so that the menu item's purpose is announced.
+    /// Prefer `create_menuitem` so that the menu item's purpose is announced.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_menuitem_no_a11y` (for example `Dom::create_menuitem_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_menuitem_no_a11y() -> Self {
@@ -6283,6 +7538,14 @@ impl Dom {
     }
 
     /// Creates an empty `<menuitem>` element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_menuitem` (for example `Dom::create_menuitem(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6292,8 +7555,16 @@ impl Dom {
 
     /// Creates a menu item element with text but without accessibility information.
     ///
-    /// Prefer [`Dom::create_menuitem_with_text`] so that screen readers get a
+    /// Prefer `Dom::create_menuitem_with_text` so that screen readers get a
     /// distinct accessible name in addition to the visible text.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_menuitem_with_text_no_a11y` (for example `Dom::create_menuitem_with_text_no_a11y(...)`).
     #[inline]
     pub fn create_menuitem_with_text_no_a11y<S: Into<AzString>>(text: S) -> Self {
         Self::create_menuitem_no_a11y().with_child(
@@ -6301,12 +7572,16 @@ impl Dom {
         )
     }
 
-    /// Creates a menu item element with text and accessibility information.
+    /// Creates a `<menuitem>` element with `text` and accessibility metadata `aria`.
     ///
-    /// **Accessibility**: Represents a command in a menu. Use with appropriate role/aria
-    /// attributes.
+    /// # Arguments
     ///
-    /// Use [`Dom::create_menuitem_with_text_no_a11y`] only as a deliberate escape hatch.
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_menuitem_with_text` (for example `Dom::create_menuitem_with_text(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6316,8 +7591,11 @@ impl Dom {
 
     /// Creates an output element without accessibility information.
     ///
-    /// Prefer [`Dom::create_output`] so that screen readers can announce the
-    /// computed value's purpose.
+    /// Prefer `create_output` so that screen readers can announce the computed value's purpose.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_output_no_a11y` (for example `Dom::create_output_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_output_no_a11y() -> Self {
@@ -6330,6 +7608,14 @@ impl Dom {
     }
 
     /// Creates an `<output>` calculation/result element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_output` (for example `Dom::create_output(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6338,6 +7624,15 @@ impl Dom {
     }
 
     /// Creates a `<progress>` indicator (`value`, `max`) without accessibility metadata (prefer `create_progress`).
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `f32` (for example `1.0`).
+    /// * `max` - Max value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_progress_no_a11y` (for example `Dom::create_progress_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_progress_no_a11y(value: f32, max: f32) -> Self {
@@ -6353,6 +7648,14 @@ impl Dom {
     }
 
     /// Creates a `<progress>` indicator element with progress values and accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`ProgressAriaInfo`, passed as `ProgressAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_progress` (for example `Dom::create_progress(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6376,6 +7679,16 @@ impl Dom {
     }
 
     /// Creates a `<meter>` gauge element (`value`, `min`, `max`) without accessibility metadata (prefer `create_meter`).
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Value value as `f32` (for example `1.0`).
+    /// * `min` - Min value as `f32` (for example `1.0`).
+    /// * `max` - Max value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_meter_no_a11y` (for example `Dom::create_meter_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub fn create_meter_no_a11y(value: f32, min: f32, max: f32) -> Self {
@@ -6395,6 +7708,14 @@ impl Dom {
     }
 
     /// Creates a `<meter>` gauge element with range and accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`MeterAriaInfo`, passed as `MeterAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_meter` (for example `Dom::create_meter(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6421,9 +7742,13 @@ impl Dom {
         node.with_accessibility_info(aria.to_full_info())
     }
 
-    /// Creates a datalist element without accessibility information.
+    /// Creates a datalist element for input suggestions without accessibility information.
     ///
-    /// Prefer [`Dom::create_datalist`] so that the suggestion list's purpose is announced.
+    /// Prefer `create_datalist` so that the suggestion list's purpose is announced.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_datalist_no_a11y` (for example `Dom::create_datalist_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_datalist_no_a11y() -> Self {
@@ -6436,6 +7761,14 @@ impl Dom {
     }
 
     /// Creates a `<datalist>` autocomplete options element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_datalist` (for example `Dom::create_datalist(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6446,6 +7779,10 @@ impl Dom {
     // Embedded Content Elements
 
     /// Creates an empty `<canvas>` element without accessibility metadata (prefer `create_canvas`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_canvas_no_a11y` (for example `Dom::create_canvas_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_canvas_no_a11y() -> Self {
@@ -6458,6 +7795,14 @@ impl Dom {
     }
 
     /// Creates a `<canvas>` graphics element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_canvas` (for example `Dom::create_canvas(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6466,6 +7811,10 @@ impl Dom {
     }
 
     /// Creates an empty `<object>` embedded-content element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_object` (for example `Dom::create_object(...)`).
     #[inline]
     #[must_use]
     pub const fn create_object() -> Self {
@@ -6478,6 +7827,15 @@ impl Dom {
     }
 
     /// Creates a `<param>` element with `name` and `value` attributes.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_param` (for example `Dom::create_param(...)`).
     #[inline]
     #[must_use]
     pub fn create_param(name: AzString, value: AzString) -> Self {
@@ -6487,6 +7845,10 @@ impl Dom {
     }
 
     /// Creates an `<embed>` element for external content.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_embed` (for example `Dom::create_embed(...)`).
     #[inline]
     #[must_use]
     pub const fn create_embed() -> Self {
@@ -6500,7 +7862,11 @@ impl Dom {
 
     /// Creates an audio element without accessibility information.
     ///
-    /// Prefer [`Dom::create_audio`] so that screen readers announce the audio's purpose.
+    /// Prefer `create_audio` so that screen readers announce the audio's purpose.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_audio_no_a11y` (for example `Dom::create_audio_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_audio_no_a11y() -> Self {
@@ -6513,6 +7879,14 @@ impl Dom {
     }
 
     /// Creates an `<audio>` element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_audio` (for example `Dom::create_audio(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6522,7 +7896,11 @@ impl Dom {
 
     /// Creates a video element without accessibility information.
     ///
-    /// Prefer [`Dom::create_video`] so that screen readers announce the video's purpose.
+    /// Prefer `create_video` so that screen readers announce the video's purpose.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_video_no_a11y` (for example `Dom::create_video_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_video_no_a11y() -> Self {
@@ -6535,6 +7913,14 @@ impl Dom {
     }
 
     /// Creates a `<video>` media element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_video` (for example `Dom::create_video(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6543,6 +7929,15 @@ impl Dom {
     }
 
     /// Creates a `<source>` media element with `src` URL and `media_type` MIME type.
+    ///
+    /// # Arguments
+    ///
+    /// * `src` - Src string (for example `"Hello"`).
+    /// * `media_type` - Media type string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_source` (for example `Dom::create_source(...)`).
     #[inline]
     #[must_use]
     pub fn create_source(src: AzString, media_type: AzString) -> Self {
@@ -6555,6 +7950,15 @@ impl Dom {
     }
 
     /// Creates a `<track>` media caption/subtitle element with WebVTT `src` URL and `kind`.
+    ///
+    /// # Arguments
+    ///
+    /// * `src` - Src string (for example `"Hello"`).
+    /// * `kind` - Kind string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_track` (for example `Dom::create_track(...)`).
     #[inline]
     #[must_use]
     pub fn create_track(src: AzString, kind: AzString) -> Self {
@@ -6567,6 +7971,10 @@ impl Dom {
     }
 
     /// Creates a `<map>` image map container element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_map` (for example `Dom::create_map(...)`).
     #[inline]
     #[must_use]
     pub const fn create_map() -> Self {
@@ -6580,7 +7988,11 @@ impl Dom {
 
     /// Creates an area element for image map regions without accessibility information.
     ///
-    /// Prefer [`Dom::create_area`] so that screen readers can announce the region's purpose.
+    /// Prefer `create_area` so that screen readers can announce the region's purpose.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_area_no_a11y` (for example `Dom::create_area_no_a11y(...)`).
     #[inline]
     #[must_use]
     pub const fn create_area_no_a11y() -> Self {
@@ -6593,6 +8005,14 @@ impl Dom {
     }
 
     /// Creates an `<area>` image-map region element with accessibility metadata `aria`.
+    ///
+    /// # Arguments
+    ///
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_area` (for example `Dom::create_area(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI ownership-transfer convention)
     #[must_use]
@@ -6603,6 +8023,10 @@ impl Dom {
     // Metadata Elements
 
     /// Creates an empty `<title>` document-title element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_title` (for example `Dom::create_title(...)`).
     #[inline]
     #[must_use]
     pub fn create_title() -> Self {
@@ -6610,6 +8034,14 @@ impl Dom {
     }
 
     /// Creates a `<title>` document-title element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_title_with_text` (for example `Dom::create_title_with_text(...)`).
     #[inline]
     pub fn create_title_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_title().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6618,6 +8050,10 @@ impl Dom {
     }
 
     /// Creates a `<meta>` document metadata element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_meta` (for example `Dom::create_meta(...)`).
     #[inline]
     #[must_use]
     pub const fn create_meta() -> Self {
@@ -6630,6 +8066,10 @@ impl Dom {
     }
 
     /// Creates an empty `<link>` external-resource element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_link` (for example `Dom::create_link(...)`).
     #[inline]
     #[must_use]
     pub const fn create_link() -> Self {
@@ -6642,6 +8082,10 @@ impl Dom {
     }
 
     /// Creates a `<script>` element.
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_script` (for example `Dom::create_script(...)`).
     #[inline]
     #[must_use]
     pub const fn create_script() -> Self {
@@ -6654,6 +8098,10 @@ impl Dom {
     }
 
     /// Creates an empty `<style>` element (prefer `with_component_css` for component stylesheets).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_style` (for example `Dom::create_style(...)`).
     #[inline]
     #[must_use]
     pub const fn create_style() -> Self {
@@ -6666,6 +8114,14 @@ impl Dom {
     }
 
     /// Creates a `<style>` element containing CSS `text` (prefer `with_component_css` for component stylesheets).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_style_with_text` (for example `Dom::create_style_with_text(...)`).
     #[inline]
     pub fn create_style_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_style().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6674,6 +8130,14 @@ impl Dom {
     }
 
     /// Creates a `<base>` element setting the document base URL to `href`.
+    ///
+    /// # Arguments
+    ///
+    /// * `href` - Href string (for example `"https://example.com"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_base` (for example `Dom::create_base(...)`).
     #[inline]
     #[must_use]
     pub fn create_base(href: AzString) -> Self {
@@ -6683,6 +8147,15 @@ impl Dom {
     // Advanced Constructors with Parameters
 
     /// Creates a `<th>` table header cell with `scope` (`"col"`, `"row"`, `"colgroup"`, or `"rowgroup"`) and `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - Scope string (for example `"Hello"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_th_with_scope` (for example `Dom::create_th_with_scope(...)`).
     #[inline]
     #[must_use]
     pub fn create_th_with_scope(scope: AzString, text: AzString) -> Self {
@@ -6694,6 +8167,14 @@ impl Dom {
     }
 
     /// Creates a `<td>` table data cell containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_td_with_text` (for example `Dom::create_td_with_text(...)`).
     #[inline]
     pub fn create_td_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_td().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6702,6 +8183,14 @@ impl Dom {
     }
 
     /// Creates a `<th>` table header cell containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_th_with_text` (for example `Dom::create_th_with_text(...)`).
     #[inline]
     pub fn create_th_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_th().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6710,6 +8199,14 @@ impl Dom {
     }
 
     /// Creates an `<li>` list item element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_li_with_text` (for example `Dom::create_li_with_text(...)`).
     #[inline]
     pub fn create_li_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_li().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6718,6 +8215,14 @@ impl Dom {
     }
 
     /// Creates a `<p>` paragraph element containing `text`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_p_with_text` (for example `Dom::create_p_with_text(...)`).
     #[inline]
     pub fn create_p_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_p().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6726,6 +8231,14 @@ impl Dom {
     }
 
     /// Creates a `<div>` block container containing `text`. Attach styling, callbacks, and `tab_index` to this container rather than bare text leaves.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_div_with_text` (for example `Dom::create_div_with_text(...)`).
     #[inline]
     pub fn create_div_with_text<S: Into<AzString>>(text: S) -> Self {
         Self::create_div().with_child(Self::create_text_do_not_use_without_block_level_wrapper(
@@ -6737,13 +8250,16 @@ impl Dom {
     // These constructors require explicit accessibility information.
     // Use the `*_no_a11y` variants only as a deliberate escape hatch.
 
-    /// Creates a button with text content and accessibility information.
+    /// Creates a `<button>` element with label `text` and accessibility metadata `aria`.
     ///
-    /// Use [`Dom::create_button_no_a11y`] to skip the accessibility information.
+    /// # Arguments
     ///
-    /// **Parameters:**
-    /// - `text`: The visible button text
-    /// - `aria`: Accessibility information (role, description, etc.)
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_button` (for example `Dom::create_button(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6753,15 +8269,17 @@ impl Dom {
         btn
     }
 
-    /// Creates a link (anchor) with href, text, and accessibility information.
+    /// Creates an `<a>` hyperlink element pointing to `href` with `text` and accessibility metadata `aria`.
     ///
-    /// Use [`Dom::create_a_no_a11y`] to skip the accessibility information (e.g. for
-    /// image-only links whose accessible name comes from an `<img alt>`).
+    /// # Arguments
     ///
-    /// **Parameters:**
-    /// - `href`: The link destination
-    /// - `text`: The visible link text
-    /// - `aria`: Accessibility information (expanded description, etc.)
+    /// * `href` - Href string (for example `"https://example.com"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_a` (for example `Dom::create_a(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6775,15 +8293,18 @@ impl Dom {
         link
     }
 
-    /// Creates an input element with type, name, and accessibility information.
+    /// Creates an `<input>` form element with `input_type`, `name`, `label`, and accessibility metadata `aria`.
     ///
-    /// Use [`Dom::create_input_no_a11y`] to skip the accessibility information.
+    /// # Arguments
     ///
-    /// **Parameters:**
-    /// - `input_type`: The input type (text, password, email, etc.)
-    /// - `name`: The form field name
-    /// - `label`: Base accessibility label
-    /// - `aria`: Additional accessibility information (description, etc.)
+    /// * `input_type` - Input type string (for example `"Hello"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_input` (for example `Dom::create_input(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6798,14 +8319,17 @@ impl Dom {
         input
     }
 
-    /// Creates a textarea with name and accessibility information.
+    /// Creates a `<textarea>` form control with `name`, `label`, and accessibility metadata `aria`.
     ///
-    /// Use [`Dom::create_textarea_no_a11y`] to skip the accessibility information.
+    /// # Arguments
     ///
-    /// **Parameters:**
-    /// - `name`: The form field name
-    /// - `label`: Base accessibility label
-    /// - `aria`: Additional accessibility information (description, etc.)
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_textarea` (for example `Dom::create_textarea(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6819,14 +8343,17 @@ impl Dom {
         textarea
     }
 
-    /// Creates a select dropdown with name and accessibility information.
+    /// Creates a `<select>` dropdown with `name`, `label`, and accessibility metadata `aria`.
     ///
-    /// Use [`Dom::create_select_no_a11y`] to skip the accessibility information.
+    /// # Arguments
     ///
-    /// **Parameters:**
-    /// - `name`: The form field name
-    /// - `label`: Base accessibility label
-    /// - `aria`: Additional accessibility information (description, etc.)
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_select` (for example `Dom::create_select(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6840,14 +8367,16 @@ impl Dom {
         select
     }
 
-    /// Creates a table with caption and accessibility information.
+    /// Creates a `<table>` element with `caption` and accessibility metadata `aria`.
     ///
-    /// Use [`Dom::create_table_no_a11y`] to skip the caption and accessibility
-    /// information.
+    /// # Arguments
     ///
-    /// **Parameters:**
-    /// - `caption`: Table caption (visible title)
-    /// - `aria`: Accessibility information describing table purpose
+    /// * `caption` - Caption string (for example `"Hello"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_table` (for example `Dom::create_table(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6859,14 +8388,17 @@ impl Dom {
         table
     }
 
-    /// Creates a label for a form control with additional accessibility information.
+    /// Creates a `<label>` element for control `for_id` with `text` and accessibility metadata `aria`.
     ///
-    /// Use [`Dom::create_label_no_a11y`] to skip the accessibility information.
+    /// # Arguments
     ///
-    /// **Parameters:**
-    /// - `for_id`: The ID of the associated form control
-    /// - `text`: The visible label text
-    /// - `aria`: Additional accessibility information (description, etc.)
+    /// * `for_id` - For id string (for example `"Hello"`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `aria` - Aria parameter (`SmallAriaInfo`, passed as `SmallAriaInfo`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Dom` instance initialized via `create_label` (for example `Dom::create_label(...)`).
     #[inline]
     #[allow(clippy::needless_pass_by_value)] // owned azul C-ABI value taken by value (FFI
                                              // ownership-transfer convention)
@@ -6904,6 +8436,11 @@ impl Dom {
         ))
     }
 
+    /// Replaces `self` in-place with an empty `<div>` node and returns the previous `Dom` tree.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Dom::swap_with_default`.
     // Swaps `self` with a default DOM, necessary for builder methods
     #[inline]
     #[must_use]
@@ -6932,6 +8469,11 @@ impl Dom {
             .sum()
     }
 
+    /// Appends `child` as the last child of this DOM node (expanding flat builders if needed).
+    ///
+    /// # Arguments
+    ///
+    /// * `child` - Child `Dom` subtree to append (for example `Dom::create_text("Item")`).
     #[inline]
     pub fn add_child(&mut self, child: Self) {
         // A `Dom` that carries its tree flat (`DomBuilder::finish`) becomes the
@@ -6964,6 +8506,11 @@ impl Dom {
         self.estimated_total_children += estimated + 1;
     }
 
+    /// Replaces this DOM node's direct children with `children` and updates `estimated_total_children`.
+    ///
+    /// # Arguments
+    ///
+    /// * `children` - Ordered list of child `Dom` subtrees (for example a `DomVec` of list items).
     #[inline]
     pub fn set_children(&mut self, children: DomVec) {
         // As in `add_child`: a flat child becomes its tree; the children this
@@ -7001,6 +8548,11 @@ impl Dom {
         self.estimated_total_children = children_estimated;
     }
 
+    /// Clones this subtree preserving `children`, `css`, and counts while shallow-copying root data (`copy_special`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Dom::copy_except_for_root`.
     #[must_use]
     pub fn copy_except_for_root(&mut self) -> Self {
         Self {
@@ -7010,6 +8562,11 @@ impl Dom {
             estimated_total_children: self.estimated_total_children,
         }
     }
+    /// Returns the total node count in this subtree (`1 + estimated_total_children`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub const fn node_count(&self) -> usize {
         // `saturating_add`, not `+`. `estimated_total_children` is a PUBLIC
@@ -7022,10 +8579,14 @@ impl Dom {
     }
 
     /// Push a parsed `Css` onto this Dom subtree's `.css` list (the
-    /// `@scope`-like mechanism that `with_css(&str)` also feeds — a string
+    /// `@scope`-like mechanism that `with_css(&str)` also feeds - a string
     /// parses to a `Css` and lands here). The cascade selector-matches every
     /// entry against the subtree; later pushes win at equal specificity.
     /// This is the low-level Css-struct entry point; prefer `with_css(&str)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `css` - Css parameter (`Css`, passed as `Css`).
     pub fn add_component_css(&mut self, css: azul_css::css::Css) {
         let mut v = Vec::new().into();
         mem::swap(&mut v, &mut self.css);
@@ -7035,36 +8596,82 @@ impl Dom {
     }
 
     /// Attaches a parsed `Css` stylesheet to this subtree and returns `self` (see `with_css` for unparsed CSS strings).
+    ///
+    /// # Arguments
+    ///
+    /// * `css` - Css parameter (`Css`, passed as `Css`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `component css` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_component_css(mut self, css: azul_css::css::Css) -> Self {
         self.add_component_css(css);
         self
     }
 
-    /// Replace the subtree's entire component-level CSS list with the
-    /// provided one. Use `add_component_css` / `with_component_css` for
-    /// stacking; this is the wholesale-replace form.
+    /// Replace the subtree's entire component-level CSS list with the provided one. Use `add_component_css` / `with_component_css` for stacking; this is the wholesale-replace form.
+    ///
+    /// # Arguments
+    ///
+    /// * `css` - Css parameter (`CssVec`, passed as `CssVec`).
     pub fn set_component_css(&mut self, css: azul_css::css::CssVec) {
         self.css = css;
     }
+    /// Replaces this DOM node's direct children with `children` and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `children` - Ordered list of child `Dom` subtrees (for example a `DomVec` of list items).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `children` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_children(mut self, children: DomVec) -> Self {
         self.set_children(children);
         self
     }
+    /// Appends `child` as the last child of this DOM node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `child` - Child `Dom` subtree to append (for example `Dom::create_text("Item")`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `child` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_child(mut self, child: Self) -> Self {
         self.add_child(child);
         self
     }
+    /// Sets this node's element variant (`NodeType`) and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_type` - Node type parameter (`NodeType`, passed as `NodeType`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `node type` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_node_type(mut self, node_type: NodeType) -> Self {
         self.root.set_node_type(node_type);
         self
     }
+    /// Appends an HTML `id` selector attribute to this DOM node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `id` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_id(mut self, id: AzString) -> Self {
@@ -7073,12 +8680,24 @@ impl Dom {
     }
 
     /// Attach Fluent arguments to this DOM's root node - see
-    /// [`NodeData::set_fluent_args`] for which text they apply to.
+    /// `NodeData::set_fluent_args` for which text they apply to.
+    ///
+    /// # Arguments
+    ///
+    /// * `args` - Args parameter (`FluentArgKVVec`, passed as `FluentArgKVVec`).
     pub fn set_fluent_args<I: Into<FluentArgKVVec>>(&mut self, args: I) {
         self.root.set_fluent_args(args);
     }
 
-    /// Builder form of [`Self::set_fluent_args`].
+    /// Inject a list of arguments for Fluent translations.
+    ///
+    /// # Arguments
+    ///
+    /// * `args` - Args parameter (`FluentArgKVVec`, passed as `FluentArgKVVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `fluent args` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_fluent_args<I: Into<FluentArgKVVec>>(mut self, args: I) -> Self {
@@ -7086,12 +8705,32 @@ impl Dom {
         self
     }
 
+    /// Appends a CSS `class` name to this DOM node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `class` - Class string (for example `"primary-btn"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `class` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_class(mut self, class: AzString) -> Self {
         self.root.add_class(class);
         self
     }
+    /// Attaches an event callback triggered on `event` with `data` and returns the updated `Dom`.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - Event filter determining when the callback triggers (for example `EventFilter::Hover(HoverEventFilter::MouseUp)`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `Dom::with_callback` (`CallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `callback` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_callback<C: Into<CoreCallback>>(
@@ -7103,22 +8742,46 @@ impl Dom {
         self.root.add_callback(event, data, callback);
         self
     }
-    /// Add a CSS property with optional conditions (hover, focus, active, etc.)
+    /// Builder method to add a CSS property with optional conditions (hover, focus, active, etc.) to the root node.
+    ///
+    /// # Arguments
+    ///
+    /// * `prop` - Prop parameter (`CssPropertyWithConditions`, passed as `CssPropertyWithConditions`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `css property` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_css_property(mut self, prop: CssPropertyWithConditions) -> Self {
         self.root.add_css_property(prop);
         self
     }
-    /// Add a CSS property with optional conditions (hover, focus, active, etc.)
+    /// Adds a CSS property with optional conditions (hover, focus, active, etc.) to the root node.
+    ///
+    /// # Arguments
+    ///
+    /// * `prop` - Prop parameter (`CssPropertyWithConditions`, passed as `CssPropertyWithConditions`).
     #[inline]
     pub fn add_css_property(&mut self, prop: CssPropertyWithConditions) {
         self.root.add_css_property(prop);
     }
+    /// Appends a CSS `class` name to this DOM node in-place.
+    ///
+    /// # Arguments
+    ///
+    /// * `class` - Class string (for example `"primary-btn"`).
     #[inline]
     pub fn add_class(&mut self, class: AzString) {
         self.root.add_class(class);
     }
+    /// Appends an event handler (`event`, `data`, `callback`) to this DOM node in-place.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - Event filter determining when the callback triggers (for example `EventFilter::Hover(HoverEventFilter::MouseUp)`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `Dom::add_callback` (`CallbackType` callback wrapper).
     #[inline]
     pub fn add_callback<C: Into<CoreCallback>>(
         &mut self,
@@ -7128,51 +8791,112 @@ impl Dom {
     ) {
         self.root.add_callback(event, data, callback);
     }
+    /// Sets the node's keyboard `TabIndex` focus rule in-place.
+    ///
+    /// # Arguments
+    ///
+    /// * `tab_index` - Tab index parameter (`TabIndex`, passed as `TabIndex`).
     #[inline]
     pub const fn set_tab_index(&mut self, tab_index: TabIndex) {
         self.root.set_tab_index(tab_index);
     }
+    /// Enables or disables `contenteditable` rich/plain editing behavior on this node in-place.
+    ///
+    /// # Arguments
+    ///
+    /// * `contenteditable` - Boolean flag controlling `contenteditable` (`true` or `false`).
     #[inline]
     pub const fn set_contenteditable(&mut self, contenteditable: bool) {
         self.root.set_contenteditable(contenteditable);
     }
+    /// Sets the keyboard `TabIndex` focusability and tab order of this node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `tab_index` - Tab index parameter (`TabIndex`, passed as `TabIndex`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `tab index` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub const fn with_tab_index(mut self, tab_index: TabIndex) -> Self {
         self.root.set_tab_index(tab_index);
         self
     }
+    /// Marks this node as inline editable (`contenteditable`) and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `contenteditable` - Boolean flag controlling `contenteditable` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `contenteditable` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub const fn with_contenteditable(mut self, contenteditable: bool) -> Self {
         self.root.set_contenteditable(contenteditable);
         self
     }
+    /// Attaches optional `RefAny` user data (`OptionRefAny`) to this DOM node and returns the updated `Dom`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Optional `OptionRefAny` specifying data (pass `None` to use the default or omit).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `dataset` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_dataset(mut self, data: OptionRefAny) -> Self {
         self.root.set_dataset(data);
         self
     }
-    /// Setter form of [`Self::with_dataset`].
+    /// Setter form of `with_dataset`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Optional `OptionRefAny` specifying data (pass `None` to use the default or omit).
     #[inline]
     pub fn set_dataset(&mut self, data: OptionRefAny) {
         self.root.set_dataset(data);
     }
     /// Attaches an app-defined marker string to the root node, resolvable via `CallbackInfo::get_node_id_by_marker` (`None` clears it).
+    ///
+    /// # Arguments
+    ///
+    /// * `marker` - Optional `OptionString` specifying marker (pass `None` to use the default or omit).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `marker` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_marker(mut self, marker: OptionString) -> Self {
         self.root.set_marker(marker);
         self
     }
-    /// Setter form of [`Self::with_marker`].
+    /// Setter form of `with_marker`.
+    ///
+    /// # Arguments
+    ///
+    /// * `marker` - Optional `OptionString` specifying marker (pass `None` to use the default or omit).
     #[inline]
     pub fn set_marker(&mut self, marker: OptionString) {
         self.root.set_marker(marker);
     }
     /// Draws this node as part of its parent: it takes the parent's hover,
     /// press and focus (see `NodeData::set_part_of_parent`).
+    ///
+    /// # Arguments
+    ///
+    /// * `part` - Boolean flag controlling `part` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `part of parent` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_part_of_parent(mut self, part: bool) -> Self {
@@ -7189,12 +8913,21 @@ impl Dom {
     pub fn set_key<K: Hash>(&mut self, key: K) {
         self.root.set_key(key);
     }
-    /// Setter form of [`Self::with_merge_callback`].
+    /// Setter form of `with_merge_callback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback` - Callback of type `DatasetMergeCallback` invoked by `Dom::set_merge_callback` (`DatasetMergeCallback` callback wrapper).
     #[inline]
     pub fn set_merge_callback<C: Into<DatasetMergeCallback>>(&mut self, callback: C) {
         self.root.set_merge_callback(callback);
     }
-    /// Setter form of [`Self::with_transient_content`].
+    /// Setter form of `with_transient_content`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TransientContentCallback` invoked by `Dom::set_transient_content` (`TransientContentCallback` callback wrapper).
     #[inline]
     pub fn set_transient_content<C: Into<TransientContentCallback>>(
         &mut self,
@@ -7208,13 +8941,27 @@ impl Dom {
     pub fn set_svg_data(&mut self, data: SvgNodeData) {
         self.root.set_svg_data(data);
     }
-    /// Setter form of [`Self::with_attributes`].
+    /// Setter form of `with_attributes`.
+    ///
+    /// # Arguments
+    ///
+    /// * `attributes` - Attributes parameter (`AttributeTypeVec`, passed as `AttributeTypeVec`).
     #[inline]
     pub fn set_attributes(&mut self, attributes: AttributeTypeVec) {
         self.root.set_attributes(attributes);
     }
 
     /// Attaches a node-local animation callback named `name`, resolved by `-azul-animation-in` / `-azul-animation-out` after stylesheet `@keyframes`.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `callback` - Callback of type `ZombieAnimCallback` invoked by `Dom::with_animation_callback` (`ZombieAnimCallback` callback wrapper).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `animation callback` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_animation_callback(
         mut self,
@@ -7225,6 +8972,15 @@ impl Dom {
         self.root.add_animation_callback(name, callback, data);
         self
     }
+    /// Replaces this node's HTML `id` and `class` selector attributes and returns the updated `Dom`.
+    ///
+    /// # Arguments
+    ///
+    /// * `ids_and_classes` - Ids and classes parameter (`IdOrClassVec`, passed as `IdOrClassVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `ids and classes` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_ids_and_classes(mut self, ids_and_classes: IdOrClassVec) -> Self {
@@ -7233,6 +8989,14 @@ impl Dom {
     }
 
     /// Adds `attr` to this DOM element.
+    ///
+    /// # Arguments
+    ///
+    /// * `attr` - Attr parameter (`AttributeType`, passed as `AttributeType`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `attribute` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_attribute(mut self, attr: AttributeType) -> Self {
@@ -7244,6 +9008,14 @@ impl Dom {
     }
 
     /// Adds multiple attributes to this DOM element.
+    ///
+    /// # Arguments
+    ///
+    /// * `attributes` - Attributes parameter (`AttributeTypeVec`, passed as `AttributeTypeVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `attributes` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_attributes(mut self, attributes: AttributeTypeVec) -> Self {
@@ -7251,6 +9023,15 @@ impl Dom {
         self
     }
 
+    /// Replaces this node's event callback vector (`CoreCallbackDataVec`) and returns the updated `Dom`.
+    ///
+    /// # Arguments
+    ///
+    /// * `callbacks` - Callbacks parameter (`CoreCallbackDataVec`, `CoreCallbackDataVec` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `callbacks` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_callbacks(mut self, callbacks: CoreCallbackDataVec) -> Self {
@@ -7259,6 +9040,14 @@ impl Dom {
     }
     /// Legacy: builder-form for the flat property+conditions list. Each entry
     /// becomes a single-declaration rule at `rule_priority::INLINE`.
+    ///
+    /// # Arguments
+    ///
+    /// * `css_props` - Css props parameter (`CssPropertyWithConditionsVec`, passed as `CssPropertyWithConditionsVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `css props` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_css_props(mut self, css_props: CssPropertyWithConditionsVec) -> Self {
@@ -7274,6 +9063,14 @@ impl Dom {
     }
 
     /// Assigns a stable reconciliation key to the root node so its dataset, focus, and scroll state persist across list reorderings.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `key` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_key<K: Hash>(mut self, key: K) -> Self {
@@ -7282,6 +9079,14 @@ impl Dom {
     }
 
     /// Associates a `version` number with a `VirtualView` node; rebuilds with matching callback and version reuse the existing view without re-invoking its callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `version` - Version value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `virtual view version` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_virtual_view_version(mut self, version: u64) -> Self {
@@ -7289,13 +9094,25 @@ impl Dom {
         self
     }
 
-    /// Setter form of [`Self::with_virtual_view_version`].
+    /// Setter form of `with_virtual_view_version`.
+    ///
+    /// # Arguments
+    ///
+    /// * `version` - Version value as `u64` (for example `0` or `1`).
     #[inline]
     pub fn set_virtual_view_version(&mut self, version: u64) {
         self.root.set_virtual_view_version(version);
     }
 
     /// Registers `callback` to transfer heavy dataset state (such as decoders or connections) from the previous frame's matching node during reconciliation.
+    ///
+    /// # Arguments
+    ///
+    /// * `callback` - Callback of type `DatasetMergeCallback` invoked by `Dom::with_merge_callback` (`DatasetMergeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `merge callback` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_merge_callback<C: Into<DatasetMergeCallback>>(mut self, callback: C) -> Self {
@@ -7304,6 +9121,15 @@ impl Dom {
     }
 
     /// Registers a lazy content builder for `<transient-window>`, invoked only when the popup or window becomes visible.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TransientContentCallback` invoked by `Dom::with_transient_content` (`TransientContentCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `transient content` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_transient_content<C: Into<TransientContentCallback>>(
@@ -7316,6 +9142,10 @@ impl Dom {
     }
 
     /// Parses and applies inline CSS declarations, pseudo-selectors, and nested `@`-rules on this node.
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style string (for example `"Hello"`).
     #[cfg(feature = "css_parser")]
     pub fn set_css(&mut self, style: &str) {
         // Unified, `@scope`-like model: a CSS string parses into a `Css` struct that is
@@ -7332,6 +9162,14 @@ impl Dom {
     }
 
     /// Builder method for `set_css`
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `css` configured, allowing chained builder calls.
     #[must_use]
     #[cfg(feature = "css_parser")]
     pub fn with_css(mut self, style: &str) -> Self {
@@ -7340,11 +9178,24 @@ impl Dom {
     }
 
     /// Sets the context menu for the root node
+    ///
+    /// # Arguments
+    ///
+    /// * `context_menu` - Context menu parameter (`Menu`, passed as `Menu`).
     #[inline]
     pub fn set_context_menu(&mut self, context_menu: Menu) {
         self.root.set_context_menu(context_menu);
     }
 
+    /// Attaches a popup context menu triggered by right-clicking this node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `context_menu` - Context menu parameter (`Menu`, passed as `Menu`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `context menu` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_context_menu(mut self, context_menu: Menu) -> Self {
@@ -7353,11 +9204,24 @@ impl Dom {
     }
 
     /// Sets the menu bar for the root node
+    ///
+    /// # Arguments
+    ///
+    /// * `menu_bar` - Menu bar parameter (`Menu`, passed as `Menu`).
     #[inline]
     pub fn set_menu_bar(&mut self, menu_bar: Menu) {
         self.root.set_menu_bar(menu_bar);
     }
 
+    /// Attaches a window menu bar definition to this DOM node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `menu_bar` - Menu bar parameter (`Menu`, passed as `Menu`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `menu bar` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_menu_bar(mut self, menu_bar: Menu) -> Self {
@@ -7365,6 +9229,15 @@ impl Dom {
         self
     }
 
+    /// Attaches an alpha `ImageMask` clipping mask to this DOM node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `clip_mask` - Clip mask parameter (`ImageMask`, passed as `ImageMask`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `clip mask` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_clip_mask(mut self, clip_mask: ImageMask) -> Self {
@@ -7388,6 +9261,14 @@ impl Dom {
 
     #[inline]
     /// Sets this node's accessible name while keeping its existing role, value, and state fields.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `accessibility name` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_accessibility_name<S: Into<AzString>>(self, name: S) -> Self {
         self.with_accessibility_assign(AccessibilityInfo {
@@ -7397,6 +9278,14 @@ impl Dom {
     }
 
     /// Merges specified fields from `patch` into this node's `AccessibilityInfo` while preserving unspecified fields (see `AccessibilityInfo::assign`).
+    ///
+    /// # Arguments
+    ///
+    /// * `patch` - Patch parameter (`AccessibilityInfo`, passed as `AccessibilityInfo`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `accessibility assign` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_accessibility_assign(mut self, patch: AccessibilityInfo) -> Self {
         let info = self
@@ -7409,6 +9298,14 @@ impl Dom {
     }
 
     /// Links this node's accessible label to an existing DOM node (`label`) while keeping its other accessibility fields.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Labelling DOM node (`DomNodeId`) referenced for accessibility (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, label_node)`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `accessibility labelled by` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_accessibility_labelled_by(self, label: DomNodeId) -> Self {
         self.with_accessibility_assign(AccessibilityInfo {
@@ -7417,12 +9314,26 @@ impl Dom {
         })
     }
 
+    /// Attaches ARIA/accessibility metadata (`AccessibilityInfo`) to this DOM node and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `accessibility_info` - Accessibility info parameter (`AccessibilityInfo`, passed as `AccessibilityInfo`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Dom` with `accessibility info` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_accessibility_info(mut self, accessibility_info: AccessibilityInfo) -> Self {
         self.root.set_accessibility_info(accessibility_info);
         self
     }
 
+    /// Expands flat builder storage recursively and recomputes `estimated_total_children` across the subtree.
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     pub fn fixup_children_estimated(&mut self) -> usize {
         // Every way to a `StyledDom` starts here, at every node: a `Dom` that
         // carries its tree flat is its tree from here on.

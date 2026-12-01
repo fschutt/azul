@@ -24,12 +24,13 @@ use crate::{
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GridMinMax {
-    /// `ManuallyDrop` so the owned `Box` is freed ONLY while `run_destructor`
+    /// `ManuallyDrop` so the owned `Box` is freed only while `run_destructor`
     /// is still set (see `Drop`): the codegen FFI mirror of the enclosing
-    /// `GridTrackSizing` embeds this by value AND drops the real type first,
+    /// `GridTrackSizing` embeds this by value and drops the real type first,
     /// then Rust's drop glue drops the field a second time on the same bytes.
-    /// Layout is unchanged — `ManuallyDrop<Box<T>>` is a single pointer.
+    /// Layout is unchanged - `ManuallyDrop<Box<T>>` is a single pointer.
     pub min: ManuallyDrop<Box<GridTrackSizing>>,
+    /// Upper bound track-sizing constraint in `minmax(min, max)`.
     pub max: ManuallyDrop<Box<GridTrackSizing>>,
     /// The double-drop gate (the `GlContextPtr` convention): cleared by the
     /// first drop, so the second one is a no-op.
@@ -84,7 +85,7 @@ pub enum GridTrackSizing {
     /// Fixed pixel/percent size
     Fixed(PixelValue),
     /// fr units (value multiplied by `FR_SCALING_FACTOR` to allow fractional
-    /// values while satisfying Eq/Ord/Hash — e.g. `1fr` = `Fr(100)`, `0.5fr` = `Fr(50)`)
+    /// values while satisfying Eq/Ord/Hash - e.g. `1fr` = `Fr(100)`, `0.5fr` = `Fr(50)`)
     Fr(i32),
     /// min-content
     MinContent,
@@ -160,6 +161,7 @@ impl_vec_mut!(GridTrackSizing, GridTrackSizingVec);
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GridTemplate {
+    /// Explicitly declared grid track sizes and line names.
     pub tracks: GridTrackSizingVec,
 }
 
@@ -194,11 +196,12 @@ impl PrintAsCssValue for GridTemplate {
 
 // --- grid-auto-columns / grid-auto-rows ---
 
-/// Represents `grid-auto-columns` or `grid-auto-rows`
-/// Structurally identical to `GridTemplate` but semantically different
+/// Represents grid-auto-columns or grid-auto-rows
+/// Structurally identical to GridTemplate but semantically different
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GridAutoTracks {
+    /// Implicitly generated track sizes.
     pub tracks: GridTrackSizingVec,
 }
 
@@ -245,12 +248,14 @@ impl From<GridTemplate> for GridAutoTracks {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NamedGridLine {
+    /// Explicit line name defined inside `grid-template-columns` or `grid-template-rows`.
     pub grid_line_name: AzString,
     /// Span count, 0 means no span specified
     pub span_count: i32,
 }
 
 impl NamedGridLine {
+    /// Creates a named grid line spanning `1` track.
     #[must_use]
     pub fn create(name: AzString, span: Option<i32>) -> Self {
         Self {
@@ -259,6 +264,7 @@ impl NamedGridLine {
         }
     }
 
+    /// Creates a grid track span count paired with this line name.
     #[must_use]
     pub const fn span(&self) -> Option<i32> {
         if self.span_count == 0 {
@@ -314,7 +320,9 @@ impl PrintAsCssValue for GridLine {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GridPlacement {
+    /// Starting grid line placement.
     pub grid_start: GridLine,
+    /// Ending grid line placement or span.
     pub grid_end: GridLine,
 }
 
@@ -360,10 +368,12 @@ impl_display! { GridParseError<'a>, {
     InvalidValue(e) => format!("Invalid grid value: \"{}\"", e),
 }}
 
+/// Owned parse error returned when parsing a `grid` CSS value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum GridParseErrorOwned {
+    /// Unrecognized or invalid `grid` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -555,10 +565,14 @@ pub fn parse_grid_placement(input: &str) -> Result<GridPlacement, GridParseError
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutGridAutoFlow {
+    /// CSS `grid-auto-flow: row`.
     #[default]
     Row,
+    /// CSS `grid-auto-flow: column`.
     Column,
+    /// CSS `grid-auto-flow: row-dense`.
     RowDense,
+    /// CSS `grid-auto-flow: column-dense`.
     ColumnDense,
 }
 
@@ -586,10 +600,12 @@ impl_display! { GridAutoFlowParseError<'a>, {
     InvalidValue(e) => format!("Invalid grid-auto-flow value: \"{}\"", e),
 }}
 
+/// Owned parse error returned when parsing a `grid auto flow` CSS value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum GridAutoFlowParseErrorOwned {
+    /// Unrecognized or invalid `grid auto flow` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -638,11 +654,16 @@ pub fn parse_layout_grid_auto_flow(
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutJustifySelf {
+    /// CSS `justify-self: auto` grid item inline alignment.
     #[default]
     Auto,
+    /// CSS `justify-self: start` grid item inline alignment.
     Start,
+    /// CSS `justify-self: end` grid item inline alignment.
     End,
+    /// CSS `justify-self: center` grid item inline alignment.
     Center,
+    /// CSS `justify-self: stretch` grid item inline alignment.
     Stretch,
 }
 
@@ -664,10 +685,12 @@ pub enum JustifySelfParseError<'a> {
     InvalidValue(&'a str),
 }
 
+/// Owned parse error returned when parsing a CSS `justify self` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum JustifySelfParseErrorOwned {
+    /// Invalid or unrecognized `justify self` token.
     InvalidValue(AzString),
 }
 
@@ -722,9 +745,13 @@ pub fn parse_layout_justify_self(
 #[repr(C)]
 #[derive(Default)]
 pub enum LayoutJustifyItems {
+    /// CSS `justify-items: start` default inline item alignment.
     Start,
+    /// CSS `justify-items: end` default inline item alignment.
     End,
+    /// CSS `justify-items: center` default inline item alignment.
     Center,
+    /// CSS `justify-items: stretch` default inline item alignment.
     #[default]
     Stretch,
 }
@@ -746,10 +773,12 @@ pub enum JustifyItemsParseError<'a> {
     InvalidValue(&'a str),
 }
 
+/// Owned parse error returned when parsing a CSS `justify items` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum JustifyItemsParseErrorOwned {
+    /// Invalid or unrecognized `justify items` token.
     InvalidValue(AzString),
 }
 
@@ -800,9 +829,11 @@ pub fn parse_layout_justify_items(
 
 // --- gap (single value type) ---
 
+/// Flex/grid track gap distance separating child items.
 #[derive(Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct LayoutGap {
+    /// Wrapped inner value for `LayoutGap`.
     pub inner: PixelValue,
 }
 
@@ -1270,10 +1301,15 @@ mod tests {
 #[repr(C)]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GridAreaDefinition {
+    /// Named grid area identifier referenced in `grid-area`.
     pub name: AzString,
+    /// 1-based starting grid row line.
     pub row_start: u16,
+    /// 1-based exclusive ending grid row line.
     pub row_end: u16,
+    /// 1-based starting grid column line.
     pub column_start: u16,
+    /// 1-based exclusive ending grid column line.
     pub column_end: u16,
 }
 
@@ -1310,13 +1346,14 @@ impl_vec_mut!(GridAreaDefinition, GridAreaDefinitionVec);
 /// Example CSS:
 /// ```css
 /// grid-template-areas:
-///     "header header header"
-///     "sidebar main aside"
-///     "footer footer footer";
+///  "header header header"
+///  "sidebar main aside"
+///  "footer footer footer";
 /// ```
 #[repr(C)]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct GridTemplateAreas {
+    /// Named rectangular grid template regions.
     pub areas: GridAreaDefinitionVec,
 }
 

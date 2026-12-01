@@ -118,13 +118,20 @@ pub struct ScreenCaptureWidget {
     pub consumers: FrameConsumerVec,
     /// Optional hook receiving each consumer's cut (see `consumers`).
     pub on_consumer_frame: OptionOnConsumerFrame,
-    /// The apps whose windows are left out of the picture, by bundle id (at most eight, read when the
-    /// capture starts); every window of such an app, the ones that open later too.
+    /// The apps whose windows are left out of the picture, by bundle id (at most eight, read when the capture starts); every window of such an app, the ones that open later too.
     pub excluded_apps: StringVec,
 }
 
 impl ScreenCaptureWidget {
     /// Create a screencap widget for the given config.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`ScreenCaptureConfig`, passed as `ScreenCaptureConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ScreenCaptureWidget` instance ready for configuration or use.
     #[must_use]
     pub const fn create(config: ScreenCaptureConfig) -> Self {
         Self {
@@ -168,6 +175,11 @@ impl ScreenCaptureWidget {
 
     /// Set the hook that receives every consumer's cut of every captured
     /// frame (route on `frame.consumer.id`).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_consumer_frame` - Callback of type `OnConsumerFrameCallback` invoked by `ScreenCaptureWidget::set_on_consumer_frame` (`OnConsumerFrameCallback` callback wrapper).
     pub fn set_on_consumer_frame<C: Into<OnConsumerFrameCallback>>(
         &mut self,
         data: RefAny,
@@ -181,6 +193,15 @@ impl ScreenCaptureWidget {
     }
 
     /// Builder form of `set_on_consumer_frame`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_consumer_frame` - Callback of type `OnConsumerFrameCallback` invoked by `ScreenCaptureWidget::with_on_consumer_frame` (`OnConsumerFrameCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ScreenCaptureWidget` with `on consumer frame` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_consumer_frame<C: Into<OnConsumerFrameCallback>>(
         mut self,
@@ -192,6 +213,11 @@ impl ScreenCaptureWidget {
     }
 
     /// Sets a callback invoked with each captured frame.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnVideoFrameCallback` invoked by `ScreenCaptureWidget::set_on_frame` (`OnVideoFrameCallback` callback wrapper).
     pub fn set_on_frame<C: Into<OnVideoFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnVideoFrame {
             refany: data,
@@ -201,6 +227,15 @@ impl ScreenCaptureWidget {
     }
 
     /// Builder form of `set_on_frame`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnVideoFrameCallback` invoked by `ScreenCaptureWidget::with_on_frame` (`OnVideoFrameCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ScreenCaptureWidget` with `on frame` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_frame<C: Into<OnVideoFrameCallback>>(
         mut self,
@@ -213,6 +248,10 @@ impl ScreenCaptureWidget {
 
     /// Build the widget's DOM: a single `<img>` node, fed by a background
     /// capture thread started on mount.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ScreenCaptureWidget::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let marker = super::capture_common::next_capture_marker("screencap");

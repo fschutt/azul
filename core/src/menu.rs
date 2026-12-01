@@ -111,22 +111,15 @@ fn find_accelerated_in<'a>(
     None
 }
 
-/// Represents a menu (context menu, dropdown menu, or application menu).
-///
-/// A menu consists of a list of items that can be displayed as a popup or
-/// attached to a window's menu bar. Modeled after the Windows API for
-/// cross-platform consistency.
-///
-/// # Fields
-///
-/// * `items` - The menu items to display
-/// * `position` - Where the menu should appear (for popups)
-/// * `context_mouse_btn` - Which mouse button triggers the context menu
+/// Menu definition containing items, popup positioning, and trigger mouse button for context menus, dropdowns, or window menu bars.
 #[derive(Debug, Default, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub struct Menu {
+    /// Ordered top-level items displayed in this menu.
     pub items: MenuItemVec,
+    /// Popup positioning rule relative to the triggering cursor or node.
     pub position: MenuPopupPosition,
+    /// Mouse button configured to trigger this menu when attached as a context menu.
     pub context_mouse_btn: ContextMenuMouseButton,
 }
 
@@ -153,6 +146,14 @@ impl Menu {
     /// Creates a new menu with the given items.
     ///
     /// Uses default position (`AutoCursor`) and right mouse button for context menus.
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Items parameter (`MenuItemVec`, passed as `MenuItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Menu` instance ready for configuration or use.
     #[must_use]
     pub const fn create(items: MenuItemVec) -> Self {
         Self {
@@ -271,10 +272,7 @@ fn collect_leaf_callbacks<'a>(items: &'a [MenuItem], out: &mut Vec<Option<&'a Co
     }
 }
 
-/// Specifies where a popup menu should appear relative to the cursor or clicked element.
-///
-/// This positioning information is ignored for application-level menus (menu bars)
-/// and only applies to context menus and dropdowns.
+/// Placement for popup context menus and dropdowns relative to the cursor or anchor element (ignored for window menu bars).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Hash, Eq, Ord, Default)]
 #[repr(C)]
 pub enum MenuPopupPosition {
@@ -301,13 +299,7 @@ pub enum MenuPopupPosition {
     AutoHitRect,
 }
 
-/// Describes the interactive state of a menu item.
-///
-/// Menu items can be in different states that affect their appearance and behavior:
-///
-/// - Normal items are clickable and render normally
-/// - Greyed items are visually disabled (greyed out) and non-clickable
-/// - Disabled items are non-clickable but retain normal appearance
+/// Interactive state of a menu item: clickable (`Normal`), disabled and greyed out (`Greyed`), or disabled with normal appearance (`Disabled`).
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub enum MenuItemState {
@@ -315,16 +307,13 @@ pub enum MenuItemState {
     Normal,
     /// Menu item is greyed out and clicking it does nothing
     Greyed,
-    /// Menu item is disabled, but NOT greyed out
+    /// Menu item is non-clickable while keeping its normal appearance.
     Disabled,
 }
 #[allow(variant_size_differences)]
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
-/// Represents a single item in a menu.
-///
-/// Menu items can be regular text items with labels and callbacks,
-/// visual separators, or line breaks for horizontal menu layouts.
+/// Represents a single item in a menu. Menu items can be regular text items with labels and callbacks, visual separators, or line breaks for horizontal menu layouts.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C, u8)]
 #[allow(clippy::large_enum_variant)] // #[repr(C,u8)] FFI enum: boxing a variant changes the C
@@ -361,16 +350,7 @@ impl_vec_hash!(MenuItem, MenuItemVec);
 impl_vec_eq!(MenuItem, MenuItemVec);
 impl_vec_ord!(MenuItem, MenuItemVec);
 
-/// A menu item with a text label and optional features.
-///
-/// `StringMenuItem` represents a clickable menu entry that can have:
-///
-/// - A text label
-/// - An optional keyboard accelerator (e.g., Ctrl+C)
-/// - An optional callback function
-/// - An optional icon (checkbox or image)
-/// - A state (normal, greyed, or disabled)
-/// - Child menu items (for sub-menus)
+/// Clickable menu item with a label and optional keyboard accelerator, callback, icon, state, and submenu children.
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C)]
 pub struct StringMenuItem {
@@ -393,6 +373,14 @@ pub struct StringMenuItem {
 impl StringMenuItem {
     /// Creates a new menu item with the given label.
     /// All optional fields default to `None` / `Normal`.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StringMenuItem` instance ready for configuration or use.
     #[must_use]
     pub const fn create(label: AzString) -> Self {
         Self {
@@ -406,13 +394,29 @@ impl StringMenuItem {
     }
 
     /// Sets the child menu items for this item, creating a sub-menu.
+    ///
+    /// # Arguments
+    ///
+    /// * `children` - Children parameter (`MenuItemVec`, passed as `MenuItemVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StringMenuItem` with `children` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_children(mut self, children: MenuItemVec) -> Self {
         self.children = children;
         self
     }
 
-    /// Adds a single child menu item to this item.
+    /// Add a single sub-menu item (builder).
+    ///
+    /// # Arguments
+    ///
+    /// * `child` - Child parameter (`MenuItem`, passed as `MenuItem`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StringMenuItem` with `child` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_child(mut self, child: MenuItem) -> Self {
         let mut children = self.children.into_library_owned_vec();
@@ -432,6 +436,10 @@ impl StringMenuItem {
     ///
     /// This uses `CoreCallbackType` (usize) instead of a real function pointer
     /// to avoid circular dependencies. The conversion happens in azul-layout.
+    ///
+    /// # Returns
+    ///
+    /// Updated `StringMenuItem` with `callback` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_callback<I: Into<CoreCallback>>(mut self, data: RefAny, callback: I) -> Self {
         self.callback = Some(CoreMenuCallback {
@@ -443,11 +451,7 @@ impl StringMenuItem {
     }
 }
 
-/// Optional icon displayed next to a menu item.
-///
-/// Icons can be either:
-/// - A checkbox (checked or unchecked)
-/// - A custom image (typically 16x16 pixels)
+/// Optional icon shown next to a menu item, either a checkbox state or a custom image (typically 16x16 px).
 #[derive(Debug, Clone, PartialEq, PartialOrd, Hash, Eq, Ord)]
 #[repr(C, u8)]
 pub enum MenuItemIcon {

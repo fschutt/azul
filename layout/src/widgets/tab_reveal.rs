@@ -29,8 +29,8 @@ use crate::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum TabClickBehaviour {
-    /// Closed until a tab is hovered for [`HOVER_OPEN_MS`]; then the content
-    /// follows the pointer from tab to tab and closes [`LEAVE_CLOSE_MS`]
+    /// Closed until a tab is hovered for `HOVER_OPEN_MS`; then the content
+    /// follows the pointer from tab to tab and closes `LEAVE_CLOSE_MS`
     /// after the pointer left the tabs and the content (not while a menu
     /// opened from it is up). A click only selects a tab; a double click
     /// locks the content open, and a double click on the locked tab (or the
@@ -441,6 +441,14 @@ struct RevealTimer {
 impl TabReveal {
     /// A strip following `behavior`, its content on the first tab: closed,
     /// unless it is always open.
+    ///
+    /// # Arguments
+    ///
+    /// * `behaviour` - Behaviour parameter (`TabClickBehaviour`, passed as `TabClickBehaviour`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TabReveal` instance ready for configuration or use.
     #[must_use]
     pub fn create(behaviour: TabClickBehaviour) -> Self {
         Self {

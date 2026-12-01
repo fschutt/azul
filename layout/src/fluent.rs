@@ -377,8 +377,11 @@ pub struct FluentLocalizerInner {
 /// All methods are thread-safe and can be called from multiple threads.
 #[repr(C)]
 pub struct FluentLocalizerHandle {
+    /// Opaque shared pointer to the underlying Fluent localization bundle store.
     pub ptr: *const FluentLocalizerInner,
+    /// Shared atomic reference count tracking clones of this localizer handle.
     pub copies: *const AtomicUsize,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -433,6 +436,15 @@ impl Default for FluentLocalizerHandle {
 
 impl FluentLocalizerHandle {
     /// Create a new Fluent localizer with the given default locale.
+    ///
+    /// # Arguments
+    ///
+    /// * `default_locale` - Default locale string (for example `"Hello"`).
+    /// * `known_languages` - Known languages parameter (`SystemLanguageVecSlice`, passed as `SystemLanguageVecSlice`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `FluentLocalizerHandle` instance ready for configuration or use.
     #[must_use]
     pub fn create(default_locale: &str, known_languages: &[azul_css::system::SystemLanguage]) -> Self {
         Self {
@@ -480,6 +492,10 @@ impl FluentLocalizerHandle {
     }
 
     /// Get the default locale string.
+    ///
+    /// # Returns
+    ///
+    /// The requested default locale as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_default_locale(&self) -> AzString {
         self.inner()
@@ -488,6 +504,10 @@ impl FluentLocalizerHandle {
     }
 
     /// Set the default locale.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
     pub fn set_default_locale(&self, locale: &str) {
         if let Ok(mut guard) = self.inner().default_locale.lock() {
             *guard = locale.to_string();
@@ -514,6 +534,15 @@ impl FluentLocalizerHandle {
     }
 
     /// Adds a Fluent (FTL) translation resource for `locale`, returning `true` on success.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `source` - Source string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `add_resource` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn add_resource(&self, locale: &str, source: &str) -> bool {
         // Validate locale against the known languages list (if non-empty)
@@ -535,7 +564,16 @@ impl FluentLocalizerHandle {
         }
     }
 
-    /// Add a Fluent resource from a `U8Vec` (for C API compatibility).
+    /// Add a Fluent resource from bytes (for loading from files).
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `data` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `add_resource_from_bytes` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn add_resource_from_bytes(&self, locale: &str, data: &[u8]) -> bool {
         match std::str::from_utf8(data) {
@@ -658,6 +696,14 @@ impl FluentLocalizerHandle {
     }
 
     /// Loads `.fluent` translation files (`{locale}.fluent` or `{locale}/{filename}.fluent`) from a ZIP archive.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `FluentZipLoadResult` value from `FluentLocalizerHandle::load_from_zip`.
     #[must_use]
     pub fn load_from_zip(&self, data: &[u8]) -> FluentZipLoadResult {
         self.load_from_zip_with_locale(data, None)
@@ -859,6 +905,15 @@ impl FluentLocalizerHandle {
     }
 
     /// Check if a message ID exists in the given locale.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `message_id` - Message id string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_message(&self, locale: &str, message_id: &str) -> bool {
         self.inner()
@@ -939,6 +994,10 @@ impl FluentLocalizerHandle {
     }
 
     /// Get the list of all loaded locales.
+    ///
+    /// # Returns
+    ///
+    /// The requested loaded locales as `StringVec` (passed as `StringVec`).
     #[must_use]
     pub fn get_loaded_locales(&self) -> Vec<AzString> {
         self.inner()
@@ -977,6 +1036,10 @@ impl FluentLocalizerHandle {
     }
 
     /// Clear all loaded resources for a specific locale.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
     pub fn clear_locale(&self, locale: &str) {
         if let Ok(mut bundles) = self.inner().bundles.lock() {
             bundles.remove(locale);
@@ -1011,6 +1074,10 @@ impl_option!(
 ///
 /// Does not declare a dependency on the locale: `get_locale()` does, and a layout that says
 /// words reads it.
+///
+/// # Returns
+///
+/// `OptionFluentLocalizerHandle::Some(FluentLocalizerHandle)` when available, or `OptionFluentLocalizerHandle::None` if absent.
 #[must_use]
 pub fn fluent_localizer_of(
     info: &azul_core::callbacks::LayoutCallbackInfo,
@@ -1029,6 +1096,14 @@ pub fn fluent_localizer_of(
 // ============================================================================
 
 /// Validates Fluent (FTL) syntax in `source`, returning line/column errors if invalid.
+///
+/// # Arguments
+///
+/// * `source` - Source string (for example `"Hello"`).
+///
+/// # Returns
+///
+/// A new `FluentSyntaxCheckResult` instance initialized via `checkSyntax` (for example `FluentSyntaxCheckResult::checkSyntax(...)`).
 #[must_use]
 pub fn check_fluent_syntax(source: &str) -> FluentSyntaxCheckResult {
     match parser::parse(source) {
@@ -1048,6 +1123,14 @@ pub fn check_fluent_syntax(source: &str) -> FluentSyntaxCheckResult {
 }
 
 /// Validates Fluent (FTL) syntax from raw bytes, returning errors if invalid.
+///
+/// # Arguments
+///
+/// * `data` - Raw byte slice/buffer (`U8VecRef`, for example `b"\x89PNG..."`).
+///
+/// # Returns
+///
+/// A new `FluentSyntaxCheckResult` instance initialized via `checkSyntaxBytes` (for example `FluentSyntaxCheckResult::checkSyntaxBytes(...)`).
 #[must_use]
 pub fn check_fluent_syntax_bytes(data: &[u8]) -> FluentSyntaxCheckResult {
     match std::str::from_utf8(data) {

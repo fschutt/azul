@@ -61,6 +61,16 @@ const SYSTEM_UI_FAMILY: StyleFontFamilyVec =
     StyleFontFamilyVec::from_const_slice(SYSTEM_UI_FAMILIES);
 
 /// Callback function type invoked when a removable chip's "x" is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ChipState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ChipOnRemoveCallbackType = extern "C" fn(RefAny, CallbackInfo, ChipState) -> Update;
 impl_widget_callback!(
     ChipOnRemove,
@@ -84,6 +94,16 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback function type invoked when the chip's label area is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `ChipState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ChipOnClickCallbackType = extern "C" fn(RefAny, CallbackInfo, ChipState) -> Update;
 impl_widget_callback!(
     ChipOnClick,
@@ -106,11 +126,11 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: ChipState ],
 }
 
-/// The semantic colour variant of a [`Chip`] (mirrors `badge::BadgeKind`).
+/// The semantic colour variant of a `Chip` (mirrors `badge::BadgeKind`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum ChipKind {
-    /// Neutral light-grey chip — the default.
+    /// Neutral light-grey chip - the default.
     #[default]
     Default,
     /// Blue "primary" chip.
@@ -230,7 +250,7 @@ pub struct Chip {
     /// Whether to render the "x" remove affordance (hides the chip on click).
     pub removable: bool,
     /// The computed inline style for the pill container.
-    /// The container's CSS, or `None` for "no opinion" — in which case the style
+    /// The container's CSS, or `None` for "no opinion" - in which case the style
     /// is derived from `kind` at render time.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -264,6 +284,7 @@ pub(crate) struct ChipLook {
     pub marker: Option<&'static str>,
 }
 
+/// Retained FFI state wrapper tracking whether a `Chip` tag is visible and its click/dismiss callbacks.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ChipStateWrapper {
@@ -275,7 +296,7 @@ pub struct ChipStateWrapper {
     pub on_click: OptionChipOnClick,
 }
 
-/// The visible/hidden state of a [`Chip`].
+/// The visible/hidden state of a `Chip`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct ChipState {
@@ -394,6 +415,14 @@ pub(crate) static CHIP_REMOVE_STYLE: &[CssPropertyWithConditions] = &[
 
 impl Chip {
     /// Creates a new chip with the given label and the default (light-grey) kind.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Chip` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn create(label: AzString) -> Self {
@@ -401,6 +430,15 @@ impl Chip {
     }
 
     /// Creates a new chip with the given label and color variant.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `kind` - Kind parameter (`ChipKind`, passed as `ChipKind`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Chip` instance initialized via `with_kind` (for example `Chip::with_kind(...)`).
     #[inline]
     #[must_use]
     pub fn with_kind(label: AzString, kind: ChipKind) -> Self {
@@ -457,6 +495,11 @@ impl Chip {
     }
 
     /// Sets the remove callback. Implies `removable = true` so the "x" is rendered.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_remove` - Callback of type `ChipOnRemoveCallback` invoked by `Chip::set_on_remove` (`ChipOnRemoveCallback` callback wrapper).
     #[inline]
     pub fn set_on_remove<C: Into<ChipOnRemoveCallback>>(&mut self, data: RefAny, on_remove: C) {
         self.removable = true;
@@ -468,6 +511,15 @@ impl Chip {
     }
 
     /// Builder-style setter for the remove callback (implies removable).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_remove` - Callback of type `ChipOnRemoveCallback` invoked by `Chip::with_on_remove` (`ChipOnRemoveCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Chip` with `on remove` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_remove<C: Into<ChipOnRemoveCallback>>(
@@ -480,6 +532,11 @@ impl Chip {
     }
 
     /// Sets the click callback, invoked when the chip's label area is clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ChipOnClickCallback` invoked by `Chip::set_on_click` (`ChipOnClickCallback` callback wrapper).
     #[inline]
     pub fn set_on_click<C: Into<ChipOnClickCallback>>(&mut self, data: RefAny, on_click: C) {
         self.chip_state.on_click = Some(ChipOnClick {
@@ -490,6 +547,15 @@ impl Chip {
     }
 
     /// Builder-style setter for the click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ChipOnClickCallback` invoked by `Chip::with_on_click` (`ChipOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Chip` with `on click` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_click<C: Into<ChipOnClickCallback>>(
@@ -528,6 +594,10 @@ impl Chip {
     /// class. The look comes from the theme module (`themes::flat::chip` /
     /// `themes::flora::chip`); `None` carries both
     /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Chip::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

@@ -131,7 +131,7 @@ impl TransientTearoff {
     }
 }
 
-/// Where a transient window lives while it is NOT torn off.
+/// Where a transient window lives while it is not torn off.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum TransientDock {
@@ -172,7 +172,7 @@ pub struct TransientWindowConfig {
     /// common case, and the reason a colour picker never has to guess how tall
     /// its own panel is.
     ///
-    /// `OptionLogicalSize`, the `#[repr(C, u8)]` option, NOT `Option<_>`: this
+    /// `OptionLogicalSize`, the `#[repr(C, u8)]` option, not `Option<_>`: this
     /// struct rides inside `NodeType`, which rides inside every `Dom` the C ABI
     /// passes by value, and a Rust `Option` has no stable layout - clippy's
     /// `improper_ctypes_definitions` flagged every `extern "C" fn -> Dom` in
@@ -183,20 +183,20 @@ pub struct TransientWindowConfig {
     /// What closes it.
     pub dismiss: TransientDismiss,
     /// Whether the user may drag the window OUT of its anchor into a free
-    /// toplevel that is still the same DOM subtree (see [`TransientTearoff`]).
+    /// toplevel that is still the same DOM subtree (see `TransientTearoff`).
     pub tearoff: TransientTearoff,
     /// Popup at an anchor edge (the default), or inline content of its
     /// parent / drop zone that can be torn off and dropped elsewhere
-    /// (`dock="inline"`, see [`TransientDock`]).
+    /// (`dock="inline"`, see `TransientDock`).
     pub dock: TransientDock,
     /// The popup window's background material (`material="transparent"`):
     /// `Transparent` gives the window per-pixel alpha, and its shape follows
     /// what the content paints - rounded corners are real corners, a
     /// pointer arrow is part of the window, a click beside it falls through.
     /// A clip mask on the node (`set_clip_mask`, the same mask any DOM node
-    /// can carry) implies `Transparent`: the mask IS the window's shape.
+    /// can carry) implies `Transparent`: the mask is the window's shape.
     pub material: crate::window::WindowBackgroundMaterial,
-    /// The ONLY thing an application toggles. `true` materialises the subtree
+    /// The only thing an application toggles. `true` materialises the subtree
     /// as a window; `false` tears it down and drops it from layout entirely.
     pub open: bool,
     /// The app's word on whether the window is currently torn off. Like
@@ -227,6 +227,10 @@ impl Default for TransientWindowConfig {
 
 impl TransientWindowConfig {
     /// Creates a closed transient window configuration with default settings.
+    ///
+    /// # Returns
+    ///
+    /// A new `TransientWindowConfig` instance initialized via `closed` (for example `TransientWindowConfig::closed(...)`).
     #[must_use]
     pub const fn closed() -> Self {
         Self {
@@ -242,6 +246,10 @@ impl TransientWindowConfig {
     }
 
     /// Creates an open transient window configuration with default settings.
+    ///
+    /// # Returns
+    ///
+    /// A new `TransientWindowConfig` instance initialized via `opened` (for example `TransientWindowConfig::opened(...)`).
     #[must_use]
     pub const fn opened() -> Self {
         Self {
@@ -250,36 +258,90 @@ impl TransientWindowConfig {
         }
     }
 
+    /// Sets the anchor rectangle or edge placement of the transient popup window and returns the updated config.
+    ///
+    /// # Arguments
+    ///
+    /// * `anchor` - Anchor parameter (`TransientAnchor`, passed as `TransientAnchor`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TransientWindowConfig` with `anchor` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_anchor(mut self, anchor: TransientAnchor) -> Self {
         self.anchor = anchor;
         self
     }
 
+    /// Sets the auto-dismiss policy (on blur, escape, outside click, etc.) and returns the updated config.
+    ///
+    /// # Arguments
+    ///
+    /// * `dismiss` - Dismiss parameter (`TransientDismiss`, passed as `TransientDismiss`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TransientWindowConfig` with `dismiss` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_dismiss(mut self, dismiss: TransientDismiss) -> Self {
         self.dismiss = dismiss;
         self
     }
 
+    /// Sets an explicit logical size for the transient window and returns the updated config.
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - 2D size in logical pixels (for example `LogicalSize::new(640.0, 480.0)`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TransientWindowConfig` with `size` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_size(mut self, size: LogicalSize) -> Self {
         self.size = OptionLogicalSize::Some(size);
         self
     }
 
+    /// Configures whether the transient popup supports tearing off into an independent window and returns the updated config.
+    ///
+    /// # Arguments
+    ///
+    /// * `tearoff` - Tearoff parameter (`TransientTearoff`, passed as `TransientTearoff`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TransientWindowConfig` with `tearoff` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_tearoff(mut self, tearoff: TransientTearoff) -> Self {
         self.tearoff = tearoff;
         self
     }
 
+    /// Sets whether the window initializes in a torn-off detached state and returns the updated config.
+    ///
+    /// # Arguments
+    ///
+    /// * `torn` - Boolean flag controlling `torn` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TransientWindowConfig` with `torn` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_torn(mut self, torn: bool) -> Self {
         self.torn = torn;
         self
     }
 
+    /// Sets the compositor background blur/transparency material for the transient window and returns the updated config.
+    ///
+    /// # Arguments
+    ///
+    /// * `material` - Material parameter (`WindowBackgroundMaterial`, passed as `WindowBackgroundMaterial`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TransientWindowConfig` with `material` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_material(
         mut self,
@@ -289,6 +351,15 @@ impl TransientWindowConfig {
         self
     }
 
+    /// Sets the edge-docking behavior when attached to a parent edge and returns the updated config.
+    ///
+    /// # Arguments
+    ///
+    /// * `dock` - Dock parameter (`TransientDock`, passed as `TransientDock`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TransientWindowConfig` with `dock` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_dock(mut self, dock: TransientDock) -> Self {
         self.dock = dock;
@@ -299,6 +370,15 @@ impl TransientWindowConfig {
 impl TransientWindowConfig {
     /// Applies an XML/HTML attribute to this configuration, returning `true` if the attribute name was recognized.
     /// Supports `size="WxH"` in logical pixels; invalid values for known attributes fall back to defaults, and unknown keys return `false`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `value` - Value string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `apply_attr` succeeded or matched, or `false` otherwise.
     pub fn apply_attr(&mut self, key: &str, value: &str) -> bool {
         match key {
             "open" => {

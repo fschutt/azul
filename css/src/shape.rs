@@ -47,7 +47,9 @@ impl ShapeFillRule {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(C)]
 pub struct ShapePoint {
+    /// Horizontal coordinate.
     pub x: PixelValue,
+    /// Vertical coordinate.
     pub y: PixelValue,
 }
 
@@ -128,7 +130,9 @@ impl ShapeOffset {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct ShapePosition {
+    /// Horizontal shape position.
     pub x: ShapeOffset,
+    /// Vertical shape position.
     pub y: ShapeOffset,
 }
 
@@ -179,7 +183,9 @@ pub enum ShapeRadius {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(C)]
 pub struct ShapeCircle {
+    /// Center point of the CSS `circle()` shape.
     pub center: ShapePosition,
+    /// Radius extent of the CSS `circle()` shape (`closest-side`, `farthest-side`, or explicit length).
     pub radius: ShapeRadius,
 }
 
@@ -187,8 +193,11 @@ pub struct ShapeCircle {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(C)]
 pub struct ShapeEllipse {
+    /// Center coordinates of the ellipse.
     pub center: ShapePosition,
+    /// Horizontal semi-axis radius.
     pub radius_x: ShapeRadius,
+    /// Vertical semi-axis radius.
     pub radius_y: ShapeRadius,
 }
 
@@ -196,7 +205,9 @@ pub struct ShapeEllipse {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct ShapePolygon {
+    /// Fill rule (`nonzero` or `evenodd`) determining interior membership for self-intersecting polygons.
     pub fill_rule: ShapeFillRule,
+    /// Ordered polygon vertex coordinates forming the closed clip contour.
     pub points: ShapePointVec,
 }
 
@@ -205,10 +216,15 @@ pub struct ShapePolygon {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct ShapeInset {
+    /// Top inward inset offset.
     pub inset_top: PixelValue,
+    /// Right inward inset offset.
     pub inset_right: PixelValue,
+    /// Bottom inward inset offset.
     pub inset_bottom: PixelValue,
+    /// Left inward inset offset.
     pub inset_left: PixelValue,
+    /// Optional corner rounding radii on the inset box.
     pub border_radius: OptionPixelValue,
 }
 
@@ -217,7 +233,9 @@ pub struct ShapeInset {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct ShapePath {
+    /// Winding rule (`nonzero` or `evenodd`) for filling the shape.
     pub fill_rule: ShapeFillRule,
+    /// SVG path command string.
     pub data: AzString,
 }
 
@@ -226,10 +244,15 @@ pub struct ShapePath {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum CssShape {
+    /// CSS `circle(...)` basic shape.
     Circle(ShapeCircle),
+    /// CSS `ellipse(...)` basic shape.
     Ellipse(ShapeEllipse),
+    /// CSS `polygon(...)` basic shape.
     Polygon(ShapePolygon),
+    /// CSS `inset(...)` rounded rectangle shape.
     Inset(ShapeInset),
+    /// CSS `path(...)` SVG path data shape.
     Path(ShapePath),
 }
 

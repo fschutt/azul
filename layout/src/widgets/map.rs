@@ -90,19 +90,19 @@ pub struct MapTileLayer {
     /// `{z}` / `{x}` / `{y}` placeholders are substituted at fetch
     /// time. Matches Leaflet's `tileLayer(url_template)`.
     pub url_template: AzString,
-    /// Attribution string the user MUST display (`ODbL` "© OpenStreetMap
+    /// Attribution string the user must display (`ODbL` "(C) OpenStreetMap
     /// contributors" or similar). Most providers require it.
     pub attribution: AzString,
     /// MapCSS-style stylesheet driving per-layer fill / stroke /
     /// stroke-width. Empty = use the built-in default palette. Each
-    /// rule is `selector { fill: …; stroke: …; stroke-width: …; }`
+    /// rule is `selector { fill: ...; stroke: ...; stroke-width: ...; }`
     /// where the selector's trailing token is matched against the MVT
-    /// layer name (e.g. `water { fill: #9ecae1; }`, `.buildings { … }`).
+    /// layer name (e.g. `water { fill: #9ecae1; }`, `.buildings { ... }`).
     /// Parsed by `azul_dll::desktop::extra::map`'s tile decoder.
     pub style_css: AzString,
     /// The look: a built-in preset, `System` (follows the window's light /
     /// dark theme), or `Custom` (your `style_css`). A non-empty `style_css`
-    /// always wins over a preset. See [`MapTheme`].
+    /// always wins over a preset. See `MapTheme`.
     pub theme: MapTheme,
     /// Minimum integer zoom this layer supports.
     pub min_zoom: u8,
@@ -110,18 +110,18 @@ pub struct MapTileLayer {
     pub max_zoom: u8,
 }
 
-/// A map THEME: which map the user is looking at — the cartography. Presets
+/// A map THEME: which map the user is looking at - the cartography. Presets
 /// are vendored `MapCSS` palettes (`widgets::map_themes`, see its header for
-/// provenance and licences — the `OpenFreeMap` designs are CC BY 4.0, credit
-/// is shown through [`MapTheme::credit`] / the layer's attribution); `Custom`
+/// provenance and licences - the `OpenFreeMap` designs are CC by 4.0, credit
+/// is shown through `MapTheme::credit` / the layer's attribution); `Custom`
 /// uses `MapTileLayer::style_css` (the built-in palette when that is empty).
 ///
 /// Every theme has a LIGHT and a DARK rendering, and which one shows is not
-/// the theme's decision but the cascade's — the same
+/// the theme's decision but the cascade's - the same
 /// `@media (prefers-color-scheme: dark)` answer every other node follows. So
-/// `Apple` is ONE theme, not a light and a dark one: a window that turns dark
+/// `Apple` is one theme, not a light and a dark one: a window that turns dark
 /// re-decodes the visible tiles with the dark palette on its own. The two
-/// halves are [`MapTheme::stylesheet`] under a light and a dark window theme.
+/// halves are `MapTheme::stylesheet` under a light and a dark window theme.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum MapTheme {
@@ -246,8 +246,8 @@ impl MapTheme {
         }
     }
 
-    /// The `MapCSS` sheet this theme renders with under `window_theme`; empty
-    /// for `Custom` (the layer's `style_css` is the sheet then).
+    /// The MapCSS sheet this theme renders with under `window_theme`; empty for
+    /// `Custom` (the layer's `style_css` is the sheet then).
     #[must_use]
     pub fn stylesheet(self, window_theme: DarkLightMode) -> AzString {
         AzString::from(
@@ -332,9 +332,9 @@ impl MapTileLayer {
         self
     }
 
-    /// The `MapCSS` the tiles are decoded with under `window_theme`: a
-    /// non-empty `style_css` always wins; else the theme's sheet for that
-    /// half; else the built-in palette (empty).
+    /// The MapCSS the tiles are decoded with under `window_theme`: a non-empty
+    /// `style_css` always wins; else the theme's sheet for that half; else the
+    /// built-in palette (empty).
     #[must_use]
     pub fn effective_style_css(&self, window_theme: DarkLightMode) -> AzString {
         self.effective_style_css_for(
@@ -404,17 +404,22 @@ impl Default for MapTileLayer {
 /// Centre + zoom + camera state. The Leaflet shape
 /// (`map.setView([lat, lon], zoom)`) plus the `MapLibre` camera: `bearing_deg`
 /// rotates the map (clockwise, degrees), `pitch_deg` tilts it away from the
-/// viewer (0 = straight down, up to [`MAX_PITCH_DEG`]). Both render as a
-/// CSS `perspective() rotateX() rotate()` transform on the tile canvas —
+/// viewer (0 = straight down, up to `MAX_PITCH_DEG`). Both render as a
+/// CSS `perspective() rotateX() rotate()` transform on the tile canvas -
 /// `MapWidget::with_pitch` / `with_bearing`, right-drag, or a rotate
 /// gesture drive them. Panning and tapping work in the un-tilted plane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct MapViewport {
+    /// Viewport center latitude in decimal degrees (`-90.0..=90.0`).
     pub centre_lat_deg: f64,
+    /// Viewport center longitude in decimal degrees (`-180.0..=180.0`).
     pub centre_lon_deg: f64,
+    /// Continuous slippy-map zoom level (`0.0` = whole world).
     pub zoom: f32,
+    /// Clockwise map rotation bearing in degrees (`0.0` = north up).
     pub bearing_deg: f32,
+    /// Camera tilt angle from nadir in degrees.
     pub pitch_deg: f32,
 }
 
@@ -433,16 +438,19 @@ impl Default for MapViewport {
 }
 
 /// A geographic coordinate in degrees. Returned by
-/// [`MapWidget::latlon_at_px`] and (P3) the map's `on_pin_tap` hook.
+/// `MapWidget::latlon_at_px` and (P3) the map's `on_pin_tap` hook.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
 pub struct MapLatLon {
+    /// Geographic latitude in decimal degrees.
     pub lat_deg: f64,
+    /// Geographic longitude in decimal degrees.
     pub lon_deg: f64,
 }
 
 // ────────── MapWidget builder ──────────────────────────────────────────
 
+/// Interactive slippy map widget rendering vector map tiles onto a `VirtualView` canvas with pan and zoom support.
 // NOTE: `MapWidget` mirrors the api.json struct field-for-field so the
 // codegen FFI transmute stays sound. Callback fields (e.g.
 // `on_viewport_changed`) ARE allowed: codegen keeps `AzMapWidget` in sync
@@ -451,8 +459,11 @@ pub struct MapLatLon {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct MapWidget {
+    /// Tile provider / layer source rendered by the map widget.
     pub layer: MapTileLayer,
+    /// Initial camera center, zoom, bearing, and pitch.
     pub viewport: MapViewport,
+    /// Optional custom CSS properties applied to the outer map container.
     pub container_style: OptionCssPropertyWithConditionsVec,
     /// Optional hook fired when the user pans / zooms (effects / persist
     /// the viewport). FFI-exposed; re-set on each fresh build.
@@ -460,12 +471,12 @@ pub struct MapWidget {
     /// Optional hook fired when the user taps the map, with the tapped
     /// lat/lon. FFI-exposed; re-set on each fresh build.
     pub on_pin_tap: OptionMapPinTap,
-    /// Optional hook fired when the map is mounted, returning the [`MapSetup`]
+    /// Optional hook fired when the map is mounted, returning the `MapSetup`
     /// its tile fetches run on (a shared connection pool, a thread pool, an
     /// in-flight limit). FFI-exposed; re-set on each fresh build.
     pub on_mount: OptionMapMount,
     /// The lines, areas and markers drawn on the map, in order (see
-    /// [`MapOverlay`]). The map's own view draws them, so a pan or a zoom
+    /// `MapOverlay`). The map's own view draws them, so a pan or a zoom
     /// moves them without a rebuild of the app's DOM.
     pub overlays: MapOverlayVec,
     /// Optional hook fired when the user taps a marker, with the marker's
@@ -494,6 +505,15 @@ pub fn has_map_tile_fetcher() -> bool {
 }
 
 impl MapWidget {
+    /// Creates a `MapWidget` backed by tile `layer` at default viewport coordinates.
+    ///
+    /// # Arguments
+    ///
+    /// * `layer` - Layer parameter (`MapTileLayer`, passed as `MapTileLayer`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MapWidget` instance ready for configuration or use.
     #[must_use]
     pub fn create(layer: MapTileLayer) -> Self {
         Self {
@@ -508,6 +528,7 @@ impl MapWidget {
         }
     }
 
+    /// Sets the initial `MapViewport` and returns the updated `MapWidget`.
     #[must_use]
     pub const fn with_viewport(mut self, viewport: MapViewport) -> Self {
         self.viewport = viewport;
@@ -537,6 +558,7 @@ impl MapWidget {
         self
     }
 
+    /// Overrides CSS styling on the outer map container and returns `self`.
     #[must_use]
     pub fn with_container_style(mut self, css: CssPropertyWithConditionsVec) -> Self {
         self.container_style = OptionCssPropertyWithConditionsVec::Some(css);
@@ -546,6 +568,11 @@ impl MapWidget {
     /// Set a hook fired when the user pans / zooms the map. The map owns its
     /// own pan/pinch state; this lets your app observe or persist the
     /// resulting `MapViewport`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapViewportChangedCallback` invoked by `MapWidget::set_on_viewport_changed` (`MapViewportChangedCallback` callback wrapper).
     pub fn set_on_viewport_changed<C: Into<MapViewportChangedCallback>>(
         &mut self,
         data: RefAny,
@@ -559,6 +586,15 @@ impl MapWidget {
     }
 
     /// Builder form of `set_on_viewport_changed`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapViewportChangedCallback` invoked by `MapWidget::with_on_viewport_changed` (`MapViewportChangedCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MapWidget` with `on viewport changed` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_viewport_changed<C: Into<MapViewportChangedCallback>>(
         mut self,
@@ -571,6 +607,11 @@ impl MapWidget {
 
     /// Set a hook fired when the user taps the map (a press + release at ~the
     /// same point, no drag), with the tapped lat/lon.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapPinTapCallback` invoked by `MapWidget::set_on_pin_tap` (`MapPinTapCallback` callback wrapper).
     pub fn set_on_pin_tap<C: Into<MapPinTapCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_pin_tap = Some(MapPinTap {
             refany: data,
@@ -580,6 +621,15 @@ impl MapWidget {
     }
 
     /// Builder form of `set_on_pin_tap`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapPinTapCallback` invoked by `MapWidget::with_on_pin_tap` (`MapPinTapCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MapWidget` with `on pin tap` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_pin_tap<C: Into<MapPinTapCallback>>(
         mut self,
@@ -612,6 +662,11 @@ impl MapWidget {
     }
 
     /// Set a hook fired when the user taps a marker, with the marker's `id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapMarkerTapCallback` invoked by `MapWidget::set_on_marker_tap` (`MapMarkerTapCallback` callback wrapper).
     pub fn set_on_marker_tap<C: Into<MapMarkerTapCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_marker_tap = Some(MapMarkerTap {
             refany: data,
@@ -621,6 +676,15 @@ impl MapWidget {
     }
 
     /// Builder form of `set_on_marker_tap`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapMarkerTapCallback` invoked by `MapWidget::with_on_marker_tap` (`MapMarkerTapCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MapWidget` with `on marker tap` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_marker_tap<C: Into<MapMarkerTapCallback>>(
         mut self,
@@ -632,6 +696,11 @@ impl MapWidget {
     }
 
     /// Sets a callback invoked when the map mounts to customize its `MapSetup` (for example, to supply a shared `HttpClient` or `ThreadPool`).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapMountCallback` invoked by `MapWidget::set_on_mount` (`MapMountCallback` callback wrapper).
     pub fn set_on_mount<C: Into<MapMountCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_mount = Some(MapMount {
             refany: data,
@@ -641,6 +710,15 @@ impl MapWidget {
     }
 
     /// Builder form of `set_on_mount`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MapMountCallback` invoked by `MapWidget::with_on_mount` (`MapMountCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MapWidget` with `on mount` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_mount<C: Into<MapMountCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_mount(data, callback);
@@ -693,6 +771,16 @@ impl MapWidget {
     }
 
     /// Moves the mounted map at `node` to `viewport` in place, clamping zoom/tilt/bearing without rebuilding the parent DOM (`false` if invalid).
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `viewport` - Viewport parameter (`MapViewport`, passed as `MapViewport`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `update_camera` succeeded or matched, or `false` otherwise.
     pub fn update_camera(info: &mut CallbackInfo, node: azul_core::dom::DomNodeId, viewport: MapViewport) -> bool {
         let Some(mut data) = info.get_dataset(node) else {
             return false;
@@ -701,6 +789,16 @@ impl MapWidget {
     }
 
     /// Replaces lines, polygons, and markers on a mounted map at `node` in place without rebuilding the parent DOM (`false` if `node` is not a map root).
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `overlays` - Overlays parameter (`MapOverlayVec`, passed as `MapOverlayVec`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `update_overlays` succeeded or matched, or `false` otherwise.
     pub fn update_overlays(info: &mut CallbackInfo, node: azul_core::dom::DomNodeId, overlays: MapOverlayVec) -> bool {
         let Some(mut data) = info.get_dataset(node) else {
             return false;
@@ -710,6 +808,10 @@ impl MapWidget {
 
     /// Builds the interactive map DOM with a `VirtualView` tile grid, mouse pan and pinch-zoom handlers, and a retained `MapTileCache`.
     /// Configure shared `HttpClient` or `ThreadPool` resources in `set_on_mount`.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `MapWidget::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use azul_core::dom::{ComponentEventFilter, EventFilter, HoverEventFilter};
@@ -1809,6 +1911,16 @@ use crate::{
 ///
 /// Lets app code observe or persist the widget-driven `MapViewport` (which
 /// otherwise lives only in the opaque `MapTileCache`).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Callback input argument of type `MapViewport` (passed as `MapViewport`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type MapViewportChangedCallbackType =
     extern "C" fn(RefAny, CallbackInfo, MapViewport) -> Update;
 impl_widget_callback!(
@@ -1856,9 +1968,19 @@ fn invoke_viewport_changed(
 /// User hook fired when the user taps the map (a press + release at ~the same
 /// point, no pan/pinch).
 ///
-/// Receives the tapped [`MapLatLon`] (projected via
-/// [`MapWidget::latlon_at_px`]) so apps can drop a pin without wiring their own
+/// Receives the tapped `MapLatLon` (projected via
+/// `MapWidget::latlon_at_px`) so apps can drop a pin without wiring their own
 /// tap handling + projection.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Callback input argument of type `MapLatLon` (passed as `MapLatLon`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type MapPinTapCallbackType = extern "C" fn(RefAny, CallbackInfo, MapLatLon) -> Update;
 impl_widget_callback!(
     MapPinTap,
@@ -1892,8 +2014,18 @@ fn invoke_pin_tap(hook: &OptionMapPinTap, info: &CallbackInfo, coord: MapLatLon)
 
 // --- User hook: on_marker_tap (backreference DI, FFI-exposed) ---
 
-/// User hook fired when the user taps a marker (see [`MapMarker`]), with the
+/// User hook fired when the user taps a marker (see `MapMarker`), with the
 /// marker's `id`.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Unique `u64` identifier of the tapped item or marker (for example `1`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type MapMarkerTapCallbackType = extern "C" fn(RefAny, CallbackInfo, u64) -> Update;
 impl_widget_callback!(
     MapMarkerTap,
@@ -1976,11 +2108,7 @@ extern "C" fn map_popup_keeps_its_press(_data: RefAny, mut info: CallbackInfo) -
 
 // --- User hook: on_mount (backreference DI, FFI-exposed) ---
 
-/// What a map's tile fetches run on. Handed to the `on_mount` hook, which
-/// returns the setup the map uses from then on.
-///
-/// The default shares nothing: each tile opens its own connection on its own
-/// thread, which is also what a map without an `on_mount` hook does.
+/// Resource configuration passed to `MapWidget::set_on_mount` (by default each tile request opens its own HTTP connection and thread).
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct MapSetup {
@@ -1992,27 +2120,29 @@ pub struct MapSetup {
     /// per pass).
     pub max_in_flight: u32,
     /// The folder the map keeps its downloaded tiles in across restarts
-    /// ([`disk_cache`]); empty keeps them in memory only. Every fetch is
-    /// handed it ([`TileFetchInit::cache_dir`]).
+    /// (`disk_cache`); empty keeps them in memory only. Every fetch is
+    /// handed it (`TileFetchInit::cache_dir`).
     pub disk_cache_dir: AzString,
     /// The most bytes that folder holds before the least recently used tiles
-    /// go; 0 = [`disk_cache::DEFAULT_DISK_CACHE_BYTES`].
+    /// go; 0 = `disk_cache::DEFAULT_DISK_CACHE_BYTES`.
     pub disk_cache_max_bytes: u64,
     /// Tiles the app ships, as the tile server serves them (the world at
     /// zoom 0 and 1, say): the map holds them from mount on as tiles it
     /// already has, never downloads them, and keeps them drawn as the ground
     /// of last resort under every tile that has not arrived
-    /// ([`MapTileCache::install_seed_tiles`]).
+    /// (`MapTileCache::install_seed_tiles`).
     pub seed_tiles: MapSeedTileVec,
 }
 
 /// A tile an app ships with its map: which one, and its bytes as the
 /// layer's tile server serves them (an MVT tile for a vector layer). See
-/// [`MapSetup::seed_tiles`].
+/// `MapSetup::seed_tiles`.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct MapSeedTile {
+    /// Slippy-map tile coordinate (`z`, `x`, `y`).
     pub tile: MapTileId,
+    /// Encoded raster/vector tile bytes pre-seeded into the offline tile cache.
     pub bytes: azul_css::U8Vec,
 }
 
@@ -2050,6 +2180,10 @@ impl Default for MapSetup {
 
 impl MapSetup {
     /// A setup that shares nothing and limits nothing
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MapSetup` instance ready for configuration or use.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -2100,7 +2234,17 @@ impl MapSetup {
 }
 
 /// User hook fired when the map is mounted: receives the map's current
-/// [`MapSetup`] and returns the one its tile fetches should use.
+/// `MapSetup` and returns the one its tile fetches should use.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Initial configuration `MapSetup` proposed when mounting the widget.
+///
+/// # Returns
+///
+/// Adjusted `MapSetup` (center coordinates, zoom level, tile URL, or attribution) applied to the tile fetcher.
 pub type MapMountCallbackType = extern "C" fn(RefAny, CallbackInfo, MapSetup) -> MapSetup;
 impl_widget_callback!(
     MapMount,

@@ -67,6 +67,16 @@ use crate::callbacks::CallbackInfo;
 
 /// Callback signature invoked when a view-switcher button is clicked
 /// (receives the view index).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the clicked status-bar view switcher (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type StatusBarOnViewSelectCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     StatusBarOnViewSelect,
@@ -273,6 +283,15 @@ pub struct StatusBarSync {
 
 impl StatusBarSync {
     /// An indicator saying `label` in state `kind`, with no click.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    /// * `kind` - Kind parameter (`StatusBarSyncKind`, passed as `StatusBarSyncKind`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StatusBarSync` instance ready for configuration or use.
     #[must_use]
     pub fn create(label: AzString, kind: StatusBarSyncKind) -> Self {
         Self {
@@ -283,6 +302,11 @@ impl StatusBarSync {
     }
 
     /// The click that opens the details.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarSync::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -296,6 +320,15 @@ impl StatusBarSync {
     }
 
     /// Builder method for `set_on_click`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarSync::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StatusBarSync` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<ButtonOnClickCallback>>(
         mut self,
@@ -323,9 +356,9 @@ static W13_SYNC_ERROR: ColorU = ColorU {
     a: 255,
 };
 
-/// Color palette from which a full [`StatusBarStyle`] is derived via
-/// [`StatusBarStyle::from_theme`]. All fields are plain colors, so themes
-/// are trivially constructible over FFI. Preset: [`StatusBarTheme::office_2013`]
+/// Color palette from which a full `StatusBarStyle` is derived via
+/// `StatusBarStyle::from_theme`. All fields are plain colors, so themes
+/// are trivially constructible over FFI. Preset: `StatusBarTheme::office_2013`
 /// (the default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -347,7 +380,7 @@ pub struct StatusBarTheme {
     /// Zoom slider thumb border.
     pub thumb_border: ColorU,
     /// The sync indicator's glyph when the last sync failed
-    /// ([`StatusBarSyncKind::Error`]); every other state's glyph is `text`.
+    /// (`StatusBarSyncKind::Error`); every other state's glyph is `text`.
     pub sync_error: ColorU,
 }
 
@@ -369,6 +402,10 @@ impl StatusBarTheme {
     }
 
     /// Returns the default Office 2010 silver palette for the flat theme status bar.
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarTheme` instance initialized via `office_2010` (for example `StatusBarTheme::office_2010(...)`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self {
@@ -396,6 +433,14 @@ impl StatusBarTheme {
     }
 
     /// Builds a `StatusBarTheme` palette from `SystemStyle` accent colors, falling back to Office 2013 values where unreported.
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarTheme` instance initialized via `from_system` (for example `StatusBarTheme::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         let d = Self::office_2013();
@@ -919,7 +964,7 @@ fn theme_zoom_label(t: &StatusBarTheme) -> CssPropertyWithConditionsVec {
 
 /// All part styles of the status bar. Every part defaults to the the Office-2013-era look
 /// look; replace any field for finer control (the same override API as
-/// [`super::ribbon::RibbonStyle`]).
+/// `super::ribbon::RibbonStyle`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct StatusBarStyle {
@@ -928,135 +973,135 @@ pub struct StatusBarStyle {
     pub theme: StatusBarTheme,
     /// The bar itself (horizontal row).
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub bar_style: OptionCssPropertyWithConditionsVec,
-    /// One left-hand segment (page count, word count, language, …).
+    /// One left-hand segment (page count, word count, language, ...).
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub segment_style: OptionCssPropertyWithConditionsVec,
     /// Icon inside a segment.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub segment_icon_style: OptionCssPropertyWithConditionsVec,
     /// Text label inside a segment.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub segment_label_style: OptionCssPropertyWithConditionsVec,
     /// Flexible spacer between the left segments and the right clusters.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub filler_style: OptionCssPropertyWithConditionsVec,
     /// The view-switcher cluster.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub views_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into one view-switcher [`Button`].
+    /// Container style injected into one view-switcher `Button`.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub view_button_style: OptionCssPropertyWithConditionsVec,
     /// APPENDED to the active view-switcher button.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub view_button_active_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the view-switcher [`Button`]s.
+    /// Icon style injected into the view-switcher `Button`s.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub view_icon_style: OptionCssPropertyWithConditionsVec,
-    /// The zoom cluster (− slider + label).
+    /// The zoom cluster (- slider + label).
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub zoom_style: OptionCssPropertyWithConditionsVec,
-    /// Container style injected into the zoom −/+ [`Button`]s.
+    /// Container style injected into the zoom -/+ `Button`s.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub zoom_button_style: OptionCssPropertyWithConditionsVec,
-    /// Icon style injected into the zoom −/+ [`Button`]s.
+    /// Icon style injected into the zoom -/+ `Button`s.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub zoom_icon_style: OptionCssPropertyWithConditionsVec,
     /// Positioning host around the rail, tick and embedded slider.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub zoom_track_host_style: OptionCssPropertyWithConditionsVec,
     /// The 1px rail line.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub zoom_rail_style: OptionCssPropertyWithConditionsVec,
     /// The center (100%) tick on the rail.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub zoom_tick_style: OptionCssPropertyWithConditionsVec,
-    /// Track style injected into the embedded [`Slider`].
+    /// Track style injected into the embedded `Slider`.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub slider_track_style: OptionCssPropertyWithConditionsVec,
-    /// Thumb style injected into the embedded [`Slider`] (without the
+    /// Thumb style injected into the embedded `Slider` (without the
     /// position; `dom()` appends the computed `margin-left`).
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub slider_thumb_style: OptionCssPropertyWithConditionsVec,
     /// The "100%" zoom percent label.
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
-    /// a real answer — "no properties at all" — which the pre-filled field could
+    /// a real answer - "no properties at all" - which the pre-filled field could
     /// not express.
     pub zoom_label_style: OptionCssPropertyWithConditionsVec,
     /// The sync indicator's glyph in the ERROR state (its other states take
     /// `segment_icon_style`; the indicator itself is a segment).
     ///
-    /// `None` means "no opinion": the part is derived from [`Self::theme`] at
+    /// `None` means "no opinion": the part is derived from `theme` at
     /// render time. `Some` is an override the caller chose, and `Some(empty)` is
     /// a real answer, "no properties at all".
     pub sync_icon_error_style: OptionCssPropertyWithConditionsVec,
@@ -1070,20 +1115,40 @@ impl StatusBarStyle {
     }
 
     /// Returns the default Office 2010 flat-theme `StatusBarStyle` (see `StatusBarTheme::office_2010`).
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarStyle` instance initialized via `office_2010` (for example `StatusBarStyle::office_2010(...)`).
     #[must_use]
     pub const fn office_2010() -> Self {
         Self::from_theme(StatusBarTheme::office_2010())
     }
 
     /// Every part style, derived from the OS theme - see
-    /// [`StatusBarTheme::from_system`]. Takes the style by value (FFI
+    /// `StatusBarTheme::from_system`. Takes the style by value (FFI
     /// constructor convention).
+    ///
+    /// # Arguments
+    ///
+    /// * `style` - Style parameter (`SystemStyle`, passed as `SystemStyle`).
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarStyle` instance initialized via `from_system` (for example `StatusBarStyle::from_system(...)`).
     #[must_use]
     pub fn from_system(style: SystemStyle) -> Self {
         Self::from_theme(StatusBarTheme::from_system(style))
     }
 
     /// Derives every part style from the given palette. Pair with `StatusBarTheme.from_system` to take the desktop's neutrals and then re-assert an app's own brand colors.
+    ///
+    /// # Arguments
+    ///
+    /// * `theme` - Theme parameter (`StatusBarTheme`, passed as `StatusBarTheme`).
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarStyle` instance initialized via `from_theme` (for example `StatusBarStyle::from_theme(...)`).
     #[must_use]
     pub const fn from_theme(theme: StatusBarTheme) -> Self {
         Self {
@@ -1309,7 +1374,7 @@ impl Default for StatusBarStyle {
 
 // -- Data model --
 
-/// One left-hand status segment ("PAGE 1 OF 1", "0 WORDS", the language, …).
+/// One left-hand status segment ("PAGE 1 OF 1", "0 WORDS", the language, ...).
 ///
 /// An empty `icon` means "no icon". With an `on_click` the segment renders
 /// as a flat hover-highlighted button (office-2013: the segments open panes /
@@ -1324,18 +1389,20 @@ pub struct StatusBarSegment {
     pub label: AzString,
     /// Optional click handler.
     pub on_click: OptionButtonOnClick,
-    /// Optional marker (`Dom::with_marker`) that makes an INERT text segment
-    /// live-updatable: the label becomes a `VirtualView` whose node carries
-    /// this marker, so a callback anywhere can find it by
-    /// `CallbackInfo::get_node_id_by_marker` and rewrite the text with
-    /// [`StatusBar::update_segment_label`] - without a `RefreshDom`, a DOM
-    /// diff, or a round trip through the app's data model. Empty = plain
-    /// static text. Ignored for icon / clickable segments (those are buttons).
+    /// Optional `Dom::with_marker` identifier enabling live text updates via `StatusBar::update_segment_label` (ignored for interactive segments).
     pub marker: AzString,
 }
 
 impl StatusBarSegment {
     /// Creates a text-only, inert segment.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StatusBarSegment` instance ready for configuration or use.
     #[must_use]
     pub fn new(label: AzString) -> Self {
         Self {
@@ -1361,6 +1428,11 @@ impl StatusBarSegment {
     }
 
     /// Sets the click callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarSegment::set_on_click` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<ButtonOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -1374,6 +1446,15 @@ impl StatusBarSegment {
     }
 
     /// Builder method: sets the click callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_click` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarSegment::with_on_click` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StatusBarSegment` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<ButtonOnClickCallback>>(
         mut self,
@@ -1455,6 +1536,14 @@ pub struct StatusBarViewSwitcher {
 
 impl StatusBarViewSwitcher {
     /// Creates a view switcher with the given views; view 0 is active.
+    ///
+    /// # Arguments
+    ///
+    /// * `views` - Views parameter (`StatusBarViewVec`, passed as `StatusBarViewVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StatusBarViewSwitcher` instance ready for configuration or use.
     #[must_use]
     pub fn new(views: StatusBarViewVec) -> Self {
         Self {
@@ -1465,6 +1554,10 @@ impl StatusBarViewSwitcher {
     }
 
     /// The the Office-2013-era look trio: read mode, print layout (active), web layout.
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarViewSwitcher` instance initialized via `office_2013` (for example `StatusBarViewSwitcher::office_2013(...)`).
     #[must_use]
     pub fn office_2013() -> Self {
         let views = StatusBarViewVec::from_vec(vec![
@@ -1487,6 +1580,11 @@ impl StatusBarViewSwitcher {
     }
 
     /// Sets the view-select callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `StatusBarOnViewSelectCallback` invoked by `StatusBarViewSwitcher::set_on_select` (`StatusBarOnViewSelectCallback` callback wrapper).
     pub fn set_on_select<C: Into<StatusBarOnViewSelectCallback>>(
         &mut self,
         data: RefAny,
@@ -1500,6 +1598,15 @@ impl StatusBarViewSwitcher {
     }
 
     /// Builder method: sets the view-select callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_select` - Callback of type `StatusBarOnViewSelectCallback` invoked by `StatusBarViewSwitcher::with_on_select` (`StatusBarOnViewSelectCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StatusBarViewSwitcher` with `on select` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_select<C: Into<StatusBarOnViewSelectCallback>>(
         mut self,
@@ -1518,9 +1625,9 @@ impl_option!(
     [Debug, Clone]
 );
 
-/// The zoom cluster: − button, slider, + button and the percent label.
+/// The zoom cluster: - button, slider, + button and the percent label.
 ///
-/// The slider is the existing [`Slider`] widget with `value = percent` over
+/// The slider is the existing `Slider` widget with `value = percent` over
 /// the linear `[min, max]` window. The the Office-2013-era look default window is
 /// `[10, 190]` so the 100% default rests exactly on the center tick (the
 /// original office-suite slider maps 10-100-500 piecewise; a linear window keeps the
@@ -1528,7 +1635,7 @@ impl_option!(
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct StatusBarZoom {
-    /// Optional − button callback.
+    /// Optional - button callback.
     pub on_zoom_out: OptionButtonOnClick,
 
     /// Optional + button callback.
@@ -1552,6 +1659,10 @@ pub struct StatusBarZoom {
 
 impl StatusBarZoom {
     /// 100% zoom over the the Office-2013-era look `[10, 190]` window, label shown.
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarZoom` instance initialized via `office_2013` (for example `StatusBarZoom::office_2013(...)`).
     #[must_use]
     pub fn office_2013() -> Self {
         Self {
@@ -1567,6 +1678,16 @@ impl StatusBarZoom {
 
     /// A zoom cluster at `percent` over the slider window `[min, max]`
     /// (see `set_range`), label shown, no hooks yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `percent` - Percent value as `f32` (for example `1.0`).
+    /// * `min` - Min value as `f32` (for example `1.0`).
+    /// * `max` - Max value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StatusBarZoom` instance ready for configuration or use.
     #[must_use]
     pub fn create(percent: f32, min: f32, max: f32) -> Self {
         Self::office_2013().with_range(min, max).with_percent(percent)
@@ -1599,11 +1720,25 @@ impl StatusBarZoom {
     }
 
     /// Sets the - (zoom out) button's callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarZoom::set_on_zoom_out` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_zoom_out<C: Into<ButtonOnClickCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_zoom_out = Some(ButtonOnClick::create(data, callback)).into();
     }
 
     /// Builder method: sets the - (zoom out) button's callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarZoom::with_on_zoom_out` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StatusBarZoom` with `on zoom out` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_zoom_out<C: Into<ButtonOnClickCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_zoom_out(data, callback);
@@ -1611,11 +1746,25 @@ impl StatusBarZoom {
     }
 
     /// Sets the + button's callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarZoom::set_on_zoom_in` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_zoom_in<C: Into<ButtonOnClickCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_zoom_in = Some(ButtonOnClick::create(data, callback)).into();
     }
 
     /// Builder method: sets the + button's callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ButtonOnClickCallback` invoked by `StatusBarZoom::with_on_zoom_in` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StatusBarZoom` with `on zoom in` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_zoom_in<C: Into<ButtonOnClickCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_zoom_in(data, callback);
@@ -1624,6 +1773,11 @@ impl StatusBarZoom {
 
     /// Sets the slider's callback: it reports the raw slider value, inside
     /// the window `set_range` gave.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `SliderOnValueChangeCallback` invoked by `StatusBarZoom::set_on_slider_change` (`SliderOnValueChangeCallback` callback wrapper).
     pub fn set_on_slider_change<C: Into<SliderOnValueChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -1633,6 +1787,15 @@ impl StatusBarZoom {
     }
 
     /// Builder method: sets the slider's callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `SliderOnValueChangeCallback` invoked by `StatusBarZoom::with_on_slider_change` (`SliderOnValueChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `StatusBarZoom` with `on slider change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_slider_change<C: Into<SliderOnValueChangeCallback>>(
         mut self,
@@ -1686,9 +1849,9 @@ pub struct StatusBar {
     /// view switcher (Outlook's "Connected" / "Send/Receive error").
     pub sync: OptionStatusBarSync,
     /// The widget theme, or `None` to follow the app theme
-    /// (`AppConfig::with_theme`). Flat is the Office look [`Self::style`]
+    /// (`AppConfig::with_theme`). Flat is the Office look `style`
     /// describes; flora lays flora's toolbar strip and paper keys on the same
-    /// metrics. A part the caller set in [`Self::style`] wins in either theme.
+    /// metrics. A part the caller set in `style` wins in either theme.
     pub theme: OptionUiTheme,
 }
 
@@ -1727,7 +1890,15 @@ static CLS_SYNC: &[IdOrClass] = &[Class(AzString::from_const_str(
 
 impl StatusBar {
     /// Creates a status bar with the given left segments, no view switcher
-    /// and no zoom cluster, in the Office 2010 style.
+    /// and no zoom cluster, in the the Office-2013-era look style.
+    ///
+    /// # Arguments
+    ///
+    /// * `segments` - Segments parameter (`StatusBarSegmentVec`, passed as `StatusBarSegmentVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `StatusBar` instance ready for configuration or use.
     #[must_use]
     pub fn new(segments: StatusBarSegmentVec) -> Self {
         Self {
@@ -1796,6 +1967,16 @@ impl StatusBar {
     }
 
     /// Updates the text of a marked `VirtualView` status bar segment at `node_id` in place without rebuilding the parent DOM (`false` if invalid).
+    ///
+    /// # Arguments
+    ///
+    /// * `callback_info` - Callback info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `update_segment_label` succeeded or matched, or `false` otherwise.
     pub fn update_segment_label(
         info: &mut CallbackInfo,
         node_id: DomNodeId,
@@ -1826,6 +2007,10 @@ impl StatusBar {
     /// theme follows the app theme (both looks in one tree, each inside its
     /// `@theme(<name>)` block, in the structure of the theme the DOM is built
     /// for).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `StatusBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match self.theme.into_option() {

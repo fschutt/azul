@@ -53,7 +53,7 @@ pub struct IrohConfig {
     /// bytes of UTF-8 (what a DNS TXT string holds after its key): control characters and
     /// bidirectional overrides are removed, a longer text is cut at a character boundary and
     /// `IrohEndpoint::local_discovery_status` says so. Announced only while `local_discovery` is
-    /// on and the endpoint announces itself (see [`IrohConfig::with_local_discovery`]), to the
+    /// on and the endpoint announces itself (see `IrohConfig::with_local_discovery`), to the
     /// local link and nowhere else; `IrohEndpoint::set_advertised` changes it while bound.
     pub advertised: AzString,
     /// 32-byte secret key that fixes the endpoint id. Empty generates a new identity.
@@ -72,7 +72,7 @@ pub struct IrohConfig {
     /// addresses or a relay, and announce this endpoint there. OFF by default: the first
     /// announcement makes iOS and macOS ask the user for the Local Network permission, which must
     /// come when the app starts a feature that needs the local network, not at launch. See
-    /// [`IrohConfig::with_local_discovery`] for what is announced and how to turn it on.
+    /// `IrohConfig::with_local_discovery` for what is announced and how to turn it on.
     pub local_discovery: bool,
 }
 
@@ -81,6 +81,14 @@ impl IrohConfig {
     /// local-network discovery OFF (turn it on with `with_local_discovery(true)` where the user
     /// starts a feature that works on the local network: iOS and macOS ask them for the Local
     /// Network permission when it starts).
+    ///
+    /// # Arguments
+    ///
+    /// * `alpn` - Alpn string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IrohConfig` instance ready for configuration or use.
     pub fn create(alpn: AzString) -> Self {
         IrohConfig {
             alpn,
@@ -98,12 +106,28 @@ impl IrohConfig {
     }
 
     /// Returns the config with `relay_mode` replaced.
+    ///
+    /// # Arguments
+    ///
+    /// * `relay_mode` - Relay mode parameter (`IrohRelayMode`, passed as `IrohRelayMode`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `relay mode` configured, allowing chained builder calls.
     pub fn with_relay_mode(mut self, relay_mode: IrohRelayMode) -> Self {
         self.relay_mode = relay_mode;
         self
     }
 
     /// Returns the config relaying through the server at `url`.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `relay url` configured, allowing chained builder calls.
     pub fn with_relay_url(mut self, url: AzString) -> Self {
         self.relay_mode = IrohRelayMode::Custom;
         self.relay_url = url;
@@ -111,12 +135,28 @@ impl IrohConfig {
     }
 
     /// Returns the config that sends every packet through the relay (`relay_only`): no direct path, no hole punching.
+    ///
+    /// # Arguments
+    ///
+    /// * `relay_only` - Boolean flag controlling `relay_only` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `relay only` configured, allowing chained builder calls.
     pub fn with_relay_only(mut self, relay_only: bool) -> Self {
         self.relay_only = relay_only;
         self
     }
 
     /// Returns the config with a persisted 32-byte identity, as read from `IrohEndpoint::secret_key`.
+    ///
+    /// # Arguments
+    ///
+    /// * `secret_key` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `secret key` configured, allowing chained builder calls.
     pub fn with_secret_key(mut self, secret_key: U8Vec) -> Self {
         self.secret_key = secret_key;
         self
@@ -124,6 +164,14 @@ impl IrohConfig {
 
     /// Returns the config whose relays' TLS trusts `trust_roots` (a pinned set: a relay under
     /// any other authority is refused).
+    ///
+    /// # Arguments
+    ///
+    /// * `trust_roots` - Trust roots parameter (`TrustRoots`, passed as `TrustRoots`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `trust roots` configured, allowing chained builder calls.
     pub fn with_trust_roots(mut self, trust_roots: TrustRoots) -> Self {
         self.trust_roots = trust_roots;
         self
@@ -131,26 +179,58 @@ impl IrohConfig {
 
     /// Returns the config that accepts incoming connections from these endpoint ids only (an
     /// app's paired devices); an empty list accepts nobody.
+    ///
+    /// # Arguments
+    ///
+    /// * `peers` - Peers parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `allowed peers` configured, allowing chained builder calls.
     pub fn with_allowed_peers(mut self, peers: StringVec) -> Self {
         self.allowed_peers = OptionStringVec::Some(peers);
         self
     }
 
     /// Returns the config bound to the local UDP `port`.
+    ///
+    /// # Arguments
+    ///
+    /// * `port` - TCP or UDP port number (for example `8080`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `port` configured, allowing chained builder calls.
     pub fn with_port(mut self, port: u16) -> Self {
         self.port = port;
         self
     }
 
     /// Returns the config accepting inbound frames and messages up to `max_frame_bytes`.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_frame_bytes` - Max frame bytes value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `max frame bytes` configured, allowing chained builder calls.
     pub fn with_max_frame_bytes(mut self, max_frame_bytes: u32) -> Self {
         self.max_frame_bytes = max_frame_bytes;
         self
     }
 
     /// Returns the config that tells the computers on the local network `text` about this
-    /// endpoint (see [`IrohConfig::advertised`]): an app that finds its other instances there
+    /// endpoint (see `IrohConfig::advertised`): an app that finds its other instances there
     /// puts a short project id and a display name in it. Nothing is announced by default.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `advertised` configured, allowing chained builder calls.
     pub fn with_advertised(mut self, text: AzString) -> Self {
         self.advertised = text;
         self
@@ -170,6 +250,14 @@ impl IrohConfig {
     /// that accepts nobody (`with_allowed_peers` with an empty list) only looks and does not
     /// announce, and `relay_only` never uses it. When the network or the OS refuses multicast
     /// the endpoint works without it; `IrohEndpoint::local_discovery_status` says why.
+    ///
+    /// # Arguments
+    ///
+    /// * `local_discovery` - Boolean flag controlling `local_discovery` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IrohConfig` with `local discovery` configured, allowing chained builder calls.
     pub fn with_local_discovery(mut self, local_discovery: bool) -> Self {
         self.local_discovery = local_discovery;
         self
@@ -219,6 +307,7 @@ pub struct IrohEvent {
     pub text: AzString,
     /// Payload of a `Frame` or `Message`.
     pub data: U8Vec,
+    /// Discriminant specifying which event occurred and which payload fields are populated.
     pub kind: IrohEventKind,
     /// Track of a `Frame`.
     pub track: u32,
@@ -262,7 +351,7 @@ impl_option!(
 );
 
 /// One endpoint on the local network, as `IrohEndpoint::nearby_peers` lists it: what it
-/// announced, cut down (see [`IrohConfig::advertised`]) and not dialed.
+/// announced, cut down (see `IrohConfig::advertised`) and not dialed.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrohNearbyPeer {
@@ -309,10 +398,15 @@ pub struct IrohPeerStats {
     pub rtt_us: u64,
     /// Congestion window of the selected path, in bytes.
     pub cwnd_bytes: u64,
+    /// Total payload and protocol bytes transmitted to this peer.
     pub bytes_sent: u64,
+    /// Total payload and protocol bytes received from this peer.
     pub bytes_received: u64,
+    /// Cumulative number of QUIC packets detected as lost on the active path.
     pub lost_packets: u64,
+    /// Number of media or data frames sent over the connection.
     pub frames_sent: u64,
+    /// Number of media or data frames received from the peer.
     pub frames_received: u64,
     /// Outbound frames replaced by a newer frame of the same track before they left.
     pub frames_skipped: u64,

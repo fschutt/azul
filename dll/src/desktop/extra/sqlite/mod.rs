@@ -247,13 +247,14 @@ struct Inner {
     state: Mutex<DbState>,
 }
 
-/// A handle to an open local-first database. Reference counted: clones
-/// share the store, and the store closes when the last clone is dropped or
-/// `close` is called.
+/// Reference-counted handle to a local-first key/value and secondary-index store with optional remote backup sync.
+/// Clones share the underlying store until the last handle is dropped or `close` is called.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Db {
+    /// Opaque pointer to the underlying `Db` state.
     pub ptr: *mut c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -305,10 +306,11 @@ azul_css::impl_result!(
     [Debug, Clone]
 );
 
-/// Result of [`Db::open`].
+/// Result of `Db::open`.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct DbOpenResult {
+    /// Opened `Db` handle on success, or a `DbError` if opening failed.
     pub result: ResultDbDbError,
 }
 
@@ -320,7 +322,15 @@ impl_option!(
 );
 
 impl DbOpenResult {
-    /// Downcast the `result` RefAny delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDbOpenResult::Some(DbOpenResult)` when available, or `OptionDbOpenResult::None` if absent.
     pub fn downcast(mut result: RefAny) -> OptionDbOpenResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
@@ -407,6 +417,16 @@ impl Db {
     }
 
     /// Opens or creates the local database described by `config` and invokes `on_open` with a `DbOpenResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`DbConfig`, passed as `DbConfig`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_open` - Callback of type `ResumeCallback` invoked by `Db::open` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::open`.
     pub fn open(config: DbConfig, data: RefAny, on_open: ResumeCallback) -> RequestId {
         let result = match Self::open_blocking(config) {
             Ok(db) => ResultDbDbError::Ok(db),
@@ -487,13 +507,27 @@ impl Db {
         }
     }
 
-    /// `true` while the handle is open (the engine is present and `close`
-    /// has not been called).
+    /// `true` while the handle is open (the engine is present and `close` has not been called).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         self.with_state(|s| !s.closed).unwrap_or(false)
     }
 
     /// Reads `key` from `store` and invokes `on_result` with a `DbValueResult` (`value` is `None` if absent).
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `key` - Database key value (`DbValue`) (passed as `DbValue`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::get` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::get`.
     pub fn get(
         &self,
         store: AzString,
@@ -536,6 +570,16 @@ impl Db {
     }
 
     /// Writes `value` under `key` in `store` locally and queues it for sync. Returns `false` if the store, key, or handle is invalid.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `key` - Database key value (`DbValue`) (passed as `DbValue`).
+    /// * `value` - Value parameter (`DbValue`, passed as `DbValue`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set` succeeded or matched, or `false` otherwise.
     pub fn set(&self, store: AzString, key: DbValue, value: DbValue) -> bool {
         if !valid_store(store.as_str()) || key.is_null() {
             return false;
@@ -571,8 +615,17 @@ impl Db {
         ok
     }
 
-    /// Delete `key` from `store` (a tombstone that syncs like any other
-    /// write). Returns `false` for an invalid store / key or a closed handle.
+    /// Delete `key` from `store` (a tombstone that syncs like any other write). `false`
+    /// for an invalid store / key or a closed handle.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `key` - Database key value (`DbValue`) (passed as `DbValue`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `remove` succeeded or matched, or `false` otherwise.
     pub fn remove(&self, store: AzString, key: DbValue) -> bool {
         if !valid_store(store.as_str()) || key.is_null() {
             return false;
@@ -609,6 +662,18 @@ impl Db {
     }
 
     /// Iterates up to `limit` rows (`0` for unlimited) in `store` within `range` in key order, invoking `on_result` with a `DbRowsResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `range` - Range parameter (`DbKeyRange`, passed as `DbKeyRange`).
+    /// * `limit` - Limit value as `u32` (for example `0` or `1`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::iterate` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::iterate`.
     pub fn iterate(
         &self,
         store: AzString,
@@ -650,6 +715,19 @@ impl Db {
     }
 
     /// Queries up to `limit` rows (`0` for unlimited) in `store` whose secondary `index` key falls within `range`, invoking `on_result` with a `DbRowsResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `index` - Index string (for example `"Hello"`).
+    /// * `range` - Range parameter (`DbKeyRange`, passed as `DbKeyRange`).
+    /// * `limit` - Limit value as `u32` (for example `0` or `1`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::query_index` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::query_index`.
     pub fn query_index(
         &self,
         store: AzString,
@@ -698,6 +776,16 @@ impl Db {
     }
 
     /// Subscribes to local and synced changes within `scope`, invoking `on_change` with a `DbChangeResult` until the handle closes.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - Scope parameter (`DbScope`, passed as `DbScope`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_change` - Callback of type `ResumeCallback` invoked by `Db::subscribe` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::subscribe`.
     pub fn subscribe(&self, scope: DbScope, data: RefAny, on_change: ResumeCallback) -> RequestId {
         let id = RequestId::unique();
         self.with_state(|s| {
@@ -712,6 +800,16 @@ impl Db {
     }
 
     /// Pushes pending local writes to the remote sync endpoint, refreshes `scope`, and invokes `on_result` with a `DbSyncStatusResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `scope` - Optional `OptionDbScope` specifying scope (pass `None` to use the default or omit).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `Db::sync_now` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `Db::sync_now`.
     pub fn sync_now(
         &self,
         scope: OptionDbScope,
@@ -746,6 +844,10 @@ impl Db {
     }
 
     /// A snapshot of the sync state (poll getter).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `DbSyncStatus` value from `Db::sync_status`.
     pub fn sync_status(&self) -> DbSyncStatus {
         self.with_state(|s| {
             if s.closed {
@@ -773,8 +875,13 @@ impl Db {
         .unwrap_or_else(DbSyncStatus::disconnected)
     }
 
-    /// Deliver a `DbSyncStatusResult` to `on_status` after every sync until
-    /// the handle is closed.
+    /// Deliver a `DbSyncStatusResult` to `on_status` after every sync until the handle is
+    /// closed. Fires repeatedly.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_status` - Callback of type `ResumeCallback` invoked by `Db::set_on_sync_status` (`ResumeCallback` callback wrapper).
     pub fn set_on_sync_status(&mut self, data: RefAny, on_status: ResumeCallback) {
         self.with_state(|s| {
             s.status_subscriptions.push(StatusSubscription {
@@ -784,8 +891,13 @@ impl Db {
         });
     }
 
-    /// Install the merge function for `store` (used when its conflict policy
-    /// is `Merge`).
+    /// Install the merge function for `store` (used when its conflict policy is `Merge`).
+    ///
+    /// # Arguments
+    ///
+    /// * `store` - Store string (for example `"Hello"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_merge` - Callback of type `DbMergeCallback` invoked by `Db::set_on_conflict` (`DbMergeCallback` callback wrapper).
     pub fn set_on_conflict(&mut self, store: AzString, data: RefAny, on_merge: DbMergeCallback) {
         self.with_state(|s| {
             s.merge_hooks.retain(|h| h.store.as_str() != store.as_str());
@@ -797,8 +909,8 @@ impl Db {
         });
     }
 
-    /// Close the store. Every clone of the handle sees `is_open() == false`
-    /// afterwards; subscriptions are dropped.
+    /// Close the store. Every clone of the handle sees `is_open() == false` afterwards;
+    /// subscriptions are dropped.
     pub fn close(&mut self) {
         self.with_state(|s| {
             s.closed = true;

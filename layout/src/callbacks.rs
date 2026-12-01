@@ -1156,6 +1156,15 @@ pub fn css_properties_need_relayout(properties: &CssPropertyVec) -> bool {
 }
 
 /// Main callback type for UI event handling
+///
+/// # Arguments
+///
+/// * Caller-owned application state wrapped in a `RefAny` (for example `RefAny::new(MyAppState::default())`).
+/// * Mutable event and window inspection context (`CallbackInfo`) for querying hit nodes, timers, or window state.
+///
+/// # Returns
+///
+/// Update action telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after mutating state, or `Update::DoNothing` when unchanged).
 pub type CallbackType = extern "C" fn(RefAny, CallbackInfo) -> Update;
 
 /// The TYPED signature of a component-attached presence-animation function
@@ -1181,6 +1190,7 @@ pub type ZombieAnimFnType = extern "C" fn(
 /// Must return an `Update` that denotes if the screen should be redrawn.
 #[repr(C)]
 pub struct Callback {
+    /// C function pointer invoked when this callback executes.
     pub cb: CallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -1189,30 +1199,28 @@ pub struct Callback {
 
 impl_callback!(Callback, CallbackType);
 
-/// The one callback shape every resumable API resumes into.
+/// Callback invoked on the main loop when an async API request completes (`data` is user context, `result` is downcast via `<ResultType>::downcast`).
 ///
-/// `fn(data, info, result) -> Update`:
+/// # Arguments
 ///
-/// * `data` is the `RefAny` the app passed to the request function, returned untouched - the
-///   continuation context.
-/// * `info` is an ordinary `CallbackInfo` for this fresh activation.
-/// * `result` is the per-operation RESULT STRUCT, built by the runtime and type-erased into a
-///   `RefAny`. Every result struct has one static `downcast(result)` accessor
-///   (`FileOpenResult::downcast`, ...) that turns it back into the typed value.
+/// * Caller-owned request context wrapped in a `RefAny` (for example a correlation struct `RefAny::new(FetchContext { id: 1 })`).
+/// * Window `CallbackInfo` on the main UI thread for updating UI state or triggering follow-up work.
+/// * Type-erased async completion result in a `RefAny` (downcast with `<HttpResponse>::downcast_ref(&result)` or the expected result type).
 ///
-/// The callback never runs re-entrantly inside the requesting activation. On
-/// desktop it may run within the same frame; on web it always runs on a later
-/// task.
+/// # Returns
+///
+/// Control signal telling the runtime whether to rebuild the DOM (for example `Update::RefreshDom` after storing the async result).
 pub type ResumeCallbackType = extern "C" fn(
     /* data: the app's context, exactly as submitted */ RefAny,
     CallbackInfo,
     /* result: the type-erased result struct */ RefAny,
 ) -> Update;
 
-/// Function-pointer + host-context pair a resumable API function stores until
-/// its result exists. See [`ResumeCallbackType`].
+/// Function pointer + host context a request function stores until its result
+/// exists. See `ResumeCallbackType`.
 #[repr(C)]
 pub struct ResumeCallback {
+    /// C function pointer invoked on the UI thread when an asynchronous dialog, picker, or operation completes.
     pub cb: ResumeCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -1282,6 +1290,14 @@ impl Callback {
     }
 
     /// Create a new callback with just a function pointer (for native Rust code)
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `CallbackType` invoked by `Callback::create` (`CallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Callback` instance ready for configuration or use.
     pub fn create<C: Into<Self>>(cb: C) -> Self {
         cb.into()
     }
@@ -1324,6 +1340,17 @@ impl Callback {
 /// `CallbackInfo` of the window the scenario drives, the op name and its
 /// arguments as a JSON object. The answer is a JSON object with a `success`
 /// boolean (see `azul_core::events::E2eCommand`).
+///
+/// # Arguments
+///
+/// * Caller-owned application state wrapped in a `RefAny` (for example `RefAny::new(AppState::default())`).
+/// * Active window `CallbackInfo` on the driven window.
+/// * Command operation name registered in `AppConfig::add_e2e_command` (for example `"open_doc"`).
+/// * JSON arguments string for the command (for example `"{\"file\":\"notes.md\"}"`).
+///
+/// # Returns
+///
+/// `CustomE2eOpResult` indicating success (`success: true`) or failure details for the E2E runner.
 pub type E2eCommandCallbackType = extern "C" fn(
     RefAny,
     CallbackInfo,
@@ -1331,10 +1358,12 @@ pub type E2eCommandCallbackType = extern "C" fn(
     AzString,
 ) -> azul_core::events::CustomE2eOpResult;
 
-/// [`E2eCommandCallbackType`] with the host callable a binding keeps.
+/// `E2eCommandCallbackType` with the host callable a binding keeps.
 #[repr(C)]
 pub struct E2eCommandCallback {
+    /// C function pointer executed for an E2E command.
     pub cb: E2eCommandCallbackType,
+    /// Optional context payload forwarded to the E2E command handler.
     pub ctx: OptionRefAny,
 }
 
@@ -1365,15 +1394,27 @@ impl From<E2eCommandCallbackType> for E2eCommandCallback {
 
 impl E2eCommandCallback {
     /// A command callback from a bare function pointer (no host callable),
-    /// or the callback itself. Like [`Callback::create`] it takes both, since
+    /// or the callback itself. Like `Callback::create` it takes both, since
     /// the generated C API hands `AppConfig::add_e2e_command` the callback
     /// already paired with its host callable.
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `E2eCommandCallbackType` invoked by `E2eCommandCallback::create` (`E2eCommandCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `E2eCommandCallback` instance ready for configuration or use.
     #[must_use]
     pub fn create<C: Into<Self>>(cb: C) -> Self {
         cb.into()
     }
 
     /// The form `AppConfig` stores (the pointer as a `usize`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `CoreE2eCommandCallback` value from `E2eCommandCallback::to_core`.
     #[must_use]
     pub fn to_core(self) -> azul_core::events::CoreE2eCommandCallback {
         azul_core::events::CoreE2eCommandCallback {
@@ -1623,12 +1664,20 @@ impl CallbackInfo {
     }
 
     /// Returns the callable context `RefAny` for FFI bindings, or `None` for native Rust callbacks.
+    ///
+    /// # Returns
+    ///
+    /// `OptionRefAny::Some(RefAny)` when available, or `OptionRefAny::None` if absent.
     #[must_use]
     pub fn get_ctx(&self) -> OptionRefAny {
         unsafe { (*self.ref_data).ctx.borrow().clone() }
     }
 
     /// Returns the OpenGL context if available
+    ///
+    /// # Returns
+    ///
+    /// `OptionGlContextPtr::Some(GlContextPtr)` when available, or `OptionGlContextPtr::None` if absent.
     #[must_use]
     pub fn get_gl_context(&self) -> OptionGlContextPtr {
         unsafe { (*self.ref_data).gl_context.clone() }
@@ -1692,6 +1741,12 @@ impl CallbackInfo {
     }
 
     /// Updates a `VirtualView`'s `materialized` and/or `virtual_rect` bounds (`Some` updates, `None` preserves) without re-invoking its callback or re-laying out its child DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `materialized` - Optional `OptionLogicalRect` specifying materialized (pass `None` to use the default or omit).
+    /// * `virtual_rect` - Optional `OptionLogicalRect` specifying virtual rect (pass `None` to use the default or omit).
     pub fn update_virtual_view(
         &mut self,
         node_id: DomNodeId,
@@ -1746,6 +1801,10 @@ impl CallbackInfo {
     }
 
     /// Returns whether queued callback changes require running a layout pass before continuing.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn has_pending_relayout_change(&self) -> bool {
@@ -1769,43 +1828,62 @@ impl CallbackInfo {
 
     // Modern Api (using CallbackChange transactions)
 
+    /// Queues startup of an embedded HTTP server bound to localhost on `port`.
+    ///
+    /// # Arguments
+    ///
+    /// * `port` - TCP or UDP port number (for example `8080`).
     pub fn start_http_server(&mut self, port: u16) {
         self.push_change(CallbackChange::StartHttpServer { port });
     }
 
+    /// Queues shutdown of the embedded HTTP server if running.
     pub fn stop_http_server(&mut self) {
         self.push_change(CallbackChange::StopHttpServer);
     }
 
     /// Add a timer to this window (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `timer_id` - Unique timer key used to register, replace, or remove the timer (for example `TimerId::new()`).
+    /// * `timer` - Configured `Timer` instance to attach to the window (for example `Timer::create(data, cb, get_time).with_interval(Duration::from_millis(16))`).
     pub fn add_timer(&mut self, timer_id: TimerId, timer: Timer) {
         self.push_change(CallbackChange::AddTimer { timer_id, timer });
     }
 
     /// Remove a timer from this window (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `timer_id` - Unique timer key used to register, replace, or remove the timer (for example `TimerId::new()`).
     pub fn remove_timer(&mut self, timer_id: TimerId) {
         self.push_change(CallbackChange::RemoveTimer { timer_id });
     }
 
-    /// Register this window's frame tap (applied after the callback returns): from then on `callback`
-    /// is called with `data` and the frame ([`crate::frame_tap::FrameTapInfo`]) every time the CPU
-    /// renderer paints a frame that changed, and never for one that did not. An app that records its
-    /// window copies the damaged rows out of the frame and returns: the callback runs on the window's
-    /// thread, inside the frame. A window drawn by the GPU has no CPU frame and never calls it. One tap
-    /// a window: this replaces the one before.
+    /// Register this window's frame tap (applied after the callback returns): from then on `callback` is called with `data` and the frame (`FrameTapInfo`) every time the CPU renderer paints a frame that changed, and never for one that did not. The first frame it hears is the whole window; after that the rectangles that changed. An app that records its window copies the damaged rows out of the frame and returns: the callback runs on the window's thread, inside the frame. A window drawn by the GPU has no CPU frame and never calls it. One tap a window: this replaces the one before.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `FrameTapCallback` invoked by `CallbackInfo::set_frame_tap` (`FrameTapCallback` callback wrapper).
     pub fn set_frame_tap<C: Into<crate::frame_tap::FrameTapCallback>>(&mut self, data: RefAny, callback: C) {
         self.push_change(CallbackChange::SetFrameTap {
             tap: crate::frame_tap::FrameTap::new(data, callback),
         });
     }
 
-    /// Take this window's frame tap away (applied after the callback returns; nothing happens when the
-    /// window has none).
+    /// Take this window's frame tap away (applied after the callback returns; nothing happens when the window has none).
     pub fn clear_frame_tap(&mut self) {
         self.push_change(CallbackChange::ClearFrameTap);
     }
 
     /// Add a thread to this window (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `thread_id` - Unique background thread key used to track or stop the worker (for example `ThreadId::new()`).
+    /// * `thread` - Configured `Thread` handle specifying the background entry callback and state (for example `Thread::create(data, worker_fn)`).
     pub fn add_thread(&mut self, thread_id: ThreadId, thread: Thread) {
         self.push_change(CallbackChange::AddThread {
             thread_id,
@@ -1815,6 +1893,16 @@ impl CallbackInfo {
     }
 
     /// Checks `AppConfig::updates` asynchronously on a background thread and invokes `callback` on the main thread, returning the thread ID.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `UpdateCheckCallback` invoked by `CallbackInfo::check_for_updates` (`UpdateCheckCallback` callback wrapper).
+    /// * `options` - Options parameter (`UpdateOptions`, passed as `UpdateOptions`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `ThreadId` value from `CallbackInfo::check_for_updates`.
     #[cfg(feature = "updater")]
     pub fn check_for_updates(
         &mut self,
@@ -1833,6 +1921,12 @@ impl CallbackInfo {
     }
 
     /// Records a named telemetry counter metric with optional key/value labels (no-op unless telemetry is enabled and consented).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `value` - Value value as `u64` (for example `0` or `1`).
+    /// * `labels` - Labels parameter (`StringPairVec`, passed as `StringPairVec`).
     #[cfg(feature = "std")]
     pub fn record_counter(
         &mut self,
@@ -1856,6 +1950,12 @@ impl CallbackInfo {
     }
 
     /// Records a named telemetry histogram observation with optional key/value labels.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `value` - Value value as `f64` (for example `1.0`).
+    /// * `labels` - Labels parameter (`StringPairVec`, passed as `StringPairVec`).
     #[cfg(feature = "std")]
     pub fn record_histogram(
         &mut self,
@@ -1879,6 +1979,12 @@ impl CallbackInfo {
     }
 
     /// Records a named telemetry gauge value with optional key/value labels.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    /// * `value` - Value value as `f64` (for example `1.0`).
+    /// * `labels` - Labels parameter (`StringPairVec`, passed as `StringPairVec`).
     #[cfg(feature = "std")]
     pub fn record_gauge(
         &mut self,
@@ -1902,6 +2008,10 @@ impl CallbackInfo {
     }
 
     /// Opens a built-in system dialog (`ReportProblem` or `UpdateVersion`).
+    ///
+    /// # Arguments
+    ///
+    /// * `dialog` - Dialog parameter (`SysDialogType`, passed as `SysDialogType`).
     #[cfg(all(feature = "std", feature = "widgets", feature = "text_layout"))]
     pub fn invoke_system_dialog(&mut self, dialog: azul_core::window::SysDialogType) {
         match dialog {
@@ -1965,12 +2075,20 @@ impl CallbackInfo {
     }
 
     /// Signals background worker `thread_id` to stop after this callback returns without blocking the UI thread.
+    ///
+    /// # Arguments
+    ///
+    /// * `thread_id` - Unique background thread key used to track or stop the worker (for example `ThreadId::new()`).
     pub fn stop_thread(&mut self, thread_id: ThreadId) {
         self.push_change(CallbackChange::StopThread { thread_id });
     }
 
     /// Removes a thread from this window (applied after the callback returns): the
     /// same as `stop_thread`, so its last write-backs still arrive.
+    ///
+    /// # Arguments
+    ///
+    /// * `thread_id` - Unique background thread key used to track or stop the worker (for example `ThreadId::new()`).
     pub fn remove_thread(&mut self, thread_id: ThreadId) {
         self.stop_thread(thread_id);
     }
@@ -1986,11 +2104,20 @@ impl CallbackInfo {
     }
 
     /// Set keyboard focus target (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`FocusTarget`, passed as `FocusTarget`).
     pub fn set_focus(&mut self, target: FocusTarget) {
         self.push_change(CallbackChange::SetFocusTarget { target });
     }
 
     /// Sets keyboard focus for input seat `seat_id` to `target` (seat `0` matches `set_focus`).
+    ///
+    /// # Arguments
+    ///
+    /// * `seat_id` - Seat id value as `u64` (for example `0` or `1`).
+    /// * `target` - Target parameter (`FocusTarget`, passed as `FocusTarget`).
     pub fn set_focus_for_seat(&mut self, seat_id: u64, target: FocusTarget) {
         if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
             self.set_focus(target);
@@ -2000,16 +2127,33 @@ impl CallbackInfo {
     }
 
     /// Clear the focus of seat `seat_id` (9b-ii-a-i-d).
+    ///
+    /// # Arguments
+    ///
+    /// * `seat_id` - Seat id value as `u64` (for example `0` or `1`).
     pub fn clear_focus_for_seat(&mut self, seat_id: u64) {
         self.set_focus_for_seat(seat_id, FocusTarget::NoFocus);
     }
 
-    /// Change the active locale for UI translations
+    /// Change the active locale for UI translations at runtime.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
     pub fn set_locale(&mut self, locale: AzString) {
         self.push_change(CallbackChange::SetLocale { locale });
     }
 
     /// Looks up and formats Fluent message `message_id` with `args` in the window's active locale (returns `message_id` if missing).
+    ///
+    /// # Arguments
+    ///
+    /// * `message_id` - Message id string (for example `"Hello"`).
+    /// * `args` - Args parameter (`FluentArgKVVec`, passed as `FluentArgKVVec`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn translate(
         &self,
@@ -2031,11 +2175,19 @@ impl CallbackInfo {
     }
 
     /// Sets the app's color scheme (`Some(DarkLightMode)` or `None` to follow the system), applied across all windows after the callback returns (see `set_theme` for structural themes).
+    ///
+    /// # Arguments
+    ///
+    /// * `mode` - Optional `OptionDarkLightMode` specifying mode (pass `None` to use the default or omit).
     pub fn set_mode(&mut self, mode: azul_core::window::OptionDarkLightMode) {
         self.push_change(CallbackChange::SetMode { mode });
     }
 
     /// Returns the app's configured light/dark preference (`None` follows system; see `get_resolved_mode` for the active window appearance).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDarkLightMode::Some(DarkLightMode)` when available, or `OptionDarkLightMode::None` if absent.
     #[must_use]
     pub const fn get_mode(&self) -> azul_core::window::OptionDarkLightMode {
         self.get_layout_window().mode
@@ -2044,6 +2196,10 @@ impl CallbackInfo {
     /// The light / dark mode this window shows: the app's choice resolved
     /// against the window's own (desktop-following) mode and the `AZ_THEME`
     /// pin.
+    ///
+    /// # Returns
+    ///
+    /// The requested resolved mode as `DarkLightMode` (passed as `DarkLightMode`).
     #[must_use]
     pub fn get_resolved_mode(&self) -> azul_core::window::DarkLightMode {
         self.get_layout_window()
@@ -2051,11 +2207,19 @@ impl CallbackInfo {
     }
 
     /// Switches the active UI theme (`"flat"`, `"flora"`, etc.) across all windows, triggering a DOM rebuild (`RelayoutReason::ThemeChange`). See `set_mode` for light/dark mode.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
     pub fn set_theme(&mut self, name: AzString) {
         self.push_change(CallbackChange::SetTheme { theme: name });
     }
 
     /// Returns the theme name used to build the current DOM (`LayoutCallbackInfo::get_theme` inside `layout()`).
+    ///
+    /// # Returns
+    ///
+    /// The requested theme as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_theme(&self) -> AzString {
         self.get_layout_window().app_theme.clone()
@@ -2063,12 +2227,29 @@ impl CallbackInfo {
 
     /// The node seat `seat_id` focuses (9b-ii-a-i-d); the primary's for
     /// seat 0. `None` when that seat focuses nothing.
+    ///
+    /// # Arguments
+    ///
+    /// * `seat_id` - Seat id value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_focused_node_for_seat(&self, seat_id: u64) -> azul_core::dom::OptionDomNodeId {
         self.get_focus_manager().focused_node_for(seat_id).into()
     }
 
     /// Whether seat `seat_id` focuses `node_id` (9b-ii-a-i-d).
+    ///
+    /// # Arguments
+    ///
+    /// * `seat_id` - Seat id value as `u64` (for example `0` or `1`).
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_node_focused_for_seat(&self, seat_id: u64, node_id: DomNodeId) -> bool {
         self.get_focus_manager().has_focus_for(seat_id, &node_id)
@@ -2082,6 +2263,14 @@ impl CallbackInfo {
     // `set_focus(FocusTarget::Id(..))`.
 
     /// Returns the nearest ancestor scroll or spatial-navigation container of `node_id` (falling back to its DOM root, or `None` if missing).
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_spatial_navigation_container(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         self.get_layout_window()
@@ -2089,6 +2278,15 @@ impl CallbackInfo {
     }
 
     /// Returns focusable descendants of `node_id` in document order (excluding `tabindex="-1"`), filtered by `mode`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `mode` - Mode parameter (`FocusableAreaSearchMode`, passed as `FocusableAreaSearchMode`).
+    ///
+    /// # Returns
+    ///
+    /// The requested focusable areas as `DomNodeIdVec` (passed as `DomNodeIdVec`).
     #[must_use]
     pub fn get_focusable_areas(
         &self,
@@ -2101,6 +2299,16 @@ impl CallbackInfo {
     }
 
     /// Finds the next focusable candidate from `node_id` in `direction` within `options.container` without scrolling.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `direction` - Direction parameter (`FocusDirection`, passed as `FocusDirection`).
+    /// * `options` - Options parameter (`SpatialNavigationSearchOptions`, passed as `SpatialNavigationSearchOptions`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // by value: the C API passes the options struct
     pub fn spatial_navigation_search(
@@ -2114,6 +2322,10 @@ impl CallbackInfo {
     }
 
     /// Create a new window (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - Options parameter (`WindowCreateOptions`, passed as `WindowCreateOptions`).
     pub fn create_window(&mut self, options: WindowCreateOptions) {
         self.push_change(CallbackChange::CreateNewWindow { options });
     }
@@ -2124,11 +2336,20 @@ impl CallbackInfo {
     }
 
     /// Navigates to `pattern` with `params` after the callback returns, updating browser history on web and triggering a DOM refresh.
+    ///
+    /// # Arguments
+    ///
+    /// * `pattern` - URL or match pattern string (for example `"/settings/:id"`).
+    /// * `params` - Params parameter (`StringPairVec`, passed as `StringPairVec`).
     pub fn switch_route(&mut self, pattern: AzString, params: azul_core::window::StringPairVec) {
         self.push_change(CallbackChange::SwitchRoute { pattern, params });
     }
 
     /// Returns the active route pattern (such as `"/user/:id"`), or an empty string if no route is active.
+    ///
+    /// # Returns
+    ///
+    /// The requested route pattern as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_route_pattern(&self) -> AzString {
         match &self.get_current_window_state().active_route {
@@ -2137,14 +2358,15 @@ impl CallbackInfo {
         }
     }
 
-    /// Get a route parameter by key (e.g. `"id"` from `/user/:id`).
+    /// Returns the value of route parameter `key` (for example `"id"` in `/user/:id`), or an empty string if missing.
     ///
-    /// Returns empty string if the parameter doesn't exist or no route is active.
+    /// # Arguments
     ///
-    /// # C API
-    /// ```c
-    /// AzString id = AzCallbackInfo_getRouteParam(&info, AzString_fromConstStr("id"));
-    /// ```
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested route param as `String` (for example `"Hello"`).
     // FFI-exported (AzCallbackInfo_getRouteParam): the owned AzString key is the api.json
     // signature.
     #[allow(clippy::needless_pass_by_value)]
@@ -2160,6 +2382,11 @@ impl CallbackInfo {
     }
 
     /// Updates route parameter `key` to `value` and triggers a DOM refresh (updates browser history URL on web).
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `value` - Value string (for example `"Hello"`).
     pub fn set_route_param(&mut self, key: AzString, value: AzString) {
         let ws = self.get_current_window_state();
         let pattern = match &ws.active_route {
@@ -2183,6 +2410,10 @@ impl CallbackInfo {
     }
 
     /// Modify the window state (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `state` - State parameter (`FullWindowState`, passed as `FullWindowState`).
     pub fn modify_window_state(&mut self, state: FullWindowState) {
         self.push_change(CallbackChange::ModifyWindowState { state });
     }
@@ -2232,11 +2463,19 @@ impl CallbackInfo {
 
     /// Requests locking and hiding the pointer (`true`) to report unbounded relative motion deltas, or releases it (`false`).
     /// Read `MouseState::is_cursor_locked` to check whether the platform granted the lock.
+    ///
+    /// # Arguments
+    ///
+    /// * `locked` - Boolean flag controlling `locked` (`true` or `false`).
     pub fn set_pointer_lock(&mut self, locked: bool) {
         self.push_change(CallbackChange::SetPointerLock { locked });
     }
 
     /// Acquires (`true`) or releases (`false`) exclusive OS media playback audio focus; status changes arrive as `SystemAudioChange` events.
+    ///
+    /// # Arguments
+    ///
+    /// * `active` - Boolean flag controlling `active` (`true` or `false`).
     pub fn set_system_audio_takeover(&mut self, active: bool) {
         self.push_change(CallbackChange::SetSystemAudioTakeover { active });
     }
@@ -2247,6 +2486,14 @@ impl CallbackInfo {
     }
 
     /// Returns the live registration status (`Active`, `Pending`, `Failed`, or `NotRegistered`) of `hotkey`.
+    ///
+    /// # Arguments
+    ///
+    /// * `hotkey` - Global keyboard shortcut definition (`GlobalHotkey`) (for example Ctrl+Shift+K).
+    ///
+    /// # Returns
+    ///
+    /// The requested global hotkey status as `GlobalHotkeyStatus` (passed as `GlobalHotkeyStatus`).
     #[must_use]
     pub fn get_global_hotkey_status(
         &self,
@@ -2261,6 +2508,10 @@ impl CallbackInfo {
     /// Every accelerator the app currently wants, holds or failed to get,
     /// with its status, the trigger the desktop shows, and its owner
     /// relative to this callback's window. Live.
+    ///
+    /// # Returns
+    ///
+    /// The requested global hotkeys as `GlobalHotkeyInfoVec` (passed as `GlobalHotkeyInfoVec`).
     #[must_use]
     pub fn get_global_hotkeys(&self) -> azul_core::global_hotkey::GlobalHotkeyInfoVec {
         let window = &self.get_layout_window().global_hotkeys;
@@ -2268,6 +2519,10 @@ impl CallbackInfo {
     }
 
     /// Returns the triggered `GlobalHotkeyEvent` when invoked from a global hotkey callback, or `None` otherwise.
+    ///
+    /// # Returns
+    ///
+    /// `OptionGlobalHotkeyEvent::Some(GlobalHotkeyEvent)` when available, or `OptionGlobalHotkeyEvent::None` if absent.
     #[must_use]
     pub fn get_global_hotkey_event(&self) -> azul_core::global_hotkey::OptionGlobalHotkeyEvent {
         self.get_layout_window()
@@ -2278,11 +2533,19 @@ impl CallbackInfo {
     }
 
     /// Retries registering `hotkey` with the OS after a previous registration failure.
+    ///
+    /// # Arguments
+    ///
+    /// * `hotkey` - Global keyboard shortcut definition (`GlobalHotkey`) (for example Ctrl+Shift+K).
     pub fn retry_global_hotkey(&mut self, hotkey: azul_core::global_hotkey::GlobalHotkey) {
         self.push_change(CallbackChange::RetryGlobalHotkey { hotkey });
     }
 
     /// Queues a sequence of `FullWindowState` updates, each processed as its own event cycle.
+    ///
+    /// # Arguments
+    ///
+    /// * `states` - States parameter (`FullWindowStateVec`, passed as `FullWindowStateVec`).
     pub fn queue_window_state_sequence(&mut self, states: FullWindowStateVec) {
         self.push_change(CallbackChange::QueueWindowStateSequence {
             states: states.into_library_owned_vec(),
@@ -2290,11 +2553,20 @@ impl CallbackInfo {
     }
 
     /// Changes the text content of `node_id` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
     pub fn change_node_text(&mut self, node_id: DomNodeId, text: AzString) {
         self.push_change(CallbackChange::ChangeNodeText { node_id, text });
     }
 
     /// Emits a diagnostic warning message to the configured log and telemetry sinks.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
     pub fn warn(&mut self, message: impl Into<AzString>) {
         // `Into<AzString>` rather than `Into<String>`: this crosses the FFI,
         // where the argument arrives as an AzString, and a Rust caller can
@@ -2304,6 +2576,11 @@ impl CallbackInfo {
 
     /// Emit an informational message. Same destinations as `CallbackInfo::warn`;
     /// use it for things worth seeing in a trace but not worth alarming anyone.
+    ///
+    /// # Arguments
+    ///
+    /// * `level` - Level parameter (`AppLogLevel`, passed as `AppLogLevel`).
+    /// * `message` - Message string (for example `"Hello"`).
     pub fn log(&mut self, level: azul_core::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
             azul_core::resources::AppLogLevel::Off => "off",
@@ -2319,6 +2596,11 @@ impl CallbackInfo {
     }
 
     /// Updates a node's accessibility states or values in place without rebuilding the DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `states` - States parameter (`AccessibilityStateVec`, passed as `AccessibilityStateVec`).
     pub fn set_accessibility_state(
         &mut self,
         node_id: DomNodeId,
@@ -2328,11 +2610,23 @@ impl CallbackInfo {
     }
 
     /// Updates a node's accessibility value string in place without rebuilding the DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `value` - Value string (for example `"Hello"`).
     pub fn set_accessibility_value(&mut self, node_id: DomNodeId, value: AzString) {
         self.push_change(CallbackChange::ChangeNodeAccessibilityValue { node_id, value });
     }
 
     /// Change the image of a node (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+    /// * `update_type` - Update type parameter (`UpdateImageType`, passed as `UpdateImageType`).
     pub fn change_node_image(
         &mut self,
         dom_id: DomId,
@@ -2350,6 +2644,13 @@ impl CallbackInfo {
     }
 
     /// Updates the image of `(dom_id, node_id)` and restricts GPU texture upload to `dirty_rect` in pixel coordinates when dimensions and format match.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+    /// * `dirty_rect` - Dirty rect parameter (`LayoutRect`, passed as `LayoutRect`).
     pub fn change_node_image_rect(
         &mut self,
         dom_id: DomId,
@@ -2367,6 +2668,11 @@ impl CallbackInfo {
     }
 
     /// Schedules the `RenderImageCallback` on `(dom_id, node_id)` to re-render.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
     pub fn update_image_callback(&mut self, dom_id: DomId, node_id: NodeId) {
         self.push_change(CallbackChange::UpdateImageCallback { dom_id, node_id });
     }
@@ -2396,18 +2702,31 @@ impl CallbackInfo {
     }
 
     /// Updates the application's shared `Light` source across all windows that do not specify a per-window `set_material_light`.
+    ///
+    /// # Arguments
+    ///
+    /// * `light` - Light parameter (`Light`, passed as `Light`).
     pub fn set_app_light(&mut self, light: azul_core::light::Light) {
         self.push_change(CallbackChange::SetAppLight { light });
     }
 
     /// The app's light (a `set_app_light` in the same callback is not
     /// visible here yet).
+    ///
+    /// # Returns
+    ///
+    /// The requested app light as `Light` (passed as `Light`).
     #[must_use]
     pub fn get_app_light(&self) -> azul_core::light::Light {
         azul_core::light::app_light()
     }
 
     /// Schedules a `VirtualView` at `(dom_id, node_id)` to re-run its layout callback after this callback returns without relayouting the parent DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
     pub fn trigger_virtual_view_rerender(&mut self, dom_id: DomId, node_id: NodeId) {
         self.push_change(CallbackChange::UpdateVirtualView { dom_id, node_id });
     }
@@ -2418,6 +2737,15 @@ impl CallbackInfo {
     }
 
     /// Updates the icon spec rendered by a `Dom::create_icon_view` node (`node_id`) without rebuilding the parent layout; returns `false` if invalid or unchanged.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `spec` - Spec string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `set_icon` succeeded or matched, or `false` otherwise.
     pub fn set_icon(&mut self, node_id: DomNodeId, spec: AzString) -> bool {
         let Some(mut dataset) = self.get_dataset(node_id) else {
             return false;
@@ -2461,6 +2789,10 @@ impl CallbackInfo {
     // `settle_scroll_gesture`: a callback holds only its own downcast state.
 
     /// Start playback on `node`. Raises `Play` unless it was already playing.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn media_play(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2469,6 +2801,10 @@ impl CallbackInfo {
     }
 
     /// Pause playback on `node`. Raises `Pause` unless it was already paused.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn media_pause(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2477,6 +2813,10 @@ impl CallbackInfo {
     }
 
     /// Play if paused, pause if playing. Raises whichever of the two applies.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn media_toggle(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2486,6 +2826,11 @@ impl CallbackInfo {
 
     /// Move the playback position to `position_s` seconds, clamped into the
     /// known duration. Raises `TimeUpdate` when the position actually moves.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `position_s` - Position s value as `f32` (for example `1.0`).
     pub fn media_seek(&mut self, node: DomNodeId, position_s: f32) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2495,6 +2840,11 @@ impl CallbackInfo {
 
     /// Set the output gain, clamped to `0.0..=1.0`. Raises `VolumeChange`
     /// only when the value actually changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `volume` - Volume value as `f32` (for example `1.0`).
     pub fn media_set_volume(&mut self, node: DomNodeId, volume: f32) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2504,6 +2854,11 @@ impl CallbackInfo {
 
     /// Mute or unmute without disturbing the volume level. Reported as
     /// `VolumeChange`, which is how the web spells a mute change too.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `muted` - Boolean flag controlling `muted` (`true` or `false`).
     pub fn media_set_muted(&mut self, node: DomNodeId, muted: bool) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2512,6 +2867,11 @@ impl CallbackInfo {
     }
 
     /// Sets the media duration in seconds for `node` (`0.0` means unknown; `Ended` only fires when duration is known).
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `duration_s` - Duration s value as `f32` (for example `1.0`).
     pub fn media_set_duration(&mut self, node: DomNodeId, duration_s: f32) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2520,6 +2880,11 @@ impl CallbackInfo {
     }
 
     /// Advances the media playback clock for `node` by `dt_s` seconds, emitting throttled `TimeUpdate` events and `Ended` at the known duration.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `dt_s` - Dt s value as `f32` (for example `1.0`).
     pub fn media_advance(&mut self, node: DomNodeId, dt_s: f32) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2529,6 +2894,10 @@ impl CallbackInfo {
 
     /// Report that the app's media pipeline failed. Stops the transport and
     /// raises `MediaError`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn media_report_error(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::MediaTransport {
             node,
@@ -2544,6 +2913,11 @@ impl CallbackInfo {
     // view's `WebViewNavigationRequested` callbacks run for it first.
 
     /// Load `url` in the `<webview>` at `node`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `url` - Target URL string (for example `"https://example.com/data.json"`).
     pub fn webview_navigate(&mut self, node: DomNodeId, url: AzString) {
         self.push_change(CallbackChange::WebViewCommand {
             node,
@@ -2552,6 +2926,10 @@ impl CallbackInfo {
     }
 
     /// Load the current page of the `<webview>` at `node` again.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn webview_reload(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::WebViewCommand {
             node,
@@ -2561,6 +2939,10 @@ impl CallbackInfo {
 
     /// Go one entry back in the history of the `<webview>` at `node`
     /// (nothing at its start).
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn webview_go_back(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::WebViewCommand {
             node,
@@ -2569,6 +2951,10 @@ impl CallbackInfo {
     }
 
     /// Returns the latest `<webview>` event payload when running inside a webview callback, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionWebViewEvent::Some(WebViewEvent)` when available, or `OptionWebViewEvent::None` if absent.
     #[must_use]
     pub fn get_webview_event(&self) -> azul_core::webview::OptionWebViewEvent {
         self.get_layout_window()
@@ -2580,6 +2966,14 @@ impl CallbackInfo {
 
     /// The page the `<webview>` at `node` is on (or going to); `None` for a
     /// node that is no mounted web view.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_webview_url(&self, node: DomNodeId) -> OptionString {
         self.get_layout_window()
@@ -2591,6 +2985,14 @@ impl CallbackInfo {
 
     /// The title of the page the `<webview>` at `node` shows, as it last
     /// reported it; `None` for a node that is no mounted web view.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_webview_title(&self, node: DomNodeId) -> OptionString {
         self.get_layout_window()
@@ -2601,6 +3003,14 @@ impl CallbackInfo {
     }
 
     /// Returns the current `PlaybackState` for media node `node`, or `None` if `node` has no media state.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionPlaybackState::Some(PlaybackState)` when available, or `OptionPlaybackState::None` if absent.
     #[must_use]
     pub fn get_media_state(&self, node: DomNodeId) -> azul_core::media_player::OptionPlaybackState {
         match self.get_layout_window().media_player_manager.state(node) {
@@ -2612,6 +3022,14 @@ impl CallbackInfo {
     /// Whether `node` is currently playing. `false` for a node no transport
     /// call has ever named. The scalar shortcut for
     /// `CallbackInfo::get_media_state`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_media_playing(&self, node: DomNodeId) -> bool {
         self.get_layout_window()
@@ -2621,6 +3039,14 @@ impl CallbackInfo {
     }
 
     /// `node`'s playback position in seconds, `0.0` if it has none.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// The requested media position as `f32` (for example `1.0`).
     #[must_use]
     pub fn get_media_position(&self, node: DomNodeId) -> f32 {
         self.get_layout_window()
@@ -2630,6 +3056,14 @@ impl CallbackInfo {
     }
 
     /// `node`'s media length in seconds, `0.0` when it is unknown.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// The requested media duration as `f32` (for example `1.0`).
     #[must_use]
     pub fn get_media_duration(&self, node: DomNodeId) -> f32 {
         self.get_layout_window()
@@ -2639,6 +3073,14 @@ impl CallbackInfo {
     }
 
     /// `node`'s output gain, `1.0` for a node with no state yet.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// The requested media volume as `f32` (for example `1.0`).
     #[must_use]
     pub fn get_media_volume(&self, node: DomNodeId) -> f32 {
         self.get_layout_window()
@@ -2648,6 +3090,14 @@ impl CallbackInfo {
     }
 
     /// Whether `node` is muted (independently of its volume level).
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_media_muted(&self, node: DomNodeId) -> bool {
         self.get_layout_window()
@@ -2659,6 +3109,15 @@ impl CallbackInfo {
     // Dom Tree Navigation
 
     /// Finds the first node in `dom_id` with HTML `id` attribute `id`, or returns `None` if absent.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `id` - Id string (for example `"main-panel"`).
+    ///
+    /// # Returns
+    ///
+    /// The requested node id by id attribute as `NodeHierarchyItemId` (passed as `NodeHierarchyItemId`).
     #[must_use]
     pub fn get_node_id_by_id_attribute(&self, dom_id: DomId, id: &str) -> Option<NodeId> {
         let layout_window = self.get_layout_window();
@@ -2678,6 +3137,15 @@ impl CallbackInfo {
     /// Get the parent node of the given node
     ///
     /// Returns None if the node has no parent (i.e., it's the root node)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// The requested parent node as `NodeHierarchyItemId` (passed as `NodeHierarchyItemId`).
     #[must_use]
     pub fn get_parent_node(&self, dom_id: DomId, node_id: NodeId) -> Option<NodeId> {
         let layout_window = self.get_layout_window();
@@ -2690,6 +3158,15 @@ impl CallbackInfo {
     /// Get the next sibling of the given node
     ///
     /// Returns None if the node has no next sibling
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// The requested next sibling node as `NodeHierarchyItemId` (passed as `NodeHierarchyItemId`).
     #[must_use]
     pub fn get_next_sibling_node(&self, dom_id: DomId, node_id: NodeId) -> Option<NodeId> {
         let layout_window = self.get_layout_window();
@@ -2702,6 +3179,15 @@ impl CallbackInfo {
     /// Get the previous sibling of the given node
     ///
     /// Returns None if the node has no previous sibling
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// The requested previous sibling node as `NodeHierarchyItemId` (passed as `NodeHierarchyItemId`).
     #[must_use]
     pub fn get_previous_sibling_node(&self, dom_id: DomId, node_id: NodeId) -> Option<NodeId> {
         let layout_window = self.get_layout_window();
@@ -2714,6 +3200,15 @@ impl CallbackInfo {
     /// Get the first child of the given node
     ///
     /// Returns None if the node has no children
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// The requested first child node as `NodeHierarchyItemId` (passed as `NodeHierarchyItemId`).
     #[must_use]
     pub fn get_first_child_node(&self, dom_id: DomId, node_id: NodeId) -> Option<NodeId> {
         let layout_window = self.get_layout_window();
@@ -2726,6 +3221,15 @@ impl CallbackInfo {
     /// Get the last child of the given node
     ///
     /// Returns None if the node has no children
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// The requested last child node as `NodeHierarchyItemId` (passed as `NodeHierarchyItemId`).
     #[must_use]
     pub fn get_last_child_node(&self, dom_id: DomId, node_id: NodeId) -> Option<NodeId> {
         let layout_window = self.get_layout_window();
@@ -2736,6 +3240,15 @@ impl CallbackInfo {
     }
 
     /// Returns all direct child node IDs of `(dom_id, node_id)` (non-recursive).
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// The requested all children nodes as `NodeHierarchyItemIdVec` (passed as `NodeHierarchyItemIdVec`).
     #[must_use]
     pub fn get_all_children_nodes(&self, dom_id: DomId, node_id: NodeId) -> NodeHierarchyItemIdVec {
         let layout_window = self.get_layout_window();
@@ -2769,6 +3282,15 @@ impl CallbackInfo {
     }
 
     /// Returns the number of direct children of `(dom_id, node_id)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// The requested children count as `usize` (for example `0` or `1`).
     #[must_use]
     pub fn get_children_count(&self, dom_id: DomId, node_id: NodeId) -> usize {
         let layout_window = self.get_layout_window();
@@ -2800,6 +3322,12 @@ impl CallbackInfo {
     }
 
     /// Change the image mask of a node (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `mask` - Mask parameter (`ImageMask`, passed as `ImageMask`).
     pub fn change_node_image_mask(&mut self, dom_id: DomId, node_id: NodeId, mask: ImageMask) {
         self.push_change(CallbackChange::ChangeNodeImageMask {
             dom_id,
@@ -2809,6 +3337,12 @@ impl CallbackInfo {
     }
 
     /// Change CSS properties of a node (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `properties` - Properties parameter (`CssPropertyVec`, passed as `CssPropertyVec`).
     pub fn change_node_css_properties(
         &mut self,
         dom_id: DomId,
@@ -2823,6 +3357,11 @@ impl CallbackInfo {
     }
 
     /// Sets a single CSS property override on `node_id` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `property` - Property parameter (`CssProperty`, passed as `CssProperty`).
     pub fn set_css_property(&mut self, node_id: DomNodeId, property: CssProperty) {
         let dom_id = node_id.dom;
         let internal_node_id = node_id
@@ -2833,6 +3372,11 @@ impl CallbackInfo {
     }
 
     /// Replaces the inline `Css` stylesheet stored on `node_id` after the callback returns, re-evaluating cascade rules including dark mode and pseudo-classes.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `style` - Style parameter (`Css`, passed as `Css`).
     pub fn set_node_style(&mut self, node_id: DomNodeId, style: azul_css::css::Css) {
         let Some(internal_node_id) = node_id.node.into_crate_internal() else {
             return;
@@ -2845,6 +3389,12 @@ impl CallbackInfo {
     }
 
     /// Applies transient CSS property overrides on `(dom_id, node_id)` without re-cascading stylesheets (`CssProperty::Initial` clears a prior override).
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `properties` - Properties parameter (`CssPropertyVec`, passed as `CssPropertyVec`).
     pub fn override_node_css_properties(
         &mut self,
         dom_id: DomId,
@@ -2859,6 +3409,11 @@ impl CallbackInfo {
     }
 
     /// Overrides a single CSS `property` on `node_id` after the callback returns (panics if `node_id.node` is `None`).
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `property` - Property parameter (`CssProperty`, passed as `CssProperty`).
     pub fn override_css_property(&mut self, node_id: DomNodeId, property: CssProperty) {
         let dom_id = node_id.dom;
         let internal_node_id = node_id
@@ -2869,6 +3424,12 @@ impl CallbackInfo {
     }
 
     /// Scroll a node to a specific position (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Hierarchy node index handle within the layout tree (passed as `NodeHierarchyItemId`).
+    /// * `position` - 2D coordinates in logical pixels (for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn scroll_to(
         &mut self,
         dom_id: DomId,
@@ -2884,6 +3445,12 @@ impl CallbackInfo {
     }
 
     /// Smoothly scrolls `(dom_id, node_id)` to `target` using scroll spring physics, preserving velocity if retargeted mid-scroll.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `target` - Target parameter (`LogicalPosition`, for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn scroll_to_animated(&mut self, dom_id: DomId, node_id: NodeId, target: LogicalPosition) {
         use crate::managers::scroll_state::{ScrollInput, ScrollInputDevice, ScrollInputSource};
         let now = self.get_current_time();
@@ -2901,6 +3468,12 @@ impl CallbackInfo {
 
     /// Scroll a node to a specific position without clamping.
     /// Used by the scroll physics timer for rubber-banding/overscroll.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Hierarchy node index handle within the layout tree (passed as `NodeHierarchyItemId`).
+    /// * `position` - 2D coordinates in logical pixels (for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn scroll_to_unclamped(
         &mut self,
         dom_id: DomId,
@@ -2916,6 +3489,11 @@ impl CallbackInfo {
     }
 
     /// Scrolls `node_id` into the visible viewport of its enclosing scroll container after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `options` - Options parameter (`ScrollIntoViewOptions`, passed as `ScrollIntoViewOptions`).
     pub fn scroll_node_into_view(
         &mut self,
         node_id: DomNodeId,
@@ -2925,6 +3503,10 @@ impl CallbackInfo {
     }
 
     /// Records a structural `DocumentChangeset` programmatically (applied after the callback returns).
+    ///
+    /// # Arguments
+    ///
+    /// * `changeset` - Changeset parameter (`DocumentChangeset`, passed as `DocumentChangeset`).
     pub fn record_document_edit(
         &mut self,
         changeset: crate::managers::changeset::DocumentChangeset,
@@ -2935,11 +3517,20 @@ impl CallbackInfo {
     /// The commit handshake: confirm structural edit `id` was applied to the
     /// app's model (usually called for you by
     /// `document_edit::apply_document_operation` users).
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
     pub fn mark_document_edit_applied(&mut self, id: u64) {
         self.push_change(CallbackChange::MarkDocumentEditApplied { id });
     }
 
     /// Confirms document edit `id` was applied and attaches its `inverse` operation so it can be undone.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `inverse` - Inverse parameter (`DocumentOperation`, passed as `DocumentOperation`).
     pub fn mark_document_edit_applied_with_inverse(
         &mut self,
         id: u64,
@@ -2960,6 +3551,10 @@ impl CallbackInfo {
 
     /// The pending structural edit, if any (inspect in a callback before
     /// deciding to apply or `prevent_default`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDocumentChangeset::Some(DocumentChangeset)` when available, or `OptionDocumentChangeset::None` if absent.
     #[must_use]
     pub fn get_document_edit_clone(&self) -> crate::managers::changeset::OptionDocumentChangeset {
         self.get_layout_window()
@@ -2969,45 +3564,81 @@ impl CallbackInfo {
     }
 
     /// Returns revision-stamped text edits on editable nodes not yet acknowledged via `mark_text_revision_synced`.
+    ///
+    /// # Returns
+    ///
+    /// The requested unsynced text edits as `DocumentTextEditVec` (passed as `DocumentTextEditVec`).
     #[must_use]
     pub fn get_unsynced_text_edits(&self) -> azul_core::selection::DocumentTextEditVec {
         self.get_layout_window().unsynced_text_edits().into()
     }
 
     /// Returns the active formatting attributes for newly typed text at the caret inside `node` (combining run style with `toggle_text_format`), or `None`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextFormatSet::Some(TextFormatSet)` when available, or `OptionTextFormatSet::None` if absent.
     #[must_use]
     pub fn get_typing_formats(&self, node: DomNodeId) -> azul_core::events::OptionTextFormatSet {
         self.get_layout_window().typing_formats(node).into()
     }
 
     /// Ack the character-path sync: the app's model holds every text edit
-    /// up to and including `revision`. Monotonic and clamped engine-side —
+    /// up to and including `revision`. Monotonic and clamped engine-side -
     /// a stale or garbage value can never pre-commit future edits.
+    ///
+    /// # Arguments
+    ///
+    /// * `revision` - Revision value as `u64` (for example `0` or `1`).
     pub fn mark_text_revision_synced(&mut self, revision: u64) {
         self.push_change(CallbackChange::MarkTextRevisionSynced { revision });
     }
 
     /// Returns the monotonic text-edit revision counter (`0` if no character edits have occurred).
+    ///
+    /// # Returns
+    ///
+    /// The requested document text revision as `u64` (for example `0` or `1`).
     #[must_use]
     pub const fn get_document_text_revision(&self) -> u64 {
         self.get_layout_window().document_text_revision()
     }
 
     /// Returns normalized logical byte spans covering the current text selection (empty when only a caret is present).
+    ///
+    /// # Returns
+    ///
+    /// The requested document selection as `DocumentSelectionSpanVec` (passed as `DocumentSelectionSpanVec`).
     #[must_use]
     pub fn get_document_selection(&self) -> azul_core::selection::DocumentSelectionSpanVec {
         self.get_layout_window().document_selection_spans().into()
     }
 
-    /// The primary caret in the same coordinates as
-    /// [`Self::get_document_selection`], or `None` when no editing session
-    /// is active.
+    /// The primary caret in the same coordinates as `get_document_selection`,
+    /// or `None` when no editing session is active.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDocumentPosition::Some(DocumentPosition)` when available, or `OptionDocumentPosition::None` if absent.
     #[must_use]
     pub fn get_document_caret(&self) -> azul_core::selection::OptionDocumentPosition {
         self.get_layout_window().document_caret().into()
     }
 
     /// Returns the child-index path from `ancestor` down to `node` (empty if equal, `None` if `node` is not a descendant).
+    ///
+    /// # Arguments
+    ///
+    /// * `ancestor` - Ancestor parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU32Vec::Some(U32Vec)` when available, or `OptionU32Vec::None` if absent.
     #[must_use]
     pub fn get_node_child_index_path(
         &self,
@@ -3027,11 +3658,20 @@ impl CallbackInfo {
     }
 
     /// Add an image to the image cache (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
     pub fn add_image_to_cache(&mut self, id: AzString, image: ImageRef) {
         self.push_change(CallbackChange::AddImageToCache { id, image });
     }
 
     /// Remove an image from the image cache (applied after callback returns)
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
     pub fn remove_image_from_cache(&mut self, id: AzString) {
         self.push_change(CallbackChange::RemoveImageFromCache { id });
     }
@@ -3046,6 +3686,10 @@ impl CallbackInfo {
     // Text Input / Changeset Api
 
     /// Returns the pending text edit changeset during a text input callback, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionPendingTextEdit::Some(PendingTextEdit)` when available, or `OptionPendingTextEdit::None` if absent.
     #[must_use]
     pub const fn get_text_changeset(&self) -> Option<&PendingTextEdit> {
         self.get_layout_window()
@@ -3054,11 +3698,19 @@ impl CallbackInfo {
     }
 
     /// Replaces the pending text edit changeset for the current text input event.
+    ///
+    /// # Arguments
+    ///
+    /// * `changeset` - Changeset parameter (`PendingTextEdit`, passed as `PendingTextEdit`).
     pub fn set_text_changeset(&mut self, changeset: PendingTextEdit) {
         self.push_change(CallbackChange::SetTextChangeset { changeset });
     }
 
     /// Dispatches synthetic text input of `text` to the currently focused editable element.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
     pub fn create_text_input(&mut self, text: AzString) {
         self.push_change(CallbackChange::CreateTextInput { text });
     }
@@ -3066,6 +3718,15 @@ impl CallbackInfo {
     // DOM Mutation Api (for Debug API)
 
     /// Inserts a new child node (tag name or `"text:..."`) under `(dom_id, parent_node_id)` at `position` (`None` appends) after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `parent_node_id` - Parent node id parameter (`NodeId`, for example `NodeId::ZERO`).
+    /// * `node_type_str` - Node type str string (for example `"Hello"`).
+    /// * `position` - Optional `OptionUsize` specifying position (pass `None` to use the default or omit).
+    /// * `classes` - Classes parameter (`StringVec`, passed as `StringVec`).
+    /// * `id` - Optional `OptionString` specifying id (pass `None` to use the default or omit).
     pub fn insert_child_node(
         &mut self,
         dom_id: DomId,
@@ -3086,11 +3747,22 @@ impl CallbackInfo {
     }
 
     /// Removes `(dom_id, node_id)` from the DOM after the callback returns while keeping sibling node IDs stable.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
     pub fn delete_node(&mut self, dom_id: DomId, node_id: NodeId) {
         self.push_change(CallbackChange::DeleteNode { dom_id, node_id });
     }
 
     /// Replaces the IDs and CSS classes on `(dom_id, node_id)` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `ids_and_classes` - Ids and classes parameter (`IdOrClassVec`, passed as `IdOrClassVec`).
     pub fn set_node_ids_and_classes(
         &mut self,
         dom_id: DomId,
@@ -3105,6 +3777,11 @@ impl CallbackInfo {
     }
 
     /// Updates `node_id`'s `TabIndex` after the callback returns (`TabIndex::NoKeyboardFocus` excludes it from Tab order while remaining programmatically focusable).
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `tab_index` - Tab index parameter (`TabIndex`, passed as `TabIndex`).
     pub fn set_tab_index(&mut self, node_id: DomNodeId, tab_index: azul_core::dom::TabIndex) {
         let Some(internal) = node_id.node.into_crate_internal() else {
             return;
@@ -3122,6 +3799,10 @@ impl CallbackInfo {
     }
 
     /// Returns whether `prevent_default` has been called within the current callback.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn is_default_prevented(&self) -> bool {
@@ -3150,6 +3831,10 @@ impl CallbackInfo {
     // Cursor Blinking Api (for system timer control)
 
     /// Sets the text caret blink visibility state.
+    ///
+    /// # Arguments
+    ///
+    /// * `visible` - Whether to visible (`true` or `false`).
     pub fn set_cursor_visibility(&mut self, visible: bool) {
         self.push_change(CallbackChange::SetCursorVisibility { visible });
     }
@@ -3177,6 +3862,10 @@ impl CallbackInfo {
     }
 
     /// Displays `menu` as a native or DOM popup menu using the position configured on `menu`.
+    ///
+    /// # Arguments
+    ///
+    /// * `menu` - Menu hierarchy `Menu` to attach or open (for example `Menu::create(items)`).
     pub fn open_menu(&mut self, menu: Menu) {
         self.push_change(CallbackChange::OpenMenu {
             menu,
@@ -3186,11 +3875,24 @@ impl CallbackInfo {
     }
 
     /// Opens or closes the `<transient-window>` at `node` in this window after the next layout pass (`ComponentEventFilter::Dismissed` fires on dismissal).
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `open` - Boolean flag controlling `open` (`true` or `false`).
     pub fn set_transient_window_open(&mut self, node: DomNodeId, open: bool) {
         self.push_change(CallbackChange::SetTransientWindowOpen { node, open });
     }
 
     /// Returns whether `<transient-window>` node `node` is currently open or queued to open in this window.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_transient_window_open(&self, node: DomNodeId) -> bool {
         if node.dom != DomId::ROOT_ID {
@@ -3208,11 +3910,24 @@ impl CallbackInfo {
     }
 
     /// Detaches an open `<transient-window>` at `node` into a standalone window (`torn = true`) or re-docks it (`false`), firing `TornOff` / `Docked`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `torn` - Boolean flag controlling `torn` (`true` or `false`).
     pub fn set_transient_window_torn(&mut self, node: DomNodeId, torn: bool) {
         self.push_change(CallbackChange::SetTransientWindowTorn { node, torn });
     }
 
     /// Returns the drop zone node ID where `<transient-window>` node `node` is currently docked, or `None` if undocked or closed.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     #[allow(unused_qualifications)]
     pub fn get_transient_window_zone(&self, node: DomNodeId) -> azul_core::dom::OptionDomNodeId {
@@ -3245,6 +3960,10 @@ impl CallbackInfo {
 
     /// The outcome of the most recent `pick_screen_color` in this window: the color under the
     /// pointer when the user clicked, or `None` if they cancelled (or no pick has completed yet).
+    ///
+    /// # Returns
+    ///
+    /// `OptionColorU::Some(ColorU)` when available, or `OptionColorU::None` if absent.
     #[must_use]
     pub const fn get_picked_screen_color(&self) -> azul_css::props::basic::color::OptionColorU {
         match self.get_layout_window().eyedropper_manager.last_result() {
@@ -3254,6 +3973,10 @@ impl CallbackInfo {
     }
 
     /// Captures mouse move and release events for `node` until the mouse button is released.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn capture_pointer(&mut self, node: DomNodeId) {
         self.push_change(CallbackChange::CapturePointer {
             node,
@@ -3261,12 +3984,17 @@ impl CallbackInfo {
         });
     }
 
-    /// End an active pointer capture early.
+    /// Release a pointer capture taken with `capture_pointer` before the button goes up.
     pub fn release_pointer_capture(&mut self) {
         self.push_change(CallbackChange::ReleasePointerCapture);
     }
 
     /// Opens `menu` at window coordinates `position`, overriding `menu`'s configured position.
+    ///
+    /// # Arguments
+    ///
+    /// * `menu` - Menu hierarchy `Menu` to attach or open (for example `Menu::create(items)`).
+    /// * `position` - 2D coordinates in logical pixels (for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn open_menu_at(&mut self, menu: Menu, position: LogicalPosition) {
         self.push_change(CallbackChange::OpenMenu {
             menu,
@@ -3278,6 +4006,10 @@ impl CallbackInfo {
     // Tooltip Api
 
     /// Displays a wrapping text tooltip near the mouse cursor, flipping above the cursor if needed to stay on screen.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
     pub fn show_tooltip(&mut self, text: AzString) {
         // Below the pointer, as the platforms' own tooltips open: the box the
         // tooltip must not cover is the pointer's hot spot and the cursor
@@ -3294,6 +4026,11 @@ impl CallbackInfo {
     }
 
     /// Displays a tooltip with `text` at window coordinates `position`, flipping left or above if needed to stay on screen (see `show_tooltip`).
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `position` - 2D coordinates in logical pixels (for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn show_tooltip_at(&mut self, text: AzString, position: LogicalPosition) {
         self.push_change(CallbackChange::ShowTooltip {
             text,
@@ -3315,6 +4052,12 @@ impl CallbackInfo {
     // Text Editing Api (transactional)
 
     /// Inserts `text` at the caret position (or replaces the selection) in `(dom_id, node_id)` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `text` - Text content string (for example `"Hello, world!"`).
     pub fn insert_text(&mut self, dom_id: DomId, node_id: NodeId, text: AzString) {
         self.push_change(CallbackChange::InsertText {
             dom_id,
@@ -3324,6 +4067,12 @@ impl CallbackInfo {
     }
 
     /// Moves the text caret in `(dom_id, node_id)` to `cursor` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `cursor` - Cursor parameter (`TextCursor`, passed as `TextCursor`).
     pub fn move_cursor(&mut self, dom_id: DomId, node_id: NodeId, cursor: TextCursor) {
         self.push_change(CallbackChange::MoveCursor {
             dom_id,
@@ -3333,6 +4082,12 @@ impl CallbackInfo {
     }
 
     /// Sets the cursor or selection range on `(dom_id, node_id)` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `selection` - Selection parameter (`Selection`, passed as `Selection`).
     pub fn set_selection(&mut self, dom_id: DomId, node_id: NodeId, selection: Selection) {
         self.push_change(CallbackChange::SetSelection {
             dom_id,
@@ -3342,11 +4097,21 @@ impl CallbackInfo {
     }
 
     /// Toggles `format` at the active caret in editing `host` (or records typing formatting for the next inserted text).
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - Target editing host DOM node (`DomNodeId`) (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `format` - Format parameter (`TextFormat`, passed as `TextFormat`).
     pub fn toggle_text_format(&mut self, host: DomNodeId, format: azul_core::events::TextFormat) {
         self.push_change(CallbackChange::ToggleTextFormat { host, format });
     }
 
     /// Clears an editing host's unsynced text buffer and undo history before replacing its DOM content via `Update::RefreshDom` (placing the caret at the end if `caret_at_end` is `true`).
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - Target editing host DOM node (`DomNodeId`) (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `caret_at_end` - Boolean flag controlling `caret_at_end` (`true` or `false`).
     pub fn reset_editor_content(&mut self, host: DomNodeId, caret_at_end: bool) {
         self.push_change(CallbackChange::ResetEditorContent { host, caret_at_end });
     }
@@ -3377,6 +4142,16 @@ impl CallbackInfo {
     /// selections are merged. If not, a new `MultiCursorState` is created.
     ///
     /// Returns the `SelectionId` of the new cursor.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `cursor` - Cursor parameter (`TextCursor`, passed as `TextCursor`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `SelectionId` value from `CallbackInfo::add_cursor`.
     pub fn add_cursor(
         &mut self,
         dom_id: DomId,
@@ -3392,9 +4167,19 @@ impl CallbackInfo {
         id
     }
 
-    /// Add an additional selection range (for multi-cursor editing).
+    /// Add an additional selection range (multi-cursor editing).
     ///
-    /// Returns the `SelectionId` of the new selection.
+    /// Returns the SelectionId of the new selection.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `range` - Range parameter (`SelectionRange`, passed as `SelectionRange`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `SelectionId` value from `CallbackInfo::add_selection_range`.
     pub fn add_selection_range(
         &mut self,
         dom_id: DomId,
@@ -3413,6 +4198,14 @@ impl CallbackInfo {
     /// Remove a specific selection/cursor by its stable ID.
     ///
     /// Returns true if a selection with that ID existed and was removed.
+    ///
+    /// # Arguments
+    ///
+    /// * `selection_id` - Selection id parameter (`SelectionId`, passed as `SelectionId`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `remove_selection_by_id` succeeded or matched, or `false` otherwise.
     pub fn remove_selection_by_id(
         &mut self,
         selection_id: azul_core::selection::SelectionId,
@@ -3422,6 +4215,14 @@ impl CallbackInfo {
     }
 
     /// Returns all active cursor and range selections in `dom_id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// The requested multi cursor selections as `IdentifiedSelectionVec` (passed as `IdentifiedSelectionVec`).
     #[must_use]
     pub fn get_multi_cursor_selections(
         &self,
@@ -3437,6 +4238,14 @@ impl CallbackInfo {
     }
 
     /// Get the primary (last-added) selection from the `MultiCursorState`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionIdentifiedSelection::Some(IdentifiedSelection)` when available, or `OptionIdentifiedSelection::None` if absent.
     #[must_use]
     pub fn get_primary_selection(
         &self,
@@ -3449,7 +4258,15 @@ impl CallbackInfo {
             .and_then(|mc| mc.get_primary().copied())
     }
 
-    /// Get the number of active cursors/selections.
+    /// Get the number of active cursors/selections in the MultiCursorState.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// The requested selection count as `usize` (for example `0` or `1`).
     #[must_use]
     pub fn get_selection_count(&self, dom_id: &DomId) -> usize {
         let lw = self.get_layout_window();
@@ -3460,6 +4277,15 @@ impl CallbackInfo {
     }
 
     /// Opens `menu` anchored relative to `node_id` (below the node by default). Returns `false` if the node is missing or unlaid out.
+    ///
+    /// # Arguments
+    ///
+    /// * `menu` - Menu hierarchy `Menu` to attach or open (for example `Menu::create(items)`).
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `open_menu_for_node` succeeded or matched, or `false` otherwise.
     pub fn open_menu_for_node(&mut self, menu: Menu, node_id: DomNodeId) -> bool {
         // Position the menu at the hit node's bottom-left. Prefer the display-list
         // hit-test bounds: they always carry the node's final rendered rect for an
@@ -3483,6 +4309,14 @@ impl CallbackInfo {
     }
 
     /// Opens `menu` anchored relative to the node that triggered this callback (`false` if unavailable).
+    ///
+    /// # Arguments
+    ///
+    /// * `menu` - Menu hierarchy `Menu` to attach or open (for example `Menu::create(items)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `open_menu_for_hit_node` succeeded or matched, or `false` otherwise.
     pub fn open_menu_for_hit_node(&mut self, menu: Menu) -> bool {
         let hit_node = self.get_hit_node();
         self.open_menu_for_node(menu, hit_node)
@@ -3500,6 +4334,16 @@ impl CallbackInfo {
     }
 
     /// Speculatively computes pagination bounds and break positions for `styled_dom` at `page_size` using the window's live caches without committing layout changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `styled_dom` - Styled dom parameter (`*const StyledDom`, passed as `*const StyledDom`).
+    /// * `page_size` - Page size parameter (`LogicalSize`, for example `LogicalSize::new(320.0, 240.0)`).
+    /// * `page_config` - Page config parameter (`FakePageConfig`, passed as `FakePageConfig`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionPaginationInfo::Some(PaginationInfo)` when available, or `OptionPaginationInfo::None` if absent.
     #[must_use]
     pub fn query_pagination(
         &self,
@@ -3520,18 +4364,42 @@ impl CallbackInfo {
     // All methods below delegate to LayoutWindow for read-only access
 
     /// Get the logical size of a node, or `None` if the node doesn't exist
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalSize::Some(LogicalSize)` when available, or `OptionLogicalSize::None` if absent.
     #[must_use]
     pub fn get_node_size(&self, node_id: DomNodeId) -> Option<LogicalSize> {
         self.get_layout_window().get_node_size(node_id)
     }
 
     /// Get the logical position of a node, or `None` if the node doesn't exist
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub fn get_node_position(&self, node_id: DomNodeId) -> Option<LogicalPosition> {
         self.get_layout_window().get_node_position(node_id)
     }
 
     /// Returns whether `node_id` is currently visible within a non-minimized window after ancestor clipping and scrolling.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_node_visible(&self, node_id: DomNodeId) -> bool {
         match node_id.node.into_crate_internal() {
@@ -3544,6 +4412,14 @@ impl CallbackInfo {
     }
 
     /// Returns the current velocity in logical px/s of `node_id`'s in-flight animation, or `None` if idle.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub fn get_animation_momentum(&self, node_id: DomNodeId) -> Option<LogicalPosition> {
         let lw = self.get_layout_window();
@@ -3560,6 +4436,11 @@ impl CallbackInfo {
     }
 
     /// Sets the velocity in logical px/s for `node_id`'s presence/move spring animation after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `velocity` - Velocity parameter (`LogicalPosition`, for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn set_animation_momentum(&mut self, node_id: DomNodeId, velocity: LogicalPosition) {
         self.push_change(CallbackChange::SetAnimationMomentum {
             node: node_id,
@@ -3569,12 +4450,28 @@ impl CallbackInfo {
     }
 
     /// Returns the rendered hit-test bounds of `node_id` from the display list, or `None`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalRect::Some(LogicalRect)` when available, or `OptionLogicalRect::None` if absent.
     #[must_use]
     pub fn get_node_hit_test_bounds(&self, node_id: DomNodeId) -> Option<LogicalRect> {
         self.get_layout_window().get_node_hit_test_bounds(node_id)
     }
 
     /// Returns the bounding rectangle of `node_id` in window coordinates, or `None` if unavailable.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalRect::Some(LogicalRect)` when available, or `OptionLogicalRect::None` if absent.
     #[must_use]
     pub fn get_node_rect(&self, node_id: DomNodeId) -> Option<LogicalRect> {
         let position = self.get_node_position(node_id)?;
@@ -3583,6 +4480,10 @@ impl CallbackInfo {
     }
 
     /// Returns the bounding rectangle of the hit node in window coordinates, or `None` if unavailable.
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalRect::Some(LogicalRect)` when available, or `OptionLogicalRect::None` if absent.
     #[must_use]
     pub fn get_hit_node_rect(&self) -> Option<LogicalRect> {
         let hit_node = self.get_hit_node();
@@ -3592,12 +4493,24 @@ impl CallbackInfo {
     // Timer Management (Query APIs)
 
     /// Get a reference to a timer
+    ///
+    /// # Arguments
+    ///
+    /// * `timer_id` - Unique timer key used to register, replace, or remove the timer (for example `TimerId::new()`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTimer::Some(Timer)` when available, or `OptionTimer::None` if absent.
     #[must_use]
     pub fn get_timer(&self, timer_id: &TimerId) -> Option<&Timer> {
         self.get_layout_window().get_timer(timer_id)
     }
 
     /// Get all timer IDs
+    ///
+    /// # Returns
+    ///
+    /// The requested timer ids as `TimerIdVec` (passed as `TimerIdVec`).
     #[must_use]
     pub fn get_timer_ids(&self) -> TimerIdVec {
         self.get_layout_window().get_timer_ids()
@@ -3606,12 +4519,24 @@ impl CallbackInfo {
     // Thread Management (Query APIs)
 
     /// Get a reference to a thread
+    ///
+    /// # Arguments
+    ///
+    /// * `thread_id` - Unique background thread key used to track or stop the worker (for example `ThreadId::new()`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionThread::Some(Thread)` when available, or `OptionThread::None` if absent.
     #[must_use]
     pub fn get_thread(&self, thread_id: &ThreadId) -> Option<&Thread> {
         self.get_layout_window().get_thread(thread_id)
     }
 
     /// Get all thread IDs
+    ///
+    /// # Returns
+    ///
+    /// The requested thread ids as `ThreadIdVec` (passed as `ThreadIdVec`).
     #[must_use]
     pub fn get_thread_ids(&self) -> ThreadIdVec {
         self.get_layout_window().get_thread_ids()
@@ -3634,6 +4559,10 @@ impl CallbackInfo {
     }
 
     /// Get all DOM IDs that have layout results
+    ///
+    /// # Returns
+    ///
+    /// The requested dom ids as `DomIdVec` (passed as `DomIdVec`).
     #[must_use]
     pub fn get_dom_ids(&self) -> DomIdVec {
         self.get_layout_window().get_dom_ids()
@@ -3642,6 +4571,10 @@ impl CallbackInfo {
     // Node Hierarchy Navigation
 
     /// Get the DOM node that was hit by the event that triggered this callback
+    ///
+    /// # Returns
+    ///
+    /// The requested hit node as `DomNodeId` (passed as `DomNodeId`).
     #[must_use]
     pub const fn get_hit_node(&self) -> DomNodeId {
         self.hit_dom_node
@@ -3664,6 +4597,14 @@ impl CallbackInfo {
     }
 
     /// Get the parent of a node, skipping anonymous (table-generated) nodes
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_parent(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         let layout_window = self.get_layout_window();
@@ -3689,6 +4630,14 @@ impl CallbackInfo {
     }
 
     /// Get the previous sibling of a node, skipping anonymous nodes
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_previous_sibling(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         let layout_window = self.get_layout_window();
@@ -3714,6 +4663,14 @@ impl CallbackInfo {
     }
 
     /// Get the next sibling of a node, skipping anonymous nodes
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_next_sibling(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         let layout_window = self.get_layout_window();
@@ -3739,6 +4696,14 @@ impl CallbackInfo {
     }
 
     /// Get the first child of a node, skipping anonymous nodes
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_first_child(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         let layout_window = self.get_layout_window();
@@ -3764,6 +4729,14 @@ impl CallbackInfo {
     }
 
     /// Get the last child of a node, skipping anonymous nodes
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_last_child(&self, node_id: DomNodeId) -> Option<DomNodeId> {
         let layout_window = self.get_layout_window();
@@ -3791,6 +4764,14 @@ impl CallbackInfo {
     // Node Data and State
 
     /// Get the dataset (user-attached `RefAny`) of a node, or `None` if unset
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRefAny::Some(RefAny)` when available, or `OptionRefAny::None` if absent.
     pub fn get_dataset(&mut self, node_id: DomNodeId) -> Option<RefAny> {
         let layout_window = self.get_layout_window();
         let layout_result = layout_window.get_layout_result(&node_id.dom)?;
@@ -3800,22 +4781,15 @@ impl CallbackInfo {
         node_data.get_dataset().cloned()
     }
 
-    /// Resolve an app-chosen MARKER string (`Dom::with_marker`) to the node
-    /// carrying it, across every DOM in the window.
+    /// Finds the first node across the current window carrying `marker` (set via `Dom::with_marker`), or `None` if absent.
     ///
-    /// This is the clean spelling of the "find that other widget from this
-    /// callback" jump: mint a unique string at build time, stamp it on the
-    /// target node with `with_marker`, keep the same string wherever the
-    /// jumping callback can reach it, and resolve here. The node id is then
-    /// usable with the target widget's own update API (which downcasts its
-    /// private dataset internally) plus `trigger_virtual_view_rerender` for
-    /// a repaint of just that widget — no full `layout()` pass.
+    /// # Arguments
     ///
-    /// Replaces the removed `get_node_id_of_root_dataset`, which searched by
-    /// DATASET TYPE and therefore needed an empty instance of the target's
-    /// private dataset type just to name it — coupling the caller to widget
-    /// internals the architecture forbids it from seeing (and ambiguous the
-    /// moment two instances of one widget existed).
+    /// * `marker` - Marker string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     // owned AzString passed by value per the azul FFI / api.json convention.
     #[allow(clippy::needless_pass_by_value)]
     #[must_use]
@@ -3838,6 +4812,14 @@ impl CallbackInfo {
     }
 
     /// Get the text content of a text node, or `None` if the node is not a text node
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_string_contents(&self, node_id: DomNodeId) -> Option<AzString> {
         let layout_window = self.get_layout_window();
@@ -3854,6 +4836,14 @@ impl CallbackInfo {
     }
 
     /// Returns the HTML tag name (such as `"div"` or `"input"`) of `node_id`, or `None` if missing.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_node_tag_name(&self, node_id: DomNodeId) -> Option<AzString> {
         let layout_window = self.get_layout_window();
@@ -3867,6 +4857,15 @@ impl CallbackInfo {
     }
 
     /// Returns the value of HTML/ARIA/data attribute `attr_name` on `node_id`, or `None` if absent.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `attr_name` - Attr name string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_node_attribute(&self, node_id: DomNodeId, attr_name: &str) -> Option<AzString> {
         let layout_window = self.get_layout_window();
@@ -3877,7 +4876,17 @@ impl CallbackInfo {
         node_data_cont.get(node_id_internal)?.get_attribute(attr_name)
     }
 
-    /// Get all classes of a node as a vector of strings
+    /// Get all CSS classes of a node
+    ///
+    /// Returns a vector of all CSS class names applied to the node.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// The requested node classes as `StringVec` (passed as `StringVec`).
     #[must_use]
     pub fn get_node_classes(&self, node_id: DomNodeId) -> StringVec {
         let Some(layout_window) = self.get_layout_window().get_layout_result(&node_id.dom) else {
@@ -3902,6 +4911,14 @@ impl CallbackInfo {
     }
 
     /// Returns the `id` attribute of `node_id`, or `None` if unset.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_node_id(&self, node_id: DomNodeId) -> Option<AzString> {
         let layout_window = self.get_layout_window();
@@ -3921,6 +4938,14 @@ impl CallbackInfo {
     // Text Selection Management
 
     /// Get the current selection state for a DOM (via `multi_cursor`)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionSelectionState::Some(SelectionState)` when available, or `OptionSelectionState::None` if absent.
     #[must_use]
     pub const fn get_selection(&self, _dom_id: &DomId) -> Option<&SelectionState> {
         // SelectionManager removed; multi_cursor is the source of truth.
@@ -3929,6 +4954,14 @@ impl CallbackInfo {
     }
 
     /// Check if a DOM has any selection (via `multi_cursor`)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_selection(&self, _dom_id: &DomId) -> bool {
         self.get_layout_window()
@@ -3942,7 +4975,15 @@ impl CallbackInfo {
             })
     }
 
-    /// Get the primary cursor for a DOM (via `multi_cursor`)
+    /// Get the primary cursor for a DOM (first in selection list)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn get_primary_cursor(&self, _dom_id: &DomId) -> Option<TextCursor> {
         self.get_layout_window()
@@ -3952,7 +4993,15 @@ impl CallbackInfo {
             .and_then(azul_core::selection::MultiCursorState::get_primary_cursor)
     }
 
-    /// Get all selection ranges (excludes plain cursors, via `multi_cursor`)
+    /// Get all selection ranges (excludes plain cursors)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// The requested selection ranges as `SelectionRangeVec` (passed as `SelectionRangeVec`).
     #[must_use]
     pub fn get_selection_ranges(&self, _dom_id: &DomId) -> SelectionRangeVec {
         let ranges: Vec<SelectionRange> = self
@@ -3993,6 +5042,10 @@ impl CallbackInfo {
     // Window State Access
 
     /// Get full current window state (immutable reference)
+    ///
+    /// # Returns
+    ///
+    /// The requested current window state as `FullWindowState` (passed as `FullWindowState`).
     #[must_use]
     pub const fn get_current_window_state(&self) -> &FullWindowState {
         // SAFETY: current_window_state is a valid pointer for the lifetime of CallbackInfo
@@ -4000,24 +5053,44 @@ impl CallbackInfo {
     }
 
     /// Get current window flags
+    ///
+    /// # Returns
+    ///
+    /// The requested current window flags as `WindowFlags` (passed as `WindowFlags`).
     #[must_use]
     pub const fn get_current_window_flags(&self) -> WindowFlags {
         self.get_current_window_state().flags
     }
 
     /// Get current keyboard state
+    ///
+    /// # Returns
+    ///
+    /// The requested current keyboard state as `KeyboardState` (passed as `KeyboardState`).
     #[must_use]
     pub fn get_current_keyboard_state(&self) -> KeyboardState {
         self.get_current_window_state().keyboard_state.clone()
     }
 
     /// Get current mouse state
+    ///
+    /// # Returns
+    ///
+    /// The requested current mouse state as `MouseState` (passed as `MouseState`).
     #[must_use]
     pub const fn get_current_mouse_state(&self) -> MouseState {
         self.get_current_window_state().mouse_state
     }
 
     /// Returns the mouse state for pointer seat `seat_id` (see `get_current_mouse_state` for the primary seat), or `None` if unseen.
+    ///
+    /// # Arguments
+    ///
+    /// * `seat_id` - Seat id value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionMouseState::Some(MouseState)` when available, or `OptionMouseState::None` if absent.
     #[must_use]
     pub fn get_pointer_seat_state(&self, seat_id: u64) -> azul_core::window::OptionMouseState {
         self.get_current_window_state()
@@ -4027,18 +5100,30 @@ impl CallbackInfo {
     }
 
     /// Get full previous window state (immutable reference)
+    ///
+    /// # Returns
+    ///
+    /// `OptionFullWindowState::Some(FullWindowState)` when available, or `OptionFullWindowState::None` if absent.
     #[must_use]
     pub const fn get_previous_window_state(&self) -> &Option<FullWindowState> {
         unsafe { (*self.ref_data).previous_window_state }
     }
 
     /// Get previous window flags
+    ///
+    /// # Returns
+    ///
+    /// `OptionWindowFlags::Some(WindowFlags)` when available, or `OptionWindowFlags::None` if absent.
     #[must_use]
     pub fn get_previous_window_flags(&self) -> Option<WindowFlags> {
         Some(self.get_previous_window_state().as_ref()?.flags)
     }
 
     /// Get previous keyboard state
+    ///
+    /// # Returns
+    ///
+    /// `OptionKeyboardState::Some(KeyboardState)` when available, or `OptionKeyboardState::None` if absent.
     #[must_use]
     pub fn get_previous_keyboard_state(&self) -> Option<KeyboardState> {
         Some(
@@ -4050,6 +5135,10 @@ impl CallbackInfo {
     }
 
     /// Get previous mouse state
+    ///
+    /// # Returns
+    ///
+    /// `OptionMouseState::Some(MouseState)` when available, or `OptionMouseState::None` if absent.
     #[must_use]
     pub fn get_previous_mouse_state(&self) -> Option<MouseState> {
         Some(self.get_previous_window_state().as_ref()?.mouse_state)
@@ -4057,6 +5146,11 @@ impl CallbackInfo {
 
     // Cursor and Input
 
+    /// Returns the cursor position relative to the top-left corner of the hit DOM node, or `None` if no cursor is present.
+    ///
+    /// # Returns
+    ///
+    /// `OptionCursorNodePosition::Some(CursorNodePosition)` when available, or `OptionCursorNodePosition::None` if absent.
     #[must_use]
     pub const fn get_cursor_relative_to_node(&self) -> azul_core::geom::OptionCursorNodePosition {
         use azul_core::geom::{CursorNodePosition, OptionCursorNodePosition};
@@ -4068,6 +5162,11 @@ impl CallbackInfo {
         }
     }
 
+    /// Returns the cursor position relative to the top-left corner of the window viewport, or `None` if unavailable.
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub const fn get_cursor_relative_to_viewport(&self) -> OptionLogicalPosition {
         self.cursor_in_viewport
@@ -4080,7 +5179,7 @@ impl CallbackInfo {
     /// this depends on DPI-awareness mode).
     ///
     /// The origin (0, 0) is at the **top-left of the primary monitor**.
-    /// Y increases downward.  On multi-monitor setups, coordinates may be negative
+    /// Y increases downward. On multi-monitor setups, coordinates may be negative
     /// for monitors to the left of or above the primary monitor.
     ///
     /// Returns `None` if the cursor is outside the window or the window position
@@ -4090,10 +5189,14 @@ impl CallbackInfo {
     ///
     /// | Platform | Accuracy |
     /// |----------|----------|
-    /// | **macOS**   | Exact (points = logical pixels) |
-    /// | **Win32**   | Exact when DPI-aware; approximate otherwise |
-    /// | **X11**     | Exact (pixels) |
+    /// | **macOS** | Exact (points = logical pixels) |
+    /// | **Win32** | Exact when DPI-aware; approximate otherwise |
+    /// | **X11** | Exact (pixels) |
     /// | **Wayland** | Falls back to window-local (compositor hides global position) |
+    ///
+    /// # Returns
+    ///
+    /// `OptionScreenPosition::Some(ScreenPosition)` when available, or `OptionScreenPosition::None` if absent.
     #[allow(clippy::cast_precision_loss)] // bounded graphics/coord/counter/fixed-point cast
     #[must_use]
     pub fn get_cursor_position_screen(&self) -> azul_core::geom::OptionScreenPosition {
@@ -4124,8 +5227,12 @@ impl CallbackInfo {
     /// Returns the offset from drag start to current cursor position in window-local
     /// logical pixels. Returns `None` if no drag is active.
     ///
-    /// **Warning**: This is NOT stable during window moves (titlebar drag).
+    /// **Warning**: This is not stable during window moves (titlebar drag).
     /// Use `get_drag_delta_screen()` for titlebar dragging.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDragDelta::Some(DragDelta)` when available, or `OptionDragDelta::None` if absent.
     #[must_use]
     pub fn get_drag_delta(&self) -> azul_core::geom::OptionDragDelta {
         use azul_core::geom::{DragDelta, OptionDragDelta};
@@ -4141,6 +5248,10 @@ impl CallbackInfo {
     /// Unlike `get_drag_delta()`, this is stable even when the window moves
     /// (e.g., during titlebar drag). Returns `None` if no drag is active.
     /// On Wayland: falls back to window-local delta.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDragDelta::Some(DragDelta)` when available, or `OptionDragDelta::None` if absent.
     #[must_use]
     pub fn get_drag_delta_screen(&self) -> azul_core::geom::OptionDragDelta {
         use azul_core::geom::{DragDelta, OptionDragDelta};
@@ -4164,6 +5275,10 @@ impl CallbackInfo {
     /// This handles external position changes (DPI change, OS clamping, compositor
     /// resize) that would make the initial position stale.
     /// Returns `None` if no drag is active or fewer than 2 samples exist.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDragDelta::Some(DragDelta)` when available, or `OptionDragDelta::None` if absent.
     #[must_use]
     pub fn get_drag_delta_screen_incremental(&self) -> azul_core::geom::OptionDragDelta {
         use azul_core::geom::{DragDelta, OptionDragDelta};
@@ -4174,6 +5289,11 @@ impl CallbackInfo {
         }
     }
 
+    /// Returns the platform-specific native window handle (`HWND`, `NSWindow`, Wayland/X11 handle, etc.) for the current window.
+    ///
+    /// # Returns
+    ///
+    /// The requested current window handle as `RawWindowHandle` (passed as `RawWindowHandle`).
     #[must_use]
     pub const fn get_current_window_handle(&self) -> RawWindowHandle {
         unsafe { *(*self.ref_data).current_window_handle }
@@ -4181,6 +5301,10 @@ impl CallbackInfo {
 
     /// Get the system style (for menu rendering, CSD, etc.)
     /// This is useful for creating custom menus or other system-styled UI.
+    ///
+    /// # Returns
+    ///
+    /// The requested system style as `SystemStyle` (passed as `SystemStyle`).
     #[must_use]
     pub fn get_system_style(&self) -> Arc<SystemStyle> {
         unsafe { (*self.ref_data).system_style.clone() }
@@ -4191,6 +5315,10 @@ impl CallbackInfo {
     /// The returned `MonitorVec` is cloned from the shared monitor cache.
     /// The cache is initialized once at app start and updated by the platform
     /// layer on monitor topology changes. No OS calls are made here.
+    ///
+    /// # Returns
+    ///
+    /// The requested monitors as `MonitorVec` (passed as `MonitorVec`).
     #[must_use]
     pub fn get_monitors(&self) -> MonitorVec {
         let monitors_arc = unsafe { &(*self.ref_data).monitors };
@@ -4204,6 +5332,10 @@ impl CallbackInfo {
     /// Uses `FullWindowState::monitor_id` (set by the platform layer) to find
     /// the matching monitor in the cached monitor list. Returns `None` if the
     /// monitor ID is not set or no matching monitor is found.
+    ///
+    /// # Returns
+    ///
+    /// `OptionMonitor::Some(Monitor)` when available, or `OptionMonitor::None` if absent.
     #[must_use]
     pub fn get_current_monitor(&self) -> OptionMonitor {
         let ws = self.get_current_window_state();
@@ -4234,6 +5366,10 @@ impl CallbackInfo {
     // - IcuDateTime::now(), IcuDateTime::now_utc(), IcuDateTime::from_timestamp(secs)
 
     /// Returns the shared `IcuLocalizerHandle` cache for locale-aware formatting.
+    ///
+    /// # Returns
+    ///
+    /// The requested icu localizer as `IcuLocalizerHandle` (passed as `IcuLocalizerHandle`).
     #[cfg(feature = "icu")]
     #[must_use]
     pub const fn get_icu_localizer(&self) -> &IcuLocalizerHandle {
@@ -4241,6 +5377,15 @@ impl CallbackInfo {
     }
 
     /// Formats `value` as an integer with grouping separators for BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_integer(&self, locale: &str, value: i64) -> AzString {
@@ -4248,6 +5393,16 @@ impl CallbackInfo {
     }
 
     /// Formats `integer_part` scaled by `10^(-decimal_places)` with grouping and decimal separators for BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `integer_part` - Integer part value as `i64` (for example `0` or `-1`).
+    /// * `decimal_places` - Decimal places value as `i16` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_decimal(&self, locale: &str, integer_part: i64, decimal_places: i16) -> AzString {
@@ -4256,6 +5411,15 @@ impl CallbackInfo {
     }
 
     /// Returns the CLDR cardinal `PluralCategory` for `value` in BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    ///
+    /// # Returns
+    ///
+    /// The requested plural category as `PluralCategory` (passed as `PluralCategory`).
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn get_plural_category(&self, locale: &str, value: i64) -> PluralCategory {
@@ -4263,6 +5427,21 @@ impl CallbackInfo {
     }
 
     /// Selects a localized string for `value` using CLDR plural rules in BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `value` - Value value as `i64` (for example `0` or `-1`).
+    /// * `zero` - Zero string (for example `"Hello"`).
+    /// * `one` - One string (for example `"Hello"`).
+    /// * `two` - Two string (for example `"Hello"`).
+    /// * `few` - Few string (for example `"Hello"`).
+    /// * `many` - Many string (for example `"Hello"`).
+    /// * `other` - Other string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn pluralize(
@@ -4281,6 +5460,16 @@ impl CallbackInfo {
     }
 
     /// Formats `items` into a localized list string (using `And`, `Or`, or `Unit` conjunctions) for BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `items` - Items parameter (`StringVec`, passed as `StringVec`).
+    /// * `list_type` - List type parameter (`ListType`, passed as `ListType`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_list(&self, locale: &str, items: StringVec, list_type: ListType) -> AzString {
@@ -4289,6 +5478,16 @@ impl CallbackInfo {
     }
 
     /// Formats `date` according to `length` in BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `date` - Date parameter (`IcuDate`, passed as `IcuDate`).
+    /// * `length` - Length parameter (`FormatLength`, passed as `FormatLength`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IcuResult` value from `CallbackInfo::format_date`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_date(&self, locale: &str, date: IcuDate, length: FormatLength) -> IcuResult {
@@ -4296,6 +5495,16 @@ impl CallbackInfo {
     }
 
     /// Formats `time` for BCP 47 `locale`, optionally including seconds.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `time` - Time parameter (`IcuTime`, passed as `IcuTime`).
+    /// * `include_seconds` - Whether to include seconds (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IcuResult` value from `CallbackInfo::format_time`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_time(&self, locale: &str, time: IcuTime, include_seconds: bool) -> IcuResult {
@@ -4304,6 +5513,16 @@ impl CallbackInfo {
     }
 
     /// Formats `datetime` at `length` for BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `datetime` - Datetime parameter (`IcuDateTime`, passed as `IcuDateTime`).
+    /// * `length` - Length parameter (`FormatLength`, passed as `FormatLength`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IcuResult` value from `CallbackInfo::format_datetime`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn format_datetime(
@@ -4317,6 +5536,16 @@ impl CallbackInfo {
     }
 
     /// Compares `a` and `b` using locale-specific collation in BCP 47 `locale`, returning `-1`, `0`, or `1`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `a` - A string (for example `"Hello"`).
+    /// * `b` - B string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `i32` result (for example `0` or `-1`).
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn compare_strings(&self, locale: &str, a: &str, b: &str) -> i32 {
@@ -4324,6 +5553,15 @@ impl CallbackInfo {
     }
 
     /// Sorts `strings` using locale-aware collation rules in BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `strings` - Strings parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `IcuStringVec` value from `CallbackInfo::sort_strings`.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn sort_strings(&self, locale: &str, strings: StringVec) -> IcuStringVec {
@@ -4332,6 +5570,16 @@ impl CallbackInfo {
     }
 
     /// Compares `a` and `b` for equality according to collation rules in BCP 47 `locale`.
+    ///
+    /// # Arguments
+    ///
+    /// * `locale` - BCP-47 locale tag (for example `"en-US"` or `"de-DE"`).
+    /// * `a` - A string (for example `"Hello"`).
+    /// * `b` - B string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `strings_equal` succeeded or matched, or `false` otherwise.
     #[cfg(feature = "icu")]
     #[must_use]
     pub fn strings_equal(&self, locale: &str, a: &str, b: &str) -> bool {
@@ -4339,12 +5587,20 @@ impl CallbackInfo {
     }
 
     /// Get the current cursor position in logical coordinates relative to the window
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub fn get_cursor_position(&self) -> Option<LogicalPosition> {
         self.cursor_in_viewport.into_option()
     }
 
     /// Get the layout rectangle of the currently hit node (in logical coordinates)
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalRect::Some(LogicalRect)` when available, or `OptionLogicalRect::None` if absent.
     #[must_use]
     pub fn get_hit_node_layout_rect(&self) -> Option<LogicalRect> {
         self.get_layout_window()
@@ -4354,6 +5610,15 @@ impl CallbackInfo {
     // Css Property Access
 
     /// Returns the resolved CSS property value for `property_type` on `node_id`, or `None` if unset.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    /// * `property_type` - Property type parameter (`CssPropertyType`, passed as `CssPropertyType`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionCssProperty::Some(CssProperty)` when available, or `OptionCssProperty::None` if absent.
     #[must_use]
     pub fn get_computed_css_property(
         &self,
@@ -4390,6 +5655,14 @@ impl CallbackInfo {
     /// Get the computed width of a node from CSS
     ///
     /// Convenience method for getting the CSS width property.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionCssProperty::Some(CssProperty)` when available, or `OptionCssProperty::None` if absent.
     #[must_use]
     pub fn get_computed_width(&self, node_id: DomNodeId) -> Option<CssProperty> {
         self.get_computed_css_property(node_id, CssPropertyType::Width)
@@ -4398,6 +5671,14 @@ impl CallbackInfo {
     /// Get the computed height of a node from CSS
     ///
     /// Convenience method for getting the CSS height property.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionCssProperty::Some(CssProperty)` when available, or `OptionCssProperty::None` if absent.
     #[must_use]
     pub fn get_computed_height(&self, node_id: DomNodeId) -> Option<CssProperty> {
         self.get_computed_css_property(node_id, CssPropertyType::Height)
@@ -4405,11 +5686,21 @@ impl CallbackInfo {
 
     // System Callbacks
 
+    /// Returns the system time callback used to read the current monotonic clock.
+    ///
+    /// # Returns
+    ///
+    /// The requested system time fn as `GetSystemTimeCallback` (`GetSystemTimeCallback` callback wrapper).
     #[must_use]
     pub const fn get_system_time_fn(&self) -> GetSystemTimeCallback {
         unsafe { (*self.ref_data).system_callbacks.get_system_time_fn }
     }
 
+    /// Returns the current monotonic timestamp using the callback's configured system time function.
+    ///
+    /// # Returns
+    ///
+    /// The requested current time as `Instant` (passed as `Instant`).
     #[must_use]
     pub fn get_current_time(&self) -> task::Instant {
         let get_system_time_fn = self.get_system_time_fn();
@@ -4444,18 +5735,22 @@ impl CallbackInfo {
     // `&ImageCache` through every `CallbackInfoRefData` construction site.
 
     /// Snapshot of the app's registered images (`css id -> ImageRef`) as an
-    /// ABI handle ([`crate::resource_handles::ImageCacheSnapshot`]).
+    /// ABI handle (`ImageCacheSnapshot`).
     ///
-    /// `ImageRef`s are refcounted: decoded pixel data is SHARED with the
+    /// `ImageRef`s are refcounted: decoded pixel data is shared with the
     /// running app, never copied or re-decoded. The handle stays valid after
     /// the callback returns, so an export job (e.g.
     /// `Pdf::from_styled_dom_with_resources`) can run off-thread.
     ///
     /// Images embedded DIRECTLY in the DOM (an `ImageRef` on an image node)
-    /// do NOT need this snapshot - they travel with the DOM clone itself
+    /// do not need this snapshot - they travel with the DOM clone itself
     /// (`get_styled_dom_clone` / `get_dom_subtree` clone the refcounted
     /// handles). This snapshot covers the INDIRECT case: images registered
     /// by css id and resolved through the cache at layout time.
+    ///
+    /// # Returns
+    ///
+    /// The requested image cache clone as `ImageCacheSnapshot` (passed as `ImageCacheSnapshot`).
     #[must_use]
     pub fn get_image_cache_clone(&self) -> crate::resource_handles::ImageCacheSnapshot {
         // Core's ImageCache has no Clone (derive(Clone)+Drop double-free
@@ -4466,6 +5761,10 @@ impl CallbackInfo {
     }
 
     /// Returns a reference-counted `FontCacheSnapshot` of the window's resolved fonts.
+    ///
+    /// # Returns
+    ///
+    /// The requested font cache clone as `FontCacheSnapshot` (passed as `FontCacheSnapshot`).
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn get_font_cache_clone(&self) -> crate::resource_handles::FontCacheSnapshot {
@@ -4475,6 +5774,10 @@ impl CallbackInfo {
     }
 
     /// Returns a clone of the current fully styled root `StyledDom`.
+    ///
+    /// # Returns
+    ///
+    /// The requested styled dom clone as `StyledDom` (passed as `StyledDom`).
     #[must_use]
     pub fn get_styled_dom_clone(&self) -> StyledDom {
         // Overlay-merged (A5.3): un-committed text edits are spliced in, so an
@@ -4486,6 +5789,14 @@ impl CallbackInfo {
     }
 
     /// Reconstructs an owned `Dom` subtree rooted at `node_id` with its retained CSS attached (prefer `get_styled_dom_clone` for exact cascade parity).
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDom::Some(Dom)` when available, or `OptionDom::None` if absent.
     #[must_use]
     pub fn get_dom_subtree(&self, node_id: DomNodeId) -> azul_core::dom::OptionDom {
         let lw = self.get_layout_window();
@@ -4505,6 +5816,10 @@ impl CallbackInfo {
     }
 
     /// Returns metadata for all fonts currently loaded in the layout cache (including resolved fallbacks), matching `font_hash` on text glyph runs.
+    ///
+    /// # Returns
+    ///
+    /// The requested loaded fonts as `LoadedFontVec` (passed as `LoadedFontVec`).
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn get_loaded_fonts(&self) -> LoadedFontVec {
@@ -4536,6 +5851,14 @@ impl CallbackInfo {
     }
 
     /// Returns the raw font file bytes (TTF, OTF, or TTC) for `font_hash` from `get_loaded_fonts`, or `None` if unavailable.
+    ///
+    /// # Arguments
+    ///
+    /// * `font_hash` - Font hash value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU8Vec::Some(U8Vec)` when available, or `OptionU8Vec::None` if absent.
     #[cfg(feature = "text_layout")]
     #[must_use]
     pub fn get_loaded_font_bytes(&self, font_hash: u64) -> OptionU8Vec {
@@ -4556,6 +5879,15 @@ impl CallbackInfo {
     // Text into pixels
 
     /// Renders `text` in `style` into an RGBA8 `RawImage` using the current window's font cache, returning `None` if empty or invalid.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    /// * `style` - Style parameter (`TextRasterStyle`, passed as `TextRasterStyle`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRawImage::Some(RawImage)` when available, or `OptionRawImage::None` if absent.
     #[cfg(all(feature = "cpurender", feature = "std", feature = "text_layout", feature = "font_loading"))]
     #[must_use]
     pub fn text_image(
@@ -4742,22 +6074,15 @@ impl CallbackInfo {
         Ok(pixmap)
     }
 
-    /// Renders ONE NODE to a PNG, using the same fonts, images and layout
-    /// the live window is drawing from.
+    /// Renders the window on the CPU and returns the PNG-encoded bounding box of `node_id` with full ancestor clipping and overlap intact.
     ///
-    /// The window is rendered exactly as [`take_screenshot`](Self::take_screenshot)
-    /// does - same compositor, same caches, so the result is what the user
-    /// sees - and the node's box is then cut out of it. That keeps clipping,
-    /// overlap and effects from ancestors correct: a node re-rendered in
-    /// isolation would show none of them.
+    /// # Arguments
     ///
-    /// The problem-report dialog uses this to show the user the exact image
-    /// it is about to attach.
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
     ///
-    /// # Errors
+    /// # Returns
     ///
-    /// Returns a description when the DOM has no layout, the node has no
-    /// bounds, or encoding fails.
+    /// `ResultU8VecString::Ok(...)` on success, or `Err(...)` describing what failed.
     // `widgets` + `text_layout` are in the gate because the crop goes through
     // `crate::dialogs::report::crop_png`, and the whole `dialogs` module is
     // `#[cfg(all(std, widgets, text_layout))]` (lib.rs). Without them this body
@@ -4878,11 +6203,21 @@ impl CallbackInfo {
     }
 
     /// Queues a `NativeGestureEvent` to be dispatched after this callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `gesture` - Gesture parameter (`NativeGestureEvent`, passed as `NativeGestureEvent`).
     pub fn inject_native_gesture(&mut self, gesture: crate::managers::gesture::NativeGestureEvent) {
         self.push_change(CallbackChange::InjectNativeGesture { gesture });
     }
 
     /// Dispatches an `AccessibilityAction` on `(dom_id, node_id)` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    /// * `action` - Action parameter (`AccessibilityAction`, passed as `AccessibilityAction`).
     pub fn perform_accessibility_action(
         &mut self,
         dom_id: DomId,
@@ -4934,6 +6269,10 @@ impl CallbackInfo {
     /// Check if `multi_cursor` has any selection ranges.
     ///
     /// Replaces the removed `get_selection_manager()`.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_any_selection(&self) -> bool {
         self.get_layout_window()
@@ -4948,12 +6287,28 @@ impl CallbackInfo {
     }
 
     /// Check if a specific node is currently focused
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_node_focused(&self, node_id: DomNodeId) -> bool {
         self.get_focus_manager().has_focus(&node_id)
     }
 
     /// Check if any node in a specific DOM is focused
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_dom_focused(&self, dom_id: DomId) -> bool {
         self.get_focused_node().is_some_and(|n| n.dom == dom_id)
@@ -4962,18 +6317,30 @@ impl CallbackInfo {
     // Pen/Stylus Query Methods
 
     /// Get current pen/stylus state if a pen is active
+    ///
+    /// # Returns
+    ///
+    /// `OptionPenState::Some(PenState)` when available, or `OptionPenState::None` if absent.
     #[must_use]
     pub const fn get_pen_state(&self) -> Option<&PenState> {
         self.get_gesture_drag_manager().get_pen_state()
     }
 
     /// Returns the latest tablet pad button/ring state (`ExpressKeys`), or `None` if unavailable (use `get_pen_state` for stylus data).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTabletPadState::Some(TabletPadState)` when available, or `OptionTabletPadState::None` if absent.
     #[must_use]
     pub const fn get_tablet_pad(&self) -> Option<crate::managers::gesture::TabletPadState> {
         self.get_gesture_drag_manager().get_pad_state().copied()
     }
 
     /// Enumerates connected graphics tablet devices and their capabilities (empty if none or unsupported).
+    ///
+    /// # Returns
+    ///
+    /// The requested tablet devices as `TabletDeviceInfoVec` (passed as `TabletDeviceInfoVec`).
     #[must_use]
     pub fn get_tablet_devices(&self) -> crate::managers::gesture::TabletDeviceInfoVec {
         self.get_gesture_drag_manager()
@@ -4983,12 +6350,24 @@ impl CallbackInfo {
     }
 
     /// Returns the latest geolocation fix while a `GeolocationProbe` is mounted, or `None` if unavailable.
+    ///
+    /// # Returns
+    ///
+    /// `OptionLocationFix::Some(LocationFix)` when available, or `OptionLocationFix::None` if absent.
     #[must_use]
     pub const fn get_location_fix(&self) -> Option<azul_core::geolocation::LocationFix> {
         self.get_layout_window().geolocation_manager.latest_fix()
     }
 
     /// Returns the latest platform motion-sensor reading for `kind` (accelerometer, gyroscope, or magnetometer), or `None` if unavailable.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`SensorKind`, passed as `SensorKind`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionSensorReading::Some(SensorReading)` when available, or `OptionSensorReading::None` if absent.
     #[must_use]
     pub fn get_sensor_reading(
         &self,
@@ -5000,6 +6379,10 @@ impl CallbackInfo {
     }
 
     /// Returns whether natural (inverted) scrolling is enabled (`AppConfig::natural_scroll` or `AZ_NATURAL_SCROLL`; see `get_system_natural_scroll` for OS preference).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `get_natural_scroll` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub const fn get_natural_scroll(&self) -> bool {
         self.get_layout_window().scroll_manager.is_natural_scroll()
@@ -5024,6 +6407,10 @@ impl CallbackInfo {
     }
 
     /// Returns the platform's natural-scrolling preference (or `false` if unreported; check `has_system_natural_scroll` to distinguish).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `get_system_natural_scroll` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn get_system_natural_scroll(&self) -> bool {
         self.get_layout_window()
@@ -5033,6 +6420,10 @@ impl CallbackInfo {
     }
 
     /// Whether the platform reported a natural-scrolling preference at all.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn has_system_natural_scroll(&self) -> bool {
         self.get_layout_window()
@@ -5042,6 +6433,10 @@ impl CallbackInfo {
     }
 
     /// Returns the proximity sensor reading (`Near`, `Far`, or `Distance`), or `None` if unavailable.
+    ///
+    /// # Returns
+    ///
+    /// `OptionProximity::Some(Proximity)` when available, or `OptionProximity::None` if absent.
     #[must_use]
     pub fn get_proximity(&self) -> azul_core::sensors::OptionProximity {
         // Reading the proximity IS subscribing to it (see `get_sensor_reading`): the monitoring that blanks the
@@ -5057,6 +6452,10 @@ impl CallbackInfo {
     }
 
     /// Returns the window's safe-area insets (notches, rounded corners, status bars) in logical pixels (`0` where absent).
+    ///
+    /// # Returns
+    ///
+    /// The requested safe area insets as `SafeAreaInsets` (passed as `SafeAreaInsets`).
     #[must_use]
     pub fn get_safe_area_insets(&self) -> azul_css::system::SafeAreaInsets {
         self.get_layout_window()
@@ -5065,9 +6464,13 @@ impl CallbackInfo {
 
     /// The cutouts of the display (a punch-hole camera, a notch, the Dynamic Island), its rounded
     /// corners, the system bars and the fingerprint sensor, in logical px of the window (origin
-    /// top left). Where [`Self::get_safe_area_insets`] merges them into one number per side,
+    /// top left). Where `get_safe_area_insets` merges them into one number per side,
     /// this has the shapes. Empty on a desktop window; the shell writes it after each rotation or
     /// change of the window, and `WindowFlags::display_preset` simulates a phone's.
+    ///
+    /// # Returns
+    ///
+    /// The requested display features as `DisplayFeatures` (passed as `DisplayFeatures`).
     #[must_use]
     pub fn get_display_features(&self) -> azul_core::display_features::DisplayFeatures {
         self.get_layout_window()
@@ -5080,12 +6483,24 @@ impl CallbackInfo {
     /// and `getTappableElementInsets`). A touch that starts inside one may be taken by the system, and the
     /// app then gets a cancel instead of the rest of it: keep draggable strips, sliders and drawer handles
     /// out of them. Zero where the platform has none (the desktop). Set by the platform shell.
+    ///
+    /// # Returns
+    ///
+    /// The requested system gesture insets as `SystemGestureInsets` (passed as `SystemGestureInsets`).
     #[must_use]
     pub const fn get_system_gesture_insets(&self) -> crate::managers::gesture::SystemGestureInsets {
         self.get_layout_window().system_gesture_insets
     }
 
     /// Returns the current button and axis state of gamepad `id`, or `None` if disconnected (use `get_primary_gamepad` for single-controller apps).
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id parameter (`GamepadId`, passed as `GamepadId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionGamepadState::Some(GamepadState)` when available, or `OptionGamepadState::None` if absent.
     #[must_use]
     pub fn get_gamepad_state(
         &self,
@@ -5095,24 +6510,40 @@ impl CallbackInfo {
     }
 
     /// Returns the state of the first connected gamepad, or `None` if none is connected.
+    ///
+    /// # Returns
+    ///
+    /// `OptionGamepadState::Some(GamepadState)` when available, or `OptionGamepadState::None` if absent.
     #[must_use]
     pub fn get_primary_gamepad(&self) -> Option<azul_core::gamepad::GamepadState> {
         self.get_layout_window().gamepad_manager.primary()
     }
 
     /// Returns the latest completed `request_biometric_auth` result, or `None` if none has arrived yet.
+    ///
+    /// # Returns
+    ///
+    /// `OptionBiometricResult::Some(BiometricResult)` when available, or `OptionBiometricResult::None` if absent.
     #[must_use]
     pub const fn get_biometric_result(&self) -> Option<azul_core::biometric::BiometricResult> {
         self.get_layout_window().biometric_manager.last_result()
     }
 
     /// Returns the device's available biometric authentication method (`Face`, `Fingerprint`, `Iris`, or `NotAvailable`) without showing a prompt.
+    ///
+    /// # Returns
+    ///
+    /// The requested biometric kind as `BiometricKind` (passed as `BiometricKind`).
     #[must_use]
     pub const fn get_biometric_kind(&self) -> azul_core::biometric::BiometricKind {
         self.get_layout_window().biometric_manager.availability()
     }
 
     /// Shows an asynchronous OS biometric prompt configured by `prompt`; read the result later via `CallbackInfo::get_biometric_result`.
+    ///
+    /// # Arguments
+    ///
+    /// * `prompt` - Prompt parameter (`BiometricPrompt`, passed as `BiometricPrompt`).
     pub fn request_biometric_auth(&mut self, prompt: azul_core::biometric::BiometricPrompt) {
         self.get_layout_window()
             .app_services
@@ -5122,12 +6553,23 @@ impl CallbackInfo {
     }
 
     /// Asynchronously stores `secret` under `key` in the OS keyring in the application's namespace (readable while unlocked); outcome arrives via `get_keyring_result`. For biometric/passcode-guarded entries, use `keyring_store_protected`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
     pub fn keyring_store(&mut self, key: AzString, secret: AzString) {
         self.keyring_store_in(azul_core::keyring::KeyringNamespace::app(), key, secret);
     }
 
     /// `keyring_store` in `namespace`: the entries apps share (the
     /// Azlin apps' `io.azlin.shared`) live in the namespace they all name.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
     pub fn keyring_store_in(
         &mut self,
         namespace: azul_core::keyring::KeyringNamespace,
@@ -5145,11 +6587,18 @@ impl CallbackInfo {
 
     /// Store `secret` under `key` in the app's own namespace, guarded as `protection` says: a
     /// secret that only the user's biometric (`Biometric`) or biometric-or-passcode
-    /// (`UserPresence`) opens again ([`Self::keyring_unlock`]), released by the OS or the secure
+    /// (`UserPresence`) opens again (`keyring_unlock`), released by the OS or the secure
     /// hardware where the platform can (`Keyring::support` says where). Call it from the
     /// callback of the user's action (a button): the platform may show its sheet, with `prompt`'s
     /// text. The outcome arrives via `get_keyring_result()`: `Stored`, or why not (`NotEnrolled`:
     /// the device cannot meet the level, nothing was stored; `Cancelled`; `Unavailable`).
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    /// * `protection` - Protection parameter (`KeyringProtection`, passed as `KeyringProtection`).
+    /// * `prompt` - Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`).
     pub fn keyring_store_protected(
         &mut self,
         key: AzString,
@@ -5166,7 +6615,15 @@ impl CallbackInfo {
         );
     }
 
-    /// [`Self::keyring_store_protected`] in `namespace`.
+    /// `keyring_store_protected` in `namespace`.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `secret` - Secret string (for example `"Hello"`).
+    /// * `protection` - Protection parameter (`KeyringProtection`, passed as `KeyringProtection`).
+    /// * `prompt` - Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`).
     pub fn keyring_store_protected_in(
         &mut self,
         namespace: azul_core::keyring::KeyringNamespace,
@@ -5189,11 +6646,20 @@ impl CallbackInfo {
     }
 
     /// Asynchronously reads the secret stored under `key` in the application's keyring namespace; outcome arrives via `get_keyring_result`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
     pub fn keyring_get(&mut self, key: AzString) {
         self.keyring_get_in(azul_core::keyring::KeyringNamespace::app(), key);
     }
 
     /// `keyring_get` in `namespace`.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
     pub fn keyring_get_in(&mut self, namespace: azul_core::keyring::KeyringNamespace, key: AzString) {
         self.get_layout_window().app_services.keyring.push_request_in(
             namespace,
@@ -5202,12 +6668,17 @@ impl CallbackInfo {
     }
 
     /// Read the secret stored under `key` in the app's own namespace behind the user check its
-    /// protection asks: the ONLY read that shows the platform's sheet (biometric, or biometric
+    /// protection asks: the only read that shows the platform's sheet (biometric, or biometric
     /// or passcode), with `prompt`'s text. Call it from the callback of the user's action.
     /// Arrives via `get_keyring_result()` on a later frame, and the answer says why when the
     /// secret does not: `Cancelled`, `Failed`, `LockedOut`, `NotEnrolled`, `Invalidated` (the
     /// enrolled biometrics changed: store the secret again), `Denied` (the system refuses this
     /// app). An unprotected item is read plainly, with no sheet.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `prompt` - Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`).
     pub fn keyring_unlock(
         &mut self,
         key: AzString,
@@ -5216,7 +6687,13 @@ impl CallbackInfo {
         self.keyring_unlock_in(azul_core::keyring::KeyringNamespace::app(), key, prompt);
     }
 
-    /// [`Self::keyring_unlock`] in `namespace`.
+    /// `keyring_unlock` in `namespace`.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
+    /// * `prompt` - Prompt parameter (`KeyringPrompt`, passed as `KeyringPrompt`).
     pub fn keyring_unlock_in(
         &mut self,
         namespace: azul_core::keyring::KeyringNamespace,
@@ -5231,11 +6708,20 @@ impl CallbackInfo {
 
     /// Remove the item stored under `key` in the app's own namespace (no-op if
     /// absent). Never shows a sheet. The outcome arrives via `get_keyring_result()`.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
     pub fn keyring_delete(&mut self, key: AzString) {
         self.keyring_delete_in(azul_core::keyring::KeyringNamespace::app(), key);
     }
 
     /// `keyring_delete` in `namespace`.
+    ///
+    /// # Arguments
+    ///
+    /// * `namespace` - Namespace parameter (`KeyringNamespace`, passed as `KeyringNamespace`).
+    /// * `key` - Lookup or entry key string (for example `"theme"`).
     pub fn keyring_delete_in(
         &mut self,
         namespace: azul_core::keyring::KeyringNamespace,
@@ -5248,6 +6734,10 @@ impl CallbackInfo {
     }
 
     /// Returns the latest completed keyring operation result (`KeyringResult`), or `None` if none has completed yet.
+    ///
+    /// # Returns
+    ///
+    /// `OptionKeyringResult::Some(KeyringResult)` when available, or `OptionKeyringResult::None` if absent.
     #[must_use]
     pub fn get_keyring_result(&self) -> Option<azul_core::keyring::KeyringResult> {
         self.get_layout_window()
@@ -5257,6 +6747,10 @@ impl CallbackInfo {
     }
 
     /// Posts a native desktop notification immediately; events on it are delivered to `Notification::with_callback` and read via `get_notification_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification` - Desktop notification payload (`Notification`) (for example title + body text).
     pub fn post_notification(&mut self, notification: azul_core::notification::Notification) {
         use crate::managers::notification::{NotificationRequest, MAX_QUEUED_REQUESTS};
         let channels = &self.get_layout_window().app_services.notifications;
@@ -5285,6 +6779,10 @@ impl CallbackInfo {
     /// is forgotten: a withdrawn notification reports nothing more. A
     /// withdraw still fits when posts filled the request queue (it has room
     /// they cannot take).
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
     pub fn withdraw_notification(&mut self, id: AzString) {
         // a withdraw always fits: the queue keeps room the posts cannot take
         let _ = self
@@ -5298,6 +6796,10 @@ impl CallbackInfo {
 
     /// Inside a notification's callback: what happened to it (clicked, a
     /// button, dismissed, failed to show). `None` in any other callback.
+    ///
+    /// # Returns
+    ///
+    /// `OptionNotificationEvent::Some(NotificationEvent)` when available, or `OptionNotificationEvent::None` if absent.
     #[must_use]
     pub fn get_notification_event(&self) -> Option<azul_core::notification::NotificationEvent> {
         self.get_layout_window()
@@ -5307,15 +6809,23 @@ impl CallbackInfo {
     }
 
     /// Returns the triggering `TrayEvent` when inside a tray callback, or `None` otherwise.
+    ///
+    /// # Returns
+    ///
+    /// `OptionTrayEvent::Some(TrayEvent)` when available, or `OptionTrayEvent::None` if absent.
     #[must_use]
     pub fn get_tray_event(&self) -> Option<azul_core::tray::TrayEvent> {
         self.get_layout_window().app_services.tray.current_tray_event()
     }
 
-    /// Inside the app's lifecycle handler ([`Self::set_lifecycle_handler`]): which event it runs for -
-    /// the app was sent to the background (`Paused`: write what a person would lose, the process may be
-    /// ended without another word), brought back (`Resumed`), is asked to give memory back
+    /// Inside the app's lifecycle handler (`set_lifecycle_handler`): which event it runs for -
+    /// the app was sent to the background (`Paused`: write what a person would lose, the process may
+    /// be ended without another word), brought back (`Resumed`), is asked to give memory back
     /// (`LowMemory`) or is about to end (`WillTerminate`). `None` in any other callback.
+    ///
+    /// # Returns
+    ///
+    /// `OptionLifecycleEvent::Some(LifecycleEvent)` when available, or `OptionLifecycleEvent::None` if absent.
     #[must_use]
     pub fn get_lifecycle_event(&self) -> Option<azul_core::lifecycle::LifecycleEvent> {
         self.get_layout_window()
@@ -5326,8 +6836,13 @@ impl CallbackInfo {
 
     /// Install the app's lifecycle handler, replacing any earlier one: `callback` runs with `data`
     /// whenever the app is sent to the background, brought back, short of memory or about to end, and
-    /// reads which with [`Self::get_lifecycle_event`]. One handler for the app, not one per window:
-    /// the usual place is the window's create callback. An app that sets none hears nothing.
+    /// reads which with `get_lifecycle_event`. One handler for the app, not one per window: the usual
+    /// place is the window's create callback. An app that sets none hears nothing.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `CallbackInfo::set_lifecycle_handler` (`CallbackType` callback wrapper).
     pub fn set_lifecycle_handler<I: Into<CoreCallback>>(
         &self,
         data: RefAny,
@@ -5343,6 +6858,14 @@ impl CallbackInfo {
     }
 
     /// Returns the most recently observed `PermissionState` for `capability` (subscribed via probe nodes in the DOM).
+    ///
+    /// # Arguments
+    ///
+    /// * `capability` - Capability parameter (`Capability`, passed as `Capability`).
+    ///
+    /// # Returns
+    ///
+    /// The requested permission status as `PermissionState` (passed as `PermissionState`).
     #[must_use]
     pub fn get_permission_status(
         &self,
@@ -5359,6 +6882,14 @@ impl CallbackInfo {
     /// is no such page (Linux has no per-app permission settings): the app tells the user where
     /// to look. For a `Denied` capability, from the callback of the user's tap on "Open settings"
     /// - a denied permission is not asked again, this is the way back.
+    ///
+    /// # Arguments
+    ///
+    /// * `capability` - Capability parameter (`Capability`, passed as `Capability`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `SettingsOpened` value from `CallbackInfo::open_app_settings`.
     pub fn open_app_settings(
         &mut self,
         capability: crate::managers::permission::Capability,
@@ -5386,6 +6917,10 @@ impl CallbackInfo {
     }
 
     /// Returns the active IME composition string on the focused node (or the committed text during `CompositionEnd`), or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_composition_text(&self) -> Option<AzString> {
         let lw = self.get_layout_window();
@@ -5396,6 +6931,10 @@ impl CallbackInfo {
     }
 
     /// Returns `(begin, end)` byte offsets of the caret or selection inside `get_composition_text`, or `None` when inactive.
+    ///
+    /// # Returns
+    ///
+    /// `OptionCompositionCursor::Some(CompositionCursor)` when available, or `OptionCompositionCursor::None` if absent.
     #[must_use]
     pub fn get_composition_cursor(&self) -> azul_core::events::OptionCompositionCursor {
         let lw = self.get_layout_window();
@@ -5412,6 +6951,10 @@ impl CallbackInfo {
     }
 
     /// Whether an IME composition is currently open on the focused node.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_composing(&self) -> bool {
         self.get_layout_window()
@@ -5421,6 +6964,10 @@ impl CallbackInfo {
     }
 
     /// Returns the hardware device category (`Mouse`, `Touchpad`, `Trackball`, `Pen`, or `Unknown`) for the current pointer event.
+    ///
+    /// # Returns
+    ///
+    /// The requested pointer source as `PointerSource` (passed as `PointerSource`).
     #[must_use]
     pub const fn get_pointer_source(&self) -> azul_core::events::PointerSource {
         self.get_current_mouse_state().pointer_source
@@ -5428,12 +6975,20 @@ impl CallbackInfo {
 
     /// Which physical pointing device is driving, or `0` when the platform
     /// does not say.
+    ///
+    /// # Returns
+    ///
+    /// The requested pointer device id as `u64` (for example `0` or `1`).
     #[must_use]
     pub const fn get_pointer_device_id(&self) -> u64 {
         self.get_current_mouse_state().pointer_device_id
     }
 
     /// Returns the latest rotary-dial input state (`delta_rad` is rotation since the previous frame), or `None` if none has reported.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDialState::Some(DialState)` when available, or `OptionDialState::None` if absent.
     #[must_use]
     pub const fn get_dial_state(&self) -> Option<crate::managers::gesture::DialState> {
         self.get_gesture_drag_manager().get_dial_state()
@@ -5463,6 +7018,10 @@ impl CallbackInfo {
     }
 
     /// Returns the payload of the latest `SystemAudioChange` event, or `None` if none occurred.
+    ///
+    /// # Returns
+    ///
+    /// `OptionSystemAudioChange::Some(SystemAudioChange)` when available, or `OptionSystemAudioChange::None` if absent.
     #[must_use]
     pub fn get_system_audio_change(&self) -> azul_core::media_session::OptionSystemAudioChange {
         self.get_layout_window()
@@ -5472,6 +7031,10 @@ impl CallbackInfo {
     }
 
     /// Returns whether the application currently holds the system audio focus session.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_system_audio_active(&self) -> bool {
         self.get_layout_window()
@@ -5480,6 +7043,10 @@ impl CallbackInfo {
     }
 
     /// Returns the latest OS session state change (screen lock/unlock, sleep/wake), or `None` if none has occurred.
+    ///
+    /// # Returns
+    ///
+    /// `OptionSessionChange::Some(SessionChange)` when available, or `OptionSessionChange::None` if absent.
     #[must_use]
     pub fn get_session_change(&self) -> azul_core::events::OptionSessionChange {
         self.get_layout_window()
@@ -5488,6 +7055,11 @@ impl CallbackInfo {
             .into()
     }
 
+    /// Returns unbounded raw pointer motion deltas in device units since the previous frame while pointer lock is active, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionRawMotionEventData::Some(RawMotionEventData)` when available, or `OptionRawMotionEventData::None` if absent.
     #[must_use]
     pub fn get_raw_mouse_motion(&self) -> azul_core::events::OptionRawMotionEventData {
         self.get_layout_window()
@@ -5502,12 +7074,24 @@ impl CallbackInfo {
     }
 
     /// Returns the validation constraint bitset explaining why the hit control failed its last form validation.
+    ///
+    /// # Returns
+    ///
+    /// The requested validity state as `ValidityState` (passed as `ValidityState`).
     #[must_use]
     pub fn get_validity_state(&self) -> azul_core::form::ValidityState {
         self.get_validity_state_of(self.get_hit_node())
     }
 
     /// Returns the validation `ValidityState` of any form control `node`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// The requested validity state of as `ValidityState` (passed as `ValidityState`).
     #[must_use]
     pub fn get_validity_state_of(&self, node: DomNodeId) -> azul_core::form::ValidityState {
         self.get_layout_window()
@@ -5516,18 +7100,30 @@ impl CallbackInfo {
     }
 
     /// Which modifier keys are held right now.
+    ///
+    /// # Returns
+    ///
+    /// The requested key modifiers as `KeyModifiers` (passed as `KeyModifiers`).
     #[must_use]
     pub fn get_key_modifiers(&self) -> azul_core::events::KeyModifiers {
         self.get_current_keyboard_state().modifiers
     }
 
     /// Returns the current toggle state of Caps Lock, Num Lock, and Scroll Lock.
+    ///
+    /// # Returns
+    ///
+    /// The requested key locks as `KeyLocks` (passed as `KeyLocks`).
     #[must_use]
     pub fn get_key_locks(&self) -> azul_core::window::KeyLocks {
         self.get_current_keyboard_state().locks
     }
 
     /// Returns the keyboard-layout-independent `PhysicalKey` currently pressed, or `None` (use `current_virtual_keycode` for character keys).
+    ///
+    /// # Returns
+    ///
+    /// `OptionPhysicalKey::Some(PhysicalKey)` when available, or `OptionPhysicalKey::None` if absent.
     #[must_use]
     pub fn get_physical_key(&self) -> Option<azul_core::window::PhysicalKey> {
         self.get_current_keyboard_state()
@@ -5537,12 +7133,20 @@ impl CallbackInfo {
 
     /// Whether the key event being handled is an auto-repeat rather than a
     /// fresh press. A text field wants repeats; a jump button does not.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_key_repeat(&self) -> bool {
         self.get_current_keyboard_state().is_repeat
     }
 
     /// Returns raw input reports from attached HID devices.
+    ///
+    /// # Returns
+    ///
+    /// The requested hid reports as `HidReportVec` (passed as `HidReportVec`).
     #[must_use]
     pub fn get_hid_reports(&self) -> azul_core::hid::HidReportVec {
         // Asking is the first use of the HID devices: they are enumerated from the next pass on.
@@ -5555,6 +7159,10 @@ impl CallbackInfo {
     }
 
     /// Returns an owned list of HID devices enumerated by the platform.
+    ///
+    /// # Returns
+    ///
+    /// The requested hid devices as `HidDeviceVec` (passed as `HidDeviceVec`).
     #[must_use]
     pub fn get_hid_devices(&self) -> azul_core::hid::HidDeviceVec {
         self.get_layout_window().app_services.hid.want();
@@ -5566,6 +7174,11 @@ impl CallbackInfo {
     }
 
     /// Queues a haptic feedback `pattern` on `target`, coalescing repeated identical requests per frame.
+    ///
+    /// # Arguments
+    ///
+    /// * `pattern` - Tactile vibration pattern (`HapticPattern`) (passed as `HapticPattern`).
+    /// * `target` - Target parameter (`HapticTarget`, passed as `HapticTarget`).
     pub fn play_haptic(
         &mut self,
         pattern: azul_core::haptics::HapticPattern,
@@ -5575,6 +7188,10 @@ impl CallbackInfo {
     }
 
     /// Queues a haptic feedback `HapticRequest` with explicit intensity and duration (for continuous motors and strength-capable actuators).
+    ///
+    /// # Arguments
+    ///
+    /// * `request` - Request parameter (`HapticRequest`, passed as `HapticRequest`).
     pub fn play_haptic_request(&mut self, request: azul_core::haptics::HapticRequest) {
         self.push_change(CallbackChange::PlayHaptic { request });
     }
@@ -5595,6 +7212,10 @@ impl CallbackInfo {
     ///
     /// The OS stays in charge: Android's "Touch sounds" switch, the ringer mode and Do Not
     /// Disturb silence what they silence, and `set_sounds_muted` is for kiosks and tests.
+    ///
+    /// # Arguments
+    ///
+    /// * `sound` - Sound parameter (`SystemSound`, passed as `SystemSound`).
     pub fn play_system_sound(&mut self, sound: azul_core::sound::SystemSound) {
         self.push_change(CallbackChange::PlaySound { sound });
     }
@@ -5604,6 +7225,10 @@ impl CallbackInfo {
     /// A switch for kiosks, tests and screen recordings: the OS's own settings are the user's
     /// control, and an app should not put a second one in front of them. On Android the camera
     /// shutter still plays where the region requires it.
+    ///
+    /// # Arguments
+    ///
+    /// * `muted` - Boolean flag controlling `muted` (`true` or `false`).
     pub fn set_sounds_muted(&mut self, muted: bool) {
         self.push_change(CallbackChange::SetSoundsMuted { muted });
     }
@@ -5612,6 +7237,14 @@ impl CallbackInfo {
     /// `system:android:FX_KEY_CLICK`, `ringtone:android:notification`,
     /// `media-action:android:SHUTTER_CLICK`, `haptic:Selection` or `none:<why>`
     /// (`none:no-system-route`, `none:app-muted`, `none:os:input-feedback-sounds-off`).
+    ///
+    /// # Arguments
+    ///
+    /// * `sound` - Sound parameter (`SystemSound`, passed as `SystemSound`).
+    ///
+    /// # Returns
+    ///
+    /// The requested sound route as `String` (for example `"Hello"`).
     #[must_use]
     pub fn get_sound_route(&self, sound: azul_core::sound::SystemSound) -> AzString {
         let layout_window = self.get_layout_window();
@@ -5635,6 +7268,10 @@ impl CallbackInfo {
     ///
     /// The outcome is `pending` until the shell has handed the sound to the platform, at the
     /// end of the pass; read it from the next callback.
+    ///
+    /// # Returns
+    ///
+    /// The requested sound log as `StringVec` (passed as `StringVec`).
     #[must_use]
     pub fn get_sound_log(&self) -> StringVec {
         let lines: Vec<AzString> = self
@@ -5648,11 +7285,20 @@ impl CallbackInfo {
     }
 
     /// Publishes playback metadata (`NowPlayingInfo`) to the OS media controls when `AppConfig::expose_system_media_controls` is enabled.
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`NowPlayingInfo`, passed as `NowPlayingInfo`).
     pub fn set_now_playing(&mut self, info: azul_core::media_session::NowPlayingInfo) {
         self.push_change(CallbackChange::SetNowPlaying { info });
     }
 
     /// Replaces the rendered cursors and selections for remote `owner` in the focused editable node (no-op for `SelectionOwner::LOCAL`; set colors via `set_selection_owner_color`).
+    ///
+    /// # Arguments
+    ///
+    /// * `owner` - Owner parameter (`SelectionOwner`, passed as `SelectionOwner`).
+    /// * `selections` - Selections parameter (`SelectionVec`, passed as `SelectionVec`).
     pub fn set_remote_selections(
         &mut self,
         owner: azul_core::selection::SelectionOwner,
@@ -5662,6 +7308,10 @@ impl CallbackInfo {
     }
 
     /// Forget a participant - they left, or their connection dropped (U1).
+    ///
+    /// # Arguments
+    ///
+    /// * `owner` - Owner parameter (`SelectionOwner`, passed as `SelectionOwner`).
     pub fn clear_remote_selections(&mut self, owner: azul_core::selection::SelectionOwner) {
         self.push_change(CallbackChange::SetRemoteSelections {
             owner,
@@ -5670,6 +7320,11 @@ impl CallbackInfo {
     }
 
     /// Sets the caret color used for a specific `SelectionOwner` in collaborative sessions (falls back to CSS `caret-color` when unset).
+    ///
+    /// # Arguments
+    ///
+    /// * `owner` - Owner parameter (`SelectionOwner`, passed as `SelectionOwner`).
+    /// * `color` - RGBA color value (for example `ColorU::rgb(52, 120, 246)`).
     pub fn set_selection_owner_color(
         &mut self,
         owner: azul_core::selection::SelectionOwner,
@@ -5683,6 +7338,10 @@ impl CallbackInfo {
 
     /// Drop a participant's color, so their caret falls back to the node's
     /// `caret-color` (U1).
+    ///
+    /// # Arguments
+    ///
+    /// * `owner` - Owner parameter (`SelectionOwner`, passed as `SelectionOwner`).
     pub fn clear_selection_owner_color(&mut self, owner: azul_core::selection::SelectionOwner) {
         self.push_change(CallbackChange::SetSelectionOwnerColor {
             owner,
@@ -5690,11 +7349,20 @@ impl CallbackInfo {
         });
     }
 
+    /// Requests the OS to show or hide the on-screen keyboard on platforms that support soft keyboards (ignored on desktop).
+    ///
+    /// # Arguments
+    ///
+    /// * `visible` - Whether to visible (`true` or `false`).
     pub fn request_soft_keyboard(&mut self, visible: bool) {
         self.push_change(CallbackChange::RequestSoftKeyboard { visible });
     }
 
     /// Returns the height in logical pixels covered by the on-screen keyboard at the bottom of the window (`0.0` when hidden).
+    ///
+    /// # Returns
+    ///
+    /// The requested keyboard inset as `f32` (for example `1.0`).
     #[must_use]
     pub fn get_keyboard_inset(&self) -> f32 {
         use azul_css::props::basic::pixel::OptionPixelValue;
@@ -5709,6 +7377,10 @@ impl CallbackInfo {
     }
 
     /// Returns intermediate high-rate touch samples captured since the previous frame, ordered oldest first.
+    ///
+    /// # Returns
+    ///
+    /// The requested coalesced touches as `TouchPointVec` (passed as `TouchPointVec`).
     #[must_use]
     pub fn get_coalesced_touches(&self) -> azul_core::window::TouchPointVec {
         self.get_current_window_state()
@@ -5718,6 +7390,10 @@ impl CallbackInfo {
     }
 
     /// Returns OS-predicted future touch points for low-latency visual previews (never commit predicted points as real input).
+    ///
+    /// # Returns
+    ///
+    /// The requested predicted touches as `TouchPointVec` (passed as `TouchPointVec`).
     #[must_use]
     pub fn get_predicted_touches(&self) -> azul_core::window::TouchPointVec {
         self.get_current_window_state()
@@ -5728,43 +7404,71 @@ impl CallbackInfo {
 
     /// Get current pen pressure (0.0 to 1.0)
     /// Returns None if no pen is active, Some(0.5) for mouse
+    ///
+    /// # Returns
+    ///
+    /// `OptionF32::Some(F32)` when available, or `OptionF32::None` if absent.
     #[must_use]
     pub fn get_pen_pressure(&self) -> Option<f32> {
         self.get_pen_state().map(|pen| pen.pressure)
     }
 
     /// Returns normalized stylus hover distance (`0.0` to `1.0` in device units) when hovering, or `None` if no pen is active (use `is_pen_in_contact` to check surface contact).
+    ///
+    /// # Returns
+    ///
+    /// `OptionF32::Some(F32)` when available, or `OptionF32::None` if absent.
     #[must_use]
     pub fn get_pen_hover_distance(&self) -> Option<f32> {
         self.get_pen_state().map(|pen| pen.hover_distance)
     }
 
     /// Returns the active tablet tool kind (stylus, eraser, etc.), `Unknown` if unclassified, or `None` if no pen is active.
+    ///
+    /// # Returns
+    ///
+    /// `OptionTabletToolKind::Some(TabletToolKind)` when available, or `OptionTabletToolKind::None` if absent.
     #[must_use]
     pub fn get_pen_tool_kind(&self) -> Option<crate::managers::gesture::TabletToolKind> {
         self.get_pen_state().map(|pen| pen.tool_kind)
     }
 
-    /// Get current pen tilt angles (`x_tilt`, `y_tilt`) in degrees
+    /// Get current pen tilt angles (x_tilt, y_tilt) in degrees
     /// Returns None if no pen is active
+    ///
+    /// # Returns
+    ///
+    /// `OptionPenTilt::Some(PenTilt)` when available, or `OptionPenTilt::None` if absent.
     #[must_use]
     pub fn get_pen_tilt(&self) -> Option<PenTilt> {
         self.get_pen_state().map(|pen| pen.tilt)
     }
 
     /// Check if pen is currently in contact with surface
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_pen_in_contact(&self) -> bool {
         self.get_pen_state().is_some_and(|pen| pen.in_contact)
     }
 
     /// Check if pen is in eraser mode
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_pen_eraser(&self) -> bool {
         self.get_pen_state().is_some_and(|pen| pen.is_eraser)
     }
 
     /// Check if pen barrel button is pressed
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_pen_barrel_button_pressed(&self) -> bool {
         self.get_pen_state()
@@ -5772,6 +7476,10 @@ impl CallbackInfo {
     }
 
     /// Returns the latest raw pointer/touch/pen sample during an active press, or `None` when no input is active.
+    ///
+    /// # Returns
+    ///
+    /// `OptionInputSample::Some(InputSample)` when available, or `OptionInputSample::None` if absent.
     #[must_use]
     pub fn get_last_input_sample(&self) -> OptionInputSample {
         let manager = self.get_gesture_drag_manager();
@@ -5783,6 +7491,10 @@ impl CallbackInfo {
     }
 
     /// Get the event ID of the current event
+    ///
+    /// # Returns
+    ///
+    /// `OptionU64::Some(U64)` when available, or `OptionU64::None` if absent.
     #[must_use]
     pub fn get_current_event_id(&self) -> Option<u64> {
         self.get_last_input_sample()
@@ -5801,6 +7513,10 @@ impl CallbackInfo {
     // "superset of every platform" guarantee for gesture handlers.
 
     /// Returns the dominant direction of the current swipe gesture, if detected.
+    ///
+    /// # Returns
+    ///
+    /// `OptionGestureDirection::Some(GestureDirection)` when available, or `OptionGestureDirection::None` if absent.
     #[must_use]
     pub fn get_swipe_direction(&self) -> crate::managers::gesture::OptionGestureDirection {
         self.get_gesture_drag_manager()
@@ -5809,24 +7525,40 @@ impl CallbackInfo {
     }
 
     /// Returns the active pinch gesture (scale + center + distances), if any.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDetectedPinch::Some(DetectedPinch)` when available, or `OptionDetectedPinch::None` if absent.
     #[must_use]
     pub fn get_pinch(&self) -> crate::managers::gesture::OptionDetectedPinch {
         self.get_gesture_drag_manager().detect_pinch().into()
     }
 
     /// Returns frame presentation counts and layout/frame duration timings in microseconds.
+    ///
+    /// # Returns
+    ///
+    /// The requested frame timings as `FrameTimings` (passed as `FrameTimings`).
     #[must_use]
     pub fn get_frame_timings(&self) -> crate::window::FrameTimings {
         self.get_layout_window().frame_timings()
     }
 
     /// Returns GPU text-halo cache statistics for the current thread (all zeros on the CPU backend).
+    ///
+    /// # Returns
+    ///
+    /// The requested text halo stats as `TextHaloStats` (passed as `TextHaloStats`).
     #[must_use]
     pub fn get_text_halo_stats(&self) -> crate::window::TextHaloStats {
         self.get_layout_window().text_halo_stats()
     }
 
     /// Returns the active rotation gesture (radians + center), if any.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDetectedRotation::Some(DetectedRotation)` when available, or `OptionDetectedRotation::None` if absent.
     #[must_use]
     pub fn get_rotation(&self) -> crate::managers::gesture::OptionDetectedRotation {
         self.get_gesture_drag_manager().detect_rotation().into()
@@ -5834,6 +7566,10 @@ impl CallbackInfo {
 
     /// Returns the active long-press, if the user is currently holding a
     /// pointer in place beyond the configured threshold.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDetectedLongPress::Some(DetectedLongPress)` when available, or `OptionDetectedLongPress::None` if absent.
     #[must_use]
     pub fn get_long_press(&self) -> crate::managers::gesture::OptionDetectedLongPress {
         self.get_gesture_drag_manager().detect_long_press().into()
@@ -5841,6 +7577,10 @@ impl CallbackInfo {
 
     /// True iff the gesture manager classified the current event sequence
     /// as a double-click / double-tap.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `was_double_clicked` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn was_double_clicked(&self) -> bool {
         self.get_gesture_drag_manager().detect_double_click()
@@ -5849,6 +7589,11 @@ impl CallbackInfo {
     // Focus Management Methods
 
     /// Set focus to a specific DOM node by ID
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
     pub fn set_focus_to_node(&mut self, dom_id: DomId, node_id: NodeId) {
         self.set_focus(FocusTarget::Id(DomNodeId {
             dom: dom_id,
@@ -5857,6 +7602,11 @@ impl CallbackInfo {
     }
 
     /// Set focus to a node matching a CSS path
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `css_path` - Css path parameter (`CssPath`, passed as `CssPath`).
     pub fn set_focus_to_path(&mut self, dom_id: DomId, css_path: CssPath) {
         self.set_focus(FocusTarget::Path(FocusTargetPath {
             dom: dom_id,
@@ -5894,6 +7644,10 @@ impl CallbackInfo {
     /// Check if a drag gesture is currently active
     ///
     /// Convenience method that queries the gesture manager.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_dragging(&self) -> bool {
         self.get_gesture_drag_manager().is_dragging()
@@ -5902,6 +7656,10 @@ impl CallbackInfo {
     /// Get the currently focused node (if any)
     ///
     /// Returns None if no node has focus.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub const fn get_focused_node(&self) -> Option<DomNodeId> {
         self.get_layout_window()
@@ -5911,6 +7669,14 @@ impl CallbackInfo {
     }
 
     /// Check if a specific node has focus
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Combined `(dom_id, node_id)` target DOM node identifier (for example `DomNodeId::from_dom_node(DomId::ROOT_ID, node_id)`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_focus(&self, node_id: DomNodeId) -> bool {
         self.get_layout_window().focus_manager.has_focus(&node_id)
@@ -5919,9 +7685,13 @@ impl CallbackInfo {
     /// Get the currently hovered file (if drag-drop is in progress)
     ///
     /// Returns None if no file is being hovered over the window.
-    /// (First file only - use [`get_hovered_files`](Self::get_hovered_files)
+    /// (First file only - use `get_hovered_files`
     /// for multi-file drags; no longer `const` since MWA-B7 made the manager
     /// store a Vec.)
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_hovered_file(&self) -> Option<&AzString> {
         self.get_layout_window()
@@ -5930,6 +7700,10 @@ impl CallbackInfo {
     }
 
     /// Returns all file paths currently hovering over the window during a file drag.
+    ///
+    /// # Returns
+    ///
+    /// The requested hovered files as `StringVec` (passed as `StringVec`).
     #[must_use]
     pub fn get_hovered_files(&self) -> StringVec {
         self.get_layout_window()
@@ -5940,6 +7714,10 @@ impl CallbackInfo {
     }
 
     /// Returns the path of a file dropped in the current frame (one-shot), or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_dropped_file(&self) -> Option<&AzString> {
         self.get_layout_window()
@@ -5948,6 +7726,10 @@ impl CallbackInfo {
     }
 
     /// Returns all file paths dropped in the current frame (one-shot).
+    ///
+    /// # Returns
+    ///
+    /// The requested dropped files as `StringVec` (passed as `StringVec`).
     #[must_use]
     pub fn get_dropped_files(&self) -> StringVec {
         self.get_layout_window()
@@ -5958,6 +7740,15 @@ impl CallbackInfo {
     }
 
     /// Styles and lays out `dom` off-screen against `available` constraints without modifying the live tree, returning its bounding size (`LogicalSize::zero()` if unsupported).
+    ///
+    /// # Arguments
+    ///
+    /// * `dom` - Dom parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `available` - Available parameter (`LogicalSize`, for example `LogicalSize::new(320.0, 240.0)`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `LogicalSize` value from `CallbackInfo::measure_dom`.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn measure_dom(&self, dom: azul_core::dom::Dom, available: LogicalSize) -> LogicalSize {
@@ -5965,6 +7756,15 @@ impl CallbackInfo {
     }
 
     /// Measures `dom` off-screen at its intrinsic content size bounded by `bound` (`LogicalSize::zero()` if unsupported).
+    ///
+    /// # Arguments
+    ///
+    /// * `dom` - Dom parameter (`Dom`, for example `Dom::create_div()`).
+    /// * `bound` - Bound parameter (`LogicalSize`, for example `LogicalSize::new(320.0, 240.0)`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `LogicalSize` value from `CallbackInfo::measure_dom_shrink_to_fit`.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn measure_dom_shrink_to_fit(
@@ -5977,6 +7777,10 @@ impl CallbackInfo {
     }
 
     /// Returns the deepest node currently under the mouse pointer, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_deepest_hovered_node(&self) -> Option<DomNodeId> {
         self.get_layout_window()
@@ -5989,12 +7793,20 @@ impl CallbackInfo {
     /// Returns true if either a node drag or file drag is in progress.
     /// `gesture_drag_manager` is the single source of truth (the old
     /// `drag_drop_manager` mirror has been deleted - see `managers/drag_drop.rs`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_drag_active(&self) -> bool {
         self.get_layout_window().gesture_drag_manager.is_dragging()
     }
 
     /// Check if a node drag is specifically active
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_node_drag_active(&self) -> bool {
         self.get_layout_window()
@@ -6003,6 +7815,10 @@ impl CallbackInfo {
     }
 
     /// Check if a file drag is specifically active
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_file_drag_active(&self) -> bool {
         let lw = self.get_layout_window();
@@ -6016,7 +7832,11 @@ impl CallbackInfo {
 
     /// Get the current drag/drop state (if any)
     ///
-    /// Returns None if no drag is active, or Some with drag state.
+    /// Returns None if no drag is active, or Some with drag details.
+    ///
+    /// # Returns
+    ///
+    /// `OptionDragState::Some(DragState)` when available, or `OptionDragState::None` if absent.
     #[must_use]
     pub fn get_drag_state(&self) -> Option<crate::managers::drag_drop::DragState> {
         let ctx = self
@@ -6065,6 +7885,10 @@ impl CallbackInfo {
     }
 
     /// Returns all regular hit nodes currently under the pointer, ordered front-to-back by z-depth.
+    ///
+    /// # Returns
+    ///
+    /// The requested hovered nodes as `DomNodeIdVec` (passed as `DomNodeIdVec`).
     #[must_use]
     pub fn get_hovered_nodes(&self) -> azul_core::dom::DomNodeIdVec {
         self.get_current_hit_test()
@@ -6074,6 +7898,14 @@ impl CallbackInfo {
     }
 
     /// Returns the front-to-back hovered nodes from `frames_ago` frames back (`0` is current; buffered for the last 5 frames, empty if older).
+    ///
+    /// # Arguments
+    ///
+    /// * `frames_ago` - Frames ago value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// The requested hovered nodes frames ago as `DomNodeIdVec` (passed as `DomNodeIdVec`).
     #[must_use]
     pub fn get_hovered_nodes_frames_ago(&self, frames_ago: usize) -> azul_core::dom::DomNodeIdVec {
         self.get_hit_test_frame(frames_ago)
@@ -6083,6 +7915,10 @@ impl CallbackInfo {
     }
 
     /// Check if there's sufficient mouse history for gesture detection (at least 2 frames)
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_sufficient_history_for_gestures(&self) -> bool {
         self.get_hover_manager()
@@ -6100,6 +7936,10 @@ impl CallbackInfo {
     // Drag-Drop Manager Access
 
     /// Get the node being dragged (if any)
+    ///
+    /// # Returns
+    ///
+    /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
     pub fn get_dragged_node(&self) -> Option<DomNodeId> {
         self.get_drag_context().and_then(|ctx| {
@@ -6111,6 +7951,10 @@ impl CallbackInfo {
     }
 
     /// Get the file path being dragged (if any)
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_dragged_file(&self) -> Option<&AzString> {
         // Gesture context first (intra-app file drags), then the
@@ -6130,6 +7974,10 @@ impl CallbackInfo {
     }
 
     /// Returns the MIME types advertised by the active drag operation (empty if no drag is active).
+    ///
+    /// # Returns
+    ///
+    /// The requested drag types as `StringVec` (passed as `StringVec`).
     #[must_use]
     pub fn get_drag_types(&self) -> StringVec {
         let lw = self.get_layout_window();
@@ -6149,6 +7997,14 @@ impl CallbackInfo {
     }
 
     /// Returns drag-and-drop payload bytes for `mime_type`, or `None` if absent.
+    ///
+    /// # Arguments
+    ///
+    /// * `mime_type` - IANA media type string (for example `"application/json"` or `"image/png"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionU8Vec::Some(U8Vec)` when available, or `OptionU8Vec::None` if absent.
     #[must_use]
     pub fn get_drag_data(&self, mime_type: &str) -> OptionU8Vec {
         let lw = self.get_layout_window();
@@ -6165,11 +8021,21 @@ impl CallbackInfo {
     }
 
     /// Attaches `data` under `mime_type` to the active drag operation (call from `DragStart`).
+    ///
+    /// # Arguments
+    ///
+    /// * `mime_type` - IANA media type string (for example `"application/json"` or `"image/png"`).
+    /// * `data` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
     pub fn set_drag_data(&mut self, mime_type: AzString, data: Vec<u8>) {
         self.push_change(CallbackChange::SetDragData { mime_type, data });
     }
 
     /// Uses the DOM element with `id` as the live drag ghost following the pointer at `offset` until the drag ends (call from `DragStart`).
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `offset` - Offset parameter (`LogicalPosition`, for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn set_drag_image(&mut self, id: AzString, offset: LogicalPosition) {
         self.push_change(CallbackChange::SetDragImage { id, offset });
     }
@@ -6180,6 +8046,10 @@ impl CallbackInfo {
     }
 
     /// Sets the drag-and-drop `DropEffect` for the active drag operation (call from `DragOver` or `DragEnter`).
+    ///
+    /// # Arguments
+    ///
+    /// * `effect` - Effect parameter (`DropEffect`, passed as `DropEffect`).
     pub fn set_drop_effect(&mut self, effect: azul_core::drag::DropEffect) {
         self.push_change(CallbackChange::SetDropEffect { effect });
     }
@@ -6187,6 +8057,10 @@ impl CallbackInfo {
     // Scroll Manager Query Methods
 
     /// Returns the current scroll offset of the hit node if scrollable (`get_scroll_offset_for_node` queries any node).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub fn get_scroll_offset(&self) -> Option<LogicalPosition> {
         self.get_scroll_offset_for_node(
@@ -6196,6 +8070,15 @@ impl CallbackInfo {
     }
 
     /// Get the current scroll offset for a specific node (if it's scrollable)
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub fn get_scroll_offset_for_node(
         &self,
@@ -6207,12 +8090,30 @@ impl CallbackInfo {
     }
 
     /// Get the scroll state (container rect, content rect, current offset) for a node
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionScrollState::Some(ScrollState)` when available, or `OptionScrollState::None` if absent.
     #[must_use]
     pub fn get_scroll_state(&self, dom_id: DomId, node_id: NodeId) -> Option<&AnimatedScrollState> {
         self.get_scroll_manager().get_scroll_state(dom_id, node_id)
     }
 
     /// Returns container dimensions, content dimensions, and current scroll offset for `(dom_id, node_id)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionScrollNodeInfo::Some(ScrollNodeInfo)` when available, or `OptionScrollNodeInfo::None` if absent.
     #[must_use]
     pub fn get_scroll_node_info(
         &self,
@@ -6231,6 +8132,15 @@ impl CallbackInfo {
     /// fires on the hovered node, which is what they identify. Wheel-as-zoom
     /// widgets (the map) read `.y` here instead of consuming the scroll-physics
     /// input queue (which only carries deltas for actual scroll containers).
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
     pub const fn get_scroll_delta(
         &self,
@@ -6241,6 +8151,10 @@ impl CallbackInfo {
     }
 
     /// Returns the finger gesture phase (`Began`, `Changed`, `Ended`, or `None`) of the current `Scroll` event (see `get_scroll_momentum_phase`).
+    ///
+    /// # Returns
+    ///
+    /// The requested scroll phase as `ScrollPhase` (passed as `ScrollPhase`).
     #[must_use]
     pub const fn get_scroll_phase(&self) -> azul_core::events::ScrollPhase {
         let manager = self.get_scroll_manager();
@@ -6252,6 +8166,10 @@ impl CallbackInfo {
     }
 
     /// Returns the OS scroll-momentum phase (`Began`, `Changed`, `Ended`, or `None`) for the current `Scroll` event.
+    ///
+    /// # Returns
+    ///
+    /// The requested scroll momentum phase as `ScrollPhase` (passed as `ScrollPhase`).
     #[must_use]
     pub const fn get_scroll_momentum_phase(&self) -> azul_core::events::ScrollPhase {
         let manager = self.get_scroll_manager();
@@ -6280,6 +8198,15 @@ impl CallbackInfo {
     }
 
     /// Returns the closest scrollable ancestor of `(dom_id, node_id)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `dom_id` - Identifier of the DOM tree to inspect or update (for example `DomId::ROOT_ID`).
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `NodeHierarchyItemId` value from `CallbackInfo::find_scroll_parent`.
     #[must_use]
     pub fn find_scroll_parent(&self, dom_id: DomId, node_id: NodeId) -> Option<NodeId> {
         self.find_scroll_container(dom_id, node_id, Inclusivity::AncestorsOnly)
@@ -6347,6 +8274,14 @@ impl CallbackInfo {
     // These methods allow callbacks to inspect pending operations and modify them before execution
 
     /// Returns the clipboard content that would be copied from `target`'s active selection.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionClipboardContent::Some(ClipboardContent)` when available, or `OptionClipboardContent::None` if absent.
     #[must_use]
     pub fn inspect_copy_changeset(&self, target: DomNodeId) -> Option<ClipboardContent> {
         let layout_window = self.get_layout_window();
@@ -6355,6 +8290,14 @@ impl CallbackInfo {
     }
 
     /// Returns the clipboard content that would be cut from `target`'s active selection.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionClipboardContent::Some(ClipboardContent)` when available, or `OptionClipboardContent::None` if absent.
     #[must_use]
     pub fn inspect_cut_changeset(&self, target: DomNodeId) -> Option<ClipboardContent> {
         // Cut uses same content extraction as copy
@@ -6362,6 +8305,14 @@ impl CallbackInfo {
     }
 
     /// Returns the selection range in `target` that a paste would replace, or `None` if nothing is selected.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionSelectionRange::Some(SelectionRange)` when available, or `OptionSelectionRange::None` if absent.
     #[must_use]
     pub fn inspect_paste_target_range(&self, _target: DomNodeId) -> Option<SelectionRange> {
         let layout_window = self.get_layout_window();
@@ -6384,6 +8335,14 @@ impl CallbackInfo {
     /// line between two) and the range from its first caret to its last -
     /// what `LayoutWindow::select_all_text` selects, read without selecting
     /// (`LayoutWindow::select_all_preview`).
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionSelectAllResult::Some(SelectAllResult)` when available, or `OptionSelectAllResult::None` if absent.
     #[must_use]
     pub fn inspect_select_all_changeset(&self, target: DomNodeId) -> Option<SelectAllResult> {
         self.get_layout_window()
@@ -6392,6 +8351,15 @@ impl CallbackInfo {
     }
 
     /// Previews the range and text that a Delete (`forward = true`) or Backspace (`forward = false`) operation would remove in `target`.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `forward` - Boolean flag controlling `forward` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDeleteResult::Some(DeleteResult)` when available, or `OptionDeleteResult::None` if absent.
     #[must_use]
     pub fn inspect_delete_changeset(
         &self,
@@ -6407,12 +8375,28 @@ impl CallbackInfo {
     }
 
     /// Returns the pending `UndoableOperation` that would be undone on `node_id`, or `None`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionUndoableOperation::Some(UndoableOperation)` when available, or `OptionUndoableOperation::None` if absent.
     #[must_use]
     pub fn inspect_undo_operation(&self, node_id: NodeId) -> Option<&UndoableOperation> {
         self.get_undo_redo_manager().peek_undo(node_id)
     }
 
     /// Returns the pending `UndoableOperation` that would be re-applied by a redo on `node_id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionUndoableOperation::Some(UndoableOperation)` when available, or `OptionUndoableOperation::None` if absent.
     #[must_use]
     pub fn inspect_redo_operation(&self, node_id: NodeId) -> Option<&UndoableOperation> {
         self.get_undo_redo_manager().peek_redo(node_id)
@@ -6421,6 +8405,14 @@ impl CallbackInfo {
     /// Check if undo is available for a specific node
     ///
     /// Returns true if there is at least one undoable operation in the stack.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn can_undo(&self, node_id: NodeId) -> bool {
         self.get_undo_redo_manager()
@@ -6431,6 +8423,14 @@ impl CallbackInfo {
     /// Check if redo is available for a specific node
     ///
     /// Returns true if there is at least one redoable operation in the stack.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn can_redo(&self, node_id: NodeId) -> bool {
         self.get_undo_redo_manager()
@@ -6439,6 +8439,14 @@ impl CallbackInfo {
     }
 
     /// Returns the text that undoing the latest edit on `node_id` would restore, or `None` if nothing can be undone.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_undo_text(&self, node_id: NodeId) -> Option<AzString> {
         self.get_undo_redo_manager()
@@ -6447,6 +8455,14 @@ impl CallbackInfo {
     }
 
     /// Returns the text that redoing the latest undone edit on `node_id` would restore, or `None` if unavailable.
+    ///
+    /// # Arguments
+    ///
+    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_redo_text(&self, node_id: NodeId) -> Option<AzString> {
         self.get_undo_redo_manager()
@@ -6457,6 +8473,10 @@ impl CallbackInfo {
     // Clipboard Helper Methods
 
     /// Returns clipboard data during paste callbacks, or `None`.
+    ///
+    /// # Returns
+    ///
+    /// `OptionClipboardContent::Some(ClipboardContent)` when available, or `OptionClipboardContent::None` if absent.
     #[must_use]
     pub const fn get_clipboard_content(&self) -> Option<&ClipboardContent> {
         unsafe {
@@ -6468,27 +8488,50 @@ impl CallbackInfo {
     }
 
     /// Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `On::Paste`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionClipboardContent::Some(ClipboardContent)` when available, or `OptionClipboardContent::None` if absent.
     #[must_use]
     pub fn get_system_clipboard(&self) -> crate::managers::selection::OptionClipboardContent {
         self.get_layout_window().app_services.clipboard.read().into()
     }
 
     /// Sets custom clipboard content written when `On::Copy` or `On::Cut` completes.
+    ///
+    /// # Arguments
+    ///
+    /// * `content` - Content parameter (`ClipboardContent`, passed as `ClipboardContent`).
     pub fn set_clipboard_content(&mut self, content: ClipboardContent) {
         self.set_copy_content(self.hit_dom_node, content);
     }
 
     /// Queues `content` to be written to the system clipboard after the callback returns (pair with `prevent_default` in `On::Copy` to override default selection copying).
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `content` - Content parameter (`ClipboardContent`, passed as `ClipboardContent`).
     pub fn set_copy_content(&mut self, target: DomNodeId, content: ClipboardContent) {
         self.push_change(CallbackChange::SetCopyContent { target, content });
     }
 
     /// Sets clipboard content to write when the queued cut operation completes.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `content` - Content parameter (`ClipboardContent`, passed as `ClipboardContent`).
     pub fn set_cut_content(&mut self, target: DomNodeId, content: ClipboardContent) {
         self.push_change(CallbackChange::SetCutContent { target, content });
     }
 
     /// Overrides the selection range applied by a select-all action in `target`.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `range` - Range parameter (`SelectionRange`, passed as `SelectionRange`).
     pub fn set_select_all_range(&mut self, target: DomNodeId, range: SelectionRange) {
         self.push_change(CallbackChange::SetSelectAllRange { target, range });
     }
@@ -6507,11 +8550,20 @@ impl CallbackInfo {
     }
 
     /// Schedules a hit-test refresh at `position` on the next frame update.
+    ///
+    /// # Arguments
+    ///
+    /// * `position` - 2D coordinates in logical pixels (for example `LogicalPosition::new(10.0, 20.0)`).
     pub fn request_hit_test_update(&mut self, position: LogicalPosition) {
         self.push_change(CallbackChange::RequestHitTestUpdate { position });
     }
 
     /// Synthesizes a text selection click at `position` and `time_ms` for automated testing.
+    ///
+    /// # Arguments
+    ///
+    /// * `position` - 2D coordinates in logical pixels (for example `LogicalPosition::new(10.0, 20.0)`).
+    /// * `time_ms` - Time ms value as `u64` (for example `0` or `1`).
     pub fn process_text_selection_click(&mut self, position: LogicalPosition, time_ms: u64) {
         self.push_change(CallbackChange::ProcessTextSelectionClick { position, time_ms });
     }
@@ -6519,6 +8571,14 @@ impl CallbackInfo {
     /// Get the current text content of a node
     ///
     /// Helper for inspecting text before operations.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_node_text_content(&self, target: DomNodeId) -> Option<String> {
         let layout_window = self.get_layout_window();
@@ -6546,6 +8606,14 @@ impl CallbackInfo {
     /// Get the current cursor position in a node
     ///
     /// Returns the text cursor position if the node is focused.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn get_node_cursor_position(&self, target: DomNodeId) -> Option<TextCursor> {
         let layout_window = self.get_layout_window();
@@ -6561,6 +8629,14 @@ impl CallbackInfo {
     /// Get the current selection ranges in a node
     ///
     /// Returns all active selection ranges for the specified DOM.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// The requested node selection ranges as `SelectionRangeVec` (passed as `SelectionRangeVec`).
     #[must_use]
     pub fn get_node_selection_ranges(&self, _target: DomNodeId) -> SelectionRangeVec {
         let layout_window = self.get_layout_window();
@@ -6582,6 +8658,14 @@ impl CallbackInfo {
     }
 
     /// Returns whether `target` currently has an active text selection (see `has_selection` to check an entire DOM).
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `node_has_selection` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn node_has_selection(&self, target: DomNodeId) -> bool {
         !self.get_node_selection_ranges(target).as_ref().is_empty()
@@ -6590,6 +8674,14 @@ impl CallbackInfo {
     /// Get the length of text in a node
     ///
     /// Useful for bounds checking in custom operations.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionUsize::Some(Usize)` when available, or `OptionUsize::None` if absent.
     #[must_use]
     pub fn get_node_text_length(&self, target: DomNodeId) -> Option<usize> {
         self.get_node_text_content(target).map(|text| text.len())
@@ -6627,6 +8719,14 @@ impl CallbackInfo {
     }
 
     /// Returns the cursor position resulting from moving left in `target`, or `None` if already at the start.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_left(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -6637,6 +8737,14 @@ impl CallbackInfo {
     }
 
     /// Returns the cursor position resulting from moving right in `target`, or `None` if already at the end.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_right(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -6647,6 +8755,14 @@ impl CallbackInfo {
     }
 
     /// Returns the cursor position resulting from moving up one line in `target`, or `None` if already on the first line.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_up(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -6657,6 +8773,14 @@ impl CallbackInfo {
     }
 
     /// Returns the cursor position resulting from moving down one line in `target`, or `None` if already on the last line.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_down(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_moving_key(
@@ -6669,6 +8793,14 @@ impl CallbackInfo {
     /// Inspect where the cursor would move when pressing Home key
     ///
     /// Returns the cursor position at the start of the current line.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_to_line_start(&self, target: DomNodeId) -> Option<TextCursor> {
         // Always the result (the caret itself when already at the line start).
@@ -6682,6 +8814,14 @@ impl CallbackInfo {
     /// Inspect where the cursor would move when pressing End key
     ///
     /// Returns the cursor position at the end of the current line.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_to_line_end(&self, target: DomNodeId) -> Option<TextCursor> {
         // Always the result (the caret itself when already at the line end).
@@ -6695,6 +8835,14 @@ impl CallbackInfo {
     /// Inspect where the cursor would move when pressing Ctrl+Home
     ///
     /// Returns the cursor position at the start of the document.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_to_document_start(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_key(
@@ -6707,6 +8855,14 @@ impl CallbackInfo {
     /// Inspect where the cursor would move when pressing Ctrl+End
     ///
     /// Returns the cursor position at the end of the document.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionTextCursor::Some(TextCursor)` when available, or `OptionTextCursor::None` if absent.
     #[must_use]
     pub fn inspect_move_cursor_to_document_end(&self, target: DomNodeId) -> Option<TextCursor> {
         self.caret_after_key(
@@ -6717,12 +8873,28 @@ impl CallbackInfo {
     }
 
     /// Returns the range and text that pressing Backspace would remove in `target`.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDeleteResult::Some(DeleteResult)` when available, or `OptionDeleteResult::None` if absent.
     #[must_use]
     pub fn inspect_backspace(&self, target: DomNodeId) -> Option<DeleteResult> {
         self.inspect_delete_changeset(target, false)
     }
 
     /// Returns the range and text that pressing Delete would remove in `target`.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionDeleteResult::Some(DeleteResult)` when available, or `OptionDeleteResult::None` if absent.
     #[must_use]
     pub fn inspect_delete(&self, target: DomNodeId) -> Option<DeleteResult> {
         self.inspect_delete_changeset(target, true)
@@ -6732,6 +8904,11 @@ impl CallbackInfo {
     // These methods queue cursor movement operations to be applied after the callback
 
     /// Moves the text cursor left in `target` (extending the selection when `extend_selection` is `true`).
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_left(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorLeft {
             dom_id: target.dom,
@@ -6741,6 +8918,11 @@ impl CallbackInfo {
     }
 
     /// Move cursor right (arrow right key)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_right(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorRight {
             dom_id: target.dom,
@@ -6750,6 +8932,11 @@ impl CallbackInfo {
     }
 
     /// Move cursor up (arrow up key)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_up(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorUp {
             dom_id: target.dom,
@@ -6759,6 +8946,11 @@ impl CallbackInfo {
     }
 
     /// Move cursor down (arrow down key)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_down(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorDown {
             dom_id: target.dom,
@@ -6768,6 +8960,11 @@ impl CallbackInfo {
     }
 
     /// Move cursor to line start (Home key)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_to_line_start(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorToLineStart {
             dom_id: target.dom,
@@ -6777,6 +8974,11 @@ impl CallbackInfo {
     }
 
     /// Move cursor to line end (End key)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_to_line_end(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorToLineEnd {
             dom_id: target.dom,
@@ -6786,6 +8988,11 @@ impl CallbackInfo {
     }
 
     /// Move cursor to document start (Ctrl+Home)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_to_document_start(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorToDocumentStart {
             dom_id: target.dom,
@@ -6795,6 +9002,11 @@ impl CallbackInfo {
     }
 
     /// Move cursor to document end (Ctrl+End)
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `extend_selection` - Boolean flag controlling `extend_selection` (`true` or `false`).
     pub fn move_cursor_to_document_end(&mut self, target: DomNodeId, extend_selection: bool) {
         self.push_change(CallbackChange::MoveCursorToDocumentEnd {
             dom_id: target.dom,
@@ -6804,6 +9016,10 @@ impl CallbackInfo {
     }
 
     /// Queues a backward character deletion (Backspace) on `target` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn delete_backward(&mut self, target: DomNodeId) {
         self.push_change(CallbackChange::DeleteBackward {
             dom_id: target.dom,
@@ -6812,6 +9028,10 @@ impl CallbackInfo {
     }
 
     /// Queues a forward character deletion (Delete) on `target` after the callback returns.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - Target parameter (`DomNodeId`, passed as `DomNodeId`).
     pub fn delete_forward(&mut self, target: DomNodeId) {
         self.push_change(CallbackChange::DeleteForward {
             dom_id: target.dom,
@@ -6938,19 +9158,29 @@ impl From<OptionMenuCallback> for Option<MenuCallback> {
 
 /// Callback type that renders an OpenGL texture
 ///
-/// **IMPORTANT**: In azul-core, this is stored as `CoreRenderImageCallbackType = usize`
+/// **Important**: In azul-core, this is stored as `CoreRenderImageCallbackType = usize`
 /// to avoid circular dependencies. The actual function pointer is cast to usize for
 /// storage in the data model, then unsafely cast back to this type when invoked.
+///
+/// # Arguments
+///
+/// * Caller-owned renderer state wrapped in a `RefAny` (for example `RefAny::new(ShaderUniforms::default())`).
+/// * Render context (`RenderImageCallbackInfo`) supplying target dimensions, DPI factor, and OpenGL context access.
+///
+/// # Returns
+///
+/// Rendered texture or bitmap as an `ImageRef` (for example a GPU OpenGL texture `ImageRef::gl_texture(...)` or `ImageRef::null_image(...)` on failure).
 pub type RenderImageCallbackType = extern "C" fn(RefAny, RenderImageCallbackInfo) -> ImageRef;
 
 /// Callback that returns a rendered OpenGL texture
 ///
-/// **IMPORTANT**: In azul-core, this is stored as `CoreRenderImageCallback` with
+/// **Important**: In azul-core, this is stored as `CoreRenderImageCallback` with
 /// a `cb: usize` field. When creating callbacks in the data model, function pointers
 /// are cast to usize. This type is used in azul-layout where we can safely work
 /// with the actual function pointer type.
 #[repr(C)]
 pub struct RenderImageCallback {
+    /// C function pointer invoked to rasterize or render an offscreen `ImageRef`.
     pub cb: RenderImageCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -6960,7 +9190,15 @@ pub struct RenderImageCallback {
 impl_callback!(RenderImageCallback, RenderImageCallbackType);
 
 impl RenderImageCallback {
-    /// Create a new callback with just a function pointer (for native Rust code)
+    /// Creates a new RenderImageCallback from a function pointer
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `RenderImageCallbackType` invoked by `RenderImageCallback::create` (`RenderImageCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `RenderImageCallback` instance ready for configuration or use.
     pub fn create(cb: RenderImageCallbackType) -> Self {
         Self {
             cb,
@@ -7049,6 +9287,11 @@ pub struct RenderImageCallbackInfo {
 
 impl RenderImageCallbackInfo {
     /// Writes a diagnostic log entry at `level` to the application log sink.
+    ///
+    /// # Arguments
+    ///
+    /// * `level` - Level parameter (`AppLogLevel`, passed as `AppLogLevel`).
+    /// * `message` - Message string (for example `"Hello"`).
     pub fn log(&mut self, level: azul_core::resources::AppLogLevel, message: impl Into<AzString>) {
         let level_str = match level {
             azul_core::resources::AppLogLevel::Off => "off",
@@ -7082,7 +9325,11 @@ impl RenderImageCallbackInfo {
         }
     }
 
-    /// Get the callable for FFI language bindings (Python, etc.)
+    /// Returns the context RefAny for FFI callbacks
+    ///
+    /// # Returns
+    ///
+    /// `OptionRefAny::Some(RefAny)` when available, or `OptionRefAny::None` if absent.
     #[must_use]
     pub fn get_ctx(&self) -> OptionRefAny {
         if self.callable_ptr.is_null() {
@@ -7106,11 +9353,21 @@ impl RenderImageCallbackInfo {
         self.callable_ptr = ptr;
     }
 
+    /// Returns the DOM node ID that the callback is attached to
+    ///
+    /// # Returns
+    ///
+    /// The requested callback node id as `DomNodeId` (passed as `DomNodeId`).
     #[must_use]
     pub const fn get_callback_node_id(&self) -> DomNodeId {
         self.callback_node_id
     }
 
+    /// Returns the bounds of the laid-out node
+    ///
+    /// # Returns
+    ///
+    /// The requested bounds as `HidpiAdjustedBounds` (passed as `HidpiAdjustedBounds`).
     #[must_use]
     pub const fn get_bounds(&self) -> HidpiAdjustedBounds {
         self.bounds
@@ -7128,6 +9385,11 @@ impl RenderImageCallbackInfo {
         unsafe { &*self.system_fonts }
     }
 
+    /// Returns the OpenGL context if available
+    ///
+    /// # Returns
+    ///
+    /// `OptionGlContextPtr::Some(GlContextPtr)` when available, or `OptionGlContextPtr::None` if absent.
     #[must_use]
     pub fn get_gl_context(&self) -> OptionGlContextPtr {
         self.internal_get_gl_context().clone()

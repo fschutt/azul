@@ -426,6 +426,7 @@ mod tests {
                         },
                         methods: vec![],
                         source_code: String::new(),
+                        doc: Vec::new(),
                     });
                 }
 
@@ -474,6 +475,7 @@ mod tests {
                         },
                         methods: vec![],
                         source_code: String::new(),
+                        doc: Vec::new(),
                     });
                 }
 

@@ -107,6 +107,16 @@ pub const PHONE_MAX_PX: f32 = 720.0;
 pub const NARROW_MAX_PX: f32 = 359.0;
 
 /// Callback invoked when a bottom tab is chosen: its index.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the selected tab (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type MobileShellOnTabCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     MobileShellOnTab,
@@ -188,7 +198,7 @@ impl ShellBottomTab {
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct MobileShell {
-    /// The stack of pages; the LAST one is shown.
+    /// The stack of pages; the last one is shown.
     pub pages: DomVec,
     /// The app bar's actions (search, more), or none.
     pub actions: OptionDom,

@@ -24,8 +24,10 @@ use crate::{
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum ShapeOutside {
+    /// No custom `shape-outside` float contour.
     #[default]
     None,
+    /// Wrap inline content around the given `CssShape`.
     Shape(CssShape),
 }
 
@@ -70,8 +72,10 @@ impl PrintAsCssValue for ShapeOutside {
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum ShapeInside {
+    /// No custom `shape-inside` contour.
     #[default]
     None,
+    /// Flow text inside the given `CssShape`.
     Shape(CssShape),
 }
 
@@ -116,8 +120,10 @@ impl PrintAsCssValue for ShapeInside {
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum ClipPath {
+    /// No clip path applied.
     #[default]
     None,
+    /// Clip painted box to the given `CssShape`.
     Shape(CssShape),
 }
 
@@ -155,10 +161,11 @@ impl PrintAsCssValue for ClipPath {
     }
 }
 
-/// CSS `shape-margin` property — adds margin to the shape-outside exclusion area.
+/// CSS `shape-margin` property - adds margin to the shape-outside exclusion area.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ShapeMargin {
+    /// Wrapped inner value for `ShapeMargin`.
     pub inner: PixelValue,
 }
 
@@ -176,10 +183,11 @@ impl PrintAsCssValue for ShapeMargin {
     }
 }
 
-/// CSS `shape-image-threshold` property — alpha threshold for image-based shapes.
+/// CSS `shape-image-threshold` property - alpha threshold for image-based shapes.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ShapeImageThreshold {
+    /// Wrapped inner value for `ShapeImageThreshold`.
     pub inner: FloatValue,
 }
 

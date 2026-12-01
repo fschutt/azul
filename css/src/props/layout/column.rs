@@ -32,8 +32,10 @@ use crate::props::{
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum ColumnCount {
+    /// Compute column count from `column-width`.
     #[default]
     Auto,
+    /// Explicit number of multi-column layout columns.
     Integer(u32),
 }
 
@@ -57,8 +59,10 @@ impl PrintAsCssValue for ColumnCount {
 #[repr(C, u8)]
 #[derive(Default)]
 pub enum ColumnWidth {
+    /// Compute column width from `column-count`.
     #[default]
     Auto,
+    /// Ideal minimum column width (`Px` length).
     Length(PixelValue),
 }
 
@@ -80,8 +84,10 @@ impl PrintAsCssValue for ColumnWidth {
 #[repr(C)]
 #[derive(Default)]
 pub enum ColumnSpan {
+    /// Element flows inside a single column.
     #[default]
     None,
+    /// Element spans across all columns (`column-span: all`).
     All,
 }
 
@@ -103,7 +109,9 @@ impl PrintAsCssValue for ColumnSpan {
 #[repr(C)]
 #[derive(Default)]
 pub enum ColumnFill {
+    /// Fill columns sequentially until full.
     Auto,
+    /// Balance content evenly across columns.
     #[default]
     Balance,
 }
@@ -125,6 +133,7 @@ impl PrintAsCssValue for ColumnFill {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ColumnRuleWidth {
+    /// Wrapped inner value for `ColumnRuleWidth`.
     pub inner: PixelValue,
 }
 
@@ -148,6 +157,7 @@ impl PrintAsCssValue for ColumnRuleWidth {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ColumnRuleStyle {
+    /// Wrapped inner value for `ColumnRuleStyle`.
     pub inner: BorderStyle,
 }
 
@@ -173,6 +183,7 @@ impl PrintAsCssValue for ColumnRuleStyle {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct ColumnRuleColor {
+    /// Wrapped inner value for `ColumnRuleColor`.
     pub inner: ColorU,
 }
 
@@ -288,10 +299,13 @@ pub mod parser {
         ParseInt(e) => format!("Invalid integer for column-count: {}", e),
     }}
 
+    /// Owned parse error returned when parsing a CSS `column count` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum ColumnCountParseErrorOwned {
+        /// Invalid or unrecognized `column count` token.
         InvalidValue(AzString),
+        /// Parse error `parse int` while parsing `column count`.
         ParseInt(AzString),
     }
 
@@ -347,10 +361,13 @@ pub mod parser {
     }}
     impl_from! { CssPixelValueParseError<'a>, ColumnWidthParseError::PixelValue }
 
+    /// Owned parse error returned when parsing a CSS `column width` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum ColumnWidthParseErrorOwned {
+        /// Invalid or unrecognized `column width` token.
         InvalidValue(AzString),
+        /// Parse error `pixel value` while parsing `column width`.
         PixelValue(CssPixelValueParseErrorOwned),
     }
 
@@ -470,9 +487,11 @@ pub mod parser {
     impl_debug_as_display!(ColumnRuleWidthParseError<'a>);
     impl_display! { ColumnRuleWidthParseError<'a>, { Pixel(e) => format!("{}", e) }}
     impl_from! { CssPixelValueParseError<'a>, ColumnRuleWidthParseError::Pixel }
+    /// Owned parse error returned when parsing a CSS `column rule width` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum ColumnRuleWidthParseErrorOwned {
+        /// Parse error `pixel` while parsing `column rule width`.
         Pixel(CssPixelValueParseErrorOwned),
     }
     impl ColumnRuleWidthParseError<'_> {
@@ -511,9 +530,11 @@ pub mod parser {
     impl_debug_as_display!(ColumnRuleStyleParseError<'a>);
     impl_display! { ColumnRuleStyleParseError<'a>, { Style(e) => format!("{}", e) }}
     impl_from! { CssBorderStyleParseError<'a>, ColumnRuleStyleParseError::Style }
+    /// Owned parse error returned when parsing a CSS `column rule style` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum ColumnRuleStyleParseErrorOwned {
+        /// Parse error `style` while parsing `column rule style`.
         Style(CssBorderStyleParseErrorOwned),
     }
     impl ColumnRuleStyleParseError<'_> {
@@ -552,9 +573,11 @@ pub mod parser {
     impl_debug_as_display!(ColumnRuleColorParseError<'a>);
     impl_display! { ColumnRuleColorParseError<'a>, { Color(e) => format!("{}", e) }}
     impl_from! { CssColorParseError<'a>, ColumnRuleColorParseError::Color }
+    /// Owned parse error returned when parsing a CSS `column rule color` value fails.
     #[derive(Debug, Clone, PartialEq)]
     #[repr(C, u8)]
     pub enum ColumnRuleColorParseErrorOwned {
+        /// Parse error `color` while parsing `column rule color`.
         Color(CssColorParseErrorOwned),
     }
     impl ColumnRuleColorParseError<'_> {

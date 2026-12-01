@@ -20,6 +20,7 @@ use crate::props::{
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleOpacity {
+    /// Wrapped inner value for `StyleOpacity`.
     pub inner: PercentageValue,
 }
 
@@ -51,6 +52,7 @@ impl_percentage_value!(StyleOpacity);
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleZoom {
+    /// Wrapped inner value for `StyleZoom`.
     pub inner: PercentageValue,
 }
 
@@ -91,9 +93,12 @@ impl_percentage_value!(StyleZoom);
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleVisibility {
+    /// CSS `visibility: visible`.
     #[default]
     Visible,
+    /// CSS `visibility: hidden`.
     Hidden,
+    /// CSS `visibility: collapse`.
     Collapse,
 }
 
@@ -109,28 +114,43 @@ impl PrintAsCssValue for StyleVisibility {
 
 // -- Mix Blend Mode --
 
-/// Represents a `mix-blend-mode` attribute, which determines how an element's
-/// content should blend with the content of the element's parent.
+/// Represents a `mix-blend-mode` attribute, which determines how an element's content should blend with the content of the element's parent.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleMixBlendMode {
+    /// CSS `normal` mix-blend-mode compositing operator.
     #[default]
     Normal,
+    /// CSS `multiply` mix-blend-mode compositing operator.
     Multiply,
+    /// CSS `screen` mix-blend-mode compositing operator.
     Screen,
+    /// CSS `overlay` mix-blend-mode compositing operator.
     Overlay,
+    /// CSS `darken` mix-blend-mode compositing operator.
     Darken,
+    /// CSS `lighten` mix-blend-mode compositing operator.
     Lighten,
+    /// CSS `color-dodge` mix-blend-mode compositing operator.
     ColorDodge,
+    /// CSS `color-burn` mix-blend-mode compositing operator.
     ColorBurn,
+    /// CSS `hard-light` mix-blend-mode compositing operator.
     HardLight,
+    /// CSS `soft-light` mix-blend-mode compositing operator.
     SoftLight,
+    /// CSS `difference` mix-blend-mode compositing operator.
     Difference,
+    /// CSS `exclusion` mix-blend-mode compositing operator.
     Exclusion,
+    /// CSS `hue` mix-blend-mode compositing operator.
     Hue,
+    /// CSS `saturation` mix-blend-mode compositing operator.
     Saturation,
+    /// CSS `color` mix-blend-mode compositing operator.
     Color,
+    /// CSS `luminosity` mix-blend-mode compositing operator.
     Luminosity,
 }
 
@@ -175,36 +195,66 @@ impl PrintAsCssValue for StyleMixBlendMode {
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleCursor {
+    /// Cursor indicating an alias or shortcut will be created on drop.
     Alias,
+    /// Omnidirectional pan/scroll cursor.
     AllScroll,
+    /// Plus-shaped cell selection cursor used in spreadsheets and grids.
     Cell,
+    /// Vertical divider cursor for resizing table/pane columns horizontally.
     ColResize,
+    /// Cursor indicating a context menu can be opened at this location.
     ContextMenu,
+    /// Cursor indicating the dragged item will be copied on drop.
     Copy,
+    /// Precise crosshair target cursor.
     Crosshair,
+    /// Default platform arrow cursor.
     #[default]
     Default,
+    /// East (right edge) horizontal resize cursor.
     EResize,
+    /// East-west bidirectional horizontal resize cursor.
     EwResize,
+    /// Open hand cursor indicating content can be grabbed.
     Grab,
+    /// Closed hand cursor indicating content is actively being dragged.
     Grabbing,
+    /// Help cursor (arrow accompanied by a question mark).
     Help,
+    /// Four-way move cursor indicating a draggable element.
     Move,
+    /// North (top edge) vertical resize cursor.
     NResize,
+    /// North-south bidirectional vertical resize cursor.
     NsResize,
+    /// North-east/south-west diagonal bidirectional resize cursor.
     NeswResize,
+    /// North-west/south-east diagonal bidirectional resize cursor.
     NwseResize,
+    /// Pointing hand cursor typically shown over interactive links and buttons.
     Pointer,
+    /// Background activity cursor (arrow combined with small spinner).
     Progress,
+    /// Horizontal divider cursor for resizing table/pane rows vertically.
     RowResize,
+    /// South (bottom edge) vertical resize cursor.
     SResize,
+    /// South-east (bottom-right corner) diagonal resize cursor.
     SeResize,
+    /// Horizontal I-beam text selection cursor.
     Text,
+    /// Inherit the cursor from the parent DOM node or platform default.
     Unset,
+    /// Vertical I-beam cursor for selecting vertical text.
     VerticalText,
+    /// West (left edge) horizontal resize cursor.
     WResize,
+    /// Busy hourglass/spinner cursor indicating the application is unresponsive.
     Wait,
+    /// Magnifying glass with plus cursor indicating zoom-in action.
     ZoomIn,
+    /// Magnifying glass with minus cursor indicating zoom-out action.
     ZoomOut,
 }
 
@@ -274,14 +324,19 @@ pub mod parsers {
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C)]
     pub struct PercentageParseErrorWithInput {
+        /// Underlying percentage parse failure variant.
         pub error: PercentageParseError,
+        /// Original input slice that failed percentage parsing.
         pub input: AzString,
     }
 
+    /// Owned parse error returned when parsing a CSS `opacity` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum OpacityParseErrorOwned {
+        /// Parse error `parse percentage` while parsing `opacity`.
         ParsePercentage(PercentageParseErrorWithInput),
+        /// Parse error `out of range` while parsing `opacity`.
         OutOfRange(AzString),
     }
 
@@ -340,10 +395,13 @@ pub mod parsers {
         Negative(s) => format!("Invalid zoom value \"{}\": must not be negative", s),
     }}
 
+    /// Owned parse error returned when parsing a `zoom` CSS value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum ZoomParseErrorOwned {
+        /// Percentage literal could not be parsed.
         ParsePercentage(PercentageParseErrorWithInput),
+        /// Percentage or zoom factor cannot be negative.
         Negative(AzString),
     }
 
@@ -405,9 +463,11 @@ pub mod parsers {
     }}
     impl_from!(InvalidValueErr<'a>, StyleVisibilityParseError::InvalidValue);
 
+    /// Owned parse error returned when parsing a CSS `style visibility` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum StyleVisibilityParseErrorOwned {
+        /// Invalid or unrecognized `style visibility` token.
         InvalidValue(InvalidValueErrOwned),
     }
 
@@ -458,9 +518,11 @@ pub mod parsers {
     }}
     impl_from!(InvalidValueErr<'a>, MixBlendModeParseError::InvalidValue);
 
+    /// Owned parse error returned when parsing a CSS `mix blend mode` value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum MixBlendModeParseErrorOwned {
+        /// Invalid or unrecognized `mix blend mode` token.
         InvalidValue(InvalidValueErrOwned),
     }
 
@@ -524,9 +586,11 @@ pub mod parsers {
     }}
     impl_from!(InvalidValueErr<'a>, CursorParseError::InvalidValue);
 
+    /// Owned parse error returned when parsing a `cursor` CSS value fails.
     #[derive(Debug, Clone, PartialEq, Eq)]
     #[repr(C, u8)]
     pub enum CursorParseErrorOwned {
+        /// Unrecognized or invalid `cursor` keyword or token.
         InvalidValue(InvalidValueErrOwned),
     }
 
@@ -782,16 +846,21 @@ mod tests {
 // -- StyleObjectFit --
 
 /// CSS object-fit property: how replaced element content is fitted to its box.
-/// CSS Images Level 3 §5.5
+/// CSS Images Level 3 Section 5.5
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleObjectFit {
+    /// CSS `object-fit: fill`.
     #[default]
     Fill,
+    /// CSS `object-fit: contain`.
     Contain,
+    /// CSS `object-fit: cover`.
     Cover,
+    /// CSS `object-fit: none`.
     None,
+    /// CSS `object-fit: scale-down`.
     ScaleDown,
 }
 
@@ -827,10 +896,12 @@ crate::impl_display! { StyleObjectFitParseError<'a>, {
     InvalidValue(val) => format!("Invalid object-fit value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style object fit` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleObjectFitParseErrorOwned {
+    /// Invalid or unrecognized `style object fit` token.
     InvalidValue(crate::AzString),
 }
 
@@ -875,14 +946,17 @@ pub fn parse_style_object_fit(input: &str) -> Result<StyleObjectFit, StyleObject
 // -- StyleTextOrientation --
 
 /// CSS text-orientation property for vertical writing modes.
-/// CSS Writing Modes Level 4 §5.1
+/// CSS Writing Modes Level 4 Section 5.1
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
 pub enum StyleTextOrientation {
+    /// CSS `text-orientation: mixed`.
     #[default]
     Mixed,
+    /// CSS `text-orientation: upright`.
     Upright,
+    /// CSS `text-orientation: sideways`.
     Sideways,
 }
 
@@ -916,10 +990,12 @@ crate::impl_display! { StyleTextOrientationParseError<'a>, {
     InvalidValue(val) => format!("Invalid text-orientation value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style text orientation` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextOrientationParseErrorOwned {
+    /// Invalid or unrecognized `style text orientation` token.
     InvalidValue(crate::AzString),
 }
 
@@ -964,11 +1040,13 @@ pub fn parse_style_text_orientation(
 // -- StyleObjectPosition --
 
 /// CSS object-position property: position of replaced element content within its box.
-/// CSS Images Level 3 §5.6 — default: `50% 50%` (centered)
+/// CSS Images Level 3 Section 5.6 - default: `50% 50%` (centered)
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleObjectPosition {
+    /// Horizontal replaced-content alignment (`object-position`).
     pub horizontal: crate::props::style::background::BackgroundPositionHorizontal,
+    /// Vertical replaced-content alignment (`object-position`).
     pub vertical: crate::props::style::background::BackgroundPositionVertical,
 }
 
@@ -1016,10 +1094,12 @@ crate::impl_display! { StyleObjectPositionParseError<'a>, {
     InvalidValue(val) => format!("Invalid object-position value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style object position` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleObjectPositionParseErrorOwned {
+    /// Invalid or unrecognized `style object position` token.
     InvalidValue(crate::AzString),
 }
 
@@ -1145,7 +1225,9 @@ pub fn parse_style_object_position(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AspectRatioValue {
+    /// Horizontal aspect-ratio numerator.
     pub width: u32,
+    /// Vertical aspect-ratio denominator.
     pub height: u32,
 }
 
@@ -1169,7 +1251,7 @@ impl AspectRatioValue {
 // repr(C,u8) FFI enum: boxing the large variant would change the C ABI (api.json bindings); size
 // disparity accepted
 /// CSS aspect-ratio property: preferred aspect ratio for the box.
-/// CSS Box Sizing Level 4 §6 — values: `auto | <ratio>` (initial: `auto`)
+/// CSS Box Sizing Level 4 Section 6 - values: `auto | <ratio>` (initial: `auto`)
 ///
 /// Stored as width/height ratio. Auto means no preferred ratio.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1216,10 +1298,12 @@ crate::impl_display! { StyleAspectRatioParseError<'a>, {
     InvalidValue(val) => format!("Invalid aspect-ratio value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `style aspect ratio` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleAspectRatioParseErrorOwned {
+    /// Invalid or unrecognized `style aspect ratio` token.
     InvalidValue(crate::AzString),
 }
 

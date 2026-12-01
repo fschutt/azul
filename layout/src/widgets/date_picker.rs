@@ -163,6 +163,16 @@ const WEEKDAY_NAMES: [AzString; 7] = [
 ];
 
 /// Callback type invoked when the selected day or displayed month/year changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `DatePickerState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DatePickerOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, DatePickerState) -> Update;
 impl_widget_callback!(
@@ -190,9 +200,10 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DatePicker {
+    /// Wrapped selected calendar date and change callback.
     pub state: DatePickerStateWrapper,
     /// Style for the outer container.
-    /// Style for the container, or `None` for "no opinion" — in which case the
+    /// Style for the container, or `None` for "no opinion" - in which case the
     /// widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -205,7 +216,7 @@ pub struct DatePicker {
     /// forwarded into the accessibility declaration it already builds.
     pub accessibility_name: OptionString,
     /// The HTML `name` the value is submitted under in a
-    /// [`crate::widgets::form::Form`]; `None` keeps it out of the form data.
+    /// `Form`; `None` keeps it out of the form data.
     pub name: OptionString,
     /// Today's date, marked in the grid with a ring when its month is the
     /// one displayed (a to-do bar's mini calendar, a booking calendar); `None`
@@ -213,12 +224,12 @@ pub struct DatePicker {
     /// the time zone.
     pub today: OptionDatePickerState,
     /// The first day of a range the grid lights - the days an app shows (a
-    /// calendar's week, work week or month) - with [`Self::range_end`] its
+    /// calendar's week, work week or month) - with `range_end` its
     /// last: each day of it the displayed month has wears a wash under its
     /// face's ring (and the in-range class, so a repaint keeps it). `None`
     /// lights nothing.
     pub range_start: OptionDatePickerState,
-    /// The last day of the lit range (see [`Self::range_start`]).
+    /// The last day of the lit range (see `range_start`).
     pub range_end: OptionDatePickerState,
     /// What the picker picks: a day, a month or an ISO week.
     pub mode: DatePickerMode,
@@ -344,7 +355,7 @@ impl DatePickerLook {
     }
 }
 
-/// What a [`DatePicker`] picks - one calendar, the three HTML date inputs.
+/// What a `DatePicker` picks - one calendar, the three HTML date inputs.
 ///
 /// The state is the same `(year, month, day)` in every mode, so every mode
 /// shares the calendar math and the popup: `Month` ignores the day (it is kept
@@ -373,15 +384,17 @@ impl DatePickerMode {
     }
 }
 
-/// Wraps [`DatePickerState`] together with its change callback.
+/// Wraps `DatePickerState` together with its change callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DatePickerStateWrapper {
+    /// Current inner widget state struct passed to `DatePickerState` callbacks.
     pub inner: DatePickerState,
+    /// Optional callback invoked when the selected date changes.
     pub on_change: OptionDatePickerOnChange,
 }
 
-/// State of a [`DatePicker`]: the displayed month/year and the selected day.
+/// State of a `DatePicker`: the displayed month/year and the selected day.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct DatePickerState {
@@ -1112,6 +1125,18 @@ impl DatePicker {
         self
     }
 
+    /// Creates a new `DatePicker` showing `year`/`month` with `day` selected.
+    /// `month` is clamped to `1..=12` and `day` to `1..=days_in_month`.
+    ///
+    /// # Arguments
+    ///
+    /// * `year` - Year value as `u32` (for example `0` or `1`).
+    /// * `month` - Month value as `u32` (for example `0` or `1`).
+    /// * `day` - Day value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DatePicker` instance ready for configuration or use.
     #[must_use]
     pub fn create(year: u32, month: u32, day: u32) -> Self {
         let month = month.clamp(1, 12);
@@ -1161,12 +1186,30 @@ impl DatePicker {
 
     /// `<input type=month>`: picks a year and a month (value `YYYY-MM`). The
     /// calendar is the year over a grid of its twelve months.
+    ///
+    /// # Arguments
+    ///
+    /// * `year` - Year value as `u32` (for example `0` or `1`).
+    /// * `month` - Month value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DatePicker` instance initialized via `create_month` (for example `DatePicker::create_month(...)`).
     #[must_use]
     pub fn create_month(year: u32, month: u32) -> Self {
         Self::create(year, month, 1).with_mode(DatePickerMode::Month)
     }
 
     /// Creates an ISO 8601 week picker (`YYYY-Www`) initialized to `year` and `week` (clamped to valid weeks in `year`).
+    ///
+    /// # Arguments
+    ///
+    /// * `year` - Year value as `u32` (for example `0` or `1`).
+    /// * `week` - Week value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DatePicker` instance initialized via `create_week` (for example `DatePicker::create_week(...)`).
     #[must_use]
     pub fn create_week(year: u32, week: u32) -> Self {
         let (y, m, d) = iso_week_monday(year, week);
@@ -1248,6 +1291,11 @@ impl DatePicker {
     }
 
     /// Sets the callback invoked when the selection or month changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DatePickerOnChangeCallback` invoked by `DatePicker::set_on_change` (`DatePickerOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<DatePickerOnChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -1261,6 +1309,15 @@ impl DatePicker {
     }
 
     /// Builder variant of `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DatePickerOnChangeCallback` invoked by `DatePicker::with_on_change` (`DatePickerOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DatePicker` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<DatePickerOnChangeCallback>>(
         mut self,
@@ -1283,6 +1340,10 @@ impl DatePicker {
     /// (closed) popup. The look comes from the theme module
     /// (`themes::flat::date_picker` / `themes::flora::date_picker`); `None` carries both
     /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DatePicker::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;
@@ -1490,9 +1551,9 @@ pub(crate) fn build(picker: DatePicker, look: &DatePickerLook) -> Dom {
 }
 
 /// Which weekday a calendar row starts on. The date grid starts on the
-/// picker's [`DatePicker::week_start`] (Sunday unless the app says Monday -
+/// picker's `DatePicker::week_start` (Sunday unless the app says Monday -
 /// a calendar whose weeks run Monday to Sunday); the ISO week grid is always
-/// Monday-first, so one row IS one week.
+/// Monday-first, so one row is one week.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum DatePickerWeekStart {

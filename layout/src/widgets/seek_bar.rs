@@ -57,6 +57,16 @@ pub struct SeekBarState {
 }
 
 /// Callback function type invoked when the user seeks.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `SeekBarState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SeekBarOnSeekCallbackType = extern "C" fn(RefAny, CallbackInfo, SeekBarState) -> Update;
 impl_widget_callback!(
     SeekBarOnSeek,
@@ -174,6 +184,15 @@ pub struct SeekBar {
 
 impl SeekBar {
     /// A bar at `position_s` of `duration_s`.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
+    /// * `duration_s` - Duration s value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SeekBar` instance ready for configuration or use.
     #[must_use]
     pub const fn create(position_s: f64, duration_s: f64) -> Self {
         Self {
@@ -251,6 +270,11 @@ impl SeekBar {
     }
 
     /// The hook told every seek.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `SeekBarOnSeekCallback` invoked by `SeekBar::set_on_seek` (`SeekBarOnSeekCallback` callback wrapper).
     pub fn set_on_seek<C: Into<SeekBarOnSeekCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_seek = Some(SeekBarOnSeek {
             refany: data,
@@ -260,6 +284,15 @@ impl SeekBar {
     }
 
     /// Builder method for `set_on_seek`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `SeekBarOnSeekCallback` invoked by `SeekBar::with_on_seek` (`SeekBarOnSeekCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SeekBar` with `on seek` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_seek<C: Into<SeekBarOnSeekCallback>>(
         mut self,
@@ -306,6 +339,10 @@ impl SeekBar {
 
     /// The bar's DOM: the pinned theme's look, or (unpinned) both looks in their `@theme`
     /// blocks, the app theme picking.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `SeekBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};
@@ -317,6 +354,16 @@ impl SeekBar {
     }
 
     /// Updates a mounted `SeekBar` at `node` to `position_s` seconds in place (skipped while dragging; `false` if invalid).
+    ///
+    /// # Arguments
+    ///
+    /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
+    /// * `node` - Node parameter (`DomNodeId`, passed as `DomNodeId`).
+    /// * `position_s` - Position s value as `f64` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `update_position` succeeded or matched, or `false` otherwise.
     pub fn update_position(info: &mut CallbackInfo, node: DomNodeId, position_s: f64) -> bool {
         let Some(first) = info.get_first_child(node) else {
             return false;
@@ -401,6 +448,15 @@ pub struct SeekThumbnail {
 
 impl SeekThumbnail {
     /// The picture `image`, standing from `at_s` seconds.
+    ///
+    /// # Arguments
+    ///
+    /// * `at_s` - At s value as `f32` (for example `1.0`).
+    /// * `image` - Encoded or decoded `ImageRef` asset handle (for example `ImageRef::decode_png(...)`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SeekThumbnail` instance ready for configuration or use.
     #[must_use]
     pub const fn create(at_s: f32, image: azul_core::resources::ImageRef) -> Self {
         Self { at_s, image }

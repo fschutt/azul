@@ -37,7 +37,7 @@ pub const SIDE_ID: &str = "shell-side";
 /// navigation pane, the document, an optional side pane, a status bar.
 ///
 /// The preset holds the panes; the chrome (title row, ribbon, backstage,
-/// status bar, the F6 / splitter hooks, the theme) is the [`OfficeShell`]'s:
+/// status bar, the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
 /// `DocumentShell::create(doc).office_shell().with_ribbon(ribbon)`.
 #[repr(C)]
 #[derive(Debug, Clone)]

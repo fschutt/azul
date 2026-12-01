@@ -21,13 +21,21 @@ use crate::props::basic::angle::parse_angle_value;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum DirectionCorner {
+    /// Point toward the right edge (`to right`).
     Right,
+    /// Point toward the left edge (`to left`).
     Left,
+    /// Point toward the top edge (`to top`).
     Top,
+    /// Point toward the bottom edge (`to bottom`).
     Bottom,
+    /// Point diagonally toward the top-right corner (`to top right`).
     TopRight,
+    /// Point diagonally toward the top-left corner (`to top left`).
     TopLeft,
+    /// Point diagonally toward the bottom-right corner (`to bottom right`).
     BottomRight,
+    /// Point diagonally toward the bottom-left corner (`to bottom left`).
     BottomLeft,
 }
 
@@ -57,6 +65,7 @@ impl PrintAsCssValue for DirectionCorner {
 }
 
 impl DirectionCorner {
+    /// Returns the corner opposite to this one (e.g. `TopLeft` -> `BottomRight`).
     #[must_use]
     pub const fn opposite(&self) -> Self {
         use self::DirectionCorner::{
@@ -137,12 +146,13 @@ pub struct DirectionCorners {
     pub dir_to: DirectionCorner,
 }
 
-/// CSS direction (necessary for gradients). Can either be a fixed angle or
-/// a direction ("to right" / "to left", etc.).
+/// Gradient direction expressed either as an angle or a named direction (such as `to right`).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum Direction {
+    /// Linear direction given by an explicit `AngleValue`.
     Angle(AngleValue),
+    /// Linear direction between opposite corners/edges (`DirectionCorner`).
     FromTo(DirectionCorners),
 }
 
@@ -255,9 +265,11 @@ impl_display! { CssDirectionCornerParseError<'a>, {
     InvalidDirection(val) => format!("Invalid direction: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `css direction corner` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssDirectionCornerParseErrorOwned {
+    /// Parse error `invalid direction` while parsing `css direction corner`.
     InvalidDirection(AzString),
 }
 
@@ -306,13 +318,19 @@ impl From<ParseFloatError> for CssDirectionParseError<'_> {
 impl_from! { CssDirectionCornerParseError<'a>, CssDirectionParseError::CornerError }
 impl_from! { CssAngleValueParseError<'a>, CssDirectionParseError::AngleError }
 
+/// Owned parse error returned when parsing a CSS `css direction` value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssDirectionParseErrorOwned {
+    /// Invalid or unrecognized `css direction` token.
     Error(AzString),
+    /// Parse error `invalid arguments` while parsing `css direction`.
     InvalidArguments(AzString),
+    /// Parse error `parse float` while parsing `css direction`.
     ParseFloat(crate::props::basic::error::ParseFloatError),
+    /// Parse error `corner error` while parsing `css direction`.
     CornerError(CssDirectionCornerParseErrorOwned),
+    /// Parse error `angle error` while parsing `css direction`.
     AngleError(CssAngleValueParseErrorOwned),
 }
 

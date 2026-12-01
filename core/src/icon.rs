@@ -170,20 +170,19 @@ const FONT_ICON_DATA_TYPE_NAME: &str = "FontIconData";
 
 // Icon Resolver Callback
 
-/// Callback type for resolving icon data to a `StyledDom`.
+/// Callback signature that resolves an `<icon>` DOM node into replacement DOM content.
 ///
-/// Parameters:
-/// - `icon_data`: The `RefAny` data from the icon pack (cloned, or None if not found)
-/// - `original_icon_dom`: The original icon node's `StyledDom` (contains inline styles, a11y info,
-///   `icon_name`)
-/// - `system_style`: Current system style (theme, colors, etc.)
+/// Note: `icon_name` can be read via `original_icon_node.get_node_type()` (`NodeType::Icon(name)`).
 ///
-/// Returns: A `StyledDom` that will replace the icon node.
-/// The resolver should copy relevant styles from `original_icon_dom` to the result.
-/// Return an empty `StyledDom` to show a placeholder or nothing.
+/// # Arguments
 ///
-/// Note: `icon_name` is accessible via `original_icon_dom.node_data[0].get_node_type()` →
-/// `NodeType::Icon(name)`
+/// * `icon_data` - Optional `RefAny` data looked up from the icon pack (`OptionRefAny::None` when no data was registered).
+/// * `original_icon_node` - Borrowed reference to the original icon `NodeData` carrying inline attributes, styles, accessibility info, and `NodeType::Icon(name)`.
+/// * `system_style` - Borrowed `SystemStyle` describing active platform theme, dark mode, accent colors, and metrics.
+///
+/// # Returns
+///
+/// Replacement `Dom` subtree rendered in place of the icon node (for example an SVG or image `Dom`, or `Dom::create_div()` as an empty fallback).
 pub type IconResolverCallbackType = extern "C" fn(
     icon_data: OptionRefAny,
     original_icon_node: &NodeData,
@@ -297,7 +296,9 @@ impl IconVariants {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct IconColorMapping {
+    /// Source color in SVG/icon artwork to replace.
     pub from: ColorU,
+    /// Target replacement color.
     pub to: ColorU,
 }
 
@@ -327,7 +328,9 @@ impl_vec_partialeq!(IconColorMapping, IconColorMappingVec);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct IconModeColors {
+    /// Palette used in light mode windows.
     pub light: ColorU,
+    /// Palette used in dark mode windows.
     pub dark: ColorU,
 }
 
@@ -386,8 +389,11 @@ pub enum IconRecolor {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct IconMeta {
+    /// Theme-specific variant specs (light, dark, high-contrast) resolving this icon.
     pub variants: IconVariants,
+    /// Tinting or palette substitution policy applied when rendering the icon.
     pub recolor: IconRecolor,
+    /// Target visual weight / contrast surface the source artwork was authored for.
     pub designed_for: IconDesignedFor,
     /// The artwork is one colour on alpha, so flooding it through its alpha
     /// recolours it without losing detail. Required for `CurrentColor` and
@@ -404,6 +410,10 @@ impl Default for IconMeta {
 
 impl IconMeta {
     /// Creates default icon metadata for font icons, tinting the glyph to match the current text color.
+    ///
+    /// # Returns
+    ///
+    /// A new `IconMeta` instance initialized via `create_for_font` (for example `IconMeta::create_for_font(...)`).
     #[must_use]
     pub fn for_font() -> Self {
         Self {
@@ -415,6 +425,10 @@ impl IconMeta {
     }
 
     /// Creates default icon metadata for bitmap images, preserving original colors without recoloring.
+    ///
+    /// # Returns
+    ///
+    /// A new `IconMeta` instance initialized via `create_for_image` (for example `IconMeta::create_for_image(...)`).
     #[must_use]
     pub fn for_image() -> Self {
         Self {
@@ -426,6 +440,10 @@ impl IconMeta {
     }
 
     /// Monochrome ink on alpha that a tint may flood (a symbolic PNG).
+    ///
+    /// # Returns
+    ///
+    /// A new `IconMeta` instance initialized via `create_for_mask` (for example `IconMeta::create_for_mask(...)`).
     #[must_use]
     pub fn for_mask() -> Self {
         Self {
@@ -437,47 +455,114 @@ impl IconMeta {
     }
 
     /// Returns whether this icon is a monochrome alpha mask that can be tinted with text color.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_mask_artwork(&self) -> bool {
         self.monochrome || matches!(self.recolor, IconRecolor::Mask)
     }
 
+    /// Replaces the icon's theme variant lookup specs and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `variants` - Variants parameter (`IconVariants`, passed as `IconVariants`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `variants` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_variants(mut self, variants: IconVariants) -> Self {
         self.variants = variants;
         self
     }
 
+    /// Sets the light-mode variant icon spec and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Spec string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `light variant` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_light_variant(mut self, spec: impl Into<AzString>) -> Self {
         self.variants.light = OptionString::Some(spec.into());
         self
     }
 
+    /// Sets the dark-mode variant icon spec and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Spec string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `dark variant` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_dark_variant(mut self, spec: impl Into<AzString>) -> Self {
         self.variants.dark = OptionString::Some(spec.into());
         self
     }
 
+    /// Sets the high-contrast variant icon spec and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `spec` - Spec string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `high contrast variant` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_high_contrast_variant(mut self, spec: impl Into<AzString>) -> Self {
         self.variants.high_contrast = OptionString::Some(spec.into());
         self
     }
 
+    /// Sets the tinting / recoloring policy and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `recolor` - Recolor parameter (`IconRecolor`, passed as `IconRecolor`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `recolor` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_recolor(mut self, recolor: IconRecolor) -> Self {
         self.recolor = recolor;
         self
     }
 
+    /// Sets the target surface polarity (`designed_for`) and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `designed_for` - Designed for parameter (`IconDesignedFor`, passed as `IconDesignedFor`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `designed for` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_designed_for(mut self, designed_for: IconDesignedFor) -> Self {
         self.designed_for = designed_for;
         self
     }
 
+    /// Marks whether the icon artwork should be flood-tinted through its alpha channel and returns the updated metadata.
+    ///
+    /// # Arguments
+    ///
+    /// * `monochrome` - Boolean flag controlling `monochrome` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `IconMeta` with `monochrome` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_monochrome(mut self, monochrome: bool) -> Self {
         self.monochrome = monochrome;
@@ -652,7 +737,7 @@ pub const ICON_PACK_UNRANKED: u32 = u32::MAX;
 /// When `App::run()` is called, it gets converted to Arc<Mutex<IconProviderInner>>
 /// and cloned to each window.
 ///
-/// Icons are stored in a nested map: `pack_name` → (`icon_name` → `RefAny`)
+/// Icons are stored in a nested map: `pack_name` -> (`icon_name` -> `RefAny`)
 /// This allows:
 /// - Multiple packs with different sources (app-images, material-icons, etc.)
 /// - Easy unregistration of entire packs
@@ -660,13 +745,14 @@ pub const ICON_PACK_UNRANKED: u32 = u32::MAX;
 #[repr(C)]
 pub struct IconProviderHandle {
     /// Boxed inner data - Box<T> is repr(C) compatible (single pointer).
-    /// `ManuallyDrop` so the Box is freed ONLY by our `Drop` (gated on
+    /// `ManuallyDrop` so the Box is freed only by our `Drop` (gated on
     /// `run_destructor`), never by drop-glue. The codegen Az wrapper nests an
     /// `AzIconProviderHandle` field (in `AzAppConfig`) whose own `Drop` re-runs
-    /// `_delete` -> `drop_in_place::<IconProviderHandle>` on the SAME bytes; with
+    /// `_delete` -> `drop_in_place::<IconProviderHandle>` on the same bytes; with
     /// a bare `Box` the glue freed it a second time -> double free. Same
     /// convention as `GlContextPtr` / `CssPropertyCachePtr`.
     pub inner: ManuallyDrop<Box<IconProviderInner>>,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -913,12 +999,24 @@ impl IconProviderInner {
 
 impl IconProviderHandle {
     /// Creates an empty icon provider with the default resolver.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `IconProviderHandle` instance ready for configuration or use.
     #[must_use]
     pub fn new() -> Self {
         Self::with_resolver(default_icon_resolver)
     }
 
     /// Creates an icon provider with a custom resolver callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `resolver` - Callback of type `IconResolverCallbackType` invoked by `IconProviderHandle::with_resolver` (`IconResolverCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A new `IconProviderHandle` instance initialized via `with_resolver` (for example `IconProviderHandle::with_resolver(...)`).
     pub fn with_resolver(resolver: IconResolverCallbackType) -> Self {
         Self {
             inner: ManuallyDrop::new(Box::new(IconProviderInner {
@@ -942,16 +1040,31 @@ impl IconProviderHandle {
     }
 
     /// Sets the resolver callback for this icon provider.
+    ///
+    /// # Arguments
+    ///
+    /// * `resolver` - Callback of type `IconResolverCallbackType` invoked by `IconProviderHandle::set_resolver` (`IconResolverCallbackType` callback wrapper).
     pub fn set_resolver(&mut self, resolver: IconResolverCallbackType) {
         self.inner.resolver = resolver;
     }
 
     /// Registers an icon in `pack_name` under `icon_name`, creating the pack if needed.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
     pub fn register_icon(&mut self, pack_name: &str, icon_name: &str, data: RefAny) {
         self.inner.insert_icon(pack_name, icon_name, data);
     }
 
     /// Removes `icon_name` from `pack_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
     pub fn unregister_icon(&mut self, pack_name: &str, icon_name: &str) {
         let now_empty = self.inner.icons.get_mut(pack_name).is_some_and(|pack| {
             pack.remove(&icon_name.to_lowercase());
@@ -963,12 +1076,21 @@ impl IconProviderHandle {
     }
 
     /// Removes all icons in `pack_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
     pub fn unregister_pack(&mut self, pack_name: &str) {
         self.inner.remove_pack(pack_name);
     }
 
     /// Sets the search priority (`rank`) for `pack_name`.
     /// Lower ranks are searched first, equal ranks follow registration order, and unranked packs are searched last.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `rank` - Rank value as `u32` (for example `0` or `1`).
     pub fn set_pack_rank(&mut self, pack_name: &str, rank: u32) {
         self.inner.pack_ranks.insert(pack_name.to_string(), rank);
     }
@@ -977,6 +1099,11 @@ impl IconProviderHandle {
     ///
     /// Conditions use comma-separated `key=value` terms where all terms must match (such as `theme=flora`, `mode=dark`, `os=...`, `contrast=high`, or `app=...`).
     /// Unrecognized terms evaluate to `false`, pack-qualified lookups (`pack:name`) bypass conditions, and lookups without a window context skip conditional packs.
+    ///
+    /// # Arguments
+    ///
+    /// * `pack_name` - Pack name string (for example `"Hello"`).
+    /// * `apply_if` - Apply if string (for example `"Hello"`).
     pub fn set_pack_condition(&mut self, pack_name: &str, apply_if: &str) {
         let conditions = parse_icon_apply_if(apply_if);
         if conditions.is_empty() {
@@ -990,6 +1117,12 @@ impl IconProviderHandle {
 
     /// Adds a global remap rule that renders `icon_name` as `target_spec` while `apply_if` matches (empty applies unconditionally).
     /// Rules are evaluated in insertion order against the live window context, and the first matching target wins.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    /// * `apply_if` - Apply if string (for example `"Hello"`).
+    /// * `target_spec` - Target spec string (for example `"Hello"`).
     pub fn add_icon_remap_rule(&mut self, icon_name: &str, apply_if: &str, target_spec: &str) {
         self.inner.add_remap_rule(
             icon_name,
@@ -1003,6 +1136,13 @@ impl IconProviderHandle {
 
     /// Adds an icon remap rule scoped to `theme`, matching while that theme is in the window's active theme chain.
     /// Rules for earlier themes in the chain take precedence over later themes and global rules.
+    ///
+    /// # Arguments
+    ///
+    /// * `theme` - Theme string (for example `"Hello"`).
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    /// * `apply_if` - Apply if string (for example `"Hello"`).
+    /// * `target_spec` - Target spec string (for example `"Hello"`).
     pub fn add_theme_icon_remap_rule(
         &mut self,
         theme: &str,
@@ -1021,6 +1161,10 @@ impl IconProviderHandle {
     }
 
     /// Sets the application name matched by `app=` terms in icon remap and pack conditions.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_name` - App name string (for example `"Hello"`).
     pub fn set_app_name(&mut self, app_name: &str) {
         self.inner.app_name = app_name.to_string();
     }
@@ -1033,12 +1177,28 @@ impl IconProviderHandle {
     }
 
     /// Looks up `icon_name` across all packs and returns the first match.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionRefAny::Some(RefAny)` when available, or `OptionRefAny::None` if absent.
     #[must_use]
     pub fn lookup(&self, icon_name: &str) -> Option<RefAny> {
         self.inner.lookup_spec(icon_name)
     }
 
     /// Returns whether `icon_name` exists in any pack.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn has_icon(&self, icon_name: &str) -> bool {
         self.inner.lookup_spec(icon_name).is_some()
@@ -1061,6 +1221,14 @@ impl IconProviderHandle {
     }
 
     /// Returns a debug description of the resolved entry for `icon_name`.
+    ///
+    /// # Arguments
+    ///
+    /// * `icon_name` - Symbolic icon identifier resolved by the active `IconProvider` (for example `"folder-open"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[allow(clippy::used_underscore_binding)] // intentional `_`-prefix (FFI/api.json pub field, or cfg-gated binding); access is deliberate
     #[must_use]
     pub fn debug_lookup(&self, icon_name: &str) -> AzString {

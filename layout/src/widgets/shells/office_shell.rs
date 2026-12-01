@@ -108,6 +108,16 @@ pub const STACK_CLASS: &str = "__azul-native-office-shell-stack";
 /// Callback invoked when F6 (or Shift+F6) moved the focus to a pane: the
 /// index of the pane in the cycle (the row's visible panes in order, then
 /// the right bar, then the bottom pane).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the pane in layout/focus order (for example `0`).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellOnPaneFocusCallbackType = extern "C" fn(RefAny, CallbackInfo, usize) -> Update;
 impl_widget_callback!(
     ShellOnPaneFocus,
@@ -131,9 +141,20 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback invoked while a splitter is dragged (or moved by its arrow
-/// keys): the index of the pane LEFT of (or above) the splitter and the new
+/// keys): the index of the pane left of (or above) the splitter and the new
 /// share that pane takes - what the app stores and hands back through
-/// [`ShellPane::with_ratio`] when it rebuilds.
+/// `ShellPane::with_ratio` when it rebuilds.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Zero-based index of the pane in layout/focus order (for example `0`).
+/// * New pane split ratio in `0.0..=1.0` (for example `0.25` for 25% width or height).
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellOnPaneResizeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, usize, f32) -> Update;
 impl_widget_callback!(

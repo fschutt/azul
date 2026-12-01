@@ -68,6 +68,16 @@ pub struct ShortcutRecorderEvent {
 }
 
 /// Callback invoked for a request from the field.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ShortcutRecorderEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShortcutRecorderOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ShortcutRecorderEvent) -> Update;
 impl_widget_callback!(
@@ -116,6 +126,10 @@ pub struct ShortcutRecorder {
 
 impl ShortcutRecorder {
     /// A field with no shortcut, not listening.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ShortcutRecorder` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self {
@@ -186,6 +200,11 @@ impl ShortcutRecorder {
     }
 
     /// The callback that hears every request.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ShortcutRecorderOnEventCallback` invoked by `ShortcutRecorder::set_on_event` (`ShortcutRecorderOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<ShortcutRecorderOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -199,6 +218,15 @@ impl ShortcutRecorder {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ShortcutRecorderOnEventCallback` invoked by `ShortcutRecorder::with_on_event` (`ShortcutRecorderOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ShortcutRecorder` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<ShortcutRecorderOnEventCallback>>(
         mut self,
@@ -262,6 +290,10 @@ impl ShortcutRecorder {
     }
 
     /// The field's DOM.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ShortcutRecorder::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let look = dialog_kit::look_for(self.theme);

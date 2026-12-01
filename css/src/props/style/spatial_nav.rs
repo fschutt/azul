@@ -23,14 +23,14 @@ use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 /// `spatial-navigation-action` - what an arrow key does on a scroll container.
 ///
 /// ```css
-/// .map     { spatial-navigation-action: scroll; }  /* arrows always pan   */
-/// .menu    { spatial-navigation-action: focus; }   /* arrows never scroll */
+/// .map { spatial-navigation-action: scroll; } /* arrows always pan */
+/// .menu { spatial-navigation-action: focus; } /* arrows never scroll */
 /// ```
 ///
-/// The default is [`Auto`](Self::Auto), which is the ordered fallback 9a-i-a
+/// The default is `Auto`, which is the ordered fallback 9a-i-a
 /// implements: move focus if there is somewhere to move it, otherwise scroll.
 ///
-/// NOT INHERITED. The property answers "what does an arrow do when THIS
+/// not INHERITED. The property answers "what does an arrow do when THIS
 /// element is the scroll container", and a container that pans is routinely
 /// full of ordinary focusable controls that must keep behaving normally -
 /// inheriting `scroll` into them would make every button inside a map
@@ -41,7 +41,7 @@ pub enum StyleSpatialNavigationAction {
     /// Move focus if a candidate lies in that direction; otherwise scroll.
     #[default]
     Auto,
-    /// Always move focus. If there is no candidate the container does NOT
+    /// Always move focus. If there is no candidate the container does not
     /// scroll - the search continues outward instead, so an arrow at the edge
     /// of a menu escapes it rather than nudging it.
     Focus,
@@ -73,8 +73,8 @@ impl PrintAsCssValue for StyleSpatialNavigationAction {
 /// not scroll - a toolbar, a dialog, a sidebar - so that arrow keys resolve
 /// among its descendants first and only leave it when nothing inside answers.
 ///
-/// NOT INHERITED, and for a sharper reason than the action property: it marks
-/// ONE element as a boundary. Inheriting it would make every descendant a
+/// not INHERITED, and for a sharper reason than the action property: it marks
+/// one element as a boundary. Inheriting it would make every descendant a
 /// boundary too, which is the same as having none - each nested container
 /// would trap navigation one level deeper until an arrow could not move at
 /// all.
@@ -99,7 +99,7 @@ impl PrintAsCssValue for StyleSpatialNavigationContain {
 
 /// `spatial-navigation-function` - how a spatial navigation container picks
 /// the next focus among the candidates in the pressed direction (css-nav-1
-/// §9.3).
+/// Section 9.3).
 ///
 /// ```css
 /// .tv-guide { spatial-navigation-contain: contain; spatial-navigation-function: grid; }
@@ -108,7 +108,7 @@ impl PrintAsCssValue for StyleSpatialNavigationContain {
 /// Read off the CONTAINER being searched, not off the focused element: the
 /// property "applies to spatial navigation containers".
 ///
-/// NOT INHERITED, per the spec. A nested container that wants `grid` says so
+/// not INHERITED, per the spec. A nested container that wants `grid` says so
 /// itself; a grid of cards holding a free-form toolbar must not force its rule
 /// onto the toolbar.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -154,7 +154,7 @@ impl core::fmt::Display for CssSpatialNavigationActionParseError<'_> {
     }
 }
 
-/// Owned mirror of [`CssSpatialNavigationActionParseError`].
+/// Owned mirror of `CssSpatialNavigationActionParseError`.
 // `AzString`, not `String`, and `#[repr(C, u8)]`, not bare `repr(C)`. Both
 // are FFI requirements this type cannot opt out of: it is reachable from the
 // exposed parse-error surface, the codegen builds its mirror from `AzString`,
@@ -165,6 +165,7 @@ impl core::fmt::Display for CssSpatialNavigationActionParseError<'_> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationActionParseErrorOwned {
+    /// Unrecognized or invalid `css spatial navigation action` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -205,7 +206,7 @@ impl core::fmt::Display for CssSpatialNavigationContainParseError<'_> {
     }
 }
 
-/// Owned mirror of [`CssSpatialNavigationContainParseError`].
+/// Owned mirror of `CssSpatialNavigationContainParseError`.
 // `AzString`, not `String`, and `#[repr(C, u8)]`, not bare `repr(C)`. Both
 // are FFI requirements this type cannot opt out of: it is reachable from the
 // exposed parse-error surface, the codegen builds its mirror from `AzString`,
@@ -216,6 +217,7 @@ impl core::fmt::Display for CssSpatialNavigationContainParseError<'_> {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationContainParseErrorOwned {
+    /// Unrecognized or invalid `css spatial navigation contain` keyword or token.
     InvalidValue(AzString),
 }
 
@@ -258,12 +260,13 @@ impl core::fmt::Display for CssSpatialNavigationFunctionParseError<'_> {
     }
 }
 
-/// Owned mirror of [`CssSpatialNavigationFunctionParseError`].
+/// Owned mirror of `CssSpatialNavigationFunctionParseError`.
 // `AzString` and `#[repr(C, u8)]` for the same FFI reasons as the two owned
 // errors above.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum CssSpatialNavigationFunctionParseErrorOwned {
+    /// Unrecognized or invalid `css spatial navigation function` keyword or token.
     InvalidValue(AzString),
 }
 

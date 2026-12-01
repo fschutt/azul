@@ -858,7 +858,7 @@ pub fn repair_kernel_plan(kernel_version: &str) -> ProvisionPlan {
 
 // ───────────────── One-call startup readiness check (DLL surface) ─────────────────
 
-/// Outcome of applying a remediation ([`VideoStartupCheck::remediate`]).
+/// Outcome of applying a remediation (`VideoStartupCheck::remediate`).
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct VideoProvisionOutcome {
@@ -880,12 +880,12 @@ impl From<ProvisionRunResult> for VideoProvisionOutcome {
     }
 }
 
-/// A single startup readiness check for hardware video decode — the function an
+/// A single startup readiness check for hardware video decode - the function an
 /// app calls once at launch (before its main loop) to decide whether to warn the
 /// user and offer a fix, instead of discovering a missing codec mid-session.
 ///
-/// Pure inspection: [`run`](Self::run) changes nothing. If it reports work to do,
-/// [`remediate`](Self::remediate) applies it (driver install and/or kernel
+/// Pure inspection: `run` changes nothing. If it reports work to do,
+/// `remediate` applies it (driver install and/or kernel
 /// repair) through the consent + pkexec path.
 #[repr(C)]
 #[derive(Debug, Clone)]
@@ -893,7 +893,7 @@ pub struct VideoStartupCheck {
     /// Hardware video decode is usable right now.
     pub hw_decode_ready: bool,
     /// A fresh boot reaches a *usable desktop*: the default kernel can reach root
-    /// (no initramfs shell) AND the display will light (no black-screen handoff on
+    /// (no initramfs shell) and the display will light (no black-screen handoff on
     /// proprietary NVIDIA + UEFI). The combined "safe to reboot" signal.
     pub boot_safe: bool,
     /// An automatic remediation exists (driver install and/or kernel repair).
@@ -951,6 +951,10 @@ fn display_ok() -> bool {
 
 impl VideoStartupCheck {
     /// Run all the readiness checks (call once at startup). Inspection only.
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoStartupCheck` instance initialized via `run` (for example `VideoStartupCheck::run(...)`).
     pub fn run() -> VideoStartupCheck {
         let probe = probe_hw_decode();
         let (boot_safe, boot_detail, kernel_repairable) = startup_boot_check();
@@ -1012,6 +1016,10 @@ impl VideoStartupCheck {
     }
 
     /// Applies the driver or boot repairs identified by `run` after user consent, using elevated privileges.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `VideoProvisionOutcome` value from `VideoStartupCheck::remediate`.
     pub fn remediate() -> VideoProvisionOutcome {
         Self::remediate_with_progress(&mut |_, _, _| {})
     }
@@ -1070,7 +1078,7 @@ impl VideoStartupCheck {
 
 /// Hardware **encode** capability + software fallback, so an app can warn the user
 /// when only software (x264) encoding is available on this machine. The encode-side
-/// mirror of [`VideoStartupCheck`]. Inspection only — changes nothing.
+/// mirror of `VideoStartupCheck`. Inspection only - changes nothing.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct VideoEncodeCheck {
@@ -1090,9 +1098,11 @@ pub struct VideoEncodeCheck {
 }
 
 impl VideoEncodeCheck {
-    /// Probe H.264 encode as this BUILD does it (its `VideoEncoder` engine),
-    /// the hardware, and the software fallback (call once at startup).
-    /// Inspection only.
+    /// Probe hardware + software H.264 encode (call once at startup). Inspection only. Warns when only software (x264) encoding is available on this machine.
+    ///
+    /// # Returns
+    ///
+    /// A new `VideoEncodeCheck` instance initialized via `run` (for example `VideoEncodeCheck::run(...)`).
     pub fn run() -> VideoEncodeCheck {
         let (hw, backend, hw_detail) = probe_hw_encode();
         let build = super::encode_engine_proven();

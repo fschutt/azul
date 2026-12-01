@@ -157,7 +157,7 @@ pub enum SummaryListEventKind {
     /// A row was clicked or reached with the keyboard: `index`, `id`, and
     /// the modifiers held (`shift` extends the selection from the anchor,
     /// `ctrl` toggles the row) - see
-    /// [`crate::widgets::list_selection::ListSelection::select`].
+    /// `select`.
     Select,
     /// A row was double-clicked or Enter was pressed on it: open it.
     Open,
@@ -205,6 +205,16 @@ pub struct SummaryListEvent {
 
 impl SummaryListEvent {
     /// A `kind` event on row `index` (id `id`), no text, no modifiers.
+    ///
+    /// # Arguments
+    ///
+    /// * `kind` - Kind parameter (`SummaryListEventKind`, passed as `SummaryListEventKind`).
+    /// * `index` - Zero-based item index (for example `0` for the first item).
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SummaryListEvent` instance ready for configuration or use.
     #[must_use]
     pub const fn create(kind: SummaryListEventKind, index: usize, id: u64) -> Self {
         Self {
@@ -220,6 +230,16 @@ impl SummaryListEvent {
 }
 
 /// Callback invoked for an action in the list.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `SummaryListEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type SummaryListOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, SummaryListEvent) -> Update;
 impl_widget_callback!(
@@ -257,7 +277,7 @@ pub enum SummaryRowKind {
 
 /// What the mark at the end of a message row stands for: mail's follow-up
 /// flag, a note's pin, or nothing. A press on a mark reports
-/// [`SummaryListEventKind::Flag`] whatever it stands for; the mark names
+/// `SummaryListEventKind::Flag` whatever it stands for; the mark names
 /// what the press does.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -330,6 +350,16 @@ pub struct SummaryRow {
 
 impl SummaryRow {
     /// A read, unflagged message `id` from `from` about `subject`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `from` - From string (for example `"Hello"`).
+    /// * `subject` - Subject string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SummaryRow` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, from: AzString, subject: AzString) -> Self {
         Self {
@@ -348,6 +378,14 @@ impl SummaryRow {
     }
 
     /// A group header titled `title`.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `SummaryRow` instance initialized via `create_group` (for example `SummaryRow::create_group(...)`).
     #[must_use]
     pub const fn create_group(title: AzString) -> Self {
         let mut row = Self::create(0, AzString::from_const_str(""), title);
@@ -646,6 +684,14 @@ pub(crate) static SUMMARY_LIST_META_BASE: &[CssPropertyWithConditions] = &[
 impl SummaryList {
     /// A list of `rows`, all of them (the window is the whole list), with
     /// no scopes, no search text, sorted by "Date", newest on top.
+    ///
+    /// # Arguments
+    ///
+    /// * `rows` - Rows parameter (`SummaryRowVec`, passed as `SummaryRowVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `SummaryList` instance ready for configuration or use.
     #[must_use]
     pub fn create(rows: SummaryRowVec) -> Self {
         let total_rows = rows.as_ref().len();
@@ -789,11 +835,25 @@ impl SummaryList {
     }
 
     /// A row was clicked or reached with the keyboard.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_select` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_select<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_select = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_select`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_select` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on select` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_select<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -805,11 +865,25 @@ impl SummaryList {
     }
 
     /// A row was double-clicked or Enter pressed on it.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_open` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_open<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_open = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_open`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_open` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on open` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_open<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -821,11 +895,25 @@ impl SummaryList {
     }
 
     /// A row's flag was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_flag` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_flag<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_flag = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_flag`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_flag` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on flag` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_flag<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -837,11 +925,25 @@ impl SummaryList {
     }
 
     /// Delete was pressed on a row.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_delete` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_delete<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_delete = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_delete`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_delete` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on delete` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_delete<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -853,11 +955,25 @@ impl SummaryList {
     }
 
     /// The sort field or the direction toggle was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_sort` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_sort<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_sort = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_sort`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_sort` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on sort` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_sort<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -869,11 +985,25 @@ impl SummaryList {
     }
 
     /// The search box changed.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_search` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_search<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_search = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_search`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_search` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on search` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_search<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -885,11 +1015,25 @@ impl SummaryList {
     }
 
     /// A scope button was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_scope` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_scope<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_scope = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_scope`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_scope` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on scope` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_scope<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -901,11 +1045,25 @@ impl SummaryList {
     }
 
     /// A scroll settled: the rows in view changed.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_scroll` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_scroll<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_scroll = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_scroll`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_scroll` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on scroll` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_scroll<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -917,11 +1075,25 @@ impl SummaryList {
     }
 
     /// A row was pressed and held: the app opens its quick-action sheet on `index` and `id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::set_on_long_press` (`SummaryListOnEventCallback` callback wrapper).
     pub fn set_on_long_press<C: Into<SummaryListOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_long_press = OptionSummaryListOnEvent::Some(SummaryListOnEvent::create(data, cb));
     }
 
-    /// [`Self::set_on_long_press`] for the builder chain.
+    /// `set_on_long_press` for the builder chain.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `SummaryListOnEventCallback` invoked by `SummaryList::with_on_long_press` (`SummaryListOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `SummaryList` with `on long press` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_long_press<C: Into<SummaryListOnEventCallback>>(
         mut self,
@@ -941,6 +1113,10 @@ impl SummaryList {
     }
 
     /// Builds the summary list DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `SummaryList::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

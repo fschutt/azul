@@ -59,9 +59,13 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub struct HotkeyModifiers {
+    /// Whether the Control modifier key must be held.
     pub ctrl: bool,
+    /// Whether the Alt (or Option on macOS) modifier key must be held.
     pub alt: bool,
+    /// Whether the Shift modifier key must be held.
     pub shift: bool,
+    /// Whether the Super / Command / Windows key must be held.
     pub meta: bool,
 }
 
@@ -75,6 +79,10 @@ impl HotkeyModifiers {
     };
 
     /// No modifier is required.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         !(self.ctrl || self.alt || self.shift || self.meta)
@@ -89,6 +97,14 @@ impl HotkeyModifiers {
     }
 
     /// Both sets together.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Other parameter (`HotkeyModifiers`, passed as `HotkeyModifiers`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `HotkeyModifiers` value from `HotkeyModifiers::union`.
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self {
@@ -118,6 +134,10 @@ impl HotkeyModifiers {
     }
 
     /// `primary_for` for the host this process runs on.
+    ///
+    /// # Returns
+    ///
+    /// A new `HotkeyModifiers` instance initialized via `primary` (for example `HotkeyModifiers::primary(...)`).
     #[must_use]
     pub fn primary() -> Self {
         Self::primary_for(crate::window::mac_shortcut_conventions())
@@ -134,6 +154,7 @@ impl HotkeyModifiers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GlobalHotkeyId {
+    /// Numeric registration identifier assigned to an active global hotkey.
     pub id: u32,
 }
 
@@ -141,7 +162,9 @@ pub struct GlobalHotkeyId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GlobalHotkey {
+    /// Modifier keys required alongside `key` to trigger the shortcut.
     pub modifiers: HotkeyModifiers,
+    /// Primary non-modifier key code for the global shortcut.
     pub key: VirtualKeyCode,
 }
 
@@ -238,7 +261,11 @@ pub enum GlobalHotkeyStatus {
 }
 
 impl GlobalHotkeyStatus {
-    /// `Pending` or `Active`: the accelerator counts as held.
+    /// `Pending` or `Active`: the registration counts as held.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_live(&self) -> bool {
         matches!(self, Self::Pending | Self::Active)
@@ -293,6 +320,16 @@ impl_vec_hash!(GlobalHotkeyCallbackData, GlobalHotkeyCallbackDataVec);
 
 impl GlobalHotkeyCallbackData {
     /// A declaration without a description.
+    ///
+    /// # Arguments
+    ///
+    /// * `hotkey` - Global keyboard shortcut definition (`GlobalHotkey`) (for example Ctrl+Shift+K).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `GlobalHotkeyCallbackData::create` (`CallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `GlobalHotkeyCallbackData` instance ready for configuration or use.
     #[must_use]
     pub const fn create(hotkey: GlobalHotkey, data: RefAny, callback: CoreCallback) -> Self {
         Self {
@@ -324,12 +361,15 @@ pub enum GlobalHotkeyOwner {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GlobalHotkeyInfo {
+    /// Registered hotkey definition requested by the application.
     pub hotkey: GlobalHotkey,
+    /// Registration outcome indicating whether the OS granted or rejected the shortcut.
     pub status: GlobalHotkeyStatus,
     /// The trigger as the DESKTOP reports it. On Wayland the user may have
     /// picked another one in the portal's dialog; everywhere else it is the
     /// combination's display string.
     pub trigger: AzString,
+    /// Source declaring this hotkey (static config vs. derived callback).
     pub owner: GlobalHotkeyOwner,
 }
 
@@ -378,7 +418,9 @@ pub fn status_in(snapshot: &[GlobalHotkeyInfo], hotkey: &GlobalHotkey) -> Global
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum GlobalHotkeyState {
+    /// The global shortcut was pressed down.
     Pressed,
+    /// The global shortcut was released.
     Released,
 }
 
@@ -388,7 +430,9 @@ pub enum GlobalHotkeyState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct GlobalHotkeyEvent {
+    /// Key and modifier combination that triggered the global hotkey event.
     pub hotkey: GlobalHotkey,
+    /// Whether the global hotkey transitioned to `Pressed` or `Released`.
     pub state: GlobalHotkeyState,
     /// Milliseconds on the backend's clock; 0 where the OS gives none.
     pub timestamp_ms: u64,
@@ -518,19 +562,25 @@ pub fn take_recorded_global_hotkeys() -> RecordedGlobalHotkeys {
 ///
 /// It serves an app with no `layout()` - a tray-only or background utility - or
 /// hotkeys that belong to no window. Declares through
-/// [`GlobalHotkeysCallbackInfo::add_global_hotkey`], exactly like `layout()`
+/// `GlobalHotkeysCallbackInfo::add_global_hotkey`, exactly like `layout()`
 /// does through `LayoutCallbackInfo`.
 ///
 /// Runs once when the app starts, again after any callback returns
 /// `Update::RefreshDom` / `RefreshDomAllWindows` (the only "the app state
 /// may have changed" signal there is), and when a status it read changes.
 /// Not on resize or theme changes: app-level hotkeys depend on no window.
+///
+/// # Arguments
+///
+/// * Caller-owned application state wrapped in a `RefAny` (the app root state passed to `App::create`).
+/// * Registration context (`GlobalHotkeysCallbackInfo`) used to declare active shortcuts via `add_global_hotkey`.
 pub type GlobalHotkeysCallbackType = extern "C" fn(RefAny, GlobalHotkeysCallbackInfo);
 
-/// Wrapper around [`GlobalHotkeysCallbackType`] (see `AppConfig::
+/// Wrapper around `GlobalHotkeysCallbackType` (see `AppConfig::
 /// with_global_hotkeys_callback`).
 #[repr(C)]
 pub struct GlobalHotkeysCallback {
+    /// C function pointer invoked with the updated derived hotkey bindings during hotkey sync.
     pub cb: GlobalHotkeysCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -540,6 +590,15 @@ pub struct GlobalHotkeysCallback {
 impl_callback!(GlobalHotkeysCallback, GlobalHotkeysCallbackType);
 
 impl GlobalHotkeysCallback {
+    /// Creates a `GlobalHotkeysCallback` wrapping C function pointer `cb`.
+    ///
+    /// # Arguments
+    ///
+    /// * `cb` - Callback of type `GlobalHotkeysCallbackType` invoked by `GlobalHotkeysCallback::create` (`GlobalHotkeysCallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `GlobalHotkeysCallback` instance ready for configuration or use.
     #[must_use]
     pub fn create(cb: GlobalHotkeysCallbackType) -> Self {
         Self {
@@ -613,6 +672,10 @@ impl GlobalHotkeysCallbackInfo {
     }
 
     /// Get the callable for FFI language bindings (Python, etc.)
+    ///
+    /// # Returns
+    ///
+    /// `OptionRefAny::Some(RefAny)` when available, or `OptionRefAny::None` if absent.
     #[must_use]
     pub fn get_ctx(&self) -> OptionRefAny {
         if self.callable_ptr.is_null() {
@@ -624,6 +687,12 @@ impl GlobalHotkeysCallbackInfo {
     }
 
     /// Registers an app-level system-wide `hotkey` for the current state (unchanged accelerators are kept active across updates).
+    ///
+    /// # Arguments
+    ///
+    /// * `hotkey` - Global keyboard shortcut definition (`GlobalHotkey`) (for example Ctrl+Shift+K).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `GlobalHotkeysCallbackInfo::add_global_hotkey` (`CallbackType` callback wrapper).
     pub fn add_global_hotkey<C: Into<CoreCallback>>(
         &self,
         hotkey: GlobalHotkey,
@@ -638,6 +707,13 @@ impl GlobalHotkeysCallbackInfo {
     }
 
     /// `add_global_hotkey` with the text the desktop shows for it.
+    ///
+    /// # Arguments
+    ///
+    /// * `hotkey` - Global keyboard shortcut definition (`GlobalHotkey`) (for example Ctrl+Shift+K).
+    /// * `description` - Description string (for example `"Hello"`).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `GlobalHotkeysCallbackInfo::add_global_hotkey_with_description` (`CallbackType` callback wrapper).
     pub fn add_global_hotkey_with_description<C: Into<CoreCallback>>(
         &self,
         hotkey: GlobalHotkey,
@@ -654,6 +730,14 @@ impl GlobalHotkeysCallbackInfo {
     }
 
     /// Returns the registration status of `hotkey` and subscribes this callback to future status changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `hotkey` - Global keyboard shortcut definition (`GlobalHotkey`) (for example Ctrl+Shift+K).
+    ///
+    /// # Returns
+    ///
+    /// The requested global hotkey status as `GlobalHotkeyStatus` (passed as `GlobalHotkeyStatus`).
     #[must_use]
     pub fn get_global_hotkey_status(&self, hotkey: GlobalHotkey) -> GlobalHotkeyStatus {
         record_status_read();
@@ -666,6 +750,10 @@ impl GlobalHotkeysCallbackInfo {
     }
 
     /// Returns all active or failed app global hotkeys and subscribes this callback to status updates.
+    ///
+    /// # Returns
+    ///
+    /// The requested global hotkeys as `GlobalHotkeyInfoVec` (passed as `GlobalHotkeyInfoVec`).
     #[must_use]
     pub fn get_global_hotkeys(&self) -> GlobalHotkeyInfoVec {
         record_status_read();
@@ -699,12 +787,29 @@ fn invalid(why: String) -> GlobalHotkeyError {
 
 impl GlobalHotkey {
     /// A combination from its parts. Not validated - see `validate`.
+    ///
+    /// # Arguments
+    ///
+    /// * `modifiers` - Modifiers parameter (`HotkeyModifiers`, passed as `HotkeyModifiers`).
+    /// * `key` - Keyboard virtual key code (`VirtualKeyCode`) (for example `VirtualKeyCode::Return`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `GlobalHotkey` instance ready for configuration or use.
     #[must_use]
     pub const fn create(modifiers: HotkeyModifiers, key: VirtualKeyCode) -> Self {
         Self { modifiers, key }
     }
 
     /// Returns whether `keyboard` matches this hotkey's key and exact modifier set (see `parse` and `to_display_string`).
+    ///
+    /// # Arguments
+    ///
+    /// * `keyboard` - Keyboard parameter (`*const KeyboardState`, passed as `*const KeyboardState`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `matches` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn matches(&self, keyboard: &crate::window::KeyboardState) -> bool {
         keyboard.current_virtual_keycode.into_option() == Some(self.key)
@@ -718,6 +823,14 @@ impl GlobalHotkey {
     }
 
     /// Parses a keyboard shortcut string (such as `"CmdOrCtrl+Shift+Space"` or `"F13"`) for the host platform (see `parse_for`).
+    ///
+    /// # Arguments
+    ///
+    /// * `accelerator` - Accelerator string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultGlobalHotkeyGlobalHotkeyError::Ok(...)` on success, or `Err(...)` describing what failed.
     pub fn parse(accelerator: &str) -> Result<Self, GlobalHotkeyError> {
         Self::parse_for(accelerator, crate::window::mac_shortcut_conventions())
     }
@@ -790,6 +903,14 @@ impl GlobalHotkey {
     }
 
     /// Converts a `VirtualKeyCodeCombo` into a platform `GlobalHotkey` (see `from_combo_for`).
+    ///
+    /// # Arguments
+    ///
+    /// * `combo` - Combo parameter (`VirtualKeyCodeCombo`, passed as `VirtualKeyCodeCombo`).
+    ///
+    /// # Returns
+    ///
+    /// `ResultGlobalHotkeyGlobalHotkeyError::Ok(...)` on success, or `Err(...)` describing what failed.
     pub fn from_combo(combo: &VirtualKeyCodeCombo) -> Result<Self, GlobalHotkeyError> {
         Self::from_combo_for(combo, crate::window::mac_shortcut_conventions())
     }
@@ -893,6 +1014,10 @@ impl GlobalHotkey {
     /// The combination as a person reads it on the host platform:
     /// `Cmd+Shift+K` on macOS, `Ctrl+Alt+K` on Windows (`Win` for the Windows
     /// key) and Linux (`Super`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn to_display_string(&self) -> AzString {
         let mac = crate::window::mac_shortcut_conventions();

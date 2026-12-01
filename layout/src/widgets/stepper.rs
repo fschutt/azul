@@ -75,6 +75,16 @@ static STEPPER_LABEL_CLASS: &[IdOrClass] = &[Class(AzString::from_const_str(
 ))];
 
 /// Callback function type invoked when the current step changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `StepperState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type StepperOnStepChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, StepperState) -> Update;
 impl_widget_callback!(
@@ -102,10 +112,11 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct Stepper {
+    /// Wrapped active step state and change callback.
     pub stepper_state: StepperStateWrapper,
     /// The label of each step, in order. The step count is `labels.len()`.
     pub labels: StringVec,
-    /// Style for the row container, or `None` for "no opinion" — in which case the
+    /// Style for the row container, or `None` for "no opinion" - in which case the
     /// widget's default applies.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -119,6 +130,7 @@ pub struct Stepper {
     pub theme: OptionUiTheme,
 }
 
+/// Retained FFI state wrapper holding active wizard step index and change callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct StepperStateWrapper {
@@ -128,7 +140,7 @@ pub struct StepperStateWrapper {
     pub on_step_change: OptionStepperOnStepChange,
 }
 
-/// State of a [`Stepper`]: the zero-based current step and the total step count.
+/// State of a `Stepper`: the zero-based current step and the total step count.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct StepperState {
@@ -481,6 +493,14 @@ pub(crate) fn skin_for(theme: UiTheme) -> StepperSkin {
 
 impl Stepper {
     /// Creates a stepper from the given step labels, with the first step current.
+    ///
+    /// # Arguments
+    ///
+    /// * `labels` - Labels parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Stepper` instance ready for configuration or use.
     #[must_use]
     pub fn create(labels: StringVec) -> Self {
         let total_steps = labels.as_ref().len();
@@ -498,8 +518,8 @@ impl Stepper {
         }
     }
 
-    /// Pick the widget theme. Unset (`None`), the stepper follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the stepper renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -546,6 +566,7 @@ impl Stepper {
         self
     }
 
+    /// Swaps `self` with an empty `Stepper` and returns the previous instance.
     #[inline]
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
@@ -554,6 +575,12 @@ impl Stepper {
         s
     }
 
+    /// Registers a callback fired when the user clicks a step indicator.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_step_change` - Callback of type `StepperOnStepChangeCallback` invoked by `Stepper::set_on_step_change` (`StepperOnStepChangeCallback` callback wrapper).
     #[inline]
     pub fn set_on_step_change<C: Into<StepperOnStepChangeCallback>>(
         &mut self,
@@ -567,6 +594,16 @@ impl Stepper {
         .into();
     }
 
+    /// Attaches an `on_step_change` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_step_change` - Callback of type `StepperOnStepChangeCallback` invoked by `Stepper::with_on_step_change` (`StepperOnStepChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Stepper` with `on step change` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_step_change<C: Into<StepperOnStepChangeCallback>>(
@@ -579,9 +616,13 @@ impl Stepper {
     }
 
     /// Renders the stepper. Rendering goes through the theme modules (as
-    /// `Button::dom` does): each hands [`Self::build`] its skin. Unpinned
+    /// `Button::dom` does): each hands `build` its skin. Unpinned
     /// (`theme: None`), the stepper follows the APP theme: built in the look
     /// of the theme its DOM is built for.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Stepper::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         match crate::widgets::themes::theme_blocks::live_theme(self.theme) {

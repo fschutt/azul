@@ -143,7 +143,7 @@ impl Default for MoneyLocale {
 pub struct MoneyCurrency {
     /// The ISO 4217 code (`EUR`), what the addon shows.
     pub code: AzString,
-    /// The symbol (the euro sign, `$`), for [`MoneyInput::format_amount`].
+    /// The symbol (the euro sign, `$`), for `MoneyInput::format_amount`.
     pub symbol: AzString,
     /// Digits after the decimal point (0 to 4).
     pub minor_digits: u8,
@@ -188,7 +188,7 @@ pub struct MoneyParseResult {
     pub error: MoneyInputError,
 }
 
-/// The state of a [`MoneyInput`]: the amount, the bounds, what is wrong.
+/// The state of a `MoneyInput`: the amount, the bounds, what is wrong.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MoneyInputState {
@@ -223,6 +223,16 @@ impl MoneyLocale {
     /// A locale writing `decimal_separator` as its decimal point and
     /// `group_separator` between thousands (`0`: none), the currency at
     /// `symbol_position`, spaced from the amount.
+    ///
+    /// # Arguments
+    ///
+    /// * `decimal_separator` - Decimal separator value as `u32` (for example `0` or `1`).
+    /// * `group_separator` - Group separator value as `u32` (for example `0` or `1`).
+    /// * `symbol_position` - Symbol position parameter (`MoneySymbolPosition`, passed as `MoneySymbolPosition`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MoneyLocale` instance ready for configuration or use.
     #[must_use]
     pub const fn create(
         decimal_separator: u32,
@@ -239,6 +249,10 @@ impl MoneyLocale {
     }
 
     /// `1,234.56`, `$1,234.56` (English, the default).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyLocale` instance initialized via `en_us` (for example `MoneyLocale::en_us(...)`).
     #[must_use]
     pub const fn en_us() -> Self {
         Self {
@@ -252,6 +266,10 @@ impl MoneyLocale {
 
     /// `12,34,567.89`, the rupee sign before it (English and the languages
     /// of India: the Indian grouping, lakhs and crores).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyLocale` instance initialized via `en_in` (for example `MoneyLocale::en_in(...)`).
     #[must_use]
     pub const fn en_in() -> Self {
         Self::en_us().with_grouping(MoneyGrouping::Indian)
@@ -265,18 +283,30 @@ impl MoneyLocale {
     }
 
     /// `1.234,56`, `1.234,56 EUR` (German and most of continental Europe).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyLocale` instance initialized via `de_de` (for example `MoneyLocale::de_de(...)`).
     #[must_use]
     pub const fn de_de() -> Self {
         Self::create(',' as u32, '.' as u32, MoneySymbolPosition::After)
     }
 
     /// `1 234,56 EUR` with a narrow no-break space (French).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyLocale` instance initialized via `fr_fr` (for example `MoneyLocale::fr_fr(...)`).
     #[must_use]
     pub const fn fr_fr() -> Self {
         Self::create(',' as u32, NNBSP as u32, MoneySymbolPosition::After)
     }
 
     /// `CHF 1'234.56` with a typographic apostrophe (Swiss German).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyLocale` instance initialized via `de_ch` (for example `MoneyLocale::de_ch(...)`).
     #[must_use]
     pub const fn de_ch() -> Self {
         Self::create('.' as u32, SWISS_GROUP as u32, MoneySymbolPosition::Before)
@@ -291,6 +321,14 @@ impl MoneyLocale {
     }
 
     /// Returns number formatting separators and currency placement for a BCP 47 tag (falling back to English if unknown; prefer `from_sample` for exact OS formatting).
+    ///
+    /// # Arguments
+    ///
+    /// * `tag` - Tag string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyLocale` instance initialized via `from_tag` (for example `MoneyLocale::from_tag(...)`).
     #[must_use]
     pub fn from_tag(tag: AzString) -> Self {
         let tag = tag.as_str().trim().to_ascii_lowercase().replace('_', "-");
@@ -339,6 +377,14 @@ impl MoneyLocale {
     }
 
     /// Infers decimal separator, grouping separator, and currency placement from a formatted sample of `1234567.89`.
+    ///
+    /// # Arguments
+    ///
+    /// * `sample` - Sample string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyLocale` instance initialized via `from_sample` (for example `MoneyLocale::from_sample(...)`).
     #[must_use]
     pub fn from_sample(sample: AzString) -> Self {
         // The separators: every run of non-digits BETWEEN two digits (a sign
@@ -421,6 +467,16 @@ impl MoneyLocale {
 impl MoneyCurrency {
     /// A currency `code` written `symbol` with `minor_digits` decimals
     /// (clamped to 4).
+    ///
+    /// # Arguments
+    ///
+    /// * `code` - Code string (for example `"Hello"`).
+    /// * `symbol` - Symbol string (for example `"Hello"`).
+    /// * `minor_digits` - Minor digits value as `u8` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MoneyCurrency` instance ready for configuration or use.
     #[must_use]
     pub fn create(code: AzString, symbol: AzString, minor_digits: u8) -> Self {
         Self {
@@ -433,6 +489,14 @@ impl MoneyCurrency {
     /// The currency of an ISO 4217 `code` (`EUR`, `usd`): its symbol and
     /// minor digits for the common codes; an unknown code is its own symbol
     /// with two decimals.
+    ///
+    /// # Arguments
+    ///
+    /// * `code` - Code string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyCurrency` instance initialized via `from_code` (for example `MoneyCurrency::from_code(...)`).
     #[must_use]
     pub fn from_code(code: AzString) -> Self {
         let code = code.as_str().trim().to_ascii_uppercase();
@@ -957,6 +1021,16 @@ pub(crate) fn edit_money(
 
 /// Callback invoked on every accepted edit that changes the state (the
 /// amount or what is wrong with the text).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `MoneyInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type MoneyInputOnChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, MoneyInputState) -> Update;
 impl_widget_callback!(
@@ -982,6 +1056,16 @@ azul_core::impl_managed_callback! {
 
 /// Callback invoked when the field loses focus: the amount the user settled
 /// on (the text is then shown in its canonical form).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `MoneyInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type MoneyInputOnCommitCallbackType =
     extern "C" fn(RefAny, CallbackInfo, MoneyInputState) -> Update;
 impl_widget_callback!(
@@ -1005,7 +1089,7 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: MoneyInputState ],
 }
 
-/// [`MoneyInputState`] with the hooks it reports to.
+/// `MoneyInputState` with the hooks it reports to.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MoneyInputStateWrapper {
@@ -1116,6 +1200,15 @@ pub(crate) struct MoneyInputData {
 impl MoneyInput {
     /// A money input holding `amount` minor units of `currency` (written in
     /// English until `with_locale`).
+    ///
+    /// # Arguments
+    ///
+    /// * `amount` - Amount value as `i64` (for example `0` or `-1`).
+    /// * `currency` - Currency parameter (`MoneyCurrency`, passed as `MoneyCurrency`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `MoneyInput` instance ready for configuration or use.
     #[must_use]
     pub fn create(amount: i64, currency: MoneyCurrency) -> Self {
         let mut m = Self::create_empty(currency);
@@ -1124,6 +1217,14 @@ impl MoneyInput {
     }
 
     /// An empty money input for `currency`.
+    ///
+    /// # Arguments
+    ///
+    /// * `currency` - Currency parameter (`MoneyCurrency`, passed as `MoneyCurrency`).
+    ///
+    /// # Returns
+    ///
+    /// A new `MoneyInput` instance initialized via `create_empty` (for example `MoneyInput::create_empty(...)`).
     #[must_use]
     pub fn create_empty(currency: MoneyCurrency) -> Self {
         Self {
@@ -1231,6 +1332,11 @@ impl MoneyInput {
     }
 
     /// The callback every accepted edit that changes the state reports to.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MoneyInputOnChangeCallback` invoked by `MoneyInput::set_on_change` (`MoneyInputOnChangeCallback` callback wrapper).
     pub fn set_on_change<C: Into<MoneyInputOnChangeCallback>>(
         &mut self,
         data: RefAny,
@@ -1240,6 +1346,15 @@ impl MoneyInput {
     }
 
     /// Builder method for `set_on_change`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MoneyInputOnChangeCallback` invoked by `MoneyInput::with_on_change` (`MoneyInputOnChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MoneyInput` with `on change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_change<C: Into<MoneyInputOnChangeCallback>>(
         mut self,
@@ -1251,6 +1366,11 @@ impl MoneyInput {
     }
 
     /// The callback the field reports to when it loses focus.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MoneyInputOnCommitCallback` invoked by `MoneyInput::set_on_commit` (`MoneyInputOnCommitCallback` callback wrapper).
     pub fn set_on_commit<C: Into<MoneyInputOnCommitCallback>>(
         &mut self,
         data: RefAny,
@@ -1260,6 +1380,15 @@ impl MoneyInput {
     }
 
     /// Builder method for `set_on_commit`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `MoneyInputOnCommitCallback` invoked by `MoneyInput::with_on_commit` (`MoneyInputOnCommitCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `MoneyInput` with `on commit` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_commit<C: Into<MoneyInputOnCommitCallback>>(
         mut self,
@@ -1341,6 +1470,10 @@ impl MoneyInput {
 
     /// Renders the money input: the field and the currency addon, in the
     /// theme's skin (pinned, or both skins merged to follow the app theme).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `MoneyInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks::skins_of};

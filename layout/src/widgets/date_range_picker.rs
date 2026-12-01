@@ -90,6 +90,15 @@ pub struct DateRange {
 
 impl DateRange {
     /// The span between `a` and `b`, either way round.
+    ///
+    /// # Arguments
+    ///
+    /// * `a` - A parameter (`DatePickerState`, passed as `DatePickerState`).
+    /// * `b` - B parameter (`DatePickerState`, passed as `DatePickerState`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DateRange` instance ready for configuration or use.
     #[must_use]
     pub fn create(a: DatePickerState, b: DatePickerState) -> Self {
         if key(a) <= key(b) {
@@ -284,6 +293,15 @@ pub struct DateRangePickerView {
 
 impl DateRangePickerView {
     /// Nothing picked, `year`-`month` on the left.
+    ///
+    /// # Arguments
+    ///
+    /// * `year` - Year value as `u32` (for example `0` or `1`).
+    /// * `month` - Month value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DateRangePickerView` instance ready for configuration or use.
     #[must_use]
     pub const fn create(year: u32, month: u32) -> Self {
         Self {
@@ -295,6 +313,14 @@ impl DateRangePickerView {
     }
 
     /// Creates a `DateRangePickerView` preselected to `range` with visible calendar months scrolled to display it.
+    ///
+    /// # Arguments
+    ///
+    /// * `range` - Range parameter (`DateRange`, passed as `DateRange`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DateRangePickerView` instance initialized via `with_range` (for example `DateRangePickerView::with_range(...)`).
     #[must_use]
     pub fn with_range(range: DateRange) -> Self {
         let start = Self::create(range.start.year, range.start.month);
@@ -361,6 +387,16 @@ pub struct DateRangePickerEvent {
 }
 
 /// Callback invoked on every action of the picker.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `DateRangePickerEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type DateRangePickerOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, DateRangePickerEvent) -> Update;
 impl_widget_callback!(
@@ -418,6 +454,15 @@ pub const DEFAULT_PRESETS: [DateRangePreset; 6] = [
 
 impl DateRangePicker {
     /// A picker for `view`, today being `today`, with the default presets.
+    ///
+    /// # Arguments
+    ///
+    /// * `view` - View parameter (`DateRangePickerView`, passed as `DateRangePickerView`).
+    /// * `today` - Today parameter (`DatePickerState`, passed as `DatePickerState`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DateRangePicker` instance ready for configuration or use.
     #[must_use]
     pub fn create(view: DateRangePickerView, today: DatePickerState) -> Self {
         Self {
@@ -475,6 +520,11 @@ impl DateRangePicker {
     }
 
     /// Sets the event callback receiving user changes (`event.view` holds the updated view).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DateRangePickerOnEventCallback` invoked by `DateRangePicker::set_on_event` (`DateRangePickerOnEventCallback` callback wrapper).
     pub fn set_on_event<C: Into<DateRangePickerOnEventCallback>>(
         &mut self,
         data: RefAny,
@@ -484,6 +534,15 @@ impl DateRangePicker {
     }
 
     /// Builder method for `set_on_event`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `DateRangePickerOnEventCallback` invoked by `DateRangePicker::with_on_event` (`DateRangePickerOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `DateRangePicker` with `on event` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_event<C: Into<DateRangePickerOnEventCallback>>(
         mut self,
@@ -711,6 +770,10 @@ fn spacer(px: f32) -> azul_core::dom::Dom {
 
 impl DateRangePicker {
     /// Builds the date-range picker DOM (presets, dual calendars, and summary line) styled for the active theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DateRangePicker::dom`.
     #[must_use]
     pub fn dom(self) -> azul_core::dom::Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks::skins_of};

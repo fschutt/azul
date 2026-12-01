@@ -86,7 +86,7 @@ impl WebViewStorage {
 ///
 /// `Copy` and small on purpose: it rides inside `NodeType` the way
 /// `TransientWindowConfig` does, so a web view node costs no allocation and
-/// `NodeType` does not grow. The page is NOT here - it is the node's `src`
+/// `NodeType` does not grow. The page is not here - it is the node's `src`
 /// attribute.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -127,7 +127,7 @@ impl WebViewConfig {
 }
 
 /// A top-level navigation a web view is about to make: the payload of
-/// [`WebViewEvent::NavigationRequested`].
+/// `WebViewEvent::NavigationRequested`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct WebViewNavigation {
@@ -142,6 +142,14 @@ impl WebViewNavigation {
     /// The query parameter `name` of `url`, decoded
     /// (`url_query_param`); `None` when the query has none of that name.
     /// What a sign-in callback reads the `code` (or the `error`) with.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value
     pub fn get_query_param(&self, name: AzString) -> OptionString {
@@ -151,7 +159,7 @@ impl WebViewNavigation {
     }
 }
 
-/// Why a page did not load: the payload of [`WebViewEvent::LoadFailed`].
+/// Why a page did not load: the payload of `WebViewEvent::LoadFailed`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct WebViewLoadError {
@@ -163,7 +171,7 @@ pub struct WebViewLoadError {
 }
 
 /// What a web view reports to the app. Each variant is its own
-/// [`EventType`] (see [`Self::event_type`]) and its own
+/// `EventType` (see `event_type`) and its own
 /// `ComponentEventFilter`, fired at the web view's node.
 ///
 /// Data-carrying variants are TUPLE variants: the codegen refuses struct

@@ -26,7 +26,9 @@ use crate::{
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct CascadeInfo {
+    /// Zero-based child index among siblings of the parent node.
     pub index_in_parent: u32,
+    /// Whether this node is the last child of its parent (`:last-child`).
     pub is_last_child: bool,
 }
 

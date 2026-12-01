@@ -48,7 +48,7 @@ pub const PKCE_ENTROPY_LEN: usize = 48;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum AuthSessionStatus {
-    /// The browser came back to the redirect URI: [`AuthSessionResult::redirect_url`] is the
+    /// The browser came back to the redirect URI: `AuthSessionResult::redirect_url` is the
     /// whole URL it was sent to (its query carries the `code` or the provider's `error`).
     Redirected,
     /// The user closed the sign-in window or sheet first.
@@ -68,7 +68,7 @@ pub enum AuthSessionStatus {
 #[repr(C)]
 pub struct AuthRequest {
     /// The provider's authorization endpoint with every parameter of the request
-    /// ([`AuthPkce::authorize_url`]) except `redirect_uri`: the session adds the one it
+    /// (`AuthPkce::authorize_url`) except `redirect_uri`: the session adds the one it
     /// listens on (a loopback redirect's port is only known once it listens).
     pub authorize_url: AzString,
     /// Where the provider sends the browser back. A loopback address - `http://127.0.0.1/<path>`
@@ -80,13 +80,22 @@ pub struct AuthRequest {
     /// `prefersEphemeralWebBrowserSession`; Android: an ephemeral Custom Tab where the browser
     /// has them). The system browser of a loopback sign-in is the user's own and ignores it.
     pub prefers_ephemeral: bool,
-    /// Seconds to wait for the redirect; `0` waits [`DEFAULT_TIMEOUT_SECS`].
+    /// Seconds to wait for the redirect; `0` waits `DEFAULT_TIMEOUT_SECS`.
     pub timeout_secs: u32,
 }
 
 impl AuthRequest {
     /// A sign-in at `authorize_url` coming back to `redirect_uri`, sharing the browser's
     /// cookies, waiting the default time.
+    ///
+    /// # Arguments
+    ///
+    /// * `authorize_url` - Authorize url string (for example `"https://example.com"`).
+    /// * `redirect_uri` - Redirect uri string (for example `"https://example.com"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `AuthRequest` instance ready for configuration or use.
     #[must_use]
     pub const fn create(authorize_url: AzString, redirect_uri: AzString) -> Self {
         Self {
@@ -98,6 +107,14 @@ impl AuthRequest {
     }
 
     /// The same request, with or without the browser's cookies.
+    ///
+    /// # Arguments
+    ///
+    /// * `prefers_ephemeral` - Boolean flag controlling `prefers_ephemeral` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AuthRequest` with `prefers ephemeral` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_prefers_ephemeral(mut self, prefers_ephemeral: bool) -> Self {
         self.prefers_ephemeral = prefers_ephemeral;
@@ -105,6 +122,14 @@ impl AuthRequest {
     }
 
     /// The same request, waiting `timeout_secs` seconds (`0`: the default).
+    ///
+    /// # Arguments
+    ///
+    /// * `timeout_secs` - Timeout secs value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `AuthRequest` with `timeout secs` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_timeout_secs(mut self, timeout_secs: u32) -> Self {
         self.timeout_secs = timeout_secs;
@@ -112,6 +137,10 @@ impl AuthRequest {
     }
 
     /// The seconds the session waits: `timeout_secs`, or the default for `0`.
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `1`).
     #[must_use]
     pub const fn effective_timeout_secs(&self) -> u32 {
         if self.timeout_secs == 0 {
@@ -123,13 +152,14 @@ impl AuthRequest {
 }
 
 /// What a sign-in session answers: delivered to the request's `ResumeCallback` as its `result`
-/// (read it with [`AuthSessionResult::downcast`]).
+/// (read it with `AuthSessionResult::downcast`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AuthSessionResult {
+    /// Outcome of the web authentication session (`Redirected`, `Cancelled`, or `Failed`).
     pub status: AuthSessionStatus,
     /// The URL the browser came back to (`Redirected`); empty otherwise. Read its code with
-    /// [`AuthPkce::read_redirect`]. It carries a one-time code: never log it.
+    /// `AuthPkce::read_redirect`. It carries a one-time code: never log it.
     pub redirect_url: AzString,
     /// The redirect URI the request went out with, a loopback port filled in: the token
     /// request has to repeat it exactly.
@@ -147,6 +177,14 @@ impl_option!(
 
 impl AuthSessionResult {
     /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionAuthSessionResult::Some(AuthSessionResult)` when available, or `OptionAuthSessionResult::None` if absent.
     #[must_use]
     pub fn downcast(mut result: RefAny) -> OptionAuthSessionResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
@@ -175,13 +213,17 @@ impl AuthSessionResult {
     }
 
     /// Whether the browser came back to the redirect URI.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_redirected(&self) -> bool {
         matches!(self.status, AuthSessionStatus::Redirected)
     }
 }
 
-/// The PKCE pair and the `state` of ONE sign-in (RFC 7636, S256). Keep it until the redirect
+/// The PKCE pair and the `state` of one sign-in (RFC 7636, S256). Keep it until the redirect
 /// is read; send the verifier only to the token endpoint. `Debug` hides the verifier.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -223,6 +265,16 @@ impl AuthPkce {
     }
 
     /// Builds an OAuth authorization URL at `endpoint` with `response_type=code`, `client_id`, optional `scope`, S256 PKCE challenge, and `state`.
+    ///
+    /// # Arguments
+    ///
+    /// * `endpoint` - Endpoint string (for example `"Hello"`).
+    /// * `client_id` - Client id string (for example `"Hello"`).
+    /// * `scope` - Scope string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzStrings over by value
     pub fn authorize_url(
@@ -245,6 +297,14 @@ impl AuthPkce {
     }
 
     /// Parses an OAuth callback `redirect_url`, verifying `state` (`AuthCodeStatus::StateMismatch` on mismatch) and returning the authorization `code` or provider error.
+    ///
+    /// # Arguments
+    ///
+    /// * `redirect_url` - Redirect url string (for example `"https://example.com"`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `AuthCode` value from `AuthPkce::read_redirect`.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value
     pub fn read_redirect(&self, redirect_url: AzString) -> AuthCode {
@@ -319,10 +379,10 @@ fn push_param(url: &mut String, name: &str, value: &str) {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum AuthCodeStatus {
-    /// An authorization code: [`AuthCode::code`].
+    /// An authorization code: `AuthCode::code`.
     Code,
     /// The provider refused (the user denied access, the client is not allowed, ...):
-    /// [`AuthCode::message`] says what it said.
+    /// `AuthCode::message` says what it said.
     ProviderError,
     /// The redirect's `state` is not this sign-in's (or it has none): it is ignored.
     StateMismatch,
@@ -330,10 +390,11 @@ pub enum AuthCodeStatus {
     NoCode,
 }
 
-/// A redirect, read ([`AuthPkce::read_redirect`]). `Debug` hides the code.
+/// A redirect, read (`AuthPkce::read_redirect`). `Debug` hides the code.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct AuthCode {
+    /// Extraction outcome indicating whether an authorization code was present, errored, or missing.
     pub status: AuthCodeStatus,
     /// The authorization code (`Code`); empty otherwise. One-time and short-lived: exchange it
     /// at once, never log it.
@@ -361,6 +422,10 @@ impl fmt::Debug for AuthCode {
 
 impl AuthCode {
     /// Whether the redirect brought a code.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub const fn is_code(&self) -> bool {
         matches!(self.status, AuthCodeStatus::Code)

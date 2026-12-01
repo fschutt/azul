@@ -65,6 +65,16 @@ const SYSTEM_UI_FAMILY: StyleFontFamilyVec =
     StyleFontFamilyVec::from_const_slice(SYSTEM_UI_FAMILIES);
 
 /// Callback function type invoked when a dismissible alert's close button is clicked.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `AlertState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type AlertOnDismissCallbackType = extern "C" fn(RefAny, CallbackInfo, AlertState) -> Update;
 impl_widget_callback!(
     AlertOnDismiss,
@@ -87,11 +97,11 @@ azul_core::impl_managed_callback! {
     extra_args:     [ state: AlertState ],
 }
 
-/// The semantic colour variant of an [`Alert`] (Bootstrap alert palette).
+/// The semantic colour variant of an `Alert` (Bootstrap alert palette).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[repr(C)]
 pub enum AlertKind {
-    /// Blue informational alert — the default.
+    /// Blue informational alert - the default.
     #[default]
     Info,
     /// Green success alert.
@@ -248,7 +258,7 @@ pub struct Alert {
     /// Whether to render the "x" close button (hides the alert on click).
     pub dismissible: bool,
     /// The computed inline style for the container.
-    /// The container's CSS, or `None` for "no opinion" — in which case the
+    /// The container's CSS, or `None` for "no opinion" - in which case the
     /// style is derived from `kind` at render time.
     ///
     /// `None` and `Some(empty)` are different answers: the first means the
@@ -278,6 +288,7 @@ pub(crate) struct AlertLook {
     pub marker: Option<&'static str>,
 }
 
+/// Retained FFI state wrapper tracking whether an `Alert` banner is visible and its dismiss callback.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct AlertStateWrapper {
@@ -287,7 +298,7 @@ pub struct AlertStateWrapper {
     pub on_dismiss: OptionAlertOnDismiss,
 }
 
-/// The visible/hidden state of an [`Alert`].
+/// The visible/hidden state of an `Alert`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct AlertState {
@@ -463,6 +474,14 @@ pub(crate) static ALERT_CLOSE_STYLE: &[CssPropertyWithConditions] = &[
 
 impl Alert {
     /// Creates a new informational (blue) alert with the given message.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Alert` instance ready for configuration or use.
     #[inline]
     #[must_use]
     pub fn create(message: AzString) -> Self {
@@ -470,6 +489,15 @@ impl Alert {
     }
 
     /// Creates a new alert with the given message and color variant.
+    ///
+    /// # Arguments
+    ///
+    /// * `message` - Message string (for example `"Hello"`).
+    /// * `kind` - Kind parameter (`AlertKind`, passed as `AlertKind`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Alert` instance initialized via `with_kind` (for example `Alert::with_kind(...)`).
     #[inline]
     #[must_use]
     pub fn with_kind(message: AzString, kind: AlertKind) -> Self {
@@ -530,6 +558,11 @@ impl Alert {
 
     /// Sets the dismiss callback. Implies `dismissible = true` so the close
     /// button is rendered.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_dismiss` - Callback of type `AlertOnDismissCallback` invoked by `Alert::set_on_dismiss` (`AlertOnDismissCallback` callback wrapper).
     #[inline]
     pub fn set_on_dismiss<C: Into<AlertOnDismissCallback>>(&mut self, data: RefAny, on_dismiss: C) {
         self.dismissible = true;
@@ -541,6 +574,15 @@ impl Alert {
     }
 
     /// Builder-style setter for the dismiss callback (implies dismissible).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_dismiss` - Callback of type `AlertOnDismissCallback` invoked by `Alert::with_on_dismiss` (`AlertOnDismissCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Alert` with `on dismiss` configured, allowing chained builder calls.
     #[inline]
     #[must_use]
     pub fn with_on_dismiss<C: Into<AlertOnDismissCallback>>(
@@ -579,6 +621,10 @@ impl Alert {
     /// class. The look comes from the theme module (`themes::flat::alert` /
     /// `themes::flora::alert`); `None` carries both
     /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Alert::dom`.
     #[inline]
     #[must_use]
     pub fn dom(self) -> Dom {

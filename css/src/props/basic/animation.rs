@@ -39,7 +39,9 @@ pub struct InterpolateResolver {
 #[derive(Debug, Default, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgPoint {
+    /// Horizontal X coordinate.
     pub x: f32,
+    /// Vertical Y coordinate.
     pub y: f32,
 }
 
@@ -47,9 +49,13 @@ pub struct SvgPoint {
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgCubicCurve {
+    /// Curve starting anchor point.
     pub start: SvgPoint,
+    /// First cubic Bezier control point influencing outgoing tangent from `start`.
     pub ctrl_1: SvgPoint,
+    /// Second cubic Bezier control point influencing incoming tangent at `end`.
     pub ctrl_2: SvgPoint,
+    /// Curve ending anchor point.
     pub end: SvgPoint,
 }
 /// Mass-spring-damper parameters for [`AnimationInterpolationFunction::Spring`].
@@ -195,13 +201,21 @@ pub enum AnimationInterpolationFunction {
 #[derive(Debug, Default, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgRect {
+    /// Rectangle width.
     pub width: f32,
+    /// Rectangle height.
     pub height: f32,
+    /// Top-left X coordinate.
     pub x: f32,
+    /// Top-left Y coordinate.
     pub y: f32,
+    /// Top-left corner rounding radius.
     pub radius_top_left: f32,
+    /// Top-right corner rounding radius.
     pub radius_top_right: f32,
+    /// Bottom-left corner rounding radius.
     pub radius_bottom_left: f32,
+    /// Bottom-right corner rounding radius.
     pub radius_bottom_right: f32,
 }
 
@@ -209,7 +223,9 @@ pub struct SvgRect {
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgVector {
+    /// Horizontal vector component in `f64` units.
     pub x: f64,
+    /// Vertical vector component in `f64` units.
     pub y: f64,
 }
 
@@ -217,8 +233,11 @@ pub struct SvgVector {
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[repr(C)]
 pub struct SvgQuadraticCurve {
+    /// Curve starting anchor point.
     pub start: SvgPoint,
+    /// Quadratic Bezier control point.
     pub ctrl: SvgPoint,
+    /// Curve ending anchor point.
     pub end: SvgPoint,
 }
 
@@ -281,6 +300,17 @@ impl SvgRect {
     }
 
     /// Expands the rect with a certain amount of padding
+    ///
+    /// # Arguments
+    ///
+    /// * `padding_top` - Padding top value as `f32` (for example `1.0`).
+    /// * `padding_bottom` - Padding bottom value as `f32` (for example `1.0`).
+    /// * `padding_left` - Padding left value as `f32` (for example `1.0`).
+    /// * `padding_right` - Padding right value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `SvgRect` value from `SvgRect::expand`.
     #[must_use]
     pub fn expand(
         &self,
@@ -298,7 +328,11 @@ impl SvgRect {
         }
     }
 
-    /// Returns the center point of the rect.
+    /// Returns the center point of the rect
+    ///
+    /// # Returns
+    ///
+    /// The requested center as `SvgPoint` (passed as `SvgPoint`).
     #[must_use]
     pub fn get_center(&self) -> SvgPoint {
         SvgPoint {
@@ -563,6 +597,10 @@ impl SvgCubicCurve {
 
 impl SvgVector {
     /// Returns the angle of the vector in degrees
+    ///
+    /// # Returns
+    ///
+    /// Computed `f64` result (for example `1.0`).
     #[inline]
     #[must_use]
     pub fn angle_degrees(&self) -> f64 {
@@ -584,6 +622,10 @@ impl SvgVector {
     }
 
     /// Rotate the vector 90 degrees counter-clockwise
+    ///
+    /// # Returns
+    ///
+    /// Resulting `SvgVector` value from `SvgVector::rotate_90deg_ccw`.
     #[must_use = "returns a new vector"]
     #[inline]
     pub fn rotate_90deg_ccw(&self) -> Self {
@@ -2626,48 +2668,46 @@ mod autotest_generated {
 // `AnimationManager` clock.
 // ---------------------------------------------------------------------------
 
-/// A `cubic-bezier(x1, y1, x2, y2)` control-point pair in PERMILLE.
-///
-/// Permille keeps the timing enum `Eq + Hash + Ord`-capable (it lives inside
-/// `CssProperty`). CSS clamps the x coordinates to `[0, 1]` (0..=1000 here);
-/// the y coordinates may overshoot, so they are signed (±32.767 in curve
-/// space — far beyond any real easing).
+/// Control points `(x1, y1, x2, y2)` for `cubic-bezier(...)` stored in permille (`x` in `0..=1000`, signed `y` may overshoot).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct AnimationTimingBezier {
+    /// First cubic Bezier control point X coordinate in `0.0..=1.0`.
     pub x1: u16,
+    /// First cubic Bezier control point Y coordinate.
     pub y1: i16,
+    /// Second cubic Bezier control point X coordinate in `0.0..=1.0`.
     pub x2: u16,
+    /// Second cubic Bezier control point Y coordinate.
     pub y2: i16,
 }
 
-/// Timing for [`StyleAnimation`].
-///
-/// The CSS keywords, the engine's spring presets, and a custom
-/// `cubic-bezier(...)` point list — permille-encoded (see
-/// [`AnimationTimingBezier`]) because this enum lives inside `CssProperty`,
-/// which derives `Eq + Hash + Ord`, and raw f32 control points cannot. Converted via
-/// [`Self::to_interpolation`] at the engine boundary; native animation functions receive the
-/// DECLARED timing on `ZombieAnimInfo` together with raw linear progress, so a callback can
-/// apply this math — or its own — via [`Self::evaluate`].
+/// Timing curve for CSS and native animations (keywords, spring presets, or `cubic-bezier(...)` control points in permille).
 // `CubicBezier` carries 8 bytes vs the unit variants — boxing is not an
 // option: `repr(C, u8)` ABI enum whose layout the C bindings depend on.
 #[allow(variant_size_differences)]
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum AnimationTiming {
+    /// Built-in animation easing curve `ease`.
     #[default]
     Ease,
+    /// Built-in animation easing curve `linear`.
     Linear,
+    /// Built-in animation easing curve `ease-in`.
     EaseIn,
+    /// Built-in animation easing curve `ease-out`.
     EaseOut,
+    /// Built-in animation easing curve `ease-in-out`.
     EaseInOut,
     /// The engine's default spring (SMOOTH).
     Spring,
+    /// Built-in animation easing curve `spring-gentle`.
     SpringGentle,
+    /// Built-in animation easing curve `spring-snappy`.
     SpringSnappy,
     /// `cubic-bezier(x1, y1, x2, y2)`, control points in permille.
-    /// 8 bytes vs the unit variants — boxing is not an option: this is a
+    /// 8 bytes vs the unit variants - boxing is not an option: this is a
     /// `repr(C, u8)` ABI enum whose layout the C bindings depend on.
     CubicBezier(AnimationTimingBezier),
 }
@@ -2770,13 +2810,13 @@ impl AnimationTiming {
     }
 }
 
-/// How many times an animation plays. `Infinite` is what makes a CSS
-/// spinner expressible; presence EXITS clamp it to one run (an infinite
-/// exit would never reap its zombie).
+/// Number of animation iterations (`Infinite` loops continuously; exit animations clamp to one run).
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum AnimationIterationCount {
+    /// Repeat the animation a fixed number of times.
     Count(u16),
+    /// Loop the animation indefinitely.
     Infinite,
 }
 
@@ -2786,11 +2826,7 @@ impl Default for AnimationIterationCount {
     }
 }
 
-/// One entry of `animation` / `-azul-animation-in` / `-azul-animation-out`.
-///
-/// Grammar: `<name> <duration> [<delay>] [<timing>] [infinite | <count>]`,
-/// e.g. `flyOutRight 1s`, `all 2s ease-out`, `spin 1s linear infinite`,
-/// `fooFunc 500ms 200ms spring`.
+/// Parsed `animation`, `-azul-animation-in`, or `-azul-animation-out` rule specifying name, duration, delay, timing, iteration count, and optional `no-clip`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct StyleAnimation {
@@ -2798,23 +2834,16 @@ pub struct StyleAnimation {
     /// transition scope), a `@keyframes` name, or a registered native
     /// animation function name.
     pub name: crate::AzString,
-    /// How long ONE iteration takes. Springs ignore this for settling (they
+    /// How long one iteration takes. Springs ignore this for settling (they
     /// run on physics) but use it as the retarget time base.
     pub duration: crate::props::basic::time::CssDuration,
-    /// Wall-clock wait before the first iteration starts (staggered list
-    /// entrances). Zero when omitted. CSS order rule: the FIRST time value
-    /// in the shorthand is the duration, the second is the delay.
+    /// Wait time before the first animation iteration starts (defaults to zero; the second time value in the CSS shorthand).
     pub delay: crate::props::basic::time::CssDuration,
     /// `infinite` or a play count; `1` when omitted.
     pub iterations: AnimationIterationCount,
     /// Timing; `ease` when omitted.
     pub timing: AnimationTiming,
-    /// Whether a presence EXIT driven by this animation is clipped to the
-    /// node's retained rect (so its motion cannot paint over neighbouring
-    /// components). `true` when omitted; the CSS keyword `no-clip` clears it
-    /// (USER ruling 2026-08-17: configurable, default clipped). Native
-    /// animation functions may still override per frame via
-    /// `ZombieFrame::clip_to_frozen_rect`.
+    /// Whether exit animations clip to the node's retained bounds (defaults to `true`; cleared by `no-clip`).
     pub clip: bool,
 }
 
@@ -2879,14 +2908,17 @@ impl core::fmt::Display for StyleAnimationParseError<'_> {
     }
 }
 
+/// Owned parse error returned when parsing a CSS `style animation` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleAnimationParseErrorOwned {
+    /// Parse error `empty` while parsing `style animation`.
     // `AzString`, not `String`: this is a `repr(C, u8)` enum that crosses
     // the C ABI (api.json error class) — a Rust `String` payload is not
     // FFI-safe and the generated glue constructs the variant from AzString.
     Empty(crate::AzString),
+    /// Parse error `duration` while parsing `style animation`.
     Duration(crate::props::basic::time::DurationParseErrorOwned),
 }
 

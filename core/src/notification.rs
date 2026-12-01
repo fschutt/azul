@@ -48,7 +48,7 @@ use crate::{callbacks::CoreCallback, refany::RefAny};
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NotificationAction {
-    /// Stable id, reported back as [`NotificationEvent::action_id`]. Must be
+    /// Stable id, reported back as `NotificationEvent::action_id`. Must be
     /// non-empty; `"default"` is reserved (it is the freedesktop key of a
     /// click on the notification's body).
     pub id: AzString,
@@ -57,6 +57,16 @@ pub struct NotificationAction {
 }
 
 impl NotificationAction {
+    /// Creates a notification action button with a stable callback `id` and visible `label`.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `NotificationAction` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: AzString, label: AzString) -> Self {
         Self { id, label }
@@ -106,7 +116,7 @@ pub enum NotificationSound {
 /// The callback a notification reports to, and the data it gets.
 ///
 /// The same pair a tray / window menu item carries
-/// ([`crate::menu::CoreMenuCallback`]), and invoked through the same path:
+/// (`CoreMenuCallback`), and invoked through the same path:
 /// the event is routed to it by the run loop and it runs with a
 /// `CallbackInfo` built from the app's most recently focused window (else its
 /// oldest), which is what lets it change app state and return
@@ -145,10 +155,11 @@ pub struct Notification {
     /// freedesktop icon-theme name is accepted too. The platform's app icon
     /// is always shown by the system regardless.
     pub icon: OptionString,
-    /// Buttons, in order. See [`NotificationAction`] for where they appear.
+    /// Buttons, in order. See `NotificationAction` for where they appear.
     pub actions: NotificationActionVec,
+    /// Sound cue policy played when the OS presents this notification.
     pub sound: NotificationSound,
-    /// App data handed back in every [`NotificationEvent::payload`] of this
+    /// App data handed back in every `NotificationEvent::payload` of this
     /// notification - a message id, a route, a document path. Unlike the
     /// callback's `RefAny` it survives the process: it rides along with the
     /// notification itself (UN `userInfo`, the Android `Intent`, the toast's
@@ -174,6 +185,15 @@ pub struct Notification {
 impl Notification {
     /// A notification with a title, no body, no icon, no actions, the
     /// platform's default sound and no callback.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Notification` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: AzString, title: AzString) -> Self {
         Self {
@@ -191,6 +211,14 @@ impl Notification {
 
     /// Show it at `unix_ms` (milliseconds since 1970, UTC) instead of now -
     /// see `Notification::deliver_at`.
+    ///
+    /// # Arguments
+    ///
+    /// * `unix_ms` - Unix ms value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `deliver at` configured, allowing chained builder calls.
     #[must_use]
     pub const fn with_deliver_at(mut self, unix_ms: u64) -> Self {
         self.deliver_at = OptionU64::Some(unix_ms);
@@ -198,12 +226,29 @@ impl Notification {
     }
 
     /// See `Notification::payload`.
+    ///
+    /// # Arguments
+    ///
+    /// * `payload` - Payload string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `payload` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_payload(mut self, payload: AzString) -> Self {
         self.payload = payload;
         self
     }
 
+    /// Sets the notification body message and returns the updated builder.
+    ///
+    /// # Arguments
+    ///
+    /// * `body` - Body string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `body` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_body(mut self, body: AzString) -> Self {
         self.body = body;
@@ -211,6 +256,14 @@ impl Notification {
     }
 
     /// See `Notification::icon`.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - Filesystem or resource path string (for example `"./output/report.pdf"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `icon` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_icon(mut self, path: AzString) -> Self {
         self.icon = OptionString::Some(path);
@@ -218,6 +271,15 @@ impl Notification {
     }
 
     /// Append one button.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id string (for example `"main-panel"`).
+    /// * `label` - Visible display label string (for example `"Submit"`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `action` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_action(mut self, id: AzString, label: AzString) -> Self {
         let mut actions = self.actions.as_ref().to_vec();
@@ -227,12 +289,29 @@ impl Notification {
     }
 
     /// Replace all buttons.
+    ///
+    /// # Arguments
+    ///
+    /// * `actions` - Actions parameter (`NotificationActionVec`, passed as `NotificationActionVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `actions` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_actions(mut self, actions: NotificationActionVec) -> Self {
         self.actions = actions;
         self
     }
 
+    /// Sets the notification sound behavior and returns the updated builder.
+    ///
+    /// # Arguments
+    ///
+    /// * `sound` - Sound parameter (`NotificationSound`, passed as `NotificationSound`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `sound` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_sound(mut self, sound: NotificationSound) -> Self {
         self.sound = sound;
@@ -242,6 +321,15 @@ impl Notification {
     /// Report this notification's click / action / dismissal / failure to
     /// `callback`, with `data`. Inside it, `CallbackInfo::get_notification_event`
     /// says which of them it was.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `CallbackType` invoked by `Notification::with_callback` (`CallbackType` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Notification` with `callback` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_callback<I: Into<CoreCallback>>(mut self, data: RefAny, callback: I) -> Self {
         self.callback = OptionNotificationCallback::Some(NotificationCallback {
@@ -258,14 +346,14 @@ impl Notification {
 pub enum NotificationEventType {
     /// The user clicked the notification itself (not one of its buttons).
     Activated,
-    /// The user clicked a button; [`NotificationEvent::action_id`] says which.
+    /// The user clicked a button; `NotificationEvent::action_id` says which.
     ActionInvoked,
     /// The notification went away without being clicked: closed by the user,
-    /// expired, or hidden by the system. [`NotificationEvent::reason`] says
+    /// expired, or hidden by the system. `NotificationEvent::reason` says
     /// which where the platform tells (freedesktop, Windows). macOS reports a
     /// dismissal only when the user clears it from Notification Center.
     Dismissed,
-    /// The notification could not be shown. [`NotificationEvent::reason`]
+    /// The notification could not be shown. `NotificationEvent::reason`
     /// says why (no notification server, an unbundled macOS binary, the user
     /// denied the permission, an unsupported target, ...).
     Failed,
@@ -276,15 +364,15 @@ pub enum NotificationEventType {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct NotificationEvent {
-    /// [`Notification::id`] of the notification it happened to.
+    /// `Notification::id` of the notification it happened to.
     pub notification_id: AzString,
-    /// For [`NotificationEventType::ActionInvoked`]: the button's
-    /// [`NotificationAction::id`]. Empty otherwise.
+    /// For `NotificationEventType::ActionInvoked`: the button's
+    /// `NotificationAction::id`. Empty otherwise.
     pub action_id: AzString,
     /// For `Dismissed` and `Failed`: a human-readable why, where known.
     /// Empty otherwise.
     pub reason: AzString,
-    /// The [`Notification::payload`] the notification was posted with. Filled
+    /// The `Notification::payload` the notification was posted with. Filled
     /// in from the platform where it carries it back (macOS/iOS `userInfo`,
     /// Android extras, toast arguments) - which is what makes it reach an
     /// app-level handler in a process that did not post the notification -
@@ -304,6 +392,15 @@ pub struct NotificationEvent {
 }
 
 impl NotificationEvent {
+    /// Constructs a notification activation event indicating the user tapped the notification body.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_id` - Notification id string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NotificationEvent` instance initialized via `activated` (for example `NotificationEvent::activated(...)`).
     #[must_use]
     pub const fn activated(notification_id: AzString) -> Self {
         Self {
@@ -316,6 +413,16 @@ impl NotificationEvent {
         }
     }
 
+    /// Constructs a notification event indicating the user clicked action button `action_id`.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_id` - Notification id string (for example `"Hello"`).
+    /// * `action_id` - Action id string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NotificationEvent` instance initialized via `action_invoked` (for example `NotificationEvent::action_invoked(...)`).
     #[must_use]
     pub const fn action_invoked(notification_id: AzString, action_id: AzString) -> Self {
         Self {
@@ -328,6 +435,15 @@ impl NotificationEvent {
         }
     }
 
+    /// Constructs a notification dismissal event with no platform reason string.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_id` - Notification id string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NotificationEvent` instance initialized via `dismissed` (for example `NotificationEvent::dismissed(...)`).
     #[must_use]
     pub const fn dismissed(notification_id: AzString) -> Self {
         Self {
@@ -341,6 +457,15 @@ impl NotificationEvent {
     }
 
     /// A dismissal with the platform's reason attached.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_id` - Notification id string (for example `"Hello"`).
+    /// * `reason` - Reason string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NotificationEvent` instance initialized via `dismissed_because` (for example `NotificationEvent::dismissed_because(...)`).
     #[must_use]
     pub const fn dismissed_because(notification_id: AzString, reason: AzString) -> Self {
         Self {
@@ -353,6 +478,16 @@ impl NotificationEvent {
         }
     }
 
+    /// Constructs a notification delivery failure event carrying the platform `reason`.
+    ///
+    /// # Arguments
+    ///
+    /// * `notification_id` - Notification id string (for example `"Hello"`).
+    /// * `reason` - Reason string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `NotificationEvent` instance initialized via `failed` (for example `NotificationEvent::failed(...)`).
     #[must_use]
     pub const fn failed(notification_id: AzString, reason: AzString) -> Self {
         Self {

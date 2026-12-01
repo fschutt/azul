@@ -10,18 +10,25 @@ use crate::{corety::AzString, props::formatter::PrintAsCssValue};
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum LayoutDisplay {
+    /// CSS `display: none` layout formatting mode.
     // Basic display types
     None,
+    /// CSS `display: block` layout formatting mode.
     // +spec:display-property:7d945d - outer display defaults to block, inner defaults to flow
     #[default]
     Block,
+    /// CSS `display: inline` layout formatting mode.
     Inline,
+    /// CSS `display: inline-block` layout formatting mode.
     InlineBlock,
 
+    /// CSS `display: flex` layout formatting mode.
     // Flex layout
     Flex,
+    /// CSS `display: inline-flex` layout formatting mode.
     InlineFlex,
 
+    /// CSS `display: table` layout formatting mode.
     // +spec:display-property:03b26a - Table display types mapping document elements to CSS table
     // model +spec:display-property:d40388 - layout-internal display types set both inner and
     // outer display +spec:display-property:dcf7f5 - table display values (table,
@@ -30,29 +37,45 @@ pub enum LayoutDisplay {
     // +spec:display-property:1554ad - Layout-internal display types for table layout
     // +spec:table-layout:6cc828 - <display-internal> and <display-legacy> table display types
     Table,
+    /// CSS `display: inline-table` layout formatting mode.
     InlineTable,
+    /// CSS `display: table-row-group` layout formatting mode.
     TableRowGroup,
+    /// CSS `display: table-header-group` layout formatting mode.
     TableHeaderGroup,
+    /// CSS `display: table-footer-group` layout formatting mode.
     TableFooterGroup,
+    /// CSS `display: table-row` layout formatting mode.
     TableRow,
+    /// CSS `display: table-column-group` layout formatting mode.
     TableColumnGroup,
+    /// CSS `display: table-column` layout formatting mode.
     TableColumn,
+    /// CSS `display: table-cell` layout formatting mode.
     TableCell,
+    /// CSS `display: table-caption` layout formatting mode.
     TableCaption,
 
+    /// CSS `display: flow-root` layout formatting mode.
     FlowRoot,
 
+    /// CSS `display: list-item` layout formatting mode.
     // List layout
     ListItem,
 
+    /// CSS `display: run-in` layout formatting mode.
     // Special displays
     RunIn,
+    /// CSS `display: marker` layout formatting mode.
     Marker,
 
+    /// CSS `display: grid` layout formatting mode.
     // CSS3 additions
     Grid,
+    /// CSS `display: inline-grid` layout formatting mode.
     InlineGrid,
 
+    /// CSS `display: contents` layout formatting mode.
     // display:contents - element generates no box, children promoted to parent
     Contents,
 
@@ -200,8 +223,11 @@ impl PrintAsCssValue for LayoutDisplay {
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum LayoutFloat {
+    /// CSS `float: left`.
     Left,
+    /// CSS `float: right`.
     Right,
+    /// CSS `float: none`.
     #[default]
     None,
     /// `float: footnote` (CSS Generated Content for Paged Media, "Footnotes":
@@ -240,10 +266,12 @@ impl_display! { LayoutDisplayParseError<'a>, {
     InvalidValue(val) => format!("Invalid display value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout display` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutDisplayParseErrorOwned {
+    /// Invalid or unrecognized `layout display` token.
     InvalidValue(AzString),
 }
 
@@ -364,10 +392,12 @@ impl_display! { LayoutFloatParseError<'a>, {
     InvalidValue(val) => format!("Invalid float value: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `layout float` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutFloatParseErrorOwned {
+    /// Invalid or unrecognized `layout float` token.
     InvalidValue(AzString),
 }
 

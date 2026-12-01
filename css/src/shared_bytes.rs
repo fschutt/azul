@@ -16,8 +16,7 @@ use core::{
 
 use crate::corety::U8Vec;
 
-/// A reference-counted, immutable byte buffer: an `Arc<[u8]>` behind a C
-/// layout (its data pointer and length). Cloning it shares the bytes.
+/// Reference-counted immutable byte buffer (`Arc<[u8]>`) shared across clones without copying.
 #[repr(C)]
 pub struct SharedBytes {
     /// `Arc::into_raw` of the `Arc<[u8]>`, as the data pointer; null for a
@@ -60,7 +59,7 @@ impl SharedBytes {
             })
     }
 
-    /// The bytes.
+    /// The bytes, borrowed (valid while this handle lives)
     #[must_use]
     pub const fn as_slice(&self) -> &[u8] {
         if self.ptr.is_null() {
@@ -71,7 +70,7 @@ impl SharedBytes {
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
 
-    /// The number of bytes.
+    /// The number of bytes
     #[must_use]
     pub const fn len(&self) -> usize {
         self.len
@@ -83,13 +82,13 @@ impl SharedBytes {
         self.len == 0
     }
 
-    /// A copy of the bytes as a `U8Vec`.
+    /// A copy of the bytes
     #[must_use]
     pub fn copy_to_vec(&self) -> U8Vec {
         U8Vec::from_vec(self.as_slice().to_vec())
     }
 
-    /// Whether `other` shares this handle's allocation (not merely equal bytes).
+    /// Whether `other` is a handle of the same allocation (not merely equal bytes)
     #[must_use]
     pub fn shares_with(&self, other: &Self) -> bool {
         !self.ptr.is_null() && core::ptr::eq(self.ptr, other.ptr)

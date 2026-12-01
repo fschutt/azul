@@ -174,11 +174,17 @@ pub fn adopt_theme_palette(
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum Platform {
+    /// Microsoft Windows desktop OS.
     Windows,
+    /// Apple macOS desktop OS.
     MacOs,
+    /// Linux operating system with detected desktop environment.
     Linux(DesktopEnvironment),
+    /// Android mobile OS.
     Android,
+    /// Apple iOS mobile OS.
     Ios,
+    /// Unrecognized or fallback target platform.
     #[default]
     Unknown,
 }
@@ -229,8 +235,11 @@ impl Platform {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum DesktopEnvironment {
+    /// `Gnome` desktop environment.
     Gnome,
+    /// `Kde` desktop environment.
     Kde,
+    /// `Other` desktop environment.
     Other(AzString),
 }
 
@@ -242,8 +251,10 @@ pub enum DesktopEnvironment {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum DarkLightMode {
+    /// System or window appearance theme is `light` mode.
     #[default]
     Light,
+    /// System or window appearance theme is `dark` mode.
     Dark,
 }
 
@@ -258,7 +269,9 @@ crate::impl_option!(
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct SystemLanguage {
+    /// BCP 47 locale tag string (for example `"en-US"`).
     pub id: AzString,
+    /// Whether this locale defaults to right-to-left script direction.
     pub is_rtl: bool,
 }
 
@@ -407,10 +420,13 @@ impl Default for SystemLanguage {
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct SystemStyle {
+    /// Discovered platform system UI font families and sizes.
     pub fonts: SystemFonts,
+    /// OS window frame, titlebar, scrollbar, and control metrics.
     pub metrics: SystemMetrics,
     /// Linux-specific customisation (icon theme, cursor theme, GTK theme, ...)
     pub linux: LinuxCustomization,
+    /// Detected OS family and Linux desktop environment.
     pub platform: Platform,
     /// Focus ring / indicator visual style
     pub focus_visuals: FocusVisuals,
@@ -422,7 +438,7 @@ pub struct SystemStyle {
     /// `~/.azul/css/<theme>/` and the legacy per-app file
     /// `~/.config/azul/styles/<app_name>.css` - are loaded by the rice
     /// loader (`azul_css::rice`) and applied to every window's DOM; see
-    /// [`SystemStyle::get_rice_status`] for what it loaded.
+    /// `SystemStyle::get_rice_status` for what it loaded.
     pub app_specific_stylesheet: Option<Box<Css>>,
     /// Scrollbar style information (boxed to ensure stable FFI size)
     pub scrollbar: Option<Box<ComputedScrollbarStyle>>,
@@ -459,6 +475,7 @@ pub struct SystemStyle {
     pub visual_hints: VisualHints,
     /// Animation enable/disable, speed factor, focus indicator behaviour
     pub animation: AnimationMetrics,
+    /// Resolved light and dark system color palettes.
     pub colors: SystemColors,
     /// Icon-specific styling options (grayscale, tinting, etc.)
     pub icon_style: IconStyleOptions,
@@ -470,7 +487,7 @@ pub struct SystemStyle {
     /// `drop_in_place::<SystemStyle>`, and is nested by value as
     /// `AzAppConfig.system_style`. Dropping an `AzAppConfig` by value
     /// therefore drops the real `SystemStyle` once (freeing both Boxes) and
-    /// then re-runs `_delete` on the SAME bytes via drop-glue -> double free.
+    /// then re-runs `_delete` on the same bytes via drop-glue -> double free.
     /// Same class as `GlContextPtr` / `IconProviderHandle` (see core/src/icon.rs).
     /// The first `Drop` disarms this flag; the second sees it cleared and
     /// neutralizes itself (takes + forgets the already-freed Boxes) so the
@@ -707,7 +724,7 @@ pub struct AccessibilitySettings {
 ///
 /// Stylesheets reach every slot as a `system:` colour keyword (the slot name
 /// in kebab-case, see `SystemColorRef`), resolved against the palette of the
-/// theme the cascade evaluates ([`SystemStyle::colors_for_theme`]).
+/// theme the cascade evaluates (`SystemStyle::colors_for_theme`).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct SystemColors {
@@ -746,11 +763,11 @@ pub struct SystemColors {
     pub selection_background: OptionColorU,
     /// Selection text color when window is focused
     pub selection_text: OptionColorU,
-    /// Selection background when window is NOT focused
+    /// Selection background when window is not focused
     /// (NSColor.unemphasizedSelectedContentBackgroundColor) This is used for :backdrop state
     /// styling
     pub selection_background_inactive: OptionColorU,
-    /// Selection text color when window is NOT focused
+    /// Selection text color when window is not focused
     pub selection_text_inactive: OptionColorU,
 
     // === Additional semantic colors ===
@@ -777,7 +794,7 @@ pub struct SystemColors {
     pub control_background: OptionColorU,
     /// The prompt shown in an empty field (`NSColor.placeholderTextColor`)
     pub placeholder_text: OptionColorU,
-    /// Background of selected TEXT (`NSColor.selectedTextBackgroundColor`),
+    /// Background of selected text (`NSColor.selectedTextBackgroundColor`),
     /// as opposed to `selection_background`, the selected-content (row,
     /// item) colour.
     pub text_selection_background: OptionColorU,
@@ -911,7 +928,7 @@ pub struct SafeAreaInsets {
     /// How much of the window the on-screen keyboard currently covers, from
     /// the bottom edge. APPENDED for ABI stability.
     ///
-    /// Deliberately NOT folded into `bottom`. The two have different
+    /// Deliberately not folded into `bottom`. The two have different
     /// lifetimes and different meanings: `bottom` is the home indicator and is
     /// fixed for the life of the window, while this appears and disappears and
     /// is animated by the OS. An app that adds them together gets the right
@@ -925,9 +942,8 @@ pub struct SafeAreaInsets {
 }
 
 /// Metrics for titlebar layout and window chrome.
-///
-/// This provides information needed to correctly position custom titlebar
-/// content when using `WindowDecorations::NoTitle` (expanded title mode).
+/// Provides information needed to correctly position custom titlebar
+/// content when using WindowDecorations::NoTitle (expanded title mode).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C)]
 pub struct TitlebarMetrics {
@@ -959,7 +975,7 @@ pub struct TitlebarMetrics {
     /// read as foreign, because the one surface the user compares against the
     /// neighbouring native windows is the wrong colour.
     pub background_active: OptionColorU,
-    /// The titlebar's background while the window does NOT have focus.
+    /// The titlebar's background while the window does not have focus.
     pub background_inactive: OptionColorU,
     /// Title text colour while focused.
     pub text_active: OptionColorU,
@@ -967,7 +983,7 @@ pub struct TitlebarMetrics {
     pub text_inactive: OptionColorU,
     /// Background a window-control button takes on hover.
     pub button_hover_background: OptionColorU,
-    /// Background the CLOSE button takes on hover — its own colour on every
+    /// Background the CLOSE button takes on hover - its own colour on every
     /// platform (Breeze and Windows both go red), which is why it is not
     /// folded into `button_hover_background`.
     pub close_button_hover_background: OptionColorU,
@@ -979,7 +995,7 @@ pub struct TitlebarMetrics {
     /// through `AppKit` on macOS 15.5), which is why the macOS presets carry it
     /// per theme.
     pub separator_color: OptionColorU,
-    /// The line's colour while the window does NOT have focus. `None` = the
+    /// The line's colour while the window does not have focus. `None` = the
     /// focused colour.
     pub separator_color_inactive: OptionColorU,
     /// The line's thickness. `None` = the widget's default.
@@ -1046,7 +1062,7 @@ impl TitlebarMetrics {
         }
     }
 
-    /// macOS-style titlebar (buttons on left, "traffic lights")
+    /// macOS-style titlebar (buttons on left, traffic lights)
     #[must_use]
     pub fn macos() -> Self {
         Self {
@@ -1412,7 +1428,7 @@ impl SystemStyle {
 /// # Platform APIs
 /// - **macOS:** `NSEvent.doubleClickInterval`
 /// - **Windows:** `GetDoubleClickTime()`, `GetSystemMetrics(SM_CXDOUBLECLK)`,
-///   `GetCaretBlinkTime()`, `SystemParametersInfo(SPI_GETWHEELSCROLLLINES)`
+///  `GetCaretBlinkTime()`, `SystemParametersInfo(SPI_GETWHEELSCROLLLINES)`
 /// - **Linux:** XDG Desktop Portal / gsettings
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[repr(C)]
@@ -1425,12 +1441,12 @@ pub struct InputMetrics {
     pub drag_threshold_px: f32,
     /// Caret blink rate in milliseconds (0 = no blink).
     pub caret_blink_rate_ms: u32,
-    /// Width of the text caret/cursor in pixels (typically 1–2).
+    /// Width of the text caret/cursor in pixels (typically 1-2).
     pub caret_width_px: f32,
     /// Lines to scroll per mouse wheel notch.
     pub wheel_scroll_lines: u32,
     /// Milliseconds to wait before a hover triggers (e.g. tooltip delay).
-    /// Windows: `SystemParametersInfo(SPI_GETMOUSEHOVERTIME)` — default 400.
+    /// Windows: `SystemParametersInfo(SPI_GETMOUSEHOVERTIME)` - default 400.
     pub hover_time_ms: u32,
 }
 
@@ -1500,7 +1516,7 @@ impl Default for TextRenderingHints {
 /// Focus ring / indicator visual style.
 ///
 /// When an element receives keyboard focus the OS typically draws a visible
-/// ring or border.  These values come from the OS preferences.
+/// ring or border. These values come from the OS preferences.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct FocusVisuals {
@@ -1525,7 +1541,7 @@ pub enum ScrollbarVisibility {
     /// Show only while scrolling, then fade out.
     #[default]
     WhenScrolling,
-    /// Automatic: depends on input device (trackpad → overlay, mouse → always).
+    /// Automatic: depends on input device (trackpad -> overlay, mouse -> always).
     Automatic,
 }
 
@@ -1612,10 +1628,10 @@ pub struct VisualHints {
     /// Toolbar display style.
     /// Linux: `org.gnome.desktop.interface toolbar-style`, KDE `ToolButtonStyle`.
     pub toolbar_style: ToolbarStyle,
-    /// Show icons on push buttons?  (Common in KDE, rare in Win/Mac.)
+    /// Show icons on push buttons? (Common in KDE, rare in Win/Mac.)
     /// Linux: `org.gnome.desktop.interface buttons-have-icons`, KDE `ShowIconsOnPushButtons`.
     pub show_button_images: bool,
-    /// Show icons in context menus?  (GNOME defaults off since 3.x; Win/Mac/KDE usually on.)
+    /// Show icons in context menus? (GNOME defaults off since 3.x; Win/Mac/KDE usually on.)
     /// Linux: `org.gnome.desktop.interface menus-have-icons`.
     pub show_menu_images: bool,
     /// Should tooltips be shown on hover?
@@ -1646,7 +1662,7 @@ pub enum FocusBehavior {
     #[default]
     AlwaysVisible,
     /// Focus indicators are hidden until the user presses a keyboard key
-    /// (Alt, Tab, arrow keys, etc.).  Windows: `SPI_GETKEYBOARDCUES`.
+    /// (Alt, Tab, arrow keys, etc.). Windows: `SPI_GETKEYBOARDCUES`.
     KeyboardOnly,
 }
 
@@ -1664,7 +1680,7 @@ pub enum FocusBehavior {
 pub struct AnimationMetrics {
     /// Global enable/disable for UI animations.
     pub animations_enabled: bool,
-    /// Animation speed factor (1.0 = normal, 0.5 = 2× faster, 2.0 = 2× slower).
+    /// Animation speed factor (1.0 = normal, 0.5 = 2x faster, 2.0 = 2x slower).
     /// Primarily used in KDE.
     pub animation_duration_factor: f32,
     /// When to show focus rectangles / rings.
@@ -1691,19 +1707,19 @@ impl Default for AnimationMetrics {
 ///
 /// # Platform APIs
 /// - **Android:** `input_feedback_sounds_enabled` is `Settings.System.SOUND_EFFECTS_ENABLED` ("Touch
-///   sounds"), read at the start and at every resume; events follow the ringer mode and Do Not
-///   Disturb, which the system applies itself.
+///  sounds"), read at the start and at every resume; events follow the ringer mode and Do Not
+///  Disturb, which the system applies itself.
 /// - **Windows:** `SystemParametersInfo(SPI_GETBEEP)` (the warning beeper, not the sound scheme)
 /// - **Linux:** `org.gnome.desktop.sound event-sounds`, `org.gnome.desktop.sound
-///   input-feedback-sounds`
+///  input-feedback-sounds`
 /// - **macOS, iOS:** not read (the defaults stand): macOS applies "Play user interface sound
-///   effects" inside System Sound Services, and iOS answers with haptics.
+///  effects" inside System Sound Services, and iOS answers with haptics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct AudioMetrics {
-    /// Should the app make sounds on events?  (Error ping, notification, etc.)
+    /// Should the app make sounds on events? (Error ping, notification, etc.)
     pub event_sounds_enabled: bool,
-    /// Should the app make sounds on input?  (Clicks, typing feedback.)
+    /// Should the app make sounds on input? (Clicks, typing feedback.)
     pub input_feedback_sounds_enabled: bool,
 }
 
@@ -4871,7 +4887,7 @@ mod autotest_generated {
     }
 }
 
-/// Which hand operates the device (see [`SystemStyle::handedness`]).
+/// Which hand operates the device (see `SystemStyle::handedness`).
 ///
 /// INDEPENDENT of text direction: an Arabic left-hander reads right-to-left
 /// but still reaches with the left hand, and a left-handed English user

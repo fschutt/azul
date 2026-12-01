@@ -22,18 +22,11 @@ use crate::{
     AzString,
 };
 
-/// Css stylesheet - contains a parsed CSS stylesheet in "rule blocks",
-/// i.e. blocks of key-value pairs associated with a selector path.
-///
-/// Layer separation (UA / system / author / inline / runtime) is encoded
-/// per-rule via `CssRuleBlock::priority`; see [`rule_priority`] for the
-/// slot allocation. There is no separate `Stylesheet` wrapper — to merge
-/// two CSS sources, concatenate their `rules` and re-sort.
+/// Parsed CSS stylesheet stored as a list of `CssRuleBlock` entries with per-rule cascade layer priorities.
 #[derive(Debug, Default, PartialEq, Clone)]
 #[repr(C)]
 pub struct Css {
-    /// All rule blocks, in source order. Sort by `(priority, specificity)`
-    /// via `sort_by_specificity` to put them in cascade order.
+    /// All rule blocks, in source order. Sort by `(priority, specificity)` via `sort_by_specificity` to put them in cascade order.
     pub rules: CssRuleBlockVec,
     /// Every `@keyframes` block in this stylesheet, in source order. Web
     /// compatibility sugar: internally each named track compiles to an
@@ -44,7 +37,7 @@ pub struct Css {
 
 /// One stop of a `@keyframes` block (`from` = 0, `to` = 1000, `12.5%` = 125).
 ///
-/// Permille rather than an f32 percentage so the type stays `Eq`-capable —
+/// Permille rather than an f32 percentage so the type stays `Eq`-capable -
 /// `Css` must remain `Eq`/`Ord` (`NodeData` carries it), and 0.1% resolution is
 /// beyond anything a keyframe needs.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
@@ -56,10 +49,11 @@ pub struct KeyframeStop {
     pub props: crate::props::property::CssPropertyVec,
 }
 
-/// A named `@keyframes` block: `@keyframes flyOutRight { from {..} to {..} }`.
+/// A named `@keyframes` block: `@keyframes flyOutRight { from {..} to {..} }`. Stops are sorted by `permille` ascending at parse time.
 #[derive(Debug, Default, PartialEq, Eq, Clone)]
 #[repr(C)]
 pub struct Keyframes {
+    /// `@keyframes` rule name referenced by `animation-name`.
     pub name: AzString,
     /// Sorted by `permille` ascending at parse time.
     pub stops: KeyframeStopVec,
@@ -173,6 +167,7 @@ impl Css {
             .any(|rule| crate::dynamic_selector::depends_on_viewport_shape(rule.conditions.as_ref()))
     }
 
+    /// Returns `true` if this stylesheet contains no CSS rules.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rules.as_ref().is_empty()
@@ -186,6 +181,7 @@ impl Css {
         }
     }
 
+    /// Parses a stylesheet string into a `Css` rule set (using thread-local parse caching for repeated sheets).
     #[cfg(feature = "parser")]
     // takes the owned C-ABI `AzString` by value by FFI ownership-transfer convention,
     // even though only a string slice is read here.
@@ -681,19 +677,7 @@ impl CssDeclaration {
     }
 }
 
-/// A runtime reference with a fallback, resolved by the cascade: a `var()`
-/// or an `env()` on a longhand property.
-///
-/// ```no_run,ignore
-/// .button { background: var(--azul-button-face, system:button-face); }
-/// .footer { padding-bottom: env(safe-area-inset-bottom, 0px); }
-/// ```
-///
-/// The declared value stays unresolved: every restyle resolves it for each
-/// node under the window's live context - a `var()` against the custom
-/// properties that node sees (the nearest live `--name` definition, from
-/// any stylesheet or the node's own style), an `env()` against the
-/// context's insets. A missing or unusable variable takes the fallback.
+/// CSS property whose runtime value can be updated dynamically per frame (for interactive states or animations).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct DynamicCssProperty {
@@ -702,23 +686,14 @@ pub struct DynamicCssProperty {
     /// a `system:` length `"env:system:<metric>"`; a `calc()` with `env()` calls inside
     /// `"env:<the value as written>"`.
     pub dynamic_id: AzString,
-    /// The fallback, parsed as the property; the property's initial value for a `var()` written
-    /// without one.
+    /// Default values for this properties - one single value can control multiple properties!
     pub default_value: CssProperty,
 }
 
-/// A value that is either heap-allocated (parsed at runtime) or a compile-time
-/// static reference.
-///
-/// Used to reduce enum size for large CSS property payloads
-/// by storing them behind a pointer instead of inline.
-///
-/// - Size: 1 (tag) + 7 (padding) + 8 (pointer) = **16 bytes** on 64-bit
-/// - `Static` variant: no allocation, just a `*const T` pointer to static data
-/// - `Boxed` variant: heap-allocated via `Box::into_raw`, freed on Drop
+/// Pointer wrapper storing either a heap-allocated value or a static reference to compile-time constant CSS data.
 #[repr(C, u8)]
 pub enum BoxOrStatic<T> {
-    /// Heap-allocated (parsed at runtime). Owned — freed on Drop.
+    /// Heap-allocated (parsed at runtime). Owned - freed on Drop.
     Boxed(*mut T),
     /// Compile-time constant (e.g. from `const` CSS defaults). Not freed.
     Static(*const T),
@@ -874,10 +849,10 @@ unsafe impl<T: Send + 'static> Send for BoxOrStatic<T> {}
 // Safety: BoxOrStatic<T> is Sync if T is Sync
 unsafe impl<T: Sync + 'static> Sync for BoxOrStatic<T> {}
 
-/// Type alias: `BoxOrStatic<StyleBoxShadow>` — used by codegen for FFI monomorphization.
+/// Type alias: `BoxOrStatic<StyleBoxShadow>` - used by codegen for FFI monomorphization.
 pub type BoxOrStaticStyleBoxShadow = BoxOrStatic<crate::props::style::box_shadow::StyleBoxShadow>;
 
-/// Type alias: `BoxOrStatic<AzString>` — used by `NodeType::Text` and `NodeType::Icon`.
+/// Type alias: `BoxOrStatic<AzString>` - used by `NodeType::Text` and `NodeType::Icon`.
 pub type BoxOrStaticString = BoxOrStatic<AzString>;
 
 /// A CSS property value that may be an explicit value or a CSS-wide keyword
@@ -885,12 +860,19 @@ pub type BoxOrStaticString = BoxOrStatic<AzString>;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)] // necessary for ABI stability
 pub enum CssPropertyValue<T> {
+    /// CSS `auto` keyword allowing the layout or style engine to compute the value automatically.
     Auto,
+    /// CSS `none` keyword explicitly disabling the property.
     None,
+    /// CSS `initial` keyword resetting to the property's default value.
     Initial,
+    /// CSS `inherit` keyword copying the computed value from the parent element.
     Inherit,
+    /// CSS `revert` keyword rolling back cascade origins.
     Revert,
+    /// CSS `unset` keyword acting as `inherit` for inherited properties or `initial` otherwise.
     Unset,
+    /// Explicitly authored concrete property value.
     Exact(T),
 }
 
@@ -1210,22 +1192,18 @@ pub mod rule_priority {
 /// One block of rules that applies a bunch of rules to a "path" in the style, i.e.
 /// `div#myid.myclass -> { ("justify-content", "center") }`
 ///
-/// The `conditions` field contains @media/@lang/etc. conditions that must ALL be
+/// The `conditions` field contains @media/@lang/etc. conditions that must all be
 /// satisfied for this rule block to apply (from enclosing @-rule blocks).
 #[derive(Debug, Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct CssRuleBlock {
     /// The css path (full selector) of the style ruleset
     pub path: CssPath,
-    /// `"justify-content: center"` =>
-    /// `CssDeclaration::Static(CssProperty::JustifyContent(LayoutJustifyContent::Center))`
+    /// `"justify-content: center"` => `CssDeclaration::Static(CssProperty::JustifyContent(LayoutJustifyContent::Center))`
     pub declarations: CssDeclarationVec,
-    /// Conditions from enclosing @-rules (@media, @lang, etc.) that must ALL be
-    /// satisfied for this rule block to apply. Empty = unconditional.
+    /// Enclosing `@`-rule conditions (`@media`, `@lang`, etc.) that must all match for this rule block to apply (empty means unconditional).
     pub conditions: DynamicSelectorVec,
-    /// Layer priority. See [`rule_priority`] for slot allocation.
-    /// `0` = UA / framework, `20` = author CSS (default), higher = wins.
-    /// Sort key combined with selector specificity in `sort_by_specificity`.
+    /// Cascade layer priority (0 = framework, 10 = system, 20 = author, 30 = inline, 50 = runtime), sorted with specificity by `Css::sort_by_specificity`.
     pub priority: u8,
 }
 
@@ -1370,127 +1348,232 @@ pub type CssContentGroup<'a> = &'a [CssPathSelector];
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum NodeTypeTag {
+    /// HTML/SVG `<html>` element tag.
     // Document structure
     Html,
+    /// HTML/SVG `<head>` element tag.
     Head,
+    /// HTML/SVG `<body>` element tag.
     Body,
 
+    /// HTML/SVG `<div>` element tag.
     // Block-level elements
     Div,
+    /// HTML `<p>` paragraph element.
     P,
+    /// HTML/SVG `<article>` element tag.
     Article,
+    /// HTML/SVG `<section>` element tag.
     Section,
+    /// HTML/SVG `<nav>` element tag.
     Nav,
+    /// HTML/SVG `<aside>` element tag.
     Aside,
+    /// HTML/SVG `<header>` element tag.
     Header,
+    /// HTML/SVG `<footer>` element tag.
     Footer,
+    /// HTML/SVG `<main>` element tag.
     Main,
+    /// HTML/SVG `<figure>` element tag.
     Figure,
+    /// HTML `<figcaption>` caption element.
     FigCaption,
 
+    /// HTML/SVG `<h1>` element tag.
     // Headings
     H1,
+    /// HTML/SVG `<h2>` element tag.
     H2,
+    /// HTML/SVG `<h3>` element tag.
     H3,
+    /// HTML/SVG `<h4>` element tag.
     H4,
+    /// HTML/SVG `<h5>` element tag.
     H5,
+    /// HTML/SVG `<h6>` element tag.
     H6,
 
+    /// HTML `<br>` line-break element.
     // Inline text
     Br,
+    /// HTML `<hr>` thematic horizontal rule element.
     Hr,
+    /// HTML/SVG `<pre>` element tag.
     Pre,
+    /// HTML `<blockquote>` block quotation element.
     BlockQuote,
+    /// HTML/SVG `<address>` element tag.
     Address,
+    /// HTML/SVG `<details>` element tag.
     Details,
+    /// HTML/SVG `<summary>` element tag.
     Summary,
+    /// HTML/SVG `<dialog>` element tag.
     Dialog,
 
+    /// HTML `<ul>` unordered bullet list element.
     // Lists
     Ul,
+    /// HTML `<ol>` ordered list element.
     Ol,
+    /// HTML `<li>` list item element.
     Li,
+    /// HTML `<dl>` description list element.
     Dl,
+    /// HTML `<dt>` description term element.
     Dt,
+    /// HTML `<dd>` description details element.
     Dd,
+    /// HTML/SVG `<menu>` element tag.
     Menu,
+    /// Deprecated HTML `<menuitem>` menu entry tag.
     MenuItem,
+    /// HTML/SVG `<dir>` element tag.
     Dir,
 
+    /// HTML/SVG `<table>` element tag.
     // Tables
     Table,
+    /// HTML/SVG `<caption>` element tag.
     Caption,
+    /// HTML `<thead>` table header group element.
     THead,
+    /// HTML `<tbody>` table body row group element.
     TBody,
+    /// HTML `<tfoot>` table footer row group element.
     TFoot,
+    /// HTML `<tr>` table row element.
     Tr,
+    /// HTML `<th>` table header cell element.
     Th,
+    /// HTML `<td>` table data cell element.
     Td,
+    /// HTML `<colgroup>` table column group element.
     ColGroup,
+    /// HTML `<col>` table column definition element.
     Col,
 
+    /// HTML/SVG `<form>` element tag.
     // Forms
     Form,
+    /// HTML `<fieldset>` form control group element.
     FieldSet,
+    /// HTML/SVG `<legend>` element tag.
     Legend,
+    /// HTML/SVG `<label>` element tag.
     Label,
+    /// HTML/SVG `<input>` element tag.
     Input,
+    /// HTML/SVG `<button>` element tag.
     Button,
+    /// HTML/SVG `<select>` element tag.
     Select,
+    /// HTML `<optgroup>` grouped options element inside `<select>`.
     OptGroup,
+    /// HTML `<option>` dropdown item inside `<select>`.
     SelectOption,
+    /// HTML `<textarea>` multi-line text input element.
     TextArea,
+    /// HTML/SVG `<output>` element tag.
     Output,
+    /// HTML/SVG `<progress>` element tag.
     Progress,
+    /// HTML/SVG `<meter>` element tag.
     Meter,
+    /// HTML `<datalist>` autocomplete suggestion list element.
     DataList,
 
+    /// HTML/SVG `<span>` element tag.
     // Inline elements
     Span,
+    /// HTML `<a>` hyperlink anchor element.
     A,
+    /// HTML `<em>` stress-emphasized inline text element.
     Em,
+    /// HTML `<strong>` strong-importance inline text element.
     Strong,
+    /// HTML `<b>` bring-attention-to bold element.
     B,
+    /// HTML `<i>` idiomatic italic text element.
     I,
+    /// HTML `<u>` unarticulated annotation underline element.
     U,
+    /// HTML `<s>` strikethrough element.
     S,
+    /// HTML/SVG `<mark>` element tag.
     Mark,
+    /// HTML/SVG `<del>` element tag.
     Del,
+    /// HTML/SVG `<ins>` element tag.
     Ins,
+    /// HTML/SVG `<code>` element tag.
     Code,
+    /// HTML/SVG `<samp>` element tag.
     Samp,
+    /// HTML/SVG `<kbd>` element tag.
     Kbd,
+    /// HTML/SVG `<var>` element tag.
     Var,
+    /// HTML/SVG `<cite>` element tag.
     Cite,
+    /// HTML/SVG `<dfn>` element tag.
     Dfn,
+    /// HTML/SVG `<abbr>` element tag.
     Abbr,
+    /// HTML/SVG `<acronym>` element tag.
     Acronym,
+    /// HTML `<q>` short inline quotation element.
     Q,
+    /// HTML/SVG `<time>` element tag.
     Time,
+    /// HTML/SVG `<sub>` element tag.
     Sub,
+    /// HTML/SVG `<sup>` element tag.
     Sup,
+    /// HTML/SVG `<small>` element tag.
     Small,
+    /// HTML/SVG `<big>` element tag.
     Big,
+    /// HTML `<bdo>` bidirectional text override element.
     Bdo,
+    /// HTML `<bdi>` bidirectional text isolate element.
     Bdi,
+    /// HTML `<wbr>` word-break opportunity element.
     Wbr,
+    /// HTML/SVG `<ruby>` element tag.
     Ruby,
+    /// HTML `<rt>` ruby text pronunciation element.
     Rt,
+    /// HTML `<rtc>` ruby text container element.
     Rtc,
+    /// HTML `<rp>` ruby fallback parenthesis element.
     Rp,
+    /// HTML/SVG `<data>` element tag.
     Data,
 
+    /// HTML/SVG `<canvas>` element tag.
     // Embedded content
     Canvas,
+    /// HTML/SVG `<object>` element tag.
     Object,
+    /// HTML/SVG `<param>` element tag.
     Param,
+    /// HTML/SVG `<embed>` element tag.
     Embed,
+    /// HTML/SVG `<audio>` element tag.
     Audio,
+    /// HTML/SVG `<video>` element tag.
     Video,
+    /// HTML/SVG `<source>` element tag.
     Source,
+    /// HTML/SVG `<track>` element tag.
     Track,
+    /// HTML/SVG `<map>` element tag.
     Map,
+    /// HTML/SVG `<area>` element tag.
     Area,
+    /// HTML/SVG `<svg>` element tag.
     Svg,
     /// SVG `<path>` element.
     SvgPath,
@@ -1633,33 +1716,46 @@ pub enum NodeTypeTag {
     /// SVG `<mpath>` element.
     SvgMpath,
 
+    /// HTML/SVG `<title>` element tag.
     // Metadata
     Title,
+    /// HTML/SVG `<meta>` element tag.
     Meta,
+    /// HTML/SVG `<link>` element tag.
     Link,
+    /// HTML/SVG `<script>` element tag.
     Script,
+    /// HTML/SVG `<style>` element tag.
     Style,
+    /// HTML/SVG `<base>` element tag.
     Base,
 
+    /// Inline text node matched inside CSS selector paths.
     // Special
     Text,
+    /// HTML `<img>` embedded image element.
     Img,
+    /// Azul virtualized scroll container node (`VirtualView`).
     VirtualView,
-    /// `<transient-window>` — a popup that is a real OS window.
+    /// `<transient-window>` - a popup that is a real OS window.
     TransientWindow,
     /// Icon element - resolved to actual content by `IconProvider`
     Icon,
-    /// Invisible probe — `NodeType::GeolocationProbe`. Zero-size in
+    /// Invisible probe - `NodeType::GeolocationProbe`. Zero-size in
     /// layout, skipped in the display list. CSS tag: `geolocation-probe`.
     GeolocationProbe,
 
+    /// CSS `::before` generated content pseudo-element.
     // Pseudo-elements
     Before,
+    /// CSS `::after` generated content pseudo-element.
     After,
+    /// CSS `::marker` list bullet/number pseudo-element.
     Marker,
+    /// CSS `::placeholder` input placeholder pseudo-element.
     Placeholder,
 
-    /// THE canonical page-break element (`<pagebreak/>` /
+    /// the canonical page-break element (`<pagebreak/>` /
     /// `Dom::create_page_break()`): an empty block with UA
     /// `break-before: page`. CSS tag: `pagebreak`.
     PageBreak,
@@ -1690,10 +1786,11 @@ impl fmt::Display for NodeTypeTagParseError<'_> {
     }
 }
 
-/// Owned version of [`NodeTypeTagParseError`] for storage across lifetime boundaries.
+/// Owned version of `NodeTypeTagParseError` for storage across lifetime boundaries.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum NodeTypeTagParseErrorOwned {
+    /// Tag name string is empty or contains invalid characters.
     Invalid(AzString),
 }
 
@@ -2203,14 +2300,15 @@ impl fmt::Display for NodeTypeTag {
 /// ```no_run,ignore
 /// "#div > .my_class:focus" ==
 /// [
-///   CssPathSelector::Type(NodeTypeTag::Div),
-///   CssPathSelector::PseudoSelector(CssPathPseudoSelector::LimitChildren),
-///   CssPathSelector::Class("my_class"),
-///   CssPathSelector::PseudoSelector(CssPathPseudoSelector::Focus),
+///  CssPathSelector::Type(NodeTypeTag::Div),
+///  CssPathSelector::PseudoSelector(CssPathPseudoSelector::LimitChildren),
+///  CssPathSelector::Class("my_class"),
+///  CssPathSelector::PseudoSelector(CssPathPseudoSelector::Focus),
 /// ]
 #[derive(Clone, Hash, Default, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(C)]
 pub struct CssPath {
+    /// Ordered list of selector segments forming the CSS selector path.
     pub selectors: CssPathSelectorVec,
 }
 
@@ -2411,7 +2509,7 @@ impl fmt::Debug for CssPath {
 /// (`end = start + estimated_total_children`, since the flat arena lays subtrees
 /// out contiguously).
 ///
-/// Carried by [`CssPathSelector::Root`] to scope inline css to
+/// Carried by `CssPathSelector::Root` to scope inline css to
 /// a subtree, and is the unit of future parallel per-subtree cascading.
 /// `repr(C)` for FFI / api.json codegen.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -2432,6 +2530,7 @@ impl CssScopeRange {
     }
 }
 
+/// Single component of a parsed CSS selector path (`#id`, `.class`, tag name, combinator, or pseudo-selector).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 #[derive(Default)]
@@ -2443,7 +2542,7 @@ pub enum CssPathSelector {
     /// flat `NodeId`s; `end = start + estimated_total_children`). Matches a node
     /// iff `start <= node <= end`. Synthesized at flatten time and `push_front`-ed
     /// onto every inline (`with_css`/`set_css`) rule's path, so the rule compounds
-    /// with the `parse_inline` `*` wrapper (`[Root(s,e), Global, …]`) and is scoped
+    /// with the `parse_inline` `*` wrapper (`[Root(s,e), Global, ...]`) and is scoped
     /// to that node's subtree instead of leaking to the whole tree (#47). Because
     /// the flat arena lays subtrees out contiguously, this range is also the unit
     /// of future parallel per-subtree cascading.
@@ -2472,8 +2571,11 @@ pub enum CssPathSelector {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct CssAttributeSelector {
+    /// Attribute name matched by the CSS `[attr...]` selector.
     pub name: AzString,
+    /// Comparison operator (`Exists`, `Exact`, `ContainsWord`, `StartsWith`, `EndsWith`, `Contains`).
     pub op: AttributeMatchOp,
+    /// Expected attribute comparison value, or `None` for presence-only `[attr]` selectors.
     pub value: OptionString,
 }
 
@@ -2492,20 +2594,20 @@ impl Default for CssAttributeSelector {
 #[repr(C)]
 #[derive(Default)]
 pub enum AttributeMatchOp {
-    /// `[attr]` — attribute is present (any value).
+    /// `[attr]` - attribute is present (any value).
     #[default]
     Exists,
-    /// `[attr="value"]` — attribute equals value exactly.
+    /// `[attr="value"]` - attribute equals value exactly.
     Eq,
-    /// `[attr~="value"]` — value is one of the whitespace-separated words.
+    /// `[attr~="value"]` - value is one of the whitespace-separated words.
     Includes,
-    /// `[attr|="value"]` — value equals exactly OR begins with value followed by `-`.
+    /// `[attr|="value"]` - value equals exactly or begins with value followed by `-`.
     DashMatch,
-    /// `[attr^="value"]` — value starts with the given prefix.
+    /// `[attr^="value"]` - value starts with the given prefix.
     Prefix,
-    /// `[attr$="value"]` — value ends with the given suffix.
+    /// `[attr$="value"]` - value ends with the given suffix.
     Suffix,
-    /// `[attr*="value"]` — value contains the given substring.
+    /// `[attr*="value"]` - value contains the given substring.
     Substring,
 }
 
@@ -2564,6 +2666,7 @@ impl AttributeMatchOp {
     }
 }
 
+/// CSS structural or interaction pseudo-class selector attached to a `CssPathSelector` segment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum CssPathPseudoSelector {
@@ -2609,9 +2712,13 @@ pub enum CssPathPseudoSelector {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C, u8)]
 pub enum CssNthChildSelector {
+    /// Match single 1-based child index.
     Number(u32),
+    /// Match even-indexed children (`2n`).
     Even,
+    /// Match odd-indexed children (`2n+1`).
     Odd,
+    /// Match linear formula `An + B`.
     Pattern(CssNthChildPattern),
 }
 
@@ -2619,7 +2726,9 @@ pub enum CssNthChildSelector {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(C)]
 pub struct CssNthChildPattern {
+    /// Step multiplier `A` in `:nth-child(An + B)`.
     pub pattern_repeat: u32,
+    /// Constant offset `B` in `:nth-child(An + B)`.
     pub offset: u32,
 }
 
@@ -2688,7 +2797,7 @@ impl CssPathPseudoSelector {
 }
 
 impl Css {
-    /// Creates a new, empty CSS.
+    /// Creates a new, empty CSS with no rules
     #[must_use]
     pub fn empty() -> Self {
         Self::default()
@@ -2701,8 +2810,8 @@ impl Css {
     ///
     /// Context-free: the THEME RANK of a rule depends on the window's theme
     /// chain, so the cascade orders its matched rules by
-    /// [`CssRuleBlock::cascade_key`] on top of this order
-    /// ([`Self::sort_rules_in_cascade_order`]). Stable, so rules equal in
+    /// `CssRuleBlock::cascade_key` on top of this order
+    /// (`sort_rules_in_cascade_order`). Stable, so rules equal in
     /// `(priority, specificity)` keep their source order.
     pub fn sort_by_specificity(&mut self) {
         self.rules

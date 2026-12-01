@@ -57,6 +57,7 @@ pub type SyntaxError = String;
 #[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct XmlTagName {
+    /// Element tag name string (for example `"div"` or `"svg"`).
     pub inner: AzString,
 }
 
@@ -92,6 +93,7 @@ pub type XmlTextContent = OptionString;
 #[derive(Default, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct XmlAttributeMap {
+    /// Key-value pairs representing parsed XML/HTML element attributes.
     pub inner: StringPairVec,
 }
 
@@ -220,6 +222,7 @@ pub enum ExternalResourceKind {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct MimeTypeHint {
+    /// MIME type string (for example `"image/png"` or `"text/css"`).
     pub inner: AzString,
 }
 
@@ -340,14 +343,24 @@ pub(crate) const MAX_XML_NESTING_DEPTH: usize = 512;
 /// stack. 64 nested type wrappers is far beyond any real field type.
 const MAX_TYPE_PARSE_DEPTH: usize = 64;
 
+/// Parsed XML or lenient HTML document tree.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Clone)]
 #[repr(C)]
 pub struct Xml {
+    /// Top-level XML/HTML child nodes in document order.
     pub root: XmlNodeChildVec,
 }
 
 impl Xml {
     /// Parses HTML markup leniently like a browser (handling unquoted attributes, void tags, implied end tags, and named entities), wrapping fragments in `<html>` / `<body>`.
+    ///
+    /// # Arguments
+    ///
+    /// * `html` - Html string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Xml` instance initialized via `create_from_html` (for example `Xml::create_from_html(...)`).
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value
     pub fn create_from_html(html: AzString) -> Self {
@@ -357,6 +370,10 @@ impl Xml {
     }
 
     /// Traverses the parsed XML/HTML tree and extracts external resource URLs from media tags, links, scripts, stylesheets, and CSS `url()` rules.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `ExternalResourceVec` value from `Xml::scan_external_resources`.
     #[must_use]
     pub fn scan_external_resources(&self) -> ExternalResourceVec {
         let mut resources = Vec::new();
@@ -929,10 +946,13 @@ impl fmt::Display for XmlStreamError {
     }
 }
 
+/// 1-based line and column location inside an XML/CSS source document.
 #[derive(Debug, PartialEq, PartialOrd, Clone, Copy, Ord, Hash, Eq)]
 #[repr(C)]
 pub struct XmlTextPos {
+    /// 1-based line number.
     pub row: u32,
+    /// 1-based column number.
     pub col: u32,
 }
 
@@ -1215,6 +1235,15 @@ pub struct ComponentId {
 }
 
 impl ComponentId {
+    /// Creates a `ComponentId` referencing a component in the `"builtin"` collection (such as `"div"` or `"button"`).
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// A new `ComponentId` instance initialized via `builtin` (for example `ComponentId::builtin(...)`).
     #[must_use]
     pub fn builtin(name: &str) -> Self {
         Self {
@@ -1223,6 +1252,16 @@ impl ComponentId {
         }
     }
 
+    /// Creates a `ComponentId` from a library collection name and component name.
+    ///
+    /// # Arguments
+    ///
+    /// * `collection` - Collection string (for example `"Hello"`).
+    /// * `name` - Identifier or symbolic name string (for example `"main"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentId` instance ready for configuration or use.
     #[must_use]
     pub fn new(collection: &str, name: &str) -> Self {
         Self {
@@ -1232,6 +1271,10 @@ impl ComponentId {
     }
 
     /// Returns "collection:name" format string
+    ///
+    /// # Returns
+    ///
+    /// Computed `String` result (for example `"Hello"`).
     #[must_use]
     pub fn qualified_name(&self) -> String {
         format!("{}:{}", self.collection.as_str(), self.name.as_str())
@@ -1292,6 +1335,7 @@ pub struct ComponentCallbackSignature {
 /// Uses raw pointer indirection to break the infinite size.
 #[repr(C)]
 pub struct ComponentFieldTypeBox {
+    /// Heap-allocated boxed `ComponentFieldType` pointer for recursive `Option` and `Vec` type descriptors.
     pub ptr: *mut ComponentFieldType,
 }
 
@@ -1451,20 +1495,33 @@ impl PartialEq for ComponentFieldValueBox {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
 pub enum ComponentFieldType {
+    /// UTF-8 string field (`AzString`).
     String,
+    /// Boolean field (`bool`).
     Bool,
+    /// Signed 32-bit integer field (`i32`).
     I32,
+    /// Signed 64-bit integer field (`i64`).
     I64,
+    /// Unsigned 32-bit integer field (`u32`).
     U32,
+    /// Unsigned 64-bit integer field (`u64`).
     U64,
+    /// Pointer-sized unsigned integer field (`usize`).
     Usize,
+    /// 32-bit floating-point field (`f32`).
     F32,
+    /// 64-bit floating-point field (`f64`).
     F64,
+    /// 8-bit per channel RGBA color field (`ColorU`).
     ColorU,
+    /// Typed CSS property override field (`CssProperty`).
     CssProperty,
+    /// Image reference handle field (`ImageRef`).
     ImageRef,
+    /// Font reference handle field (`FontRef`).
     FontRef,
-    /// `StyledDom` slot — field name = slot name
+    /// `StyledDom` slot - field name = slot name
     StyledDom,
     /// Callback with typed signature
     Callback(ComponentCallbackSignature),
@@ -2343,7 +2400,7 @@ impl ComponentDataModel {
     }
 }
 
-/// Source of a component definition — determines whether it can be exported
+/// Source of a component definition - determines whether it can be exported
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 #[derive(Default)]
@@ -2358,6 +2415,11 @@ pub enum ComponentSource {
 }
 
 impl ComponentSource {
+    /// Creates an empty default `ComponentSource` template definition.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentSource` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
@@ -2365,13 +2427,13 @@ impl ComponentSource {
 }
 
 /// How generated code builds an instance of a component: the language-NEUTRAL
-/// half of a [`ComponentDef`].
+/// half of a `ComponentDef`.
 ///
 /// The code generator (`azul_core::codegen`, the `codegen` feature) turns it
 /// into the IR every binding language's printer prints. It replaced the
 /// per-language string hook `compile_fn`.
 ///
-/// Variant 0 is [`ComponentCodegen::RenderFunction`], so a zero-initialised C
+/// Variant 0 is `ComponentCodegen::RenderFunction`, so a zero-initialised C
 /// struct is a component that code calls through its render function.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C, u8)]
@@ -2413,7 +2475,7 @@ impl ComponentCodegen {
 }
 
 /// A widget's constructor in api.json vocabulary, for
-/// [`ComponentCodegen::Call`].
+/// `ComponentCodegen::Call`.
 ///
 /// `Button::create(label).dom()` is
 /// `{ class: "Button", constructor: "create", args: ["label"], setters: [], finish: "dom" }`.
@@ -2435,7 +2497,19 @@ pub struct ComponentCallCodegen {
 }
 
 impl ComponentCallCodegen {
-    /// A constructor call with no setters.
+    /// A widget constructor in api.json vocabulary: `class::constructor(args..)`,
+    /// then `finish` (e.g. `dom`). The setters start empty.
+    ///
+    /// # Arguments
+    ///
+    /// * `class` - Class string (for example `"primary-btn"`).
+    /// * `constructor` - Constructor string (for example `"Hello"`).
+    /// * `args` - Args parameter (`StringVec`, passed as `StringVec`).
+    /// * `finish` - Finish string (for example `"Hello"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentCallCodegen` instance ready for configuration or use.
     #[must_use]
     pub const fn create(
         class: AzString,
@@ -2467,6 +2541,16 @@ impl_result!(
 ///
 /// The `data` parameter is typically `def.data_model` cloned and with caller-provided
 /// values substituted into the `default_value` fields.
+///
+/// # Arguments
+///
+/// * Borrowed `ComponentDef` describing the component markup template and slot/parameter schema.
+/// * Borrowed `ComponentDataModel` holding current substituted values in `default_value` fields.
+/// * Borrowed `ComponentMap` registry used to resolve nested child components.
+///
+/// # Returns
+///
+/// `ResultStyledDomRenderDomError` containing the rendered `StyledDom` on success or a `RenderDomError` if component expansion fails.
 pub type ComponentRenderFn =
     fn(&ComponentDef, &ComponentDataModel, &ComponentMap) -> ResultStyledDomRenderDomError;
 
@@ -2491,19 +2575,23 @@ pub struct RegisterComponentFn {
 
 impl_callback!(RegisterComponentFn, RegisterComponentFnType);
 
-/// Raw function pointer type that returns a complete `ComponentLibrary` when called.
-/// Used as the `cb` field in `RegisterComponentLibraryFn`.
+/// Callback pointer invoked once at registration to construct a `ComponentLibrary` for `AppConfig::add_component_library`.
+///
+/// # Returns
+///
+/// Constructed `ComponentLibrary` bundle registering all components and assets for `AppConfig::add_component_library`.
 pub type RegisterComponentLibraryFnType = extern "C" fn() -> ComponentLibrary;
 
 /// Callback struct for registering entire component libraries at startup.
 ///
-/// In C: pass a bare `extern "C" fn() -> ComponentLibrary` function pointer —
+/// In C: pass a bare `extern "C" fn() -> ComponentLibrary` function pointer -
 /// it converts automatically via `From<RegisterComponentLibraryFnType>`.
 ///
 /// In Python: construct this struct with `cb` set to a trampoline and
 /// `ctx` set to `Some(RefAny(...))` wrapping the Python callable.
 #[repr(C)]
 pub struct RegisterComponentLibraryFn {
+    /// C function pointer called once at registration to construct a `ComponentLibrary`.
     pub cb: RegisterComponentLibraryFnType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`).
     /// Native Rust/C code sets this to None.
@@ -2545,7 +2633,7 @@ impl crate::host_invoker::HostOut for ComponentLibrary {
     }
 }
 
-/// A component definition — the "class" / "template" of a component.
+/// A component definition - the "class" / "template" of a component.
 /// Can come from Rust builtins, compiled widgets, JSON, or user creation in debugger.
 #[derive(Clone)]
 #[repr(C)]
@@ -2564,7 +2652,7 @@ pub struct ComponentDef {
     /// in a single named struct. Code gen uses `data_model.name` as the
     /// input struct type name (e.g. "`ButtonData`").
     /// The `default_value` on each field doubles as the "current value" for
-    /// preview rendering — callers override defaults before calling `render_fn`.
+    /// preview rendering - callers override defaults before calling `render_fn`.
     pub data_model: ComponentDataModel,
     /// Render to live DOM
     pub render_fn: ComponentRenderFn,
@@ -2646,7 +2734,7 @@ impl_vec_clone!(
 );
 impl_vec_mut!(ComponentLibrary, ComponentLibraryVec);
 
-/// The component map — holds libraries with namespaced components.
+/// The component map - holds libraries with namespaced components.
 #[derive(Debug, Clone)]
 #[repr(C)]
 pub struct ComponentMap {
@@ -4097,6 +4185,11 @@ impl Default for ComponentMap {
 }
 
 impl ComponentMap {
+    /// Creates an empty `ComponentMap` containing no registered components.
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ComponentMap` instance ready for configuration or use.
     #[must_use]
     pub fn create() -> Self {
         Self::default()
@@ -5426,7 +5519,7 @@ pub enum DomXmlParseError {
     NoHtmlNode,
     /// Multiple `<html>` nodes
     MultipleHtmlRootNodes,
-    /// No ´<body></body>´ node in the root HTML
+    /// No <body></body> node in the root HTML
     NoBodyInHtml,
     /// The DOM can only have one <body> node, not multiple.
     MultipleBodyNodes,

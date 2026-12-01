@@ -57,6 +57,10 @@ impl PowerState {
     };
 
     /// The power state now (see the module documentation).
+    ///
+    /// # Returns
+    ///
+    /// A new `PowerState` instance initialized via `query` (for example `PowerState::query(...)`).
     #[must_use]
     pub fn query() -> PowerState {
         if super::headless_run() {
@@ -72,7 +76,11 @@ impl PowerState {
         }
     }
 
-    /// [`PowerState::HEADLESS`].
+    /// `PowerState::HEADLESS`.
+    ///
+    /// # Returns
+    ///
+    /// A new `PowerState` instance initialized via `headless` (for example `PowerState::headless(...)`).
     #[must_use]
     pub fn headless() -> PowerState {
         PowerState::HEADLESS
@@ -80,6 +88,14 @@ impl PowerState {
 
     /// Whether heavy background work may run: on mains power and idle for at least
     /// `min_idle_secs` seconds.
+    ///
+    /// # Arguments
+    ///
+    /// * `min_idle_secs` - Min idle secs value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_idle_on_mains(&self, min_idle_secs: u64) -> bool {
         self.on_mains && self.idle_secs >= min_idle_secs

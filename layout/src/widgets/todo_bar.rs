@@ -104,6 +104,15 @@ pub struct ToDoTask {
 
 impl ToDoTask {
     /// An open task `id` titled `title`, with no date.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - Id value as `u64` (for example `0` or `1`).
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ToDoTask` instance ready for configuration or use.
     #[must_use]
     pub const fn create(id: u64, title: AzString) -> Self {
         Self {
@@ -184,6 +193,16 @@ pub struct ToDoBarEvent {
 }
 
 /// Callback invoked for an action in the bar.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ToDoBarEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ToDoBarOnEventCallbackType = extern "C" fn(RefAny, CallbackInfo, ToDoBarEvent) -> Update;
 impl_widget_callback!(
     ToDoBarOnEvent,
@@ -318,6 +337,16 @@ pub(crate) static TODO_BAR_FIXED_BASE: &[CssPropertyWithConditions] = &[
 impl ToDoBar {
     /// A bar whose calendar shows `year`/`month` with `day` picked, with no
     /// appointments and no tasks.
+    ///
+    /// # Arguments
+    ///
+    /// * `year` - Year value as `u32` (for example `0` or `1`).
+    /// * `month` - Month value as `u32` (for example `0` or `1`).
+    /// * `day` - Day value as `u32` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ToDoBar` instance ready for configuration or use.
     #[must_use]
     pub fn create(year: u32, month: u32, day: u32) -> Self {
         Self {
@@ -435,11 +464,25 @@ impl ToDoBar {
     }
 
     /// A day was picked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::set_on_pick` (`ToDoBarOnEventCallback` callback wrapper).
     pub fn set_on_pick<C: Into<ToDoBarOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_pick = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_pick`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::with_on_pick` (`ToDoBarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ToDoBar` with `on pick` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_pick<C: Into<ToDoBarOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_pick(data, cb);
@@ -447,11 +490,25 @@ impl ToDoBar {
     }
 
     /// A task was added, checked or opened.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::set_on_task` (`ToDoBarOnEventCallback` callback wrapper).
     pub fn set_on_task<C: Into<ToDoBarOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_task = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_task`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::with_on_task` (`ToDoBarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ToDoBar` with `on task` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_task<C: Into<ToDoBarOnEventCallback>>(mut self, data: RefAny, cb: C) -> Self {
         self.set_on_task(data, cb);
@@ -459,11 +516,25 @@ impl ToDoBar {
     }
 
     /// An appointment was clicked.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::set_on_appointment` (`ToDoBarOnEventCallback` callback wrapper).
     pub fn set_on_appointment<C: Into<ToDoBarOnEventCallback>>(&mut self, data: RefAny, cb: C) {
         self.on_appointment = OptionToDoBarOnEvent::Some(ToDoBarOnEvent::create(data, cb));
     }
 
     /// Builder method for `set_on_appointment`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `cb` - Callback of type `ToDoBarOnEventCallback` invoked by `ToDoBar::with_on_appointment` (`ToDoBarOnEventCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `ToDoBar` with `on appointment` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_appointment<C: Into<ToDoBarOnEventCallback>>(
         mut self,
@@ -483,6 +554,10 @@ impl ToDoBar {
     }
 
     /// Builds the to-do bar DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `ToDoBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

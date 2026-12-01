@@ -9,9 +9,7 @@ use crate::{
 
 // +spec:overflow:647a7b - overflow property (visible/hidden/clip/scroll/auto),
 // overflow-clip-margin, text-overflow defined in CSS Overflow 3
-/// Represents an `overflow-x` or `overflow-y` property.
-///
-/// Determines what to do when content overflows an element's box.
+/// Represents an `overflow-x` or `overflow-y` property. Determines what to do when content overflows an element's box.
 // +spec:overflow:3526f7 - overflow property with scroll/clip/hidden/visible/auto values
 // +spec:overflow:36c4f6 - overflow-x/overflow-y properties with clip value
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -19,7 +17,7 @@ use crate::{
 pub enum LayoutOverflow {
     /// Always shows a scroll bar, overflows on scroll.
     Scroll,
-    /// Shows a scroll bar only when content overflows.
+    /// Shows a scroll bar only when content overflows. This is the default.
     Auto,
     /// Clips overflowing content. The rest of the content will be invisible.
     Hidden,
@@ -153,6 +151,7 @@ impl_display! { LayoutOverflowParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum LayoutOverflowParseErrorOwned {
+    /// Invalid or unrecognized `layout overflow` token.
     InvalidValue(AzString),
 }
 
@@ -246,6 +245,7 @@ impl_display! { StyleScrollbarGutterParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleScrollbarGutterParseErrorOwned {
+    /// Invalid or unrecognized `style scrollbar gutter` token.
     InvalidValue(AzString),
 }
 
@@ -297,14 +297,14 @@ pub fn parse_style_scrollbar_gutter(
 /// has `overflow` other than `visible`) is signaled to the user at the end of
 /// the line box.
 ///
-/// CSS Overflow Module Level 3 §5: <https://www.w3.org/TR/css-overflow-3/#text-overflow>
+/// CSS Overflow Module Level 3 Section 5: <https://www.w3.org/TR/css-overflow-3/#text-overflow>
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum StyleTextOverflow {
     /// Clip the inline content at the edge of its line box. This is the initial value.
     #[default]
     Clip,
-    /// Render an ellipsis (`…`, U+2026) to represent clipped inline content.
+    /// Render an ellipsis (`...`, U+2026) to represent clipped inline content.
     Ellipsis,
 }
 
@@ -337,6 +337,7 @@ impl_display! { StyleTextOverflowParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleTextOverflowParseErrorOwned {
+    /// Invalid or unrecognized `style text overflow` token.
     InvalidValue(AzString),
 }
 
@@ -412,7 +413,7 @@ impl PrintAsCssValue for VisualBox {
 ///
 /// Determines how far outside the element's box the content may paint
 /// before being clipped when `overflow: clip` is used.
-/// Syntax: `<visual-box> || <length [0,∞]>`
+/// Syntax: `<visual-box> || <length [0, ]>`
 // +spec:overflow:455786 - overflow-clip-margin has no effect on hidden/scroll, only on clip
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
@@ -454,6 +455,7 @@ impl_display! { StyleOverflowClipMarginParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleOverflowClipMarginParseErrorOwned {
+    /// Invalid or unrecognized `style overflow clip margin` token.
     InvalidValue(AzString),
 }
 
@@ -616,6 +618,7 @@ impl_display! { StyleClipRectParseError<'a>, {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum StyleClipRectParseErrorOwned {
+    /// Invalid or unrecognized `style clip rect` token.
     InvalidValue(AzString),
 }
 

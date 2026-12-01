@@ -141,6 +141,16 @@ pub struct ShellNavigationPaneEvent {
 }
 
 /// Callback invoked for every action on the pane.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Event payload `ShellNavigationPaneEvent` describing the user action or widget state transition.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type ShellNavigationPaneOnEventCallbackType =
     extern "C" fn(RefAny, CallbackInfo, ShellNavigationPaneEvent) -> Update;
 impl_widget_callback!(
@@ -312,7 +322,7 @@ pub struct ShellNavigationPane {
     pub theme: OptionUiTheme,
     /// Collapsed to the strip of module icons.
     pub collapsed: bool,
-    /// Outlook 2010's pane: every group IS its tree - no group header over
+    /// Outlook 2010's pane: every group is its tree - no group header over
     /// it, the tree's root row (the account's address, with its disclosure
     /// triangle) heads it, and the trees follow one another down the pane.
     /// A root's triangle is the tree's own toggle (`NodeToggled`, index 0);

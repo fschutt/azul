@@ -63,10 +63,10 @@ pub struct InfoBar {
     /// The action link's label ("Download pictures"), or empty for no
     /// action.
     pub action: AzString,
-    /// Fires when the action is clicked. A [`Button`]'s click, so the app
+    /// Fires when the action is clicked. A `Button`'s click, so the app
     /// can hand over any button handler it has.
     pub on_action: OptionButtonOnClick,
-    /// The strip's colour: the [`Alert`](crate::widgets::alert::Alert)
+    /// The strip's colour: the `Alert`
     /// palette (info by default).
     pub kind: AlertKind,
     /// The widget theme this widget is PINNED to (`with_theme`), or `None`
@@ -121,6 +121,14 @@ pub(crate) static INFO_BAR_TEXT_BASE: &[CssPropertyWithConditions] = &[
 
 impl InfoBar {
     /// An info strip saying `text`, with no glyph and no action.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Text content string (for example `"Hello, world!"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `InfoBar` instance ready for configuration or use.
     #[must_use]
     pub fn create(text: AzString) -> Self {
         Self {
@@ -170,6 +178,11 @@ impl InfoBar {
     }
 
     /// The action's click.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ButtonOnClickCallback` invoked by `InfoBar::set_on_action` (`ButtonOnClickCallback` callback wrapper).
     pub fn set_on_action<C: Into<ButtonOnClickCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_action = Some(ButtonOnClick {
             refany: data,
@@ -179,6 +192,15 @@ impl InfoBar {
     }
 
     /// Builder method for `set_on_action`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ButtonOnClickCallback` invoked by `InfoBar::with_on_action` (`ButtonOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `InfoBar` with `on action` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_action<C: Into<ButtonOnClickCallback>>(
         mut self,
@@ -210,6 +232,10 @@ impl InfoBar {
     }
 
     /// Builds the info bar DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `InfoBar::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

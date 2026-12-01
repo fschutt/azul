@@ -6331,7 +6331,7 @@ def find_doc_span_above_fn(lines: list[str], fn_idx: int) -> tuple[int, int]:
         if in_attr:
             attr_bracket_balance += stripped.count("[") - stripped.count("]")
             j -= 1
-            if attr_bracket_balance <= 0:
+            if attr_bracket_balance >= 0:
                 in_attr = False
             continue
         if stripped.startswith("#["):

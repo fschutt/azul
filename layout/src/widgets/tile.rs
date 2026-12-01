@@ -60,6 +60,15 @@ static TILE_DETAIL_CLASS: &[IdOrClass] =
 
 /// Callback invoked when a tile is clicked (a selection) or double-clicked
 /// (an open).
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type TileOnClickCallbackType = extern "C" fn(RefAny, CallbackInfo) -> Update;
 impl_widget_callback!(
     TileOnClick,
@@ -100,6 +109,15 @@ impl_option!(
 
 impl TileCapacity {
     /// A capacity from the volume's size and its free bytes.
+    ///
+    /// # Arguments
+    ///
+    /// * `total` - Total value as `u64` (for example `0` or `1`).
+    /// * `free` - Free value as `u64` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `TileCapacity` instance ready for configuration or use.
     #[must_use]
     pub const fn create(total: u64, free: u64) -> Self {
         Self { total, free }
@@ -247,6 +265,14 @@ pub(crate) static TILE_BAR_BASE: &[CssPropertyWithConditions] = &[
 
 impl Tile {
     /// A tile with `title`, no icon, no detail, no capacity.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Tile` instance ready for configuration or use.
     #[must_use]
     pub fn create(title: AzString) -> Self {
         Self {
@@ -322,6 +348,11 @@ impl Tile {
     }
 
     /// The click: the app selects the tile.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TileOnClickCallback` invoked by `Tile::set_on_click` (`TileOnClickCallback` callback wrapper).
     pub fn set_on_click<C: Into<TileOnClickCallback>>(&mut self, data: RefAny, callback: C) {
         self.on_click = Some(TileOnClick {
             callback: callback.into(),
@@ -331,6 +362,15 @@ impl Tile {
     }
 
     /// Builder method for `set_on_click`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TileOnClickCallback` invoked by `Tile::with_on_click` (`TileOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Tile` with `on click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_click<C: Into<TileOnClickCallback>>(mut self, data: RefAny, callback: C) -> Self {
         self.set_on_click(data, callback);
@@ -338,6 +378,11 @@ impl Tile {
     }
 
     /// The double-click: the app opens the tile.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TileOnClickCallback` invoked by `Tile::set_on_double_click` (`TileOnClickCallback` callback wrapper).
     pub fn set_on_double_click<C: Into<TileOnClickCallback>>(
         &mut self,
         data: RefAny,
@@ -351,6 +396,15 @@ impl Tile {
     }
 
     /// Builder method for `set_on_double_click`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TileOnClickCallback` invoked by `Tile::with_on_double_click` (`TileOnClickCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Tile` with `on double click` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_double_click<C: Into<TileOnClickCallback>>(
         mut self,
@@ -372,6 +426,10 @@ impl Tile {
     /// The tile's DOM. The look comes from the theme module
     /// (`themes::flat::tile` / `themes::flora::tile`); `None` carries both
     /// looks, each in its `@theme(<name>)` block, and the app theme picks.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `Tile::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

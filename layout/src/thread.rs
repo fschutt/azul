@@ -78,7 +78,9 @@ macro_rules! impl_callback_traits {
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C, u8)]
 pub enum ThreadReceiveMsg {
+    /// Requests execution of a `WriteBackCallback` on the UI thread.
     WriteBack(ThreadWriteBackMsg),
+    /// Signals the UI thread to perform the specified `Update` without running a write-back callback.
     Update(Update),
 }
 #[allow(variant_size_differences)]
@@ -119,11 +121,23 @@ impl OptionThreadReceiveMsg {
 #[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
 #[repr(C)]
 pub struct ThreadWriteBackMsg {
+    /// Payload state forwarded to the main-thread `WriteBackCallback`.
     pub refany: RefAny,
+    /// Callback invoked on the UI thread to merge the background thread's data into application state.
     pub callback: WriteBackCallback,
 }
 
 impl ThreadWriteBackMsg {
+    /// Creates a new ThreadWriteBackMsg with the given callback and data
+    ///
+    /// # Arguments
+    ///
+    /// * `callback` - Callback of type `WriteBackCallback` invoked by `ThreadWriteBackMsg::create` (`WriteBackCallback` callback wrapper).
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ThreadWriteBackMsg` instance ready for configuration or use.
     pub fn new<C: Into<WriteBackCallback>>(callback: C, data: RefAny) -> Self {
         Self {
             refany: data,
@@ -136,10 +150,12 @@ impl ThreadWriteBackMsg {
 #[derive(Debug)]
 #[repr(C)]
 pub struct ThreadSender {
+    /// Opaque pointer to the underlying `ThreadSender` state.
     #[cfg(feature = "std")]
     pub ptr: Box<Arc<Mutex<ThreadSenderInner>>>,
     #[cfg(not(feature = "std"))]
     pub ptr: *const core::ffi::c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     pub ctx: OptionRefAny,
@@ -187,6 +203,15 @@ impl ThreadSender {
         self.ctx.clone()
     }
 
+    /// Sends a message from the background thread to the main thread
+    ///
+    /// # Arguments
+    ///
+    /// * `msg` - Msg parameter (`ThreadReceiveMsg`, passed as `ThreadReceiveMsg`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `send` succeeded or matched, or `false` otherwise.
     #[cfg(not(feature = "std"))]
     pub fn send(&mut self, _msg: ThreadReceiveMsg) -> bool {
         false
@@ -291,6 +316,16 @@ impl_callback_traits!(ThreadSenderDestructorCallback);
 /// - The thread's original data
 /// - Data sent back from the background thread
 /// - Full `CallbackInfo` for DOM queries and UI updates
+///
+/// # Arguments
+///
+/// * Original background thread user data wrapped in a `RefAny` (for example `RefAny::new(WorkerState::default())`).
+/// * Payload sent back from the background worker thread via `ThreadSender::send` in a `RefAny`.
+/// * Window `CallbackInfo` on the main UI thread for inspecting or updating window state.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether the DOM should be rebuilt (`Update::RefreshDom`) or left as-is (`Update::DoNothing`).
 pub type WriteBackCallbackType = extern "C" fn(
     /* original thread data */ RefAny,
     /* data to write back */ RefAny,
@@ -300,6 +335,7 @@ pub type WriteBackCallbackType = extern "C" fn(
 /// Callback that can run when a thread receives a `WriteBack` message
 #[repr(C)]
 pub struct WriteBackCallback {
+    /// C function pointer executed on the main thread for `ThreadWriteBackMsg` thread results.
     pub cb: WriteBackCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -384,10 +420,18 @@ impl core::hash::Hash for WriteBackCallback {
 }
 
 /// Callback type for the function that runs in the background thread
+///
+/// # Arguments
+///
+/// * Initial state moved into the worker thread wrapped in a `RefAny` (for example `RefAny::new(JobInput { url })`).
+/// * Channel sender (`ThreadSender`) used to push write-back `RefAny` messages to the main thread.
+/// * Channel receiver (`ThreadReceiver`) used to poll incoming commands or shutdown signals from the main thread.
 pub type ThreadCallbackType = extern "C" fn(RefAny, ThreadSender, ThreadReceiver);
 
+/// Wrapper around `ThreadCallbackType` defining the entry point executed on a background thread.
 #[repr(C)]
 pub struct ThreadCallback {
+    /// C function pointer executed on the spawned background thread.
     pub cb: ThreadCallbackType,
     /// For FFI: stores the foreign callable (e.g., `PyFunction`)
     /// Native Rust code sets this to None
@@ -515,10 +559,12 @@ impl_callback_traits!(ThreadDestructorCallback);
 #[derive(Debug)]
 #[repr(C)]
 pub struct Thread {
+    /// Opaque pointer to the underlying `Thread` state.
     #[cfg(feature = "std")]
     pub ptr: Box<Arc<Mutex<ThreadInner>>>,
     #[cfg(not(feature = "std"))]
     pub ptr: *const core::ffi::c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -580,6 +626,16 @@ impl Thread {
     }
 
     /// Creates a background worker thread executing `callback` with initial data and writeback state.
+    ///
+    /// # Arguments
+    ///
+    /// * `thread_initialize_data` - Thread initialize data parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    /// * `writeback_data` - Writeback data parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ThreadCallback` invoked by `Thread::create` (`ThreadCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `Thread` instance ready for configuration or use.
     pub fn create<C: Into<ThreadCallback>>(
         thread_initialize_data: RefAny,
         writeback_data: RefAny,
@@ -589,6 +645,14 @@ impl Thread {
     }
 
     /// Controls whether this worker receives a `ThreadSendMsg::Tick` message on each rendered frame (disabled by default).
+    ///
+    /// # Arguments
+    ///
+    /// * `ticks` - Boolean flag controlling `ticks` (`true` or `false`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `Thread` with `frame ticks` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_frame_ticks(mut self, ticks: bool) -> Self {
         self.set_frame_ticks(ticks);
@@ -596,6 +660,10 @@ impl Thread {
     }
 
     /// `with_frame_ticks` on a thread that exists.
+    ///
+    /// # Arguments
+    ///
+    /// * `ticks` - Boolean flag controlling `ticks` (`true` or `false`).
     pub fn set_frame_ticks(&mut self, ticks: bool) {
         #[cfg(feature = "std")]
         if let Ok(mut inner) = self.ptr.lock() {
@@ -606,6 +674,10 @@ impl Thread {
     }
 
     /// Whether this worker asked for a `Tick` every frame (`with_frame_ticks`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `wants_frame_ticks` succeeded or matched, or `false` otherwise.
     #[must_use]
     pub fn wants_frame_ticks(&self) -> bool {
         #[cfg(feature = "std")]
@@ -1161,21 +1233,17 @@ impl OptionThread {
     }
 }
 
-/// A fixed set of worker threads that runs `Thread` bodies, created by the
-/// application and shared by whoever it hands a clone to.
-///
-/// [`Thread::create`] starts one OS thread per call. A widget that starts many
-/// short jobs (a map fetching tiles) can instead be given a pool: at most
-/// `threads` jobs then run at once and the rest wait in the pool's queue.
-/// Cloning is cheap and shares the same workers; the workers exit once the last
-/// handle is dropped and the queue is empty.
+/// Reference-counted worker thread pool for bounding concurrent background tasks.
+/// Workers stop automatically once the queue is empty and all clones are dropped.
 #[derive(Debug)]
 #[repr(C)]
 pub struct ThreadPool {
+    /// Opaque pointer to the underlying `ThreadPool` state.
     #[cfg(feature = "std")]
     pub ptr: Box<Arc<ThreadPoolInner>>,
     #[cfg(not(feature = "std"))]
     pub ptr: *const core::ffi::c_void,
+    /// Whether dropping this handle destroys the owned allocation (managed internally across copies and FFI calls).
     pub run_destructor: bool,
 }
 
@@ -1223,6 +1291,14 @@ impl PartialEq for ThreadPool {
 
 impl ThreadPool {
     /// Start a pool of `threads` workers (at least one).
+    ///
+    /// # Arguments
+    ///
+    /// * `threads` - Threads value as `usize` (for example `0` or `1`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `ThreadPool` instance ready for configuration or use.
     #[cfg(feature = "std")]
     #[must_use]
     pub fn create(threads: usize) -> Self {
@@ -1268,6 +1344,10 @@ impl ThreadPool {
     }
 
     /// How many workers are running (0 where the target cannot start threads).
+    ///
+    /// # Returns
+    ///
+    /// Computed `usize` result (for example `0` or `1`).
     #[must_use]
     pub fn thread_count(&self) -> usize {
         #[cfg(feature = "std")]
@@ -1283,6 +1363,16 @@ impl ThreadPool {
     /// Like `Thread::create`, but the body runs on one of this pool's workers
     /// instead of a new OS thread. Hand the result to `CallbackInfo::add_thread`
     /// exactly like any other `Thread`.
+    ///
+    /// # Arguments
+    ///
+    /// * `thread_initialize_data` - Thread initialize data parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    /// * `writeback_data` - Writeback data parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `ThreadCallback` invoked by `ThreadPool::create_thread` (`ThreadCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Thread` value from `ThreadPool::create_thread`.
     #[must_use]
     pub fn create_thread<C: Into<ThreadCallback>>(
         &self,

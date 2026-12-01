@@ -45,7 +45,7 @@ pub struct AppliedEdit {
     /// against); the structural payload (positions, ranges, fragments) is
     /// what the undo path re-records.
     pub inverse: DocumentOperation,
-    /// The resume point to re-record [`inverse`] WITH.
+    /// The resume point to re-record `inverse` with.
     ///
     /// Index resolution is asymmetric - a split targets
     /// `resume.node_path.last() - 1` while a merge keeps
@@ -1143,20 +1143,31 @@ impl_result!(
     [Debug, Clone]
 );
 
-/// The two halves of [`split_dom_at_path`] as an ABI-crossable pair.
+/// The two halves of `split_dom_at_path` as an ABI-crossable pair.
 ///
-/// `head` = everything strictly BEFORE the addressed node (document order),
+/// `head` = everything strictly before the addressed node (document order),
 /// `tail` = the addressed node and everything after it. An empty/invalid
 /// path yields the documented `split_dom_at_path` fallback in each half.
 #[repr(C)]
 #[derive(Debug)]
 pub struct DomSplit {
+    /// Prefix `Dom` subtree remaining before the split position.
     pub head: Dom,
+    /// Suffix `Dom` subtree separated after the split position.
     pub tail: Dom,
 }
 
 impl DomSplit {
     /// Splits `dom` at child-index `path` (such as a path from `PaginationSnapshot::break_path`).
+    ///
+    /// # Arguments
+    ///
+    /// * `dom` - Dom parameter (`*const Dom`, passed as `*const Dom`).
+    /// * `path` - Child-index path inside the tree (for example `[0, 2, 1]`).
+    ///
+    /// # Returns
+    ///
+    /// A new `DomSplit` instance initialized via `at_path` (for example `DomSplit::at_path(...)`).
     #[must_use]
     pub fn at_path(dom: &Dom, path: azul_css::corety::U32Vec) -> Self {
         let (head, tail) = split_dom_at_path(dom, path.as_ref());

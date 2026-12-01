@@ -40,7 +40,7 @@ pub const LANE_INSET: f32 = 12.0;
 
 /// The status bar's band and the lanes a strip in it can use (window coordinates, logical px).
 ///
-/// Made once per layout pass from what the shell reports ([`Self::from_display`]) and handed to
+/// Made once per layout pass from what the shell reports (`from_display`) and handed to
 /// the tab bar (`TabHeader::with_status_bar`): a rotation or a resize runs `layout()` again,
 /// and the strip is built again around the cutouts of the new window.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,7 +51,7 @@ pub struct StatusBarBand {
     /// where cutouts are.
     pub lanes: LogicalRectVec,
     /// The strip's height, from the top edge of the window: the status bar's, and never less than
-    /// [`TOUCH_ROW`]. `0` where the window has no status bar and no inset at its top (a desktop
+    /// `TOUCH_ROW`. `0` where the window has no status bar and no inset at its top (a desktop
     /// window, an iPhone on its side): the strip is an ordinary one then.
     pub height: f32,
     /// The window's width the lanes were made for.
@@ -71,7 +71,17 @@ impl StatusBarBand {
     ///
     /// The band is the status bar's height; a window with a cutout and no status bar rect takes
     /// the top inset; a window with neither has none (`height == 0`). Lanes are the band between
-    /// the left and the right inset, less every cutout in it with [`CUTOUT_MARGIN`] on each side.
+    /// the left and the right inset, less every cutout in it with `CUTOUT_MARGIN` on each side.
+    ///
+    /// # Arguments
+    ///
+    /// * `features` - Features parameter (`*const DisplayFeatures`, passed as `*const DisplayFeatures`).
+    /// * `safe_area` - Safe area parameter (`*const SafeAreaInsets`, passed as `*const SafeAreaInsets`).
+    /// * `window` - Window parameter (`LogicalSize`, for example `LogicalSize::new(320.0, 240.0)`).
+    ///
+    /// # Returns
+    ///
+    /// A new `StatusBarBand` instance initialized via `from_display` (for example `StatusBarBand::from_display(...)`).
     #[must_use]
     pub fn from_display(
         features: &DisplayFeatures,

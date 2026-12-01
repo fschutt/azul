@@ -53,7 +53,7 @@ pub const RIBBON_ROW_CLASS: &str = "__azul-native-browser-shell-ribbon-row";
 ///
 /// The preset holds the panes and the ribbon (which it stacks over the
 /// address bar); the rest of the chrome (title row, backstage, status bar,
-/// the F6 / splitter hooks, the theme) is the [`OfficeShell`]'s:
+/// the F6 / splitter hooks, the theme) is the `OfficeShell`'s:
 /// `BrowserShell::create(bar, tree, content).office_shell().with_status_bar(s)`.
 #[repr(C)]
 #[derive(Debug, Clone)]

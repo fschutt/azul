@@ -177,9 +177,9 @@ pub fn parse_style_font_stretch(input: &str) -> Result<StyleFontStretch, Invalid
 ///
 /// `"wght" 650`, `"wdth" 87.5`, `"opsz" 14`. Inherited. Held as its canonical CSS text (`normal`,
 /// or each axis as its tag in double quotes and its number, separated by `, `): one string keeps
-/// the value a single C struct. [`Self::variations`] reads the axes back; a tag given twice keeps
+/// the value a single C struct. `variations` reads the axes back; a tag given twice keeps
 /// only its last value, where it last stands. An axis a font does not have is ignored. A value
-/// keeps its first [`MAX_VARIATION_AXES`] distinct tags.
+/// keeps its first `MAX_VARIATION_AXES` distinct tags.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub struct StyleFontVariationSettings {
@@ -380,8 +380,10 @@ pub fn parse_style_font_variation_settings(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontOpticalSizing {
+    /// Automatically adjust optical size axis (`opsz`) for font size.
     #[default]
     Auto,
+    /// Disable optical size adjustment.
     None,
 }
 
@@ -434,9 +436,12 @@ pub fn parse_style_font_optical_sizing(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontKerning {
+    /// Automatic optical/OpenType kerning.
     #[default]
     Auto,
+    /// Always apply font `kern`/GPOS kerning.
     Normal,
+    /// Disable font kerning.
     None,
 }
 
@@ -491,9 +496,12 @@ pub fn parse_style_font_kerning(input: &str) -> Result<StyleFontKerning, Invalid
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontVariantPosition {
+    /// Standard baseline glyphs.
     #[default]
     Normal,
+    /// Font-supplied subscript glyph variants (`subs`).
     Subscript,
+    /// Font-supplied superscript glyph variants (`sups`).
     Superscript,
 }
 
@@ -550,10 +558,14 @@ pub fn parse_style_font_variant_position(input: &str) -> Result<StyleFontVariant
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextRendering {
+    /// CSS/SVG `text-rendering: auto`.
     #[default]
     Auto,
+    /// CSS/SVG `text-rendering: optimize-speed`.
     OptimizeSpeed,
+    /// CSS/SVG `text-rendering: optimize-legibility`.
     OptimizeLegibility,
+    /// CSS/SVG `text-rendering: geometric-precision`.
     GeometricPrecision,
 }
 
@@ -612,11 +624,16 @@ pub fn parse_style_text_rendering(input: &str) -> Result<StyleTextRendering, Inv
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleTextWrap {
+    /// CSS `text-wrap: wrap`.
     #[default]
     Wrap,
+    /// CSS `text-wrap: nowrap`.
     Nowrap,
+    /// CSS `text-wrap: balance`.
     Balance,
+    /// CSS `text-wrap: stable`.
     Stable,
+    /// CSS `text-wrap: pretty`.
     Pretty,
 }
 
@@ -673,9 +690,12 @@ pub fn parse_style_text_wrap(input: &str) -> Result<StyleTextWrap, InvalidValueE
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontLigatureChoice {
+    /// Leave ligature preference unspecified.
     #[default]
     Unset,
+    /// Explicitly enable this OpenType ligature feature.
     On,
+    /// Explicitly disable this OpenType ligature feature.
     Off,
 }
 
@@ -911,7 +931,7 @@ pub fn parse_style_font_variant_ligatures(
 /// One choice of the variant group, one of the width group, and `ruby`:
 ///
 /// - variant: `jis78` (`jp78`), `jis83` (`jp83`), `jis90` (`jp90`), `jis04` (`jp04`),
-///   `simplified` (`smpl`) or `traditional` (`trad`);
+///  `simplified` (`smpl`) or `traditional` (`trad`);
 /// - width: `full-width` (`fwid`) or `proportional-width` (`pwid`);
 /// - `ruby` (`ruby`): the glyphs made for ruby annotation.
 ///
@@ -921,14 +941,23 @@ pub fn parse_style_font_variant_ligatures(
 #[repr(C)]
 #[allow(clippy::struct_excessive_bools)] // one flag per CSS keyword, as the grammar has them
 pub struct StyleFontVariantEastAsian {
+    /// Enable JIS78 glyph variants (`jis78`).
     pub jis78: bool,
+    /// Enable JIS83 glyph variants (`jis83`).
     pub jis83: bool,
+    /// Enable JIS90 glyph variants (`jis90`).
     pub jis90: bool,
+    /// Enable JIS2004 glyph variants (`jis04`).
     pub jis04: bool,
+    /// Substitute Simplified Chinese character forms (`simplified`).
     pub simplified: bool,
+    /// Substitute Traditional Chinese character forms (`traditional`).
     pub traditional: bool,
+    /// Select full-width fixed-square glyph forms (`full-width`).
     pub full_width: bool,
+    /// Select proportionally spaced East Asian glyph forms (`proportional-width`).
     pub proportional_width: bool,
+    /// Select smaller ruby annotation glyph variants (`ruby`).
     pub ruby: bool,
 }
 
@@ -1086,8 +1115,10 @@ pub fn parse_style_font_variant_east_asian(
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[repr(C)]
 pub enum StyleFontSynthesis {
+    /// Allow synthetic bold/oblique synthesis when missing.
     #[default]
     Auto,
+    /// Disable synthetic bold and italic fallbacks.
     None,
 }
 

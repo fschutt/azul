@@ -30,16 +30,26 @@ use crate::{
 // separated/collapsing border models
 #[derive(Default)]
 pub enum BorderStyle {
+    /// CSS `border-style: none` line style.
     #[default]
     None,
+    /// CSS `border-style: solid` line style.
     Solid,
+    /// CSS `border-style: double` line style.
     Double,
+    /// CSS `border-style: dotted` line style.
     Dotted,
+    /// CSS `border-style: dashed` line style.
     Dashed,
+    /// CSS `border-style: hidden` line style.
     Hidden,
+    /// CSS `border-style: groove` line style.
     Groove,
+    /// CSS `border-style: ridge` line style.
     Ridge,
+    /// CSS `border-style: inset` line style.
     Inset,
+    /// CSS `border-style: outset` line style.
     Outset,
 }
 
@@ -252,10 +262,12 @@ impl_display! { CssBorderStyleParseError<'a>, {
     InvalidStyle(val) => format!("Invalid border style: \"{}\"", val),
 }}
 
+/// Owned parse error returned when parsing a CSS `css border style` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[repr(C, u8)]
 pub enum CssBorderStyleParseErrorOwned {
+    /// Parse error `invalid style` while parsing `css border style`.
     InvalidStyle(AzString),
 }
 
@@ -329,13 +341,18 @@ impl_from!(CssBorderStyleParseError<'a>, CssBorderSideParseError::Style);
 #[cfg(feature = "parser")]
 impl_from!(CssColorParseError<'a>, CssBorderSideParseError::Color);
 
+/// Owned parse error returned when parsing a CSS `css border side` value fails.
 #[cfg(feature = "parser")]
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C, u8)]
 pub enum CssBorderSideParseErrorOwned {
+    /// Parse error `invalid declaration` while parsing `css border side`.
     InvalidDeclaration(AzString),
+    /// Parse error `width` while parsing `css border side`.
     Width(CssPixelValueParseErrorOwned),
+    /// Parse error `style` while parsing `css border side`.
     Style(CssBorderStyleParseErrorOwned),
+    /// Parse error `color` while parsing `css border side`.
     Color(CssColorParseErrorOwned),
 }
 
@@ -382,6 +399,7 @@ pub type CssBorderParseError<'a> = CssBorderSideParseError<'a>;
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct CssBorderParseErrorOwned {
+    /// Underlying border side parse error.
     pub inner: CssBorderSideParseErrorOwned,
 }
 

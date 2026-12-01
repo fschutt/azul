@@ -52,6 +52,10 @@ pub struct TrustRoots {
 impl TrustRoots {
     /// The app's set (`AppConfig::trust_roots`), the public roots when it set none: the
     /// default of every config.
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `app_default` (for example `TrustRoots::app_default(...)`).
     #[must_use]
     pub const fn app_default() -> Self {
         Self {
@@ -61,6 +65,10 @@ impl TrustRoots {
     }
 
     /// Returns the default public web certificate authorities.
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `public_roots` (for example `TrustRoots::public_roots(...)`).
     #[must_use]
     pub const fn public_roots() -> Self {
         Self {
@@ -70,6 +78,14 @@ impl TrustRoots {
     }
 
     /// Only the roots in `pems` (PEM text).
+    ///
+    /// # Arguments
+    ///
+    /// * `pems` - Pems parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `pinned` (for example `TrustRoots::pinned(...)`).
     #[must_use]
     pub const fn pinned(pems: StringVec) -> Self {
         Self {
@@ -79,6 +95,14 @@ impl TrustRoots {
     }
 
     /// Returns the public certificate authorities excluding any roots listed in `pems`.
+    ///
+    /// # Arguments
+    ///
+    /// * `pems` - Pems parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// A new `TrustRoots` instance initialized via `public_roots_except` (for example `TrustRoots::public_roots_except(...)`).
     #[must_use]
     pub const fn public_roots_except(pems: StringVec) -> Self {
         Self {
@@ -88,6 +112,14 @@ impl TrustRoots {
     }
 
     /// This set without the roots in `pems` (PEM text), in place of the ones it distrusted.
+    ///
+    /// # Arguments
+    ///
+    /// * `pems` - Pems parameter (`StringVec`, passed as `StringVec`).
+    ///
+    /// # Returns
+    ///
+    /// Updated `TrustRoots` with `distrusted` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_distrusted(mut self, pems: StringVec) -> Self {
         self.distrusted = pems;
@@ -95,12 +127,20 @@ impl TrustRoots {
     }
 
     /// Whether a set is pinned (the public roots are not part of it).
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_pinned(&self) -> bool {
         matches!(self.resolved().roots, TrustRootSet::Pinned(_))
     }
 
     /// Returns whether connections currently trust only the unmodified public certificate authorities.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn is_public_roots(&self) -> bool {
         let resolved = self.resolved();
@@ -127,6 +167,10 @@ impl TrustRoots {
 
 impl TrustRoots {
     /// Exports the active trusted root certificates as PEM strings.
+    ///
+    /// # Returns
+    ///
+    /// `ResultStringVecString::Ok(...)` on success, or `Err(...)` describing what failed.
     #[must_use]
     pub fn get_certificates_pem(&self) -> ResultStringVecString {
         #[cfg(all(feature = "tls-roots", not(target_arch = "wasm32")))]

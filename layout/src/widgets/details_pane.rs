@@ -158,6 +158,14 @@ pub(crate) static PANE_VALUE_BASE: &[CssPropertyWithConditions] = &[
 
 impl DetailsPane {
     /// A pane for `title`, with no icon, subtitle or properties.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - Human-readable title string (for example `"Preferences"`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `DetailsPane` instance ready for configuration or use.
     #[must_use]
     pub const fn create(title: AzString) -> Self {
         Self {
@@ -239,6 +247,10 @@ impl DetailsPane {
     }
 
     /// Builds the details pane DOM styled for the configured or active app theme.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `DetailsPane::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::UiTheme;

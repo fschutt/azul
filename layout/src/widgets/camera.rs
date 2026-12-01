@@ -148,6 +148,14 @@ pub struct CameraWidget {
 
 impl CameraWidget {
     /// Create a camera widget for the given capture config.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`CameraConfig`, passed as `CameraConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `CameraWidget` instance ready for configuration or use.
     #[must_use]
     pub const fn create(config: CameraConfig) -> Self {
         Self {
@@ -175,6 +183,11 @@ impl CameraWidget {
 
     /// Set the hook that receives every consumer's cut of every captured
     /// frame (route on `frame.consumer.id`; send Bob his, record the other).
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_consumer_frame` - Callback of type `OnConsumerFrameCallback` invoked by `CameraWidget::set_on_consumer_frame` (`OnConsumerFrameCallback` callback wrapper).
     pub fn set_on_consumer_frame<C: Into<OnConsumerFrameCallback>>(
         &mut self,
         data: RefAny,
@@ -188,6 +201,15 @@ impl CameraWidget {
     }
 
     /// Builder form of `set_on_consumer_frame`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_consumer_frame` - Callback of type `OnConsumerFrameCallback` invoked by `CameraWidget::with_on_consumer_frame` (`OnConsumerFrameCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CameraWidget` with `on consumer frame` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_consumer_frame<C: Into<OnConsumerFrameCallback>>(
         mut self,
@@ -199,6 +221,11 @@ impl CameraWidget {
     }
 
     /// Sets a callback invoked with each captured camera frame.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnVideoFrameCallback` invoked by `CameraWidget::set_on_frame` (`OnVideoFrameCallback` callback wrapper).
     pub fn set_on_frame<C: Into<OnVideoFrameCallback>>(&mut self, data: RefAny, on_frame: C) {
         self.on_frame = Some(OnVideoFrame {
             refany: data,
@@ -208,6 +235,15 @@ impl CameraWidget {
     }
 
     /// Builder form of `set_on_frame`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_frame` - Callback of type `OnVideoFrameCallback` invoked by `CameraWidget::with_on_frame` (`OnVideoFrameCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `CameraWidget` with `on frame` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_frame<C: Into<OnVideoFrameCallback>>(
         mut self,
@@ -220,6 +256,10 @@ impl CameraWidget {
 
     /// Build the widget's DOM: a single `<img>` node, fed by a background
     /// capture thread started on mount.
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `CameraWidget::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         let marker = super::capture_common::next_capture_marker("camera");

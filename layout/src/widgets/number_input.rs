@@ -40,6 +40,16 @@ use crate::{
 };
 
 /// Callback type invoked when the numeric value changes.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `NumberInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type NumberInputOnValueChangeCallbackType =
     extern "C" fn(RefAny, CallbackInfo, NumberInputState) -> Update;
 impl_widget_callback!(
@@ -64,6 +74,16 @@ azul_core::impl_managed_callback! {
 }
 
 /// Callback type invoked when the number input loses focus.
+///
+/// # Arguments
+///
+/// * Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`, downcast inside the callback).
+/// * Mutable window and event context (`CallbackInfo`) for querying DOM state, layout bounds, timers, or window actions.
+/// * Updated widget state snapshot `NumberInputState` reflecting the latest user interaction.
+///
+/// # Returns
+///
+/// `Update` signal telling the runtime whether to rebuild the DOM or redraw (for example `Update::RefreshDom` after changing application state, or `Update::DoNothing`).
 pub type NumberInputOnFocusLostCallbackType =
     extern "C" fn(RefAny, CallbackInfo, NumberInputState) -> Update;
 impl_widget_callback!(
@@ -91,12 +111,14 @@ azul_core::impl_managed_callback! {
 #[derive(Debug, Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct NumberInput {
+    /// Wrapped numeric bounds, step, formatting, and value callbacks.
     pub number_input_state: NumberInputStateWrapper,
+    /// Embedded `TextInput` handling text rendering and keyboard entry.
     pub text_input: TextInput,
     /// The widget's own CSS, or `None` for "no opinion".
     ///
-    /// A `NumberInput` draws nothing of its own — the [`TextInput`] it wraps carries
-    /// the container and label styling — so the resolved default here is empty.
+    /// A `NumberInput` draws nothing of its own - the `TextInput` it wraps carries
+    /// the container and label styling - so the resolved default here is empty.
     /// The field exists so a caller can style the outer widget, and `None` keeps
     /// that distinct from `Some(empty)`, which asks for no properties at all.
     pub style: OptionCssPropertyWithConditionsVec,
@@ -106,7 +128,7 @@ pub struct NumberInput {
     /// forwarded into the accessibility declaration it already builds.
     pub accessibility_name: OptionString,
     /// The widget theme, or `None` to follow the app theme (`AppConfig::with_theme`). Handed
-    /// to the wrapped [`TextInput`], which draws the field; a theme is a
+    /// to the wrapped `TextInput`, which draws the field; a theme is a
     /// DOM-level choice, so switching it rebuilds the field.
     pub theme: OptionUiTheme,
 }
@@ -115,8 +137,11 @@ pub struct NumberInput {
 #[derive(Debug, Default, Clone, PartialEq)]
 #[repr(C)]
 pub struct NumberInputStateWrapper {
+    /// Current inner widget state struct passed to `NumberInputState` callbacks.
     pub inner: NumberInputState,
+    /// Optional callback invoked when the parsed numeric value updates.
     pub on_value_change: OptionNumberInputOnValueChange,
+    /// Optional callback invoked when the numeric input loses focus.
     pub on_focus_lost: OptionNumberInputOnFocusLost,
 }
 
@@ -163,6 +188,15 @@ impl NumberInput {
         self.style.clone().into_option().unwrap_or_default()
     }
 
+    /// Creates a new `NumberInput` with the given initial value.
+    ///
+    /// # Arguments
+    ///
+    /// * `input` - Input value as `f32` (for example `1.0`).
+    ///
+    /// # Returns
+    ///
+    /// A newly constructed `NumberInput` instance ready for configuration or use.
     #[must_use]
     pub fn create(input: f32) -> Self {
         Self {
@@ -177,6 +211,12 @@ impl NumberInput {
         }
     }
 
+    /// Registers a raw text-input callback on the inner `TextInput`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnTextInputCallback` invoked by `NumberInput::set_on_text_input` (`TextInputOnTextInputCallback` callback wrapper).
     pub fn set_on_text_input<C: Into<TextInputOnTextInputCallback>>(
         &mut self,
         refany: RefAny,
@@ -185,6 +225,16 @@ impl NumberInput {
         self.text_input.set_on_text_input(refany, callback);
     }
 
+    /// Attaches a raw text-input callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnTextInputCallback` invoked by `NumberInput::with_on_text_input` (`TextInputOnTextInputCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `NumberInput` with `on text input` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_text_input<C: Into<TextInputOnTextInputCallback>>(
         mut self,
@@ -195,6 +245,12 @@ impl NumberInput {
         self
     }
 
+    /// Registers a key-down callback on the inner `TextInput`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnVirtualKeyDownCallback` invoked by `NumberInput::set_on_virtual_key_down` (`TextInputOnVirtualKeyDownCallback` callback wrapper).
     pub fn set_on_virtual_key_down<C: Into<TextInputOnVirtualKeyDownCallback>>(
         &mut self,
         refany: RefAny,
@@ -203,6 +259,16 @@ impl NumberInput {
         self.text_input.set_on_virtual_key_down(refany, callback);
     }
 
+    /// Attaches a key-down callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `TextInputOnVirtualKeyDownCallback` invoked by `NumberInput::with_on_virtual_key_down` (`TextInputOnVirtualKeyDownCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `NumberInput` with `on virtual key down` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_virtual_key_down<C: Into<TextInputOnVirtualKeyDownCallback>>(
         mut self,
@@ -213,26 +279,36 @@ impl NumberInput {
         self
     }
 
+    /// Sets custom CSS properties on the outer container.
     pub fn set_container_style(&mut self, style: CssPropertyWithConditionsVec) {
         self.text_input.container_style = OptionCssPropertyWithConditionsVec::Some(style);
     }
 
+    /// Sets custom CSS properties on the outer container and returns `self`.
     #[must_use]
     pub fn with_container_style(mut self, style: CssPropertyWithConditionsVec) -> Self {
         self.set_container_style(style);
         self
     }
 
+    /// Sets custom CSS properties on the inner number label.
     pub fn set_label_style(&mut self, style: CssPropertyWithConditionsVec) {
         self.text_input.label_style = OptionCssPropertyWithConditionsVec::Some(style);
     }
 
+    /// Sets custom CSS properties on the inner number label and returns `self`.
     #[must_use]
     pub fn with_label_style(mut self, style: CssPropertyWithConditionsVec) -> Self {
         self.set_label_style(style);
         self
     }
 
+    /// Registers a callback fired when the parsed numeric value changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `NumberInputOnValueChangeCallback` invoked by `NumberInput::set_on_value_change` (`NumberInputOnValueChangeCallback` callback wrapper).
     // Function called when the input has been parsed as a number
     pub fn set_on_value_change<C: Into<NumberInputOnValueChangeCallback>>(
         &mut self,
@@ -246,6 +322,16 @@ impl NumberInput {
         .into();
     }
 
+    /// Attaches an `on_value_change` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `NumberInputOnValueChangeCallback` invoked by `NumberInput::with_on_value_change` (`NumberInputOnValueChangeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `NumberInput` with `on value change` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_value_change<C: Into<NumberInputOnValueChangeCallback>>(
         mut self,
@@ -256,6 +342,12 @@ impl NumberInput {
         self
     }
 
+    /// Registers a callback fired when focus leaves the numeric input.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `NumberInputOnFocusLostCallback` invoked by `NumberInput::set_on_focus_lost` (`NumberInputOnFocusLostCallback` callback wrapper).
     pub fn set_on_focus_lost<C: Into<NumberInputOnFocusLostCallback>>(
         &mut self,
         refany: RefAny,
@@ -268,6 +360,16 @@ impl NumberInput {
         .into();
     }
 
+    /// Attaches an `on_focus_lost` callback and returns `self`.
+    ///
+    /// # Arguments
+    ///
+    /// * `refany` - Caller-owned state wrapped in a `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `callback` - Callback of type `NumberInputOnFocusLostCallback` invoked by `NumberInput::with_on_focus_lost` (`NumberInputOnFocusLostCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Updated `NumberInput` with `on focus lost` configured, allowing chained builder calls.
     #[must_use]
     pub fn with_on_focus_lost<C: Into<NumberInputOnFocusLostCallback>>(
         mut self,
@@ -278,6 +380,7 @@ impl NumberInput {
         self
     }
 
+    /// Swaps `self` with a zero-initialized `NumberInput` and returns the previous instance.
     #[must_use]
     pub fn swap_with_default(&mut self) -> Self {
         let mut s = Self::create(0.0);
@@ -285,8 +388,8 @@ impl NumberInput {
         s
     }
 
-    /// Pick the widget theme. Unset (`None`), the field follows the
-    /// app theme (`AppConfig::with_theme`, flat by default).
+    /// Pick the widget theme. Unset (`None`), the field renders in the
+    /// default theme (`UiTheme::default()`, flat).
     #[inline]
     pub const fn set_theme(&mut self, theme: UiTheme) {
         self.theme = OptionUiTheme::Some(theme);
@@ -304,6 +407,10 @@ impl NumberInput {
     /// `Button::dom` does). Unpinned (`theme: None`), the field follows the
     /// APP theme: built in the look of the theme its DOM is built for
     /// (`themes::theme_blocks::follow_app_theme`).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `Dom` value from `NumberInput::dom`.
     #[must_use]
     pub fn dom(self) -> Dom {
         use crate::widgets::themes::{flat, flora, theme_blocks};

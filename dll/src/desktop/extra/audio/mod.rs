@@ -201,8 +201,8 @@ fn platform_output(config: AudioConfig) -> Result<Box<dyn OutputDevice>, String>
     }
 }
 
-/// An audio output handle. Open one with [`AudioSink::open`], feed it
-/// [`AudioFrame`]s with [`play`](Self::play); drop it to stop. Carries an
+/// An audio output handle. Open one with `AudioSink::open`, feed it
+/// `AudioFrame`s with `play`; drop it to stop. Carries an
 /// engine resource (the output stream), so it follows the C-ABI handle
 /// convention (`run_destructor` + custom `Drop`) like `Db`.
 #[repr(C)]
@@ -210,7 +210,7 @@ pub struct AudioSink {
     /// Opaque pointer to the engine-side `AudioSinkInner` (or null when not
     /// open / on failure).
     pub ptr: *mut c_void,
-    /// Why the sink did not open ([`AudioSink::error_message`]); `None` while
+    /// Why the sink did not open (`AudioSink::error_message`); `None` while
     /// open, after `close` and on a default handle. Sits before the 1-byte
     /// `run_destructor` so the struct has no padding between fields.
     pub error: OptionString,
@@ -241,16 +241,15 @@ impl Default for AudioSink {
 }
 
 impl AudioSink {
-    /// Open an audio output for `config` (sample rate + channels). The handle
-    /// is open (`is_open()`) only if an output device opened; otherwise it is
-    /// closed and [`error_message`](Self::error_message) says why: no output
-    /// device, no audio backend in this build, or a device that refuses the
-    /// format. Playing into a closed handle does nothing.
+    /// Opens an audio output stream for `config`; returns a closed handle on failure (`error_message` explains why).
     ///
-    /// A headless / e2e run never opens the real output: it gets a sink that
-    /// counts frames and plays nothing if it asked for one
-    /// (`AZ_SYNTHETIC_DEVICES=audio_sink`, or the `mock` op), else a closed
-    /// handle, recorded as "not available in a headless run".
+    /// # Arguments
+    ///
+    /// * `config` - Config parameter (`AudioConfig`, passed as `AudioConfig`).
+    ///
+    /// # Returns
+    ///
+    /// A new `AudioSink` instance initialized via `open` (for example `AudioSink::open(...)`).
     pub fn open(config: AudioConfig) -> AudioSink {
         use azul_layout::request::mock::{self, DeviceKind, MockDevice};
         let device = mock::device(DeviceKind::AudioSink);
@@ -324,14 +323,23 @@ impl AudioSink {
 
     /// Whether the sink is open: an output device opened (or a headless run
     /// asked for the synthetic sink) and `close` has not been called.
+    ///
+    /// # Returns
+    ///
+    /// `true` if the condition holds, or `false` otherwise.
     pub fn is_open(&self) -> bool {
         !self.ptr.is_null()
     }
 
-    /// Hands `frame` (interleaved `f32` samples in the sink's format) to the
-    /// output and says whether it took it: false on a closed handle and when
-    /// the device's queue is full (offer the same frame again a moment later:
-    /// a player paces itself with [`queued_frames`](Self::queued_frames)).
+    /// Submits an interleaved `f32` `AudioFrame` to the output device without blocking, returning `false` if closed or full.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AudioFrame`, passed as `AudioFrame`).
+    ///
+    /// # Returns
+    ///
+    /// `true` if `try_play` succeeded or matched, or `false` otherwise.
     pub fn try_play(&self, frame: AudioFrame) -> bool {
         let Some(inner) = (unsafe { (self.ptr as *mut AudioSinkInner).as_mut() }) else {
             return false;
@@ -356,11 +364,19 @@ impl AudioSink {
     }
 
     /// Returns the number of sample frames queued in the output device and not yet played (`0` if closed or unreported by the backend).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn queued_frames(&self) -> u64 {
         unsafe { (self.ptr as *const AudioSinkInner).as_ref() }.map_or(0, AudioSinkInner::queued)
     }
 
     /// Returns the number of sample frames per channel played so far (`0` on a closed handle).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn samples_played(&self) -> u64 {
         unsafe { (self.ptr as *const AudioSinkInner).as_ref() }
             .map_or(0, |inner| inner.samples_taken.saturating_sub(inner.queued()))
@@ -369,6 +385,10 @@ impl AudioSink {
     /// Holds playback where it is, keeping what is queued (the position
     /// stops). False when the device cannot pause: stop feeding it instead,
     /// what is queued plays out.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `pause` succeeded or matched, or `false` otherwise.
     pub fn pause(&self) -> bool {
         let Some(inner) = (unsafe { (self.ptr as *mut AudioSinkInner).as_mut() }) else {
             return false;
@@ -399,9 +419,11 @@ impl AudioSink {
         }
     }
 
-    /// Drops what is queued and not heard yet (a seek: the old position must
-    /// not play on); [`samples_played`](Self::samples_played) stays where the
-    /// listener is. False when the device cannot drop its queue.
+    /// Discards queued unplayed audio frames without resetting `samples_played`, returning `false` if unsupported.
+    ///
+    /// # Returns
+    ///
+    /// `true` if `clear` succeeded or matched, or `false` otherwise.
     pub fn clear(&self) -> bool {
         let Some(inner) = (unsafe { (self.ptr as *mut AudioSinkInner).as_mut() }) else {
             return false;
@@ -424,6 +446,10 @@ impl AudioSink {
 
     /// The format the sink was opened for (`AudioConfig::default()` on a
     /// closed handle).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `AudioConfig` value from `AudioSink::config`.
     pub fn config(&self) -> AudioConfig {
         unsafe { (self.ptr as *const AudioSinkInner).as_ref() }
             .map_or_else(AudioConfig::default, |inner| inner.config)
@@ -431,11 +457,19 @@ impl AudioSink {
 
     /// Hands `frame` (interleaved `f32` samples in the frame's format) to the
     /// output device. Does nothing on a closed handle.
+    ///
+    /// # Arguments
+    ///
+    /// * `frame` - Frame parameter (`AudioFrame`, passed as `AudioFrame`).
     pub fn play(&self, frame: AudioFrame) {
         let _ = self.try_play(frame);
     }
 
     /// Returns the number of sample frames accepted by the output device so far (`0` on a closed handle).
+    ///
+    /// # Returns
+    ///
+    /// Computed `u64` result (for example `0` or `1`).
     pub fn frames_played(&self) -> u64 {
         unsafe { (self.ptr as *const AudioSinkInner).as_ref() }
             .map(|i| i.frames_played)
@@ -443,6 +477,10 @@ impl AudioSink {
     }
 
     /// Returns a user-facing reason why the audio sink failed to open, or `None` while open, after `close`, or on a default handle.
+    ///
+    /// # Returns
+    ///
+    /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     pub fn error_message(&self) -> OptionString {
         self.error.clone()
     }
@@ -550,9 +588,9 @@ pub(crate) fn raw_microphone() -> Option<RawMicrophone> {
     })
 }
 
-/// The audio output (sink) + input (source) devices on this machine, by name —
+/// The audio output (sink) + input (source) devices on this machine, by name -
 /// enumerate them so the app can pick where to play audio or which mic to capture.
-/// (A device can be both, e.g. a duplex interface — it then appears in both lists.)
+/// (A device can be both, e.g. a duplex interface - it then appears in both lists.)
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct AudioDeviceList {
@@ -562,10 +600,11 @@ pub struct AudioDeviceList {
     pub inputs: StringVec,
 }
 
-/// Result of [`AudioDeviceList::enumerate`].
+/// Result of `AudioDeviceList::enumerate`.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct AudioDeviceListResult {
+    /// Enumerated audio input and output devices returned by device enumeration.
     pub devices: AudioDeviceList,
 }
 
@@ -577,20 +616,31 @@ azul_css::impl_option!(
 );
 
 impl AudioDeviceListResult {
-    /// Downcast the `result` RefAny delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionAudioDeviceListResult::Some(AudioDeviceListResult)` when available, or `OptionAudioDeviceListResult::None` if absent.
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionAudioDeviceListResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
 impl AudioDeviceList {
-    /// Enumerate the machine's audio devices and resume `on_result` with an
-    /// [`AudioDeviceListResult`]. Linux: PipeWire/PulseAudio via
-    /// `pactl list short sinks/sources`; macOS: the CoreAudio HAL
-    /// (`AudioObjectGetPropertyData` on the system object, dlopen'd at runtime —
-    /// no link-time dep); Windows: WASAPI endpoints through cpal; empty on
-    /// platforms without an enumeration backend yet (and if `pactl` isn't
-    /// installed / CoreAudio can't be loaded).
+    /// Enumerates available audio input and output devices and invokes `on_result` with an `AudioDeviceListResult`.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+    /// * `on_result` - Callback of type `ResumeCallback` invoked by `AudioDeviceList::enumerate` (`ResumeCallback` callback wrapper).
+    ///
+    /// # Returns
+    ///
+    /// Resulting `RequestId` value from `AudioDeviceList::enumerate`.
     pub fn enumerate(
         data: azul_core::refany::RefAny,
         on_result: azul_layout::callbacks::ResumeCallback,

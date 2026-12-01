@@ -31,7 +31,7 @@ pub struct DecodedVideo {
     /// Nominal frame rate.
     pub fps: f32,
     /// Decoded RGBA frames, in order. Empty when no hardware decoder is present
-    /// (the demux + feed still ran — see module docs).
+    /// (the demux + feed still ran - see module docs).
     pub frames: VideoFrameVec,
     /// Access units fed to the decoder (== demuxed chunk count). Lets a caller /
     /// test confirm the whole stream was pushed even when `frames` is empty.
@@ -47,11 +47,12 @@ impl_option!(
     [Clone, Debug]
 );
 
-/// Result of [`decode_mp4_h264`]. `video` is `None` on any demux / decode
+/// Result of `decode_mp4_h264`. `video` is `None` on any demux / decode
 /// error.
 #[repr(C)]
 #[derive(Debug, Clone)]
 pub struct VideoDecodeResult {
+    /// Decoded video handle if decoding succeeded, or `None` on failure.
     pub video: OptionDecodedVideo,
 }
 
@@ -63,13 +64,31 @@ impl_option!(
 );
 
 impl VideoDecodeResult {
-    /// Downcast the `result` RefAny delivered to a `ResumeCallback`.
+    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    ///
+    /// # Arguments
+    ///
+    /// * `result` - Result parameter (`RefAny`, for example `RefAny::new(MyState::default())`).
+    ///
+    /// # Returns
+    ///
+    /// `OptionVideoDecodeResult::Some(VideoDecodeResult)` when available, or `OptionVideoDecodeResult::None` if absent.
     pub fn downcast(mut result: azul_core::refany::RefAny) -> OptionVideoDecodeResult {
         result.downcast_ref::<Self>().map(|r| r.clone()).into()
     }
 }
 
 /// Demuxes and decodes an in-memory H.264 MP4 clip and invokes `on_result` with a `VideoDecodeResult`.
+///
+/// # Arguments
+///
+/// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+/// * `data` - Caller-owned user state passed through to the callback via `RefAny` (for example `RefAny::new(MyState::default())`).
+/// * `on_result` - Callback of type `ResumeCallback` invoked by `DecodedVideo::decode_mp4_h264` (`ResumeCallback` callback wrapper).
+///
+/// # Returns
+///
+/// Resulting `RequestId` value from `DecodedVideo::decode_mp4_h264`.
 pub fn decode_mp4_h264(
     bytes: azul_css::U8Vec,
     data: azul_core::refany::RefAny,
