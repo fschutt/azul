@@ -1371,21 +1371,26 @@ extern "C" fn render_maximize_icon(
             "display: flex; align-items: center; justify-content: center; width: 100%; height: \
              100%;",
         )
-        .with_accessibility_assign(azul_core::a11y::AccessibilityInfo {
-            accessibility_name: Some(AzString::from_const_str(if maximized {
-                "Restore"
-            } else {
-                "Maximize"
-            }))
-            .into(),
-            role: azul_core::a11y::AccessibilityRole::PushButton,
-            ..azul_core::a11y::AccessibilityInfo::default()
-        })
+        .with_accessibility_assign(window_control(if maximized {
+            "azul-csd-restore"
+        } else {
+            "azul-csd-maximize"
+        }))
         .with_child(icon);
 
     let rect = LogicalRect::new(LogicalPosition::zero(), info.bounds.get_logical_size());
     // A control does not scroll: all three rects are the button's box.
     VirtualViewReturn::with_dom(interior, rect, rect)
+}
+
+/// What a window control tells assistive technology: a push button named by the engine's own word for `key`
+/// ([`crate::engine_words`]: English or German by the window's language, an app's own message of the same id first).
+fn window_control(key: &str) -> azul_core::a11y::AccessibilityInfo {
+    azul_core::a11y::AccessibilityInfo {
+        accessibility_name: Some(AzString::tr(key)).into(),
+        role: azul_core::a11y::AccessibilityRole::PushButton,
+        ..azul_core::a11y::AccessibilityInfo::default()
+    }
 }
 
 /// What a theme gives a titlebar: the bar, the title, a window control and
@@ -1492,6 +1497,7 @@ fn button_container_painted(
                 .with_ids_and_classes(classes)
                 .with_css_props(look.button.clone())
                 .with_child(Dom::create_icon("system:window-minimize,minimize"))
+                .with_accessibility_assign(window_control("azul-csd-minimize"))
                 .with_callbacks(
                     vec![CoreCallbackData {
                         event: EventFilter::Hover(HoverEventFilter::MouseDown),
@@ -1521,6 +1527,7 @@ fn button_container_painted(
                     AzString::from_const_str("system:window-restore,restore"),
                     CssPropertyWithConditionsVec::from_const_slice(&[]),
                 ))
+                .with_accessibility_assign(window_control("azul-csd-maximize-restore"))
                 .with_callbacks(
                     vec![CoreCallbackData {
                         event: EventFilter::Hover(HoverEventFilter::MouseDown),
@@ -1548,6 +1555,7 @@ fn button_container_painted(
                 .with_child(Dom::create_icon(
                     "system:titlebar-close,system:window-close,close",
                 ))
+                .with_accessibility_assign(window_control("azul-csd-close"))
                 .with_callbacks(
                     vec![CoreCallbackData {
                         event: EventFilter::Hover(HoverEventFilter::MouseDown),
@@ -4342,6 +4350,10 @@ pub fn handle_fullscreen_keys(info: &mut crate::callbacks::CallbackInfo) -> bool
     info.modify_window_state(s);
     true
 }
+
+#[cfg(test)]
+#[path = "titlebar_names_test.rs"]
+mod titlebar_names_test;
 
 #[cfg(test)]
 mod drag_region_tests {
