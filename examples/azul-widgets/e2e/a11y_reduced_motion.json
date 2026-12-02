@@ -31,6 +31,9 @@
         "op": "wait_frame"
       },
       {
+        "op": "wait_frame"
+      },
+      {
         "op": "wait_settled"
       },
       {
@@ -132,6 +135,9 @@
         "text": "A phone to try it on",
         "block": "center",
         "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
       },
       {
         "op": "wait_frame"
