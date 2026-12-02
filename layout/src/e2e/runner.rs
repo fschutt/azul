@@ -111,6 +111,10 @@ struct Runner {
     /// asserted afterwards was asserted against a window where that something
     /// never happened.
     unsupported_changes: Vec<String>,
+    /// The tooltip a callback asked to show and has not hidden. A desktop shows it in a window of its own; the runner has none, so the
+    /// request is a recorded fact of the run (as a sound or a haptic is), not work the runner skipped: a pointer that rests on a
+    /// button with a tooltip is no failure.
+    tooltip: Option<String>,
     /// The redraw a rendered frame asked for, i.e. the platform loop's
     /// `request_redraw()`.
     ///
@@ -231,6 +235,7 @@ impl Runner {
             resize_pending: false,
             dpi_pending: false,
             unsupported_changes: Vec::new(),
+            tooltip: None,
             pending_redraw: false,
             close_unconfirmed: false,
             webview_recorder: crate::managers::webview::WebViewRecorder::new(),
@@ -3591,11 +3596,14 @@ impl Runner {
                 });
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::ShowTooltip { .. } => {
-                self.unsupported("ShowTooltip", "tooltips are a second platform window")
+            CallbackChange::ShowTooltip { text, .. } => {
+                // No tooltip window headless: the request is recorded, nothing is drawn.
+                self.tooltip = Some(text.as_str().to_string());
+                ProcessEventResult::DoNothing
             }
             CallbackChange::HideTooltip => {
-                self.unsupported("HideTooltip", "tooltips are a second platform window")
+                self.tooltip = None;
+                ProcessEventResult::DoNothing
             }
 
             // css-id registrations go through the content chokepoint into the

@@ -85,7 +85,7 @@ use azul_core::{
     a11y::{AccessibilityInfo, AccessibilityRole, AccessibilityState, AccessibilityStateVec},
     callbacks::{CoreCallback, CoreCallbackData, Update},
     dom::{Dom, DomVec, EventFilter, HoverEventFilter, IdOrClass, IdOrClassVec, OptionDom, TabIndex},
-    events::FocusEventFilter,
+    events::{FocusEventFilter, WindowEventFilter},
     refany::{OptionRefAny, RefAny},
     transient::TransientAnchor,
     window::VirtualKeyCode,
@@ -100,6 +100,7 @@ pub use super::sidebar_layout::{FormFactor, SidebarState};
 use super::{
     dialog::{Dialog, DialogClosedBy},
     pie_marker::{disc_dom, PieTone},
+    pointer::window_point,
     roving,
     sidebar_layout::{
         chrome_text_cap, column_width, controls_height, sidebar_edge, swipe_opens_at, Edge, SidebarColumnWidth,
@@ -169,9 +170,6 @@ pub const SIDEBAR_GRAB_CLASS: &str = "__azul-native-sidebar-grab";
 /// The pie of a document row, and the small one at the corner of a document's rail button, px.
 const ROW_PIE_PX: f32 = 14.0;
 const RAIL_PIE_PX: f32 = 8.0;
-/// What a finger or a pointer must have moved along the rail, px, before a press on it is
-/// taken for a swipe (the pointer is then captured, and a click no longer follows).
-const SWIPE_CAPTURE_PX: f32 = 6.0;
 
 // ---------------------------------------------------------------------------
 // The surface
@@ -1444,44 +1442,37 @@ extern "C" fn on_tip_hide(_data: RefAny, mut info: CallbackInfo) -> Update {
     Update::DoNothing
 }
 
-/// What the rail's swipe handlers share: the app's callback, where the press began, whether the
-/// pointer is captured and whether the drawer was asked for already in this gesture.
+/// What the rail's swipe handlers share: the app's callback, where the press began (window coordinates) and whether the drawer was
+/// asked for already in this gesture.
 struct SwipeRef {
     on_event: OptionSidebarOnEvent,
     edge: Edge,
     anchor: Option<(f32, f32)>,
-    captured: bool,
     fired: bool,
 }
 
 extern "C" fn on_swipe_press(mut data: RefAny, info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<SwipeRef>() {
-        s.anchor = info.get_cursor_position().map(|p| (p.x, p.y));
-        s.captured = false;
+        s.anchor = window_point(&info);
         s.fired = false;
     }
     Update::DoNothing
 }
 
-/// The swipe in flight moved: inward by the swipe's length it asks for the drawer (once); a drag
-/// that is clearly inward captures the pointer, so that it goes on over the main view.
-fn swipe_moved(data: &mut RefAny, mut info: CallbackInfo) -> Update {
+/// The swipe in flight moved: inward by the swipe's length it asks for the drawer (once). The press is a hover event of the rail,
+/// the moves are window-level ones (see `build`): the pointer is over the main view by then, and a finger is delivered to the node
+/// under it only.
+fn swipe_moved(data: &mut RefAny, info: CallbackInfo) -> Update {
     let Some(mut s) = data.downcast_mut::<SwipeRef>() else {
         return Update::DoNothing;
     };
     if s.fired {
         return Update::DoNothing;
     }
-    let (Some((x0, y0)), Some(p)) = (s.anchor, info.get_cursor_position()) else {
+    let (Some((x0, y0)), Some((x, y))) = (s.anchor, window_point(&info)) else {
         return Update::DoNothing;
     };
-    let (dx, dy) = (p.x - x0, p.y - y0);
-    if !s.captured && dx * s.edge.inward() >= SWIPE_CAPTURE_PX && (dx * s.edge.inward()) > 2.0 * dy.abs() {
-        s.captured = true;
-        let me = info.get_hit_node();
-        info.capture_pointer(me);
-    }
-    if !swipe_opens_at(s.edge, dx, dy) {
+    if !swipe_opens_at(s.edge, x - x0, y - y0) {
         return Update::DoNothing;
     }
     s.fired = true;
@@ -1493,7 +1484,7 @@ fn swipe_moved(data: &mut RefAny, mut info: CallbackInfo) -> Update {
     }
 }
 
-/// A move of the mouse counts only with the left button down: a press that ended outside the rail
+/// A move of the mouse counts only with the left button down: a press that ended outside the window
 /// leaves its anchor behind.
 extern "C" fn on_swipe_mouse_move(mut data: RefAny, info: CallbackInfo) -> Update {
     if !info.get_current_mouse_state().left_down {
@@ -1509,7 +1500,6 @@ extern "C" fn on_swipe_touch_move(mut data: RefAny, info: CallbackInfo) -> Updat
 extern "C" fn on_swipe_end(mut data: RefAny, _info: CallbackInfo) -> Update {
     if let Some(mut s) = data.downcast_mut::<SwipeRef>() {
         s.anchor = None;
-        s.captured = false;
     }
     Update::DoNothing
 }
@@ -1967,12 +1957,14 @@ fn section_dom(ctx: &Ctx, section: &SidebarSection, index: usize) -> Option<Dom>
 /// The slop of one button of the rail: a transparent child of the button's face, `RAIL_WIDTH` +
 /// `RAIL_SLOP` wide and a whole slot tall, so a finger that lands beside the 16 px face still
 /// hits it. It is the face's own descendant (a press on it is the face's, and so is `:hover`) and
-/// it is positioned, so it lies over the main view beside the rail.
+/// it is positioned, so it lies over the main view beside the rail. It carries the face's cursor:
+/// a node with no callback, cursor or state of its own is not in the hit test at all, and a press
+/// on it would fall through to the main view under it.
 fn slop(ctx: &Ctx) -> Dom {
     styled(
         Dom::create_div(),
         &format!(
-            "position: absolute; {}: -1px; top: -3px; width: {}px; height: {}px; z-index: 1;",
+            "position: absolute; {}: -1px; top: -3px; width: {}px; height: {}px; z-index: 1; cursor: pointer;",
             ctx.edge.offset(),
             RAIL_WIDTH + RAIL_SLOP,
             ctx.slot_h()
@@ -2647,7 +2639,6 @@ fn build(sb: Sidebar) -> Dom {
             on_event: ctx.on_event,
             edge,
             anchor: None,
-            captured: false,
             fired: false,
         });
         let mut root = with_dom_id(
@@ -2661,12 +2652,14 @@ fn build(sb: Sidebar) -> Dom {
             root = on_all(
                 root,
                 alloc::vec![
+                    // the press must land on the rail; the moves and the end are followed wherever the pointer goes
                     callback(EventFilter::Hover(HoverEventFilter::MouseDown), swipe.clone(), on_swipe_press),
-                    callback(EventFilter::Hover(HoverEventFilter::MouseOver), swipe.clone(), on_swipe_mouse_move),
-                    callback(EventFilter::Hover(HoverEventFilter::MouseUp), swipe.clone(), on_swipe_end),
                     callback(EventFilter::Hover(HoverEventFilter::TouchStart), swipe.clone(), on_swipe_press),
-                    callback(EventFilter::Hover(HoverEventFilter::TouchMove), swipe.clone(), on_swipe_touch_move),
-                    callback(EventFilter::Hover(HoverEventFilter::TouchEnd), swipe, on_swipe_end),
+                    callback(EventFilter::Window(WindowEventFilter::MouseOver), swipe.clone(), on_swipe_mouse_move),
+                    callback(EventFilter::Window(WindowEventFilter::TouchMove), swipe.clone(), on_swipe_touch_move),
+                    callback(EventFilter::Window(WindowEventFilter::MouseUp), swipe.clone(), on_swipe_end),
+                    callback(EventFilter::Window(WindowEventFilter::TouchEnd), swipe.clone(), on_swipe_end),
+                    callback(EventFilter::Window(WindowEventFilter::TouchCancel), swipe, on_swipe_end),
                 ],
             );
         }

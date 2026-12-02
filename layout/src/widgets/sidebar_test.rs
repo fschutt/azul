@@ -846,6 +846,21 @@ fn every_button_of_the_rail_has_a_slop_that_reaches_inward() {
 }
 
 #[test]
+fn a_slop_is_hit_testable_a_node_with_nothing_of_its_own_would_let_the_press_fall_through() {
+    // A node with no callback, cursor or state is not in the hit test: a press on a plain slop landed on the main view under it
+    // (found through the real dispatcher). It carries the face's cursor.
+    let dom = writer().with_state(SidebarState::Rail).dom();
+    let slops = all(&dom, SIDEBAR_SLOP_CLASS);
+    assert!(!slops.is_empty());
+    for slop in slops {
+        assert!(
+            slop.root.style.iter_inline_properties().any(|(p, _)| matches!(p, CssProperty::Cursor(_))),
+            "the slop has a cursor"
+        );
+    }
+}
+
+#[test]
 fn the_rail_groups_are_as_wide_as_the_face_and_its_slop_and_the_rail_itself_is_18() {
     let dom = writer().with_state(SidebarState::Rail).dom();
     let (metric, px) = root_width(&dom).expect("a width");
@@ -953,13 +968,16 @@ fn a_rail_with_an_app_callback_listens_for_the_swipe_and_one_without_does_not() 
     }
     let with = mail().with_on_event(RefAny::new(()), nothing as SidebarOnEventCallbackType).with_state(SidebarState::Rail).dom();
     let events: Vec<EventFilter> = with.root.get_callbacks().as_ref().iter().map(|c| c.event).collect();
+    // the press lands on the rail; the moves and the end are window-level (the pointer is over the main view by then, and a finger is
+    // delivered to the node under it only)
     for filter in [
         EventFilter::Hover(HoverEventFilter::MouseDown),
-        EventFilter::Hover(HoverEventFilter::MouseOver),
-        EventFilter::Hover(HoverEventFilter::MouseUp),
         EventFilter::Hover(HoverEventFilter::TouchStart),
-        EventFilter::Hover(HoverEventFilter::TouchMove),
-        EventFilter::Hover(HoverEventFilter::TouchEnd),
+        EventFilter::Window(WindowEventFilter::MouseOver),
+        EventFilter::Window(WindowEventFilter::TouchMove),
+        EventFilter::Window(WindowEventFilter::MouseUp),
+        EventFilter::Window(WindowEventFilter::TouchEnd),
+        EventFilter::Window(WindowEventFilter::TouchCancel),
     ] {
         assert!(events.contains(&filter), "{filter:?}");
     }
