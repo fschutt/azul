@@ -147,7 +147,7 @@ const TRIAGE_DIR: &str = "target/e2e/_triage/";
 /// overrides for anyone who wants to economise; the DEFAULT is the good model.
 /// The CLI's effort scale is low|medium|high|xhigh|max; `medium` is the chosen
 /// point.
-const MODEL: &str = "opus";
+const MODEL: &str = "sonnet";
 /// See `MODEL`.
 const EFFORT: &str = "medium";
 /// The reviewer is a separate knob from the generator (one careful reader vs. a
@@ -168,13 +168,17 @@ const MIN_REVIEW_CHARS: usize = 200;
 // Options
 // ===========================================================================
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GenE2eOptions {
     pub txt: PathBuf,
     pub out_dir: PathBuf,
     pub jobs: usize,
     pub model: String,
     pub effort: String,
+    /// Optional Anthropic Messages API key (`--claude-api-key <key>`).
+    /// When set, requests go directly to `https://api.anthropic.com/v1/messages`
+    /// instead of spawning the `claude` CLI.
+    pub claude_api_key: Option<String>,
     pub dry_run: bool,
     pub redo: bool,
     pub limit: Option<usize>,
@@ -195,6 +199,31 @@ pub struct GenE2eOptions {
     pub layout: azul_layout::settings::LayoutSettings,
 }
 
+impl std::fmt::Debug for GenE2eOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenE2eOptions")
+            .field("txt", &self.txt)
+            .field("out_dir", &self.out_dir)
+            .field("jobs", &self.jobs)
+            .field("model", &self.model)
+            .field("effort", &self.effort)
+            .field(
+                "claude_api_key",
+                &self.claude_api_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("dry_run", &self.dry_run)
+            .field("redo", &self.redo)
+            .field("limit", &self.limit)
+            .field("filter", &self.filter)
+            .field("prune", &self.prune)
+            .field("review_batch", &self.review_batch)
+            .field("review_model", &self.review_model)
+            .field("review_effort", &self.review_effort)
+            .field("layout", &self.layout)
+            .finish()
+    }
+}
+
 impl GenE2eOptions {
     pub fn parse(args: &[&str]) -> Result<Self> {
         let mut positional: Vec<&str> = Vec::new();
@@ -204,6 +233,7 @@ impl GenE2eOptions {
             jobs: 6,
             model: MODEL.to_string(),
             effort: EFFORT.to_string(),
+            claude_api_key: None,
             dry_run: false,
             redo: false,
             limit: None,
@@ -223,6 +253,20 @@ impl GenE2eOptions {
                 }
                 "--model" => opts.model = next(args, &mut i, "--model")?.to_string(),
                 "--effort" => opts.effort = next(args, &mut i, "--effort")?.to_string(),
+                "--claude-api-key" => {
+                    let key = next(args, &mut i, "--claude-api-key")?;
+                    if key.trim().is_empty() {
+                        bail!("gen-e2e: --claude-api-key must not be empty");
+                    }
+                    opts.claude_api_key = Some(key.to_string());
+                }
+                val if val.starts_with("--claude-api-key=") => {
+                    let key = &val["--claude-api-key=".len()..];
+                    if key.trim().is_empty() {
+                        bail!("gen-e2e: --claude-api-key must not be empty");
+                    }
+                    opts.claude_api_key = Some(key.to_string());
+                }
                 "--limit" => opts.limit = Some(next(args, &mut i, "--limit")?.parse()?),
                 "--filter" => opts.filter = Some(next(args, &mut i, "--filter")?.to_string()),
                 "--dry-run" => opts.dry_run = true,
@@ -276,8 +320,9 @@ impl GenE2eOptions {
 
 /// One usage string, shared by the parse error and `main`'s help.
 pub const USAGE: &str = "usage: azul-doc gen-e2e <txt-file> <out-dir> [--jobs N] [--model M] \
-                         [--effort E] [--limit N] [--filter <tag>] [--dry-run] [--redo] [--prune] \
-                         [--review-batch N [--review-model M] [--review-effort E]]";
+                         [--effort E] [--claude-api-key <key>] [--limit N] [--filter <tag>] \
+                         [--dry-run] [--redo] [--prune] [--review-batch N \
+                         [--review-model M] [--review-effort E]]";
 
 fn next<'a>(args: &[&'a str], i: &mut usize, flag: &str) -> Result<&'a str> {
     *i += 1;
@@ -1272,6 +1317,63 @@ fn collected_map_keys(src: &str, body: &str) -> Vec<String> {
     out
 }
 
+/// Param keys an eval fn hands to a HELPER together with `params`, where the helper's allow-list
+/// is a named `static`/`const` string array.
+///
+/// `eval_assert_no_sound` is `match_sound_records("assert_no_sound", params, callback_info, &[])`:
+/// its own body names no key at all, and the helper reads them through `SOUND_FILTERS`. For each
+/// call `helper(.., params, ..)` to a top-level fn of `src`, take the string literals of every
+/// `static NAME: &[&str] = &[..]` / `const` array the helper's body names.
+fn helper_static_keys(src: &str, body: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen_helpers: Vec<String> = Vec::new();
+    for (i, _) in body.match_indices('(') {
+        let name: String = body[..i]
+            .chars()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if name.is_empty() || name == "reject_unknown_params" || seen_helpers.contains(&name) {
+            continue;
+        }
+        // The call's argument list must pass `params` through.
+        let args_end = body[i..].find(')').map_or(body.len(), |e| i + e);
+        if !body[i..args_end].contains("params") {
+            continue;
+        }
+        let Some(helper) = top_level_fn_body(src, &name) else {
+            continue;
+        };
+        // Only a helper that itself guards its params: its allow-list is the param surface.
+        if !helper.contains("reject_unknown_params(") {
+            continue;
+        }
+        seen_helpers.push(name);
+        for word in helper.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+            let is_const_name = word.len() > 2
+                && word.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
+                && word.chars().any(|c| c.is_ascii_uppercase());
+            if !is_const_name {
+                continue;
+            }
+            for decl in [format!("static {word}: &[&str] = &["), format!("const {word}: &[&str] = &[")] {
+                let Some(p) = src.find(&decl) else { continue };
+                let list = &src[p + decl.len()..];
+                let list = &list[..list.find(']').unwrap_or(list.len())];
+                for key in list.split('"').skip(1).step_by(2) {
+                    if !out.iter().any(|n| n == key) {
+                        out.push(key.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Every param key `fn <name>(…)` reads — directly, through a local reader
 /// closure, or as a dynamic key looked up in a `collect_*` map.
 ///
@@ -1296,6 +1398,11 @@ fn eval_fn_params(src: &str, fn_name: &str) -> Vec<(String, bool)> {
         }
     }
     for k in reject_guard_keys(body) {
+        if !keys.contains(&k) {
+            keys.push(k);
+        }
+    }
+    for k in helper_static_keys(src, body) {
         if !keys.contains(&k) {
             keys.push(k);
         }
@@ -1410,15 +1517,14 @@ fn schema_doc(schema: &Schema) -> String {
     s
 }
 
-fn build_prompt(schema_doc: &str, example: &str, line: &str) -> String {
+const PROMPT_HEADER: &str = "You are writing ONE azul e2e test file, as JSON, from a one-line description.\n\
+                             Print ONLY the JSON object. No prose, no markdown fences, no explanation.";
+
+const PROMPT_FOOTER: &str = "Output the JSON object now — nothing else.";
+
+fn build_prompt_spec(schema_doc: &str, example: &str) -> String {
     format!(
-        r#"You are writing ONE azul e2e test file, as JSON, from a one-line description.
-Print ONLY the JSON object. No prose, no markdown fences, no explanation.
-
-## THE TEST TO WRITE
-{line}
-
-## WHAT AN AZUL E2E TEST IS
+        r#"## WHAT AN AZUL E2E TEST IS
 A JSON object: {{"name", "description", "setup", "steps"}}.
 - "name": a short snake_case identifier of the form <behaviour>_<property>_<fixture> that
   names what THIS line asserts, of what, on which fixture (for example
@@ -1519,6 +1625,26 @@ Concretely:
 - If the described behaviour cannot be expressed with the ops above, write the
   closest HONEST test and let it fail — do NOT substitute a weaker property that
   happens to hold.
+- REPETITION IS NOT UNROLLED. When the line asks for an op, a mount/unmount cycle or a click
+  to happen more than 20 times ("500 times", "200 times in a row"), do not write 200 or 500
+  copies: that costs thousands of output tokens and still does not test what the line says. Write
+  the SAME timeline with at most 5 repetitions, sample at the first and the last repetition, and
+  add the top-level key "pending": "needs <N> iterations: <the count the line asked for> are
+  not unrolled". Likewise a line about `CallbackInfo::<method>` called INSIDE a callback: no op
+  attaches a callback or runs code inside one, so write the closest observable timeline (the
+  click that fires the callback, then the assertions) with a "pending": "no op calls
+  CallbackInfo::<method> from a callback". Never invent an op for it.
+- `"which": "present"` is for a control or a bound on boxes that are only MOVED by a blit. A
+  change that repaints pixels in place (padding, border, overflow, clip, background, size of the
+  painted box itself) is checked on PAINT damage: leave `which` out, and use
+  `assert_damage_sound {{"vs": …, "forbid_full": true, "pixel_identity": true}}` when the line
+  says the damage covers every changed pixel or that nothing is left stale. `present` there
+  hides an under-paint.
+- Add only the assertions the line names. An `assert_exists`, an extra `assert_idle_stable`
+  or a bound the line did not state (`exact_dom_regens` next to `max_dom_regens`) is a step
+  the line did not ask for.
+- `insert_node` takes `classes` as a JSON ARRAY OF STRINGS (`"classes": ["tall"]`), never a
+  string (`"classes": "tall"` is refused).
 
 ## SCOPE — THE ONE RULE YOU MUST NOT BREAK
 Assert BEHAVIOUR: damage, redraw, repaint liveness/soundness, settling to idle,
@@ -1786,10 +1912,23 @@ take the id of the node they name: count it over the whole mounted document, whi
 included - unless the `mount` says `"collapse_whitespace": true`, which drops the line break and
 the indent between two tags (JSX's rule; a space on one line and the text inside an element stay):
 no run then takes an id, the ids count only the elements and their text, and the checker counts
-the same way. To recolour or resize the page itself, give the selector `body` or `html`.
-
-Output the JSON object now — nothing else."#
+the same way. To recolour or resize the page itself, give the selector `body` or `html`."#
     )
+}
+
+fn build_prompt(schema_doc: &str, example: &str, line: &str) -> String {
+    let spec = build_prompt_spec(schema_doc, example);
+    format!("{PROMPT_HEADER}\n\n## THE TEST TO WRITE\n{line}\n\n{spec}\n\n{PROMPT_FOOTER}")
+}
+
+/// Split the generation prompt into a cacheable static `system` prompt (instructions,
+/// schema, and worked example) and the per-line `user` prompt so Anthropic prompt
+/// caching reuses the prefix across all corpus lines.
+fn build_prompt_cached_parts(schema_doc: &str, example: &str, line: &str) -> (String, String) {
+    let spec = build_prompt_spec(schema_doc, example);
+    let system = format!("{PROMPT_HEADER}\n\n{spec}");
+    let user = format!("## THE TEST TO WRITE\n{line}\n\n{PROMPT_FOOTER}");
+    (system, user)
 }
 
 // ===========================================================================
@@ -2560,6 +2699,28 @@ const SOURCE_KEY: &str = "_source";
 /// the format exists for).
 fn stamp(json: &str, w: &Work) -> String {
     let json = json.trim();
+    // Re-emit with serde: valid JSON, one key or array element per line, keys in the model's
+    // order (serde_json's `preserve_order`), the stamp first.
+    if let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(json) {
+        let mut out = serde_json::Map::new();
+        out.insert(
+            HASH_KEY.to_string(),
+            serde_json::Value::String(w.hash.clone()),
+        );
+        out.insert(
+            SOURCE_KEY.to_string(),
+            serde_json::Value::String(w.line.clone()),
+        );
+        for (k, v) in obj {
+            if k != HASH_KEY && k != SOURCE_KEY {
+                out.insert(k, v);
+            }
+        }
+        if let Ok(mut text) = serde_json::to_string_pretty(&serde_json::Value::Object(out)) {
+            text.push('\n');
+            return text;
+        }
+    }
     let rest = json.strip_prefix('{').unwrap_or(json);
     format!(
         "{{\n  \"{HASH_KEY}\": {},\n  \"{SOURCE_KEY}\": {},{}\n",
@@ -2920,9 +3081,14 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         opts.limit,
     );
 
+    let backend_name = if opts.claude_api_key.is_some() {
+        "claude-api"
+    } else {
+        "claude-cli"
+    };
     println!(
         "[gen-e2e] corpus={} total={} already-done={} to-generate={} (of {} outstanding, {} \
-         invalid) stale-orphans={} model={} effort={} jobs={}",
+         invalid) stale-orphans={} model={} effort={} jobs={} backend={}",
         txt.display(),
         p.total,
         p.already_done,
@@ -2932,7 +3098,8 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
         p.orphans.len(),
         opts.model,
         opts.effort,
-        opts.jobs
+        opts.jobs,
+        backend_name
     );
     let allowed = schema
         .all_op_names()
@@ -3072,15 +3239,34 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     }
     let work = p.todo;
 
-    which_claude()?;
+    let backend = match opts.claude_api_key.as_deref() {
+        Some(api_key) => {
+            // Validate effort eagerly before fanning out across workers.
+            let _ = normalize_api_effort(&opts.effort)?;
+            if opts.review_batch.is_some() {
+                let _ = normalize_api_effort(&opts.review_effort)?;
+            }
+            ClaudeBackend::Api {
+                agent: make_anthropic_agent(),
+                api_key,
+            }
+        }
+        None => {
+            which_claude()?;
+            ClaudeBackend::Cli
+        }
+    };
 
     let example = fs::read_to_string(project_root.join(EXAMPLE_JSON))
         .with_context(|| format!("gen-e2e: cannot read {EXAMPLE_JSON}"))?;
     let schema_txt = schema_doc(&schema);
     let corpus_name = txt.display().to_string();
+    let tracker = ApiCostTracker::default();
     let g = Generator {
         project_root,
         opts,
+        backend,
+        tracker: &tracker,
         schema: &schema,
         schema_txt: &schema_txt,
         example: &example,
@@ -3097,48 +3283,38 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(opts.jobs)
         .build()?;
+    let run_start = std::time::Instant::now();
     // `map` + `collect` (not `for_each` + counters): rayon keeps an indexed
     // parallel iterator's ORDER, so the outcomes line up with `work` positionally
     // and `--review-batch` can hand each corpus line its own artifact. `None` =
     // generated and validated, `Some(e)` = rejected, artifact deleted.
-    let outcomes: Vec<Option<String>> = pool.install(|| {
+    // On API runs with concurrency, generate item 0 first so it populates the
+    // Anthropic prompt cache once instead of all workers paying `cache_creation`.
+    let warm_cache_first = matches!(g.backend, ClaudeBackend::Api { .. }) && work.len() > 1 && opts.jobs > 1;
+    let mut outcomes: Vec<Option<String>> = Vec::with_capacity(work.len());
+    let rest = if warm_cache_first {
+        outcomes.push(run_work_item(&g, &work[0], &done_out));
+        &work[1..]
+    } else {
+        work.as_slice()
+    };
+    let rest_outcomes: Vec<Option<String>> = pool.install(|| {
         use rayon::prelude::*;
-        work.par_iter()
-            .map(|w| match generate_one(&g, w) {
-                Ok(()) => {
-                    // ONLY now is the line done: the artifact landed and
-                    // validated. The key is the CONTENT HASH, not the line
-                    // number, so the list survives a corpus regeneration.
-                    if let Ok(mut f) = done_out.lock() {
-                        let _ = writeln!(
-                            f,
-                            "{}\t{:05}\t{}",
-                            w.hash,
-                            w.index,
-                            w.out.file_name().unwrap_or_default().to_string_lossy()
-                        );
-                    }
-                    println!("[ok]   {:05} {}", w.index, w.out.display());
-                    None
-                }
-                Err(e) => {
-                    let _ = fs::remove_file(&w.out); // never leave an invalid artifact
-                    println!(
-                        "[fail] {:05} [{}] — {e:#}  (not marked done)",
-                        w.index, w.tag
-                    );
-                    Some(format!("{e:#}"))
-                }
-            })
+        rest.par_iter()
+            .map(|w| run_work_item(&g, w, &done_out))
             .collect()
     });
+    outcomes.extend(rest_outcomes);
 
+    let elapsed = run_start.elapsed();
     let fail = outcomes.iter().filter(|o| o.is_some()).count();
     let ok = outcomes.len() - fail;
     println!(
-        "\n[gen-e2e] {ok} generated, {fail} failed -> {}",
+        "\n[gen-e2e] {ok} generated, {fail} failed in {:.2}s -> {}",
+        elapsed.as_secs_f64(),
         out_dir.display()
     );
+    tracker.print_summary(ok, fail, p.todo_total, p.total, elapsed);
     if fail > 0 {
         println!("[gen-e2e] re-run the same command to retry the failures (resume is automatic).");
     }
@@ -3150,13 +3326,57 @@ pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     Ok(())
 }
 
-fn generate_one(g: &Generator<'_>, w: &Work) -> Result<()> {
-    let prompt = build_prompt(g.schema_txt, g.example, &w.line);
-    let raw = claude(&prompt, &g.opts.model, &g.opts.effort)?;
+fn run_work_item(g: &Generator<'_>, w: &Work, done_out: &Mutex<fs::File>) -> Option<String> {
+    match generate_one(g, w) {
+        Ok(stats) => {
+            // ONLY now is the line done: the artifact landed and validated.
+            // The key is the CONTENT HASH, so the list survives corpus renumbering.
+            if let Ok(mut f) = done_out.lock() {
+                let _ = writeln!(
+                    f,
+                    "{}\t{:05}\t{}",
+                    w.hash,
+                    w.index,
+                    w.out.file_name().unwrap_or_default().to_string_lossy()
+                );
+            }
+            println!("[ok]   {:05} {}{}", w.index, w.out.display(), stats.inline_summary());
+            None
+        }
+        Err(e) => {
+            let _ = fs::remove_file(&w.out); // never leave an invalid artifact
+            println!(
+                "[fail] {:05} [{}] — {e:#}  (not marked done)",
+                w.index, w.tag
+            );
+            Some(format!("{e:#}"))
+        }
+    }
+}
+
+fn generate_one(g: &Generator<'_>, w: &Work) -> Result<CallMetrics> {
+    let reply = match &g.backend {
+        ClaudeBackend::Cli => {
+            let prompt = build_prompt(g.schema_txt, g.example, &w.line);
+            invoke_claude(&g.backend, None, &prompt, &g.opts.model, &g.opts.effort, Some(g.tracker))?
+        }
+        ClaudeBackend::Api { .. } => {
+            let (sys, user) = build_prompt_cached_parts(g.schema_txt, g.example, &w.line);
+            invoke_claude(
+                &g.backend,
+                Some(&sys),
+                &user,
+                &g.opts.model,
+                &g.opts.effort,
+                Some(g.tracker),
+            )?
+        }
+    };
 
     // LESSON 1: a rate-limited agent exits 0 and answers in PLAIN TEXT. It must
     // never be written out as a test.
-    let json = match extract_json(&raw) {
+    let raw = &reply.text;
+    let json = match extract_json(raw) {
         Some(j) if !looks_rate_limited(&raw[..raw.find('{').unwrap_or(0)]) => j,
         _ => {
             let head: String = raw.chars().take(120).collect();
@@ -3177,7 +3397,7 @@ fn generate_one(g: &Generator<'_>, w: &Work) -> Result<()> {
     let stamped = artifact_text(json, w);
     debug_assert!(validate(g.schema, &stamped).is_ok());
     fs::write(&w.out, stamped).with_context(|| format!("cannot write {}", w.out.display()))?;
-    Ok(())
+    Ok(reply.metrics)
 }
 
 // ===========================================================================
@@ -3907,6 +4127,8 @@ pub fn assemble_report(facts: &str, agent: Option<&str>) -> String {
 struct Generator<'a> {
     project_root: &'a Path,
     opts: &'a GenE2eOptions,
+    backend: ClaudeBackend<'a>,
+    tracker: &'a ApiCostTracker,
     schema: &'a Schema,
     /// The rendered, policy-filtered schema section of the agent prompt.
     schema_txt: &'a str,
@@ -4042,16 +4264,26 @@ fn review_batch(g: &Generator<'_>, work: &[Work], outcomes: &[Option<String>]) -
     // LESSON 1 applies to the reviewer too: a rate-limited `claude -p` exits 0
     // and answers with the limit message as plain text. A report whose analysis
     // section is "You've reached your usage limit" must not read as a review.
-    let agent = match claude(&prompt, &opts.review_model, &opts.review_effort) {
-        Ok(a) if is_usable_review(&a) => Some(a),
-        Ok(a) => {
-            eprintln!(
-                "!! [review] the reviewer's reply is not a review ({} chars, rate-limited or \
-                 refused): {:?}",
-                a.trim().len(),
-                a.chars().take(120).collect::<String>().trim()
-            );
-            None
+    let agent = match invoke_claude(
+        &g.backend,
+        None,
+        &prompt,
+        &opts.review_model,
+        &opts.review_effort,
+        Some(g.tracker),
+    ) {
+        Ok(reply) => {
+            if is_usable_review(&reply.text) {
+                Some(reply.text)
+            } else {
+                eprintln!(
+                    "!! [review] the reviewer's reply is not a review ({} chars, rate-limited or \
+                     refused): {:?}",
+                    reply.text.trim().len(),
+                    reply.text.chars().take(120).collect::<String>().trim()
+                );
+                None
+            }
         }
         Err(e) => {
             eprintln!("!! [review] the review agent failed: {e:#}");
@@ -4103,6 +4335,412 @@ fn review_batch(g: &Generator<'_>, work: &[Work], outcomes: &[Option<String>]) -
         );
     }
     Ok(())
+}
+
+const ANTHROPIC_MESSAGES_URL: &str = "https://api.anthropic.com/v1/messages";
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+const API_MAX_TOKENS: u32 = 16384;
+const API_MAX_RETRIES: usize = 3;
+const ESTIMATED_BUDGET_USD: f64 = 200.0;
+
+#[derive(Debug, Default, Clone)]
+struct CallMetrics {
+    elapsed_ms: u64,
+    input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_input_tokens: u64,
+    output_tokens: u64,
+    cost_usd: Option<f64>,
+}
+
+impl CallMetrics {
+    fn inline_summary(&self) -> String {
+        let secs = self.elapsed_ms as f64 / 1000.0;
+        let total_in = self.input_tokens
+            + self.cache_creation_input_tokens
+            + self.cache_read_input_tokens;
+        if total_in == 0 && self.output_tokens == 0 && self.cost_usd.is_none() {
+            return format!(" ({secs:.2}s)");
+        }
+        let cost = self
+            .cost_usd
+            .map_or_else(|| "cost=?".to_string(), |c| format!("${c:.5}"));
+        format!(
+            " ({secs:.2}s, in={} cw={} cr={} out={} {cost})",
+            self.input_tokens,
+            self.cache_creation_input_tokens,
+            self.cache_read_input_tokens,
+            self.output_tokens,
+        )
+    }
+}
+
+struct ClaudeReply {
+    text: String,
+    metrics: CallMetrics,
+}
+
+#[derive(Default)]
+struct ApiCostTracker {
+    inner: Mutex<TrackerTotals>,
+}
+
+#[derive(Default)]
+struct TrackerTotals {
+    calls: usize,
+    input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_input_tokens: u64,
+    output_tokens: u64,
+    cost_usd: f64,
+    cached_calls: usize,
+    cached_cost_usd: f64,
+    unknown_cost_calls: usize,
+}
+
+impl ApiCostTracker {
+    fn record(&self, m: &CallMetrics) {
+        if let Ok(mut t) = self.inner.lock() {
+            t.calls += 1;
+            t.input_tokens += m.input_tokens;
+            t.cache_creation_input_tokens += m.cache_creation_input_tokens;
+            t.cache_read_input_tokens += m.cache_read_input_tokens;
+            t.output_tokens += m.output_tokens;
+            match m.cost_usd {
+                Some(c) => {
+                    t.cost_usd += c;
+                    if m.cache_read_input_tokens > 0 {
+                        t.cached_calls += 1;
+                        t.cached_cost_usd += c;
+                    }
+                }
+                None => t.unknown_cost_calls += 1,
+            }
+        }
+    }
+
+    fn print_summary(
+        &self,
+        ok: usize,
+        fail: usize,
+        outstanding: usize,
+        corpus_total: usize,
+        elapsed: std::time::Duration,
+    ) {
+        let Ok(t) = self.inner.lock() else { return };
+        if t.calls == 0 {
+            return;
+        }
+        let total_secs = elapsed.as_secs_f64();
+        let attempted = ok + fail;
+        let avg_secs = if attempted > 0 {
+            total_secs / attempted as f64
+        } else {
+            0.0
+        };
+        println!(
+            "[gen-e2e] usage: calls={} ok={} fail={} elapsed={:.2}s ({:.2}s/test) \
+             tokens(in={} cache_write={} cache_read={} out={})",
+            t.calls,
+            ok,
+            fail,
+            total_secs,
+            avg_secs,
+            t.input_tokens,
+            t.cache_creation_input_tokens,
+            t.cache_read_input_tokens,
+            t.output_tokens,
+        );
+        if t.unknown_cost_calls == 0 && attempted > 0 && t.cost_usd > 0.0 {
+            let per_attempt = t.cost_usd / attempted as f64;
+            let steady_per_call = if t.cached_calls > 0 {
+                t.cached_cost_usd / t.cached_calls as f64
+            } else {
+                per_attempt
+            };
+            let tests_per_200 = ESTIMATED_BUDGET_USD / steady_per_call;
+            let remaining_usd = outstanding as f64 * steady_per_call;
+            let remaining_mins = (outstanding as f64 * avg_secs) / 60.0;
+            let full_usd = corpus_total as f64 * steady_per_call;
+            let cost_per_ok = (ok > 0).then(|| t.cost_usd / ok as f64);
+            println!(
+                "[gen-e2e] cost: total=${:.5} (${:.5}/attempt{}) | steady_cached=${:.5}/call | \
+                 ${:.0} ~= {:.0} tests | outstanding({}) ~= ${:.2} (~{:.1}m) | full({}) ~= ${:.2}",
+                t.cost_usd,
+                per_attempt,
+                cost_per_ok
+                    .map(|c| format!(", ${c:.5}/ok"))
+                    .unwrap_or_default(),
+                steady_per_call,
+                ESTIMATED_BUDGET_USD,
+                tests_per_200,
+                outstanding,
+                remaining_usd,
+                remaining_mins,
+                corpus_total,
+                full_usd,
+            );
+        }
+    }
+}
+
+/// Anthropic API list rates as `(input, output, cache_write_5m, cache_read)` USD per 1M tokens.
+fn model_rates_usd_per_mtok(api_model: &str) -> Option<(f64, f64, f64, f64)> {
+    let m = api_model.to_ascii_lowercase();
+    if m.starts_with("claude-opus-5-5") {
+        // 5.5 tiers discount cache reads aggressively; use conservative 0.10x unless noted.
+        Some((4.00, 20.00, 5.00, 0.40))
+    } else if m.starts_with("claude-sonnet-5-5") {
+        Some((2.00, 10.00, 2.50, 0.20))
+    } else if m.starts_with("claude-haiku-5-5") {
+        Some((0.10, 0.50, 0.125, 0.01))
+    } else if m.starts_with("claude-opus-4") || m.starts_with("claude-opus-5") {
+        Some((5.00, 25.00, 6.25, 0.50))
+    } else if m.starts_with("claude-sonnet-4") || m.starts_with("claude-sonnet-5") {
+        Some((3.00, 15.00, 3.75, 0.30))
+    } else if m.starts_with("claude-haiku-4-5") {
+        Some((1.00, 5.00, 1.25, 0.10))
+    } else {
+        None
+    }
+}
+
+fn estimate_api_cost_usd(
+    api_model: &str,
+    input_tokens: u64,
+    cache_creation_input_tokens: u64,
+    cache_read_input_tokens: u64,
+    output_tokens: u64,
+) -> Option<f64> {
+    let (in_rate, out_rate, cw_rate, cr_rate) = model_rates_usd_per_mtok(api_model)?;
+    let usd = (input_tokens as f64 * in_rate
+        + cache_creation_input_tokens as f64 * cw_rate
+        + cache_read_input_tokens as f64 * cr_rate
+        + output_tokens as f64 * out_rate)
+        / 1_000_000.0;
+    Some(usd)
+}
+
+enum ClaudeBackend<'a> {
+    Cli,
+    Api {
+        agent: ureq::Agent,
+        api_key: &'a str,
+    },
+}
+
+/// Build an HTTPS client matching [`crate::reftest::make_https_agent`] with HTTP errors
+/// returned as readable responses so Anthropic API error messages and retry headers can be inspected.
+fn make_anthropic_agent() -> ureq::Agent {
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(rustls_rustcrypto::provider()))
+        .build();
+
+    ureq::Agent::config_builder()
+        .tls_config(tls_config)
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(600)))
+        .build()
+        .new_agent()
+}
+
+/// Map `claude` CLI aliases (`opus`, `sonnet`, `haiku`) to Anthropic Messages API model IDs.
+fn resolve_api_model(model: &str) -> &str {
+    match model {
+        "opus" => "claude-opus-5-5",
+        "sonnet" => "claude-sonnet-5-5",
+        "haiku" => "claude-haiku-5-5",
+        other => other,
+    }
+}
+
+/// Map CLI effort names to the Anthropic Messages API `output_config.effort` scale.
+fn normalize_api_effort(effort: &str) -> Result<&str> {
+    match effort {
+        // Measured: at `max` the Haiku 5.5 and Sonnet 5.5 models spend the whole output budget
+        // thinking and return no text block (0 of 7 calls produced a test, ~$1 wasted).
+        "max" if API_MAX_TOKENS <= 16384 => bail!(
+            "gen-e2e: --effort max exhausts the {API_MAX_TOKENS}-token output budget in thinking \
+             on the Claude API and returns no test; use high"
+        ),
+        "low" | "medium" | "high" | "max" => Ok(effort),
+        "xhigh" => Ok("high"),
+        other => bail!(
+            "gen-e2e: unsupported --effort '{other}' for Claude API (expected \
+             low|medium|high|xhigh|max)"
+        ),
+    }
+}
+
+/// Extract concatenated text content blocks from an Anthropic Messages API JSON response.
+fn extract_anthropic_text(body: &serde_json::Value) -> Result<String> {
+    if let Some(err) = body.get("error") {
+        let err_type = err
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("api_error");
+        let message = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown error");
+        bail!("Claude API error ({err_type}): {message}");
+    }
+
+    let content = body
+        .get("content")
+        .and_then(|v| v.as_array())
+        .context("Claude API response missing `content` array")?;
+    let mut out = String::new();
+    for block in content {
+        if block.get("type").and_then(|v| v.as_str()) == Some("text") {
+            if let Some(text) = block.get("text").and_then(|v| v.as_str()) {
+                out.push_str(text);
+            }
+        }
+    }
+    if out.trim().is_empty() {
+        bail!("Claude API returned no text content");
+    }
+    Ok(out)
+}
+
+fn extract_anthropic_usage(
+    body: &serde_json::Value,
+    api_model: &str,
+    elapsed_ms: u64,
+) -> CallMetrics {
+    let usage = body.get("usage");
+    let u64_field = |k: &str| usage.and_then(|u| u.get(k)).and_then(|v| v.as_u64()).unwrap_or(0);
+    let input_tokens = u64_field("input_tokens");
+    let cache_creation_input_tokens = u64_field("cache_creation_input_tokens");
+    let cache_read_input_tokens = u64_field("cache_read_input_tokens");
+    let output_tokens = u64_field("output_tokens");
+    let cost_usd = estimate_api_cost_usd(
+        api_model,
+        input_tokens,
+        cache_creation_input_tokens,
+        cache_read_input_tokens,
+        output_tokens,
+    );
+    CallMetrics {
+        elapsed_ms,
+        input_tokens,
+        cache_creation_input_tokens,
+        cache_read_input_tokens,
+        output_tokens,
+        cost_usd,
+    }
+}
+
+fn invoke_claude(
+    backend: &ClaudeBackend<'_>,
+    cached_system: Option<&str>,
+    prompt: &str,
+    model: &str,
+    effort: &str,
+    tracker: Option<&ApiCostTracker>,
+) -> Result<ClaudeReply> {
+    let t0 = std::time::Instant::now();
+    match backend {
+        ClaudeBackend::Cli => {
+            let text = claude(prompt, model, effort)?;
+            let reply = ClaudeReply {
+                text,
+                metrics: CallMetrics {
+                    elapsed_ms: t0.elapsed().as_millis() as u64,
+                    ..Default::default()
+                },
+            };
+            if let Some(t) = tracker {
+                t.record(&reply.metrics);
+            }
+            Ok(reply)
+        }
+        ClaudeBackend::Api { agent, api_key } => {
+            claude_http(agent, api_key, cached_system, prompt, model, effort, tracker)
+        }
+    }
+}
+
+/// POST a prompt directly to the Anthropic Messages API, retrying transient 429/5xx statuses.
+fn claude_http(
+    agent: &ureq::Agent,
+    api_key: &str,
+    cached_system: Option<&str>,
+    prompt: &str,
+    model: &str,
+    effort: &str,
+    tracker: Option<&ApiCostTracker>,
+) -> Result<ClaudeReply> {
+    let api_model = resolve_api_model(model);
+    let api_effort = normalize_api_effort(effort)?;
+    let mut request = serde_json::json!({
+        "model": api_model,
+        "max_tokens": API_MAX_TOKENS,
+        "messages": [{"role": "user", "content": prompt}],
+        "output_config": {"effort": api_effort},
+    });
+    if let Some(sys) = cached_system {
+        request["system"] = serde_json::json!([
+            {
+                "type": "text",
+                "text": sys,
+                "cache_control": {"type": "ephemeral"}
+            }
+        ]);
+    }
+
+    let t0 = std::time::Instant::now();
+    for attempt in 0..=API_MAX_RETRIES {
+        let mut response = agent
+            .post(ANTHROPIC_MESSAGES_URL)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", ANTHROPIC_VERSION)
+            .header("content-type", "application/json")
+            .send_json(&request)
+            .context("Claude API request failed")?;
+
+        let status = response.status().as_u16();
+        let retry_after_secs = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let raw_body = response
+            .body_mut()
+            .read_to_string()
+            .context("failed to read Claude API response body")?;
+
+        if (200..300).contains(&status) {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&raw_body).context("invalid JSON from Claude API")?;
+            let metrics =
+                extract_anthropic_usage(&parsed, api_model, t0.elapsed().as_millis() as u64);
+            if let Some(t) = tracker {
+                t.record(&metrics);
+            }
+            let text = extract_anthropic_text(&parsed)?;
+            return Ok(ClaudeReply { text, metrics });
+        }
+
+        let retryable = matches!(status, 429 | 529) || (500..600).contains(&status);
+        if retryable && attempt < API_MAX_RETRIES {
+            let delay_secs = retry_after_secs.unwrap_or(2u64 << attempt).clamp(1, 30);
+            std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+            continue;
+        }
+
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw_body) {
+            if let Err(api_err) = extract_anthropic_text(&parsed) {
+                bail!("HTTP {status}: {api_err:#}");
+            }
+        }
+        let snippet: String = raw_body.chars().take(300).collect();
+        bail!("Claude API returned HTTP {status}: {}", snippet.trim());
+    }
+
+    unreachable!("retry loop always returns or bails")
 }
 
 /// The one place `claude -p` is spawned. Both the generator fleet and the single
@@ -6582,7 +7220,7 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
             (o.review_model.as_str(), o.review_effort.as_str()),
             (MODEL, EFFORT)
         );
-        assert_eq!(MODEL, "opus");
+        assert_eq!(MODEL, "sonnet");
         assert!(
             matches!(EFFORT, "medium" | "high" | "xhigh" | "max"),
             "the CLI scale is low|medium|high|xhigh|max and `low` is not good enough"
@@ -7288,5 +7926,75 @@ fn eval_assert_changed(params: &Value) -> AssertionResult {{
         assert_eq!(cell("a|b", 10), "a/b");
         assert_eq!(cell("a\nb", 10), "a b");
         assert_eq!(cell("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn claude_api_key_flag_parses_and_redacts_debug() {
+        assert_eq!(parse(&["corpus.txt", "out"]).unwrap().claude_api_key, None);
+
+        let opts = parse(&[
+            "corpus.txt",
+            "out",
+            "--claude-api-key",
+            "sk-ant-test-secret",
+        ])
+        .unwrap();
+        assert_eq!(opts.claude_api_key.as_deref(), Some("sk-ant-test-secret"));
+        let dbg = format!("{opts:?}");
+        assert!(!dbg.contains("sk-ant-test-secret"), "key leaked in Debug: {dbg}");
+        assert!(dbg.contains("<redacted>"), "{dbg}");
+
+        let eq_opts = parse(&["--claude-api-key=sk-ant-eq", "corpus.txt", "out"]).unwrap();
+        assert_eq!(eq_opts.claude_api_key.as_deref(), Some("sk-ant-eq"));
+
+        assert!(parse(&["corpus.txt", "out", "--claude-api-key"]).is_err());
+        assert!(parse(&["corpus.txt", "out", "--claude-api-key", "   "]).is_err());
+        assert!(parse(&["corpus.txt", "out", "--claude-api-key="]).is_err());
+    }
+
+    #[test]
+    fn anthropic_model_effort_and_response_helpers() {
+        assert_eq!(resolve_api_model("opus"), "claude-opus-5-5");
+        assert_eq!(resolve_api_model("sonnet"), "claude-sonnet-5-5");
+        assert_eq!(resolve_api_model("haiku"), "claude-haiku-5-5");
+        assert_eq!(resolve_api_model("claude-opus-4-6"), "claude-opus-4-6");
+
+        assert_eq!(normalize_api_effort("medium").unwrap(), "medium");
+        assert_eq!(normalize_api_effort("xhigh").unwrap(), "high");
+        assert!(normalize_api_effort("bogus").is_err());
+
+        let ok_body = serde_json::json!({
+            "content": [
+                {"type": "thinking", "thinking": "ignored"},
+                {"type": "text", "text": "{\"name\": \"x\"}"}
+            ]
+        });
+        assert_eq!(extract_anthropic_text(&ok_body).unwrap(), "{\"name\": \"x\"}");
+
+        let err_body = serde_json::json!({
+            "error": {"type": "authentication_error", "message": "invalid x-api-key"}
+        });
+        let err = extract_anthropic_text(&err_body).unwrap_err().to_string();
+        assert!(err.contains("authentication_error") && err.contains("invalid x-api-key"), "{err}");
+
+        let m = extract_anthropic_usage(
+            &serde_json::json!({
+                "usage": {
+                    "input_tokens": 100,
+                    "cache_creation_input_tokens": 4000,
+                    "cache_read_input_tokens": 0,
+                    "output_tokens": 500
+                }
+            }),
+            "claude-sonnet-5-5",
+            1250,
+        );
+        // 100*2 + 4000*2.5 + 500*10 = 15200 / 1e6 = $0.0152
+        let cost = m.cost_usd.unwrap();
+        assert!((cost - 0.0152).abs() < 1e-9, "cost={cost}");
+
+        let (sys, usr) = build_prompt_cached_parts("SCHEMA", "EXAMPLE", "[a/b] line");
+        assert!(sys.contains("SCHEMA") && sys.contains("EXAMPLE"));
+        assert!(usr.contains("[a/b] line"));
     }
 }

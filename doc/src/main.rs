@@ -659,7 +659,8 @@ fn main() -> anyhow::Result<()> {
             // Incremental + content-addressed: re-running never regenerates a
             // line whose artifact is present and valid, whatever the corpus did.
             // Usage: gen-e2e <txt> <out-dir> [--jobs N] [--model M] [--effort E]
-            //                [--limit N] [--filter <tag>] [--dry-run] [--redo] [--prune]
+            //                [--claude-api-key <key>] [--limit N] [--filter <tag>]
+            //                [--dry-run] [--redo] [--prune]
             //                [--review-batch N [--review-model M] [--review-effort E]]
             //
             // `--review-batch N` is the slow lane: generate N, RUN exactly those
@@ -3030,8 +3031,8 @@ fn print_cli_help() -> anyhow::Result<()> {
     println!("  E2E TEST GENERATION:");
     println!("    gen-e2e <txt> <out-dir>       - Fan out LLM agents: one line of <txt>");
     println!("                                    -> one validated e2e JSON test in <out-dir>");
-    println!("      [--jobs N] [--model M] [--effort E] [--limit N] [--filter <tag>]");
-    println!("      [--dry-run] [--redo] [--prune]");
+    println!("      [--jobs N] [--model M] [--effort E] [--claude-api-key <key>]");
+    println!("      [--limit N] [--filter <tag>] [--dry-run] [--redo] [--prune]");
     println!("      [--review-batch N] [--review-model M] [--review-effort E]");
     println!("                                    INCREMENTAL: a line is done when its artifact");
     println!("                                    exists AND passes the gate (content-hashed, so");
