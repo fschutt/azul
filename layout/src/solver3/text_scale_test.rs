@@ -94,6 +94,36 @@ fn em_and_rem_lengths_follow_the_scaled_font_sizes() {
     assert_eq!(font_size(&styled, 1), 30.0, "the em of the child: 20px at a scale of 1.5");
 }
 
+/// A `VirtualView`'s content is laid out under the same window preference as its host and multiplies the sizes it
+/// resolves by the user's text scale: what the host hands it is the size its cascade has, never the scaled one (a
+/// table's rows at a text scale of 2 held 52 px text in rows made for 26 px).
+#[test]
+fn a_hosted_view_takes_its_hosts_text_size_once() {
+    let host = document("body { font-size: 20px; }", Some(2.0));
+    assert_eq!(font_size(&host, 0), 40.0, "the host's own text at a scale of 2");
+    let inherited = crate::window::LayoutWindow::inherited_values_of_host(&host, NodeId::new(0));
+    // the hosted DOM sits in the same window: the same preference
+    let hosted = StyledDom::create_from_dom_inheriting(
+        Dom::create_p_with_text("hosted"),
+        Some(context_with_text_scale(2.0)),
+        &[],
+        inherited,
+    );
+    assert_eq!(font_size(&hosted, 0), 40.0, "the hosted root is as large as its host's text, not twice that");
+    assert_eq!(font_size(&hosted, 1), 40.0, "and so is its text");
+
+    // no preference: nothing changes
+    let plain = document("body { font-size: 20px; }", Some(1.0));
+    let inherited = crate::window::LayoutWindow::inherited_values_of_host(&plain, NodeId::new(0));
+    let hosted = StyledDom::create_from_dom_inheriting(
+        Dom::create_p_with_text("hosted"),
+        Some(context_with_text_scale(1.0)),
+        &[],
+        inherited,
+    );
+    assert_eq!(font_size(&hosted, 1), 20.0, "no text scale: the host's size");
+}
+
 #[test]
 fn the_default_size_scales_with_the_setting() {
     for (scale, expected) in [(0.85_f32, 13.6_f32), (1.3, 20.8), (2.0, 32.0)] {
