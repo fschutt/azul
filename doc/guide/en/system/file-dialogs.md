@@ -289,7 +289,12 @@ uti = "net.daringfireball.markdown"   # iOS: the type's identifier (uti_conforms
 
 [app.links]
 schemes = ["mailto", "geo"]
+hosts = ["meet"]                      # optional: only the links of these hosts open the app (see below)
 ```
+
+A scheme several apps share (`azlin://meet/<room>` and `azlin://drive/...`) is narrowed with `hosts`: Android's filter then takes only the
+links of those hosts (`android:host`). iOS has no host filter for a custom scheme: the app looks at the host of the link in its open
+handler and returns `Update::DoNothing` for the others.
 
 The app installs one handler for everything the system asks it to open, usually in its window's create callback:
 

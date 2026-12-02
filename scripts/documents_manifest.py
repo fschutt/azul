@@ -16,6 +16,9 @@ The ONE place an app declares the files and links it opens is its entry in scrip
 
     [app.links]
     schemes = ["mailto", "geo"]           # links of these schemes open the app (Android intent filters; iOS CFBundleURLTypes)
+    hosts = ["meet"]                      # optional: only the links of these hosts (azlin://meet/<room>) open the app, for a scheme that
+                                          # several apps share. Android: `android:host` of the filter. iOS has no host filter for a custom
+                                          # scheme: the app looks at the host in its open handler and leaves the others alone
 
 `demo_build.py` writes the app's two tables as JSON to the file `AZ_DOCUMENTS` names; scripts/build-android.sh turns it into
 `<intent-filter>`s of the app's activity (`python3 scripts/documents_manifest.py android $AZ_DOCUMENTS`) and scripts/build-ios.sh
@@ -35,6 +38,9 @@ EXTENSION = re.compile(r"[A-Za-z0-9]{1,16}")
 MIME = re.compile(r"(\*|[A-Za-z0-9!#$&^_.+-]{1,127})/(\*|[A-Za-z0-9!#$&^_.+-]{1,127})")
 UTI = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,126}")
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}")
+# a host of a link: DNS labels, or a name an app picks for its own scheme; a leading `*.` is the wildcard an intent filter takes
+HOST = re.compile(r"(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?){0,8}")
+MAX_HOSTS = 16
 # the schemes a phone gives to the system's own apps: an app cannot be the target of them on iOS
 IOS_SYSTEM_SCHEMES = ("http", "https")
 MAX_DOCUMENTS = 32
@@ -90,7 +96,12 @@ def validate(documents, links, where="[[app.documents]]"):
     schemes = links.get("schemes", [])
     if not isinstance(schemes, list) or not all(isinstance(s, str) and SCHEME.fullmatch(s) for s in schemes):
         errors.append(f"[app.links] `schemes` are URL schemes ({SCHEME.pattern})")
-    unknown = sorted(set(links) - {"schemes"})
+    hosts = links.get("hosts", [])
+    if not isinstance(hosts, list) or len(hosts) > MAX_HOSTS or not all(isinstance(h, str) and HOST.fullmatch(h) for h in hosts):
+        errors.append(f"[app.links] `hosts` are at most {MAX_HOSTS} host names ({HOST.pattern})")
+    elif hosts and not schemes:
+        errors.append("[app.links] `hosts` narrow the links of `schemes`: name a scheme too")
+    unknown = sorted(set(links) - {"schemes", "hosts"})
     if unknown:
         errors.append(f"[app.links] unknown key(s) {unknown}")
     return errors
@@ -146,6 +157,7 @@ def android_filters(documents, links=None, indent="            "):
                 + [f'<data {_attr("android:mimeType", m)} />' for m in mimes]
             )
     schemes = list(dict.fromkeys((links or {}).get("schemes", [])))
+    hosts = list(dict.fromkeys((links or {}).get("hosts", [])))
     if schemes:
         actions = ["android.intent.action.VIEW"] + (["android.intent.action.SENDTO"] if "mailto" in schemes else [])
         block(
@@ -155,6 +167,8 @@ def android_filters(documents, links=None, indent="            "):
                 '<category android:name="android.intent.category.BROWSABLE" />',
             ]
             + [f'<data {_attr("android:scheme", s)} />' for s in schemes]
+            # the hosts narrow every scheme of the filter (an intent filter matches the schemes and the hosts as a product)
+            + [f'<data {_attr("android:host", h)} />' for h in hosts]
         )
     return "\n".join(out) + ("\n" if out else "")
 

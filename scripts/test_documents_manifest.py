@@ -74,7 +74,14 @@ class Validation(unittest.TestCase):
     def test_a_scheme_must_be_a_scheme(self):
         for scheme in ["", "1abc", "a b", "ma:ilto", "a" * 40, "x/y"]:
             self.assertTrue(dm.validate([], {"schemes": [scheme]}), scheme)
+        # the hosts narrow the links of a scheme: alone they mean nothing
         self.assertTrue(dm.validate([], {"hosts": ["a"]}))
+
+    def test_a_host_must_be_a_host_and_narrows_a_scheme(self):
+        self.assertEqual(dm.validate([], {"schemes": ["azlin"], "hosts": ["meet"]}), [])
+        self.assertEqual(dm.validate([], {"schemes": ["https"], "hosts": ["*.example.com", "example.org"]}), [])
+        for hosts in (["bad host"], ["a/b"], ["-x"], [""], "meet", [3], ["a"] * (dm.MAX_HOSTS + 1)):
+            self.assertTrue(dm.validate([], {"schemes": ["azlin"], "hosts": hosts}), repr(hosts))
 
 
 class Android(unittest.TestCase):
@@ -121,6 +128,15 @@ class Android(unittest.TestCase):
         self.assertEqual(actions, ["android.intent.action.VIEW", "android.intent.action.SENDTO"])
         self.assertIn("android.intent.category.BROWSABLE", categories)
         self.assertEqual([d["scheme"] for d in data], ["mailto", "geo"])
+
+    def test_a_host_narrows_the_scheme_of_a_link_filter(self):
+        # AzMeet takes azlin://meet/<room>, not the links of the other apps that share the scheme azlin
+        result = filters([], {"schemes": ["azlin"], "hosts": ["meet"]})
+        self.assertEqual(len(result), 1)
+        _actions, _categories, data = result[0]
+        self.assertEqual(data, [{"scheme": "azlin"}, {"host": "meet"}])
+        # no host: the whole scheme, as before
+        self.assertEqual(filters([], {"schemes": ["azlin"]})[0][2], [{"scheme": "azlin"}])
 
     def test_the_filters_are_well_formed_xml_whatever_the_name_holds(self):
         odd = {"name": "Odd <&> \"name\" -- end", "extensions": ["a"], "mime": ["text/a+b"], "role": "viewer"}
