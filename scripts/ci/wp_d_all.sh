@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# wp_d_all.sh: the gate of AzERP (scripts/ci/wp_d_gate.sh) and the host job (scripts/ci/wp_d_host.sh: the desktop QA build, the scenario files, the
-# flows) in ONE runner job: one wait in the queue, one build cache. The exit code is 0 only when both passed.
+# wp_d_all.sh: the gate of AzERP (scripts/ci/wp_d_gate.sh), the host job (scripts/ci/wp_d_host.sh: the desktop QA build, the scenario files, the
+# flows) and, on request, the two end-to-end drivers of the other apps that use the DataTable (AzDashboard, AzMonitor) in ONE runner job: one
+# wait in the queue, one build cache. The exit code is 0 only when every part that ran passed.
 #
 #   scripts/remote.sh run <full sha> ubuntu-22.04 'bash scripts/ci/wp_d_all.sh' --codegen \
 #     --artifacts '*.txt
@@ -8,19 +9,57 @@
 # api.diff
 # demo-out/wp-d/**/*.png
 # demo-out/wp-d/*.txt
+# demo-out/drivers/*.txt
 # demo-out/results/*'
 #
 # WPD_GATE names the gate's steps (default: the engine's tests and clippy, autofix - api.json before the app compiles against it -, check, apps,
-# apps_clippy, doc_check), WPD_ONLY the host's (default: build, scenarios, flows). The artifacts include api.json and api.diff: what the autofix
-# step made of api.json is what the branch commits.
+# apps_clippy, doc_check), WPD_ONLY the host's (default: build, scenarios, flows); `none` skips the part. The artifacts include api.json and
+# api.diff: what the autofix step made of api.json is what the branch commits.
+#
+# WPD_DRIVERS=1 adds the drivers: the QA builds of AzDashboard and AzMonitor (the engine's debug server linked in), then
+# scripts/azdashboard_e2e.py and scripts/azmonitor_e2e.py, each with its own exit code and its log in demo-out/drivers/<app>.txt. They are not in
+# the CI matrix; they read the DataTable's DOM (its header and rows are the DOM of the table's VirtualView), so whoever changes that shape runs them.
+# A drivers-only job: WPD_GATE=none WPD_ONLY=none WPD_DRIVERS=1.
 set -uo pipefail
 # a runner is disposable: the room the debug builds of the gate and the QA build of the host both need
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
   sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/lib/android 2>/dev/null || true
 fi
-WPD_GATE="${WPD_GATE:-engine_tests,engine_clippy,autofix,check,apps,apps_clippy,doc_check}" bash scripts/ci/wp_d_gate.sh
-gate=$?
-WPD_ONLY="${WPD_ONLY:-build,scenarios,flows}" bash scripts/ci/wp_d_host.sh
-host=$?
-echo "GATE $gate HOST $host"
-[ "$gate" -eq 0 ] && [ "$host" -eq 0 ]
+
+gate=0
+if [ "${WPD_GATE:-}" != "none" ]; then
+  WPD_GATE="${WPD_GATE:-engine_tests,engine_clippy,autofix,check,apps,apps_clippy,doc_check}" bash scripts/ci/wp_d_gate.sh
+  gate=$?
+fi
+
+host=0
+if [ "${WPD_ONLY:-}" != "none" ]; then
+  WPD_ONLY="${WPD_ONLY:-build,scenarios,flows}" bash scripts/ci/wp_d_host.sh
+  host=$?
+fi
+
+drivers=0
+if [ "${WPD_DRIVERS:-}" = "1" ]; then
+  mkdir -p demo-out/drivers
+  # the QA variants of the two apps (the shipped dist features plus the engine's debug server), linked against the QA library
+  bash scripts/ci/desktop_e2e_build.sh linux AzDashboard AzMonitor 2>&1 | tee demo-out/drivers/build.txt
+  if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+    drivers=1
+  else
+    for app in dashboard monitor; do
+      case "$app" in
+        dashboard) bin=demo-out/apps/AzDashboard-e2e-linux ;;
+        monitor) bin=demo-out/apps/AzMonitor-e2e-linux ;;
+      esac
+      echo "=== driver $app: $bin"
+      timeout 1200 python3 "scripts/az${app}_e2e.py" --bin "$bin" --out "demo-out/drivers/$app" --keep > "demo-out/drivers/$app.txt" 2>&1
+      code=$?
+      tail -25 "demo-out/drivers/$app.txt"
+      echo "=== driver $app: exit $code"
+      [ "$code" -eq 0 ] || drivers=1
+    done
+  fi
+fi
+
+echo "GATE $gate HOST $host DRIVERS $drivers"
+[ "$gate" -eq 0 ] && [ "$host" -eq 0 ] && [ "$drivers" -eq 0 ]
