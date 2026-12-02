@@ -1539,3 +1539,5 @@ mod a_window_that_resizes_by_the_keyboard_ends_its_root_above_it;
 mod a_caret_that_follows_typing_stays_above_the_keyboard;
 #[path = "a_caret_in_a_view_stays_above_the_keyboard.rs"]
 mod a_caret_in_a_view_stays_above_the_keyboard;
+#[path = "a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone.rs"]
+mod a_pill_the_scrolled_strip_shows_leaves_a_page_that_scrolls_sideways_alone;
