@@ -31,6 +31,18 @@
     "op": "wait_settled"
    },
    {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "assert_exists",
     "selector": "#__azmeet_frame"
    },
@@ -128,6 +140,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
    },
    {
     "op": "wait_frame"
@@ -323,6 +347,18 @@
     "op": "wait_settled"
    },
    {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "azmeet_load_sample"
    },
    {
@@ -434,6 +470,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
    },
    {
     "op": "wait_frame"
@@ -659,6 +707,18 @@
     "op": "wait_settled"
    },
    {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "azmeet_load_sample"
    },
    {
@@ -781,6 +841,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
    },
    {
     "op": "wait_frame"

@@ -25,6 +25,18 @@
     "op": "wait_settled"
    },
    {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "assert_exists",
     "selector": ".__azul-native-app-frame-phone"
    },
@@ -100,6 +112,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
    },
    {
     "op": "wait_frame"
@@ -204,6 +228,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
    },
    {
     "op": "wait_frame"
@@ -322,6 +358,18 @@
     "op": "wait_settled"
    },
    {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "azcal_load_sample"
    },
    {
@@ -381,6 +429,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
    },
    {
     "op": "wait_frame"
@@ -535,6 +595,18 @@
     "op": "wait_settled"
    },
    {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "azcal_load_sample"
    },
    {
@@ -616,6 +688,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
    },
    {
     "op": "wait_frame"
@@ -722,103 +806,6 @@
   ]
  },
  {
-  "name": "azcalendar_phone_the_editor_is_a_pushed_view",
-  "description": "Edit in the event's sheet opens the event editor as a full-screen pushed view over the day (the engine's window stack: create_window on a phone); the form is one column that fits 411 dp.",
-  "only_on": [
-   "android",
-   "ios"
-  ],
-  "steps": [
-   {
-    "op": "set_mode",
-    "mode": "light"
-   },
-   {
-    "op": "set_theme",
-    "theme": "flora"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled"
-   },
-   {
-    "op": "azcal_load_sample"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled"
-   },
-   {
-    "op": "azcal_select_event",
-    "title": "Team standup"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled"
-   },
-   {
-    "op": "azcal_sheet",
-    "for": "event"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled"
-   },
-   {
-    "op": "assert_exists",
-    "selector": ".__azul-native-action-sheet-item"
-   },
-   {
-    "op": "click",
-    "selector": ".__azul-native-action-sheet-item"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_frame"
-   },
-   {
-    "op": "wait_settled"
-   },
-   {
-    "op": "list_windows"
-   },
-   {
-    "op": "assert_response",
-    "contains": "azcalendar-editor"
-   },
-   {
-    "op": "print",
-    "text": "picture: the editor as a pushed view on a phone"
-   },
-   {
-    "op": "take_screenshot",
-    "window_id": "azcalendar-editor"
-   }
-  ]
- },
- {
   "name": "azcalendar_phone_back_folds_the_drawer_and_lets_go_of_the_event",
   "description": "The system's BACK reaches the app as Escape: the open drawer folds first, then the selected event is let go (its bottom pane closes); with nothing left to step back from the system leaves.",
   "only_on": [
@@ -833,6 +820,18 @@
    {
     "op": "set_theme",
     "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
    },
    {
     "op": "wait_frame"
@@ -941,6 +940,115 @@
    },
    {
     "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azcalendar_phone_the_editor_is_a_pushed_view",
+  "description": "Edit in the event's sheet opens the event editor as a full-screen pushed view over the day (the engine's window stack: create_window on a phone); the form is one column that fits 411 dp.",
+  "only_on": [
+   "android",
+   "ios"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_select_event",
+    "title": "Team standup"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_sheet",
+    "for": "event"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": ".__azul-native-action-sheet-item"
+   },
+   {
+    "op": "click",
+    "selector": ".__azul-native-action-sheet-item"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "list_windows"
+   },
+   {
+    "op": "assert_response",
+    "contains": "azcalendar-editor"
+   },
+   {
+    "op": "print",
+    "text": "picture: the editor as a pushed view on a phone"
+   },
+   {
+    "op": "take_screenshot",
+    "window_id": "azcalendar-editor"
    }
   ]
  }

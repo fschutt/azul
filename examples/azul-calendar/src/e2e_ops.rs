@@ -6,6 +6,9 @@
 //! - `azcal_load_sample`: the sample (a "Work" calendar and a week of events around today) into
 //!   the calendar, as `--sample` does into an empty one - but only in memory: nothing is written
 //!   into the data folder, so a scenario run on a desk never touches the user's calendar.
+//! - `azcal_reset`: the state of a start for the next test of a scenario file (one process runs
+//!   the whole file): no selection, sheet or page, the first tab, the default view around today;
+//!   the events stay.
 //! - `azcal_tab` `{"index": 1}`: shows a tab of the ribbon (0 File, the location; 1 Home; 2 View).
 //! - `azcal_view` `{"view": "month"}`: shows a view (`day`, `work-week`, `week`, `month`,
 //!   `schedule`, `agenda`).
@@ -43,9 +46,10 @@ pub const OP_SELECT_EVENT: &str = "azcal_select_event";
 pub const OP_PAGE: &str = "azcal_page";
 pub const OP_SHEET: &str = "azcal_sheet";
 pub const OP_TAB: &str = "azcal_tab";
+pub const OP_RESET: &str = "azcal_reset";
 
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 7] = [
+static OPS: [(&str, &str); 8] = [
     (OP_LOAD_SAMPLE, "put the sample calendar (a Work calendar and a week of events around today) into the app"),
     (OP_VIEW, "show a view: {\"view\": \"day|work-week|week|month|schedule|agenda\"}"),
     (OP_GOTO, "move the view to a day: {\"date\": \"YYYY-MM-DD\"}"),
@@ -53,6 +57,7 @@ static OPS: [(&str, &str); 7] = [
     (OP_PAGE, "open a File dialog: {\"page\": \"info|open|print|calendars|options|about|none\"}"),
     (OP_SHEET, "open the phone's action sheet: {\"for\": \"event|file|none\"}"),
     (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2} (File, Home, View)"),
+    (OP_RESET, "the state of a start for the next test of a file: no selection, sheet or page, the first tab, the default view around today"),
 ];
 
 /// The description `list_app_ops` shows for an op.
@@ -111,6 +116,27 @@ fn load_sample(events: &mut Vec<Event>, calendars: &mut Vec<Calendar>, today: Na
     count
 }
 
+/// The state of a start for the next test of a scenario file (they run in one process): no event
+/// selected, no sheet, page, draft or go-to field open, the first tab, the Preview and the sidebar as
+/// a start has them, the default view of the form around today. The events stay.
+fn reset(s: &mut CalState) {
+    s.selected = None;
+    s.sheet = None;
+    s.backstage = None;
+    s.draft = None;
+    s.goto_editing = false;
+    s.goto_text.clear();
+    s.undo = None;
+    s.notice.clear();
+    s.ribbon_tab = 0;
+    s.show_preview = true;
+    s.sidebar = crate::ui_frame::initial_sidebar(s.form, crate::ui_frame::touch_platform(), false);
+    let view = crate::ui_frame::default_view_for(crate::ui_frame::phone_now(s));
+    s.set_view(view);
+    let today = s.today;
+    s.set_anchor(today);
+}
+
 /// The first event titled `title`, selected on its first occurrence in the view (else on its own
 /// day).
 fn select_event(s: &mut CalState, title: &str) -> bool {
@@ -155,6 +181,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             let state = &mut *s;
             let added = load_sample(&mut state.events, &mut state.calendars, state.today);
             answer(&serde_json::json!({ "success": true, "events": added, "total": state.events.len() }))
+        }
+        OP_RESET => {
+            reset(&mut s);
+            answer(&serde_json::json!({ "success": true }))
         }
         OP_VIEW => match ViewKind::from_name(&text("view")) {
             Some(view) => {

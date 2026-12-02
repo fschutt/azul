@@ -23,7 +23,18 @@
 //!
 //! An event is edited in a window of its own (`editor_ui.rs`, `editor.rs`): title, location,
 //! start and end (date and time), all day, repeat (an RRULE subset, `rrule.rs`), reminder,
-//! calendar, attendees, notes and "Add AzMeet link".
+//! calendar, attendees, notes and "Add AzMeet link". On a phone that window is the engine's
+//! full-screen pushed view: one column (each label over its controls) with Save & Close, Cancel
+//! and Delete at its foot instead of the ribbon.
+//!
+//! One window for a desktop and a phone: the form is `AZCAL_FORM` (`phone` or `desktop`), else the
+//! window's (a touch platform under 600 dp is a phone). The system's BACK reaches the app as Escape
+//! (`ui_frame::back_step`): the drawer folds, the pen's field shuts, the selected event is let go.
+//! What leaves the app as a file and what comes in as one (`share.rs`): an Export's .ics and a
+//! Print's PDF are written into `<data dir>/exports` and handed to the share sheet once the engine
+//! has one; an import reads at most 8 MiB and 5000 events. The scenario ops of the debug server
+//! (`e2e_ops.rs`) load a sample, switch the view, select an event and open the sheets and pages, so
+//! one scenario file runs on a desktop and on a phone.
 //!
 //! Save writes the event as one JSON file, `<data dir>/events/<uuid>.json` (see `event.rs`), at
 //! once. With "Add AzMeet link" the link is made HERE (a room id drawn like the meeting server's
@@ -45,6 +56,8 @@
 //! panes shown (`settings.rs`).
 //!
 //! Environment:
+//! - `AZCAL_FORM`: `phone` or `desktop` asks for that layout whatever the window is (the phone
+//!   preset of a scenario run on a desktop; a phone's window is 411 x 760 then).
 //! - `AZCAL_DATA`: the data folder (default: `calendar` in the Azlin apps' data root,
 //!   `AZLIN_DATA`, else `Azlin` in the user's data folder; the `AzCalendar` folder of before
 //!   moves there once).

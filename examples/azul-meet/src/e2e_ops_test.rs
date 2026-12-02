@@ -102,3 +102,22 @@ fn a_panel_is_named_by_its_word_and_nothing_else_is_a_panel() {
     assert_eq!(panel_of("Chat"), None);
     assert_eq!(panel_of(""), None);
 }
+
+#[test]
+fn a_reset_leaves_the_call_the_room_and_the_sheet_but_keeps_the_rooms() {
+    let mut s = state();
+    s.identity = Some(crypto::Identity::from_seed([7u8; 32]));
+    load_sample(&mut s);
+    assert!(demo_call(&mut s, &SAMPLE[0]));
+    s.sheet = Some(ui::SheetView::File);
+    s.ribbon_tab = 2;
+    s.panel = SidePanel::Statistics;
+    s.show_preview = false;
+    assert!(matches!(snapshot(&s).screen, ui::UiScreen::Call));
+    reset(&mut s);
+    let view = snapshot(&s);
+    assert!(matches!(view.screen, ui::UiScreen::Lobby), "the start screen again");
+    assert!(s.sheet.is_none() && s.open_room.is_none() && s.remotes.is_empty());
+    assert_eq!((s.ribbon_tab, s.panel, s.show_preview), (0, SidePanel::Chat, true));
+    assert_eq!(view.lobby.expect("the lobby").rooms.len(), 3, "the rooms stay");
+}

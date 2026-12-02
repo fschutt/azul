@@ -7,11 +7,28 @@
 //! room key sealed in turn to each member, and every iroh ticket is signed by its member's device.
 //! The rules are `chatroom.rs` (pure), the primitives `crypto.rs`.
 //!
+//! The window is azul's app frame (`ui_frame.rs`, the one AzMail, AzCalendar and the other heavy
+//! apps share), the same on a desktop and a phone: the sidebar is the rooms (every room this device
+//! is in, `meet/rooms.json`, `roomlist.rs`, a chat room's or a meeting's row with its unread count)
+//! and under them the people of the open room or the call (`ui_sidebar.rs`, `nav.rs`); collapsed it
+//! is the 18 px rail with the rooms that need attention, the quick access of where the user is (New
+//! chat room and New meeting; Join call in a room; the camera and the microphone while waiting;
+//! Leave, Share, the camera and the microphone in a call) and the status slot (the link's
+//! strength, the battery). The tab strip is the title bar: File is the location (Rooms / the
+//! room's name, `...` for the settings, the direct call and the connection), Home, Call and View
+//! (`ui_ribbon.rs`); the body is the screen (`ui.rs`); the Preview is the open room itself - its
+//! status, link, Join call and Leave room, with the participants and the security behind (?) - and
+//! in a call its chat, people or statistics (`ui_preview.rs`); a phone's long press on a room and
+//! the location's `...` open action sheets (`ui_sheet.rs`); an incoming direct call is a dialog.
+//! The system's BACK reaches the app as Escape (`ui_frame::back_step`): the drawer folds, then a
+//! screen leads one step back; a call is left with Leave. `AZMEET_FORM=phone` asks for the phone's
+//! layout on a desktop, and the scenario ops (`e2e_ops.rs`: sample rooms, a demo call, tabs,
+//! panels, sheets) let one scenario file run on both.
+//!
 //! The start screen: "New meeting" mints a room (its id and invite secret made here, registered
 //! with the server), "Schedule" one with a start and an end, "New chat room" one that is kept
 //! between calls; "Join with a link or a code" looks one up - a link joins, a code knocks and
-//! waits for a member to let this device in. Under them "Your rooms": every room this device is
-//! in (`meet/rooms.json`, `roomlist.rs`) with its unread count; one opens in the room view, its
+//! waits for a member to let this device in. A room opens in the room view, its
 //! chat, its members with their safety codes, and "Join call". A meeting opens in the waiting room
 //! first (`ui.rs`): the camera preview, the switches, the devices, the name, the meeting's code,
 //! link and times, who is in the call already, and "Start meeting" / "Join now" / "Ask to join".

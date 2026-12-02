@@ -17,6 +17,9 @@
 //!   open room's).
 //! - `azmeet_panel` `{"panel": "chat" | "people" | "statistics" | "closed"}`: what the Preview shows in
 //!   a call (the View tab's buttons, which sit under the sidebar's own "People" for a text search).
+//! - `azmeet_reset`: back to the state of a start for the next scenario test, one process running a
+//!   whole file: the call left, no room open, no settings, no direct-call page, no sheet, the first
+//!   tab, the chat in the Preview, the sidebar as a start has it (the sample rooms stay).
 //! - `azmeet_tab` `{"index": 0..3}`: shows a tab of the ribbon (File, Home, Call, View): the tab
 //!   strip's words are icons on a phone, and a scenario names a tab by its place, not by its looks.
 
@@ -30,18 +33,20 @@ pub const OP_DEMO_CALL: &str = "azmeet_demo_call";
 pub const OP_SHEET: &str = "azmeet_sheet";
 pub const OP_TAB: &str = "azmeet_tab";
 pub const OP_PANEL: &str = "azmeet_panel";
+pub const OP_RESET: &str = "azmeet_reset";
 
 /// How many tabs the ribbon has: File, Home, Call, View.
 pub(crate) const TAB_COUNT: u64 = 4;
 
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 6] = [
+static OPS: [(&str, &str); 7] = [
     (OP_LOAD_SAMPLE, "put three sample rooms (a meeting and two chat rooms, with people and messages) into the rooms of this device"),
     (OP_OPEN_ROOM, "open a room's view: {\"room\": \"release-night|design|support|none\", \"live\": false}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
     (OP_SHEET, "open the phone's action sheet: {\"for\": \"file|room|none\"}"),
     (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2|3} (File, Home, Call, View)"),
     (OP_PANEL, "what the Preview shows in a call: {\"panel\": \"chat|people|statistics|closed\"}"),
+    (OP_RESET, "leave the call, the room, the settings and the sheet: the state of a start (the sample rooms stay)"),
 ];
 
 /// A sample room: its id (the op's name for it), code, kind, the people besides this device (device
@@ -119,6 +124,30 @@ fn answer(json: &serde_json::Value) -> CustomE2eOpResult {
 
 fn failed(why: &str) -> CustomE2eOpResult {
     answer(&serde_json::json!({ "success": false, "error": why }))
+}
+
+/// The state of a start, for the next test of a scenario file (they run in one process): no call, no
+/// room open, no settings, no direct-call page, no sheet, the first tab, the chat in the Preview, the
+/// sidebar and the Preview as a start has them. The rooms stay.
+fn reset(s: &mut MeetState) {
+    if let Some(room) = s.room.as_mut() {
+        room.stage = Stage::Start;
+        room.room_id.clear();
+        room.code.clear();
+        room.link.clear();
+        room.peers.clear();
+    }
+    s.remotes.clear();
+    s.open_room = None;
+    s.direct.open = false;
+    azul_appkit::ui::close_settings(&s.kit);
+    s.sheet = None;
+    s.panel = SidePanel::Chat;
+    s.ribbon_tab = 0;
+    s.show_preview = true;
+    s.room_copied = false;
+    s.notice.clear();
+    s.sidebar = ui_frame::initial_sidebar(s.form, ui_frame::touch_platform());
 }
 
 /// The panel an op names.
@@ -282,6 +311,10 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             },
             _ => failed("a sheet is for file, room or none"),
         },
+        OP_RESET => {
+            reset(&mut s);
+            answer(&serde_json::json!({ "success": true }))
+        }
         OP_PANEL => match panel_of(&text("panel")) {
             Some(panel) => {
                 set_panel(&mut s, panel);
