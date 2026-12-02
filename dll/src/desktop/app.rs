@@ -71,10 +71,13 @@ fn persist_font_cache(
     key: &crate::desktop::font_cache_guard::Key,
     loaded_faces: Option<usize>,
 ) -> (crate::desktop::font_cache_guard::Persisted, usize) {
-    let disk_paths: Vec<String> = registry
-        .list()
-        .into_iter()
-        .filter_map(|(_, id)| registry.get_disk_font_path(&id).map(|font| font.path))
+    // The ids first, then the path of each: `list` clones the pattern of every face, the ranges of its coverage too (1943 faces
+    // with the Noto fonts: 35 ms of a core at every start, while the first layout runs), for a path each.
+    let mut ids = Vec::new();
+    registry.cache.for_each_pattern(|_, id| ids.push(*id));
+    let disk_paths: Vec<String> = ids
+        .iter()
+        .filter_map(|id| registry.get_disk_font_path(id).map(|font| font.path))
         .collect();
     let faces = disk_paths.len();
     let persisted = crate::desktop::font_cache_guard::persist(
