@@ -51,6 +51,8 @@ pub(crate) struct TabLooksDemo {
     touch_previous: usize,
     /// The selected tab of the desktop's row that is longer than its box.
     wide_active: usize,
+    /// The selected tab of the ribbon whose row is longer than its box.
+    wide_ribbon_tab: usize,
     /// The phone the window pretends to sit on: 0 none, 1 Pixel 8, 2 iPhone with the Dynamic Island,
     /// 3 the phone it really runs on (its own cutout, nothing simulated).
     phone: usize,
@@ -105,6 +107,38 @@ fn wide_pills(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme) -> Dom {
             .with_on_click(data.clone(), on_wide_tab as TabOnClickCallbackType)
             .dom(),
     )
+}
+
+/// The names of the twelve tabs of the ribbon whose row is longer than its box: not the names of any other strip of the page,
+/// so that a scenario that clicks a tab by its text finds the one it means.
+const WIDE_RIBBON_TABS: [&str; 12] = [
+    "Atlas", "Birch", "Cedar", "Dune", "Ember", "Fjord", "Grove", "Haze", "Isle", "Jade", "Knoll", "Lagoon",
+];
+
+/// A ribbon with more tabs than its box has room for: its row of buttons scrolls inside the box (the leather and the golden
+/// line stay), between the application button and the end of the row, without a scrollbar, and the selected tab comes into view.
+fn wide_ribbon(data: &RefAny, demo: &TabLooksDemo, theme: UiTheme) -> Dom {
+    let tabs: Vec<RibbonTab> = WIDE_RIBBON_TABS
+        .iter()
+        .map(|name| {
+            RibbonTab::create(*name).with_group(
+                RibbonGroup::create("Clipboard")
+                    .with_item(command("content_paste", "Paste"))
+                    .with_item(command("content_copy", "Copy")),
+            )
+        })
+        .collect();
+    Dom::create_div()
+        .with_id("wide-ribbon")
+        .with_css("box-sizing: border-box; width: 100%; max-width: 360px; overflow: hidden;")
+        .with_child(
+            Ribbon::create(tabs)
+                .with_active_tab(demo.wide_ribbon_tab)
+                .with_tab_style(TabStyle::Pills)
+                .with_theme(theme)
+                .with_on_tab_click(data.clone(), on_wide_ribbon_tab as RibbonOnTabClickCallbackType)
+                .dom_desktop(),
+        )
 }
 
 /// A ribbon button that does nothing but look like one.
@@ -165,6 +199,10 @@ pub(crate) fn tab_looks_section(data: &RefAny, demo: &TabLooksDemo, theme: UiThe
             ),
             captioned("The panel slides in from the side of the switch", panel),
             captioned("A ribbon on the leather", leather_ribbon(data, demo, theme)),
+            captioned(
+                "A ribbon with twelve tabs in a 360 px box: its row scrolls",
+                wide_ribbon(data, demo, theme),
+            ),
             captioned(
                 "Touch pills - three tabs fit a phone",
                 header(data, demo, TabStyle::TouchPills, theme),
@@ -453,6 +491,11 @@ extern "C" fn on_look_tab(mut data: RefAny, _info: CallbackInfo, state: TabHeade
             demo.active = state.active_tab;
         }
     })
+}
+
+/// A tab of the ribbon whose row is longer than its box.
+extern "C" fn on_wide_ribbon_tab(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
+    keep(&mut data, |s| s.tab_looks.wide_ribbon_tab = index)
 }
 
 /// A tab of the ribbon.
