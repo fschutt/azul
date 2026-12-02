@@ -188,6 +188,23 @@ docker = true
 mobile_lib = "mobile"
 e2e = true   # the QA variant too: the layout audit and the scripted checks of the phone apps (an artifact, never shipped)
 
+# What AzWriter opens ("Open with", "Share to"): the two kinds of file its import reads into a document of its own. Viewer types: the app reads
+# a COPY of the file and keeps the document in its own folder (writer/<id>.md), it never writes back into the origin, so it does not claim to
+# edit the file. (Plain text is left out: the import dialog does not offer it either.)
+[[app.documents]]
+name = "Markdown document"
+role = "viewer"
+extensions = ["md", "markdown"]
+mime = ["text/markdown"]
+uti = "net.daringfireball.markdown"
+
+[[app.documents]]
+name = "Word document"
+role = "viewer"
+extensions = ["docx"]
+mime = ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
+uti = "org.openxmlformats.wordprocessingml.document"
+
 [[app]]
 package = "AzCompanion"
 dir = "examples/azul-companion"
