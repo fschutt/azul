@@ -2853,6 +2853,10 @@ pub const CLAIMS_GESTURE_CLASS: &str = "__azul-claims-gesture";
 
 const FLIP_NEXT_CLASS: &str = "__azul-tabs-flip-next";
 const FLIP_PREVIOUS_CLASS: &str = "__azul-tabs-flip-previous";
+/// The rounded label of a chip, and the two paragraphs in it: the arrow and the tab's name.
+const FLIP_LABEL_CLASS: &str = "__azul-tabs-flip-label";
+const FLIP_ARROW_CLASS: &str = "__azul-tabs-flip-arrow";
+const FLIP_NAME_CLASS: &str = "__azul-tabs-flip-name";
 
 static FLIP_NEXT_CLASSES: &[IdOrClass] = &[Class(AzString::from_const_str(FLIP_NEXT_CLASS))];
 static FLIP_PREVIOUS_CLASSES: &[IdOrClass] =
@@ -3044,13 +3048,20 @@ fn flip_chip(
         ))
         .with_child(
             Dom::create_div()
+                .with_class(AzString::from_const_str(FLIP_LABEL_CLASS))
                 .with_css(
                     "display: flex; flex-direction: row; align-items: center; column-gap: 6px; \
                      padding: 4px 14px; border-radius: 16px; background: system:accent; \
                      color: system:accent-text; font-size: 12px; box-sizing: border-box;",
                 )
-                .with_child(crate::widgets::widget_p_with_text(direction.arrow()))
-                .with_child(crate::widgets::widget_p_with_text(name)),
+                .with_child(
+                    crate::widgets::widget_p_with_text(direction.arrow())
+                        .with_class(AzString::from_const_str(FLIP_ARROW_CLASS)),
+                )
+                .with_child(
+                    crate::widgets::widget_p_with_text(name)
+                        .with_class(AzString::from_const_str(FLIP_NAME_CLASS)),
+                ),
         )
 }
 
