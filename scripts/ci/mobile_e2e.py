@@ -897,17 +897,33 @@ def e2e_session(args):
     def hit_slop(s):
         """The engine's touch hit-slop with real touches: a finger that lands beside the 36 x 20 dp track of an alarm's switch (inside the 48 dp
         square round it, outside the track) presses it (the app prints AZCLOCK_ALARM_SWITCH); one far from it presses nothing. The sample has
-        three alarms (the app's e2e op: a phone has no command line); the first alarm's switch is the one the server names."""
+        three alarms (the app's e2e op: a phone has no command line); the SECOND alarm's switch is the one touched (the first one lies at the list's top edge)."""
         srv.op("azclock_load_sample", timeout=60)
         dev.settle(2.0)
-        sw = box_of(".__azclock_alarm-switch")
-        s.check("the server names an alarm's switch with a box", bool(sw), str(sw))
-        if not sw:
-            return
         # the picture of the effective boxes (the switch drawn 36 x 20 dp, published and heard from at 48 x 48): the screen and the two dumps it is drawn from
         device_shot(s, "clock-hit-slop-before")
         dev.save_log("clock-hit-slop-a11y-tree.json", json.dumps(srv.op("get_accessibility_tree", timeout=90)))
-        dev.save_log("clock-hit-slop-nodes-layout.json", json.dumps(srv.op("get_all_nodes_layout", timeout=60)))
+        layout = srv.op("get_all_nodes_layout", timeout=60)
+        dev.save_log("clock-hit-slop-nodes-layout.json", json.dumps(layout))
+
+        def switches_of(o):
+            """The boxes (dp) of every alarm switch in the server's layout answer, in document order."""
+            if isinstance(o, dict):
+                found = [o["rect"]] if isinstance(o.get("rect"), dict) and "__azclock_alarm-switch" in (o.get("classes") or []) else []
+                for v in o.values():
+                    found += switches_of(v)
+                return found
+            if isinstance(o, list):
+                return [r for v in o for r in switches_of(v)]
+            return []
+
+        boxes = switches_of(layout)
+        # the SECOND alarm's switch: the first one's top edge lies within 10 dp of the list's own top edge, and a scroller's edge cuts the touch hit-slop
+        # (a touch above the list is not the list's), so a touch 10 dp above that switch is above the list, not above the switch
+        sw = boxes[1] if len(boxes) > 1 else (boxes[0] if boxes else box_of(".__azclock_alarm-switch"))
+        s.check("the server names an alarm's switch with a box", bool(sw), str(sw))
+        if not sw:
+            return
         scale = state.get("scale") or 1.0
         cx = int((sw["x"] + sw["width"] / 2) * scale)
         top, bottom = sw["y"], sw["y"] + sw["height"]
