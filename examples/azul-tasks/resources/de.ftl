@@ -49,16 +49,15 @@ aztasks-category-app = App
 aztasks-category-view = Ansicht
 aztasks-move-to = Verschieben nach...
 aztasks-move-selected-to = Die ausgewählten Aufgaben verschieben nach
-aztasks-tab-home = START
+aztasks-tab-home = Start
 aztasks-group-new = Neu
 aztasks-group-manage = Verwalten
 aztasks-group-arrange = Anordnen
-aztasks-group-move = Verschieben
-aztasks-tab-view = ANSICHT
+aztasks-tab-view = Ansicht
 aztasks-group-sort-by = Sortieren nach
 aztasks-group-show = Anzeigen
 aztasks-group-appearance = Darstellung
-aztasks-tab-file = DATEI
+aztasks-tab-file = Datei
 aztasks-status-due-today = { $count } heute fällig
 aztasks-status-overdue = { $count } überfällig
 aztasks-status-not-saved = { $count } nicht gespeichert - erneut versuchen
@@ -166,13 +165,7 @@ aztasks-imported-some = { $count ->
     [one] 1 Aufgabe
    *[other] { $count } Aufgaben
  } aus { $file } importiert; { $missed } nicht gelesen: { $first }
-aztasks-import-unreadable = { $file } konnte nicht gelesen werden: { $why }
-aztasks-all-tasks = Alle Aufgaben
-aztasks-on-this-computer = Auf diesem Computer
-aztasks-no-tags = Noch keine Tags
-aztasks-all-tags = Alle Tags
 aztasks-search = Aufgaben suchen
-aztasks-my-tasks = Meine Aufgaben
 aztasks-my-lists = Meine Listen
 aztasks-tags = Tags
 aztasks-lists = Listen
@@ -244,16 +237,11 @@ aztasks-due-time = Fälligkeitszeit
 aztasks-repeat = Wiederholen
 aztasks-custom-repeat = Eigene Wiederholung
 aztasks-reminder-date = Erinnerungsdatum
-aztasks-notes-2 = NOTIZEN
 aztasks-set-due-date-reminder = Lege für diese Erinnerung ein Fälligkeitsdatum fest
 aztasks-files = DATEIEN
 aztasks-drop-files-window = oder Dateien auf das Fenster ziehen
 aztasks-no-task-selected = Keine Aufgabe ausgewählt
-aztasks-select-task-see-steps = Wähle eine Aufgabe, um ihre Schritte, Daten, Wiederholung, Erinnerung, Tags, Notizen und Dateien zu sehen.
-aztasks-count-completed = { $count } erledigt
-aztasks-tagged-tasks = Getaggte Aufgaben
 aztasks-search-title = Suche: { $query }
-aztasks-search-what = Titel, Notizen, Tags und Schritte
 aztasks-quick-add-to = Zu { $list } hinzufügen: „Miete zahlen morgen 9 Uhr #zuhause !hoch“
 aztasks-quick-add = Eine Aufgabe hinzufügen: „Miete zahlen morgen 9 Uhr #zuhause !hoch“
 aztasks-empty-today = Heute nichts fällig
@@ -311,3 +299,40 @@ aztasks-created-on = Erstellt { $when }
 aztasks-attach-bad-name = „{ $name }“ kann kein Dateiname im Datenordner sein.
 aztasks-attach-dialog = Eine Datei anhängen
 aztasks-attach-select-first = Wähle eine Aufgabe, an die die gezogenen Dateien angehängt werden.
+
+## The window on the widget family: the frame, the Preview's details, the sheets and the ribbon
+
+aztasks-smart-lists = Intelligente Listen
+aztasks-help = Hilfe
+aztasks-status-save = Speicherstatus
+aztasks-back = Zurück
+aztasks-close = Schließen
+aztasks-file-sheet = Datei
+aztasks-retry = Erneut versuchen
+aztasks-preview-title = Aufgabe
+aztasks-cmd-preview = Vorschau
+aztasks-cmd-repeat = Wiederholen: { $rule }
+aztasks-due-today = Heute fällig
+aztasks-due-tomorrow = Morgen fällig
+aztasks-detail-schedule = Planung
+aztasks-detail-steps = Schritte
+aztasks-detail-notes = Notizen
+aztasks-detail-organise = Eigenschaften
+aztasks-detail-files = Dateien
+aztasks-select-task-see-details = Wähle eine Aufgabe, um sie hier zu sehen. Planung, Schritte, Notizen, Eigenschaften und Dateien liegen hinter den Schaltflächen oben.
+aztasks-group-due = Fällig
+aztasks-group-repeat = Wiederholen
+aztasks-group-share = Teilen
+aztasks-group-layout = Layout
+aztasks-select-first = Wähle zuerst eine Aufgabe
+aztasks-choose-list-first = Wähle zuerst eine Liste
+aztasks-choose-completed-first = Wähle „Erledigt“, um die alten Aufgaben zu löschen
+aztasks-layout-board-needs-list = Das Board zeigt eine Liste: Wähle zuerst eine Liste
+aztasks-layout-month-needs-scheduled = Der Monat zeigt die geplanten Aufgaben: Wähle zuerst „Geplant“
+aztasks-import-tasks = Aus iCalendar importieren...
+aztasks-export-tasks = Als iCalendar exportieren
+aztasks-nothing-to-export = Es gibt keine Aufgaben zum Exportieren
+aztasks-more-tasks = { $count ->
+    [one] 1 weitere Aufgabe wird nicht angezeigt. Grenze die Liste mit einer Suche ein.
+   *[other] { $count } weitere Aufgaben werden nicht angezeigt. Grenze die Liste mit einer Suche ein.
+ }

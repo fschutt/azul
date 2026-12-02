@@ -408,7 +408,7 @@ pub fn quick_plan(input: QuickInput) -> Vec<QuickPlan> {
             Quick::Search => QuickPlan {
                 quick,
                 icon: "search",
-                label: "aztasks-search-tasks",
+                label: "aztasks-search",
                 state: QuickState::Plain,
             },
             Quick::Flag => QuickPlan {
@@ -512,8 +512,9 @@ pub fn flag_row(flagged: bool) -> (&'static str, &'static str) {
 pub enum MoreAction {
     NewList,
     Import,
+    /// The shown list as an iCalendar file in the app's folder (and, where the platform has a share
+    /// sheet, handed to it).
     Export,
-    Share,
     Settings,
     Shortcuts,
     About,
@@ -535,12 +536,11 @@ pub enum MoreRow {
 }
 
 /// The rows, in the order File's old items had: the lists and the files, the settings, About, Close.
-pub static MORE: [MoreRow; 11] = [
+pub static MORE: [MoreRow; 10] = [
     MoreRow::Item { label: "aztasks-cmd-new-list", icon: "playlist_add", action: MoreAction::NewList },
     MoreRow::Separator,
     MoreRow::Item { label: "aztasks-import-tasks", icon: "file_upload", action: MoreAction::Import },
     MoreRow::Item { label: "aztasks-export-tasks", icon: "file_download", action: MoreAction::Export },
-    MoreRow::Item { label: "aztasks-share-tasks", icon: "share", action: MoreAction::Share },
     MoreRow::Separator,
     MoreRow::Item { label: "aztasks-cmd-settings", icon: "tune", action: MoreAction::Settings },
     MoreRow::Item { label: "aztasks-cmd-shortcuts", icon: "keyboard", action: MoreAction::Shortcuts },
@@ -576,7 +576,7 @@ pub fn more_of(tag: usize) -> Option<MoreAction> {
 /// greys it, with the reason.
 #[must_use]
 pub fn needs_tasks(action: MoreAction) -> bool {
-    matches!(action, MoreAction::Export | MoreAction::Share)
+    matches!(action, MoreAction::Export)
 }
 
 // ---- the place File says ----
@@ -689,6 +689,44 @@ pub fn step(order: &[usize], current: Option<usize>, down: bool) -> Option<usize
         (Some(p), false) => p.saturating_sub(1),
     };
     order.get(next).copied()
+}
+
+// ---- the layouts of the main view ----
+
+/// How the main view lays out its tasks: the list, a list's board (To do, Doing, Done), or the
+/// planned month of the Scheduled tasks. The same tasks, three ways to see them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    List,
+    Board,
+    Month,
+}
+
+/// The layouts in the order the ribbon's View tab lists them.
+pub static LAYOUTS: [Layout; 3] = [Layout::List, Layout::Board, Layout::Month];
+
+/// The layout the main view has now: a board shows for a list whose board is switched on, the month
+/// for Scheduled with the month switched on, every other view is the list.
+#[must_use]
+pub fn layout_now(is_list: bool, is_scheduled: bool, board: bool, month: bool) -> Layout {
+    if is_list && board {
+        Layout::Board
+    } else if is_scheduled && month {
+        Layout::Month
+    } else {
+        Layout::List
+    }
+}
+
+/// Why `layout` cannot be chosen for the view shown now (a key of the resources), or `None`: a board
+/// is the board of ONE list, the month plans the Scheduled tasks.
+#[must_use]
+pub fn layout_why_not(layout: Layout, is_list: bool, is_scheduled: bool) -> Option<&'static str> {
+    match layout {
+        Layout::Board if !is_list => Some("aztasks-layout-board-needs-list"),
+        Layout::Month if !is_scheduled => Some("aztasks-layout-month-needs-scheduled"),
+        _ => None,
+    }
 }
 
 // ---- the Preview ----

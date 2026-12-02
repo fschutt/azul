@@ -1,116 +1,76 @@
-//! The reading pane: the selected task's details (title, steps, due date and time, repeat,
-//! reminder, priority, flag, list, tags, notes, attachments, created / completed), or the
-//! selection's bulk commands, or a list's settings, or an empty state.
+//! The task in the Preview: the task itself (its check box, its title, a line of what it is) and, behind
+//! the (?) buttons of the Preview's header, what is ABOUT it - the schedule (due date and time, repeat,
+//! reminder), the steps, the notes, the properties (priority, flag, list, tags) and the files. Nothing
+//! of that is dumped into the pane by default (the user's rule for the Preview); each is the small
+//! popover of one `PreviewDetail` (`ui_preview.rs` assembles them, `nav::DETAILS` is their order).
 //!
-//! Text is typed into drafts (`Tasks::drafts`) and written into the task on Enter, on
-//! leaving the field and when the selection changes; every other control writes at once.
-//! Element ids for scripts: `#detail`, `#detail-title`, `#detail-notes`, `#add-step`,
-//! `#add-tag`, `#detail-repeat`, `#detail-reminder`, `#detail-list`, `#detail-priority`,
-//! `#detail-delete`, `#attach`.
+//! Text is typed into drafts (`Tasks::drafts`) and written into the task on Enter, on leaving the field
+//! and when the selection changes; every other control writes at once. The popover is the engine's:
+//! it keeps open across the rebuild each change asks for, and on a phone it lies INLINE over the
+//! window. Every size of text is in `rem`. Element ids for scripts: `#detail`, `#detail-title`,
+//! `#detail-notes`, `#add-step`, `#add-tag`, `#detail-repeat`, `#detail-reminder`, `#detail-list`,
+//! `#detail-priority`, `#detail-delete`, `#attach`.
 
 use std::path::PathBuf;
 
 use azul::{
     callbacks::{
-        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType,
-        DatePickerOnChangeCallbackType, DropDownOnChoiceChangeCallbackType,
-        DateRepeatPickerOnChangeCallbackType, SegmentedOnChangeCallbackType,
-        SwitchOnToggleCallbackType, TextAreaOnFocusLostCallbackType,
-        TextAreaOnTextInputCallbackType, TextInputOnFocusLostCallbackType,
-        TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
+        ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, DatePickerOnChangeCallbackType,
+        DateRepeatPickerOnChangeCallbackType, DropDownOnChoiceChangeCallbackType, SegmentedOnChangeCallbackType,
+        SwitchOnToggleCallbackType, TextAreaOnFocusLostCallbackType, TextAreaOnTextInputCallbackType,
+        TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
         TimePickerOnChangeCallbackType, TokenInputOnEventCallbackType,
     },
     dialog::{FileDialog, FileOpenResult},
     dom::VirtualKeyCode,
     option::OptionFileTypeList,
     prelude::*,
-    shells::ShellEmptyState,
     str::String as AzString,
     vec::StringVec,
     widgets::{
-        ButtonType, CheckBoxState, DatePicker, DatePickerState, DropDown, OnTextInputReturn,
-        DateRepeatPicker, DateRepeatRule, Segmented, SegmentedState, Switch, SwitchState,
-        TextArea, TextAreaState, TextInputState, TextInputValid, TimePicker, TimePickerState,
-        TokenInput, TokenInputEvent, TokenInputEventKind, TokenInputState,
+        ButtonType, CheckBoxState, DatePicker, DatePickerState, DateRepeatPicker, DateRepeatRule, DropDown,
+        OnTextInputReturn, Segmented, SegmentedState, Switch, SwitchState, TextArea, TextAreaState,
+        TextInputState, TextInputValid, TimePicker, TimePickerState, TokenInput, TokenInputEvent,
+        TokenInputEventKind, TokenInputState,
     },
 };
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
+use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
-use azul_appkit::l10n::{self, t_args, t_said, Arg};
+use azul_appkit::{
+    arrive,
+    l10n::{self, t_args, t_said, Arg},
+};
 
 use crate::{
     ids,
     model::{self, Priority, Reminder, Subtask, Task},
-    recur::{Repeat, Unit},
+    recur::Repeat,
     reminders::{self, Preset},
-    repeat_form,
+    repeat_form, schedule,
     state::{self, Tasks},
     views,
 };
 
 // ==== Styles ====
 
-const PANE: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
-                    overflow-y: auto; padding: 12px 16px; gap: 10px;";
-const TITLE_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px;";
+const TITLE_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; \
+                         padding: 10px 12px 4px 12px;";
+const FACTS: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
+                     gap: 6px; padding: 0px 12px 8px 12px; font-size: 0.75rem; \
+                     color: system:secondary-text;";
+const POPOVER: &str = "display: flex; flex-direction: column; gap: 10px; min-width: 14rem;";
 const FIELD: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; \
                      flex-wrap: wrap;";
-const LABEL: &str = "font-size: 12px; color: system:secondary-text; min-width: 72px;";
-const GROUP_TITLE: &str = "font-size: 11px; font-weight: bold; letter-spacing: 0.5px; color: \
+const LABEL: &str = "font-size: 0.75rem; color: system:secondary-text; min-width: 4.5rem;";
+const GROUP_TITLE: &str = "font-size: 0.6875rem; font-weight: bold; letter-spacing: 0.5px; color: \
                            system:secondary-text; margin-top: 6px;";
 const STEP_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; \
                         padding: 2px 0px;";
 const STEP_DONE: &str = "color: system:secondary-text; text-decoration: line-through; \
-                         flex-grow: 1;";
-const STEP: &str = "flex-grow: 1;";
-const META: &str = "font-size: 11px; color: system:secondary-text;";
+                         flex-grow: 1; min-width: 0px;";
+const STEP: &str = "flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;";
+const META: &str = "font-size: 0.6875rem; color: system:secondary-text;";
 const RULE: &str = "height: 1px; background: system:separator; margin: 4px 0px;";
-
-/// The repeat control's presets (keys of the resources); the last opens the editor.
-pub const REPEATS: [&str; 8] = [
-    "aztasks-repeat-never",
-    "aztasks-repeat-daily",
-    "aztasks-repeat-weekdays",
-    "aztasks-repeat-weekly",
-    "aztasks-repeat-two-weeks",
-    "aztasks-repeat-monthly",
-    "aztasks-repeat-yearly",
-    "aztasks-repeat-custom",
-];
-
-/// Which preset a rule is (`REPEATS.len() - 1` for any other rule).
-#[must_use]
-pub fn repeat_preset(rule: Option<&Repeat>) -> usize {
-    let Some(r) = rule else {
-        return 0;
-    };
-    let plain_week = r.weekdays.len() <= 1;
-    match (r.unit, r.every, r.from_completion) {
-        (_, _, true) => 7,
-        (Unit::Day, 1, _) => 1,
-        (Unit::Week, 1, _) if r.is_weekdays() => 2,
-        (Unit::Week, 1, _) if plain_week => 3,
-        (Unit::Week, 2, _) if r.weekdays.is_empty() => 4,
-        (Unit::Month, 1, _) => 5,
-        (Unit::Year, 1, _) => 6,
-        _ => 7,
-    }
-}
-
-/// The rule preset `index` sets on a task due on `due`.
-#[must_use]
-pub fn preset_repeat(index: usize, due: NaiveDate) -> Option<Repeat> {
-    let rule = match index {
-        1 => Repeat::daily(),
-        2 => Repeat::weekdays(),
-        3 => Repeat::weekly().on_weekdays(&[due.weekday()]),
-        4 => Repeat::new(2, Unit::Week),
-        5 => Repeat::monthly(),
-        6 => Repeat::yearly(),
-        _ => return None,
-    };
-    Some(rule.anchored(due))
-}
 
 /// Keys of the resources (or words as they are), said.
 fn strings(items: &[&str]) -> StringVec {
@@ -168,98 +128,118 @@ fn with_task(
     })
 }
 
-// ==== The pane ====
+// ==== The task itself ====
 
-/// The reading pane at `now`.
-pub fn pane(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
-    let body = if let Some(list) = &s.editing_list {
-        crate::listedit::pane(s, app, list)
-    } else if s.selection.len() > 1 {
-        crate::listedit::bulk(s, app)
-    } else if let Some(i) = s.selected_one() {
-        task_pane(s, app, &s.tasks[i], now)
-    } else {
-        ShellEmptyState::create(l10n::label("aztasks-no-task-selected"))
-            .with_icon("checklist")
-            .with_detail(l10n::label("aztasks-select-task-see-steps"))
-            .dom()
-    };
-    Dom::create_div()
-        .with_id(ids::DETAIL)
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(body)
-        .with_callback(
-            EventFilter::Window(WindowEventFilter::DroppedFile),
-            app.clone(),
-            on_file_dropped,
-        )
-}
-
-fn task_pane(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime) -> Dom {
+/// The task in the Preview's pane: its check box and title (typed into the drafts), and a line of
+/// what it is - the due day, the repeat, the list, the priority, the flag, the tags. The rest is
+/// behind the (?) buttons.
+pub fn task_pane(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime) -> Dom {
     let today = now.date();
     let title = if s.drafts.task == t.id {
         s.drafts.title.as_str()
     } else {
         t.title.as_str()
     };
+    let mut facts = Dom::create_div().with_css(FACTS);
+    if let Some(done) = t.completed {
+        facts.add_child(Dom::create_span_with_text(t_args(
+            "aztasks-completed-on",
+            &[("day", Arg::from(model::day_label(done.date(), today)))],
+        )));
+    } else if let Some(due) = views::due_label(t, today) {
+        let kind = if views::is_overdue(t, now) {
+            azul::widgets::ChipKind::Danger
+        } else if t.due == Some(today) {
+            azul::widgets::ChipKind::Primary
+        } else {
+            azul::widgets::ChipKind::Default
+        };
+        facts.add_child(azul::widgets::Chip::with_kind(due, kind).dom().with_class(ids::DUE_CHIP_CLASS));
+    }
+    if let Some(rule) = &t.repeat {
+        facts.add_child(Dom::create_span_with_text(format!("\u{21bb} {}", t_said(&rule.description()))));
+    }
+    if t.priority != Priority::None {
+        facts.add_child(
+            Dom::create_span_with_text(t.priority.mark())
+                .with_css("font-weight: bold; color: system:warning;")
+                .with_accessibility_name(t_args(
+                    "aztasks-priority-of",
+                    &[("priority", Arg::from(l10n::t(t.priority.message_id())))],
+                )),
+        );
+    }
+    if t.flagged {
+        facts.add_child(
+            Dom::create_icon("flag")
+                .with_css("color: system:warning;")
+                .with_accessibility_name(l10n::label("aztasks-smart-flagged")),
+        );
+    }
+    if let Some(li) = s.list_index(&t.list) {
+        let l = &s.lists[li];
+        facts.add_child(Dom::create_span_with_text(l.name.as_str()).with_css(format!(
+            "color: {}; @media (prefers-color-scheme: dark) {{ color: {}; }}",
+            l.color.hex(false),
+            l.color.hex(true)
+        )));
+    }
+    for tag in &t.tags {
+        facts.add_child(Dom::create_span_with_text(format!("#{tag}")));
+    }
+    Dom::create_div()
+        .with_id(ids::DETAIL)
+        .with_css("display: flex; flex-direction: column; min-width: 0px;")
+        .with_child(
+            Dom::create_div()
+                .with_css(TITLE_ROW)
+                .with_child(
+                    CheckBox::create(t.is_done())
+                        .with_accessibility_name(l10n::label("aztasks-smart-completed"))
+                        .with_on_toggle(detail_ref(app, &t.id, 0), on_done as CheckBoxOnToggleCallbackType)
+                        .dom()
+                        .with_id(ids::DETAIL_DONE),
+                )
+                .with_child(
+                    TextInput::create()
+                        .with_text(title)
+                        .with_placeholder(l10n::label("aztasks-title"))
+                        .with_accessibility_name(l10n::label("aztasks-title"))
+                        .with_on_text_input(app.clone(), on_title_text as TextInputOnTextInputCallbackType)
+                        .with_on_virtual_key_down(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
+                        .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType)
+                        .dom()
+                        .with_id(ids::DETAIL_TITLE)
+                        .with_css("flex-grow: 1; min-width: 0px; font-size: 1rem;"),
+                ),
+        )
+        .with_child(facts)
+}
+
+// ==== What is behind the (?) buttons ====
+
+/// Behind the Schedule button: the due day and time, the repeat, the reminder.
+pub fn schedule_dom(s: &Tasks, app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
+    Dom::create_div()
+        .with_css(POPOVER)
+        .with_child(due(s, app, t, today))
+        .with_child(repeat(s, app, t, today))
+        .with_child(reminder(s, app, t, today))
+}
+
+/// Behind the Steps button: the sub-tasks and the line that adds one.
+pub fn steps_dom(app: &RefAny, t: &Task) -> Dom {
+    Dom::create_div().with_css(POPOVER).with_child(steps(app, t))
+}
+
+/// Behind the Notes button: the notes, typed into the drafts.
+pub fn notes_dom(s: &Tasks, app: &RefAny, t: &Task) -> Dom {
     let notes = if s.drafts.task == t.id {
         s.drafts.notes.as_str()
     } else {
         t.notes.as_str()
     };
-    let mut pane = Dom::create_div().with_css(PANE);
-
-    // Title, completion, flag.
-    pane.add_child(
-        Dom::create_div()
-            .with_css(TITLE_ROW)
-            .with_child(
-                CheckBox::create(t.is_done())
-                    .with_accessibility_name(l10n::label("aztasks-smart-completed"))
-                    .with_on_toggle(detail_ref(app, &t.id, 0), on_done as CheckBoxOnToggleCallbackType)
-                    .dom()
-                    .with_id(ids::DETAIL_DONE),
-            )
-            .with_child(
-                TextInput::create()
-                    .with_text(title)
-                    .with_placeholder(l10n::label("aztasks-title"))
-                    .with_accessibility_name(l10n::label("aztasks-title"))
-                    .with_on_text_input(app.clone(), on_title_text as TextInputOnTextInputCallbackType)
-                    .with_on_virtual_key_down(app.clone(), on_title_key as TextInputOnVirtualKeyDownCallbackType)
-                    .with_on_focus_lost(app.clone(), on_title_blur as TextInputOnFocusLostCallbackType)
-                    .dom()
-                    .with_id(ids::DETAIL_TITLE)
-                    .with_css("flex-grow: 1; font-size: 16px;"),
-            ),
-    );
-    pane.add_child(field(
-        "kit-task-sort-priority",
-        Segmented::create(strings(&Priority::ALL.map(Priority::message_id)))
-            .with_selected_index(t.priority.index())
-            .with_on_change(detail_ref(app, &t.id, 0), on_priority as SegmentedOnChangeCallbackType)
-            .dom()
-            .with_id(ids::DETAIL_PRIORITY),
-    ));
-    pane.add_child(field(
-        "aztasks-smart-flagged",
-        Switch::create(t.flagged)
-            .with_accessibility_name(l10n::label("aztasks-smart-flagged"))
-            .with_on_toggle(detail_ref(app, &t.id, 0), on_flag as SwitchOnToggleCallbackType)
-            .dom()
-            .with_id(ids::DETAIL_FLAG),
-    ));
-
-    pane.add_child(steps(app, t));
-    pane.add_child(Dom::create_div().with_css(RULE));
-    pane.add_child(due(s, app, t, today));
-    pane.add_child(repeat(s, app, t, today));
-    pane.add_child(reminder(s, app, t, today));
-    pane.add_child(list_field(s, app, t));
-    pane.add_child(tags(s, app, t));
-    pane.add_child(Dom::create_div().with_css(RULE));
-    pane.add_child(Dom::create_span_with_text(l10n::label("aztasks-notes-2")).with_css(GROUP_TITLE));
-    pane.add_child(
+    Dom::create_div().with_css(POPOVER).with_child(
         TextArea::create()
             .with_text(notes)
             .with_placeholder(l10n::label("aztasks-notes"))
@@ -268,12 +248,50 @@ fn task_pane(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime) -> Dom {
             .with_on_focus_lost(app.clone(), on_notes_blur as TextAreaOnFocusLostCallbackType)
             .dom()
             .with_id(ids::DETAIL_NOTES)
-            .with_css("min-height: 96px;"),
-    );
-    pane.add_child(attachments(app, t));
-    pane.add_child(Dom::create_div().with_css(RULE));
-    pane.add_child(footer(app, t, today));
-    pane
+            .with_css("min-height: 6rem; min-width: 14rem;"),
+    )
+}
+
+/// Behind the Organise button: the priority, the flag, the list, the tags and Delete.
+pub fn organise_dom(s: &Tasks, app: &RefAny, t: &Task) -> Dom {
+    Dom::create_div()
+        .with_css(POPOVER)
+        .with_child(field(
+            "kit-task-sort-priority",
+            Segmented::create(strings(&Priority::ALL.map(Priority::message_id)))
+                .with_selected_index(t.priority.index())
+                .with_on_change(detail_ref(app, &t.id, 0), on_priority as SegmentedOnChangeCallbackType)
+                .dom()
+                .with_id(ids::DETAIL_PRIORITY),
+        ))
+        .with_child(field(
+            "aztasks-smart-flagged",
+            Switch::create(t.flagged)
+                .with_accessibility_name(l10n::label("aztasks-smart-flagged"))
+                .with_on_toggle(detail_ref(app, &t.id, 0), on_flag as SwitchOnToggleCallbackType)
+                .dom()
+                .with_id(ids::DETAIL_FLAG),
+        ))
+        .with_child(list_field(s, app, t))
+        .with_child(tags(s, app, t))
+        .with_child(Dom::create_div().with_css(RULE))
+        .with_child(
+            Button::with_type(l10n::label("aztasks-cmd-delete"), ButtonType::Danger)
+                .with_icon("delete")
+                .with_on_click(detail_ref(app, &t.id, 0), on_delete as ButtonOnClickCallbackType)
+                .dom()
+                .with_id(ids::DETAIL_DELETE)
+                .with_css("align-self: flex-start;"),
+        )
+}
+
+/// Behind the Files button: the files next to the task, and when it was made and completed.
+pub fn files_dom(app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
+    Dom::create_div()
+        .with_css(POPOVER)
+        .with_child(attachments(app, t))
+        .with_child(Dom::create_div().with_css(RULE))
+        .with_child(footer(t, today))
 }
 
 /// "STEPS 2 of 4", each step's box, title and remove button, then "Add a step".
@@ -387,11 +405,11 @@ fn due(s: &Tasks, app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
 
 /// The repeat: the preset control, and the editor for a custom rule.
 fn repeat(s: &Tasks, app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
-    let preset = repeat_preset(t.repeat.as_ref());
+    let preset = schedule::repeat_preset(t.repeat.as_ref());
     let mut out = Dom::create_div().with_css("display: flex; flex-direction: column; gap: 6px;");
     out.add_child(field(
         "aztasks-repeat",
-        DropDown::create(strings(&REPEATS))
+        DropDown::create(strings(&schedule::REPEATS))
             .with_selected(preset)
             .with_accessibility_name(l10n::label("aztasks-repeat"))
             .with_on_choice_change(detail_ref(app, &t.id, 0), on_repeat as DropDownOnChoiceChangeCallbackType)
@@ -399,7 +417,7 @@ fn repeat(s: &Tasks, app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
             .with_id(ids::DETAIL_REPEAT),
     ));
     let editing = s.drafts.custom_repeat && s.drafts.task == t.id;
-    if let Some(rule) = t.repeat.as_ref().filter(|_| editing || preset == REPEATS.len() - 1) {
+    if let Some(rule) = t.repeat.as_ref().filter(|_| editing || preset == schedule::REPEATS.len() - 1) {
         // The custom repeat is azul's DateRepeatPicker (AzCalendar's too): every N days /
         // weeks on days / months / years, from completion; a to-do's repeat has no end and no
         // "second Wednesday", so the editor leaves those out.
@@ -562,8 +580,8 @@ fn attachments(app: &RefAny, t: &Task) -> Dom {
     )
 }
 
-/// Created / completed, and Delete.
-fn footer(app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
+/// Created / completed.
+fn footer(t: &Task, today: NaiveDate) -> Dom {
     let stamp = |at: NaiveDateTime| {
         format!("{} {}", model::day_label(at.date(), today), model::format_time(at.time()))
     };
@@ -572,16 +590,7 @@ fn footer(app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
         text.push_str(" \u{b7} ");
         text.push_str(&t_args("aztasks-completed-on", &[("day", Arg::from(stamp(done)))]));
     }
-    Dom::create_div()
-        .with_css(FIELD)
-        .with_child(Dom::create_span_with_text(text).with_css("font-size: 11px; color: system:secondary-text; flex-grow: 1;"))
-        .with_child(
-            Button::with_type(l10n::label("aztasks-cmd-delete"), ButtonType::Danger)
-                .with_icon("delete")
-                .with_on_click(detail_ref(app, &t.id, 0), on_delete as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::DETAIL_DELETE),
-        )
+    Dom::create_span_with_text(text).with_css(META)
 }
 
 // ==== Callbacks: title, notes, priority, flag, completion ====
@@ -742,12 +751,6 @@ extern "C" fn on_step_key(mut data: RefAny, mut info: CallbackInfo, state: TextI
 
 // ==== Callbacks: due date and time ====
 
-/// The first day of next week (the settings' week start).
-fn next_week(today: NaiveDate, start: Weekday) -> NaiveDate {
-    let back = (7 + today.weekday().num_days_from_monday() - start.num_days_from_monday()) % 7;
-    today - Duration::days(i64::from(back)) + Duration::days(7)
-}
-
 /// 0 Today, 1 Tomorrow, 2 Next week, 3 Clear.
 extern "C" fn on_due_quick(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_task(&mut data, &mut info, |_info, _app, s, i, n| {
@@ -757,7 +760,7 @@ extern "C" fn on_due_quick(mut data: RefAny, mut info: CallbackInfo) -> Update {
         t.due = match n {
             0 => Some(today),
             1 => Some(today + Duration::days(1)),
-            2 => Some(next_week(today, week_start)),
+            2 => Some(schedule::next_week(today, week_start)),
             _ => None,
         };
         if t.due.is_none() {
@@ -813,7 +816,7 @@ extern "C" fn on_add_time(mut data: RefAny, mut info: CallbackInfo) -> Update {
 extern "C" fn on_repeat(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
     with_task(&mut data, &mut info, |_info, _app, s, i, _| {
         let today = state::now().date();
-        if index == REPEATS.len() - 1 {
+        if index == schedule::REPEATS.len() - 1 {
             s.drafts.custom_repeat = true;
             let due = s.tasks[i].due.unwrap_or(today);
             let t = &mut s.tasks[i];
@@ -826,7 +829,7 @@ extern "C" fn on_repeat(mut data: RefAny, mut info: CallbackInfo, index: usize) 
         s.drafts.custom_repeat = false;
         let t = &mut s.tasks[i];
         let due = t.due.unwrap_or(today);
-        t.repeat = preset_repeat(index, due);
+        t.repeat = schedule::preset_repeat(index, due);
         if let Some(rule) = &t.repeat {
             if t.due.is_none() {
                 t.due = Some(rule.first_on_or_after(today));
@@ -960,6 +963,12 @@ fn attach(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, task: &str, path
     let Some(i) = s.index_of(task) else {
         return;
     };
+    // A file is copied whole next to its task: one over the limit (or no file at all) is refused with
+    // the kit's words, never read.
+    if let Err(refusal) = arrive::check(&path, crate::jobs::MAX_ATTACHMENT_BYTES) {
+        s.files.last_error = l10n::t_phrase(&refusal.phrase(&arrive::file_label(&path)));
+        return;
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1008,7 +1017,7 @@ extern "C" fn on_attach_picked(mut data: RefAny, mut info: CallbackInfo, result:
 }
 
 /// Files dropped on the window are attached to the selected task.
-extern "C" fn on_file_dropped(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_file_dropped(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let files: Vec<PathBuf> = info
         .get_dropped_files()
         .as_slice()
@@ -1066,39 +1075,3 @@ extern "C" fn on_delete(mut data: RefAny, mut info: CallbackInfo) -> Update {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn day(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
-    }
-
-    #[test]
-    fn every_repeat_preset_reads_back_as_itself() {
-        let due = day(2026, 10, 1);
-        for index in 1..REPEATS.len() - 1 {
-            let rule = preset_repeat(index, due);
-            assert_eq!(repeat_preset(rule.as_ref()), index, "{}", REPEATS[index]);
-        }
-        assert_eq!(repeat_preset(None), 0);
-        assert_eq!(preset_repeat(0, due), None);
-        assert_eq!(
-            repeat_preset(Some(&Repeat::new(3, Unit::Day))),
-            REPEATS.len() - 1,
-            "every 3 days is a custom rule"
-        );
-        assert_eq!(
-            repeat_preset(Some(&Repeat::daily().counting_from_completion(true))),
-            REPEATS.len() - 1
-        );
-    }
-
-    #[test]
-    fn next_week_starts_on_the_week_start_setting() {
-        let thursday = day(2026, 10, 1);
-        assert_eq!(next_week(thursday, Weekday::Mon), day(2026, 10, 5));
-        assert_eq!(next_week(thursday, Weekday::Sun), day(2026, 10, 4));
-        assert_eq!(next_week(day(2026, 10, 5), Weekday::Mon), day(2026, 10, 12));
-    }
-}

@@ -8,20 +8,19 @@
 //! - A list as its BOARD: To do, Doing, Done (`views::board`), a card per task; a card dragged
 //!   onto another column is started, completed or opened again (`Tasks::move_to_column`).
 //!
-//! The header's "List | Month" / "List | Board" switch (`ids::LAYOUT_SWITCH`) picks the layout.
-//! A click on a task selects it as a row's click does (the reading pane shows it); it drags as
+//! The ribbon's View tab picks the layout (List, Board, Month: `chrome::Command::Layout`). A click on a
+//! task selects it as a row's click does (the reading pane shows it); it drags as
 //! a row does (`list::on_row_drag_start`), onto the navigation pane too.
 //!
-//! On stdout: `AZTASKS_LAYOUT <view> <list|month|board>`, `AZTASKS_MONTH <yyyy-mm>`, and the
+//! On stdout: `AZTASKS_LAYOUT <view> <list|month|board>` (`chrome.rs`), `AZTASKS_MONTH <yyyy-mm>`, and the
 //! drops' `AZTASKS_DUE <task> <day>` / `AZTASKS_COLUMN <task> <column>` (`state.rs`).
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, SegmentedOnChangeCallbackType},
+    callbacks::ButtonOnClickCallbackType,
     dom::{AttributeType, TabIndex},
     prelude::*,
     str::String as AzString,
-    vec::StringVec,
-    widgets::{Card, Chip, ChipKind, Segmented, SegmentedState},
+    widgets::{Card, Chip, ChipKind},
 };
 use chrono::{Datelike, NaiveDate, NaiveDateTime};
 
@@ -40,51 +39,32 @@ const MONTH: &str = "display: flex; flex-direction: column; flex-grow: 1; min-he
                      padding: 0px 8px 8px 8px;";
 const MONTH_BAR: &str = "display: flex; flex-direction: row; align-items: center; gap: 6px; \
                          padding: 4px 8px 8px 8px; flex-shrink: 0;";
-const MONTH_TITLE: &str = "font-size: 15px; font-weight: bold; flex-grow: 1;";
+const MONTH_TITLE: &str = "font-size: 0.9375rem; font-weight: bold; flex-grow: 1;";
 const WEEK_ROW: &str = "display: flex; flex-direction: row; flex-grow: 1; flex-basis: 0px; \
                         min-height: 0px; border-bottom: 1px solid system:separator;";
 const WEEKDAY_ROW: &str = "display: flex; flex-direction: row; flex-shrink: 0; border-bottom: \
                            1px solid system:separator;";
 const WEEKDAY: &str = "flex-grow: 1; flex-basis: 0px; min-width: 0px; padding: 2px 4px; \
-                       font-size: 11px; color: system:secondary-text;";
+                       font-size: 0.6875rem; color: system:secondary-text;";
 const DAY: &str = "display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; \
                    min-width: 0px; min-height: 0px; overflow: hidden; padding: 2px 3px; gap: 2px; \
                    border-left: 1px solid system:separator; box-sizing: border-box;";
-const DAY_NUMBER: &str = "font-size: 11px; flex-shrink: 0;";
-const DAY_NUMBER_OTHER: &str = "font-size: 11px; flex-shrink: 0; color: system:tertiary-text;";
-const DAY_NUMBER_TODAY: &str = "font-size: 11px; flex-shrink: 0; align-self: flex-start; padding: \
+const DAY_NUMBER: &str = "font-size: 0.6875rem; flex-shrink: 0;";
+const DAY_NUMBER_OTHER: &str = "font-size: 0.6875rem; flex-shrink: 0; color: system:tertiary-text;";
+const DAY_NUMBER_TODAY: &str = "font-size: 0.6875rem; flex-shrink: 0; align-self: flex-start; padding: \
                                 0px 5px; border-radius: 8px; background: system:accent; color: \
                                 system:accent-text;";
-const PLANNED: &str = "font-size: 11px; flex-shrink: 0; padding: 1px 4px; border-radius: 3px; \
+const PLANNED: &str = "font-size: 0.6875rem; flex-shrink: 0; padding: 1px 4px; border-radius: 3px; \
                        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; \
                        background: system:control-background; cursor: default;";
-const PLANNED_SELECTED: &str = "font-size: 11px; flex-shrink: 0; padding: 1px 4px; \
+const PLANNED_SELECTED: &str = "font-size: 0.6875rem; flex-shrink: 0; padding: 1px 4px; \
                                 border-radius: 3px; white-space: nowrap; overflow: hidden; \
                                 text-overflow: ellipsis; background: system:accent; color: \
                                 system:accent-text; cursor: default;";
-const MORE: &str = "font-size: 11px; flex-shrink: 0; color: system:secondary-text;";
+const MORE: &str = "font-size: 0.6875rem; flex-shrink: 0; color: system:secondary-text;";
 
 /// How many tasks a day of the month shows before "+N more".
 const MONTH_TASKS: usize = 2;
-
-// ==== The switch ====
-
-/// The header's switch for the view shown: "List | Month" on Scheduled, "List | Board" on a
-/// list, none elsewhere.
-pub(crate) fn switch(s: &Tasks, app: &RefAny) -> Option<Dom> {
-    let (other, on) = match &s.view {
-        View::Smart(Smart::Scheduled) => ("aztasks-layout-month", s.planned_month),
-        View::List(_) => ("aztasks-layout-board", s.board),
-        _ => return None,
-    };
-    Some(
-        Segmented::create(StringVec::from(vec![label("aztasks-layout-list"), label(other)]))
-        .with_selected_index(usize::from(on))
-        .with_on_change(app.clone(), on_layout as SegmentedOnChangeCallbackType)
-        .dom()
-        .with_id(ids::LAYOUT_SWITCH),
-    )
-}
 
 /// The pane's body in the layout the view shows, when it is not the list.
 pub(crate) fn body(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
@@ -93,24 +73,6 @@ pub(crate) fn body(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
         View::List(id) if s.board => Some(board(s, app, id, now)),
         _ => None,
     }
-}
-
-extern "C" fn on_layout(mut data: RefAny, mut info: CallbackInfo, state: SegmentedState) -> Update {
-    let on = state.selected_index == 1;
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        let layout = match s.view {
-            View::Smart(Smart::Scheduled) => {
-                s.planned_month = on;
-                if on { "month" } else { "list" }
-            }
-            View::List(_) => {
-                s.board = on;
-                if on { "board" } else { "list" }
-            }
-            _ => return,
-        };
-        println!("AZTASKS_LAYOUT {} {layout}", s.view.name());
-    })
 }
 
 // ==== The planned month ====
@@ -272,9 +234,9 @@ const COLUMN: &str = "display: flex; flex-direction: column; flex-grow: 1; flex-
                       @theme(flora) { border-radius: 5px; }";
 const COLUMN_HEAD: &str = "display: flex; flex-direction: row; align-items: center; gap: 6px; \
                            flex-shrink: 0; padding: 0px 2px 4px 2px;";
-const COLUMN_TITLE: &str = "font-size: 12px; font-weight: bold; letter-spacing: 0.5px;";
-const COLUMN_COUNT: &str = "font-size: 12px; color: system:secondary-text;";
-const COLUMN_EMPTY: &str = "font-size: 12px; color: system:tertiary-text; padding: 8px 2px;";
+const COLUMN_TITLE: &str = "font-size: 0.75rem; font-weight: bold; letter-spacing: 0.5px;";
+const COLUMN_COUNT: &str = "font-size: 0.75rem; color: system:secondary-text;";
+const COLUMN_EMPTY: &str = "font-size: 0.75rem; color: system:tertiary-text; padding: 8px 2px;";
 const CARD_BODY: &str = "display: flex; flex-direction: column; gap: 4px; min-width: 0px;";
 const CARD_BODY_SELECTED: &str = "display: flex; flex-direction: column; gap: 4px; min-width: \
                                   0px; margin: -4px; padding: 4px; border-radius: 4px; \
@@ -283,11 +245,11 @@ const CARD_BODY_SELECTED: &str = "display: flex; flex-direction: column; gap: 4p
                                   var(--az-accent-soft, #2f4c39); } @theme(flora) { \
                                   border-radius: 3px; background: \
                                   system:selection-background; }";
-const CARD_TITLE: &str = "font-size: 13px;";
-const CARD_TITLE_DONE: &str = "font-size: 13px; color: system:secondary-text; text-decoration: \
+const CARD_TITLE: &str = "font-size: 0.8125rem;";
+const CARD_TITLE_DONE: &str = "font-size: 0.8125rem; color: system:secondary-text; text-decoration: \
                                line-through;";
 const CARD_META: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: \
-                         center; gap: 6px; font-size: 11px; color: system:secondary-text;";
+                         center; gap: 6px; font-size: 0.6875rem; color: system:secondary-text;";
 const CARD_PRIORITY: &str = "font-weight: bold; color: system:warning;";
 
 /// What a column's callbacks carry.

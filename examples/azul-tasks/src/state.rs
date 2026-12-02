@@ -9,15 +9,17 @@
 
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
-use azul::widgets::ListSelection;
+use azul::widgets::{FormFactor, ListSelection, SidebarState};
+use azul_appkit::follow::{Follow, ListScroll};
 use azul_storage::Drive;
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 
 use crate::{
     model::{self, Settings, Task, TaskList},
+    nav,
     parse::{self, Parsed},
     store::{self, WriteQueue},
-    views::{self, Section, Smart, View},
+    views::{self, Section, SectionKind, Smart, View},
 };
 
 /// A FILE (backstage) page.
@@ -50,6 +52,15 @@ pub enum Confirm {
     DeleteList(String),
     /// Delete the completed tasks older than 30 days.
     ClearCompleted,
+}
+
+/// The phone's quick-action sheet that is open over the frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sheet {
+    /// The actions of a task (a long press on its row): the task's id.
+    Task(String),
+    /// File's old items (the `...` of the location).
+    File,
 }
 
 /// The tasks the last delete removed, for "Undo"; their attachment folders are deleted
@@ -137,9 +148,8 @@ pub struct Tasks {
     pub search: String,
     pub quick: QuickAdd,
     pub drafts: Drafts,
-    /// The navigation pane's groups: smart lists, my lists, tags.
+    /// The sidebar's three sections are open: smart lists, lists, tags.
     pub nav_open: [bool; 3],
-    pub nav_collapsed: bool,
     /// List groups folded in the "My lists" tree.
     pub folded_groups: BTreeSet<String>,
     /// A list's "Completed (n)" section is unfolded.
@@ -150,12 +160,14 @@ pub struct Tasks {
     pub month: NaiveDate,
     /// A list shows its board (To do / Doing / Done) instead of the list.
     pub board: bool,
+    /// The ribbon's tab: 0 File (the location), 1 Home, 2 View.
     pub ribbon_tab: usize,
     pub page: Option<Page>,
     pub settings_category: usize,
     pub settings_search: String,
     /// The command palette's query while it is open.
     pub palette: Option<String>,
+    /// The To-Do bar (the month and the day's tasks) stands beside the list (a desktop only).
     pub show_todo_bar: bool,
     /// The To-Do bar's day.
     pub todo_day: NaiveDate,
@@ -174,6 +186,25 @@ pub struct Tasks {
     pub drag: Option<String>,
     /// The moment the window was last built for (a new day rebuilds).
     pub clock: NaiveDateTime,
+    // ---- the window on the widget family
+    /// Desktop or phone: `AZTASKS_FORM`, else the window decides.
+    pub form: FormFactor,
+    /// Whether the last layout was a phone's (`azul_appkit::form::phone_of`: the engine's rule, which
+    /// sees a desktop window that simulates a phone): what an event handler asks.
+    pub phone: bool,
+    /// The sidebar's state: the rail, expanded, or the handle.
+    pub sidebar: SidebarState,
+    /// The phone's quick-action sheet, when one is open.
+    pub sheet: Option<Sheet>,
+    /// What the list's scroll reported, and the choice that holds the selection against it.
+    pub scroll: ListScroll,
+    /// The Preview shows (View > Preview).
+    pub show_preview: bool,
+    /// The size the Preview's drag left it at (0: the default).
+    pub preview_size: f32,
+    /// The export file that is shared once the write queue has landed it (set only where the
+    /// platform has a share sheet, `share.rs`).
+    pub pending_share: Option<String>,
 }
 
 /// A monthly or yearly repeat follows its task's due day of the month (the due date moved).
@@ -251,18 +282,17 @@ impl Tasks {
             quick: QuickAdd::default(),
             drafts: Drafts::default(),
             nav_open: [true, true, true],
-            nav_collapsed: false,
             folded_groups: BTreeSet::new(),
             completed_open: false,
             planned_month: false,
             month: clock.date(),
             board: false,
-            ribbon_tab: 0,
+            ribbon_tab: 1,
             page: None,
             settings_category: 0,
             settings_search: String::new(),
             palette: None,
-            show_todo_bar: true,
+            show_todo_bar: false,
             todo_day: clock.date(),
             editing_list: None,
             confirm: None,
@@ -272,6 +302,14 @@ impl Tasks {
             undo: None,
             drag: None,
             clock,
+            form: FormFactor::Auto,
+            phone: false,
+            sidebar: SidebarState::Rail,
+            sheet: None,
+            scroll: ListScroll::new(),
+            show_preview: true,
+            preview_size: 0.0,
+            pending_share: None,
         }
     }
 
@@ -463,28 +501,133 @@ impl Tasks {
 
     // ==== Views and selection ====
 
-    /// Shows `view`, keeping the selection only where it is still on screen.
+    /// Shows `view`, keeping the selection only where it is still on screen; with none left, the
+    /// first task of the view is selected (the Preview shows the top of the list).
     pub fn show(&mut self, view: View) {
         self.commit_drafts();
         self.view = view;
         self.editing_list = None;
         self.page = None;
+        self.sheet = None;
+        self.scroll.reset();
         let shown = self.shown_keys();
         self.selection.retain_in(shown);
+        self.ensure_selection();
+        self.sync_drafts();
         println!("AZTASKS_VIEW {}", self.view.name());
     }
 
+    /// Selects the first task of the list when none is selected: the Preview shows the item at the
+    /// top of the list, as the wireframe's rule has it. A list with no tasks selects nothing.
+    pub fn ensure_selection(&mut self) {
+        if !self.selection.is_empty() {
+            return;
+        }
+        let order = self.visible_order(now());
+        if let Some(&first) = order.first() {
+            self.selection.click(ListSelection::key_of(self.tasks[first].id.as_str()));
+        }
+    }
+
     /// Selects task `id`: alone, toggled into the selection (`ctrl`), or the range from the
-    /// anchor (`shift`) in the shown order.
+    /// anchor (`shift`) in the shown order. A choice holds the selection against the list's scroll
+    /// until the list is scrolled on (`azul_appkit::follow`).
     pub fn select(&mut self, id: &str, shift: bool, ctrl: bool) {
         self.commit_drafts();
         self.editing_list = None;
         let shown = self.shown_keys();
         self.selection
             .select_in(shown, ListSelection::key_of(id), shift, ctrl);
+        self.chose(id);
         if !shift {
             println!("AZTASKS_SELECTED {id}");
         }
+    }
+
+    /// The list reports that task `id` is the one the reader chose: the scroll holds it.
+    fn chose(&mut self, id: &str) {
+        let Some(i) = self.index_of(id) else {
+            return;
+        };
+        let rows = self.list_rows(now());
+        if let Some(row) = nav::row_of(&rows, i) {
+            self.scroll.chose(row);
+        }
+    }
+
+    /// The task the list's top edge reached while it was scrolled: it is the selection and what the
+    /// Preview shows (`task` is its index). Only a single selection follows: several tasks picked
+    /// with Ctrl or Shift stay picked while the list scrolls (a range across a screen is possible).
+    pub fn follow_top(&mut self, task: usize) {
+        let Some(t) = self.tasks.get(task) else {
+            return;
+        };
+        let id = t.id.clone();
+        self.commit_drafts();
+        self.selection.click(ListSelection::key_of(id.as_str()));
+        self.sync_drafts();
+        println!("AZTASKS_FOLLOW {id}");
+    }
+
+    /// What the list's scroll to rows `start..end` does to the selection and the Preview.
+    pub fn scrolled(&mut self, start: usize, end: usize) -> bool {
+        if self.selection.len() > 1 || self.editing_list.is_some() || self.page.is_some() {
+            return false;
+        }
+        let rows = self.list_rows(now());
+        let shown = self.selected_one();
+        match self.scroll.scrolled(&rows, start, end, shown) {
+            Follow::Keep => false,
+            Follow::Move { key, .. } => {
+                self.follow_top(key);
+                true
+            }
+        }
+    }
+
+    // ==== The task list as the main view builds it ====
+
+    /// The sections of the task list as the main view builds them, and how many tasks it leaves out
+    /// (past `nav::MAX_ROWS`).
+    #[must_use]
+    pub fn list_plan(&self, sections: &[Section]) -> (Vec<nav::ListSection>, usize) {
+        let info: Vec<nav::SectionInfo> = sections
+            .iter()
+            .map(|section| nav::SectionInfo {
+                has_title: !section.title.is_empty(),
+                completed: section.kind == SectionKind::Completed,
+                tasks: section.tasks.clone(),
+            })
+            .collect();
+        nav::plan_list(&info, self.completed_open, nav::MAX_ROWS)
+    }
+
+    /// Whether the main view is the list of tasks (a board and the planned month are the other
+    /// layouts of the same tasks: they have no rows the Preview follows).
+    #[must_use]
+    pub fn shows_list(&self) -> bool {
+        match &self.view {
+            View::List(_) => !self.board,
+            View::Smart(Smart::Scheduled) => !self.planned_month,
+            _ => true,
+        }
+    }
+
+    /// The rows of the task list in the order of the DOM (`None`: a title row); none while a board
+    /// or the month is shown.
+    #[must_use]
+    pub fn list_rows(&self, now: NaiveDateTime) -> Vec<Option<usize>> {
+        if !self.shows_list() {
+            return Vec::new();
+        }
+        let sections = self.sections(now);
+        nav::rows_of(&self.list_plan(&sections).0)
+    }
+
+    /// The selected task, when exactly one is selected.
+    #[must_use]
+    pub fn selected_task(&self) -> Option<&Task> {
+        self.selected_one().and_then(|i| self.tasks.get(i))
     }
 
     /// The tasks a drop lands: the dragged one, or the whole selection when it is part of it;
@@ -509,9 +652,15 @@ impl Tasks {
         let Some(key) = self.selection.step_in(shown, delta, extend, false).into_option() else {
             return;
         };
-        if !extend {
-            if let Some(t) = self.tasks.iter().find(|t| ListSelection::key_of(t.id.as_str()) == key) {
-                println!("AZTASKS_SELECTED {}", t.id);
+        let id = self
+            .tasks
+            .iter()
+            .find(|t| ListSelection::key_of(t.id.as_str()) == key)
+            .map(|t| t.id.clone());
+        if let Some(id) = id {
+            self.chose(&id);
+            if !extend {
+                println!("AZTASKS_SELECTED {id}");
             }
         }
     }
@@ -745,6 +894,8 @@ impl Tasks {
             .filter(|k| !gone.contains(k))
             .collect();
         self.selection.retain_in(kept);
+        self.ensure_selection();
+        self.sync_drafts();
         self.banners.retain(|id| !ids.contains(id));
         let n = undo.tasks.len();
         self.notice = match n {
@@ -953,6 +1104,8 @@ impl Tasks {
         if self.lists.is_empty() && self.tasks.is_empty() {
             if self.sample_requested {
                 self.add_sample(now);
+                // asked for on the command line (or by the scenario op): it is no news in the window
+                self.notice.clear();
             } else {
                 // The first list's name in its file: in the window's language.
                 self.new_list(&azul_appkit::l10n::t("aztasks-tasks"), "");
@@ -965,6 +1118,8 @@ impl Tasks {
                 self.view = View::Smart(Smart::Today);
             }
         }
+        self.ensure_selection();
+        self.sync_drafts();
         println!(
             "AZTASKS_LOADED {} {} {}",
             self.lists.len(),

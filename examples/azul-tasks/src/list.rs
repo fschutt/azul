@@ -1,13 +1,17 @@
-//! The task list pane (the shell's list slot): the reminder banner and the undo line, the
-//! view's header, the quick-add line with the chips of what it recognised, and the tasks in
-//! their sections - each a row (the plan's `TaskRow`): the check box, the title with its
-//! priority mark and flag, and a line of the due chip (red when overdue), the repeat, the
-//! list (in a smart list), the steps "2/4", the tags, a clip for attachments and the first
-//! line of the notes.
+//! The main view: the reminder banner and the notices, the quick-add line with the chips of what it
+//! recognised, and the tasks of the shown list as sections of rows - each row (the plan's `TaskRow`)
+//! the check box, the title with its priority mark and flag, and a line of the due chip (red when
+//! overdue), the repeat, the list (in a smart list), the steps "2/4", the tags, a clip for
+//! attachments and the first line of the notes.
 //!
-//! A click selects (Ctrl / Cmd adds, Shift extends); rows drag onto rows to reorder (or to
-//! move to another list in All / Flagged); the check box completes. Element ids for scripts:
-//! `#quick-add`, `#quick-add-button`, `#task-list`, `#task-<id>`, `#check-<id>`,
+//! The sections' title rows and the task rows are the DIRECT children of the one scroll box (the
+//! order `nav::rows_of` says), so that `azul_appkit::list::rows_in_view` can tell which task is at
+//! the list's top edge: while the list scrolls the SELECTION and the Preview follow it, a tap or a key
+//! holds them until the next scroll (`Tasks::scrolled`). A click selects (Ctrl / Cmd adds, Shift
+//! extends), a long press on a phone opens the task's sheet; rows drag onto rows to reorder (or to
+//! move to another list in All / Flagged); the check box completes. All text is in `rem`, so the
+//! system's text size reaches it; a row has a `min-height`, so it grows with its text. Element ids for
+//! scripts: `#quick-add`, `#quick-add-button`, `#task-list`, `#task-<id>`, `#check-<id>`,
 //! `#section-<key>`, `#reminder-banner`, `#undo`.
 
 use azul::{
@@ -25,14 +29,14 @@ use azul::{
 };
 use chrono::NaiveDateTime;
 
-use azul_appkit::l10n::{label, t, t_args, t_said, Arg, DateStyle};
+use azul_appkit::l10n::{label, t, t_args, t_said, Arg};
 
 use crate::{
     ids,
     model::{self, Priority, Reminder, Task},
     parse::PartKind,
     reminders,
-    state::{self, Confirm, Tasks},
+    state::{self, Sheet, Tasks},
     views::{self, Section, SectionKind, Smart, View},
 };
 
@@ -43,47 +47,52 @@ const DRAG_MIME: &str = "application/x-aztasks-task";
 
 const PANE: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
                     min-width: 0px;";
-const HEADER: &str = "display: flex; flex-direction: row; align-items: center; padding: 12px \
-                      16px 4px 16px; gap: 8px;";
-const HEADER_TITLE: &str = "font-size: 20px; font-weight: bold;";
-const HEADER_SUB: &str = "font-size: 12px; color: system:secondary-text;";
 const QUICK_ROW: &str = "display: flex; flex-direction: row; align-items: center; padding: 6px \
-                         16px; gap: 8px;";
+                         16px; gap: 8px; flex-shrink: 0;";
 const CHIPS_ROW: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: \
-                         center; padding: 0px 16px 6px 16px; gap: 6px;";
-const HINT: &str = "font-size: 11px; color: system:secondary-text;";
+                         center; padding: 0px 16px 6px 16px; gap: 6px; flex-shrink: 0;";
+const HINT: &str = "font-size: 0.6875rem; color: system:secondary-text;";
 const SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; \
                       overflow-y: auto; padding: 0px 8px 12px 8px;";
-const SECTION_TITLE: &str = "font-size: 11px; font-weight: bold; letter-spacing: 0.5px; \
-                             color: system:secondary-text; padding: 12px 8px 4px 8px;";
+const SECTION_TITLE: &str = "font-size: 0.6875rem; font-weight: bold; letter-spacing: 0.5px; \
+                             color: system:secondary-text; padding: 12px 8px 4px 8px; margin: 0px; \
+                             flex-shrink: 0;";
 // An overdue section is the theme's danger ink, a priority and a flag its warning ink. Under
 // flora the rows take its 3px corner and a selected row lies on the theme's selection - the
 // one every widget's list shows - not the scope's accent wash.
-const SECTION_OVERDUE: &str = "font-size: 11px; font-weight: bold; letter-spacing: 0.5px; \
-                               padding: 12px 8px 4px 8px; color: system:danger;";
-const ROW: &str = "display: flex; flex-direction: row; align-items: flex-start; padding: 6px \
-                   8px; gap: 8px; border-radius: 6px; border-bottom: 1px solid \
-                   system:separator; cursor: default; @theme(flora) { border-radius: 3px; }";
-const ROW_SELECTED: &str = "display: flex; flex-direction: row; align-items: flex-start; \
-                            padding: 6px 8px; gap: 8px; border-radius: 6px; border-bottom: 1px \
-                            solid transparent; background: var(--az-accent-soft, #e1e6e1); \
-                            @media (prefers-color-scheme: dark) { background: \
-                            var(--az-accent-soft, #2f4c39); } @theme(flora) { border-radius: \
-                            3px; background: system:selection-background; }";
+const SECTION_OVERDUE: &str = "font-size: 0.6875rem; font-weight: bold; letter-spacing: 0.5px; \
+                               padding: 12px 8px 4px 8px; margin: 0px; flex-shrink: 0; \
+                               color: system:danger;";
+// A row's declarations, its minimum height, then the blocks (the theme's corner, the selection's
+// ink): the blocks stand last, as the old rows had them.
+const ROW_DECLS: &str = "display: flex; flex-direction: row; align-items: flex-start; padding: 6px \
+                         8px; gap: 8px; border-radius: 6px; border-bottom: 1px solid \
+                         system:separator; cursor: default; flex-shrink: 0;";
+const ROW_BLOCKS: &str = "@theme(flora) { border-radius: 3px; }";
+const ROW_SELECTED_DECLS: &str = "display: flex; flex-direction: row; align-items: flex-start; \
+                                  padding: 6px 8px; gap: 8px; border-radius: 6px; border-bottom: 1px \
+                                  solid transparent; flex-shrink: 0; background: var(--az-accent-soft, #e1e6e1);";
+const ROW_SELECTED_BLOCKS: &str = "@media (prefers-color-scheme: dark) { background: \
+                                   var(--az-accent-soft, #2f4c39); } @theme(flora) { border-radius: \
+                                   3px; background: system:selection-background; }";
+/// A row is at least this tall: a finger's target on a phone, a pointer's row on a desktop; in
+/// `rem`, so it grows with the system's text size.
+const ROW_MIN_PHONE: &str = "min-height: 3rem;";
+const ROW_MIN_DESKTOP: &str = "min-height: 2.25rem;";
 const ROW_TEXT: &str = "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; \
                         gap: 2px;";
 const TITLE_LINE: &str = "display: flex; flex-direction: row; align-items: center; gap: 6px;";
-const TITLE: &str = "font-size: 14px;";
-const TITLE_DONE: &str = "font-size: 14px; color: system:secondary-text; text-decoration: \
+const TITLE: &str = "font-size: 0.875rem;";
+const TITLE_DONE: &str = "font-size: 0.875rem; color: system:secondary-text; text-decoration: \
                           line-through;";
 const META_LINE: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: \
-                         center; gap: 6px; font-size: 12px; color: system:secondary-text;";
-const PRIORITY: &str = "font-size: 13px; font-weight: bold; color: system:warning;";
+                         center; gap: 6px; font-size: 0.75rem; color: system:secondary-text;";
+const PRIORITY: &str = "font-size: 0.8125rem; font-weight: bold; color: system:warning;";
 const FLAG: &str = "color: system:warning;";
-const NOTES: &str = "font-size: 12px; color: system:secondary-text; overflow: hidden; \
-                     white-space: nowrap; text-overflow: ellipsis; max-width: 360px;";
-const BAR_ROW: &str = "display: flex; flex-direction: row; align-items: center; gap: 8px; \
-                       padding: 6px 16px 0px 16px;";
+const NOTES: &str = "font-size: 0.75rem; color: system:secondary-text; overflow: hidden; \
+                     white-space: nowrap; text-overflow: ellipsis; min-width: 0px;";
+const BAR_ROW: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; \
+                       gap: 8px; padding: 6px 16px 0px 16px; flex-shrink: 0;";
 
 // ==== Row data ====
 
@@ -115,10 +124,11 @@ fn with_row(
     crate::with_tasks(&mut app, info, |info, app, s| f(info, app, s, &id))
 }
 
-// ==== The pane ====
+// ==== The view ====
 
-/// The task list pane at `now`.
-pub fn pane(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
+/// The main view at `now`: the bars over the list (a reminder, a problem, a question, a notice), the
+/// quick-add line with its chips, and the tasks in the layout the view shows.
+pub fn view(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
     let mut pane = Dom::create_div().with_id(ids::TASK_PANE).with_css(PANE);
     if let Some(banner) = reminder_banner(s, app, now) {
         pane.add_child(banner);
@@ -130,15 +140,18 @@ pub fn pane(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
                     InfoBar::create(problem.as_str())
                         .with_kind(AlertKind::Danger)
                         .with_icon("error")
-                        .dom(),
+                        .dom()
+                        .with_css("flex-grow: 1; min-width: 12rem;"),
                 ),
             );
         }
     }
+    if let Some(bar) = crate::chrome::confirm_bar(s, app, now) {
+        pane.add_child(bar);
+    }
     if let Some(line) = undo_line(s, app) {
         pane.add_child(line);
     }
-    pane.add_child(header(s, app, now));
     pane.add_child(quick_add(s, app));
     if let Some(chips) = quick_chips(s, app, now) {
         pane.add_child(chips);
@@ -169,7 +182,7 @@ fn reminder_banner(s: &Tasks, app: &RefAny, _now: NaiveDateTime) -> Option<Dom> 
                     .with_action(label("aztasks-group-show"))
                     .with_on_action(app.clone(), on_banner_show as ButtonOnClickCallbackType)
                     .dom()
-                    .with_css("flex-grow: 1;"),
+                    .with_css("flex-grow: 1; min-width: 12rem;"),
             )
             .with_child(
                 Button::create(label("aztasks-snooze"))
@@ -194,7 +207,7 @@ fn undo_line(s: &Tasks, app: &RefAny) -> Option<Dom> {
     let mut row = Dom::create_div()
         .with_id(ids::NOTICE)
         .with_css(BAR_ROW)
-        .with_child(Dom::create_span_with_text(s.notice.as_str()).with_css("font-size: 13px;"));
+        .with_child(Dom::create_span_with_text(s.notice.as_str()).with_css("font-size: 0.8125rem; min-width: 0px; overflow-wrap: anywhere;"));
     if s.undo.is_some() {
         row.add_child(
             Button::with_type(label("aztasks-undo"), ButtonType::Link)
@@ -211,87 +224,6 @@ fn undo_line(s: &Tasks, app: &RefAny) -> Option<Dom> {
             .with_accessibility_name(label("aztasks-close-notice")),
     );
     Some(row)
-}
-
-/// The view's title, a line under it, and its commands.
-fn header(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
-    let today = now.date();
-    let (title, sub) = match &s.view {
-        View::Smart(Smart::Today) => (
-            t("kit-date-today"),
-            model::said(DateStyle::WeekdayDayMonth, today),
-        ),
-        View::Smart(smart) => {
-            let n = views::smart_count(*smart, &s.tasks, today);
-            let what = if *smart == Smart::Completed {
-                "aztasks-count-completed"
-            } else {
-                "aztasks-status-open"
-            };
-            (smart.label(), t_args(what, &[("count", Arg::from(n))]))
-        }
-        View::List(id) => {
-            let name = s.list_name(id);
-            let group = s
-                .list_index(id)
-                .map(|i| s.lists[i].group.clone())
-                .unwrap_or_default();
-            let open = views::list_count(id, &s.tasks);
-            let open = t_args("aztasks-status-open", &[("count", Arg::from(open))]);
-            let sub = if group.is_empty() {
-                open
-            } else {
-                format!("{group} \u{b7} {open}")
-            };
-            (name, sub)
-        }
-        View::Tag(tag) => (format!("#{tag}"), t("aztasks-tagged-tasks")),
-        View::Search(q) => (
-            t_args("aztasks-search-title", &[("query", Arg::from(q.as_str()))]),
-            t("aztasks-search-what"),
-        ),
-    };
-    let mut text = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1;")
-        .with_child(Dom::create_h2_with_text(title).with_id(ids::VIEW_TITLE).with_css(HEADER_TITLE))
-        .with_child(Dom::create_span_with_text(sub).with_css(HEADER_SUB));
-    if let View::List(id) = &s.view {
-        if let Some(i) = s.list_index(id) {
-            let dot = Dom::create_div().with_css(format!(
-                "width: 10px; height: 10px; border-radius: 5px; background: {}; @media \
-                 (prefers-color-scheme: dark) {{ background: {}; }}",
-                s.lists[i].color.hex(false),
-                s.lists[i].color.hex(true)
-            ));
-            text = Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px; flex-grow: 1;")
-                .with_child(dot)
-                .with_child(text);
-        }
-    }
-    let mut row = Dom::create_div().with_css(HEADER).with_child(text);
-    match &s.view {
-        View::List(_) => row.add_child(
-            Button::create(label("aztasks-list-settings"))
-                .with_icon("tune")
-                .with_on_click(app.clone(), on_list_settings as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::LIST_SETTINGS),
-        ),
-        View::Smart(Smart::Completed) => row.add_child(
-            Button::create(label("aztasks-clear-older-than-30"))
-                .with_icon("delete_sweep")
-                .with_on_click(app.clone(), on_clear_completed as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::CLEAR_COMPLETED),
-        ),
-        _ => {}
-    }
-    // "List | Month" on Scheduled, "List | Board" on a list (`layouts.rs`).
-    if let Some(switch) = crate::layouts::switch(s, app) {
-        row.add_child(switch);
-    }
-    row
 }
 
 /// The quick-add line: the field and "Add".
@@ -311,7 +243,7 @@ fn quick_add(s: &Tasks, app: &RefAny) -> Dom {
                 .with_on_virtual_key_down(app.clone(), on_quick_key as TextInputOnVirtualKeyDownCallbackType)
                 .dom()
                 .with_id(ids::QUICK_ADD)
-                .with_css("flex-grow: 1;"),
+                .with_css("flex-grow: 1; min-width: 0px;"),
         )
         .with_child(
             Button::with_type(label("aztasks-add"), ButtonType::Primary)
@@ -332,7 +264,7 @@ fn quick_chips(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Dom> {
         return None;
     }
     let mut row = Dom::create_div().with_id(ids::QUICK_CHIPS).with_css(CHIPS_ROW).with_child(
-        Dom::create_span_with_text(format!("\u{201c}{}\u{201d}", parsed.title)).with_css("font-size: 12px;"),
+        Dom::create_span_with_text(format!("\u{201c}{}\u{201d}", parsed.title)).with_css("font-size: 0.75rem;"),
     );
     for part in &parsed.parts {
         let kind = match part.kind {
@@ -370,14 +302,29 @@ fn body(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
     if sections.iter().all(|x| x.tasks.is_empty()) {
         return empty_state(s, app);
     }
+    let (plan, left_out) = s.list_plan(&sections);
+    let show_list = !matches!(s.view, View::List(_));
     let mut scroll = Dom::create_div()
         .with_id(ids::TASK_LIST)
         .with_css(SCROLL)
         .with_accessibility_name(label("aztasks-tasks"));
-    for section in &sections {
-        scroll.add_child(section_dom(s, app, section, now));
+    // The title rows and the rows of the tasks are the box's direct children, in the order of
+    // `nav::rows_of`: the rows the list reports in view are told apart from them by their place.
+    for (section, built) in sections.iter().zip(&plan) {
+        if built.header {
+            scroll.add_child(header_dom(s, app, section));
+        }
+        for &i in &built.tasks {
+            scroll.add_child(row(s, app, &s.tasks[i], now, show_list));
+        }
     }
-    scroll
+    if left_out > 0 {
+        scroll.add_child(
+            Dom::create_span_with_text(t_args("aztasks-more-tasks", &[("count", Arg::from(left_out))]))
+                .with_css(format!("{HINT} padding: 8px; flex-shrink: 0;")),
+        );
+    }
+    scroll.with_callback(EventFilter::Hover(HoverEventFilter::ScrollEnd), app.clone(), on_list_scrolled)
 }
 
 /// What an empty view says.
@@ -416,39 +363,24 @@ fn empty_state(s: &Tasks, app: &RefAny) -> Dom {
     ShellEmptyState::create(title).with_icon(icon).with_detail(label(detail)).dom()
 }
 
-/// One section: its header (a fold button for "Completed (n)") and its rows.
-fn section_dom(s: &Tasks, app: &RefAny, section: &Section, now: NaiveDateTime) -> Dom {
-    let mut out = Dom::create_section()
-        .with_id(ids::section(&section.key))
-        .with_css("display: flex; flex-direction: column;");
-    let folded = section.kind == SectionKind::Completed && !s.completed_open;
+/// A section's title row (a fold button for "Completed (n)"): a direct child of the scroll box.
+fn header_dom(s: &Tasks, app: &RefAny, section: &Section) -> Dom {
     match section.kind {
         SectionKind::Completed => {
-            let arrow = if folded { "\u{25b8}" } else { "\u{25be}" };
-            out.add_child(
-                Button::with_type(format!("{arrow} {}", section.title), ButtonType::Link)
-                    .with_on_click(app.clone(), on_fold_completed as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_id(ids::COMPLETED_TOGGLE)
-                    .with_css("align-self: flex-start; margin: 8px 0px 4px 0px;"),
-            );
+            let arrow = if s.completed_open { "\u{25be}" } else { "\u{25b8}" };
+            Button::with_type(format!("{arrow} {}", section.title), ButtonType::Link)
+                .with_on_click(app.clone(), on_fold_completed as ButtonOnClickCallbackType)
+                .dom()
+                .with_id(ids::COMPLETED_TOGGLE)
+                .with_css("align-self: flex-start; margin: 8px 0px 4px 0px; flex-shrink: 0;")
         }
-        SectionKind::Overdue => {
-            out.add_child(Dom::create_h3_with_text(section.title.to_uppercase()).with_css(SECTION_OVERDUE));
-        }
-        SectionKind::Plain if !section.title.is_empty() => {
-            out.add_child(Dom::create_h3_with_text(section.title.to_uppercase()).with_css(SECTION_TITLE));
-        }
-        SectionKind::Plain => {}
+        SectionKind::Overdue => Dom::create_h3_with_text(section.title.to_uppercase())
+            .with_id(ids::section(&section.key))
+            .with_css(SECTION_OVERDUE),
+        SectionKind::Plain => Dom::create_h3_with_text(section.title.to_uppercase())
+            .with_id(ids::section(&section.key))
+            .with_css(SECTION_TITLE),
     }
-    if folded {
-        return out;
-    }
-    let show_list = !matches!(s.view, View::List(_));
-    for &i in &section.tasks {
-        out.add_child(row(s, app, &s.tasks[i], now, show_list));
-    }
-    out
 }
 
 /// One task's row.
@@ -548,10 +480,16 @@ fn row(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime, show_list: bool) -
         text.add_child(Dom::create_span_with_text(first.trim()).with_css(NOTES));
     }
 
+    let (decls, blocks) = if selected {
+        (ROW_SELECTED_DECLS, ROW_SELECTED_BLOCKS)
+    } else {
+        (ROW_DECLS, ROW_BLOCKS)
+    };
+    let min = if s.phone { ROW_MIN_PHONE } else { ROW_MIN_DESKTOP };
     let mut row = Dom::create_div()
         .with_id(ids::task_row(&t.id))
         .with_class(ids::TASK_ROW_CLASS)
-        .with_css(if selected { ROW_SELECTED } else { ROW })
+        .with_css(format!("{decls} {min} {blocks}"))
         .with_tab_index(TabIndex::Auto)
         .with_accessibility_name(t.title.as_str())
         .with_attribute(AttributeType::draggable(true))
@@ -564,6 +502,11 @@ fn row(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime, show_list: bool) -
         EventFilter::Hover(HoverEventFilter::MouseDown),
         row_ref(app, &t.id),
         on_row_down,
+    );
+    row.add_callback(
+        EventFilter::Hover(HoverEventFilter::LongPress),
+        row_ref(app, &t.id),
+        on_row_long_press,
     );
     row.add_callback(
         EventFilter::Hover(HoverEventFilter::DragStart),
@@ -591,6 +534,34 @@ pub(crate) extern "C" fn on_row_down(mut data: RefAny, mut info: CallbackInfo) -
         s.select(id, mods.shift, mods.primary_down());
         s.sync_drafts();
     })
+}
+
+/// A long press on a task (a phone): the task is chosen and its sheet opens.
+extern "C" fn on_row_long_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_row(&mut data, &mut info, |_info, _app, s, id| {
+        if !s.phone {
+            return;
+        }
+        s.select(id, false, false);
+        s.sync_drafts();
+        s.sheet = Some(Sheet::Task(id.to_string()));
+    })
+}
+
+/// The list's scroll came to rest: the SELECTION and the Preview follow the task at the top edge
+/// unless a choice holds them (`Tasks::scrolled`, `azul_appkit::follow`).
+extern "C" fn on_list_scrolled(mut data: RefAny, info: CallbackInfo) -> Update {
+    let Some((first, end)) = azul_appkit::list::rows_in_view(&info) else {
+        return Update::DoNothing;
+    };
+    let Some(mut s) = data.downcast_mut::<Tasks>() else {
+        return Update::DoNothing;
+    };
+    if s.scrolled(first, end) {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
 }
 
 extern "C" fn on_check(mut data: RefAny, mut info: CallbackInfo, _state: CheckBoxState) -> Update {
@@ -745,27 +716,6 @@ extern "C" fn on_quick_add_click(mut data: RefAny, mut info: CallbackInfo) -> Up
 extern "C" fn on_fold_completed(mut data: RefAny, mut info: CallbackInfo) -> Update {
     crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
         s.completed_open = !s.completed_open;
-    })
-}
-
-extern "C" fn on_list_settings(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        if let View::List(id) = s.view.clone() {
-            s.commit_drafts();
-            s.selection.clear();
-            s.editing_list = Some(id.clone());
-            if let Some(i) = s.list_index(&id) {
-                s.drafts.list = id;
-                s.drafts.list_name = s.lists[i].name.clone();
-                s.drafts.list_group = s.lists[i].group.clone();
-            }
-        }
-    })
-}
-
-extern "C" fn on_clear_completed(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
-        s.confirm = Some(Confirm::ClearCompleted);
     })
 }
 

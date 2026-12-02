@@ -370,7 +370,6 @@ fn files_old_items_are_all_behind_the_more_button_once_each() {
             MoreAction::NewList,
             MoreAction::Import,
             MoreAction::Export,
-            MoreAction::Share,
             MoreAction::Settings,
             MoreAction::Shortcuts,
             MoreAction::About,
@@ -393,9 +392,8 @@ fn a_more_tag_leads_back_to_its_action_and_the_lines_are_no_rows() {
 }
 
 #[test]
-fn only_the_exports_need_tasks() {
+fn only_the_export_needs_tasks() {
     assert!(needs_tasks(MoreAction::Export));
-    assert!(needs_tasks(MoreAction::Share));
     for action in [MoreAction::NewList, MoreAction::Import, MoreAction::Settings, MoreAction::Close] {
         assert!(!needs_tasks(action), "{action:?}");
     }
@@ -519,4 +517,25 @@ fn the_sample_waits_for_the_load_fills_an_empty_folder_and_never_twice() {
     assert_eq!(sample_step(false, 9), SampleStep::AfterLoad);
     assert_eq!(sample_step(true, 0), SampleStep::Add);
     assert_eq!(sample_step(true, 1), SampleStep::Skip);
+}
+
+// ---- the layouts ----
+
+#[test]
+fn a_board_shows_only_for_a_list_and_the_month_only_for_scheduled() {
+    assert_eq!(layout_now(true, false, true, false), Layout::Board);
+    assert_eq!(layout_now(true, false, false, true), Layout::List, "the month switch is Scheduled's");
+    assert_eq!(layout_now(false, true, false, true), Layout::Month);
+    assert_eq!(layout_now(false, true, true, false), Layout::List, "the board switch is a list's");
+    assert_eq!(layout_now(false, false, true, true), Layout::List, "Today has only the list");
+}
+
+#[test]
+fn a_layout_says_why_it_cannot_be_chosen() {
+    assert_eq!(layout_why_not(Layout::List, false, false), None);
+    assert_eq!(layout_why_not(Layout::Board, true, false), None);
+    assert_eq!(layout_why_not(Layout::Board, false, true), Some("aztasks-layout-board-needs-list"));
+    assert_eq!(layout_why_not(Layout::Month, false, true), None);
+    assert_eq!(layout_why_not(Layout::Month, true, false), Some("aztasks-layout-month-needs-scheduled"));
+    assert_eq!(LAYOUTS, [Layout::List, Layout::Board, Layout::Month]);
 }

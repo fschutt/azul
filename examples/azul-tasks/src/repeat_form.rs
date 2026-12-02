@@ -115,7 +115,7 @@ pub fn only_the_number_changed(before: Option<&Repeat>, after: Option<&Repeat>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detail::{preset_repeat, REPEATS};
+    use crate::schedule::{preset_repeat, REPEATS};
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()

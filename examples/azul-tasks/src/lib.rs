@@ -1,17 +1,23 @@
-//! AzTasks: to-dos and reminders on the public azul API, laid out like Outlook 2010's Tasks
-//! on the three-pane PIM shell (`PimShell`, S4):
+//! AzTasks: to-dos and reminders on the public azul API, a heavy app on azul's app frame (the widget
+//! family every heavy Azlin app shares: `AppFrame`, `Sidebar`, `Preview`, `LocationBar`, `ActionSheet`):
 //!
-//! - the navigation pane (`nav.rs`): smart lists with counts (Today, Upcoming, Scheduled,
-//!   Flagged, All, Completed), the lists in their groups, the tags; a search line;
-//! - the task list (`list.rs`): a quick-add line that reads "Pay rent tomorrow 9am #home
-//!   !high" (`parse.rs`, English and German) with chips of what it recognised, the tasks in
-//!   sections, each row with its check box, priority, flag, due chip (red when overdue),
-//!   repeat, list, steps, tags, files and notes; multi-select, drag to reorder;
-//! - the detail pane (`detail.rs`, `listedit.rs`): title, steps, due date and time, repeat
-//!   (presets and an editor), reminder, priority, flag, list, tags, notes, attachments;
-//! - the ribbon (HOME / VIEW, FILE for the backstage: settings on `ShellSettingsLayout`,
-//!   keyboard shortcuts, about), the To-Do bar, the status bar with the save state, the
+//! - the SIDEBAR (`ui_sidebar.rs`, the plan is `nav.rs`): smart lists with counts (Today, Upcoming,
+//!   Scheduled, Flagged, All, Completed), the lists in their groups, the tags; a search line; collapsed
+//!   it is the 18 px rail with quick-access buttons (New task last, nearest the thumb);
+//! - the MAIN VIEW (`list.rs`, `layouts.rs`): a quick-add line that reads "Pay rent tomorrow 9am #home
+//!   !high" (`parse.rs`, English and German) with chips of what it recognised, the tasks in sections,
+//!   each row with its check box, priority, flag, due chip (red when overdue), repeat, list, steps,
+//!   tags, files and notes; multi-select, drag to reorder; or a list's board, or the planned month;
+//! - the PREVIEW (`ui_preview.rs`, `detail.rs`, `listedit.rs`): the task itself, its schedule, steps,
+//!   notes, properties and files behind (?) buttons; the selection and the Preview follow the task at
+//!   the top edge of the list while it scrolls (a phone's bottom pane too);
+//! - the RIBBON (`ui_ribbon.rs`: Home and View - the views, the sorting, the sharing, the recurring
+//!   rules) with File as the LOCATION (`ui_location.rs`; File's old items - settings, import and
+//!   export, shortcuts, about, close - behind its `...`: `ui_more.rs`, a menu on a desktop and the
+//!   quick-action sheet of `ui_sheet.rs` on a phone), the To-Do bar, the footer (`ui_status.rs`), the
 //!   command palette (Cmd+K) - `chrome.rs`, `backstage.rs`.
+//!
+//! The frame is `ui_frame.rs`; the commands every control runs are `chrome::Command`.
 //!
 //! Durable data are files in the layout of the user's S3 bucket (the azlin cloud storage
 //! split): `tasks/<list>/<task>.json`, `tasks/<list>/list.json`, attachments next to their
@@ -22,7 +28,9 @@
 //!
 //! Environment: `AZTASKS_DATA` - the data folder (default `AZLIN_DATA`, the Azlin apps' data
 //! root, else `<user data dir>/Azlin`);
-//! `AZTASKS_TICK_MS` - how often reminders are checked (default 5000).
+//! `AZTASKS_TICK_MS` - how often reminders are checked (default 5000);
+//! `AZTASKS_FORM=phone|desktop` - build the phone's layout or the desktop's whatever the window is
+//! (the pictures and the scenario files of a desktop window use it for the phone preset).
 //! Command line: `args.rs` (`--sample`, `--data`, `--screen`, `--theme`, `--mode`, `--view`,
 //! `--size`). On stdout, for scripts: see `state.rs` and `jobs.rs`, plus `AZTASKS_REMINDER
 //! <task>` and `AZTASKS_NOTIFICATION <kind> <task>`.
@@ -32,6 +40,7 @@ pub mod args;
 pub mod backstage;
 pub mod chrome;
 pub mod detail;
+pub mod e2e_ops;
 pub mod ids;
 pub mod jobs;
 pub mod l10n;
@@ -48,8 +57,18 @@ pub use azul_pim::repeat as recur;
 pub mod reminders;
 pub mod repeat_form;
 pub mod sample;
+pub mod schedule;
+pub mod share;
 pub mod state;
 pub mod store;
+pub mod ui_frame;
+pub mod ui_location;
+pub mod ui_more;
+pub mod ui_preview;
+pub mod ui_ribbon;
+pub mod ui_sheet;
+pub mod ui_sidebar;
+pub mod ui_status;
 pub mod views;
 // To-dos as iCalendar: azul-pim's, shared with the Azlin Bridge's CalDAV task lists.
 pub use azul_pim::vtodo;
@@ -58,12 +77,12 @@ use std::{path::PathBuf, sync::Arc};
 
 use azul::{
     css::DarkLightMode,
-    dom::VirtualKeyCode,
+    dom::{DomNodeId, ScrollIntoViewOptions, VirtualKeyCode},
     file::FilePath,
     notification::{Notification, NotificationEventType, NotificationSound},
     option::OptionDarkLightMode,
     prelude::*,
-    shells::{PimShell, ShellThemeAccent, ShellThemeScope},
+    shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
     time::SystemTimeDiff,
     window::{PlatformCapability, WindowDecorations},
@@ -77,6 +96,11 @@ use crate::{
     state::{Page, Tasks},
     views::{Smart, View},
 };
+
+/// The environment variable that asks for the phone's layout (`phone`) or the desktop's (`desktop`)
+/// whatever the window is: what the scenarios and the pictures of a desktop window use for the phone
+/// preset.
+pub const FORM_VAR: &str = "AZTASKS_FORM";
 
 /// The data folder's variable.
 const DATA_VAR: &str = "AZTASKS_DATA";
@@ -112,44 +136,27 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     azul_appkit::l10n::begin_layout(&info);
     let theme = info.get_theme().as_str().to_string();
     let app = data.clone();
+    // Whether this layout is a phone's, by the engine's rule (it sees a desktop window that simulates a
+    // phone): what an event handler asks.
+    if let Some(mut s) = data.downcast_mut::<Tasks>() {
+        s.phone = azul_appkit::form::phone_of(s.form);
+    }
     let Some(guard) = data.downcast_ref::<Tasks>() else {
         return Dom::create_body();
     };
     let s = &*guard;
     let now = state::now();
 
-    let mut list_column = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
-    if let Some(bar) = chrome::confirm_bar(s, &app, now) {
-        list_column.add_child(bar);
-    }
-    list_column.add_child(list::pane(s, &app, now));
-
-    let mut pim = PimShell::create(
-        nav::pane(s, &app, now.date()),
-        list_column,
-        detail::pane(s, &app, now),
-    )
-    .with_list_label(azul_appkit::l10n::label("aztasks-tasks"))
-    // LOOK 2026-10-03: the list was narrow (the reminder banner wrapped, "Dismiss" was cut) and
-    // the reading pane far too wide; the navigation pane's lists were cut at its right edge.
-    .with_navigation_ratio(0.22)
-    .with_list_ratio(0.6);
-    if s.show_todo_bar {
-        pim = pim.with_todo_bar(chrome::todo_bar(s, &app, now));
-    }
-    // The chrome is the OfficeShell's.
-    let mut shell = pim
-        .office_shell()
-        .with_title_row(chrome::title_row())
-        .with_status_bar(chrome::status_bar(s, &app, now));
-    shell = match s.page {
-        Some(page) => shell.with_backstage(backstage::backstage(s, &app, page, &theme, dark)),
-        None => shell.with_ribbon(chrome::ribbon(s, &app, &theme, dark)),
+    // File's pages (settings, shortcuts, about) replace the frame; the frame is everything else.
+    let content = match s.page {
+        Some(page) => Dom::create_div()
+            .with_css("display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+            .with_child(backstage::backstage(s, &app, page, &theme, dark)),
+        None => ui_frame::frame(s, &app, &info, now, &theme, dark),
     };
     let root = Dom::create_div()
         .with_css("position: relative; display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
-        .with_child(shell.dom())
+        .with_child(content)
         .with_child(chrome::palette(s, &app));
     // LOOK: a hand-styled <body> kept the UA's 8 px margin (a white strip at the left and
     // bottom); the theme scope's own body (SMALL6) fills the window.
@@ -157,6 +164,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_accent(ShellThemeAccent::Leaf)
         .body()
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::DroppedFile),
+            app.clone(),
+            detail::on_file_dropped,
+        )
         .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
             app,
@@ -288,6 +300,8 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return with_tasks(&mut data, &mut info, |_info, _app, s| {
             if s.palette.is_some() {
                 s.palette = None;
+            } else if s.sheet.is_some() {
+                s.sheet = None;
             } else if s.confirm.is_some() {
                 s.confirm = None;
             } else if s.page.is_some() {
@@ -300,9 +314,10 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     }
     if free && !cmd && matches!(key, VirtualKeyCode::Up | VirtualKeyCode::Down) && !mods.alt {
         info.prevent_default();
-        return with_tasks(&mut data, &mut info, |_info, _app, s| {
+        return with_tasks(&mut data, &mut info, |info, _app, s| {
             s.step_selection(key == VirtualKeyCode::Down, mods.shift);
             s.sync_drafts();
+            reveal_selected(info, s);
         });
     }
     let Some(command) = command_of(key, cmd, mods.alt, focus) else {
@@ -316,6 +331,19 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             chrome::run(info, app, s, command);
         }
     })
+}
+
+/// Scrolls the row of the selected task into view (a key moved the selection past the list's edge); the
+/// list reports that scroll as the selection's own, so the Preview stays on the task the key chose.
+fn reveal_selected(info: &mut CallbackInfo, s: &Tasks) {
+    let Some(task) = s.selected_task() else {
+        return;
+    };
+    let dom = info.get_hit_node().dom;
+    let node = info.get_node_id_by_id_attribute(dom, ids::task_row(&task.id));
+    if node.into_raw() != 0 {
+        info.scroll_node_into_view(DomNodeId { dom, node }, ScrollIntoViewOptions::nearest());
+    }
 }
 
 // ==== Reminders ====
@@ -570,7 +598,13 @@ pub fn start() {
     azul_appkit::ui::add_kit_icons(&mut config);
     // AzTasks' words after appkit's; the run's language (`--language`, else the file's).
     crate::l10n::register(&mut config);
+    // The debug server's op that loads the sample (a phone has no command line).
+    e2e_ops::register_ops(&mut config);
     s.language = appearance::language(&args, &s.appearance);
+    // Desktop or phone: `AZTASKS_FORM`, else the window decides; a phone starts with the drawer shut (the
+    // rail), a desktop with the sidebar open.
+    s.form = azul_appkit::form::form_from_env(FORM_VAR);
+    s.sidebar = azul_appkit::form::initial_sidebar(s.form, azul_appkit::form::touch_platform(), false);
     let app = App::create(RefAny::new(s), config);
     let mut window = WindowCreateOptions::create(layout);
     let (w, h) = args.size.unwrap_or((1280.0, 800.0));

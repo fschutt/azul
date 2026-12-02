@@ -258,11 +258,17 @@ def tasks_walk(w, app, label):
 
     w.step("desktop a task selected", lambda: (first_task(), w.shot(d, "task-selected")))
     if label == "after":
+        # the Preview's first (?) (the schedule) opens its popover over the window; Escape closes it
+        w.step("desktop preview details", lambda: (app.click(selector=".__azul-native-preview-help"), app.frame(3), w.shot(d, "preview-schedule"), app.key("escape"), app.frame(2)))
         w.step("desktop rail", lambda: (app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3), w.shot(d, "rail"), app.click(selector=".__azul-native-sidebar-toggle"), app.frame(3)))
         w.step("desktop file tab is the location", lambda: (app.click(text="File"), app.frame(3), w.shot(d, "file-location")))
+        w.step("desktop home ribbon", lambda: (app.click(text="Home"), app.frame(3), w.shot(d, "home-ribbon")))
+        w.step("desktop view ribbon", lambda: (app.click(text="View"), app.frame(3), w.shot(d, "view-ribbon"), app.click(text="Home"), app.frame(2)))
     for form in (PIXEL8, IPHONE, SMALL, PIXEL8_LANDSCAPE, TABLET):
         w.window(form)
         mode(app, "light")
+        if label == "after" and form in (PIXEL8, IPHONE, SMALL):
+            w.step("%s drawer shut" % form[0], lambda: phone_rail(app))
         w.step("%s first look" % form[0], lambda f=form: w.shot(f, "first-look", audit=True))
         if form is PIXEL8:
             w.step("phone dark", lambda f=form: (mode(app, "dark"), w.shot(f, "dark", audit=True), mode(app, "light")))

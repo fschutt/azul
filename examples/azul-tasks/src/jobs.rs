@@ -13,13 +13,23 @@ use std::{
 };
 
 use azul::{prelude::*, url::Url};
-use azul_storage::{Drive, DriveError, LocalDrive};
+use azul_appkit::arrive::{self, Refusal};
+use azul_storage::{Drive, DriveError};
 
 use crate::{
     model::Attachment,
     state::{self, Tasks},
     store::{self, Write},
 };
+
+/// The most bytes of an iCalendar file the import reads. A list of thousands of to-dos is some
+/// hundred KiB; a larger file is no task list and is refused with its size, never cut (the end of a
+/// list that is silently lost is worse than none).
+pub const MAX_IMPORT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The most bytes of one attachment: the file is copied whole next to its task, so a larger one is
+/// refused with its size instead of filling the memory.
+pub const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A piece of blocking work.
 pub enum Job {
@@ -58,7 +68,7 @@ enum Outcome {
     Files(Result<usize, DriveError>),
     ImportRead {
         path: PathBuf,
-        result: Result<String, String>,
+        result: Result<String, Refusal>,
     },
 }
 
@@ -101,15 +111,7 @@ fn run(drive: &dyn Drive, job: Job) -> Outcome {
                 .try_fold(0, |n, p| store::delete_files(drive, p).map(|m| n + m)),
         ),
         Job::ReadImport(path) => {
-            let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let result = LocalDrive::new(folder)
-                .get(&name)
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .map_err(|e| e.to_string());
+            let result = arrive::read_text(&path, MAX_IMPORT_BYTES).map(|file| file.text);
             Outcome::ImportRead { path, result }
         }
     }
@@ -231,6 +233,15 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
             eprintln!("[aztasks] {}", s.load_error);
         }
         Outcome::Batch(result) => {
+            // An export the user wants shared goes to the share sheet once its file has landed.
+            if let Some(key) = s.pending_share.clone() {
+                if result.done.contains(&key) {
+                    s.pending_share = None;
+                    let path = s.root.join(&key);
+                    let title = azul_appkit::l10n::t("aztasks-tasks");
+                    println!("AZTASKS_SHARED {} {}", path.display(), crate::share::share_out(&mut info, &path, &title));
+                }
+            }
             for key in &result.done {
                 println!("AZTASKS_SAVED {key}");
             }
@@ -306,13 +317,10 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                         ),
                     }
                 }
-                Err(e) => azul_appkit::l10n::t_args(
-                    "aztasks-import-unreadable",
-                    &[
-                        ("file", azul_appkit::l10n::Arg::from(path.display().to_string())),
-                        ("why", azul_appkit::l10n::Arg::from(e.to_string())),
-                    ],
-                ),
+                // The kit's words for a file that does not arrive (missing, a folder, too large, no text).
+                Err(refusal) => {
+                    azul_appkit::l10n::t_phrase(&refusal.phrase(&arrive::file_label(&path)))
+                }
             };
         }
     }

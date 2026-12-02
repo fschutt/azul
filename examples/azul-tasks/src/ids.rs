@@ -17,7 +17,14 @@ macro_rules! names {
 }
 
 names! {
-    // ---- the navigation pane ----
+    // ---- the window's frame (the widget family's roots) ----
+    FRAME = "frame";
+    SIDEBAR = "sidebar";
+    RIBBON = "ribbon";
+    PREVIEW = "preview";
+    FOOTER = "footer";
+    TODO_BAR = "todo-bar";
+    // ---- the sidebar ----
     SEARCH = "search";
     NEW_LIST = "new-list";
     // ---- the task list ----
