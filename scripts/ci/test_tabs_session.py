@@ -191,6 +191,19 @@ class IosTabsJobDevicesTests(unittest.TestCase):
         self.assertEqual(out, "iPhone 16 Pro|iPhone SE (3rd generation)|")
 
 
+class IdbProbeTests(unittest.TestCase):
+    """ios_idb_probe.sh: one macOS job that asks whether idb gives the Simulator a REAL touch (a tap and a swipe) on a runner"""
+    TEXT = (HERE / "ios_idb_probe.sh").read_text(encoding="utf-8")
+
+    def test_the_job_installs_idb_taps_swipes_and_says_the_verdict(self):
+        for needle in ("brew install idb-companion", "fb-idb", "idb ui tap", "idb ui swipe", "IDB WORKS", "verdict.txt"):
+            self.assertIn(needle, self.TEXT)
+
+    def test_the_script_is_valid_shell(self):
+        import subprocess
+        self.assertEqual(subprocess.run(["bash", "-n", str(HERE / "ios_idb_probe.sh")]).returncode, 0)
+
+
 class QaScenarioFilesTests(unittest.TestCase):
     """scripts/ci/scenarios/*.json: QA's own probe scenarios (run through e2e_job.sh like any scenario file): valid JSON, a list of tests, every step an op"""
 
