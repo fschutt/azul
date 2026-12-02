@@ -8651,7 +8651,16 @@ mod tests {
 
     /// A ribbon of six tabs in the status bar's band of a Pixel 8 (`TabStyle::TouchPills`, the camera between two lanes),
     /// the tab shown from [`RibbonUiState::active_tab`]: what the showcase's "Ribbon in the band" and a phone's AzWriter show.
-    extern "C" fn ribbon_band_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    extern "C" fn ribbon_band_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+        six_tab_ribbon(data, true)
+    }
+
+    /// The same six tabs as a plain row of touch pills, with no status bar band (no camera, no lanes).
+    extern "C" fn ribbon_row_layout(data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+        six_tab_ribbon(data, false)
+    }
+
+    fn six_tab_ribbon(mut data: RefAny, in_the_band: bool) -> Dom {
         use azul_core::{
             display_features::{DisplayFeatures, DisplayPreset},
             geom::LogicalSize,
@@ -8684,15 +8693,17 @@ mod tests {
                 )
             })
             .collect();
-        let ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
+        let mut ribbon = Ribbon::new(RibbonTabVec::from_vec(tabs))
             .with_active_tab(active)
             .with_tab_style(TabStyle::TouchPills)
             .with_theme(UiTheme::Flora)
-            .with_status_bar(band)
             .with_on_tab_click(
                 data.clone(),
                 on_ribbon_tab as azul_layout::widgets::ribbon::RibbonOnTabClickCallbackType,
             );
+        if in_the_band {
+            ribbon = ribbon.with_status_bar(band);
+        }
         Dom::create_body()
             .with_css("margin: 0px;")
             .with_child(ribbon.dom_desktop())
@@ -8756,6 +8767,62 @@ mod tests {
             r.origin.x + r.size.width / 2.0,
             r.origin.y + r.size.height / 2.0,
         ))
+    }
+
+    /// What the layout holds for the nodes of the ribbon's rows (the classes the tab rows carry), as one line: for each, its
+    /// parent, whether the layout tree has a box for it and how big the box is. What a test prints when a pill has none.
+    fn explain_rows(window: &HeadlessWindow) -> String {
+        use azul_core::dom::{DomId, IdOrClass, NodeId};
+
+        let Some(lw) = window.common.layout_window.as_ref() else {
+            return "no layout window".to_string();
+        };
+        let Some(result) = lw.layout_results.get(&DomId { inner: 0 }) else {
+            return "no layout result".to_string();
+        };
+        let nodes = result.styled_dom.node_data.as_container();
+        let hierarchy = result.styled_dom.node_hierarchy.as_container();
+        let mut out = format!(
+            "{} dom nodes, {} layout nodes, {} dom_to_layout entries, {} positions, cache tree {:?} nodes; ",
+            nodes.internal.len(),
+            result.layout_tree.nodes.len(),
+            result.layout_tree.dom_to_layout.len(),
+            result.calculated_positions.len(),
+            lw.layout_cache.tree.as_ref().map(|t| t.nodes.len()),
+        );
+        for (i, data) in nodes.internal.iter().enumerate() {
+            let classes: Vec<&str> = data
+                .get_ids_and_classes()
+                .iter()
+                .filter_map(|c| match c {
+                    IdOrClass::Class(s)
+                        if s.as_str().starts_with("__azul-native-ribbon")
+                            || s.as_str().starts_with("__azul-native-tabs") =>
+                    {
+                        Some(s.as_str().trim_start_matches("__azul-native-"))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if classes.is_empty() {
+                continue;
+            }
+            let id = NodeId::new(i);
+            let boxes: Option<Vec<usize>> = result
+                .layout_tree
+                .dom_to_layout
+                .get(&id)
+                .map(|b| b.iter().map(|k| k.index()).collect());
+            let size = boxes
+                .as_ref()
+                .and_then(|b| b.first())
+                .and_then(|k| result.layout_tree.nodes.get(*k))
+                .and_then(|n| n.used_size)
+                .map(|s| (s.width, s.height));
+            let parent = hierarchy.internal.get(i).and_then(|h| h.parent_id()).map(|p| p.index());
+            out.push_str(&format!("[{i} parent {parent:?} {classes:?} boxes {boxes:?} size {size:?}] "));
+        }
+        out
     }
 
     /// Measures the laid-out bottom edge of the ribbon so the control surface stays strictly below
@@ -8935,7 +9002,7 @@ mod tests {
 
         let check = |stage: &str, window: &HeadlessWindow| {
             let boxes = rects_by_class(window, "__azul-native-ribbon-tab");
-            assert_eq!(boxes.len(), 6, "{stage}: the six tabs are laid out: {boxes:?}");
+            assert_eq!(boxes.len(), 6, "{stage}: the six tabs are laid out: {boxes:?}; {}", explain_rows(window));
             for (i, r) in boxes.iter().enumerate() {
                 assert!(
                     r.size.width > 0.0 && r.size.height > 0.0 && r.origin.x.is_finite() && r.origin.x < BAND_W * 3.0,
@@ -8957,6 +9024,125 @@ mod tests {
         window.regenerate_layout().expect("one more layout");
         let again = check("after one more layout", &window);
         assert_eq!(settled, again, "a layout of an unchanged DOM moves nothing");
+    }
+
+    /// How the six pills of a ribbon in the band can be lost, one way at a time, each in a window of its own: a click on another
+    /// tab, the state changed with no input at all, the pointer over a tab, a tab pressed and not released, a click on the tab
+    /// that is shown already, two changes in a row, and the same click and change in a row of pills with no band. The pills
+    /// are counted after every step, and the answer of every scenario is in the one message.
+    #[test]
+    fn the_pills_of_a_ribbon_in_the_band_survive_every_kind_of_rebuild() {
+        use azul_core::events::MouseButton;
+
+        type Layout = extern "C" fn(RefAny, LayoutCallbackInfo) -> Dom;
+        let fresh = |layout: Layout| {
+            let state = Arc::new(RefCell::new(RefAny::new(RibbonUiState {
+                active_tab: 0,
+                bordered: false,
+            })));
+            let mut window = make_window_sized(&state, layout, BAND_W, BAND_H);
+            window.regenerate_layout().expect("initial layout");
+            window.regenerate_layout().expect("settle");
+            (state, window)
+        };
+        let set_tab = |state: &Arc<RefCell<RefAny>>, idx: usize| {
+            let mut g = state.borrow_mut();
+            let r: &mut RefAny = &mut g;
+            if let Some(mut s) = r.downcast_mut::<RibbonUiState>() {
+                s.active_tab = idx;
+            }
+        };
+        let pills = |window: &HeadlessWindow| rects_by_class(window, "__azul-native-ribbon-tab").len();
+
+        let mut report: Vec<String> = Vec::new();
+        let mut lost: Vec<String> = Vec::new();
+        let mut note = |name: &str, steps: Vec<(&str, usize)>, window: &HeadlessWindow| {
+            let counts = steps.iter().map(|(what, n)| format!("{what} {n}")).collect::<Vec<_>>().join(", ");
+            report.push(format!("{name}: {counts}"));
+            if steps.iter().any(|(_, n)| *n != 6) {
+                lost.push(format!("{name}: {}", explain_rows(window)));
+            }
+        };
+
+        for (name, layout) in [("band", ribbon_band_layout as Layout), ("row", ribbon_row_layout as Layout)] {
+            // the click on another tab
+            let (state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 1).expect("the second tab");
+            let at_first = pills(&window);
+            click_at(&mut window, x, y);
+            let after_click = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            let after_layout = pills(&window);
+            assert_eq!(active_tab_of(&state), Some(1), "{name}: the click reached the tab");
+            note(
+                &format!("{name}: a click on tab 1"),
+                vec![("first", at_first), ("after the click", after_click), ("after a layout", after_layout)],
+                &window,
+            );
+
+            // the state changed, no input at all
+            let (state, mut window) = fresh(layout);
+            set_tab(&state, 1);
+            window.regenerate_layout().expect("relayout");
+            let after_change = pills(&window);
+            window.regenerate_layout().expect("relayout again");
+            note(
+                &format!("{name}: the state changed to tab 1, no input"),
+                vec![("after the change", after_change), ("after a layout", pills(&window))],
+                &window,
+            );
+
+            // two changes in a row
+            let (state, mut window) = fresh(layout);
+            set_tab(&state, 1);
+            window.regenerate_layout().expect("relayout");
+            let one = pills(&window);
+            set_tab(&state, 2);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: the state changed to tab 1, then to tab 2"),
+                vec![("after the first", one), ("after the second", pills(&window))],
+                &window,
+            );
+
+            // the pointer over a tab, nothing pressed
+            let (_state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 1).expect("the second tab");
+            step(&mut window, HeadlessEvent::MouseMove { x, y });
+            let over = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: the pointer over tab 1"),
+                vec![("over", over), ("after a layout", pills(&window))],
+                &window,
+            );
+
+            // a tab pressed, not released
+            let (_state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 1).expect("the second tab");
+            step(&mut window, HeadlessEvent::MouseMove { x, y });
+            step(&mut window, HeadlessEvent::MouseDown { button: MouseButton::Left });
+            let pressed = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: tab 1 pressed"),
+                vec![("pressed", pressed), ("after a layout", pills(&window))],
+                &window,
+            );
+
+            // the click on the tab that is shown already
+            let (_state, mut window) = fresh(layout);
+            let (x, y) = tab_header_centre(&window, 0).expect("the first tab");
+            click_at(&mut window, x, y);
+            let after = pills(&window);
+            window.regenerate_layout().expect("relayout");
+            note(
+                &format!("{name}: a click on tab 0, shown already"),
+                vec![("after the click", after), ("after a layout", pills(&window))],
+                &window,
+            );
+        }
+        assert!(lost.is_empty(), "pills were lost.\n{}\n\nEvery scenario:\n{}", lost.join("\n"), report.join("\n"));
     }
 
     /// Verifies that clicking a ribbon tab does not damage the document below (currently ignored
