@@ -306,8 +306,9 @@ const SECTION_HEAD: &str = "display: flex; flex-direction: row; align-items: cen
                             letter-spacing: 0.12em; }";
 const RECENTS_LIST: &str = "display: flex; flex-direction: column; gap: 2px; overflow-y: auto; \
                             flex-grow: 1; min-height: 0px;";
-/// The tiles' licence line - required (ODbL, CC BY), so it stays, small.
-const ATTRIBUTION_LOOK: &str = "font-size: 10px; color: \
+/// The tiles' licence line - required (ODbL, CC BY), so it stays, small: map chrome, so its text follows the system's text size only up to
+/// 1.3 times (`--azul-text-scale-max`; at twice the size four lines of it would cover the map).
+const ATTRIBUTION_LOOK: &str = "--azul-text-scale-max: 1.3; font-size: 10px; color: \
                            #333333; background: rgba(255,255,255,0.7); padding: 1px 4px; \
                            border-radius: 3px; @theme(flora) { color: #262521; background: \
                            rgba(251, 250, 246, 0.8); @media (prefers-color-scheme: dark) { \
@@ -1562,7 +1563,7 @@ fn screen(s: &MapState, app: &RefAny, dark: bool, frame: &ui::Frame) -> Dom {
     let wide = frame.wide();
     // What a phone's sheet covers at the bottom (and the keyboard under it): the keys, the licence line and the notices stand above it.
     let above = if wide || s.drive.nav.is_some() { 0.0 } else { ui::sheet_height(s.sheet, frame) + frame.insets.lift() };
-    let compass_top = if wide { frame.top() + 8.0 } else { frame.top() + 56.0 + 8.0 + 44.0 + 12.0 };
+    let compass_top = if wide { frame.top() + 8.0 } else { frame.top() + frame.bar_height() + 8.0 + frame.chips_height() + 12.0 };
     let mut root = Dom::create_div().with_css(ROOT).with_child(map_area(s, app, compass_top));
     if let Some(strip) = ui::drag_strip(frame) {
         root.add_child(strip);

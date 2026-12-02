@@ -54,6 +54,8 @@ pub const PANEL_COVER: f32 = PANEL_LEFT + PANEL_WIDTH + 12.0;
 /// A phone's search bar: its height and its gaps, px (at the default text size; [`Frame::bar_height`] has it for the size the user chose).
 const BAR_HEIGHT: f32 = 56.0;
 const BAR_GAP: f32 = 8.0;
+/// The chips' row under the bar, px (at the default text size).
+const CHIPS_HEIGHT: f32 = 44.0;
 /// The sheet's peek, px: its grip, a place's name and its keys (at the default text size; [`Frame::peek_height`]).
 pub const PEEK_HEIGHT: f32 = 168.0;
 /// The largest text size the numbers follow ([`Frame::scale`]): the system's range runs further and the text itself grows with it all the
@@ -154,6 +156,12 @@ impl Frame {
     #[must_use]
     pub fn bar_height(&self) -> f32 {
         self.grown(BAR_HEIGHT)
+    }
+
+    /// The row of chips under the bar, px (a button with a line of text and its gaps: 44 px at the default text size).
+    #[must_use]
+    pub fn chips_height(&self) -> f32 {
+        self.grown(CHIPS_HEIGHT)
     }
 
     /// What the sheet leaves above itself at the full height, px: the bar and the gaps over and under it.

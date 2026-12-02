@@ -94,8 +94,10 @@ fn lay_out(width: f32, height: f32, top: f32, bottom: f32, keyboard: f32) -> Pho
     let peek = const_f32(UI, "PEEK_HEIGHT");
     let float = const_css(UI, "FLOAT");
 
+    // the bar is as tall as `Frame::bar_height` (BAR_HEIGHT at the default text size) says: a min-height the app adds to SEARCH_BAR
+    let bar_height = const_f32(UI, "BAR_HEIGHT");
     let mut bar = Dom::create_div()
-        .with_css(&format!("{} {float}", const_css(UI, "SEARCH_BAR")))
+        .with_css(&format!("{} min-height: {bar_height}px; {float}", const_css(UI, "SEARCH_BAR")))
         .with_id("bar".into())
         .with_child(
             Dom::create_div()

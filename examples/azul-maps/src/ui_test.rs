@@ -78,6 +78,7 @@ fn the_numbers_of_the_default_text_size_are_the_constants() {
     let f = frame_at(1.0);
     assert_eq!((f.scale(), f.bar_height(), f.peek_height()), (1.0, BAR_HEIGHT, PEEK_HEIGHT));
     assert_eq!(f.top_room(), BAR_HEIGHT + 2.0 * BAR_GAP);
+    assert_eq!(f.chips_height(), 44.0);
 }
 
 #[test]
@@ -86,6 +87,7 @@ fn a_bigger_text_makes_the_bar_and_the_peek_taller_by_part_of_its_growth() {
     assert_eq!((frame_at(1.3).bar_height(), frame_at(1.3).peek_height()), (66.0, 198.0));
     assert_eq!((frame_at(2.0).bar_height(), frame_at(2.0).peek_height()), (90.0, 269.0));
     assert_eq!(frame_at(2.0).top_room(), 90.0 + 2.0 * BAR_GAP);
+    assert_eq!((frame_at(1.3).chips_height(), frame_at(2.0).chips_height()), (52.0, 70.0));
     // the keys above the sheet follow the peek: the sheet's own height at its peek is the number
     assert_eq!(sheet_height(SheetDetent::Peek, &frame_at(2.0)), 269.0);
 }
