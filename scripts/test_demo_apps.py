@@ -1919,10 +1919,10 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         everything = self.legs_of("")
         self.assertEqual([l[1] for l in everything if l[0] == "lib"], ["mobile", "mobile-iroh", "mobile-e2e", "mobile-e2e-iroh"])
         # three apps without iroh: the plain library and the QA one, the shipped build and the QA build of those apps, nothing else
-        mine = self.legs_of("AzClock AzCalculator AzReader")
-        self.assertEqual(mine, [["lib", "mobile"], ["lib", "mobile-e2e"],
-                                ["apps", "-", "AzCalculator AzClock AzReader"],
-                                ["apps", "mobile-e2e", "AzCalculator AzClock AzReader"]])
+        few = self.legs_of("AzMaps AzPaint AzWriter")
+        self.assertEqual(few, [["lib", "mobile"], ["lib", "mobile-e2e"],
+                               ["apps", "-", "AzMaps AzPaint AzWriter"],
+                               ["apps", "mobile-e2e", "AzMaps AzPaint AzWriter"]])
         # an app that uses iroh brings the iroh libraries of its builds
         meet = self.legs_of("AzMeet")
         self.assertEqual(meet, [["lib", "mobile-iroh"], ["lib", "mobile-e2e-iroh"],
