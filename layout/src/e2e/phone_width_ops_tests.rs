@@ -33,8 +33,9 @@ fn page(window: f32, column: f32, widget: Dom) -> StyledDom {
     StyledDom::create(&mut dom, css)
 }
 
-/// One node with a box: its classes and its rect in the page.
+/// One node with a box: its id, its classes and its rect in the page.
 struct Node {
+    id: u64,
     classes: Vec<String>,
     right: f64,
     width: f64,
@@ -78,7 +79,8 @@ fn lay_out(name: &str, window: u16, column: f32, widget: Dom) -> (E2eTestResult,
                 .and_then(serde_json::Value::as_array)
                 .map(|list| list.iter().filter_map(|c| c.as_str().map(str::to_owned)).collect())
                 .unwrap_or_default();
-            Some(Node { classes, right: number("x")? + number("width")?, width: number("width")?, height: number("height")? })
+            let id = n.get("node_id").and_then(serde_json::Value::as_u64)?;
+            Some(Node { id, classes, right: number("x")? + number("width")?, width: number("width")?, height: number("height")? })
         })
         .collect();
     (result, nodes)
@@ -88,9 +90,10 @@ fn assert_ran(result: &E2eTestResult) {
     assert!(result.status == "pass" && result.steps_failed == 0, "scenario '{}' did not run: {:?}", result.name, result.steps.iter().map(|s| s.error.clone()).collect::<Vec<_>>());
 }
 
-/// The right edge of the farthest node.
+/// The right edge of the farthest node IN the column: the body and the root above it span the window.
 fn farthest(nodes: &[Node]) -> f64 {
-    nodes.iter().map(|n| n.right).fold(0.0, f64::max)
+    let column = nodes.iter().find(|n| n.has("column")).expect("the column is laid out").id;
+    nodes.iter().filter(|n| n.id > column).map(|n| n.right).fold(0.0, f64::max)
 }
 
 #[test]
