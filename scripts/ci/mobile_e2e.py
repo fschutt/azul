@@ -446,6 +446,46 @@ def e2e_session(args):
     if args.platform == "android" and args.audit_only:
         run.step("e30-system-dark-mode", "cmd uimode night yes: did the engine's mode change (get_mode), did the picture", s_dark)
 
+    # ---- the system text size as the engine sees it (WP-A11Y: `get_system_accessibility` answers {"text_scale", "effective_text_scale", "text_size_category", ...}); a build without the op says
+    # so (informational); with AZ_QA_TEXT_SIZE_HARD=1 the checks are required
+    def text_scale_of(answer):
+        value = find_key(answer, "effective_text_scale")
+        return float(value) if isinstance(value, (int, float)) else None
+
+    def s_text_size(s):
+        hard = q.text_size_hard()
+        before = device_shot(s, "textsize-1.0")
+        a0 = srv.op("get_system_accessibility")
+        has_op = isinstance(a0, dict) and a0.get("status") != "error" and text_scale_of(a0) is not None
+        s.note(f"get_system_accessibility at font scale 1.0: {json.dumps(a0)[:240]}")
+        dev.sh("settings put system font_scale 2.0")
+        scale = None
+        for _ in range(12):                      # the shell re-reads at its ConfigChanged: a few seconds
+            dev.settle(1.0)
+            a1 = srv.op("get_system_accessibility")
+            scale = text_scale_of(a1)
+            if scale is not None and scale >= 1.9:
+                break
+        try:
+            srv.op("wait_frame")
+        except Exception as e:  # noqa: BLE001
+            s.note(f"wait_frame: {str(e)[:100]}")
+        dev.settle(1.0)
+        after = device_shot(s, "textsize-2.0")
+        engine_frame(s, "textsize-2.0-engine-frame")
+        diff = q.sig_diff(after, before)
+        s.note(f"after font scale 2.0: effective_text_scale {scale}; the picture differs {diff:.3f}")
+        run.meta["text_size"] = f"engine reports {scale}, picture differs {diff:.3f}" if has_op else "this build has no get_system_accessibility"
+        s.check("the engine reports the system text size (get_system_accessibility: effective_text_scale reaches 2.0 at font scale 2.0)", scale is not None and scale >= 1.9,
+                "this build has no get_system_accessibility" if not has_op else f"effective_text_scale {scale}", required=hard)
+        s.check("the page changes with the system text size", diff > q.SAME_BELOW, f"the picture differs {diff:.3f}" + ("" if diff > q.SAME_BELOW else "; " + q.TEXT_SIZE_IGNORED.format(what="font scale 2.0", diff=diff)),
+                required=hard)
+        dev.sh("settings put system font_scale 1.0")
+        dev.settle(3.0)
+
+    if args.platform == "android" and args.audit_only:
+        run.step("e31-system-text-size", "settings put system font_scale 2.0: does the engine report it (get_system_accessibility), does the picture change", s_text_size)
+
     # ---- the language: per-app locale de-DE while the app runs (the ConfigChanged path) and at a cold start, then back to en-US
     def s_locale(s):
         pkg = args.package
