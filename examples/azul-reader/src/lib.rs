@@ -54,7 +54,7 @@ use azul::{
     callbacks::{
         CallbackInfo, LayoutCallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update,
     },
-    css::{DarkLightMode, EventFilter},
+    css::{DarkLightMode, EventFilter, SettingState},
     dialog::OpenedKind,
     dom::{Dom, VirtualKeyCode},
     font::FontCacheSnapshot,
@@ -197,10 +197,13 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     let phone = phone_window(&info);
     // Reading the system's text size declares that this pass depends on it: a change builds the
     // window again, and the pages are laid out again at the new size.
-    let text_scale = chrome::text_scale_percent(info.get_accessibility_preferences().text_scale.into_option());
+    let preferences = info.get_accessibility_preferences();
+    let text_scale = chrome::text_scale_percent(preferences.text_scale.into_option());
+    let screen_reader = matches!(preferences.screen_reader, SettingState::On);
     let app = data.clone();
     if let Some(mut st) = data.downcast_mut::<AppState>() {
         st.dark = matches!(mode, DarkLightMode::Dark);
+        st.screen_reader = screen_reader;
         if st.text_scale_pct != text_scale {
             st.text_scale_pct = text_scale;
             // The pages' size changed: measured again after this frame, laid out again by the tick.

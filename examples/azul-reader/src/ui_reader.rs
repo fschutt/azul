@@ -53,6 +53,16 @@ const KEYFRAMES: &str = "\
 @keyframes azr-fade-out { from { opacity: 1; } to { opacity: 0; } }
 ";
 
+/// A picture that only decorates what is named around it (a page's picture: the live page has the words; a thumbnail: its item has the number; a
+/// cover: its tile has the title): a screen reader passes it by instead of finding an image with nothing said.
+#[must_use]
+pub fn decorative() -> AccessibilityInfo {
+    AccessibilityInfo {
+        role: AccessibilityRole::Nothing,
+        ..AccessibilityInfo::create_default()
+    }
+}
+
 /// One page: the paper, and on it the clip window over the reading column.
 fn page_frame(
     column: Dom,
@@ -93,10 +103,12 @@ fn page_picture(
     let height = geometry.text_height;
     #[allow(clippy::cast_precision_loss)]
     let (top, total) = (k as f32 * height, run.count as f32 * height);
-    let picture = Dom::create_image(run.image.clone()).with_css(format!(
-        "display: block; position: relative; top: -{top}px; width: {width}px; height: {total}px; \
-         flex-shrink: 0;"
-    ));
+    let picture = Dom::create_image(run.image.clone())
+        .with_css(format!(
+            "display: block; position: relative; top: -{top}px; width: {width}px; height: {total}px; \
+             flex-shrink: 0;"
+        ))
+        .with_accessibility_info(decorative());
     let clip = Dom::create_div()
         .with_class(ids::PAGE_CLIP_CLASS)
         .with_css(format!(
@@ -143,11 +155,14 @@ fn turn_zone(app: &RefAny, id: AzString, glyph: &str, cmd: Command) -> Dom {
              color: system:tertiary-text; cursor: pointer;",
             chrome::ARROW_PX
         ))
-        .with_accessibility_name(t(if matches!(cmd, Command::PrevPage) {
-            "azreader-previous-page"
-        } else {
-            "azreader-next-page"
-        }))
+        .with_accessibility_info(AccessibilityInfo::named(
+            label(if matches!(cmd, Command::PrevPage) {
+                "azreader-previous-page"
+            } else {
+                "azreader-next-page"
+            }),
+            AccessibilityRole::PushButton,
+        ))
         .with_child(Dom::create_span_with_text(glyph));
     zone.add_callback(
         EventFilter::Hover(HoverEventFilter::Click),
@@ -187,9 +202,10 @@ fn spread(
         .with_css(format!(
             "display: flex; flex-direction: row; align-items: flex-start; {motion}"
         ));
-    let drawn = st
-        .pictures_key()
-        .is_some_and(|key| key == st.pictures.key);
+    let drawn = chrome::page_as_picture(
+        st.screen_reader,
+        st.pictures_key().is_some_and(|key| key == st.pictures.key),
+    );
     for i in 0..geometry.per_view {
         let page = st.page + i;
         let picture = st.pictures.find(page).filter(|_| drawn);
