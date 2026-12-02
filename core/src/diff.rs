@@ -314,8 +314,10 @@ fn hash_inline_style_by_reach(style: &azul_css::css::Css) -> (u64, u64, u64) {
 }
 
 /// Returns `true` if two matched nodes' inline styles differ only in inset values
-/// ([`NodeChangeSet::INLINE_STYLE_INSETS`]) and/or exact `transform`/`opacity` values
-/// ([`NodeChangeSet::INLINE_STYLE_PAINT`]), without differing in layout-affecting declarations or conditions.
+/// ([`NodeChangeSet::INLINE_STYLE_INSETS`]) and/or exact `transform`/`opacity` values.
+///
+/// The exact values are [`NodeChangeSet::INLINE_STYLE_PAINT`]; layout-affecting declarations or
+/// conditions must not differ.
 #[must_use]
 pub fn inline_style_moved_in_place(old: &NodeData, new: &NodeData) -> bool {
     let (old_rest, old_insets, old_gpu_values) = hash_inline_style_by_reach(&old.style);

@@ -2737,7 +2737,7 @@ impl StyledDom {
         self.tag_ids_to_node_ids = new_tag_ids.into();
     }
 
-    /// Returns the total number of nodes in this StyledDom.
+    /// Returns the total number of nodes in this `StyledDom`.
     ///
     /// # Returns
     ///
@@ -4043,7 +4043,7 @@ impl StyledDom {
         root_content_group
     }
 
-    /// Replaces this StyledDom with default and returns the old value.
+    /// Replaces this `StyledDom` with default and returns the old value.
     ///
     /// # Returns
     ///

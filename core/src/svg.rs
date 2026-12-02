@@ -197,7 +197,7 @@ impl_option!(
 );
 
 impl SvgPathElement {
-    /// Creates a line path element from a SvgLine
+    /// Creates a line path element from a `SvgLine`
     ///
     /// # Arguments
     ///
@@ -212,7 +212,7 @@ impl SvgPathElement {
         Self::Line(l)
     }
 
-    /// Creates a quadratic curve path element from a SvgQuadraticCurve
+    /// Creates a quadratic curve path element from a `SvgQuadraticCurve`
     ///
     /// # Arguments
     ///
@@ -227,7 +227,7 @@ impl SvgPathElement {
         Self::QuadraticCurve(qc)
     }
 
-    /// Creates a cubic curve path element from a SvgCubicCurve
+    /// Creates a cubic curve path element from a `SvgCubicCurve`
     ///
     /// # Arguments
     ///
@@ -431,7 +431,7 @@ impl_option!(
 );
 
 impl SvgPath {
-    /// Creates a new SvgPath from a vector of path elements
+    /// Creates a new `SvgPath` from a vector of path elements
     ///
     /// # Arguments
     ///

@@ -960,8 +960,10 @@ pub fn expand_app_theme_chain(name: &str) -> crate::theme_chain::ThemeChain {
 }
 
 /// Builds a `&'static [DynamicSelector]` condition slice for `const`/`static` widget
-/// declarations with the app-theme name first (required because `AzString` cannot be
-/// lifetime-promoted inline inside slice arguments; `$name` must be `&'static str`).
+/// declarations with the app-theme name first.
+///
+/// Required because `AzString` cannot be lifetime-promoted inline inside slice arguments;
+/// `$name` must be `&'static str`.
 #[macro_export]
 macro_rules! theme_conditions {
     ($name:expr $(, $condition:expr)* $(,)?) => {{
