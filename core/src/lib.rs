@@ -318,10 +318,12 @@ pub mod diagnostics;
 /// DOM diffing and invalidation scope calculation between `StyledDom` trees.
 pub mod diff;
 /// Display cutouts, rounded corners, system bars, and fingerprint sensors in window coordinates.
+///
 pub mod display_features;
 /// DOM construction: `Dom`, `NodeData`, `NodeType`, and the CSS-in-Rust API.
 pub mod dom;
 /// Drag context for text selection, scrollbar, node, and window drags.
+///
 pub mod drag;
 /// Event filtering: mouse, keyboard, window, and synthetic events.
 pub mod events;
@@ -415,6 +417,7 @@ pub mod selection;
 /// Motion-sensor POD types (`SensorKind`, `SensorReading`).
 pub mod sensors;
 /// Pointer coordinate spaces as distinct, zero-cost newtypes and [`spaces::Inclusivity`].
+///
 pub mod spaces;
 /// CSS cascade: selector matching, specificity, and property inheritance.
 pub mod style;
@@ -431,6 +434,7 @@ pub mod transient;
 /// System tray and status icon POD types (icons, status, and tray events).
 pub mod tray;
 /// Native desktop notification POD types (notification content, actions, and events).
+///
 pub mod notification;
 /// Application lifecycle POD types (`LifecycleEvent`).
 pub mod lifecycle;
@@ -461,6 +465,7 @@ pub mod video;
 /// `<webview>` configuration, event, and command POD types.
 pub mod webview;
 /// Window configuration, input state, and platform-specific options.
+///
 pub mod window;
 /// XML and XHTML parsing for declarative UI definitions.
 pub mod xml;

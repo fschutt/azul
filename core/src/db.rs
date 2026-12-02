@@ -955,7 +955,7 @@ impl_option!(
 );
 
 impl DbValueResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -989,7 +989,7 @@ impl_option!(
 );
 
 impl DbRowsResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -1025,7 +1025,7 @@ impl_option!(
 );
 
 impl DbChangeResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -1056,7 +1056,7 @@ impl_option!(
 );
 
 impl DbSyncStatusResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///

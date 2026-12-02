@@ -814,7 +814,7 @@ pub struct TabletDeviceInfo {
     pub product_id: u32,
     /// What this device is.
     pub kind: TabletToolKind,
-    /// TABLET_CAP_* bitset: 1 pressure, 2 tilt, 4 rotation, 8 slider, 16 wheel, 32 touch-ring.
+    /// `TABLET_CAP_*` bitset: 1 pressure, 2 tilt, 4 rotation, 8 slider, 16 wheel, 32 touch-ring.
     pub capabilities: u32,
     /// Driver's raw maximum pressure count (X11 valuator range, Wayland 65535) for diagnostics or custom pressure curves; `PenState::pressure` is already normalized to `0.0..=1.0`.
     pub pressure_max: f32,

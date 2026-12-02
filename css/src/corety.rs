@@ -40,7 +40,7 @@ pub struct EmptyStruct {
 }
 
 impl EmptyStruct {
-    /// Create a new EmptyStruct value (FFI-safe replacement for `()`)
+    /// Create a new `EmptyStruct` value (FFI-safe replacement for `()`)
     #[must_use]
     pub const fn new() -> Self {
         Self { _reserved: 0 }
@@ -568,6 +568,12 @@ impl AzString {
     }
 
     /// Creates a `String` from UTF-8 bytes, replacing invalid sequences with the Unicode replacement character (U+FFFD).
+    ///
+    /// # Safety
+    ///
+    /// - `ptr` must be null or valid for reading `len` bytes for the duration of this call
+    ///   (a null `ptr` or a `len` of `0` yields an empty string).
+    /// - The bytes must not be modified by another thread while they are read.
     ///
     /// # Arguments
     ///

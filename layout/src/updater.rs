@@ -3441,7 +3441,7 @@ use crate::thread::{
 };
 
 /// Everything one completed update check knows, delivered to the
-/// app's UpdateCheckCallback on the main thread.
+/// app's `UpdateCheckCallback` on the main thread.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct UpdateCheckInfo {

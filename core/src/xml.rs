@@ -4252,8 +4252,10 @@ static PRESENTATIONAL_ELEMENTS: &[&str] = &[
 ];
 
 /// Generates inline CSS presentational hints (placed before the element's `style` attribute)
-/// from HTML attributes on builtin elements (`ol`/`ul`/`li` `type` & `start`, `font`, `center`,
-/// `div`/`p`/`h1`..`h6` `align`, `img` layout attributes, and `body` `bgcolor`/`text`).
+/// from HTML attributes on builtin elements.
+///
+/// Covers `ol`/`ul`/`li` `type` & `start`, `font`, `center`,
+/// `div`/`p`/`h1`..`h6` `align`, `img` layout attributes, and `body` `bgcolor`/`text`.
 #[must_use]
 pub fn builtin_presentational_hints<'a>(
     tag: &str,
@@ -6216,8 +6218,9 @@ pub(crate) fn collect_style_text(node: &XmlNode, out: &mut Vec<String>, depth: u
 }
 
 /// Returns `true` if an SVG element and its subtree produce no rendered output (`<metadata>` or
-/// foreign-namespace elements such as `sodipodi:*` or `inkscape:*`), preventing metadata text
-/// from rendering as DOM text nodes.
+/// foreign-namespace elements such as `sodipodi:*` or `inkscape:*`).
+///
+/// This prevents metadata text from rendering as DOM text nodes.
 #[must_use]
 pub fn element_draws_nothing(raw_tag: &str, normalized_tag: &str) -> bool {
     normalized_tag == "metadata" || is_foreign_element(raw_tag)

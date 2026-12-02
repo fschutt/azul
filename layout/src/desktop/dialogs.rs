@@ -382,7 +382,7 @@ impl_option!(
 );
 
 impl FileOpenResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -432,7 +432,7 @@ impl_option!(
 );
 
 impl FileOpenMultiResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -592,7 +592,7 @@ impl_option!(
 );
 
 impl ColorPickResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///
@@ -694,7 +694,7 @@ impl_option!(
 );
 
 impl SaveTargetResult {
-    /// Downcast the `result` RefAny delivered to a ResumeCallback.
+    /// Downcast the `result` `RefAny` delivered to a `ResumeCallback`.
     ///
     /// # Arguments
     ///

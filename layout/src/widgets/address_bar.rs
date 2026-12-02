@@ -240,7 +240,7 @@ pub struct AddressBar {
     /// << menu. 0 (the default) never folds.
     pub available_width: f32,
     /// The key that jumps to the search box, shown at the field's end while
-    /// it is empty and not focused ("CmdF", "Ctrl+F"); empty shows none. The
+    /// it is empty and not focused (`"CmdF"`, `"Ctrl+F"`); empty shows none. The
     /// app names the key it binds, in the platform's spelling.
     pub search_shortcut: AzString,
 }

@@ -59,6 +59,10 @@ impl_result!(
 impl Url {
     /// Parses a URL string, returning `Url` or a `UrlParseError`.
     ///
+    /// # Errors
+    ///
+    /// Returns a `UrlParseError` carrying the parser's message if `s` is not a valid absolute URL.
+    ///
     /// # Arguments
     ///
     /// * `s` - S string (for example `"Hello"`).
