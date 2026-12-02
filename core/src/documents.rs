@@ -168,7 +168,7 @@ pub struct Place {
     pub writable: bool,
 }
 
-/// Where a [`Place`] comes from.
+/// Where a `Place` comes from.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum PlaceKind {

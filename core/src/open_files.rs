@@ -32,15 +32,15 @@ pub enum OpenAction {
     Send,
 }
 
-/// What an [`OpenedItem`] is.
+/// What an `OpenedItem` is.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum OpenedKind {
-    /// A file: [`OpenedItem::path`] is its working copy.
+    /// A file: `OpenedItem::path` is its working copy.
     File,
-    /// A link (`mailto:someone@example.org`, `geo:48.5,8.6`, an `https` link of a declared host): [`OpenedItem::text`] is the URL.
+    /// A link (`mailto:someone@example.org`, `geo:48.5,8.6`, an `https` link of a declared host): `OpenedItem::text` is the URL.
     Url,
-    /// A text shared to the app: [`OpenedItem::text`] is the text.
+    /// A text shared to the app: `OpenedItem::text` is the text.
     Text,
 }
 
@@ -62,7 +62,7 @@ pub struct OpenedItem {
     /// A link: the URL. A text: the text. A file: empty.
     pub text: AzString,
     /// A file: the working copy in the app's own folder, which `std::fs` and every decoder open; `None` when there is none
-    /// ([`OpenedItem::error`] says why). The copy is the app's: it may change or delete it.
+    /// (`OpenedItem::error` says why). The copy is the app's: it may change or delete it.
     pub path: OptionString,
     /// Why this item has no `path` (too large for a copy, the provider could not be read, the name was refused); `None` when it has
     /// one, or for a link and a text.
@@ -166,11 +166,11 @@ impl_vec_partialeq!(OpenedItem, OpenedItemVec);
 pub struct OpenRequest {
     /// What the sender wants done with the items.
     pub action: OpenAction,
-    /// The items, in the order the system gave them (at most [`MAX_ITEMS`]; `skipped` counts the ones left out).
+    /// The items, in the order the system gave them (at most 64; `skipped` counts the ones left out).
     pub items: OpenedItemVec,
     /// This request is what started the app (the app was not running): its first window is not up yet or just came up.
     pub launched_app: bool,
-    /// How many items the system sent beyond the limit of [`MAX_ITEMS`] and the engine left out; `0` for nearly every request.
+    /// How many items the system sent beyond the limit of 64 and the engine left out; `0` for nearly every request.
     pub skipped: u32,
 }
 

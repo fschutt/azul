@@ -21,11 +21,11 @@ use crate::geom::OptionLogicalRect;
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(C)]
 pub enum ShareItemKind {
-    /// A file: [`ShareItem::value`] is a path this process can read.
+    /// A file: `ShareItem::value` is a path this process can read.
     File,
-    /// A text: [`ShareItem::value`] is the text.
+    /// A text: `ShareItem::value` is the text.
     Text,
-    /// A link: [`ShareItem::value`] is the URL.
+    /// A link: `ShareItem::value` is the URL.
     Url,
 }
 
@@ -117,7 +117,7 @@ impl_vec_partialeq!(ShareItem, ShareItemVec);
 #[derive(Debug, Clone, PartialEq)]
 #[repr(C)]
 pub struct ShareRequest {
-    /// What is shared: at least one item; at most [`ShareRequest::MAX_ITEMS`] (more is refused with the reason).
+    /// What is shared: at least one item, at most 64 (more is refused with the reason).
     pub items: ShareItemVec,
     /// The title of the sheet / the subject of a mail the receiver makes of it; empty = the system's.
     pub title: AzString,
@@ -202,7 +202,7 @@ impl ShareRequest {
         self
     }
 
-    /// This request as "Open with..." (see [`ShareRequest::open_with`]).
+    /// This request as "Open with..." (see `ShareRequest::open_with`).
     #[must_use]
     pub const fn with_open_with(mut self, open_with: bool) -> Self {
         self.open_with = open_with;

@@ -71,11 +71,10 @@ pub trait DocumentBackend: Send + Sync + fmt::Debug {
     fn request_all_files_access(&self) -> bool;
 }
 
-/// The handle an app holds: clone it, move it to a worker, call it. Every clone shares the one backend, which is dropped with the last
-/// of them.
+/// A handle on the platform's files and folders: clone it, move it to a worker thread and call it there.
 ///
-/// The handle is one pointer to the shared backend (a `Box` around the `Arc`, so that it is thin) and a flag, like the other handles
-/// of the API (`HttpClient`): that is the shape that crosses the C ABI.
+/// Every clone shares one backend, which is dropped with the last of them. The handle is one pointer to the shared backend and a flag,
+/// like the other handles of the API (`HttpClient`).
 #[repr(C)]
 pub struct Documents {
     /// The backend, shared by every clone.
@@ -215,7 +214,7 @@ impl Documents {
         self.ptr.stat(locator.as_str())
     }
 
-    /// Lists the entries of a folder, folders first, then by name; at most [`MAX_ENTRIES`].
+    /// Lists the entries of a folder, folders first, then by name; at most 20000.
     ///
     /// # Errors
     ///
@@ -224,7 +223,7 @@ impl Documents {
         self.ptr.children(locator.as_str()).map(DocumentEntryVec::from_vec)
     }
 
-    /// Reads up to `len` bytes of a file from `offset`: fewer at its end, none past it. At most [`MAX_READ`] a call.
+    /// Reads up to `len` bytes of a file from `offset`: fewer at its end, none past it. At most 64 MiB a call.
     ///
     /// # Errors
     ///
@@ -313,13 +312,13 @@ impl Documents {
 
     /// Saves the working copy at `working_copy` back where it came from.
     ///
-    /// The bytes of the copy replace the original (through the same call as [`Documents::write`]) and the answer is the original as
+    /// The bytes of the copy replace the original (through the same call as `Documents::write`) and the answer is the original as
     /// it is now. `Unsupported` means the file has no origin, `Denied` that it was opened read-only (offer
     /// `FileDialog::export_bytes` instead) and `Failed` that the copy is over the limit of the inbox (256 MiB).
     ///
     /// # Errors
     ///
-    /// The reasons above, or what [`Documents::write`] says; the original is as it was when the answer is an error.
+    /// The reasons above, or what `Documents::write` says; the original is as it was when the answer is an error.
     pub fn write_back(&self, working_copy: AzString) -> Result<DocumentEntry, DocumentError> {
         let copy = Path::new(working_copy.as_str());
         let Some(origin) = crate::open_inbox::read_origin(copy) else {

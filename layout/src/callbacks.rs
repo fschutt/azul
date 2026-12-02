@@ -6798,7 +6798,7 @@ impl CallbackInfo {
     /// Installs the app's open handler, replacing any earlier one.
     ///
     /// `callback` runs with `data` whenever the system asks the app to open something: a file another app shared to it or opened
-    /// with it, a link of a scheme the app declared, or a shared text. Read what with [`Self::get_open_request`]. A request that
+    /// with it, a link of a scheme the app declared, or a shared text. Read what with `get_open_request`. A request that
     /// arrives before the handler is installed (the one that started the app) is kept, at most 16, and delivered when the handler
     /// is set. An app without a handler never hears of the requests; the types it opens are declared in `[[app.documents]]` of
     /// `scripts/demo_apps.toml`.
