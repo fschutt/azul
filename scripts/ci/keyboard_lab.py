@@ -31,8 +31,11 @@ LOW_FROM = 0.74          # the field's centre is "low" from this share of the sc
 LOW_TO = 0.90            # ... to this one: under the keyboard of a phone (the keyboard is about 36 % of the screen), above the bar at the bottom
 BAND = 0.5 * (LOW_FROM + LOW_TO)
 SCROLL_TRIES = 80        # the widgets showcase is about 25 screens long and its form is the second to last section
-SWIPE_X = 0.96           # a swipe goes down the page's right margin: no widget of a card (a slider, a text area) takes it, no scrollbar is grabbed
-HUNT_FROM, HUNT_TO = 0.78, 0.26   # one swipe up while the field is below the fold: about half a screen, slowly (less fling), so no part of the page is skipped
+# Where a hunting swipe starts (share of the width, share of the height); it goes up by HUNT_SPAN of the height. The next place is taken when a
+# swipe moved nothing (a widget under the finger took it: a slider, a text area, the margin of a page that is no scroller there).
+HUNT_STARTS = ((0.50, 0.78), (0.30, 0.70), (0.72, 0.74), (0.96, 0.78), (0.04, 0.78))
+HUNT_SPAN = 0.52         # about half a screen, so no part of the page is skipped
+SWIPE_MS = 450           # QA's swipes are 350 ms: a finger, not a drag-and-hold
 
 
 def node_attrs(xml_text):
@@ -64,6 +67,12 @@ def field_box(xml_text, label):
 
 def centre(box):
     return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+
+
+def page_signature(xml_text):
+    """What the screen shows, as a hash of the names and boxes of the nodes of a `uiautomator dump`: the same before and after a swipe means the page did
+    not move."""
+    return hash(tuple((n.get("content-desc") or n.get("text") or "", n["box"]) for n in node_attrs(xml_text) if n["box"]))
 
 
 def ime_frame(dumpsys_text):
@@ -120,22 +129,38 @@ def verdict(field_box_after, keyboard_box, tolerance=2):
 class Lab:
     def __init__(self, dev, label):
         self.dev, self.label = dev, label
+        self.hunt = []          # one record per round of the hunt for the field, for the report
+        self.last_xml = ""
 
     def dump(self):
         self.dev.sh("uiautomator dump /sdcard/kbd-ui.xml", timeout=40)
-        return self.dev.sh("cat /sdcard/kbd-ui.xml")
+        self.last_xml = self.dev.sh("cat /sdcard/kbd-ui.xml")
+        return self.last_xml
 
     def field(self):
         return field_box(self.dump(), self.label)
 
     def put_field_low(self):
-        """Scroll with real swipes until the field is in the low band of the screen. -> (box, how many swipes) or (None, n)."""
+        """Scroll with real swipes until the field is in the low band of the screen. -> (box, how many rounds) or (None, n)."""
         w, h = self.dev.dims
+        pattern, previous = 0, None
         for n in range(SCROLL_TRIES):
-            box = self.field()
+            xml = self.dump()
+            box = field_box(xml, self.label)
+            nodes = node_attrs(xml)
+            signature = page_signature(xml)
+            moved = previous is None or signature != previous
+            self.hunt.append({
+                "round": n, "nodes": len(nodes), "moved": moved, "start": HUNT_STARTS[pattern], "field": box,
+                "names": [x for x in ((a.get("content-desc") or a.get("text") or "") for a in nodes) if x][:6],
+            })
+            if not moved:
+                pattern = (pattern + 1) % len(HUNT_STARTS)      # the last swipe moved nothing: start somewhere else
+            previous = signature
+            fx, fy = HUNT_STARTS[pattern]
             if box is None:
                 # below the fold: the page moves up under the finger
-                self.dev.swipe(w * SWIPE_X, h * HUNT_FROM, w * SWIPE_X, h * HUNT_TO, 900)
+                self.dev.swipe(w * fx, h * fy, w * fx, h * (fy - HUNT_SPAN), SWIPE_MS)
                 self.dev.settle(0.8)
                 continue
             move = swipe_for(centre(box)[1], h)
@@ -143,7 +168,7 @@ class Lab:
                 return box, n
             start = h * 0.30 if move > 0 else h * 0.70
             end = max(0.05 * h, min(0.95 * h, start + move))     # a swipe stays on the screen; the next round measures again
-            self.dev.swipe(w * SWIPE_X, start, w * SWIPE_X, end, 800)
+            self.dev.swipe(w * fx, start, w * fx, end, SWIPE_MS)
             self.dev.settle(0.8)
         return self.field(), SCROLL_TRIES
 
@@ -183,8 +208,13 @@ def run(args):
     lab = Lab(dev, args.label)
     box, swipes = lab.put_field_low()
     result["field_low"] = {"box": box, "swipes": swipes}
+    result["hunt"] = lab.hunt[-12:]
+    result["hunt_rounds"] = len(lab.hunt)
     if box is None:
-        result["error"] = f"no text field named '{args.label}' on the screen after {swipes} swipes"
+        result["error"] = f"no text field named '{args.label}' on the screen after {swipes} rounds"
+        (out / "last-ui.xml").write_text(lab.last_xml[:60000])
+        (out / "logcat.txt").write_text(dev.adb("logcat", "-d", "-v", "threadtime", timeout=120))
+        dev.capture("99-hunt-end")
         (out / "keyboard-lab.json").write_text(json.dumps(result, indent=1))
         return 1
     dev.capture("01-field-low")

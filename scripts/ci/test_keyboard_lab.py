@@ -71,8 +71,9 @@ class FakeDevice:
     """A phone with a page that scrolls under a finger: the field's centre is at `y` on the screen (it moves with a swipe), the accessibility tree
     shows it only while it is on the screen. What `Lab` calls of `q.Android`: `sh`, `swipe`, `settle`, `dims`."""
 
-    def __init__(self, y, width=1080, height=2400):
+    def __init__(self, y, width=1080, height=2400, dead_from_x=None):
         self.y, self.dims, self.swipes = y, (width, height), 0
+        self.dead_from_x = dead_from_x      # a swipe that starts at or right of this x moves nothing (a margin that is no scroller)
 
     def sh(self, command, timeout=90):
         if not command.startswith("cat "):
@@ -85,6 +86,8 @@ class FakeDevice:
 
     def swipe(self, x1, y1, x2, y2, ms=350):
         self.swipes += 1
+        if self.dead_from_x is not None and x1 >= self.dead_from_x:
+            return
         self.y += y2 - y1               # the finger moves down: the page moves down with it
 
     def settle(self, seconds=2.0):
@@ -92,6 +95,23 @@ class FakeDevice:
 
 
 class LabTests(unittest.TestCase):
+    def test_a_start_that_moves_nothing_is_changed_for_the_next_one(self):
+        """The first start of the hunt is dead (x >= 0.45 of the width, like a margin that is no scroller): the hunt must find another."""
+        dev = FakeDevice(y=3100, dead_from_x=0.45 * 1080)
+        box, rounds = kl.Lab(dev, "Full name").put_field_low()
+        self.assertIsNotNone(box, "the hunt gave up although the start at 30 % of the width scrolls")
+        self.assertTrue(kl.LOW_FROM * 2400 <= kl.centre(box)[1] <= kl.LOW_TO * 2400)
+
+    def test_a_failed_hunt_keeps_a_record_of_what_it_saw(self):
+        dev = FakeDevice(y=-100000)
+        lab = kl.Lab(dev, "Full name")
+        lab.put_field_low()
+        self.assertEqual(len(lab.hunt), kl.SCROLL_TRIES)
+        self.assertEqual(lab.hunt[0]["nodes"], 1)
+        self.assertTrue(lab.hunt[0]["moved"])
+        self.assertFalse(lab.hunt[1]["moved"], "the page never moves: the record says so")
+        self.assertIn("<hierarchy>", lab.last_xml)
+
     def test_a_field_below_the_fold_is_swiped_into_the_low_band(self):
         dev = FakeDevice(y=3100)
         box, swipes = kl.Lab(dev, "Full name").put_field_low()
