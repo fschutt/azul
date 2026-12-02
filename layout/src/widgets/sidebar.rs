@@ -319,6 +319,9 @@ pub struct SidebarRow {
     pub status_icon: AzString,
     /// What the status glyph says: its accessible name.
     pub status_tip: AzString,
+    /// The DOM id of the row's node (of its rail button while the sidebar is the rail): what a
+    /// scenario or a test addresses the row by (`#id`); empty for none.
+    pub dom_id: AzString,
     /// What the app calls this row: handed back in every event about it.
     pub tag: usize,
     /// How deep a tree row is, 0 at the top (held to `MAX_DEPTH`).
@@ -391,6 +394,7 @@ impl SidebarRow {
             collab: SidebarCollab::None,
             status_icon: AzString::from_const_str(""),
             status_tip: AzString::from_const_str(""),
+            dom_id: AzString::from_const_str(""),
             accepts_drops: false,
         }
     }
@@ -551,6 +555,19 @@ impl SidebarRow {
     #[must_use]
     pub fn with_status(mut self, icon: AzString, tip: AzString) -> Self {
         self.set_status(icon, tip);
+        self
+    }
+
+    /// The DOM id of the row's node (of its rail button while the sidebar is the rail): what a
+    /// scenario or a test addresses the row by.
+    pub fn set_dom_id(&mut self, dom_id: AzString) {
+        self.dom_id = dom_id;
+    }
+
+    /// [`Self::set_dom_id`] for the builder chain.
+    #[must_use]
+    pub fn with_dom_id(mut self, dom_id: AzString) -> Self {
+        self.set_dom_id(dom_id);
         self
     }
 
@@ -1973,6 +1990,7 @@ fn row_dom(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
             ..Default::default()
         })
         .with_tab_index(roving::item_tab_index(index, ctx.stop));
+    let node = with_dom_id(node, &row.dom_id);
     let mut list = alloc::vec![
         callback(EventFilter::Hover(HoverEventFilter::Click), click, on_part_click),
         callback(EventFilter::Hover(HoverEventFilter::LongPress), press, on_part_click),
@@ -2151,6 +2169,7 @@ fn rail_button(ctx: &Ctx, row: &SidebarRow, index: usize) -> Dom {
         ..Default::default()
     })
     .with_tab_index(roving::item_tab_index(index, ctx.stop));
+    let node = with_dom_id(node, &row.dom_id);
     let click = ctx.part(SidebarEvent {
         kind: SidebarEventKind::RowClicked,
         index,

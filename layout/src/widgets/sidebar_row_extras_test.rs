@@ -125,3 +125,38 @@ fn the_status_glyph_is_no_tab_stop_of_its_own() {
     let glyph = all(&dom, SIDEBAR_STATUS_ICON_CLASS)[0];
     assert_ne!(glyph.root.get_tab_index(), Some(TabIndex::Auto));
 }
+
+fn id_of(dom: &Dom) -> Option<String> {
+    dom.root
+        .get_ids_and_classes()
+        .as_ref()
+        .iter()
+        .find_map(|c| c.as_id().map(str::to_string))
+}
+
+/// A row that names a DOM id carries it - on its node in the open list and on its button in the
+/// rail - so that a scenario or a test addresses the row by `#id`; a row that names none has none.
+#[test]
+fn a_row_carries_the_dom_id_it_was_given_in_the_list_and_in_the_rail() {
+    let section = SidebarSection::create(AzString::from("Places"))
+        .with_row(
+            SidebarRow::create(AzString::from("Documents"))
+                .with_icon(AzString::from("description"))
+                .with_dom_id(AzString::from("side-documents"))
+                .with_tag(1),
+        )
+        .with_row(SidebarRow::create(AzString::from("Pictures")).with_icon(AzString::from("image")).with_tag(2));
+    let sidebar = Sidebar::create().with_section(section).with_form(FormFactor::Desktop);
+
+    let open = sidebar.clone().with_state(SidebarState::Expanded).dom();
+    let rows = all(&open, SIDEBAR_ROW_CLASS);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(id_of(rows[0]).as_deref(), Some("side-documents"));
+    assert_eq!(id_of(rows[1]), None, "no id asked for, none given");
+
+    let rail = sidebar.with_state(SidebarState::Rail).dom();
+    let buttons = all(&rail, SIDEBAR_BUTTON_CLASS);
+    assert_eq!(buttons.len(), 2);
+    assert_eq!(id_of(buttons[0]).as_deref(), Some("side-documents"));
+    assert_eq!(id_of(buttons[1]), None);
+}
