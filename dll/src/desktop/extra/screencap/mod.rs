@@ -15,8 +15,8 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-/// Idempotently register the platform screen-capture backend. Called from the
-/// per-frame layout pass next to `ensure_camera_backend` / `ensure_mic_backend`.
+/// Idempotently register the platform screen-capture backend. Called by `App::run` with the
+/// other backends (`extra::ensure_platform_backends`), before the first window.
 pub fn ensure_screen_backend() {
     #[cfg(target_os = "linux")]
     {

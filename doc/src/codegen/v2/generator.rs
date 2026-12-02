@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::config::*;
 use super::ir::*;
@@ -87,13 +87,101 @@ impl CodeGenerator {
 // Predefined Generation Targets
 // ============================================================================
 
+/// What `azul-doc codegen` writes and where: `codegen [all] [--only rust] [--out <dir>]`.
+///
+/// The default is every language binding into `<repo>/target/codegen` (about 800 MB), replacing what is there. `--only rust` writes
+/// the three files the `azul-dll` crate includes and every Rust app compiles against (`dll_api_internal.rs`, `dll_api_external.rs`,
+/// `reexports.rs`: about 38 MB, of which the last two, 11 MB, are what a type-check of an app reads) and nothing else, and replaces
+/// nothing (the compressed `api.json` and the icon font a build of the dll embeds belong to the full run). `--out <dir>` says where:
+/// one shared folder for several checkouts instead of 800 MB in each. A full run replaces what is in its folder, so it takes the
+/// default folder (it always did) or a `--out` folder that is missing or empty, and refuses any other: a mistyped path must not be a
+/// folder of the user's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CodegenOptions {
+    /// The folder the files go into; `None` is `<project root>/target/codegen`.
+    pub out: Option<PathBuf>,
+    /// Only the Rust group (`--only rust`).
+    pub rust_only: bool,
+}
+
+impl CodegenOptions {
+    /// The options the arguments after `codegen` name. `all` is the default and may be spelled out.
+    ///
+    /// # Errors
+    ///
+    /// The sentence that says what is wrong with the arguments: an unknown flag or group, a flag without its value.
+    pub fn parse(args: &[&str]) -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut rest = args.iter().copied();
+        while let Some(arg) = rest.next() {
+            match arg {
+                "all" => {}
+                "--only" => match rest.next() {
+                    Some("rust") => options.rust_only = true,
+                    Some(other) => return Err(format!("--only knows the group `rust`, not `{other}`")),
+                    None => return Err(String::from("--only needs a group (`rust`)")),
+                },
+                "--out" => match rest.next() {
+                    Some(dir) if !dir.is_empty() && !dir.starts_with("--") => options.out = Some(PathBuf::from(dir)),
+                    _ => return Err(String::from("--out needs a folder")),
+                },
+                other => return Err(format!("codegen does not know `{other}` (usage: codegen [all] [--only rust] [--out <dir>])")),
+            }
+        }
+        Ok(options)
+    }
+
+    /// The folder the files go into.
+    #[must_use]
+    pub fn dir(&self, project_root: &Path) -> PathBuf {
+        self.out
+            .clone()
+            .unwrap_or_else(|| project_root.join("target").join("codegen"))
+    }
+
+    /// Whether a run may write into `dir` as it is now: the Rust group only adds its files; a full run replaces its folder, so it
+    /// takes the default folder (the one it always replaced) or a `--out` folder that is missing or empty.
+    ///
+    /// # Errors
+    ///
+    /// The sentence that refuses a `--out` folder with something in it.
+    pub fn check_folder(&self, dir: &Path) -> Result<(), String> {
+        if self.rust_only || self.out.is_none() {
+            return Ok(());
+        }
+        // a folder that is missing (or is no folder) has nothing in it that a run could replace
+        let Ok(mut entries) = fs::read_dir(dir) else {
+            return Ok(());
+        };
+        if entries.next().is_some() {
+            return Err(format!(
+                "a full codegen replaces its folder and {} is not empty: name an empty folder, or use --only rust",
+                dir.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Collection of all standard code generation targets
 pub struct GenerationTargets;
 
 impl GenerationTargets {
     /// Generate all standard output files
     pub fn generate_all(ir: &CodegenIR, project_root: &Path) -> Result<()> {
-        let codegen_dir = project_root.join("target").join("codegen");
+        Self::generate_all_with(ir, project_root, &CodegenOptions::default())
+    }
+
+    /// [`Self::generate_all`] with the options of the command line.
+    pub fn generate_all_with(ir: &CodegenIR, project_root: &Path, options: &CodegenOptions) -> Result<()> {
+        let codegen_dir = options.dir(project_root);
+        options.check_folder(&codegen_dir).map_err(anyhow::Error::msg)?;
+
+        if options.rust_only {
+            // the Rust group alone: it adds its files and replaces nothing
+            fs::create_dir_all(&codegen_dir)?;
+            return Self::generate_rust_files(ir, &codegen_dir);
+        }
 
         // `codegen all` REPLACES target/codegen. Every file below is
         // regenerated from api.json; anything else in there is a leftover —
@@ -106,26 +194,7 @@ impl GenerationTargets {
         }
         fs::create_dir_all(&codegen_dir)?;
 
-        // 1. DLL internal API (types + C-ABI function bodies, #[no_mangle] gated via cfg_attr)
-        //    Used by both build-dll (with cabi_export) and link-static (without cabi_export)
-        println!("[1/35] Generating DLL internal API...");
-        CodeGenerator::generate_to_file(
-            ir,
-            &CodegenConfig::dll_internal(),
-            &codegen_dir.join("dll_api_internal.rs"),
-        )?;
-
-        // 2. DLL external API (types + extern "C" declarations for dynamic linking)
-        println!("[2/35] Generating DLL external API...");
-        CodeGenerator::generate_to_file(
-            ir,
-            &CodegenConfig::dll_dynamic(),
-            &codegen_dir.join("dll_api_external.rs"),
-        )?;
-
-        // 3. Re-exports (public API without Az prefix)
-        println!("[3/35] Generating re-exports...");
-        Self::generate_reexports_file(ir, &codegen_dir.join("reexports.rs"))?;
+        Self::generate_rust_files(ir, &codegen_dir)?;
 
         // 4. C header
         println!("[4/35] Generating C header...");
@@ -619,6 +688,30 @@ impl GenerationTargets {
         Ok(())
     }
 
+    /// The Rust group: the three files the `azul-dll` crate includes (steps 1-3 of a full run).
+    fn generate_rust_files(ir: &CodegenIR, codegen_dir: &Path) -> Result<()> {
+        // 1. DLL internal API (types + C-ABI function bodies, #[no_mangle] gated via cfg_attr)
+        //    Used by both build-dll (with cabi_export) and link-static (without cabi_export)
+        println!("[1/35] Generating DLL internal API...");
+        CodeGenerator::generate_to_file(
+            ir,
+            &CodegenConfig::dll_internal(),
+            &codegen_dir.join("dll_api_internal.rs"),
+        )?;
+
+        // 2. DLL external API (types + extern "C" declarations for dynamic linking)
+        println!("[2/35] Generating DLL external API...");
+        CodeGenerator::generate_to_file(
+            ir,
+            &CodegenConfig::dll_dynamic(),
+            &codegen_dir.join("dll_api_external.rs"),
+        )?;
+
+        // 3. Re-exports (public API without Az prefix)
+        println!("[3/35] Generating re-exports...");
+        Self::generate_reexports_file(ir, &codegen_dir.join("reexports.rs"))
+    }
+
     /// Generate re-exports file
     fn generate_reexports_file(ir: &CodegenIR, output_path: &Path) -> Result<()> {
         let code = super::lang_reexports::generate_reexports(ir)?;
@@ -727,3 +820,7 @@ impl CodeBuilder {
         self.line("}");
     }
 }
+
+#[cfg(test)]
+#[path = "generator_test.rs"]
+mod tests;

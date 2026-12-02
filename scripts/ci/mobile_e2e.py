@@ -584,6 +584,14 @@ def e2e_session(args):
                 "this build has no get_system_accessibility" if not has_op else f"effective_text_scale {scale}", required=hard)
         s.check("the page changes with the system text size", diff > q.SAME_BELOW, f"the picture differs {diff:.3f}" + ("" if diff > q.SAME_BELOW else "; " + q.TEXT_SIZE_IGNORED.format(what="font scale 2.0", diff=diff)),
                 required=hard)
+        # the whole page at the largest ordinary text size, audited like e03 (boxes across an edge, text across an edge, touch targets, with the section of every finding), labelled `portrait-text-2.0`:
+        # the widgets' sweeps for large text sizes (InfoBar, Avatar, DatePicker, the ribbon, the sidebar: 2 Dec 2026) show in the page's lower sections, which one frame of its top does not
+        if scale is not None and scale >= TEXT_SCALE_AT_FONT_SCALE_2:
+            try:
+                audits.append(audit_moment(s, "portrait-text-2.0"))
+                write_audit_report()
+            except Exception as ex:  # noqa: BLE001
+                s.note(f"the layout audit at font scale 2.0: {str(ex)[:160]}")
         dev.sh("settings put system font_scale 1.0")
         dev.settle(3.0)
 
@@ -692,6 +700,10 @@ def e2e_session(args):
         except Exception as e:  # noqa: BLE001
             state["menu_box"] = None
             state["menu_note"] = str(e)[:80]
+        try:
+            state["focus"] = find_key(srv.op("get_focus_state", timeout=30), "selector")        # which node holds the focus: the key got the press (A excluded) or not
+        except Exception as e:  # noqa: BLE001
+            state["focus_note"] = str(e)[:80]
         return state
 
     def find_named(name, role=None):
@@ -794,6 +806,7 @@ def e2e_session(args):
         before = device_shot(s, "maps-15s")
         mark = dev.now_mark()
         last = before
+        state_before = popup_state("before the tap")
         layers = tap_node(s, "#__azmaps_layers")
         if layers:
             s.note("the layers key is #__azmaps_layers: the refactored AzMaps (no sidebar)")
@@ -810,8 +823,23 @@ def e2e_session(args):
                 s.note(f"get_all_nodes_layout after the tap: {str(e)[:100]}")
             window_dp = (float(find_key(srv.op("get_state"), "logical_width") or 0), float(find_key(srv.op("get_state"), "logical_height") or 0))
             code, sentence = layers_key_verdict(now, later, window_dp)
-            dev.save_log("maps-layers-popups.json", json.dumps({"now": now, "later": later, "window_dp": window_dp, "verdict": code, "sentence": sentence,
-                                                                "device_picture_differs_from_before": q.sig_diff(popover, before)}, indent=2))
+            # the experiment for the popup's owner (run 46970788738: the popup is open, none of its nodes has a layout rect, the engine log says `hit the lifecycle cap: 3 FULL relayouts without
+            # converging` right after the open): does ONE forced relayout (op `relayout`) lay the overlay out and paint it? yes = the open never got its layout pass; no = layout runs and the list lacks it
+            try:
+                srv.op("relayout", timeout=30)
+                srv.op("wait_frame", timeout=15)
+                srv.op("wait_frame", timeout=15)
+            except Exception as e:  # noqa: BLE001
+                s.note(f"relayout: {str(e)[:100]}")
+            dev.settle(1.5)
+            relaid = popup_state("after one forced relayout")
+            relaid_picture = device_shot(s, "maps-layers-after-relayout")
+            engine_frame(s, "maps-layers-engine-frame-after-relayout")
+            dev.save_log("maps-layers-popups.json", json.dumps({"before": state_before, "now": now, "later": later, "after_relayout": relaid, "window_dp": window_dp, "verdict": code, "sentence": sentence,
+                                                                "device_picture_differs_from_before": q.sig_diff(popover, before),
+                                                                "device_picture_after_relayout_differs_from_before": q.sig_diff(relaid_picture, before)}, indent=2))
+            s.note(f"AFTER ONE FORCED RELAYOUT: popup_count {relaid.get('popup_count')}, the menu node's box {relaid.get('menu_box')}, the device picture differs from the one before the tap by {q.sig_diff(relaid_picture, before):.3f}")
+            s.check("one forced relayout lays the open popup out (the menu node has a box)", isinstance(relaid.get("menu_box"), dict), f"menu_box {relaid.get('menu_box')}, popup_count {relaid.get('popup_count')}", required=False)
             s.note(f"LAYERS KEY after a real tap: {code}: {sentence}; the device picture differs from the one before by {q.sig_diff(popover, before):.3f}")
             s.check("the engine has the layers popup open right after a real tap (list_popups popup_count 1)", int(now.get("popup_count") or 0) >= 1,
                     f"popup_count {now.get('popup_count')}, 2 s later {later.get('popup_count')}; {code}: {sentence}", required=False)
@@ -1158,7 +1186,8 @@ def e2e_session(args):
         s.check("a swipe over the code scrolls it (AZCODE_SCROLLED)", bool(scrolled), f"printed {scrolled}")
         s.check("a swipe over the code selects nothing and leaves the caret (no AZCODE_CARET)", not moved, f"printed {moved}")
         # a one-finger pan LEFT pans the code sideways (AzCode: rows AND columns pan past a slop; the long lines are reached that way; the line-number gutter is part of the view's own row and stays);
-        # the app's marker carries the first column from its next commit on: until then the pictures say it (tools/qa/region_diff.py: the gutter equal, the code region changed)
+        # the app's marker carries the first column since master 48e1448dae (`AZCODE_SCROLLED <first line> <first column>`): the column check is REQUIRED; the pictures stay as the second witness
+        # (tools/qa/region_diff.py: the gutter equal, the code region changed)
         mark = dev.now_mark()
         before_pan = device_shot(s, "code-before-pan-left")
         dev.swipe(int(w * 0.85), int(h * 0.30), int(w * 0.25), int(h * 0.30), 300)
@@ -1167,7 +1196,7 @@ def e2e_session(args):
         after_pan = device_shot(s, "code-after-pan-left")
         column = scrolled_column(panned)
         s.check("a swipe LEFT over the code pans it sideways (AZCODE_SCROLLED <line> <column>: the column is more than 0)", column is not None and column > 0,
-                f"printed {panned}" + ("" if column is not None else " (the app prints only the line so far)"), required=False)
+                f"printed {panned}" + ("" if column is not None else " (the app printed no column: a build before master 48e1448dae prints only the line)"))
         s.check("the picture of the code changed after the sideways pan", q.sig_diff(after_pan, before_pan) > q.SAME_BELOW, f"differs {q.sig_diff(after_pan, before_pan):.3f}", required=False)
         dev.swipe(int(w * 0.25), int(h * 0.30), int(w * 0.85), int(h * 0.30), 300)         # and back: the pictures after this step show the view the other steps expect
         dev.settle(1.0)
@@ -1287,15 +1316,18 @@ def e2e_session(args):
             # a real finger through the OS: up (the page scrolls down), then down again (it comes back)
             # the finger goes down in the page's MARGIN (x 4 % of the width: left of the cards), not at the middle of the screen: the page changed on 2 Dec 2026 and a swipe that starts at
             # (50 %, 70 %) lands on the Inputs card's SLIDER, which takes the touch (its thumb moved, the page did not: e05 failed in runs 46926669367 and 46948032295)
+            # AzCode (2 Dec 2026, its agent's note on run 46964421327): the sample is 23 lines, so a margin swipe moves it by a few lines (the picture differs 0.015 / 0.009, under SAME_BELOW); the app's own
+            # swipe check (AZCODE_SCROLLED, and the sideways pan with its column) is the REQUIRED one there: this generic picture check is informational for it
+            short_sample = args.script == "code" or str(getattr(args, "package", "") or "").endswith("AzCode")
             sx = w * 0.04
             dev.swipe(sx, h * 0.7, sx, h * 0.3, 350)
             dev.settle(1.5)
             down = device_shot(s, "after-adb-swipe-up")
-            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}")
+            s.check("an adb swipe up (a real touch through Android's input) scrolls the page", q.sig_diff(down, after) > q.SAME_BELOW, f"differs {q.sig_diff(down, after):.3f}", required=not short_sample)
             dev.swipe(sx, h * 0.3, sx, h * 0.7, 350)
             dev.settle(1.5)
             back = device_shot(s, "after-adb-swipe-back")
-            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}")
+            s.check("an adb swipe down scrolls it back", q.sig_diff(back, down) > q.SAME_BELOW, f"differs {q.sig_diff(back, down):.3f}", required=not short_sample)
 
     full_step("e05-touch", "in-process touch events as a swipe (and on Android a real one through adb)", s_touch)
 
