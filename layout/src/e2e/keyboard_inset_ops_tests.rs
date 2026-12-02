@@ -191,6 +191,28 @@ fn the_assertion_needs_a_keyboard_and_the_op_a_height() {
     assert!(failed[4].1.contains("nothing is focused"), "without a selector the focused node is meant: {:?}", failed[4]);
 }
 
+/// The display the window sits on tells the keyboard too: its top edge and height, `null` while none is up (on a phone, what the shell
+/// reported: how a scenario sees that the engine heard the keyboard at all).
+#[test]
+fn the_display_features_tell_the_keyboard() {
+    let (result, _) = run(
+        "keyboard_in_the_display_features",
+        200.0,
+        false,
+        serde_json::json!([
+            { "op": "wait_frame" },
+            { "op": "get_display_features" },
+            { "op": "assert_response", "path": "keyboard", "equals": null },
+            { "op": "set_keyboard_inset", "height": 120 },
+            { "op": "wait_frame" },
+            { "op": "get_display_features" },
+            { "op": "assert_response", "path": "keyboard.top", "equals": 180 },
+            { "op": "assert_response", "path": "keyboard.height", "equals": 120 },
+        ]),
+    );
+    assert!(result.status == "pass" && result.steps_failed == 0, "scenario failed:\n{}", failures(&result));
+}
+
 /// Without a selector the assertion is about the focused node: the field the person types in, whatever the app calls it.
 #[test]
 fn without_a_selector_the_assertion_is_about_the_focused_node() {

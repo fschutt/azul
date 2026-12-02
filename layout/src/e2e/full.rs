@@ -3202,7 +3202,8 @@ pub enum DebugEvent {
     // The display the window sits on: cutouts, system bars, safe area
     /// The cutouts, rounded corners, system bars and fingerprint sensor the window has, with the
     /// safe-area insets they merge into (`CallbackInfo::get_display_features` /
-    /// `get_safe_area_insets`) and the preset the window simulates.
+    /// `get_safe_area_insets`), the on-screen keyboard (`keyboard`: `{"top": .., "height": ..}` in
+    /// logical px of the window, `null` while none is up) and the preset the window simulates.
     ///
     /// `curl -s -X POST localhost:8765/ -d '{"op":"get_display_features"}'`
     GetDisplayFeatures,
@@ -18293,6 +18294,10 @@ fn serve_debug_event(
             let features = callback_info.get_display_features();
             let [top, bottom, left, right] =
                 crate::window::LayoutWindow::safe_area_px(&insets);
+            // The keyboard is no part of the insets above (it overlays the window): its top edge and height.
+            let keyboard = callback_info.get_layout_window().keyboard_top_edge().map(|edge| {
+                serde_json::json!({ "top": edge, "height": state.size.dimensions.height - edge })
+            });
             let rect = |r: &azul_core::geom::LogicalRect| {
                 serde_json::json!({
                     "x": r.origin.x, "y": r.origin.y,
@@ -18347,6 +18352,7 @@ fn serve_debug_event(
                         "height": state.size.dimensions.height,
                     },
                     "safe_area": { "top": top, "bottom": bottom, "left": left, "right": right },
+                    "keyboard": keyboard,
                     "cutouts": cutouts,
                     "corner_radii": {
                         "top_left": features.corner_radii.top_left,
