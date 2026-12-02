@@ -9,6 +9,7 @@ fn a_task_sheet_row_runs_its_command_and_the_destructive_one_is_delete() {
         assert_eq!(chosen(Some(&sheet), nav::sheet_tag(i)), Some(command_of(row.action)));
     }
     assert_eq!(command_of(SheetAction::Delete), Command::Delete);
+    assert_eq!(command_of(SheetAction::Start), Command::Start);
     assert_eq!(command_of(SheetAction::Today), Command::DueToday);
     assert_eq!(command_of(SheetAction::Tomorrow), Command::DueTomorrow);
 }

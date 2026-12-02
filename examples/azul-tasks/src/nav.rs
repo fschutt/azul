@@ -447,6 +447,8 @@ pub fn quick_plan(input: QuickInput) -> Vec<QuickPlan> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetAction {
     Complete,
+    /// To do -> Doing, and back: shown where the board is (the only place Doing is seen).
+    Start,
     Flag,
     Today,
     Tomorrow,
@@ -465,8 +467,9 @@ pub struct SheetRow {
 
 /// The rows, in the order the sheet draws them (the destructive one last). The Complete and the Flag
 /// row say what a tap does now ([`complete_row`], [`flag_row`]).
-pub static SHEET: [SheetRow; 5] = [
+pub static SHEET: [SheetRow; 6] = [
     SheetRow { action: SheetAction::Complete, icon: "task_alt", label: "aztasks-cmd-complete", danger: false },
+    SheetRow { action: SheetAction::Start, icon: "play_arrow", label: "aztasks-cmd-start", danger: false },
     SheetRow { action: SheetAction::Flag, icon: "flag", label: "aztasks-cmd-flag", danger: false },
     SheetRow { action: SheetAction::Today, icon: "today", label: "aztasks-due-today", danger: false },
     SheetRow { action: SheetAction::Tomorrow, icon: "event", label: "aztasks-due-tomorrow", danger: false },
@@ -492,6 +495,27 @@ pub fn complete_row(done: bool) -> (&'static str, &'static str) {
         ("undo", "aztasks-open-again")
     } else {
         ("task_alt", "aztasks-cmd-complete")
+    }
+}
+
+/// The icon and the words of the Start row: it starts the task (Doing), or puts it back to To do.
+#[must_use]
+pub fn start_row(started: bool) -> (&'static str, &'static str) {
+    if started {
+        ("arrow_back", "aztasks-back-to-todo")
+    } else {
+        ("play_arrow", "aztasks-cmd-start")
+    }
+}
+
+/// Whether a task's sheet has the row of `action` now: the Start row only where the board is the layout
+/// (Doing is a column there and nowhere else) and for a task that is not completed (it has the Complete row,
+/// which opens it again); every other row always.
+#[must_use]
+pub fn sheet_has(action: SheetAction, board: bool, done: bool) -> bool {
+    match action {
+        SheetAction::Start => board && !done,
+        _ => true,
     }
 }
 
@@ -727,6 +751,30 @@ pub fn layout_why_not(layout: Layout, is_list: bool, is_scheduled: bool) -> Opti
         Layout::Month if !is_scheduled => Some("aztasks-layout-month-needs-scheduled"),
         _ => None,
     }
+}
+
+// ---- a phone's planned month and board ----
+
+/// The dots a day of a phone's month draws at most: a dot is a task, a day with more shows these and a "+".
+pub const MONTH_DOTS: usize = 3;
+
+/// How many dots a day with `count` planned tasks draws, and whether a "+" follows them.
+#[must_use]
+pub const fn dots_of(count: usize) -> (usize, bool) {
+    if count > MONTH_DOTS {
+        (MONTH_DOTS, true)
+    } else {
+        (count, false)
+    }
+}
+
+/// The column a swipe of `step` columns (-1 shows the one to the left, +1 the one to the right) leads to from
+/// `current` among `len` columns: the first and the last stop the swipe, the columns are no ring.
+#[must_use]
+pub fn column_step(current: usize, step: i32, len: usize) -> usize {
+    let last = len.saturating_sub(1);
+    let moved = i64::try_from(current.min(last)).unwrap_or(0) + i64::from(step);
+    usize::try_from(moved.max(0)).unwrap_or(0).min(last)
 }
 
 // ---- the Preview ----

@@ -1,0 +1,177 @@
+[
+ {
+  "name": "aztasks_phone_the_board_is_one_column_per_screen_under_a_switch_of_the_three",
+  "description": "On a phone (411 x 760) a list's board is ONE column per screen: the switch of To do, Doing and Done, then the column with its title, its count and a card per task. Choosing a segment shows that column; an empty column says what to do on a phone (press and hold a task, choose Start) and not what a desktop does (drag).",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 411,
+    "height": 760
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "aztasks_load_sample"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "text": "Dismiss"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "aztasks_show_layout",
+    "layout": "board"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_board"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_board-switch"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_column-todo"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__aztasks_column-doing"
+   },
+   {
+    "op": "print",
+    "text": "SHOT The board on a phone: the switch of the three columns, To do chosen, its title and count, a card per task"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "text": "Doing"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_column-doing"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__aztasks_column-todo"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Doing chosen: nothing is started, the column says to press and hold a task and choose Start"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "text": "Done"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__aztasks_column-done"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Done chosen: the completed cards of the list"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

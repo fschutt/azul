@@ -48,6 +48,8 @@ pub enum Command {
     NewList,
     ListSettings,
     Complete,
+    /// Start the selected tasks (To do -> Doing), or put them back to To do.
+    Start,
     Flag,
     Delete,
     MoveUp,
@@ -80,11 +82,12 @@ pub enum Command {
 }
 
 /// The palette's table, in its order (the shortcuts page lists the ones that have keys).
-pub static COMMANDS: [Command; 48] = [
+pub static COMMANDS: [Command; 49] = [
     Command::NewTask,
     Command::NewList,
     Command::ListSettings,
     Command::Complete,
+    Command::Start,
     Command::Flag,
     Command::Delete,
     Command::MoveUp,
@@ -140,6 +143,7 @@ impl Command {
             Command::NewList => "aztasks-cmd-new-list",
             Command::ListSettings => "aztasks-list-settings",
             Command::Complete => "aztasks-cmd-complete",
+            Command::Start => "aztasks-cmd-start",
             Command::Flag => "aztasks-cmd-flag",
             Command::Delete => "aztasks-cmd-delete",
             Command::MoveUp => "aztasks-cmd-move-up",
@@ -194,6 +198,7 @@ impl Command {
             Command::NewList => "playlist_add",
             Command::ListSettings => "tune",
             Command::Complete => "task_alt",
+            Command::Start => "play_arrow",
             Command::Flag => "flag",
             Command::Delete => "delete",
             Command::MoveUp => "arrow_upward",
@@ -275,6 +280,7 @@ impl Command {
             | Command::NewList
             | Command::ListSettings
             | Command::Complete
+            | Command::Start
             | Command::Flag
             | Command::Delete
             | Command::MoveUp
@@ -431,6 +437,7 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             }
         }
         Command::Complete => s.toggle_selected(now),
+        Command::Start => s.toggle_started_selected(now),
         Command::Flag => {
             let picked = s.selected();
             let flag = !picked.iter().all(|&i| s.tasks[i].flagged);

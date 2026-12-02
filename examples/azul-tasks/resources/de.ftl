@@ -181,6 +181,22 @@ aztasks-board-of = Board { $list }
 aztasks-board-empty-to-do = Hier gibt es nichts zu tun.
 aztasks-board-empty-doing = Ziehe eine Karte hierher, wenn du sie beginnst.
 aztasks-board-empty-done = Ziehe eine Karte hierher, wenn sie erledigt ist.
+aztasks-board-empty-doing-phone = Nichts begonnen. Halte eine Aufgabe gedrückt und wähle „Beginnen“.
+aztasks-board-empty-done-phone = Noch nichts erledigt.
+aztasks-board-columns = Board-Spalten
+aztasks-month-day-count = { $day }, { $count ->
+    [one] 1 Aufgabe
+   *[other] { $count } Aufgaben
+ }
+aztasks-count-tasks = { $count ->
+    [one] 1 Aufgabe
+   *[other] { $count } Aufgaben
+ }
+aztasks-month-day-none = { $day }, keine Aufgaben
+aztasks-month-nothing-planned = Für diesen Tag ist nichts geplant.
+aztasks-month-day-list = Aufgaben des Tages
+aztasks-cmd-start = Beginnen
+aztasks-back-to-todo = Zurück zu „Zu erledigen“
 aztasks-completed-on = Erledigt { $day }
 aztasks-import-no-list = Es gibt keine Liste, in die die Aufgaben importiert werden können: Lege zuerst eine Liste an.
 aztasks-deleted-one = „{ $title }“ gelöscht.

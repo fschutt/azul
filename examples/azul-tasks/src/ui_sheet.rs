@@ -1,5 +1,5 @@
-//! The phone's quick-action sheets (azul's `ActionSheet`): a task's actions - Complete, Flag, Due today,
-//! Due tomorrow and, last and in red, Delete - from a long press on its row, and File's old items from the
+//! The phone's quick-action sheets (azul's `ActionSheet`): a task's actions - Complete, Start (where the board is),
+//! Flag, Due today, Due tomorrow and, last and in red, Delete - from a long press on its row, and File's old items from the
 //! `...` of the location. The sheet lies over the whole frame; a scrim tap or Escape closes it. A desktop
 //! has no sheet (it has the ribbon and the menu).
 //!
@@ -27,6 +27,7 @@ use crate::{
 pub fn command_of(action: SheetAction) -> Command {
     match action {
         SheetAction::Complete => Command::Complete,
+        SheetAction::Start => Command::Start,
         SheetAction::Flag => Command::Flag,
         SheetAction::Today => Command::DueToday,
         SheetAction::Tomorrow => Command::DueTomorrow,
@@ -55,10 +56,16 @@ fn task_sheet(s: &Tasks, sheet: ActionSheet, id: &str, now: NaiveDateTime) -> Op
     let task = &s.tasks[s.index_of(id)?];
     let due = views::due_label(task, now.date()).unwrap_or_default();
     let mut sheet = sheet.with_title(task.title.as_str(), due);
+    // the Start row is for the board's tasks: Doing is a column there and nowhere else
+    let board = s.board && matches!(s.view, views::View::List(_));
     for (i, row) in nav::SHEET.iter().enumerate() {
-        // the first two rows say what a tap does now
+        if !nav::sheet_has(row.action, board, task.is_done()) {
+            continue;
+        }
+        // the Complete, Start and Flag rows say what a tap does now
         let (icon, text) = match row.action {
             SheetAction::Complete => nav::complete_row(task.is_done()),
+            SheetAction::Start => nav::start_row(task.started.is_some()),
             SheetAction::Flag => nav::flag_row(task.flagged),
             _ => (row.icon, row.label),
         };

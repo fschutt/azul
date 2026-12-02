@@ -537,3 +537,38 @@ fn a_layout_says_why_it_cannot_be_chosen() {
     assert_eq!(layout_why_not(Layout::Month, true, false), Some("aztasks-layout-month-needs-scheduled"));
     assert_eq!(LAYOUTS, [Layout::List, Layout::Board, Layout::Month]);
 }
+
+// ---- a phone's planned month and board ----
+
+#[test]
+fn a_day_draws_a_dot_per_task_up_to_three_and_then_a_plus() {
+    assert_eq!(dots_of(0), (0, false));
+    assert_eq!(dots_of(1), (1, false));
+    assert_eq!(dots_of(MONTH_DOTS), (MONTH_DOTS, false));
+    assert_eq!(dots_of(MONTH_DOTS + 1), (MONTH_DOTS, true));
+    assert_eq!(dots_of(500), (MONTH_DOTS, true));
+}
+
+#[test]
+fn a_swipe_moves_one_column_and_the_ends_stop_it() {
+    assert_eq!(column_step(0, 1, 3), 1);
+    assert_eq!(column_step(1, 1, 3), 2);
+    assert_eq!(column_step(2, 1, 3), 2, "the last column stops a swipe to the right");
+    assert_eq!(column_step(1, -1, 3), 0);
+    assert_eq!(column_step(0, -1, 3), 0, "the first column stops a swipe to the left");
+    assert_eq!(column_step(7, 0, 3), 2, "a column that is not there is the last");
+    assert_eq!(column_step(0, 5, 3), 2);
+    assert_eq!(column_step(0, 1, 0), 0, "no columns: nowhere to go");
+}
+
+#[test]
+fn the_start_row_says_what_a_tap_does_now_and_is_only_for_an_open_task_on_the_board() {
+    assert_eq!(start_row(false), ("play_arrow", "aztasks-cmd-start"));
+    assert_eq!(start_row(true), ("arrow_back", "aztasks-back-to-todo"));
+    assert!(sheet_has(SheetAction::Start, true, false));
+    assert!(!sheet_has(SheetAction::Start, false, false), "no board, no Doing to start into");
+    assert!(!sheet_has(SheetAction::Start, true, true), "a completed task is opened again by the Complete row");
+    for action in [SheetAction::Complete, SheetAction::Flag, SheetAction::Today, SheetAction::Tomorrow, SheetAction::Delete] {
+        assert!(sheet_has(action, false, false) && sheet_has(action, true, true), "{action:?}");
+    }
+}

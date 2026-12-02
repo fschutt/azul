@@ -160,6 +160,11 @@ pub struct Tasks {
     pub month: NaiveDate,
     /// A list shows its board (To do / Doing / Done) instead of the list.
     pub board: bool,
+    /// A phone's planned month lists the tasks of ONE day under its grid: the day picked (none: today when the
+    /// month has it, else the first of the month, `views::day_listed`).
+    pub month_day: Option<NaiveDate>,
+    /// A phone's board shows ONE column at a time: its place in `views::Column::ALL`.
+    pub board_column: usize,
     /// The ribbon's tab: 0 File (the location), 1 Home, 2 View.
     pub ribbon_tab: usize,
     pub page: Option<Page>,
@@ -287,6 +292,8 @@ impl Tasks {
             planned_month: false,
             month: clock.date(),
             board: false,
+            month_day: None,
+            board_column: 0,
             ribbon_tab: 1,
             page: None,
             settings_category: 0,
@@ -856,6 +863,17 @@ impl Tasks {
         self.save_task(i);
     }
 
+    /// Starts the selected tasks that are open (To do -> Doing), or puts them back when they are all started already
+    /// (Doing -> To do): a completed task is left as it is (the Complete row opens it again).
+    pub fn toggle_started_selected(&mut self, now: NaiveDateTime) {
+        let picked: Vec<usize> = self.selected().into_iter().filter(|&i| !self.tasks[i].is_done()).collect();
+        let all_started = !picked.is_empty() && picked.iter().all(|&i| self.tasks[i].started.is_some());
+        let target = if all_started { views::Column::ToDo } else { views::Column::Doing };
+        for i in picked {
+            self.move_to_column(i, target, now);
+        }
+    }
+
     /// Completes the selected tasks (or opens them again when all are completed).
     pub fn toggle_selected(&mut self, now: NaiveDateTime) {
         let picked = self.selected();
@@ -1228,6 +1246,36 @@ mod tests {
         s.move_to_column(0, views::Column::Done, at);
         s.move_to_column(0, views::Column::Doing, at);
         assert_eq!(column(&s), views::Column::Doing, "opened again, started");
+    }
+
+    /// A phone's Start row: the selected open tasks go To do -> Doing and, when all are started, back; a completed one stays.
+    #[test]
+    fn start_moves_the_selected_open_tasks_to_doing_and_back_and_leaves_a_completed_one() {
+        let dir = TempDir::create();
+        let mut s = state_in(&dir);
+        let at = now();
+        s.lists = vec![TaskList::new("work".into(), "Work".into(), 1)];
+        for (id, title) in [("a", "Report"), ("b", "Mail"), ("c", "Rent")] {
+            s.tasks.push(Task::new(id.into(), "work".into(), title.into(), at));
+        }
+        s.view = View::List("work".into());
+        s.toggle_done(2, at);
+        let columns = |s: &Tasks| -> Vec<views::Column> { s.tasks.iter().map(views::Column::of).collect() };
+        s.select("a", false, false);
+        s.toggle_started_selected(at);
+        assert_eq!(columns(&s), [views::Column::Doing, views::Column::ToDo, views::Column::Done]);
+        s.toggle_started_selected(at);
+        assert_eq!(columns(&s)[0], views::Column::ToDo, "all selected were started: back to To do");
+        // one started and one not: the Start row starts both (it puts back only when every one is started)
+        s.tasks[0].set_started(true, at);
+        s.select("a", false, false);
+        s.select("b", false, true);
+        s.toggle_started_selected(at);
+        assert_eq!(columns(&s), [views::Column::Doing, views::Column::Doing, views::Column::Done]);
+        // the completed task is not touched, selected or not
+        s.select("c", false, true);
+        s.toggle_started_selected(at);
+        assert_eq!(columns(&s)[2], views::Column::Done);
     }
 
     /// The planned month's drop moves the due day, keeps the time, and reminds again.

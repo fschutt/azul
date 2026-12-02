@@ -384,7 +384,7 @@ fn header_dom(s: &Tasks, app: &RefAny, section: &Section) -> Dom {
 }
 
 /// One task's row.
-fn row(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime, show_list: bool) -> Dom {
+pub(crate) fn row(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime, show_list: bool) -> Dom {
     let today = now.date();
     let selected = s.is_selected(&t.id);
     let check = CheckBox::create(t.is_done())
@@ -537,7 +537,7 @@ pub(crate) extern "C" fn on_row_down(mut data: RefAny, mut info: CallbackInfo) -
 }
 
 /// A long press on a task (a phone): the task is chosen and its sheet opens.
-extern "C" fn on_row_long_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_row_long_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_row(&mut data, &mut info, |_info, _app, s, id| {
         if !s.phone {
             return;

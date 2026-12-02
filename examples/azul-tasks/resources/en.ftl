@@ -181,6 +181,22 @@ aztasks-board-of = { $list } board
 aztasks-board-empty-to-do = Nothing to do here.
 aztasks-board-empty-doing = Drag a card here when you start it.
 aztasks-board-empty-done = Drag a card here when it is done.
+aztasks-board-empty-doing-phone = Nothing started. Press and hold a task, then choose Start.
+aztasks-board-empty-done-phone = Nothing completed yet.
+aztasks-board-columns = Board columns
+aztasks-month-day-count = { $day }, { $count ->
+    [one] 1 task
+   *[other] { $count } tasks
+ }
+aztasks-count-tasks = { $count ->
+    [one] 1 task
+   *[other] { $count } tasks
+ }
+aztasks-month-day-none = { $day }, no tasks
+aztasks-month-nothing-planned = Nothing planned for this day.
+aztasks-month-day-list = Tasks of the day
+aztasks-cmd-start = Start
+aztasks-back-to-todo = Back to To do
 aztasks-completed-on = Completed { $day }
 aztasks-import-no-list = There is no list to import the to-dos into: make a list first.
 aztasks-deleted-one = Deleted "{ $title }".
