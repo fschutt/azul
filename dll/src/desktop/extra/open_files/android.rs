@@ -339,6 +339,8 @@ fn build_request(job: &Job) -> Result<OpenRequest, String> {
         .vm
         .attach_current_thread()
         .map_err(|e| format!("attach_current_thread: {e:?}"))?;
+    // the worker stays attached for the length of this request: what its calls make local is released when it ends
+    let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
     let mut items: Vec<OpenedItem> = Vec::new();
     // the sender (or the picker) granted writing: a copy of a file with that grant can be saved back where it came from
     let writable = job.flags & FLAG_GRANT_WRITE_URI_PERMISSION != 0;
