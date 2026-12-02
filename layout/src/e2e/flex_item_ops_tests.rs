@@ -5,8 +5,11 @@
 //! the column (18 px), and the column's `overflow-x: hidden` cut off what stood out of it: the rail's hit slop, a press beside the
 //! 16 px face that did nothing. It clears it for the items of a row only, as it did (`taffy_bridge::main_axis_is_the_width`).
 //!
-//! OPEN: a plain block item of a row with BOTH `width: 200px` and `flex-basis: 50px` is 200 wide in this engine (the CSS width wins
-//! over the basis for a leaf box), where CSS says 50: the follow-up that asks whether the shim can go altogether starts there.
+//! OPEN (SIDEBAR ledger S27): an EMPTY block item of a row with BOTH `width: 200px` and `flex-basis: 50px` is 200 wide in this
+//! engine, where Chrome (and the spec: the automatic minimum is min(content, specified size), 0 for an empty box) says 50. The
+//! shim is not the cause: the minimum of such a box is its own width (see the note at `content_width > 0.0` in
+//! `taffy_bridge::compute_non_flex_layout`). The two `#[ignore]`d tests below carry Chrome's numbers; the fix is for after the
+//! website release (it changes the minimum of every empty box with its own width in every flex row).
 
 use azul_core::{dom::Dom, styled_dom::StyledDom};
 use azul_css::AzString;
@@ -87,4 +90,76 @@ fn an_item_of_a_column_takes_the_basis_over_its_height() {
         60.0,
     );
     assert_passes(&result);
+}
+
+#[test]
+#[ignore = "flex automatic minimum of an empty box with its own width: SIDEBAR ledger S27, after the website release"]
+fn an_empty_item_of_a_row_takes_the_basis_over_its_width() {
+    // Chrome: min-width: auto is min(content 0, width 200) = 0, so the basis of 50 stands
+    let result = laid_out(
+        "row_basis_over_width",
+        "display: flex; flex-direction: row; width: 300px; height: 100px;",
+        "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;",
+        50.0,
+        40.0,
+    );
+    assert_passes(&result);
+}
+
+#[test]
+#[ignore = "flex automatic minimum of an empty box with its own width: SIDEBAR ledger S27, after the website release"]
+fn an_empty_item_of_a_reversed_row_takes_the_basis_over_its_width() {
+    let result = laid_out(
+        "row_reverse_basis_over_width",
+        "display: flex; flex-direction: row-reverse; width: 300px; height: 100px;",
+        "width: 200px; height: 40px; flex-basis: 50px; flex-grow: 0; flex-shrink: 0;",
+        50.0,
+        40.0,
+    );
+    assert_passes(&result);
+}
+
+/// The first `key` in `value`, at any depth.
+fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map.get(key).or_else(|| map.values().find_map(|v| find(v, key))),
+        serde_json::Value::Array(items) => items.iter().find_map(|v| find(v, key)),
+        _ => None,
+    }
+}
+
+#[test]
+#[ignore = "taffy sizes an auto-height column by the flex BASES of its items where the height available to it is definite: SIDEBAR ledger S30, after the release"]
+fn an_auto_height_column_in_a_wrapping_row_is_as_tall_as_its_items_not_as_their_flex_bases() {
+    // The Raw HTML card of the AzWidgets page at 411 dp: a column wrapper (`.w`) in a wrapping row holds a column that has
+    // `flex-grow: 1; flex-basis: 260px` (a basis that is a HEIGHT there). Chrome: an auto height is the sum of the items'
+    // hypothetical sizes, max(basis 260, content 600) = 600. taffy's container size for a definite available height sums
+    // `flex_basis.maybe_max(style min)` (flexbox.rs `determine_container_main_size`), 260 here, and the row's `align-content:
+    // stretch` then spreads the difference to the real height over its lines: the page's wrapper was 139 dp taller than its controls.
+    let control = || Dom::create_div().with_css("height: 200px; width: 100px;");
+    let inner = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; flex-basis: 260px;")
+        .with_child(control())
+        .with_child(control())
+        .with_child(control());
+    let wrapper = Dom::create_div()
+        .with_class(AzString::from("w"))
+        .with_css("display: flex; flex-direction: column;")
+        .with_child(inner);
+    let row = Dom::create_div()
+        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 32px; align-items: flex-start; width: 327px;")
+        .with_child(wrapper);
+    let mut dom = Dom::create_body().with_child(row);
+    let (css, _) = azul_css::parser2::new_from_str("* { margin: 0; padding: 0; } body { width: 411px; height: 914px; }");
+    let test: E2eTest = serde_json::from_value(serde_json::json!({
+        "name": "column_wrapper_height",
+        "config": { "continue_on_failure": true },
+        "setup": { "window_width": 411, "window_height": 914, "dpi": 96 },
+        "steps": [ { "op": "wait_frame" }, { "op": "get_node_layout", "selector": ".w" } ],
+    }))
+    .expect("the scenario literal is a valid E2eTest");
+    let result = run_e2e_test_with_dom(&test, Some(StyledDom::create(&mut dom, css)));
+    let response = result.steps.get(1).and_then(|s| s.response.as_ref()).expect("the layout step has a response");
+    let height = find(response, "size").and_then(|s| s.get("height")).and_then(serde_json::Value::as_f64).expect("the node has a height");
+    assert!((height - 600.0).abs() < 1.0, "the column is as tall as its three items (600), not as their basis (260): {height}");
 }
